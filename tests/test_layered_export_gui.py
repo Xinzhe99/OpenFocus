@@ -11,6 +11,9 @@ from controllers.export_manager import ExportManager, LayeredTiffWorker
 from controllers.output_manager import OutputRecord
 from core.render_context import RenderContext, SourceFrame
 
+_SAVE_FILTERS = ('PNG 8/16-bit (*.png);;TIFF 8/16-bit (*.tif *.tiff);;'
+                 'Layered TIFF (*.tif *.tiff)')
+
 pytestmark = pytest.mark.usefixtures('isolated_clipboard')
 
 
@@ -250,6 +253,9 @@ def test_save_as_layered_tiff_keeps_source_layers(qapp, monkeypatch, tmp_path):
     layers = TiffImageSourceData.fromtiff(target).layers.layers
     assert len(layers) == 2
     assert not int(layers[0].flags) & 2 and int(layers[1].flags) & 2
+    # A layered save that succeeds becomes the next Save dialog's default.
+    from utils.settings_store import image_save_filter
+    assert image_save_filter(_SAVE_FILTERS) == trans.t('layered_tiff_filter')
     window.close()
 
 
@@ -402,3 +408,56 @@ def test_worker_cancellation_during_result_resolution_stops_sources(qapp, monkey
     worker.run()
     assert result == [(False, '')]
     assert path.read_bytes() == b'original'
+
+
+def test_worker_explains_a_stack_too_large_for_layered_tiff(qapp, monkeypatch, tmp_path):
+    from core.source_frames import ProcessedFrame
+    from controllers import export_manager
+    from locales import trans
+    from utils import layered_tiff
+
+    monkeypatch.setattr(trans, '_current_lang', 'en')
+    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: SimpleNamespace(ram_known=True))
+    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda _: layered_tiff.MAX_WORKING_BYTES)
+    pixels = np.zeros((4, 4, 3), np.uint8)
+    shape = (6000, 4000, 3)
+    lazy = ProcessedFrame(pixels, lambda image: image, shape, pixels.dtype)
+    context = RenderContext('ctx', 'test', (), shape[1], shape[0], pixels.dtype,
+                            (SourceFrame('id', 'source', lazy),))
+    worker = export_manager.LayeredTiffWorker(tmp_path / 'big.tif', lazy, context, b'')
+    result = []
+    worker.completed.connect(lambda success, message: result.append((success, message)))
+    worker.run()
+    assert result and result[0][0] is False
+    message = result[0][1]
+    assert 'hidden layer' in message and 'TIFF 8/16-bit' in message and 'Layered PSD' in message
+    assert '2.3 GB' in message and '512 MB' in message
+    assert '{' not in message and not (tmp_path / 'big.tif').exists()
+
+
+def test_failed_layered_tiff_save_leaves_plain_tiff_as_default(qapp, monkeypatch, tmp_path):
+    from locales import trans
+    from tests.test_batch_export_contract import host
+    from utils import layered_tiff
+    from utils.settings_store import image_save_filter, remember_image_save
+
+    window = host(qapp)
+    record = _record(tmp_path / 'source.tif')
+    record.context.icc_profile = b''
+    record.kind = 'retouch'
+    item = window.output_manager._insert_output(record.image, record.label, record)
+    # Even when layered TIFF was the default, a refused export resets it.
+    remember_image_save(str(tmp_path / 'old.tif'), trans.t('layered_tiff_filter'))
+    def refuse(*args, **kwargs):
+        from utils.layered_tiff import LayeredExportTooLarge
+        raise LayeredExportTooLarge(2 * 1024 ** 3, 512 * 1024 ** 2)
+    monkeypatch.setattr(layered_tiff, 'export_layered_tiff', refuse)
+    errors = []
+    monkeypatch.setattr('controllers.output_manager.FileDialog.getSaveFileName',
+                        lambda *args: (str(tmp_path / 'layered.tif'), trans.t('layered_tiff_filter')))
+    monkeypatch.setattr('controllers.export_manager.show_error_box', lambda *args: errors.append(args))
+    window.output_manager.save_output_image_as(item)
+    _wait_for_export(qapp, lambda: window.export_manager.layered_worker)
+    assert errors and not record.exported
+    assert image_save_filter(_SAVE_FILTERS) == 'TIFF 8/16-bit (*.tif *.tiff)'
+    window.close()

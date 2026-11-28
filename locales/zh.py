@@ -955,6 +955,7 @@ ZH = {
     "layered_tiff_no_source": "所选结果没有可修饰的源帧。",
     "layered_tiff_extension": "请选择 .tif 或 .tiff 文件。",
     "layered_tiff_exporting": "正在导出分层 TIFF…",
+    "layered_tiff_too_large": "此堆栈过大，无法保存为分层 TIFF。\n\n分层 TIFF 包含最终结果，并将每一张已对齐的源图像作为单独的隐藏图层保存，以便日后在图像编辑器中修饰。TIFF 图层写入器必须先在内存中构建所有图层，然后才能写入文件，所需内存是图像数据大小的数倍：此堆栈约需 {needed}，而分层 TIFF 导出的上限为 {limit}。\n\n如只需保存最终图像，请在保存对话框中选择“TIFF 8/16-bit”。如需将源图像保留为图层，请选择“分层 PSD / PSB”，它可以处理大型堆栈。",
     "action_retouch_hint": "用画笔把源帧的像素刷到融合结果上，修复光晕或选错帧的细节。",
     "retouch_title": "修饰结果",
     "retouch_result_title": "融合结果（在此修饰）",

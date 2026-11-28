@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "Le résultat sélectionné ne possède pas d’images sources retouchables.",
     "layered_tiff_extension": "Choisissez un fichier .tif ou .tiff.",
     "layered_tiff_exporting": "Export du TIFF avec calques…",
+    "layered_tiff_too_large": "Cette pile est trop volumineuse pour être enregistrée en TIFF avec calques.\n\nUn TIFF avec calques contient le résultat final ainsi que chaque image source alignée sous forme de calque masqué distinct, afin de pouvoir retoucher la pile plus tard dans un éditeur d’images. Le module d’écriture des calques TIFF doit construire tous ces calques en mémoire avant d’écrire le fichier, ce qui demande plusieurs fois la taille des données d’image : environ {needed} pour cette pile, alors que l’export TIFF avec calques est limité à {limit}.\n\nPour enregistrer uniquement l’image finale, choisissez « TIFF 8/16-bit » dans la boîte de dialogue Enregistrer. Pour conserver les images sources en calques, choisissez « PSD / PSB multicouche », qui prend en charge les grandes piles.",
     "action_retouch_hint": "Peignez des pixels d'une image source sur le résultat fusionné pour corriger les halos ou les détails mal choisis.",
     "retouch_title": "Retoucher le résultat",
     "retouch_result_title": "Résultat fusionné (retouche ici)",

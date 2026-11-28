@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "선택한 결과에 리터치할 수 있는 원본 프레임이 없습니다.",
     "layered_tiff_extension": ".tif 또는 .tiff 파일을 선택하세요.",
     "layered_tiff_exporting": "레이어 TIFF 내보내는 중…",
+    "layered_tiff_too_large": "이 스택은 너무 커서 레이어 TIFF로 저장할 수 없습니다.\n\n레이어 TIFF에는 최종 결과와 함께 정렬된 각 원본 프레임이 별도의 숨겨진 레이어로 들어 있어, 나중에 이미지 편집기에서 리터칭할 수 있습니다. TIFF 레이어 기록기는 파일을 쓰기 전에 모든 레이어를 메모리에 만들어야 하므로 이미지 데이터 크기의 몇 배에 달하는 메모리가 필요합니다. 이 스택에는 약 {needed}가 필요하지만 레이어 TIFF 내보내기는 {limit}로 제한됩니다.\n\n최종 이미지만 저장하려면 저장 대화 상자에서 “TIFF 8/16-bit”를 선택하세요. 원본 프레임을 레이어로 유지하려면 큰 스택도 처리할 수 있는 “레이어 PSD / PSB”를 선택하세요.",
     "action_retouch_hint": "원본 프레임의 픽셀을 합성 결과에 칠하여 할로나 잘못 선택된 세부를 고칩니다.",
     "retouch_title": "결과 리터치",
     "retouch_result_title": "융합 결과 (여기서 리터치)",

@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "Il risultato selezionato non ha fotogrammi sorgente ritoccabili.",
     "layered_tiff_extension": "Scegli un file .tif o .tiff.",
     "layered_tiff_exporting": "Esportazione TIFF con livelli…",
+    "layered_tiff_too_large": "Questa pila è troppo grande per essere salvata come TIFF con livelli.\n\nUn TIFF con livelli contiene il risultato finale e ogni fotogramma sorgente allineato come livello nascosto separato, così la pila può essere ritoccata in seguito in un editor di immagini. Il writer dei livelli TIFF deve costruire tutti questi livelli in memoria prima di scrivere il file, e ciò richiede più volte la dimensione dei dati dell’immagine: circa {needed} per questa pila, mentre l’esportazione TIFF con livelli è limitata a {limit}.\n\nPer salvare solo l’immagine finale, scegli «TIFF 8/16-bit» nella finestra Salva. Per mantenere i fotogrammi sorgente come livelli, scegli «PSD / PSB a livelli», che gestisce anche pile di grandi dimensioni.",
     "action_retouch_hint": "Dipingi sul risultato fuso i pixel di un frame sorgente per correggere aloni o dettagli scelti male.",
     "retouch_title": "Ritocca risultato",
     "retouch_result_title": "Risultato fuso (ritocca qui)",

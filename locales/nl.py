@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "Het geselecteerde resultaat heeft geen retoucheerbare bronbeelden.",
     "layered_tiff_extension": "Kies een .tif- of .tiff-bestand.",
     "layered_tiff_exporting": "TIFF met lagen exporteren…",
+    "layered_tiff_too_large": "Deze stapel is te groot om als TIFF met lagen op te slaan.\n\nEen TIFF met lagen bevat het eindresultaat plus elk uitgelijnd bronbeeld als aparte verborgen laag, zodat de stapel later in een beeldbewerkingsprogramma geretoucheerd kan worden. De TIFF-lagenschrijver moet al die lagen in het geheugen opbouwen voordat het bestand wordt geschreven, en heeft daarvoor een veelvoud van de grootte van de beeldgegevens nodig: ongeveer {needed} voor deze stapel, terwijl de export van TIFF met lagen beperkt is tot {limit}.\n\nKies „TIFF 8/16-bit” in het dialoogvenster Opslaan om alleen het eindbeeld op te slaan. Kies „Gelaagde PSD / PSB” om de bronbeelden als lagen te behouden; dat formaat kan grote stapels aan.",
     "action_retouch_hint": "Schilder pixels van een bronframe op het gefuseerde resultaat om halo's of verkeerd gekozen details te herstellen.",
     "retouch_title": "Resultaat retoucheren",
     "retouch_result_title": "Fusieresultaat (hier retoucheren)",

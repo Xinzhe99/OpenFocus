@@ -960,6 +960,18 @@ EN = {
     "layered_tiff_no_source": "The selected output has no retouchable source frames.",
     "layered_tiff_extension": "Choose a .tif or .tiff file.",
     "layered_tiff_exporting": "Exporting layered TIFF…",
+    "layered_tiff_too_large": (
+        "This stack is too large to save as a layered TIFF.\n\n"
+        "A layered TIFF holds the finished result plus every aligned source frame "
+        "as a separate hidden layer, so the stack can be retouched later in an image "
+        "editor. The TIFF layer writer has to build all of those layers in memory "
+        "before it writes the file, which takes several times the size of the image "
+        "data: about {needed} for this stack, while layered TIFF export is limited "
+        "to {limit}.\n\n"
+        "To save only the finished image, choose \u201cTIFF 8/16-bit\u201d in the Save "
+        "dialog. To keep the source frames as layers, choose \u201cLayered PSD / PSB\u201d, "
+        "which handles large stacks."
+    ),
     "action_retouch_hint": "Brush pixels from a source frame onto the fused result to fix halos or wrongly picked details.",
     "retouch_title": "Retouch Result",
     "retouch_result_title": "Fused result (retouch here)",

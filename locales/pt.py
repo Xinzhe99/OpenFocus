@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "O resultado selecionado não tem quadros de origem retocáveis.",
     "layered_tiff_extension": "Escolha um arquivo .tif ou .tiff.",
     "layered_tiff_exporting": "Exportando TIFF com camadas…",
+    "layered_tiff_too_large": "Esta pilha é grande demais para ser salva como TIFF com camadas.\n\nUm TIFF com camadas contém o resultado final e cada quadro de origem alinhado como uma camada oculta separada, para que a pilha possa ser retocada depois em um editor de imagens. O gravador de camadas TIFF precisa montar todas essas camadas na memória antes de gravar o arquivo, o que exige várias vezes o tamanho dos dados da imagem: cerca de {needed} para esta pilha, enquanto a exportação de TIFF com camadas é limitada a {limit}.\n\nPara salvar apenas a imagem final, escolha “TIFF 8/16-bit” na caixa de diálogo Salvar. Para manter os quadros de origem como camadas, escolha “PSD / PSB em camadas”, que suporta pilhas grandes.",
     "action_retouch_hint": "Pinte pixels de um quadro de origem sobre o resultado fusionado para corrigir halos ou detalhes escolhidos incorretamente.",
     "retouch_title": "Retocar resultado",
     "retouch_result_title": "Resultado fundido (retoca aqui)",
