@@ -546,8 +546,9 @@ class MosaicDialog(QDialog):
     def _run(self, operation, status, success, settled=None):
         if self.worker is not None:
             return
+        from ui.progress import show_waiting
         self.status.setText(status)
-        self.progress.setRange(0, 0)
+        show_waiting(self.progress)
         worker = _Worker(operation, self)
         self.worker = worker
         worker.progress.connect(self._progress)

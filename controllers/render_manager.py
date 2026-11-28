@@ -2949,8 +2949,9 @@ class RenderManager:
             if signals is not None:
                 signals.render_started.emit()
         try:
+            from ui.progress import show_waiting
             bar, label = self._progress_widgets()
-            bar.setRange(0, 0)  # indeterminate until a stage reports counts
+            show_waiting(bar)  # empty until a stage reports counts
             label.setText(text)
             label.show()
             estimate = (self._render_context or {}).get('memory_estimate')
@@ -3021,7 +3022,7 @@ class RenderManager:
                 return
             # Range first, then value: Qt clamps a value outside the current
             # range, so setting the value while the bar is still in its
-            # indeterminate (0..0) mode silently drops it and the bar looks
+            # waiting (0..1) mode silently drops it and the bar looks
             # frozen for the rest of the run.
             bar.setRange(0, int(total))
             bar.setValue(int(done))

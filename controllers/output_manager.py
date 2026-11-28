@@ -1834,7 +1834,9 @@ class OutputManager:
                                        px_size_um=px_size_um)
         progress = None
         if show_progress:
+            from ui.progress import show_waiting
             progress = QProgressDialog(trans.t('action_save'), trans.t('btn_cancel'), 0, 0, self.window)
+            show_waiting(progress)
             progress.setWindowTitle(trans.t('linear_dng_filter'))
             progress.setWindowModality(Qt.WindowModality.WindowModal)
             progress.setMinimumDuration(0)

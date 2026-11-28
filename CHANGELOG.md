@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Show work whose size is not known yet as a still, empty progress bar. Qt's
+  busy animation, used before by Auto background, stack loading, the render
+  status bar, exports and other waits, drew a block that scrolled and wrapped
+  around the bar and jumped about while a worker kept the window busy.
+
 ## [2.1.0] - 2026-11-28
 
 ### Added

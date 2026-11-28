@@ -1692,7 +1692,8 @@ class GalleryShowcaseWindow(QWidget):
         self.fusion_progress.setObjectName("galleryFusionProgress")
         self.fusion_progress.setTextVisible(False)
         self.fusion_progress.setFixedHeight(6)
-        self.fusion_progress.setRange(0, 0)
+        from ui.progress import show_waiting
+        show_waiting(self.fusion_progress)
         self.fusion_progress.hide()
 
         self.btn_return = QPushButton("", self.fusion_bar)
@@ -1925,7 +1926,8 @@ class GalleryShowcaseWindow(QWidget):
             self.fusion_progress.setRange(0, int(total))
             self.fusion_progress.setValue(min(max(0, int(done)), int(total)))
         else:
-            self.fusion_progress.setRange(0, 0)
+            from ui.progress import show_waiting
+            show_waiting(self.fusion_progress)
         self.lbl_fusion_status.hide()
         self.fusion_progress.hide()
         if self.btn_return.property("primary") is not False:

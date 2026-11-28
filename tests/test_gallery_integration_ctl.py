@@ -324,7 +324,8 @@ def test_showcase_startup_hide_result_and_upload_to_gallery(integrated_window, q
     assert gc.show_gallery_showcase(force=True)
     assert gc.showcase_window.fusion_progress.value() == 2
     window.render_manager.on_render_stage('publish')
-    assert gc.showcase_window.fusion_progress.maximum() == 0
+    from ui.progress import is_waiting
+    assert is_waiting(gc.showcase_window.fusion_progress)
     assert gc.showcase_window.lbl_fusion_status.text() == trans.t('render_stage_publish')
     window.render_manager._hide_progress_bar()
 

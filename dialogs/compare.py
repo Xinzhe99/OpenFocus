@@ -1499,8 +1499,9 @@ class CompareDialog(QDialog):
                                          reverse_registration=self._reverse_registration)
                 worker.ready.connect(self._alignment_ready)
                 worker.failed.connect(self._alignment_failed)
+                from ui.progress import show_waiting
                 self.status_label.setText(trans.t("render_stage_align"))
-                self.progress.setRange(0, 0)
+                show_waiting(self.progress)
                 self._launch_worker(worker, "alignment")
                 return
         self._active_keys = {method: self._result_key(method) for method in pending}

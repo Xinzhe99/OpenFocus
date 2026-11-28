@@ -888,6 +888,7 @@ class SourceManager(QObject):
 
     def _show_load_status(self) -> None:
         from PyQt6.QtWidgets import QPushButton, QLabel, QProgressBar
+        from ui.progress import show_waiting
         window = self.window
         button = getattr(self, "_load_cancel_button", None)
         if button is None:
@@ -895,15 +896,13 @@ class SourceManager(QObject):
             self._load_progress_bar = QProgressBar()
             self._load_progress_bar.setMaximumWidth(140)
             self._load_progress_bar.setFormat("%p%")
-            self._load_progress_bar.setRange(0, 0)
             window.statusBar().add_activity(self._load_status_label)
             window.statusBar().add_activity(self._load_progress_bar)
             button = QPushButton(trans.t("btn_cancel_generic"))
             button.clicked.connect(self.cancel_load)
             window.statusBar().add_activity(button)
             self._load_cancel_button = button
-        self._load_progress_bar.setRange(0, 0)
-        self._load_progress_bar.setValue(0)
+        show_waiting(self._load_progress_bar)
         button.setEnabled(True)
         button.show()
         self._load_status_label.setText(trans.t("msg_loading_stack"))
@@ -913,9 +912,9 @@ class SourceManager(QObject):
     def _show_restore_progress(self) -> None:
         worker = self.sender()
         if worker is not None and worker is getattr(self, '_load_worker', None) and not worker.is_cancelled:
+            from ui.progress import show_waiting
             self._load_status_label.setText(trans.t('update_restore_running'))
-            self._load_progress_bar.setRange(0, 0)
-            self._load_progress_bar.setValue(0)
+            show_waiting(self._load_progress_bar)
 
     def _on_load_progress(self, done: int, total: int) -> None:
         worker = self.sender()
@@ -929,7 +928,8 @@ class SourceManager(QObject):
             self._load_progress_bar.setValue(done)
             text = f"{text} ({done}/{total})"
         else:
-            self._load_progress_bar.setRange(0, 0)
+            from ui.progress import show_waiting
+            show_waiting(self._load_progress_bar)
             text = f"{text} ({done})"
         self._load_status_label.setText(text)
 

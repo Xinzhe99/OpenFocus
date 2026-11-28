@@ -372,6 +372,7 @@ def test_background_progress_uses_worker_stage_and_cancels_from_visible_button(q
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
     from dialogs.retouch import _AutoBackgroundDialog
+    from ui.progress import is_waiting
 
     advance = Event()
     release = Event()
@@ -397,7 +398,8 @@ def test_background_progress_uses_worker_stage_and_cancels_from_visible_button(q
             QTest.qWait(10)
         assert dialog.stage_label.text() == trans.t("retouch_auto_bg_waiting")
         assert dialog.progress.isVisible() and dialog.options_scroll.isHidden()
-        assert dialog.progress.maximum() == 0 and not dialog.lbl_progress.text()
+        assert is_waiting(dialog.progress)
+        assert not dialog.lbl_progress.text()
         advance.set()
         for _ in range(100):
             if dialog.lbl_progress.text():
