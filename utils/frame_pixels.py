@@ -256,6 +256,14 @@ class _PixelProgress(QProgressDialog):
         self.setRange(0, 0)
         self.setMinimumWidth(320)
         self.setMinimumDuration(2 ** 31 - 1)
+        # QProgressDialog starts a 4 s auto-show timer when it is built, and
+        # setMinimumDuration() only restarts it while the bar sits at its
+        # minimum; a fresh bar holds minimum - 1, so the original timer keeps
+        # running. run_pixel_worker() decides when to show the dialog. Without
+        # this, a dialog finished before its reveal delay could reappear 4 s
+        # later, modal and unclosable, when its deleteLater() is held back
+        # by a nested event loop (for example QDrag.exec() during a drag).
+        self.reset()
         self.setAutoClose(False)
         self.setAutoReset(False)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
