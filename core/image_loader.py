@@ -457,12 +457,18 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
         if page.samplesperpixel == 2:
             # Gray with alpha. OpenCV would drop the alpha and reduce 16-bit
             # samples to 8 bits, so prove the page opaque and keep its gray.
-            from core.source_frames import _validate_tiff_alpha
-            _validate_tiff_alpha(page)
-            samples = page.asarray()
-            gray = np.ascontiguousarray(samples[0] if int(page.planarconfig) == 2
-                                        else samples[..., 0])
-            del samples
+            try:
+                samples = page.asarray(maxworkers=maxworkers)
+            except (ImportError, ValueError) as exc:
+                raise UnsupportedTransparency('TIFF alpha cannot be validated without a TIFF codec') from exc
+            if page.planarconfig == 2:
+                gray, alpha = samples[0], samples[1]
+            else:
+                gray, alpha = samples[..., 0], samples[..., 1]
+            if np.min(alpha) != np.iinfo(samples.dtype).max:
+                raise UnsupportedTransparency(f"Transparent TIFF pages are unsupported: {path}")
+            del samples, alpha
+            gray = np.ascontiguousarray(gray)
             _validate_depth(path, gray.dtype)
             if int(page.photometric) == 0:
                 gray = np.iinfo(gray.dtype).max - gray
@@ -529,7 +535,7 @@ def _apply_png_gray_key(data, gray: np.ndarray) -> np.ndarray:
     if not hidden.any():
         return gray
     image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA)
-    image[:, :, 3] = np.where(hidden, 0, np.iinfo(gray.dtype).max).astype(gray.dtype)
+    image[:, :, 3][hidden] = 0
     return image
 
 

@@ -406,10 +406,8 @@ def test_grayscale_png_transparency_key_is_honoured(tmp_path, bits):
     frame = scan_source(str(path), header_only=True)[0]
     resolved = resolve_frame(frame)
     np.testing.assert_array_equal(resolved, image)
-    if bits == 8:
-        # The preview and the rendered pixels hide the same samples.
-        preview = ensure_preview(frame)
-        np.testing.assert_array_equal(preview[:, :, 3] == 0, hidden)
+    preview = ensure_preview(frame)
+    np.testing.assert_array_equal(preview[:, :, 3] == 0, hidden)
 
 
 @pytest.mark.parametrize("key", [None, 7])
@@ -443,15 +441,17 @@ def test_other_transparent_png_layouts_decode_unchanged(tmp_path, mode):
     np.testing.assert_array_equal(decode_image(str(path), allow_transparent_png=True), expected)
 
 
-def _gray_alpha_tiff(path, dtype, alpha, compression=None, photometric='minisblack'):
+def _gray_alpha_tiff(path, dtype, alpha, compression=None, photometric='minisblack',
+                     *, separate=False, tile=None):
     import tifffile
     maximum = np.iinfo(dtype).max
     pixels = np.zeros((24, 20, 2), dtype)
     pixels[..., 0] = np.arange(20, dtype=dtype) * (maximum // 40)
     pixels[..., 1] = maximum
     pixels[:6, :, 1] = alpha
-    tifffile.imwrite(path, pixels, photometric=photometric, extrasamples=['unassalpha'],
-                     compression=compression)
+    data = pixels.transpose(2, 0, 1) if separate else pixels
+    tifffile.imwrite(path, data, photometric=photometric, extrasamples=['unassalpha'],
+                     compression=compression, planarconfig='separate' if separate else 'contig', tile=tile)
     return pixels
 
 
@@ -488,3 +488,32 @@ def test_opaque_gray_alpha_tiff_loads_as_gray(tmp_path, compression, dtype, phot
     np.testing.assert_array_equal(resolve_frame(frame), expected)
     ok, message, frames, _ = ImageStackLoader().load_from_filepaths([str(path), str(path)])
     assert ok, message
+
+
+@pytest.mark.parametrize('separate,compression,tile', [
+    (True, None, None),
+    (True, 'deflate', None),
+    (False, 'deflate', (16, 16)),
+    (True, 'deflate', (16, 16)),
+])
+@pytest.mark.parametrize('opaque', [False, True])
+def test_gray_alpha_tiff_ignores_planes_and_tile_padding_outside_alpha(
+        tmp_path, separate, compression, tile, opaque):
+    from core.image_loader import UnsupportedTransparency, decode_tiff_page
+    from core.source_frames import ensure_preview, resolve_frame, scan_source
+
+    path = tmp_path / 'gray-alpha.tif'
+    pixels = _gray_alpha_tiff(path, np.uint16, 65535 if opaque else 0, compression,
+                              separate=separate, tile=tile)
+    if not opaque:
+        with pytest.raises(UnsupportedTransparency):
+            scan_source(path, header_only=True)
+        with pytest.raises(UnsupportedTransparency):
+            decode_tiff_page(path, maxworkers=1)
+        return
+
+    expected = cv2.cvtColor(pixels[..., 0], cv2.COLOR_GRAY2BGR)
+    frame = scan_source(path)[0]
+    np.testing.assert_array_equal(ensure_preview(frame), expected)
+    np.testing.assert_array_equal(resolve_frame(frame), expected)
+    np.testing.assert_array_equal(decode_tiff_page(path, maxworkers=1), expected)
