@@ -16,6 +16,7 @@ import numpy as np
 import rawpy
 import tifffile
 from core.resource_policy import require_memory
+from utils.file_modes import apply_destination_mode
 from PIL import Image
 
 
@@ -261,6 +262,19 @@ def _camera_identity(path, raw=None):
         pass
     return "OpenFocus", "Linear RAW"
 
+
+def _camera_raw_calibration(path, raw):
+    """Read the authoritative color calibration from an opened non-DNG RAW."""
+    matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
+    wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
+    if wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0):
+        raise ValueError("RAW has no valid camera white balance")
+    make, model = _camera_identity(path, raw)
+    metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(wb[1] / wb), make, model)
+    _validate_metadata(metadata)
+    return metadata
+
+
 _DNG_PROFILE_TYPES = {
     50707: 'B', 50708: 's', 50721: '2i', 50722: '2i', 50723: '2i', 50724: '2i',
     50725: '2i', 50726: '2i', 50727: '2I', 50728: '2I', 50730: '2i',
@@ -441,10 +455,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         require_memory(width * height * 8)
         raw.unpack()
         # Bayer half-size decoding combines each sensor block before demosaic.
-        # Other mosaics and LinearRaw DNGs keep the full-resolution path.
+        # Other mosaics and LinearRaw DNGs keep the full-resolution path, as
+        # do odd sizes: the block on an odd edge is incomplete and decodes
+        # with a colour missing, which would tint the last row or column.
         pattern = raw.raw_pattern if raw.raw_type == rawpy.RawType.Flat else None
         half_size = (scale_factor <= 0.5 and pattern is not None
-                     and np.shape(pattern) == (2, 2))
+                     and np.shape(pattern) == (2, 2)
+                     and sizes.width % 2 == 0 and sizes.height % 2 == 0)
         output_width, output_height = sizes.width, sizes.height
         if aspect < 1:
             output_height = round(output_height / aspect)
@@ -467,14 +484,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 raise ValueError("Unsupported DNG: expected LinearRaw or Bayer CFA pixels")
             metadata = dng_metadata
         else:
-            matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
-            wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
-            if wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0):
-                raise ValueError("RAW has no valid camera white balance")
-            neutral = wb[1] / wb
-            make, model = _camera_identity(opened_path, raw)
-            metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(neutral), make, model)
-            _validate_metadata(metadata)
+            metadata = _camera_raw_calibration(opened_path, raw)
         black = np.asarray(raw.black_level_per_channel, dtype=np.float64)
         if black.size < 3 or not np.isfinite(black).all() or np.any(black < 0):
             raise ValueError("Invalid RAW black level")
@@ -529,8 +539,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), metadata
 
 
-def develop_linear(linear_bgr, metadata, *, develop_settings=None):
-    """Render camera-linear pixels to white-balanced, display-referred BGR."""
+def develop_linear(linear_bgr, metadata, *, develop_settings=None, workers=1, should_cancel=None):
+    """Render camera-linear pixels. A caller may lend workers within RAM admission."""
+    def check_cancel():
+        if should_cancel is not None and should_cancel():
+            raise InterruptedError('RAW development cancelled')
+
+    check_cancel()
     _validate_image(linear_bgr)
     matrix, neutral = _validate_metadata(metadata)
     conversion = matrix @ _RGB_TO_XYZ
@@ -555,20 +570,63 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None):
             wb /= wb.min()
         if abs(cfg.exposure_ev) > 1e-6:
             gain = float(2.0 ** cfg.exposure_ev)
-    require_memory(linear_bgr.nbytes + min(128, linear_bgr.shape[0]) * linear_bgr.shape[1] * 80)
+    height = linear_bgr.shape[0]
+    strips = range(0, height, _DEVELOP_STRIP_ROWS)
+    strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
+    # Admit the serial working set first; add workers only while the returned
+    # budget covers their strips, so a tight budget develops serially instead
+    # of failing.
+    budget = require_memory(linear_bgr.nbytes + strip_bytes)
+    workers = min(max(1, workers), 8, len(strips),
+                  max(1, (budget - linear_bgr.nbytes) // strip_bytes))
+    if len(strips) < 4:
+        workers = 1
     # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
     scale = (wb * (gain / 65535.0)).astype(np.float32)
-    for start in range(0, linear_bgr.shape[0], 128):
-        stop = min(start + 128, linear_bgr.shape[0])
+    conversion = conversion.astype(np.float32)
+
+    def develop_strip(start):
+        stop = min(start + _DEVELOP_STRIP_ROWS, height)
         rgb = linear_bgr[start:stop, :, ::-1].astype(np.float32)
         rgb *= scale
-        rgb = cv2.transform(rgb, conversion.astype(np.float32))
+        rgb = cv2.transform(rgb, conversion)
         np.maximum(rgb, 0, out=rgb)
-        rgb = np.where(rgb <= 0.0031308, 12.92 * rgb,
-                       1.055 * np.power(rgb, 1.0 / 2.4) - 0.055)
-        result[start:stop] = np.rint(np.clip(rgb[:, :, ::-1], 0, 1) * 65535).astype(np.uint16)
+        # sRGB transfer, evaluated in place: the same float32 operations as
+        # np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+        # without its full-strip temporaries.
+        low = rgb <= 0.0031308
+        linear_part = 12.92 * rgb[low]
+        np.power(rgb, 1.0 / 2.4, out=rgb)
+        rgb *= 1.055
+        rgb -= 0.055
+        rgb[low] = linear_part
+        np.clip(rgb, 0, 1, out=rgb)
+        rgb *= 65535
+        np.rint(rgb, out=rgb)
+        result[start:stop] = rgb[:, :, ::-1]
+
+    if workers == 1:
+        for start in strips:
+            check_cancel()
+            develop_strip(start)
+    else:
+        # Each worker writes its own strips using identical float32 arithmetic.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=workers,
+                                thread_name_prefix='openfocus-develop') as pool:
+            # Join each bounded batch before checking the caller's cancellation
+            # again. Some callbacks must run on the owning thread.
+            for first in range(0, len(strips), workers):
+                check_cancel()
+                for _ in pool.map(develop_strip, strips[first:first + workers]):
+                    pass
+    check_cancel()
     return result
+
+
+_DEVELOP_STRIP_ROWS = 128
 
 
 def _rationals(values, signed=False):
@@ -663,6 +721,7 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
                 check_cancel()
                 _write_display_ifd(writer, display_preview)
         check_cancel()
+        apply_destination_mode(temporary, destination)
         os.replace(temporary, destination)
     finally:
         if os.path.exists(temporary):

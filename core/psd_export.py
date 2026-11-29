@@ -17,6 +17,7 @@ from typing import Callable, Iterable, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from utils.file_modes import apply_destination_mode
 from utils.image_utils import to_display_uint8
 from utils.layered_tiff import protect_sources, source_paths
 
@@ -1155,6 +1156,7 @@ def export_layered_psd(
             os.fsync(stream.fileno())
         _check_cancelled(cancelled)
         protect_sources((destination,), sources_to_protect)
+        apply_destination_mode(temporary, destination)
         os.replace(temporary, destination)
         temporary = None
         return destination

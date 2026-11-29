@@ -7,6 +7,7 @@ import tempfile
 import cv2
 import numpy as np
 
+from utils.file_modes import apply_destination_mode
 from utils.image_utils import imwrite_auto, to_display_uint8
 
 
@@ -204,6 +205,11 @@ def export_obj(path: str, index01: np.ndarray, texture: np.ndarray,
         owned[staged[3]] = _entry(staged[3])
         checkpoint("commit")
         _check_authorization(files, entries, parent)
+        for source, target in zip(staged, files):
+            if _entry(source) != owned[source]:
+                raise ValueError(f'Staged file changed: {source}')
+            apply_destination_mode(source, target)
+            owned[source] = _entry(source)
         for target, expected in zip(files, entries):
             if expected is not None:
                 backup = os.path.join(staging, "backup-" + os.path.basename(target))

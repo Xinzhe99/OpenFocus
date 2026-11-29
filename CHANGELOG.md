@@ -61,6 +61,61 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to the first frame (or to the frame last restored by undo).
 - Reopen the load-scale dialog at a remembered 29%, 57% or 58% instead of
   one percent lower.
+- Decode camera-linear RAW files with an odd sensor width or height at full
+  resolution when they are loaded at half scale or less. The incomplete
+  colour block on the odd edge tinted the last row or column. Even-sized
+  sensors decode as before.
+- Honor grayscale PNG transparency keys at every supported bit depth in
+  previews and renders.
+- Reject non-opaque grayscale TIFF alpha and retain 16-bit grayscale samples
+  when the page is opaque, including separate planes and partial edge tiles.
+- Use the default tile size when a project, or a value saved in the
+  preferences, sets a tile smaller than the 64-pixel minimum, and reject such
+  a template. A 0- or 1-pixel tile split each frame into millions of tiles,
+  and opening the project saved the value for later sessions.
+- Report a project file that is not valid UTF-8 as unreadable instead of
+  raising an unhandled error from File > Open.
+- Resolve portable project source folders from the project directory. Save new
+  video references as absolute paths and preserve the working-directory path
+  used by older OpenFocus video projects.
+- Refuse to save a project over one of the stack's source images.
+- Give saved images, projects, templates, recipes and other files OpenFocus
+  writes through a temporary file the permissions a direct write would give
+  them. An overwritten file keeps its permissions, and a new file follows
+  the destination directory's default access policy and the system umask.
+  Crash-recovery snapshots, account data, feedback packages and caches stay
+  readable by the owner only.
+- Flush saved projects, templates and recipes to disk before they replace the
+  previous file, so a power loss cannot leave an empty or partial file in its
+  place. The crash-recovery snapshot is not synced, to keep the window
+  responsive after loads and renders.
+- Refuse a batch whose fused result already exists among its input frames,
+  for example after an earlier run with "Same folder" output, instead of
+  fusing the earlier result into the new one as an extra frame. A result one
+  folder of a run writes into another source folder is no longer loaded as a
+  frame of that folder.
+- Preserve each aligned frame's own EXIF, including pages of a split TIFF
+  stack. The desktop Strip EXIF setting applies to fused and aligned exports.
+- Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
+  single-stack output already does.
+- Auto background no longer blurs out-of-focus foreground in front of the
+  subject (moss or leaves between the lens and the subject). When the source
+  files' EXIF focus steps identify both focus endpoints, that direction
+  replaces the one guessed from the pixels, which a large foreground could turn
+  around: the soft preset then took the far-focus frame and hazed the
+  foreground, and the sharp preset took the nearest frame. Regions in front of
+  the focus range now stay as stacked and, once they are a sizeable share of
+  the background, no longer count toward choosing the soft frame. Retouch
+  checkpoints record the direction used so a replay does not depend on the
+  source files. Foreground protection works on small results and ignores
+  alignment padding. Clean mode feathers its correction at the same edge
+  where the replacement blends into the preserved foreground.
+- Auto background keeps small smooth patches in that near foreground as
+  stacked when they reach the frame edge or the subject, such as a blurred
+  leaf at the bottom of the frame. Only fully enclosed patches were kept
+  before, so the background frame showed in the others as smoothed blotches.
+  Patches under 1 % of the image that border the near foreground are kept;
+  the open background behind the subject is replaced as before.
 
 ### Changed
 - Fuse each tile of a CPU tiled render once. When the image size made the
@@ -77,6 +132,33 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a multiple of a 64-pixel tile at overlap 0. The last tile was one pixel
   wide and the second inference scale failed after all other tiles had run;
   it now ends at the image edge with the full tile size.
+- Reuse verified camera-linear RAW calibration when reopening unchanged
+  source files during the same session. A new or changed file is calibrated
+  from its own sensor data.
+- Choose a desktop render's automatic temporary directory from everything the
+  render may store (source frames, its frame cache and staging) before any
+  stage starts. Before, the first small request (registration asks for a few
+  frames) chose the directory, and the frame cache, which uses the same
+  directory, was disabled when it did not fit there: a 110-frame Olympus ORF
+  render on Linux chose a 16 GB RAM-backed `/tmp` and decoded every frame four
+  times. On Linux, a RAM-backed temporary directory (tmpfs) is now used for a
+  job larger than a quarter of the computer's memory only after the disk
+  volumes. Automatic scratch on a disk goes to an `OpenFocus-scratch` folder at
+  the drive root, or to the per-user cache folder (`~/.cache/OpenFocus/scratch`
+  on Linux) when the root folder is unwritable or leads to another filesystem,
+  provided the cache folder is on the selected disk. If no volume fits the full
+  estimate, later stages can select a directory for their own needs.
+  The setting's empty choice is now labelled **Automatic**, and each render logs the
+  directory it chose (`render.scratch`).
+- Retouch prioritizes the selected source over queued thumbnails. When it
+  can replay the render's adjustments on reduced pixels, it shows a bounded
+  preview while loading full detail. Reduced linear RAW pixels receive the
+  render's exposure adjustment before display development. Retouch keeps
+  these displays within its navigation budget for quick revisits.
+- Retouch resolves full-resolution alignment with OpenCV's current thread
+  setting. Camera-linear RAW development uses less temporary memory, and
+  full-resolution Retouch development can process strips in parallel within
+  the available memory budget.
 
 ## [2.1.0] - 2026-11-28
 

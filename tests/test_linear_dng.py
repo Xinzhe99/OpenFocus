@@ -47,7 +47,7 @@ def test_scaled_bayer_admits_before_unpack_and_preserves_oriented_size(
     events = []
 
     class Sensor:
-        sizes = SimpleNamespace(raw_width=103, raw_height=99, width=103, height=99,
+        sizes = SimpleNamespace(raw_width=104, raw_height=98, width=104, height=98,
                                 pixel_aspect=1.0, flip=flip)
         raw_type = rawpy.RawType.Flat
         raw_pattern = np.array([[0, 1], [3, 2]], np.uint8)
@@ -66,17 +66,17 @@ def test_scaled_bayer_admits_before_unpack_and_preserves_oriented_size(
         def postprocess(self, **kwargs):
             assert kwargs['half_size']
             assert kwargs['no_auto_scale'] and kwargs['output_color'] == rawpy.ColorSpace.raw
-            shape = (52, 50, 3) if flip else (50, 52, 3)
+            shape = (52, 49, 3) if flip else (49, 52, 3)
             return np.full(shape, 500, np.uint16)
 
     monkeypatch.setattr(rawpy, 'RawPy', Sensor)
     monkeypatch.setattr(linear_dng, '_camera_identity', lambda *_args: ('Example', 'Camera'))
     def admit(amount):
         if events == ['open']:
-            assert amount == 103 * 99 * 8
+            assert amount == 104 * 98 * 8
             events.append('admit')
         elif events == ['open', 'admit', 'unpack']:
-            assert amount == 103 * 99 * 4 + ((103 + 1) // 2) * ((99 + 1) // 2) * 6
+            assert amount == 104 * 98 * 4 + ((104 + 1) // 2) * ((98 + 1) // 2) * 6
             events.append('post_admit')
     monkeypatch.setattr(linear_dng, 'require_memory', admit)
     image, metadata = linear_dng.load_linear_raw(path, .22)
@@ -84,6 +84,36 @@ def test_scaled_bayer_admits_before_unpack_and_preserves_oriented_size(
     assert np.all(image == round(500 * 65535 / 1000))
     assert metadata.camera_model == 'Camera'
     assert events == ['open', 'admit', 'unpack', 'post_admit']
+
+
+@pytest.mark.parametrize('shape', [(99, 104), (100, 103)])
+def test_odd_sized_bayer_keeps_the_full_decode_at_half_scale(tmp_path, shape):
+    """An odd edge holds an incomplete 2x2 block, which half-size decoding
+    would develop with a colour missing along the last row or column."""
+    from core.image_loader import _downscale_page
+    from tests.test_raw_input import _gradient, _write_bayer_dng
+
+    path = str(tmp_path / 'sensor.dng')
+    _write_bayer_dng(path, _gradient(*shape))
+    full, _ = linear_dng.load_linear_raw(path, 1.0)
+    half, _ = linear_dng.load_linear_raw(path, 0.5)
+    np.testing.assert_array_equal(half, _downscale_page(full, 0.5))
+    assert half[:, -1].min() > 1000 and half[-1].min() > 1000
+
+
+def test_even_sized_bayer_still_decodes_at_half_size(tmp_path):
+    from core.image_loader import _downscale_page
+    from tests.test_raw_input import _gradient, _write_bayer_dng
+
+    path = str(tmp_path / 'sensor.dng')
+    _write_bayer_dng(path, _gradient(100, 104))
+    full, _ = linear_dng.load_linear_raw(path, 1.0)
+    half, _ = linear_dng.load_linear_raw(path, 0.5)
+    expected = _downscale_page(full, 0.5)
+    # Half-size decoding interpolates differently from the full decode.
+    assert half.shape == expected.shape == (50, 52, 3)
+    assert not np.array_equal(half, expected)
+    assert np.abs(half.astype(np.int32) - expected).max() < 400
 
 
 def test_dng_round_trip_opens_in_libraw_and_preserves_linear_pixels(tmp_path, camera_metadata):
@@ -143,6 +173,111 @@ def test_develop_uses_srgb_transfer_at_toe_and_midtones():
                         1.055 * linear ** (1 / 2.4) - 0.055)
     result = linear_dng.develop_linear(image, metadata)
     np.testing.assert_allclose(result[0, :, 0], np.rint(expected * 65535), atol=1)
+
+
+def _develop_reference(linear_bgr, metadata, gain=1.0):
+    """The original single-threaded strip formula, kept as the output contract."""
+    import cv2
+    matrix, neutral = linear_dng._validate_metadata(metadata)
+    conversion = matrix @ linear_dng._RGB_TO_XYZ
+    conversion /= conversion.sum(axis=1)[:, None]
+    conversion = np.linalg.inv(conversion)
+    wb = 1.0 / neutral
+    wb /= wb.min()
+    result = np.empty_like(linear_bgr)
+    scale = (wb * (gain / 65535.0)).astype(np.float32)
+    for start in range(0, linear_bgr.shape[0], 128):
+        stop = min(start + 128, linear_bgr.shape[0])
+        rgb = linear_bgr[start:stop, :, ::-1].astype(np.float32)
+        rgb *= scale
+        rgb = cv2.transform(rgb, conversion.astype(np.float32))
+        np.maximum(rgb, 0, out=rgb)
+        rgb = np.where(rgb <= 0.0031308, 12.92 * rgb,
+                       1.055 * np.power(rgb, 1.0 / 2.4) - 0.055)
+        result[start:stop] = np.rint(np.clip(rgb[:, :, ::-1], 0, 1) * 65535).astype(np.uint16)
+    return result
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+@pytest.mark.parametrize("exposure_ev", [0.0, 1.5])
+def test_develop_matches_reference_formula_exactly(camera_metadata, workers, exposure_ev):
+    from core.raw_develop import RawDevelopSettings
+    rng = np.random.default_rng(7)
+    # Odd height spans a partial final strip; codes cover black, the toe,
+    # midtones and clipped highlights.
+    image = rng.integers(0, 65536, size=(128 * 5 + 37, 61, 3), dtype=np.uint16)
+    image[:40] = rng.integers(0, 400, size=(40, 61, 3), dtype=np.uint16)
+    image[40, :, :] = 0
+    image[41, :, :] = 65535
+    settings = RawDevelopSettings(exposure_ev=exposure_ev)
+    expected = _develop_reference(image, camera_metadata, gain=2.0 ** exposure_ev)
+    actual = linear_dng.develop_linear(image, camera_metadata, develop_settings=settings, workers=workers)
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('height,kwargs', [(128 * 3, {'workers': 4}), (128 * 6, {})])
+def test_develop_stays_serial_for_small_images_or_without_lent_workers(monkeypatch, camera_metadata, height, kwargs):
+    import concurrent.futures
+
+    def refuse(*_args, **_kwargs):
+        pytest.fail('serial developments must not start a thread pool')
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", refuse)
+    image = np.full((height, 8, 3), 12000, dtype=np.uint16)
+    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata, **kwargs),
+                                  _develop_reference(image, camera_metadata))
+
+
+@pytest.mark.parametrize("spare_strips,expected_workers", [(1, 1), (2, 2), (100, 4)])
+def test_develop_workers_fit_the_admitted_budget(monkeypatch, camera_metadata, spare_strips, expected_workers):
+    import concurrent.futures
+    image = np.full((128 * 6, 16, 3), 12000, dtype=np.uint16)
+    strip_bytes = 128 * image.shape[1] * 80
+    requests, pools = [], []
+
+    def admit(required):
+        requests.append(required)
+        # A tight budget returns exactly the request; a comfortable one more.
+        return image.nbytes + strip_bytes * spare_strips
+
+    real_pool = concurrent.futures.ThreadPoolExecutor
+
+    def pool(*args, **kwargs):
+        pools.append(kwargs.get("max_workers"))
+        return real_pool(*args, **kwargs)
+
+    monkeypatch.setattr(linear_dng, "require_memory", admit)
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", pool)
+    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata, workers=4),
+                                  _develop_reference(image, camera_metadata))
+    assert requests == [image.nbytes + strip_bytes]
+    assert pools == ([] if expected_workers == 1 else [expected_workers])
+
+
+def test_parallel_develop_checks_cancellation_between_batches(monkeypatch, camera_metadata):
+    from threading import Event, get_ident
+
+    image = np.full((128 * 6, 16, 3), 12000, dtype=np.uint16)
+    cancelled = Event()
+    owner = get_ident()
+    transformed = []
+    real_transform = linear_dng.cv2.transform
+
+    def transform(*args, **kwargs):
+        transformed.append(args[0].shape)
+        cancelled.set()
+        return real_transform(*args, **kwargs)
+
+    def should_cancel():
+        assert get_ident() == owner
+        return cancelled.is_set()
+
+    strip_bytes = 128 * image.shape[1] * 80
+    monkeypatch.setattr(linear_dng, 'require_memory', lambda required: required + 2 * strip_bytes)
+    monkeypatch.setattr(linear_dng.cv2, 'transform', transform)
+    with pytest.raises(InterruptedError, match='RAW development cancelled'):
+        linear_dng.develop_linear(image, camera_metadata, workers=3, should_cancel=should_cancel)
+    assert len(transformed) == 3
 
 
 @pytest.mark.parametrize("metadata", [

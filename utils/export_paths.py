@@ -4,6 +4,7 @@ import re
 import errno
 import tempfile
 
+from utils.file_modes import apply_default_mode
 from utils.logging_setup import get_logger
 
 
@@ -25,20 +26,26 @@ def _rename_noreplace(source, destination):
         raise OSError(code, os.strerror(code), destination)
 
 
-def publish_unique(path, writer, *, start=2, should_cancel=None):
-    """Encode once, then atomically publish to the first unoccupied name."""
+def publish_unique(path, writer, *, start=2, should_cancel=None, preserve_writer_permissions=False):
+    """Encode once, then atomically publish to the first unoccupied name.
+
+    Writers that copy an existing file's metadata keep that access policy.
+    """
     path = os.fspath(path)
     directory = os.path.dirname(os.path.abspath(path))
     stem, extension = os.path.splitext(path)
-    fd, staging = tempfile.mkstemp(prefix='.openfocus-staging-', suffix=extension,
-                                   dir=directory)
-    os.close(fd)
+    staging_dir = tempfile.mkdtemp(prefix='.openfocus-staging-', dir=directory)
+    staging = None
     published = False
     try:
+        fd, staging = tempfile.mkstemp(suffix=extension, dir=staging_dir)
+        os.close(fd)
         if writer(staging) is False:
             raise OSError('Image encoding or writing failed')
         if should_cancel and should_cancel():
             raise InterruptedError('Export cancelled')
+        if not preserve_writer_permissions:
+            apply_default_mode(staging, path)
         number = start
         candidate = path
         while True:
@@ -63,17 +70,19 @@ def publish_unique(path, writer, *, start=2, should_cancel=None):
                 candidate = f'{stem}_{number}{extension}'
                 number += 1
     finally:
-        if staging is not None:
-            try:
-                os.unlink(staging)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                if not published:
-                    raise
-                get_logger(__name__).warning(
-                    'Published export but could not remove staging file %s', staging,
-                    exc_info=True)
+        try:
+            if staging is not None:
+                try:
+                    os.unlink(staging)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(staging_dir)
+        except OSError:
+            if not published:
+                raise
+            get_logger(__name__).warning(
+                'Published export but could not remove staging directory %s', staging_dir,
+                exc_info=True)
 
 
 # Suffixes this app appends when it writes an aligned copy of a frame. A
@@ -159,3 +168,74 @@ def derived_aligned_source(name: str) -> str:
     stem = os.path.splitext(os.path.basename(name.replace('\\', '/')))[0]
     match = _ALIGNED_SUFFIX.match(stem)
     return match.group('stem') if match else ''
+
+
+def batch_output_dir(source_folder: str, output_type: str, output_path) -> str:
+    """Folder a batch task writes its results into; it is not created here."""
+    if output_type == 'subfolder':
+        return resolve_output_subfolder(source_folder, output_path)
+    if output_type == 'same':
+        return source_folder
+    return output_path
+
+
+def batch_result_among_inputs(folders, stacks, output_type, output_path, extension,
+                              exclude_paths=(), prefix='', template='', *, listing_errors=None) -> str:
+    """Return a fused result the batch would write that is already one of its frames.
+
+    A result written into a source folder (the "same folder" option, or an
+    output folder that is also a source) is listed with that folder's frames
+    on the next run, so it would be fused into the new result. `folders` are
+    the folders of a multiple-folder batch; `stacks` holds the frame paths of
+    each split stack instead. `prefix` is the output name prefix the batch
+    applies. A filename `template` can depend on the result itself, so with a
+    template no name is predicted and '' is returned. Path and file identities
+    detect aliases of an existing input. When supplied, `listing_errors` records
+    individual folder errors so the worker can account for them with its tasks.
+    """
+    if str(template or '').strip():
+        return ''
+    from utils.path_identity import PathIdentitySet
+    extension = str(extension or 'png').lstrip('.').lower()
+    planned = []
+    if stacks is not None:
+        inputs = {path for stack in stacks for path in stack if path}
+        source = os.path.dirname(stacks[0][0]) if stacks and stacks[0] else ''
+        try:
+            output_dir = batch_output_dir(source, output_type, output_path)
+        except ValueError:
+            return ''
+        if not source or not output_dir:
+            return ''
+        name = os.path.basename(source)
+        planned = [os.path.join(output_dir,
+                                f'{prefix_output_name(prefix, f"{name}_{index + 1:03d}")}.{extension}')
+                   for index in range(len(stacks))]
+    else:
+        from core.image_loader import ImageStackLoader
+        loader = ImageStackLoader()
+        inputs = []
+        excluded = (exclude_paths if isinstance(exclude_paths, PathIdentitySet)
+                    else PathIdentitySet(exclude_paths))
+        for folder in folders:
+            try:
+                files = loader.folder_image_files(folder, excluded)
+            except OSError as exc:
+                if listing_errors is None:
+                    raise OSError(f'{folder}: {exc}') from exc
+                listing_errors[folder] = exc
+                continue
+            inputs.extend(path for _name, path in files)
+            try:
+                output_dir = batch_output_dir(folder, output_type, output_path)
+            except ValueError:
+                continue
+            if not output_dir:
+                continue
+            name = os.path.basename(os.path.normpath(folder))
+            planned.append(os.path.join(output_dir, f'{prefix_output_name(prefix, name)}.{extension}'))
+    existing_results = [result for result in planned if os.path.isfile(result)]
+    if not existing_results:
+        return ''
+    input_index = PathIdentitySet(inputs)
+    return next((result for result in existing_results if result in input_index), '')

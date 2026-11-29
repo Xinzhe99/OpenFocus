@@ -1137,6 +1137,8 @@ def export_turntable_video(
             )
             if should_cancel is not None and should_cancel():
                 raise Stereo3DExportCancelled("cancelled")
+            from utils.file_modes import apply_destination_mode
+            apply_destination_mode(temp_path, target)
             os.replace(temp_path, target)
             temp_path = None
             return target
@@ -1191,6 +1193,8 @@ def export_turntable_video(
             raise Stereo3DExportCancelled("cancelled")
         if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
             raise RuntimeError("Video writer produced an empty file.")
+        from utils.file_modes import apply_destination_mode
+        apply_destination_mode(temp_path, final_path)
         os.replace(temp_path, final_path)
         temp_path = None
         return final_path

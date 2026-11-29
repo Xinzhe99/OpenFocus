@@ -29,11 +29,13 @@ def _operation(frame):
     return None, None
 
 
-def can_preview(frame):
-    """Whether all intervening operations have a bounded preview implementation."""
+def can_preview(frame, *, is_display=False):
+    """Whether all intervening operations can replay this source pixel domain."""
     while isinstance(frame, ProcessedFrame):
-        kind, _ = _operation(frame)
+        kind, operation = _operation(frame)
         if kind is None:
+            return False
+        if kind == 'exposure' and not operation.can_preview(is_display, frame.linear_metadata):
             return False
         frame = frame.source
     return isinstance(frame, (SourceFrame, np.ndarray))
@@ -46,7 +48,8 @@ def _pixel_map(shape, preview_shape):
                      [0., sy, (sy - 1.) / 2.], [0., 0., 1.]])
 
 
-def registered_preview(frame, should_cancel=None, *, captured_only=False, edge=PREVIEW_EDGE):
+def registered_preview(frame, should_cancel=None, *, captured_only=False, edge=PREVIEW_EDGE,
+                       source_capture=None):
     """Return registered display pixels and their display-domain flag.
 
     The reduced image is an approximation of the full warp; native-resolution
@@ -54,24 +57,30 @@ def registered_preview(frame, should_cancel=None, *, captured_only=False, edge=P
     Unknown processing is never replaced by an unprocessed source preview.
     With captured_only, use the render's existing pixels even if its originals
     have since moved. A missing capture stays missing.
+    ``source_capture`` supplies temporary (pixels, is_display) for the source
+    leaf without replacing the render's capture.
     """
     if not captured_only:
         validate_frame_source(frame)
-    return _registered_preview(frame, should_cancel, captured_only, edge)
+    return _registered_preview(frame, should_cancel, captured_only, edge, source_capture)
 
 
-def _registered_preview(frame, should_cancel, captured_only, edge):
+def _registered_preview(frame, should_cancel, captured_only, edge, source_capture):
     if should_cancel is not None and should_cancel():
         raise InterruptedError('Registration preview cancelled')
     if not isinstance(frame, ProcessedFrame):
-        if isinstance(frame, SourceFrame) and captured_only and frame.preview is None:
-            return None
-        image = ensure_preview(frame, should_cancel=should_cancel)
-        if isinstance(frame, SourceFrame) and not frame.preview_is_available:
-            return None
+        if isinstance(frame, SourceFrame) and source_capture is not None:
+            image, is_display = source_capture
+        else:
+            if isinstance(frame, SourceFrame) and captured_only and frame.preview is None:
+                return None
+            image = ensure_preview(frame, should_cancel=should_cancel)
+            if isinstance(frame, SourceFrame) and not frame.preview_is_available:
+                return None
+            is_display = bool(getattr(frame, 'preview_is_display', False))
         if image is None or not image.size:
             return None
-        return _small(image, edge), bool(getattr(frame, 'preview_is_display', False))
+        return _small(image, edge), is_display
 
     kind, operation = _operation(frame)
     if kind is None:
@@ -80,7 +89,7 @@ def _registered_preview(frame, should_cancel, captured_only, edge):
     # a tight ROI). Point operations and snapshots can use the final size.
     geometry = kind in ('alignment', 'perspective', 'crop')
     source = _registered_preview(frame.source, should_cancel, captured_only,
-                                 PREVIEW_EDGE if geometry else edge)
+                                 PREVIEW_EDGE if geometry else edge, source_capture)
     # Normalization only changes the numeric range for fusion. Keep native
     # preview codes so display conversion (including linear RAW) uses its
     # original range. Exposure replay scales either representation equally.

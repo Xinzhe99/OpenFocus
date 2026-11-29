@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushBut
 
 from locales import trans
 from ui.context_help import register_help_target
+from utils.file_modes import apply_destination_mode
 
 
 class _MissingDataExportWorker(QThread):
@@ -70,6 +71,8 @@ class _MissingDataExportWorker(QThread):
                             os.replace(record["target"], record["backup"])
                             record["moved"] = True
                     for record in records:
+                        reference = record["backup"] if record["moved"] else record["target"]
+                        apply_destination_mode(record["temporary"], reference)
                         os.replace(record["temporary"], record["target"])
                         record["published"] = True
                 except Exception as exc:
