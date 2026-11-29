@@ -1028,11 +1028,17 @@ class CompareDialog(QDialog):
         if spec.sort_frames and ctx_sort != self._shared['sort_mode']:
             return None
         if ctx_exp:
-            reference = self._shared.get('exposure_reference_index')
-            if reference is None:
-                reference = len(self._source_indices) - 1 if spec.sort_frames and ctx_sort == 'desc' else 0
-            if (details_options.get('exposure_reference_index') != reference
-                    or details_options.get('exposure_match_rgb', False) != self._shared['exposure_match_rgb']):
+            last_index = len(self._source_indices) - 1
+            first = last_index if spec.sort_frames and ctx_sort == 'desc' else 0
+            reference = self._shared['exposure_reference_index']
+            # Older results lack an explicit reference. Derive their input
+            # index from the exposure rule at the time they were produced.
+            legacy = first if method in ('openfocus_a', 'openfocus_b', 'openfocus_c') else last_index - first
+            saved_reference = details_options.get(
+                'exposure_reference_index', options.get('exposure_reference_index', legacy))
+            saved_rgb = details_options.get('exposure_match_rgb', options.get('exposure_match_rgb', False))
+            if ((first if saved_reference is None else saved_reference) != (first if reference is None else reference)
+                    or saved_rgb != self._shared['exposure_match_rgb']):
                 return None
         saved = options.get('fusion_parameters')
         if saved is None and context.fusion_details is not None:
