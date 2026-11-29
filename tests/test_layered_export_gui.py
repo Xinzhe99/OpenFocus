@@ -11,8 +11,7 @@ from controllers.export_manager import ExportManager, LayeredTiffWorker
 from controllers.output_manager import OutputRecord
 from core.render_context import RenderContext, SourceFrame
 
-_SAVE_FILTERS = ('PNG 8/16-bit (*.png);;TIFF 8/16-bit (*.tif *.tiff);;'
-                 'Layered TIFF (*.tif *.tiff)')
+_SAVE_FILTERS = 'PNG 8/16-bit (*.png);;TIFF 8/16-bit (*.tif *.tiff);;{}'
 
 pytestmark = pytest.mark.usefixtures('isolated_clipboard')
 
@@ -255,7 +254,8 @@ def test_save_as_layered_tiff_keeps_source_layers(qapp, monkeypatch, tmp_path):
     assert not int(layers[0].flags) & 2 and int(layers[1].flags) & 2
     # A layered save that succeeds becomes the next Save dialog's default.
     from utils.settings_store import image_save_filter
-    assert image_save_filter(_SAVE_FILTERS) == trans.t('layered_tiff_filter')
+    layered_filter = trans.t('layered_tiff_filter')
+    assert image_save_filter(_SAVE_FILTERS.format(layered_filter)) == layered_filter
     window.close()
 
 
@@ -459,5 +459,6 @@ def test_failed_layered_tiff_save_leaves_plain_tiff_as_default(qapp, monkeypatch
     window.output_manager.save_output_image_as(item)
     _wait_for_export(qapp, lambda: window.export_manager.layered_worker)
     assert errors and not record.exported
-    assert image_save_filter(_SAVE_FILTERS) == 'TIFF 8/16-bit (*.tif *.tiff)'
+    filters = _SAVE_FILTERS.format(trans.t('layered_tiff_filter'))
+    assert image_save_filter(filters) == 'TIFF 8/16-bit (*.tif *.tiff)'
     window.close()
