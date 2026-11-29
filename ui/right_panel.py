@@ -185,7 +185,7 @@ class ElidingButton(QPushButton):
             super().setToolTip(target)
 
     def _refresh_display(self) -> None:
-        displayed = _elide_to_width(self, self._full_text)
+        displayed = _elide_to_width(self, self._full_text) if self.isVisible() else self._full_text
         if displayed != self._elided_text:
             self._elided_text = displayed
             self.update()
@@ -692,7 +692,7 @@ def _fill_combo(combo: QComboBox, items) -> None:
                               Qt.ItemDataRole.ToolTipRole)
 
 
-def create_right_panel() -> RightPanelComponents:
+def create_right_panel(*, window=None) -> RightPanelComponents:
     right_panel = QFrame()
     right_panel.setObjectName("rightPanel")
     right_panel.setMinimumWidth(280)
@@ -728,7 +728,7 @@ def create_right_panel() -> RightPanelComponents:
     from ui.algorithm_combo import fill_fusion_combo
     combo_fusion = QComboBox()
     fill_fusion_combo(combo_fusion, none_label="radio_no_fusion",
-                      none_hint="radio_no_fusion_hint")
+                      none_hint="radio_no_fusion_hint", window=window)
     label_recommended(combo_fusion, FUSION_DEFAULT)
     idx = combo_fusion.findData(FUSION_DEFAULT)
     combo_fusion.setCurrentIndex(max(0, idx))

@@ -372,7 +372,7 @@ def test_check_updates_shows_current_version_across_languages(qapp):
 
 def test_ai_pack_menu_action_reflects_installed_state(qapp, monkeypatch):
     from core import inference_pack
-    from ui.menus import refresh_ai_pack_action, setup_menus
+    from ui.menus import setup_menus
 
     installed = {"value": False}
     monkeypatch.setattr(
@@ -395,7 +395,9 @@ def test_ai_pack_menu_action_reflects_installed_state(qapp, monkeypatch):
         assert act.isChecked() is False
 
         installed["value"] = True
-        refresh_ai_pack_action(window)
+        menu = window.ui_objs['menu_settings']
+        menu.popup(window.mapToGlobal(window.rect().topLeft()))
+        qapp.processEvents()
         assert act.isChecked() is True
     finally:
         window.close()

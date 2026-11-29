@@ -3,6 +3,8 @@ import os
 import tempfile
 import weakref
 
+from constants import CLI_SUBCOMMANDS
+
 # Two OpenMP runtimes reach this process: Intel MKL (through numpy/scipy from
 # the Anaconda distribution) and torch's own libiomp5md.dll. Whichever loads
 # second aborts the process with "OMP: Error #15 ... already initialized" —
@@ -33,7 +35,7 @@ if __name__ == "__main__":
 # Windowed PyInstaller builds may set Python's streams to None even when a CLI
 # caller supplied inherited handles. Never attach or create a console.
 def _is_cli_invocation(argv):
-    if argv and argv[0] in {"ctl", "gui", "describe", "version"}:
+    if argv and argv[0] in CLI_SUBCOMMANDS:
         return True
     skip_value = False
     for arg in argv:
@@ -123,8 +125,8 @@ if __name__ == "__main__":
     _argv = [arg for arg in sys.argv[1:] if arg != "--restore-session"]
     _restore_flag = len(_argv) != len(sys.argv[1:])
     # A subcommand owns its own flags.
-    from core.cli import SUBCOMMANDS, run_cli
-    if _argv and (_argv[0] in SUBCOMMANDS or _argv[0] in ("--version", "-V", "--describe")):
+    if _argv and (_argv[0] in CLI_SUBCOMMANDS or _argv[0] in ('--version', '-V', '--describe')):
+        from core.cli import run_cli
         sys.exit(run_cli(_argv))
     _ai_runtime_flag = '--ai-runtime' in _argv
     if _ai_runtime_flag:
@@ -140,8 +142,82 @@ if __name__ == "__main__":
         del _argv[_index:_index + 2]
     sys.argv = [sys.argv[0], *_argv]
     if any(arg.startswith("-") for arg in _argv):
+        from core.cli import run_cli
         sys.exit(run_cli(_argv))
 
+
+    from PyQt6.QtWidgets import QMessageBox
+    from core.app import OpenFocusApplication
+
+    app = OpenFocusApplication(sys.argv)
+
+    # Serialize startup as well as forwarding, so concurrent Explorer
+    # activations cannot both create a GUI or remove each other's server.
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+    from PyQt6.QtCore import QLockFile, QThread
+    import hashlib as _hashlib
+    import json as _json
+    import tempfile as _tempfile
+    import time as _time
+    _server_name = os.environ.get("OPENFOCUS_INSTANCE_NAME") or "OpenFocus-single-instance"
+    _lock_name = _hashlib.sha256(_server_name.encode("utf-8")).hexdigest()[:24]
+    # Unix local sockets have a short pathname limit. A shortened name is
+    # insufficient when TMPDIR itself is long, as on isolated macOS sessions.
+    if os.name != 'nt' and len(os.fsencode(os.path.join(_tempfile.gettempdir(), _server_name))) >= 100:
+        _server_name = 'of-' + _lock_name
+        if len(os.fsencode(os.path.join(_tempfile.gettempdir(), _server_name))) >= 100:
+            _socket_key = _hashlib.sha256(os.fsencode(os.path.join(
+                _tempfile.gettempdir(), _server_name))).hexdigest()[:24]
+            _server_name = os.path.join('/tmp', 'of-' + _socket_key)
+    _instance_lock = QLockFile(os.path.join(_tempfile.gettempdir(), "openfocus-" + _lock_name + ".lock"))
+    _instance_lock.setStaleLockTime(0)
+    _deadline = _time.monotonic() + 60
+    _owns_instance = False
+    while True:
+        probe = QLocalSocket()
+        probe.connectToServer(_server_name)
+        if probe.waitForConnected(200):
+            paths = (_shell_paths if _shell_paths is not None else
+                     [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith("-")])
+            payload = {"paths": paths, "explorer": _shell_paths is not None,
+                       "request_path": _shell_request, "ai_runtime": _ai_runtime_flag}
+            wire = (_json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+            sent = probe.write(wire) == len(wire)
+            reply_deadline = _time.monotonic() + 60
+            while sent and not probe.canReadLine():
+                remaining = int((reply_deadline - _time.monotonic()) * 1000)
+                if remaining <= 0 or not probe.waitForReadyRead(remaining):
+                    break
+            accepted = sent and bytes(probe.readLine()) == b"OK\n"
+            probe.disconnectFromServer()
+            if not accepted:
+                detail = ("The running OpenFocus instance did not accept the import. "
+                          "Please try again.")
+                if _shell_request:
+                    detail += " The selection is saved in: " + _shell_request
+                QMessageBox.warning(None, "OpenFocus", detail)
+                sys.exit(1)
+            sys.exit(0)
+        if _owns_instance:
+            break
+        if _instance_lock.tryLock(0):
+            _owns_instance = True
+            continue  # Probe once more while holding the startup lock.
+        if _time.monotonic() >= _deadline:
+            detail = "OpenFocus is still starting. Please try the import again."
+            if _shell_request:
+                detail += " The selection is saved in: " + _shell_request
+            QMessageBox.warning(None, "OpenFocus", detail)
+            sys.exit(1)
+        QThread.msleep(100)
+    QLocalServer.removeServer(_server_name)
+    _single_server = QLocalServer()
+    _single_server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    if not _single_server.listen(_server_name):
+        QMessageBox.warning(None, "OpenFocus", _single_server.errorString())
+        sys.exit(1)
+    app.aboutToQuit.connect(_single_server.close)
+    app.aboutToQuit.connect(_instance_lock.unlock)
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
@@ -162,7 +238,6 @@ from PyQt6.QtGui import QFont, QIcon, QDesktopServices, QDragEnterEvent, QDropEv
 from core import ImageStackLoader
 from core.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
 import cv2
-from ui.styles import GLOBAL_DARK_STYLE
 from locales import trans
 from utils import (
     get_ui_font_family,
@@ -409,6 +484,23 @@ def _apply_font_family(qss: str, ui_font: str, mono_font: str) -> str:
     return qss
 
 
+def _apply_application_appearance(theme, points):
+    from ui.styles import get_theme_style, set_current_theme
+
+    set_current_theme(theme, font_size=points)
+    app = QApplication.instance()
+    if app is not None:
+        if app.styleSheet():
+            app.setStyleSheet("")
+        app.setPalette(app.style().standardPalette())
+        font = QFont()
+        font.setFamilies(list(get_ui_font_families()))
+        font.setPointSize(points)
+        app.setFont(font)
+        app.setStyleSheet(_apply_font_family(get_theme_style(theme, font_size=points),
+                                             get_ui_font_family(), get_monospace_font_family()))
+
+
 def update_manager_for(window) -> UpdateManager:
     """Return (creating on first use) the window's update manager.
 
@@ -444,8 +536,6 @@ class OpenFocus(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        from ui.status_bar import WorkspaceStatusBar
-        self.setStatusBar(WorkspaceStatusBar(self))
 
         # Logging must exist however the class is constructed: the packaged
         # app calls setup_logging() from the __main__ block, but tests,
@@ -543,6 +633,12 @@ class OpenFocus(QMainWindow):
         saved_lang = get_saved_language()
         if saved_lang:
             trans.set_language(saved_lang)
+        from utils.design_tokens import UI_FONT_PRESETS
+        points = UI_FONT_PRESETS.get(self.font_size_mode, self.custom_font_size)
+        _apply_application_appearance(self.ui_theme, points)
+        from ui.status_bar import WorkspaceStatusBar
+        self.setStatusBar(WorkspaceStatusBar(self))
+        self._start_account_load()
         storage_warning = _restore_storage_directory(self)
         from core import scratch_registry
         scratch_registry.sweep_in_background([self.storage_directory] if self.storage_directory else [])
@@ -599,14 +695,13 @@ class OpenFocus(QMainWindow):
         self.current_display_index = -1
         self.current_folder_path = ""
 
-        # Apply the saved theme once the widgets and menu actions exist.
+        # Build the workspace with its final application font and palette.
         with self._restore_scope():
             self.init_ui()
-            self.apply_experimental_features()
-            self.apply_legacy_features()
-            self.apply_theme(self.theme_mode)
+            self.refresh_method_availability()
+            self._apply_appearance(self.ui_theme, application_ready=True)
         QApplication.instance().styleHints().colorSchemeChanged.connect(self._system_theme_changed)
-        self._start_account_load()
+        self._refresh_account_action()
         from ui.activity import install_activity_logging
         install_activity_logging(self)
         self.storage_fallback_notice.connect(self._show_storage_fallback)
@@ -658,6 +753,7 @@ class OpenFocus(QMainWindow):
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
+        self._enable_dark_title_bar(dark=self.ui_theme != "light")
         if self._right_splitter_restored is not None:
             self.right_panel_components.fit_configuration(restored=self._right_splitter_restored)
             self._right_splitter_restored = None
@@ -796,7 +892,7 @@ class OpenFocus(QMainWindow):
         # ---------------------------------------------------------
         # B. 右侧控制面板
         # ---------------------------------------------------------
-        right_panel_components = create_right_panel()
+        right_panel_components = create_right_panel(window=self)
         self.right_panel_components = right_panel_components
         self.right_splitter = right_panel_components.splitter
         self.btn_reset = right_panel_components.btn_reset
@@ -886,6 +982,7 @@ class OpenFocus(QMainWindow):
             combo.currentIndexChanged.connect(
                 lambda *_: self._mark_project_setting_changed())
         self.combo_align.currentIndexChanged.connect(self._remember_alignment_choice)
+        self.combo_fusion.currentIndexChanged.connect(self._maybe_probe_device_kind)
         self.combo_align.activated.connect(self._remember_alignment_choice)
 
         # Brightness options are remembered independently for each method.
@@ -1117,15 +1214,13 @@ class OpenFocus(QMainWindow):
             self.lbl_status_memory.setText(trans.t('status_ram').format('N/A'))
 
         from core.multi_focus_fusion import (OPENCL_FUSION_ALGORITHMS,
-                                             is_ai_fusion_available,
                                              neural_device_kind, openfocus_gpu_available,
                                              openfocus_gpu_name, short_render_device_name)
         from fusion_methods import neural_runtime
         try:
             capability = neural_device_kind()
             opencl = openfocus_gpu_available()
-            if opencl is None or (capability is None and is_ai_fusion_available()):
-                self._probe_device_kind_async()
+            self._maybe_probe_device_kind()
             opencl_name = openfocus_gpu_name() or 'OpenCL'
             method = self.combo_fusion.currentData()
             result = (self.render_manager.last_result
@@ -1606,36 +1701,34 @@ class OpenFocus(QMainWindow):
             if process.state() != process.ProcessState.NotRunning:
                 process.kill()
 
-    def _probe_device_kind_async(self) -> None:
-        """Resolve the neural backend off the UI thread, then poll for it.
-
-        The worker touches no QObject; a window-owned QTimer polls the cache,
-        so closing the window cannot leave a signal aimed at a deleted object.
-        """
-        if (getattr(self, "_shutting_down", False)
-                or getattr(self, "_device_probe_started", False)):
+    def _probe_device_kind_async(self, *, include_neural=True) -> None:
+        """Probe the requested backends off the UI thread."""
+        if getattr(self, "_shutting_down", False):
             return
         import threading
-        from core.multi_focus_fusion import neural_device_kind, openfocus_gpu_available
-        cached = neural_device_kind()
-        if cached is not None and openfocus_gpu_available() is not None:
-            # A previous window/probe already resolved the backend.
-            self._device_probe_started = True
-            self._apply_device_probe_kind(cached)
+        from core.multi_focus_fusion import (is_ai_fusion_available, neural_device_kind,
+                                             openfocus_gpu_available)
+        include_neural = include_neural and is_ai_fusion_available()
+        if getattr(self, '_device_probe_thread', None) is not None:
+            if include_neural:
+                self._device_probe_neural_requested = True
             return
-        self._device_probe_started = True
+        probe_opencl = openfocus_gpu_available() is None
+        probe_neural = include_neural and neural_device_kind() is None
+        if not probe_opencl and not probe_neural:
+            return
+        self._device_probe_neural_requested = False
 
         def worker():
             from core.multi_focus_fusion import (ensure_neural_device_kind,
                                                  ensure_openfocus_gpu_available)
-            try:
+            if probe_opencl:
                 ensure_openfocus_gpu_available()
+            if probe_neural:
                 ensure_neural_device_kind()
-            except Exception:
-                pass
 
-        thread = threading.Thread(target=worker, daemon=True,
-                                  name="neural-device-probe")
+        # Qt objects stay on the main thread. The worker only fills the cache.
+        thread = threading.Thread(target=worker, daemon=True, name='render-device-probe')
         self._device_probe_thread = thread
         thread.start()
 
@@ -1647,21 +1740,25 @@ class OpenFocus(QMainWindow):
             timer.timeout.connect(self._poll_device_probe)
             self._device_probe_timer = timer
         timer.start()
-        self._poll_device_probe()  # cached race: apply without waiting
+        self._poll_device_probe()
 
     def _poll_device_probe(self) -> None:
         """UI-thread poll for the worker's cached backend decision."""
         if getattr(self, "_shutting_down", False):
             return
-        from core.multi_focus_fusion import neural_device_kind, openfocus_gpu_available
-        kind = neural_device_kind()
-        if kind is None or openfocus_gpu_available() is None:
+        from core.multi_focus_fusion import neural_device_kind
+        thread = getattr(self, '_device_probe_thread', None)
+        if thread is None or thread.is_alive():
             return
+        self._device_probe_thread = None
+        kind = neural_device_kind()
         timer = getattr(self, "_device_probe_timer", None)
         if timer is not None:
             timer.stop()
             timer.deleteLater()
             self._device_probe_timer = None
+        if self._device_probe_neural_requested and kind is None:
+            self._probe_device_kind_async()
         self._apply_device_probe_kind(kind)
 
     def _probe_stackmff_availability_async(self) -> None:
@@ -1726,35 +1823,33 @@ class OpenFocus(QMainWindow):
 
     def _maybe_probe_device_kind(self) -> None:
         """Resolve the accelerator only when the selected method uses it."""
-        try:
-            from core.multi_focus_fusion import OPENCL_FUSION_ALGORITHMS
-            code = self.combo_fusion.currentData()
-            if code in OPENCL_FUSION_ALGORITHMS or (code != 'none' and get_fusion(code).neural):
-                self._probe_device_kind_async()
-        except Exception:
-            pass
+        if not getattr(self, 'use_gpu', True) or not self.isVisible():
+            return
+        from core.multi_focus_fusion import (OPENCL_FUSION_ALGORITHMS, neural_device_kind,
+                                             openfocus_gpu_available)
+        method = self.combo_fusion.currentData()
+        if method in OPENCL_FUSION_ALGORITHMS and openfocus_gpu_available() is None:
+            self._probe_device_kind_async(include_neural=False)
+        elif self._ai_method_selected() and neural_device_kind() is None:
+            self._probe_device_kind_async()
 
     def _apply_stackmff_availability(self, available: bool) -> None:
         self._stackmff_available = bool(available)
         self.refresh_method_availability()
-        # The probe is what fills the cached device kind. Without this call the
-        # status bar kept its "GPU: …" placeholder until some unrelated timer
-        # tick happened to run, so a finished probe still looked unfinished.
+        # Refresh the active method's device display after availability changes.
         self._update_dynamic_status()
 
     def _apply_device_probe_kind(self, _kind: str = "N/A") -> None:
         """Apply the background backend result to status and the GPU action."""
         from fusion_methods import neural_runtime
-        from core.multi_focus_fusion import openfocus_gpu_available
-        if (getattr(self, '_gpu_pending_enable', False)
-                and not neural_runtime.is_accelerator(_kind)
-                and not openfocus_gpu_available()):
-            # The user enabled the switch while the answer was unknown and
-            # the probe found nothing. Revert only that speculative request;
-            # an explicit off is never touched here.
-            self.use_gpu = False
-            self.persist_settings()
-        self._gpu_pending_enable = False
+        from core.multi_focus_fusion import is_ai_fusion_available, openfocus_gpu_available
+        opencl = openfocus_gpu_available()
+        if (getattr(self, '_gpu_pending_enable', False) and opencl is not None
+                and (opencl or _kind is not None or not is_ai_fusion_available())):
+            if not opencl and not neural_runtime.is_accelerator(_kind):
+                self.use_gpu = False
+                self.persist_settings()
+            self._gpu_pending_enable = False
         self._update_dynamic_status()
 
     def _refresh_gpu_action(self) -> None:
@@ -4198,6 +4293,21 @@ class OpenFocus(QMainWindow):
 
     def _require_account(self) -> bool:
         """Allow a saved local session, otherwise require an interactive sign-in."""
+        from PyQt6.QtCore import QEventLoop, QTimer
+
+        # The local restore normally completes while the workspace is being
+        # built. Deliver its queued result before creating a sign-in dialog.
+        if getattr(self, '_account_load_job', None) is not None:
+            loop = QEventLoop()
+            timer = QTimer(loop, singleShot=True, interval=75)
+            timer.timeout.connect(loop.quit)
+            self.account_session_loaded.connect(loop.quit)
+            try:
+                timer.start()
+                loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            finally:
+                self.account_session_loaded.disconnect(loop.quit)
+                timer.stop()
         client = getattr(self, '_account_client', None)
         if client is not None and client.is_signed_in():
             return True
@@ -4970,25 +5080,12 @@ class OpenFocus(QMainWindow):
         self._apply_appearance(self.ui_theme)
         self.persist_settings()
 
-    def _apply_appearance(self, theme):
-        from ui.styles import get_theme_style, set_current_theme
-        from utils.design_tokens import UI_FONT_PRESETS
-        points = UI_FONT_PRESETS.get(self.font_size_mode, self.custom_font_size)
-        self.ui_theme = theme
-        set_current_theme(theme, font_size=points)
-        ui_font = get_ui_font_family()
-        mono_font = get_monospace_font_family()
-
-        app = QApplication.instance()
-        if app is not None:
-            app.setStyleSheet("")
-            app.setPalette(app.style().standardPalette())
-            font = QFont()
-            font.setFamilies(list(get_ui_font_families()))
-            font.setPointSize(points)
-            app.setFont(font)
-            app.setStyleSheet(_apply_font_family(get_theme_style(theme, font_size=points),
-                                                 ui_font, mono_font))
+    def _apply_appearance(self, theme, *, application_ready=False):
+        if not application_ready:
+            from utils.design_tokens import UI_FONT_PRESETS
+            points = UI_FONT_PRESETS.get(self.font_size_mode, self.custom_font_size)
+            self.ui_theme = theme
+            _apply_application_appearance(theme, points)
 
         # Refresh widget-specific styles that build on the application sheet.
         banner = getattr(self, "update_banner", None)
@@ -5064,11 +5161,11 @@ class OpenFocus(QMainWindow):
 
     def _enable_dark_title_bar(self, dark: bool = True):
         """Windows: paint the native title bar dark/light to match the theme."""
-        if sys.platform != "win32":
+        if sys.platform != "win32" or self.windowHandle() is None:
             return
         try:
             import ctypes
-            hwnd = int(self.winId())  # forces native handle creation
+            hwnd = int(self.windowHandle().winId())
             value = ctypes.c_int(1 if dark else 0)
             # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE on Win10 20H1+; 19 on older builds
             for attribute in (20, 19):
@@ -5453,13 +5550,10 @@ class OpenFocus(QMainWindow):
                 running.append(review.isRunning())
             running.extend(worker.isRunning() for worker in
                            getattr(source_manager, '_retiring_review_workers', ()))
-        # 深度图对话框关闭后仍在跑的 worker（AI 可达数分钟）也要算数，
-        # 否则退出时模块级集合随解释器清理，QThread 运行中被析构 -> abort
-        try:
-            from dialogs.depthmap import _ORPHAN_WORKERS
-            running.extend(w.isRunning() for w in _ORPHAN_WORKERS)
-        except Exception:
-            pass
+        # An unopened dialog cannot own a depth worker. Avoid loading its
+        # image-processing dependencies just to ask if the desktop is idle.
+        depth_dialog = sys.modules.get('dialogs.depthmap')
+        running.extend(w.isRunning() for w in getattr(depth_dialog, '_ORPHAN_WORKERS', ()))
         return any(running)
 
     def closeEvent(self, event):
@@ -6193,79 +6287,8 @@ class OpenFocus(QMainWindow):
 
 if __name__ == "__main__":
 
-    app = OpenFocusApplication(sys.argv)
-
-    # Serialize startup as well as forwarding, so concurrent Explorer
-    # activations cannot both create a GUI or remove each other's server.
-    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-    from PyQt6.QtCore import QLockFile, QThread
-    import hashlib as _hashlib
-    import json as _json
-    import tempfile as _tempfile
-    import time as _time
-    _server_name = os.environ.get("OPENFOCUS_INSTANCE_NAME") or "OpenFocus-single-instance"
-    _lock_name = _hashlib.sha256(_server_name.encode("utf-8")).hexdigest()[:24]
-    # Unix local sockets have a short pathname limit. A shortened name is
-    # insufficient when TMPDIR itself is long, as on isolated macOS sessions.
-    if os.name != 'nt' and len(os.fsencode(os.path.join(_tempfile.gettempdir(), _server_name))) >= 100:
-        _server_name = 'of-' + _lock_name
-        if len(os.fsencode(os.path.join(_tempfile.gettempdir(), _server_name))) >= 100:
-            _socket_key = _hashlib.sha256(os.fsencode(os.path.join(
-                _tempfile.gettempdir(), _server_name))).hexdigest()[:24]
-            _server_name = os.path.join('/tmp', 'of-' + _socket_key)
-    _instance_lock = QLockFile(os.path.join(_tempfile.gettempdir(), "openfocus-" + _lock_name + ".lock"))
-    _instance_lock.setStaleLockTime(0)
-    _deadline = _time.monotonic() + 60
-    _owns_instance = False
-    while True:
-        probe = QLocalSocket()
-        probe.connectToServer(_server_name)
-        if probe.waitForConnected(200):
-            paths = (_shell_paths if _shell_paths is not None else
-                     [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith("-")])
-            payload = {"paths": paths, "explorer": _shell_paths is not None,
-                       "request_path": _shell_request, "ai_runtime": _ai_runtime_flag}
-            wire = (_json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            sent = probe.write(wire) == len(wire)
-            reply_deadline = _time.monotonic() + 60
-            while sent and not probe.canReadLine():
-                remaining = int((reply_deadline - _time.monotonic()) * 1000)
-                if remaining <= 0 or not probe.waitForReadyRead(remaining):
-                    break
-            accepted = sent and bytes(probe.readLine()) == b"OK\n"
-            probe.disconnectFromServer()
-            if not accepted:
-                detail = ("The running OpenFocus instance did not accept the import. "
-                          "Please try again.")
-                if _shell_request:
-                    detail += " The selection is saved in: " + _shell_request
-                QMessageBox.warning(None, "OpenFocus", detail)
-                sys.exit(1)
-            sys.exit(0)
-        if _owns_instance:
-            break
-        if _instance_lock.tryLock(0):
-            _owns_instance = True
-            continue  # Probe once more while holding the startup lock.
-        if _time.monotonic() >= _deadline:
-            detail = "OpenFocus is still starting. Please try the import again."
-            if _shell_request:
-                detail += " The selection is saved in: " + _shell_request
-            QMessageBox.warning(None, "OpenFocus", detail)
-            sys.exit(1)
-        QThread.msleep(100)
-    QLocalServer.removeServer(_server_name)
-    _single_server = QLocalServer()
-    _single_server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-    if not _single_server.listen(_server_name):
-        QMessageBox.warning(None, "OpenFocus", _single_server.errorString())
-        sys.exit(1)
-    app.aboutToQuit.connect(_single_server.close)
-    app.aboutToQuit.connect(_instance_lock.unlock)
 
     window = OpenFocus()
-    app.set_main_window(window)
-    app.show_tray_icon()
     _log.info("main window ready")
 
     from ui.report_retry import schedule_report_retries, start_failure_capture
@@ -6286,6 +6309,8 @@ if __name__ == "__main__":
         window.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         sys.exit(0)
+    app.set_main_window(window)
+    app.show_tray_icon()
 
     # ---- Local agent control channel ----
     _control_server = None

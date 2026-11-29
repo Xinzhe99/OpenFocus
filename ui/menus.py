@@ -102,7 +102,6 @@ def update_development_actions(window: QMainWindow) -> None:
     update_action = ui_objs.get('menu_check_updates')
     if update_action is not None:
         update_action.setText(format_check_updates_label())
-    refresh_ai_pack_action(window)
 
 
 def _show_support_dialog(window):
@@ -643,7 +642,6 @@ def setup_menus(window: QMainWindow) -> None:
     pack_action.triggered.connect(_open_ai_pack_settings)
     settings_menu.addAction(pack_action)
     window.ui_objs['action_ai_pack'] = pack_action
-    refresh_ai_pack_action(window)
     settings_menu.aboutToShow.connect(lambda: refresh_ai_pack_action(window))
     # Resolve the backend in the background when the user opens Settings.
     # Device probing must never delay menu construction.

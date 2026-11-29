@@ -1,5 +1,6 @@
 APP_VERSION = "2.1.0"
 DISCORD_INVITE_URL = "https://discord.gg/Jamr2SR5"
+CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
 
 
 def app_display_version():

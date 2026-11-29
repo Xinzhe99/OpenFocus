@@ -97,6 +97,7 @@ def apply_method_availability(combo, specs, window, *, alignment=False,
                               ai_available=None, recommended=None):
     """Update labels and disabled explanations without changing the selection."""
     _install_locked_item_hint(combo)
+    model = combo.model()
     for spec in specs:
         index = combo.findData(spec.id)
         if index < 0:
@@ -115,7 +116,7 @@ def apply_method_availability(combo, specs, window, *, alignment=False,
         else:
             reason = fusion_lock_reason(spec, window, ai_available)
         combo.setItemData(index, reason or None, _LOCKED_HINT_ROLE)
-        item = combo.model().item(index)
+        item = model.item(index)
         if item is not None:
             item.setEnabled(not reason)
         hint = trans.t(spec.hint_key) if spec.hint_key else ''

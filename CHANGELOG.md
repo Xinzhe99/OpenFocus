@@ -19,6 +19,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Check only surviving candidate neighborhoods once automatic defect detection
   finds sparse sites. Share those coordinates across frames and repair them in
   batches before alignment.
+- Open the desktop workspace with its configured theme in one pass and reuse
+  the restored local account session without a sign-in dialog. Probe OpenCL
+  for the selected fusion method and defer neural accelerator initialization
+  until a neural method or the GPU settings need it.
 
 ## [2.1.0] - 2026-11-29
 
