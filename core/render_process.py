@@ -662,6 +662,9 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
             if command == 'warmup':
                 import core.openfocus_alignment  # noqa: F401
                 import fusion_methods.openfocus_bc  # noqa: F401
+                from fusion_methods._openfocus_gpu import warm_programs
+                # Build the OpenCL programs here, where no render is waiting.
+                warm_programs()
                 try:
                     connection.send(('idle',))
                 except (EOFError, OSError):

@@ -61,14 +61,29 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the device that ran OpenFocusAlign's warps. Without an admitted OpenCL device,
   a row-mode fusion job lends its idle workers to the warp, as it does for ECC.
 - Decode TIFF pages stored as many LZW, Deflate, ZSTD or PackBits strips in
-  parallel runs of strips instead of one pool task per strip. The decoded
-  samples are the same.
+  parallel runs of strips instead of one pool task per strip. Strips stored
+  back to back are read one run at a time inside those tasks, and in the host
+  byte order each strip decodes straight into its rows. The decoded samples
+  are the same. A source descriptor carries the memory such a page needs from
+  its header, so OpenFocusAlign prepares up to four sources at a time where
+  one fitted before.
 - Hash each source file once per render when it validates aligned frames. The
   digest is reused only while the file keeps its size, write time, identity and
   change time, so a rewrite or replacement that preserves the timestamp is
   still detected.
+- Build the OpenCL programs of OpenFocus B and the deferred Lanczos4 warp
+  while the idle render child warms up, so the first render does not wait
+  for them.
 
 ### Fixed
+- Use the exact OpenCL Lanczos4 warp and the ECC `INTER_AREA` accelerator in
+  desktop releases. Both admitted only the OpenCV 5.0.0 build, while releases
+  resolve OpenCV 4.11.0 on Python 3.12 and ran every warp and reduction on
+  the CPU. Both audited builds now pass; outputs are unchanged pixel for
+  pixel.
+- Decode a TIFF page whose compressed strips are stored out of strip order
+  with every row in place. The parallel strip decoder placed them in file
+  order.
 - Reuse ECC registration when changing fusion methods with compatible alignment
   settings and automatic defect repair. Render details report preparation,
   registration, deferred warps, fusion, finalization and dispatch/display time.

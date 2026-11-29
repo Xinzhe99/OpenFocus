@@ -939,6 +939,8 @@ class SourceFrame:
     _rgb_tiff_generation: tuple | None = None
     _jpeg_components: int = 0
     _jpeg_single_scan: bool = False
+    # Compressed bytes of a TIFF page the parallel strip decoder reads.
+    _tiff_strip_bytes: int = 0
 
     def __post_init__(self):
         path = _source_lifetime_key(self.path)
@@ -2084,6 +2086,13 @@ def frame_resolution_bytes(frame, *, metadata_only=False):
     if isinstance(frame, SourceFrame):
         if frame._rgb_tiff_offset is not None:
             return frame.nbytes
+        if (frame._tiff_strip_bytes and frame.scale == 1.0 and not frame.transforms
+                and frame.orientation == 1 and frame.linear_metadata is None):
+            from core.image_loader import TIFF_STRIP_DECODE_MARGIN_BYTES
+
+            # The parallel strip decoder holds the page, the strips in flight
+            # and the compressed runs being read.
+            return 2 * frame.nbytes + frame._tiff_strip_bytes + TIFF_STRIP_DECODE_MARGIN_BYTES
         encoded = frame.fingerprint[0] if metadata_only else os.path.getsize(frame.path)
         if frame.raw_sensor_shape:
             from core.resource_policy import raw_decode_bytes
@@ -2689,7 +2698,7 @@ def _tiff_scan_entries(pages, page_index, header_only, should_cancel):
 def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel,
                metadata_out, px_size_out, profiles_out):
     from core.image_loader import (UnsupportedColorSpace, _safe_exif_bytes, _tiff_page_exif,
-                                   _tiff_page_profile, validate_tiff_page)
+                                   _tiff_page_profile, strip_tiff_page_bytes, validate_tiff_page)
     from utils.image_utils import SourceExifTooLarge
 
     if px_size_out is not None and tif.pages:
@@ -2722,11 +2731,14 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel,
             if preview is None:
                 preview = _tiff_preview(page, should_cancel)
         _check_preview_cancel(should_cancel)
+        strip_bytes = (strip_tiff_page_bytes(page, tif.filehandle.size)
+                       if orientation == 1 and scale == 1.0 else 0)
         frames.append(SourceFrame(path, index, (max(1, int(h * scale)), max(1, int(w * scale)), 3),
                                   np.dtype(page.dtype), store_preview(preview), stamp, scale, orientation,
                                   native_shape=(h, w, 3),
                                   grayscale=page.samplesperpixel in (1, 2) and page.photometric in (0, 1),
-                                  preview_is_available=not isinstance(preview, _UnavailablePreview)))
+                                  preview_is_available=not isinstance(preview, _UnavailablePreview),
+                                  _tiff_strip_bytes=strip_bytes))
         del preview
         if metadata_out is not None or profiles_out is not None:
             try:
