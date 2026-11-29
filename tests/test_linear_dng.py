@@ -198,6 +198,33 @@ def test_develop_keeps_small_images_on_the_calling_thread(monkeypatch, camera_me
                                   _develop_reference(image, camera_metadata))
 
 
+@pytest.mark.parametrize("spare_strips,expected_workers", [(1, 1), (2, 2), (100, 4)])
+def test_develop_workers_fit_the_admitted_budget(monkeypatch, camera_metadata, spare_strips, expected_workers):
+    import concurrent.futures
+    image = np.full((128 * 6, 16, 3), 12000, dtype=np.uint16)
+    strip_bytes = 128 * image.shape[1] * 80
+    requests, pools = [], []
+
+    def admit(required):
+        requests.append(required)
+        # A tight budget returns exactly the request; a comfortable one more.
+        return image.nbytes + strip_bytes * spare_strips
+
+    real_pool = concurrent.futures.ThreadPoolExecutor
+
+    def pool(*args, **kwargs):
+        pools.append(kwargs.get("max_workers"))
+        return real_pool(*args, **kwargs)
+
+    monkeypatch.setattr(linear_dng, "require_memory", admit)
+    monkeypatch.setattr(linear_dng, "_develop_workers", lambda strips: min(4, strips))
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", pool)
+    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata),
+                                  _develop_reference(image, camera_metadata))
+    assert requests == [image.nbytes + strip_bytes]
+    assert pools == ([] if expected_workers == 1 else [expected_workers])
+
+
 @pytest.mark.parametrize("metadata", [
     linear_dng.LinearDNGMetadata(((0, 0, 0),) * 3, (1, 1, 1)),
     linear_dng.LinearDNGMetadata(np.eye(3), (1, 0, 1)),

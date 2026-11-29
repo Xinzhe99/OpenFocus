@@ -557,9 +557,13 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None):
             gain = float(2.0 ** cfg.exposure_ev)
     height = linear_bgr.shape[0]
     strips = range(0, height, _DEVELOP_STRIP_ROWS)
-    workers = _develop_workers(len(strips))
     strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
-    require_memory(linear_bgr.nbytes + strip_bytes * workers)
+    # Admit the serial working set first; add workers only while the returned
+    # budget covers their strips, so a tight budget develops serially instead
+    # of failing.
+    budget = require_memory(linear_bgr.nbytes + strip_bytes)
+    workers = min(_develop_workers(len(strips)),
+                  max(1, (budget - linear_bgr.nbytes) // strip_bytes))
     # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
     scale = (wb * (gain / 65535.0)).astype(np.float32)
