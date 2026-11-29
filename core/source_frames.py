@@ -2643,9 +2643,20 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
                 if is_dng:
                     metadata = _linear_dng_calibration(path)
                 else:
-                    matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
-                    wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
                     make, model = _camera_identity(path, raw)
+                    # rawpy unpacks the whole sensor to read calibration. Reuse
+                    # the matrix learned from an earlier frame of the same
+                    # camera when LibRaw's pre-unpack values match exactly.
+                    from utils import libraw_color
+                    calibration = libraw_color.read_color_calibration(path, (make, model))
+                    matrix = libraw_color.learned_matrix(calibration)
+                    if matrix is not None:
+                        wb = calibration.camera_wb
+                    else:
+                        matrix, wb = raw.rgb_xyz_matrix, raw.camera_whitebalance
+                        libraw_color.learn_matrix(calibration, matrix, wb)
+                    matrix = np.asarray(matrix, dtype=np.float64)[:3, :3]
+                    wb = np.asarray(wb, dtype=np.float64)[:3]
                     metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(wb[1] / wb), make, model)
                 _validate_metadata(metadata)
             _check_preview_cancel(should_cancel)
