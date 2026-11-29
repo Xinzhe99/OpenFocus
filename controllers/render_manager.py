@@ -46,7 +46,7 @@ def _base_frame(method, enabled):
     return "first" if method in ("openfocus_a", "openfocus_b", "openfocus_c") else "last"
 
 
-def _failed_alignment_detail(entries, names, indices):
+def _alignment_detail(entries, names, indices, *, status='failed'):
     reason_keys = {
         'low detector quality': 'alignment_reason_low_quality',
         'motion outside limits': 'alignment_reason_outside_limits',
@@ -62,12 +62,12 @@ def _failed_alignment_detail(entries, names, indices):
     }
     for entry in entries:
         index = entry.get('frame_index')
-        if entry.get('status') != 'failed' or not isinstance(index, int) or not 0 <= index < len(names):
+        if entry.get('status') != status or not isinstance(index, int) or not 0 <= index < len(names):
             continue
         number = indices[index] + 1 if index < len(indices) else index + 1
         description = trans.t('alignment_report_frame').format(
             number=number, name=names[index], method=entry.get('method', ''),
-            status=trans.t('alignment_report_failed'))
+            status=trans.t(f'alignment_report_{status}'))
         reason = entry.get('reason')
         if reason:
             text = trans.t(reason_keys[reason]) if reason in reason_keys else reason
@@ -2618,6 +2618,8 @@ class RenderManager:
             # — makes the next render fuse frames that never came from the
             # images it shows.
             source_stack = context["source"] if context else None
+            adjusted = any(entry.get('status') == 'fallback' or entry.get('scale_limit_relaxed')
+                           for entry in self.alignment_diagnostics[0])
             alignment_matches_ui = (
                 context is not None
                 and not context["preview"]
@@ -2626,6 +2628,7 @@ class RenderManager:
                 and not context.get("stack_outputs")
                 and window.raw_images is context.get("source_ref")
                 and not stack_changed
+                and not adjusted
                 and len(processed_images) == len(context["included"])
             )
             if registration_performed and alignment_matches_ui:
@@ -2690,6 +2693,9 @@ class RenderManager:
                                       if entry.get('status') == 'fallback' and 'frame_index' in entry})
                 if fallback_count:
                     info_lines.append(f"{trans.t('alignment_report_fallback')}: {fallback_count}")
+                    detail = _alignment_detail(*self.alignment_diagnostics, status='fallback')
+                    if detail:
+                        info_lines.insert(0, detail.replace('\n', ' · '))
 
             # Non-blocking completion report: a modal "Completed" box after
             # every render (incl. quick previews) cost a click per iteration
@@ -3209,7 +3215,7 @@ class RenderManager:
         logging.getLogger("openfocus").error("render failed: %s", error_message)
 
         if failed_queue_job is not None:
-            detail = _failed_alignment_detail(*self.alignment_diagnostics) or str(error_message)
+            detail = _alignment_detail(*self.alignment_diagnostics) or str(error_message)
             window.statusBar().showMessage(f"{trans.t('msg_error')}: {detail}", 8000)
             queue = getattr(window, "render_queue", None)
             if queue is not None:
@@ -3218,7 +3224,7 @@ class RenderManager:
 
         if getattr(self, "_render_interactive", True):
             # Source names belong in the local dialog, outside error logging and reporting.
-            error_message = _failed_alignment_detail(*self.alignment_diagnostics) or error_message
+            error_message = _alignment_detail(*self.alignment_diagnostics) or error_message
             show_message_box(
                 window,
                 trans.t("msg_error"),

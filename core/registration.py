@@ -2138,6 +2138,25 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
 
 
 
+def _can_relax_ecc_scale(pair_inverse, composed, shape, center):
+    # Up to the widest configurable scale limit. Keep at least a fifth of the
+    # original canvas in common and reject projective poles inside that canvas.
+    if validate_transform_bounds(pair_inverse, shape, max_scale_change=1.0, center=center):
+        return False
+    try:
+        inverse = np.linalg.inv(composed)
+    except np.linalg.LinAlgError:
+        return False
+    if not np.all(np.isfinite(inverse)) or abs(inverse[2, 2]) < 1e-12:
+        return False
+    h, w = shape
+    px, py = inverse[2, :2] / inverse[2, 2]
+    if min(1 + px * w, 1 + py * h, 1 + px * w + py * h) <= 1e-6:
+        return False
+    top, bottom, left, right = _compute_valid_region_from_transforms((inverse,), shape, margin=0)
+    return bottom > top and right > left and (bottom - top) * (right - left) >= h * w * 0.20
+
+
 def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscale_width=1000,
                     thread_count: int = 4, should_cancel=None, use_gpu: bool = False,
                     failure_policy='continue', *, defer_warps=False, plan_callback=None,
@@ -2145,7 +2164,7 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                     progress_callback=None, alignment_roi=None,
                     max_shift_x_ratio=None, max_shift_y_ratio=None,
                     max_rotation_deg=None, max_scale_change=None,
-                    auto_crop=True, interpolation='lanczos'):
+                    auto_crop=True, interpolation='lanczos', recovery_report=None):
     """
     基于 ECC (增强相关系数) 的高精度图像栈对齐算法
     适用于：显微摄影、微距摄影中伴随呼吸效应的图像栈
@@ -2351,8 +2370,10 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                     None,
                     1
                 )
-            if failure_policy == 'fail' and (cc is None or not np.isfinite(cc)):
-                raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge')
+            if warp_matrix is None or cc is None or not np.isfinite(cc):
+                if failure_policy == 'fail':
+                    raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge')
+                return None, None
 
             # 尺度还原
             if warp_mode == cv2.MOTION_HOMOGRAPHY:
@@ -2367,14 +2388,11 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 warp_matrix = conjugate_roi_matrix(warp_matrix, roi[0], roi[1])
         except cv2.error as exc:
             _check_cancel(should_cancel)
+            if recovery_report is not None and exc.code not in (None, cv2.Error.StsNoConv):
+                raise
             if failure_policy == 'fail':
                 raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge') from exc
-            cc = None
-            print(f"Warning: ECC failed to converge at frame {idx}. Assuming no motion.")
-            if warp_mode == cv2.MOTION_HOMOGRAPHY:
-                warp_matrix = np.eye(3, dtype=np.float32)
-            else:
-                warp_matrix = np.eye(2, 3, dtype=np.float32)
+            return None, None
         result = warp_matrix, cc
         if recent_pairs is not None and cc is not None and np.isfinite(cc):
             with recent_pairs_lock:
@@ -2430,9 +2448,9 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
     trajectory_failed = False
     for idx, (warp_matrix, cc) in enumerate(pair_transforms, start=1):
         _check_cancel(should_cancel)
-        # Validate per-pair transform against configured geometric limits.
-        bound_reason = None
-        if cc is not None:
+        bound_reason = 'ECC failed to converge' if cc is None else None
+        scale_relaxed = False
+        if bound_reason is None:
             if warp_mode == cv2.MOTION_AFFINE:
                 local_3x3 = np.vstack([warp_matrix, np.array([[0, 0, 1]], dtype=np.float32)])
             else:
@@ -2452,37 +2470,38 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 )
                 if pair_inv is not None else 'motion outside limits'
             )
-            if bound_reason is not None:
-                if failure_policy == 'fail':
-                    raise RejectedAlignmentFrame('ECC', idx, bound_reason)
-                print(f"Warning: ECC frame {idx} rejected ({bound_reason}). Assuming no motion.")
-                cc = None
-                warp_matrix = (np.eye(3, dtype=np.float32) if warp_mode == cv2.MOTION_HOMOGRAPHY
-                               else np.eye(2, 3, dtype=np.float32))
-        # 矩阵累积：warp_matrix maps frame k-1 -> frame k, so the map
-        # frame0 -> frame_k is Wk @ ... @ W1 — compose on the LEFT.
-        # (The old right-side product W1 @ W2 @ ... left frame 3+ misaligned
-        # for any rotation/scale; pure translations commute and hid it.)
-        if warp_mode == cv2.MOTION_AFFINE:
-            row = np.array([[0, 0, 1]], dtype=np.float32)
-            H_local_3x3 = np.vstack([warp_matrix, row])
-            H_global = np.matmul(H_local_3x3, H_global)
+            if (recovery_report is not None and bound_reason == 'scale change outside limits'
+                    and max_scale_change > 0 and cc >= 0.65):
+                if _can_relax_ecc_scale(pair_inv, local_3x3 @ H_global, (h_orig, w_orig), roi_center):
+                    scale_relaxed = True
+                    bound_reason = None
+        if bound_reason is not None:
+            if failure_policy == 'fail':
+                raise RejectedAlignmentFrame('ECC', idx, bound_reason)
+            print(f"Warning: ECC frame {idx + 1} fell back ({bound_reason}). Assuming no motion.")
+            H_inv = H_matrices[-1]
         else:
-            H_global = np.matmul(warp_matrix, H_global)
+            # The local matrix maps the previous frame to this frame. Compose on the left.
+            H_global = local_3x3 @ H_global
+            H_inv = np.linalg.inv(H_global)
+        H_matrices.append(H_inv)
 
-        # 记录变换矩阵（使用逆矩阵）
-        H_inv = np.linalg.inv(H_global)
-        H_matrices.append(H_inv.copy())
-        reason = (bound_reason if bound_reason is not None else
-                  'ECC failed to converge' if cc is None else
-                  'reference alignment fell back' if trajectory_failed else None)
-        trajectory_failed = trajectory_failed or cc is None
+        reason = bound_reason or ('reference alignment fell back' if trajectory_failed else None)
+        trajectory_failed = trajectory_failed or bound_reason is not None
+        status = 'fallback' if reason else 'aligned'
         details = {'reference_index': idx - 1, 'transform': H_inv}
-        if cc is not None:
+        if cc is not None and bound_reason is None:
             details['quality'] = float(cc)
         if reason is not None:
             details['reason'] = reason
-        _report_alignment(idx, 'ecc', 'fallback' if reason else 'aligned', **details)
+        if scale_relaxed:
+            details['scale_limit_relaxed'] = True
+        _report_alignment(idx, 'ecc', status, **details)
+        if recovery_report is not None and (bound_reason is not None or scale_relaxed):
+            recovery_report.append({'frame_index': idx, 'method': 'ecc', 'status': status,
+                                    **{key: value for key, value in details.items() if key != 'transform'}})
+            log_action('registration.ecc_recovery', frame_number=idx + 1,
+                       scale_limit_relaxed=scale_relaxed, reason=bound_reason, quality=cc)
 
     # --- 5. 并行应用变换与裁切 ---
     # print("  - Step 3/3: Warping and saving concurrently...")
@@ -2764,7 +2783,7 @@ class ImageRegistration:
                  use_gpu=False, parameters=None, *, defer_warps=False, accelerate_ecc=True,
                  alignment_roi=None, max_shift_x_ratio=None, max_shift_y_ratio=None,
                  max_rotation_deg=None, max_scale_change=None, auto_crop=None,
-                 interpolation=None):
+                 interpolation=None, recover_ecc=False):
         from core.algorithms import (alignment_steps, registration_parameter_specs,
                                      resolve_registration_parameters)
         self.method = method
@@ -2827,6 +2846,7 @@ class ImageRegistration:
         # preference admits only pixel-equivalent OpenCL resize and warp work.
         self.accelerate_ecc = bool(accelerate_ecc)
         self.defer_warps = bool(defer_warps)
+        self.ecc_recovery_report = [] if recover_ecc else None
         self.alignment_plan = None
         self._perspective_stages = []
         self._dispatch = []
@@ -2866,6 +2886,8 @@ class ImageRegistration:
             from core.source_frames import SOURCE_CACHE
             SOURCE_CACHE.adapt_to_memory()
             self.alignment_plan = None
+            if self.ecc_recovery_report is not None:
+                self.ecc_recovery_report.clear()
             self._perspective_stages = []
             self._dispatch.clear()
             if self.steps == ('openfocus',):
@@ -3108,14 +3130,16 @@ class ImageRegistration:
                 return _align_ecc_impl(
                     input_source, output_path, downscale_width=self.downscale_width,
                     thread_count=thread_count, should_cancel=should_cancel, use_gpu=self.use_gpu,
-                    failure_policy=failure_policy, defer_warps=self.defer_warps,
+                    failure_policy='continue' if self.ecc_recovery_report is not None else failure_policy,
+                    defer_warps=self.defer_warps,
                     plan_callback=self._perspective_stages.append, accelerate_ecc=self.accelerate_ecc,
                     stage_budget=stage_budget, dispatch_callback=self._record_dispatch,
                     progress_callback=progress_callback,
                     alignment_roi=roi,
                     max_shift_x_ratio=max_shift_x_ratio, max_shift_y_ratio=max_shift_y_ratio,
                     max_rotation_deg=max_rotation_deg, max_scale_change=max_scale_change,
-                    auto_crop=auto_crop, interpolation=interpolation)
+                    auto_crop=auto_crop, interpolation=interpolation,
+                    recovery_report=self.ecc_recovery_report)
         except RejectedAlignmentFrame as error:
             # Pair estimation may run on a pool thread. Record it in the caller's report.
             _report_alignment(error.frame_index, 'ecc', 'failed', reason=error.reason,

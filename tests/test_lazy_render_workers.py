@@ -37,15 +37,16 @@ def _capture(worker):
     return results, errors
 
 
-@pytest.mark.parametrize('alignment,reason', [
-    ('homography', 'insufficient features'), ('both', 'insufficient features'),
-    ('ecc', 'ECC failed to converge'), ('openfocus', 'at least two pixels'),
+@pytest.mark.parametrize('alignment,reason,need_fusion', [
+    ('homography', 'insufficient features', True), ('both', 'insufficient features', True),
+    ('ecc', 'ECC failed to converge', False), ('openfocus', 'at least two pixels', True),
 ])
-def test_desktop_render_rejects_frame_before_fusion(alignment, reason):
+def test_desktop_render_reports_strict_alignment_rejections(alignment, reason, need_fusion):
     shape = (1, 8, 3) if alignment == 'openfocus' else (40, 40, 3)
     images = [np.full(shape, value, np.uint8) for value in (0, 230)]
-    worker = workers.RenderWorker(images, algorithm='guided_filter', alignment=alignment,
-        registration_parameters={'failure_policy': 'continue'}, thread_count=1, use_gpu=False)
+    worker = workers.RenderWorker(images, algorithm='guided_filter' if need_fusion else None,
+        alignment=alignment, need_fusion=need_fusion, registration_parameters={'failure_policy': 'continue'},
+        thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
     stages = []
     worker.stage_signal.connect(stages.append)
@@ -54,6 +55,57 @@ def test_desktop_render_rejects_frame_before_fusion(alignment, reason):
     assert 'frame 2' in errors[0] and reason in errors[0]
     assert worker.alignment_report[-1]['frame_index'] == 1
     assert 'fuse' not in stages
+
+
+@pytest.mark.parametrize('scale,quality,limit,relaxed', [
+    (1.4, 0.98, 0.15, True),
+    (1.4, 0.28, 0.15, False),
+    (1.4, 0.98, 0.0, False),
+    (4.0, 0.98, 0.15, False),
+])
+def test_desktop_ecc_recovers_from_scale_limits_and_keeps_frames(scale, quality, limit, relaxed, monkeypatch):
+    base = np.random.default_rng(51).integers(20, 180, (48, 64, 3), dtype=np.uint8)
+    height, width = base.shape[:2]
+    affine = cv2.getRotationMatrix2D((width / 2, height / 2), 0, scale)
+    changed = cv2.warpAffine(base, affine, (width, height), borderMode=cv2.BORDER_REFLECT101)
+    warp = np.vstack((affine, (0, 0, 1))).astype(np.float32)
+    monkeypatch.setattr(cv2, 'findTransformECC', lambda *_args: (quality, warp.copy()))
+    worker = workers.RenderWorker([base, changed], algorithm='guided_filter', alignment='ecc',
+        registration_parameters={'max_scale_change': limit, 'auto_crop': False},
+        thread_count=1, use_gpu=False)
+    results, errors = _capture(worker)
+    worker.run()
+    assert errors == []
+    (aligned, result, *_), = results
+    assert len(aligned) == 2 and result.shape == base.shape
+    entry, = worker.alignment_report
+    assert entry['frame_index'] == 1
+    if relaxed:
+        assert entry['status'] == 'aligned' and entry['scale_limit_relaxed']
+        expected = cv2.warpPerspective(changed, np.linalg.inv(warp), (width, height),
+                                       flags=cv2.INTER_LANCZOS4)
+    else:
+        assert entry['status'] == 'fallback' and entry['reason'] == 'scale change outside limits'
+        expected = changed
+    np.testing.assert_array_equal(source_frames.resolve_frame(aligned[1]), expected)
+
+
+def test_desktop_ecc_can_fuse_after_nonconvergence(monkeypatch):
+    images = [np.full((40, 56, 3), value, np.uint8) for value in (40, 220)]
+
+    def fail(*_args):
+        raise cv2.error('no convergence')
+
+    monkeypatch.setattr(cv2, 'findTransformECC', fail)
+    worker = workers.RenderWorker(images, algorithm='guided_filter', alignment='ecc',
+        registration_parameters={'auto_crop': False}, thread_count=1, use_gpu=False)
+    results, errors = _capture(worker)
+    worker.run()
+    assert errors == []
+    (aligned, result, *_), = results
+    assert len(aligned) == 2 and result.shape == images[0].shape
+    assert worker.alignment_report[0]['reason'] == 'ECC failed to converge'
+    np.testing.assert_array_equal(source_frames.resolve_frame(aligned[1]), images[1])
 
 
 @pytest.mark.parametrize('collect_report', [False, True])

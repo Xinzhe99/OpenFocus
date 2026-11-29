@@ -13,6 +13,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reduced sensor decode (about 0.6 s per 20 MP frame) ran.
 
 ### Fixed
+- Relax the ECC scale limit during desktop fusion when a larger transform has
+  strong correlation and enough overlap. If ECC cannot use a transform, keep
+  the frame and finish fusion with the previous transform. The output details
+  identify the fallback.
 - Keep a finished progress dialog from reappearing four seconds later during
   an output drag, where it blocked all input and could not be closed.
 - Ignore results dragged from the output list and dropped back on the main
