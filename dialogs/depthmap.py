@@ -14,6 +14,7 @@ from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, QThread, Qt, QT
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from utils.design_tokens import SPACE, palette
 from utils.file_dialogs import FileDialog
+from utils.file_modes import apply_destination_mode
 from PyQt6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -540,6 +541,7 @@ class DepthProductExportWorker(QThread):
                     self.failed.emit("cancelled")
                     return
                 protect_sources((self.path,), self.source_paths)
+                apply_destination_mode(part, self.path)
                 os.replace(part, self.path)
                 part = None
                 self.ok.emit({"files": [self.path]})
