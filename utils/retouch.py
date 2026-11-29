@@ -22,6 +22,9 @@ import numpy as np
 
 from core.render_context import RenderContext, SourceFrame
 
+# auto_background(): read the focus direction from the source files.
+_FROM_SOURCES = object()
+
 
 _NAVIGATION_PREVIEW_BYTES = 64 * 1024 * 1024
 _STRIP_EDGE = 64
@@ -1200,7 +1203,7 @@ class RetouchDocument:
             for frame in self.frames)
 
     def _compute_background(self, stacked, preset, clean, keep_soft_parts,
-                            cancelled, progress, use_gpu):
+                            cancelled, progress, use_gpu, near_end=None):
         from core.background_fill import replace_background
         from core.resource_policy import heavy_job
 
@@ -1214,14 +1217,31 @@ class RetouchDocument:
             return replace_background(
                 [frame.image for frame in self.frames], stacked, preset=preset,
                 aligned=[frame.aligned for frame in self.frames], clean=clean,
-                keep_soft_parts=keep_soft_parts,
+                keep_soft_parts=keep_soft_parts, near_end=near_end,
                 composite_onto=None if stacked is self.base and not self.is_dirty else self.working,
                 cancelled=cancelled, progress=analyse if progress is not None else None,
                 use_gpu=use_gpu)
 
+    def _focus_near_end(self) -> Optional[int]:
+        """The nearest-focus end of the frames from their sources' EXIF focus
+        steps, or None when the sources are not all known and readable."""
+        import os
+
+        paths = tuple(getattr(self.context, "source_paths", ()) or ())
+        if len(paths) != len(self.frames) or not all(paths):
+            return None
+        # The paths must be these frames, in this order.
+        if any(os.path.basename(path) != frame.name for path, frame in zip(paths, self.frames)):
+            return None
+        from core.focus_order import focus_near_end
+        try:
+            return focus_near_end(paths)
+        except Exception:
+            return None
+
     def auto_background(self, preset: str = "auto", clean: bool = True,
                         cancelled=None, progress=None, keep_soft_parts: bool = False,
-                        *, use_gpu: bool = True) -> str:
+                        *, use_gpu: bool = True, near_end=_FROM_SOURCES) -> str:
         """Replace the background of the current result with one source
         frame (see core.background_fill) as one history transaction.
 
@@ -1231,6 +1251,11 @@ class RetouchDocument:
         "empty" (nothing to replace, e.g. a ground-level scene), "cancelled", "busy",
         "unsupported", "oversize" or "record_limit".  Input problems raise
         `core.background_fill.BackgroundFillError`.
+
+        `near_end` (the nearest-focus end of the frames) is read from the
+        sources' focus metadata by default; a checkpoint replay passes the
+        value recorded with the edit so the result does not depend on the
+        source files still being readable.
         """
         from core.background_fill import BackgroundFillCancelled
         from core.registration import RegistrationCancelled   # heavy_job's cancel
@@ -1244,9 +1269,11 @@ class RetouchDocument:
         stacked = self.stacked_image
         if stacked is None or stacked.shape != self.working.shape:
             stacked = self.base
+        if near_end is _FROM_SOURCES:
+            near_end = self._focus_near_end()
         try:
             result = self._compute_background(stacked, preset, clean, keep_soft_parts,
-                                              cancelled, progress, use_gpu)
+                                              cancelled, progress, use_gpu, near_end)
         except (BackgroundFillCancelled, RegistrationCancelled):
             return "cancelled"
         if progress is not None:
@@ -1291,6 +1318,8 @@ class RetouchDocument:
                          "clean": bool(clean)}
             if keep_soft_parts:
                 operation["keep_soft_parts"] = True
+            if near_end is not None:
+                operation["near_end"] = int(near_end)
             operation["from_stacked" if stacked is self.stacked_image else "from_base"] = True
             fill = dataclasses.replace(result, image=None)
             status = self._commit_stroke_operation(operation, cancelled=cancelled, fill=fill)

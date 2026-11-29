@@ -179,6 +179,64 @@ def _order(positions: Sequence[FocusPosition]) -> Tuple[Optional[List[str]], str
     return [p.path for p in ordered], ""
 
 
+def _positions(paths: Sequence[str]) -> List[FocusPosition]:
+    om = [read_om_system_focus(p) for p in paths]
+    if all(p is not None for p in om):
+        return om
+    found = _read_with_exiftool(paths)
+    return found if len(found) == len(paths) else []
+
+
+def focus_near_end(paths: Sequence[str]) -> Optional[int]:
+    """Which end of `paths`, in the given order, holds the nearest focus: 0,
+    len(paths) - 1, or None when EXIF focus steps cannot tell.
+
+    The frames need not be strictly ordered (an OM SYSTEM burst's mid-depth
+    first shot stays where it is): the steps only have to run clearly from
+    one end to the other (rank correlation with the position of at least
+    0.8 in size)."""
+    paths = list(paths)
+    count = len(paths)
+    if count < 2 or not all(paths):
+        return None
+    positions = _positions(paths)
+    if not positions or not all(p.step is not None for p in positions):
+        return None
+    if len({p.step for p in positions}) < 2:
+        return None
+    descending = _steps_descend_toward_far(positions)
+    if descending is None:
+        return None
+    # Nearness rank of every frame (ties share their mean rank).
+    nearness = [p.step if descending else -p.step for p in positions]
+    order = sorted(range(count), key=lambda i: nearness[i])
+    rank = [0.0] * count
+    start = 0
+    while start < count:
+        stop = start
+        while stop + 1 < count and nearness[order[stop + 1]] == nearness[order[start]]:
+            stop += 1
+        for k in range(start, stop + 1):
+            rank[order[k]] = (start + stop) / 2.0
+        start = stop + 1
+    mean = (count - 1) / 2.0
+    cov = sum((i - mean) * (rank[i] - mean) for i in range(count))
+    var_i = sum((i - mean) ** 2 for i in range(count))
+    var_r = sum((r - mean) ** 2 for r in rank)
+    if var_r == 0:
+        return None
+    correlation = cov / math.sqrt(var_i * var_r)
+    if abs(correlation) < 0.8:
+        return None
+    # Rank grows with nearness: a negative correlation puts the near end first.
+    end = 0 if correlation < 0 else count - 1
+    # The end frame itself must be (nearly) the nearest: callers compare
+    # against it, and a mid-depth first shot left in name order is not.
+    if rank[end] < count - 2:
+        return None
+    return end
+
+
 def order_by_focus(paths: Sequence[str]) -> Tuple[List[str], Optional[str]]:
     """Return `paths` near-to-far when EXIF focus steps allow it, with a short
     description of the evidence; otherwise `paths` unchanged and None."""

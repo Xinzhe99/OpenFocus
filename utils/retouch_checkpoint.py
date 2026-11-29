@@ -422,7 +422,8 @@ def _replay_background(replay, operation, cancelled, expected_status):
     try:
         status = replay.auto_background(
             operation['preset'], operation['clean'], cancelled,
-            keep_soft_parts=operation.get('keep_soft_parts', False))
+            keep_soft_parts=operation.get('keep_soft_parts', False),
+            near_end=operation.get('near_end'))
     finally:
         replay.stacked_image = stacked
     if status == 'cancelled':
@@ -694,6 +695,8 @@ def _validate_background_operation(operation):
             or operation.get('preset') not in ('auto', 'soft', 'sharp')
             or type(operation.get('clean')) is not bool
             or type(operation.get('keep_soft_parts', False)) is not bool
+            or not (operation.get('near_end') is None
+                    or (type(operation.get('near_end')) is int and operation['near_end'] >= 0))
             or type(operation.get('from_base', False)) is not bool
             or type(operation.get('from_stacked', False)) is not bool
             or (operation.get('from_base') and operation.get('from_stacked'))):
