@@ -130,6 +130,8 @@ _PERSISTED_FIELDS = {
     "watermark_output_enabled": ("export/watermark_output", True, "bool"),
     "base_frame_correct": ("fusion/base_frame_correct", False, "bool"),
     "exposure_match": ("fusion/exposure_match", True, "bool"),
+    "exposure_match_rgb": ("fusion/exposure_match_rgb", False, "bool"),
+    "auto_defect_repair": ("fusion/auto_defect_repair", False, "bool"),
     "stack_reverse_order": ("fusion/stack_reverse_order", False, "bool"),
     "sharpen_output": ("fusion/sharpen_output", False, "bool"),
     "sharpen_strength": ("fusion/sharpen_strength", DEFAULT_SHARPEN_STRENGTH, "sharpen_strength"),

@@ -459,7 +459,7 @@ B usa um mapa de profundidade (raio 8, suavização 4, feather 3). C usa uma pir
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-Na interface, a igualação de exposição fica ativada por padrão em A/B/C e usa o primeiro quadro processado; nos demais métodos fica desativada por padrão e usa o último. As escolhas salvas explicitamente são preservadas; quando A/B/C está ativado, usa-se o primeiro. A correção de deriva de brilho permanece desativada por padrão. Redefinir restaura os padrões de cada método. Na CLI fica ativada por padrão para todos os métodos; `--no-exposure-match` desativa.
+A igualação de exposição usa por padrão o primeiro quadro processado em todos os métodos. Clique com o botão direito na prévia de origem para escolher outro quadro de referência. As configurações salvas são mantidas. A correção de deriva de brilho permanece desativada por padrão. Na CLI, `--no-exposure-match` desativa a igualação.
 
 O registro padrão para A/B/C continua sendo ECC mesmo com os recursos experimentais ativados. Para usar o alinhamento OpenFocus, selecione-o explicitamente. Seus valores padrão são deslocamento de 0,03 e ampliação de 5%.
 
@@ -898,7 +898,7 @@ Por exemplo, adicione `--align openfocus --alignment-report alignment.json` a um
 | `--align-param KEY=JSON_VALUE` | Define qualquer parâmetro de registro; repetível |
 | `--align-shift-limit` | Domínio de busca do deslocamento como fração do tamanho do quadro (0,03 por padrão); o deslocamento acumulado pode ser maior. |
 | `--alignment-report PATH` | Salva os resultados de alinhamento por quadro como JSON para uma renderização única não agrupada com alinhamento ativo; lote e grupos não são suportados |
-| `--exposure-match` | Na CLI fica ativada por padrão para todos os métodos; A/B/C usam o primeiro quadro processado, os demais o último. `--no-exposure-match` desativa. |
+| `--exposure-match` | Iguala a exposição ao primeiro quadro processado. Ativada por padrão. `--no-exposure-match` a desativa. |
 | `--base-frame` | Etapa opcional pós-fusão: iguala as baixas frequências da saída ao quadro `last`/`first` (`none` padrão) |
 | `--sort` | Ordem de quadros para `openfocus_a/b/c`: `asc` (padrão, ordem de arquivo), `desc` (inverte uma varredura de longe para perto), `off` |
 | `--frame-order` | Pasta de entrada: `auto` (padrão) ordena os quadros de perto para longe pelos passos de foco EXIF quando todos os têm (o bracketing de foco da OM SYSTEM começa no meio da profundidade); senão, por nome; `name` sempre pelo nome do arquivo. Arquivos listados explicitamente mantêm sua ordem |

@@ -411,7 +411,7 @@ class ROIAlignmentWorker(QThread):
     def __init__(self, raw_images, reg_downscale_width=None, thread_count: int = DEFAULT_THREAD_COUNT,
                  resource_preference="balanced", alignment="ecc",
                  registration_parameters=None, exposure_match=False, reverse_registration=False,
-                 use_gpu=True, alignment_roi=None):
+                 use_gpu=True, alignment_roi=None, *, auto_defect_repair=False):
         super().__init__()
         configure_native_worker_stack(self)
         self.raw_images = raw_images
@@ -421,6 +421,7 @@ class ROIAlignmentWorker(QThread):
         self.alignment = alignment
         self.registration_parameters = desktop_registration_parameters(alignment, registration_parameters)
         self.exposure_match = bool(exposure_match)
+        self.auto_defect_repair = bool(auto_defect_repair)
         self.reverse_registration = bool(reverse_registration)
         self.use_gpu = bool(use_gpu)
         self.alignment_roi = tuple(int(v) for v in alignment_roi) if alignment_roi is not None else None
@@ -456,6 +457,16 @@ class ROIAlignmentWorker(QThread):
     def _run_admitted(self):
         """Run the same registration settings as the subsequent render."""
         alignment_start_time = time.time()
+        inputs = self.raw_images
+        if self.auto_defect_repair:
+            from utils.sensor_cleanup import repair_persistent_defects
+            inputs = repair_persistent_defects(inputs, lambda: self._cancelled)
+        if not alignment_steps(self.alignment):
+            if self._cancelled:
+                raise RegistrationCancelled()
+            self.registration_details = RegistrationDetails()
+            self.finished_signal.emit(inputs, time.time() - alignment_start_time)
+            return
         registration = ImageRegistration(
             method=self.alignment, parameters=self.registration_parameters,
             downscale_width=self.reg_downscale_width,
@@ -463,7 +474,8 @@ class ROIAlignmentWorker(QThread):
             accelerate_ecc=self.use_gpu, defer_warps=True,
             alignment_roi=self.alignment_roi)
 
-        inputs = list(reversed(self.raw_images)) if self.reverse_registration else self.raw_images
+        if self.reverse_registration:
+            inputs = list(reversed(inputs))
         aligned_images = _registration_process(
             registration, inputs, self.reverse_registration, output_path=None, thread_count=self.thread_count,
             resource_preference=self.resource_preference,
@@ -599,9 +611,11 @@ class RenderWorker(QThread):
                  thread_count=DEFAULT_THREAD_COUNT, ai_batch_size=2,
                  roi_rect=None, roi_mode='crop', roi_base_index=0, use_gpu=True,
                  base_frame='none', sort_mode='asc', exposure_match=False,
+                 exposure_reference_index=None, exposure_match_rgb=False,
                  disk_cache=None, resource_preference='balanced', preview=False,
                  sharpen_output=False, sharpen_strength=DEFAULT_SHARPEN_STRENGTH,
-                 defect_mask_path='', sensor_denoise=False,
+                 defect_mask_path='', sensor_denoise=False, auto_defect_repair=False,
+                 roi_preprocessed=False,
                  load_scale_factor=1.0, source_paths=None,
                  collect_alignment_report=False, prepared_cache=None,
                  retain_preparation=False, profile_performance=False,
@@ -641,15 +655,19 @@ class RenderWorker(QThread):
         self.sort_mode = sort_mode
         self._reverse_registration = _ordered_openfocus_registration(self.alignment, algorithm, sort_mode)
         self.exposure_match = bool(exposure_match)
+        self.exposure_reference_index = exposure_reference_index
+        self.exposure_match_rgb = bool(exposure_match_rgb)
         self.sharpen_output = bool(sharpen_output)
         self.sharpen_strength = validate_sharpen_strength(sharpen_strength)
         self.defect_mask_path = defect_mask_path or ''
         self.sensor_denoise = bool(sensor_denoise)
+        self.auto_defect_repair = bool(auto_defect_repair)
+        self.roi_preprocessed = bool(roi_preprocessed)
         self.load_scale_factor = float(load_scale_factor)
         self.source_paths = list(source_paths or [])
         self._cache_source_images = self.raw_images
         self.is_cancelled = False
-        self.disk_cache = deepcopy(disk_cache) if disk_cache else None
+        self.disk_cache = deepcopy(disk_cache) if disk_cache and not self.auto_defect_repair else None
         if self.disk_cache is not None and (self.registration_parameters or self.defect_mask_path or self.sensor_denoise or self._reverse_registration):
             self.disk_cache['identity'] = dict(self.disk_cache.get('identity') or {})
         self._cache_identity_prepared = False
@@ -812,7 +830,8 @@ class RenderWorker(QThread):
         if self.is_cancelled:
             raise RegistrationCancelled()
         profile = performance_profile.current()
-        cleanup = bool(self.defect_mask_path or self.sensor_denoise)
+        manual_cleanup = bool(self.defect_mask_path or self.sensor_denoise)
+        cleanup = manual_cleanup or self.auto_defect_repair
         if self.defect_mask_path and self.load_scale_factor != 1.0:
             raise ValueError('A sensor defect mask requires images loaded at 100% scale')
         if self.defect_mask_path:
@@ -864,12 +883,17 @@ class RenderWorker(QThread):
             self.alignment_reused = True
             self.registration_details = RegistrationDetails(reuse='session')
         else:
+            sources = self.raw_images
+            if self.auto_defect_repair and not self.roi_preprocessed:
+                from utils.sensor_cleanup import repair_persistent_defects
+                with profile.stage('auto_defect_repair'):
+                    sources = repair_persistent_defects(sources, lambda: self.is_cancelled)
             if self.preview:
                 from core.frame_storage import select_scratch
                 from core.source_frames import SourceFrame
                 preview_bytes = 0
                 source_paths = []
-                for frame in self.raw_images:
+                for frame in sources:
                     if self.is_cancelled:
                         raise RegistrationCancelled()
                     if isinstance(frame, SourceFrame):
@@ -890,26 +914,26 @@ class RenderWorker(QThread):
                 select_scratch(preview_bytes, source_paths,
                                preferred_size=preview_bytes * (1 + min(2, len(self.alignment))))
                 processed_images = []
-                for frame in self.raw_images:
+                for frame in sources:
                     if self.is_cancelled:
                         raise RegistrationCancelled()
                     processed_images.append(store_frame(_downscale_for_preview(processing_preview(frame))))
                     self.progress_signal.emit(len(processed_images), len(self.raw_images))
             elif self._defer_warps or (lazy_fusion and not need_registration):
-                processed_images = list(self.raw_images)
+                processed_images = list(sources)
             else:
-                staging = _processing_space(self.raw_images) if cleanup else 0
+                staging = _processing_space(sources) if manual_cleanup else 0
                 preferred = (_processing_space(self.raw_images, len(self.alignment))
                              if need_registration else 0)
                 if self.need_fusion:
                     preferred += estimate_fusion_space(self.raw_images, self.exposure_match)
                 with profile.stage('materialize', resources=True):
                     processed_images = materialize_frames(
-                        self.raw_images, lambda: self.is_cancelled, staging_bytes=staging,
+                        sources, lambda: self.is_cancelled, staging_bytes=staging,
                         preferred_staging_bytes=preferred, thread_count=self.thread_count,
                         resource_preference=self.resource_preference,
                         progress_callback=self.progress_signal.emit)
-            if cleanup:
+            if manual_cleanup:
                 from utils.sensor_cleanup import (load_sensor_defect_mask, cleanup_sensor_image,
                                                   require_sensor_cleanup_stack)
                 require_sensor_cleanup_stack(processed_images, self.defect_mask_path,
@@ -1398,17 +1422,20 @@ class RenderWorker(QThread):
                 tile_threshold=self.tile_threshold if self.tile_threshold is not None else TILE_THRESHOLD,
                 ai_batch_size=self.ai_batch_size, base_frame=self.base_frame,
                 sort_mode=self.sort_mode, exposure_match=self.exposure_match,
+                exposure_reference_index=self.exposure_reference_index,
+                exposure_match_rgb=self.exposure_match_rgb,
                 resource_preference=self.resource_preference)
             log_effective_fusion(fusion, images, origin='render', thread_count=self.thread_count,
                                   sharpen_output=self.sharpen_output,
                                   sharpen_strength=self.sharpen_strength,
+                                  auto_defect_repair=self.auto_defect_repair,
                                   registration=self.alignment, registration_parameters=self.registration_parameters,
                                   registration_brightness_reference='last' if self.exposure_match else 'first',
                                   reverse_registration=self._reverse_registration)
             fusion.prepared_cache = self.prepared_cache
             fusion.retain_preparation = self.retain_preparation
             if (self.retain_aligned_pixels and not self.preview and self.roi_rect is None
-                    and not self.defect_mask_path and not self.sensor_denoise
+                    and not self.defect_mask_path and not self.sensor_denoise and not self.auto_defect_repair
                     and self.alignment_report is None):
                 from core.frame_resolution_cache import within_retention_limit
                 from core.source_frames import ProcessedFrame
@@ -1483,6 +1510,7 @@ class RenderWorker(QThread):
                 ('sharpen_output', self.sharpen_output),
                 ('sensor_denoise', self.sensor_denoise),
                 ('defect_mask', bool(self.defect_mask_path)),
+                ('auto_defect_repair', self.auto_defect_repair),
             )
             if self.sharpen_output:
                 options += (('sharpen_strength', self.sharpen_strength),)
@@ -1771,6 +1799,7 @@ class BatchWorker(QThread):
             registration_parameters if registration_parameters is not None
             else self.processing_settings.get('registration_parameters'))
         self.exposure_match = bool(self.runtime_settings.get('exposure_match', exposure_match))
+        self.exposure_match_rgb = bool(self.runtime_settings.get('exposure_match_rgb', False))
         self.sharpen_strength = validate_sharpen_strength(
             self.runtime_settings.get('sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
 
@@ -2229,7 +2258,8 @@ class BatchWorker(QThread):
                         resource_preference=self.resource_preference,
                         base_frame=runtime.get('base_frame', 'none'),
                         sort_mode=runtime.get('sort_mode', 'asc'),
-                        exposure_match=self.exposure_match, **tile_kwargs)
+                        exposure_match=self.exposure_match, exposure_match_rgb=self.exposure_match_rgb,
+                        **tile_kwargs)
                     log_effective_fusion(fusion, color_frames, origin='batch',
                         thread_count=self.thread_count, registration=steps,
                         registration_parameters=self.registration_parameters,
@@ -2418,7 +2448,8 @@ class BatchWorker(QThread):
         tile_kwargs = self._resolve_tile_kwargs(method)
         fusion = MultiFocusFusion(algorithm=method, fusion_parameters=params, use_gpu=self.use_gpu,
             resource_preference=self.resource_preference, base_frame=runtime.get('base_frame', 'none'),
-            sort_mode=sort_mode, exposure_match=self.exposure_match, **tile_kwargs)
+            sort_mode=sort_mode, exposure_match=self.exposure_match,
+            exposure_match_rgb=self.exposure_match_rgb, **tile_kwargs)
 
         mask_path = settings.get('defect_mask_path', '')
         denoise = bool(settings.get('sensor_denoise', False))

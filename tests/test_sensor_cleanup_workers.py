@@ -13,6 +13,27 @@ def _inputs(tmp_path):
     return path, image
 
 
+def test_render_repairs_persistent_defects_before_registration(qapp, monkeypatch):
+    from core.source_frames import resolve_frame
+    from core.workers import RenderWorker
+
+    frames = [np.full((16, 18), level, dtype=np.uint8) for level in (80, 100)]
+    for frame in frames:
+        frame[5, 7] = 251
+    seen = []
+
+    def register(images, should_cancel=None):
+        seen.extend(int(resolve_frame(image)[5, 7]) for image in images)
+        return images, 0.0
+
+    worker = RenderWorker(frames, algorithm=None, need_fusion=False, alignment='ecc',
+                          auto_defect_repair=True)
+    monkeypatch.setattr(worker, '_run_registration', register)
+    worker._run_admitted()
+    assert seen == [80, 100]
+    assert all(frame[5, 7] == 251 for frame in frames)
+
+
 def test_render_cleans_before_registration_and_rejects_scaled_mask(qapp, tmp_path, monkeypatch):
     from core.workers import RenderWorker
     path, image = _inputs(tmp_path)

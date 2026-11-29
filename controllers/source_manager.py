@@ -13,6 +13,7 @@ from utils import show_message_box, show_warning_box
 from utils.frame_pixels import window_unavailable
 from ui import styles as ui_styles
 from locales import trans
+from core.algorithms import get_fusion
 
 _LAZY_IMPORTS = {
     'StackLoadWorker': ('core.workers', 'StackLoadWorker'),
@@ -180,6 +181,7 @@ class SourceManager(QObject):
         window.source_px_um = baseline["source_px_um"]
         window.linear_dng_metadata = baseline.get("linear_dng_metadata")
         window.excluded_frames = set()
+        window.exposure_reference_index = None
         window.source_transforms = []
         window.unrecoverable_source_changes = []
         window.scale_bar_enabled = False
@@ -670,6 +672,7 @@ class SourceManager(QObject):
                                 "base_images", "raw_images", "image_filenames", "image_source_paths",
                                 "image_source_exifs", "image_icc_profiles", "current_scale_factor", "base_scale_factor",
                                 "excluded_frames", "source_transforms", "unrecoverable_source_changes",
+                                "exposure_reference_index",
                                 *(attr for attr, _ in watermark.ATTRS.values()),
                                 *(attr for attr, _ in watermark.SCOPE_ATTRS.values()),
                                 *watermark.TARGET_CONFIG_ATTRS.values(), watermark.STACK_LINEAGE_ATTR)
@@ -1383,6 +1386,7 @@ class SourceManager(QObject):
             window.image_source_exifs = exifs
             window.image_icc_profiles = profiles
             window.excluded_frames = set()
+            window.exposure_reference_index = None
             window.source_transforms = []
             window.unrecoverable_source_changes = []
             window.label_manager.reset_labels()
@@ -1459,6 +1463,7 @@ class SourceManager(QObject):
         window.linear_dng_metadata = None
         window.image_icc_profiles = []
         window.excluded_frames = set()
+        window.exposure_reference_index = None
         window.source_transforms = []
         window.unrecoverable_source_changes = []
         window.source_px_um = None
@@ -1533,6 +1538,7 @@ class SourceManager(QObject):
                     file_list.setUpdatesEnabled(True)
 
         self.update_source_images_count()
+        self.refresh_exposure_reference_badge()
 
     def sync_slider_from_list(self, row: int) -> None:
         if row >= 0:
@@ -1547,7 +1553,77 @@ class SourceManager(QObject):
         return {row for item in window.file_list.selectedItems()
                 if 0 <= (row := window.file_list.row(item)) < count}
 
-    def _build_source_context_menu(self, rows: set[int]) -> QMenu:
+    def _exposure_reference_editable(self) -> bool:
+        controls = getattr(self.window, "right_panel_components", None)
+        button = getattr(controls, "btn_render_settings", None)
+        return button is None or button.isEnabled()
+
+    def _is_included_row(self, row: int) -> bool:
+        window = self.window
+        return 0 <= row < len(window.raw_images) and row not in getattr(window, "excluded_frames", ())
+
+    def _effective_exposure_reference(self) -> int | None:
+        window = self.window
+        method = window.current_fusion_method()
+        if not window.raw_images or method == "none":
+            return None
+        selected = window.exposure_reference_index
+        if selected is not None and self._is_included_row(selected):
+            return selected
+        rows = range(len(window.raw_images))
+        if window.stack_reverse_order and get_fusion(method).sort_frames:
+            rows = reversed(rows)
+        return next((row for row in rows if row not in window.excluded_frames), None)
+
+    def refresh_exposure_reference_badge(self) -> None:
+        window = self.window
+        badge = getattr(window, "exposure_reference_badge", None)
+        if badge is None:
+            return
+        reference = self._effective_exposure_reference() if window.exposure_match else None
+        badge.set_active(reference is not None and reference == window.current_display_index)
+
+    def _add_exposure_reference_actions(self, menu: QMenu, row: int) -> None:
+        window = self.window
+        frames = window.raw_images
+        editable = self._exposure_reference_editable()
+        selected = getattr(window, "exposure_reference_index", None)
+        included = self._is_included_row(row)
+        frame = frames[row] if included else None
+
+        def set_reference(reference):
+            if not self._exposure_reference_editable() or window.raw_images is not frames:
+                return
+            if reference is not None and (not self._is_included_row(reference)
+                                          or frames[reference] is not frame):
+                return
+            if reference == getattr(window, "exposure_reference_index", None):
+                return
+            window.push_undo()
+            window.exposure_reference_index = reference
+            self.refresh_exposure_reference_badge()
+
+        pick_action = menu.addAction(trans.t("source_set_exposure_reference"))
+        pick_action.setEnabled(editable and included and row != selected)
+        pick_action.triggered.connect(lambda: set_reference(row))
+        auto_action = menu.addAction(trans.t("source_reset_exposure_reference"))
+        auto_action.setEnabled(editable and selected is not None)
+        auto_action.triggered.connect(lambda: set_reference(None))
+
+    def show_canvas_context_menu(self, position: QPoint) -> None:
+        window = self.window
+        row = window.current_display_index
+        if not 0 <= row < len(window.raw_images) or not self._exposure_reference_editable():
+            return
+        canvas = window.lbl_source_img
+        menu = QMenu(canvas)
+        self._add_exposure_reference_actions(menu, row)
+        try:
+            menu.exec(canvas.mapToGlobal(position))
+        finally:
+            menu.deleteLater()
+
+    def _build_source_context_menu(self, rows: set[int], clicked_row: int = -1) -> QMenu:
         window = self.window
         view = window.file_list
         excluded = getattr(window, "excluded_frames", set())
@@ -1576,6 +1652,10 @@ class SourceManager(QObject):
         exclude_action.triggered.connect(lambda: self._set_frame_participation(
             self._selected_source_rows(), included=False))
         menu.addSeparator()
+        if clicked_row == -1 and len(rows) == 1:
+            clicked_row = next(iter(rows))
+        self._add_exposure_reference_actions(menu, clicked_row)
+        menu.addSeparator()
         menu.addAction(trans.t("action_delete"), self.delete_selected_source_images)
         return menu
 
@@ -1590,7 +1670,7 @@ class SourceManager(QObject):
         rows = self._selected_source_rows()
         if not rows:
             return
-        menu = self._build_source_context_menu(rows)
+        menu = self._build_source_context_menu(rows, view.row(target))
         try:
             menu.exec(view.viewport().mapToGlobal(position))
         finally:
@@ -1656,7 +1736,7 @@ class SourceManager(QObject):
 
         for row in rows:
             self._pop_frame_at(row)
-        self._remap_exclusions_after_delete(rows)
+        self.remap_source_rows_after_delete(rows)
 
         if window.raw_images:
             target_index = min(min(rows), len(window.raw_images) - 1)
@@ -1670,12 +1750,16 @@ class SourceManager(QObject):
                      "image_source_paths", "image_source_exifs", "image_icc_profiles"):
             self._pop_sequence(getattr(window, attr, None), row)
 
-    def _remap_exclusions_after_delete(self, rows) -> None:
+    def remap_source_rows_after_delete(self, rows) -> None:
         removed = set(rows)
         removed_rows = sorted(removed)
         self.window.excluded_frames = {
             i - bisect_left(removed_rows, i)
             for i in getattr(self.window, "excluded_frames", set()) if i not in removed}
+        selected = getattr(self.window, "exposure_reference_index", None)
+        if selected is not None:
+            self.window.exposure_reference_index = (
+                None if selected in removed else selected - bisect_left(removed_rows, selected))
 
     def _pop_sequence(self, sequence: list[Any] | None, index: int) -> None:
         if sequence is not None and 0 <= index < len(sequence):
@@ -1765,6 +1849,7 @@ class SourceManager(QObject):
             invalidate_aligned(refresh=True)
         self._refresh_source_count()
         self.decorate_source_items()
+        self.refresh_exposure_reference_badge()
         sync_substack = getattr(window, "_sync_substack_actions", None)
         if callable(sync_substack):
             sync_substack()
@@ -1820,6 +1905,9 @@ class SourceManager(QObject):
         excluded = getattr(window, "excluded_frames", None)
         if excluded:
             window.excluded_frames = {row for row, old in enumerate(new_order) if old in excluded}
+        selected = getattr(window, "exposure_reference_index", None)
+        if selected is not None:
+            window.exposure_reference_index = new_order.index(selected)
 
         # The remapped exclusion set survives cache invalidation.
         window.transform_manager.invalidate_processing_results(

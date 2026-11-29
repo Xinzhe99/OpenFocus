@@ -11,6 +11,7 @@ when their difference is at most 4 (8-bit) or 1028 (16-bit) levels. Calculations
 stay in the source's native intensity range, including 16-bit low-order bits.
 """
 from dataclasses import dataclass, field
+from functools import partial
 import os
 import warnings
 
@@ -21,6 +22,10 @@ import numpy as np
 
 from core.registration import RegistrationCancelled
 from utils.image_utils import read_image_exif
+
+_AUTO_DEFECT_SAMPLES = 8
+_DEFECT_TILE = 256
+_NEIGHBORS = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=np.uint8)
 
 
 class SensorCleanupCancelled(RegistrationCancelled):
@@ -173,6 +178,97 @@ def load_sensor_defect_mask(path, cancel_callback=None):
     return SensorDefectMask(width, height, coverage, mask)
 
 
+def _sensor_channels(image):
+    if image.dtype not in (np.uint8, np.uint16):
+        raise ValueError("Sensor cleanup requires an 8-bit or 16-bit unsigned image")
+    if (image.ndim not in (2, 3) or not image.shape[0] or not image.shape[1]
+            or (image.ndim == 3 and image.shape[2] not in (1, 2, 3, 4))):
+        raise ValueError("Sensor cleanup requires a nonempty grayscale, color, or alpha image")
+    channels = image.shape[2] if image.ndim == 3 else 1
+    return 1 if channels in (1, 2) else 3
+
+
+def _find_persistent_defects(frames, should_cancel):
+    """Find same-channel bright or dark outliers in every sampled frame."""
+    from core.frame_storage import frame_region
+    from core.resource_policy import require_memory
+    from core.source_frames import frame_resolution_bytes, resolve_frame
+
+    _check_cancel(should_cancel)
+    if len(frames) < 2:
+        return None
+    height, width = frames[0].shape[:2]
+    if height * width <= 1:
+        return None
+    if any(frame.shape[:2] != (height, width) for frame in frames):
+        raise ValueError("Automatic defect repair requires frames with matching dimensions")
+    sample_count = min(len(frames), _AUTO_DEFECT_SAMPLES)
+    samples = [frames[i * (len(frames) - 1) // (sample_count - 1)] for i in range(sample_count)]
+    color_channels = max(_sensor_channels(frame) for frame in samples)
+    halo_pixels = min(height, _DEFECT_TILE + 2) * min(width, _DEFECT_TILE + 2)
+    require_memory(2 * height * width + 16 * halo_pixels
+                   + max(frame_resolution_bytes(frame) for frame in samples))
+    # Two bits per channel record persistent positive and negative outliers.
+    # The absolute floor is 32 levels out of 255 in either native bit depth.
+    candidates = np.full((height, width), (1 << (2 * color_channels)) - 1, np.uint8)
+    for frame in samples:
+        _check_cancel(should_cancel)
+        channels = _sensor_channels(frame)
+        threshold = 32 if frame.dtype == np.uint8 else 32 * 257
+        with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as image:
+            if image.ndim == 2:
+                image = image[..., None]
+            _intersect_defects(candidates, image, channels, color_channels, threshold, should_cancel)
+        if not candidates.any():
+            return None
+
+    # Repair isolated sites only. A cluster can be real texture and does not
+    # offer an independent neighborhood for the existing median correction.
+    np.not_equal(candidates, 0, out=candidates)
+    cv2.subtract(candidates, cv2.dilate(candidates, _NEIGHBORS), dst=candidates)
+    count = int(np.count_nonzero(candidates))
+    if not count:
+        return None
+    candidates.flags.writeable = False
+    return SensorDefectMask(width, height, count / (height * width), candidates)
+
+
+def _intersect_defects(candidates, image, channels, color_channels, threshold, should_cancel):
+    height, width = candidates.shape
+    for y in range(0, height, _DEFECT_TILE):
+        for x in range(0, width, _DEFECT_TILE):
+            _check_cancel(should_cancel)
+            bottom, right = min(y + _DEFECT_TILE, height), min(x + _DEFECT_TILE, width)
+            active = candidates[y:bottom, x:right]
+            if not active.any():
+                continue
+            top, left = max(0, y - 1), max(0, x - 1)
+            rows = slice(y - top, bottom - top)
+            cols = slice(x - left, right - left)
+            flags = np.zeros(active.shape, dtype=np.uint8)
+            for channel in range(channels):
+                tile = image[top:bottom + 1, left:right + 1, channel]
+                hot = cv2.subtract(tile, cv2.dilate(tile, _NEIGHBORS))[rows, cols] >= threshold
+                cold = cv2.subtract(cv2.erode(tile, _NEIGHBORS), tile)[rows, cols] >= threshold
+                flags |= hot.astype(np.uint8) << (2 * channel)
+                flags |= cold.astype(np.uint8) << (2 * channel + 1)
+            if channels == 1 and color_channels == 3:
+                flags *= 0b010101  # Grayscale provides the same evidence for all channels.
+            active &= flags
+
+
+def repair_persistent_defects(frames, should_cancel=None):
+    """Apply one detected mask in input coordinates before any alignment."""
+    mask = _find_persistent_defects(frames, should_cancel)
+    if mask is None:
+        return frames
+    from core.source_frames import process_frame
+
+    require_sensor_cleanup_stack(frames, mask, disk_backed=True)
+    repair = partial(cleanup_sensor_image, defect_mask_path=mask, cancel_callback=should_cancel)
+    return [process_frame(frame, repair, should_cancel=should_cancel) for frame in frames]
+
+
 def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
                          cancel_callback=None):
     """Return a cleaned copy of an unsigned 8/16-bit image.
@@ -184,11 +280,9 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
     _check_cancel(cancel_callback)
     if not defect_mask_path and not sensor_denoise:
         return image
-    if not isinstance(image, np.ndarray) or image.dtype not in (np.uint8, np.uint16):
+    if not isinstance(image, np.ndarray):
         raise ValueError("Sensor cleanup requires an 8-bit or 16-bit unsigned image")
-    if (image.ndim not in (2, 3) or not image.shape[0] or not image.shape[1]
-            or (image.ndim == 3 and image.shape[2] not in (1, 2, 3, 4))):
-        raise ValueError("Sensor cleanup requires a nonempty grayscale, color, or alpha image")
+    color_channels = _sensor_channels(image)
     mask = (defect_mask_path if isinstance(defect_mask_path, SensorDefectMask)
             else load_sensor_defect_mask(defect_mask_path, cancel_callback)
             if defect_mask_path else None)
@@ -200,9 +294,7 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
                    + _cleanup_temporary_bytes(image, sensor_denoise))
     _check_cancel(cancel_callback)
     result = image.copy()
-    # Two- and four-channel images carry alpha in their last channel.
-    channels = image.shape[2] if image.ndim == 3 else 1
-    color_channels = channels - 1 if channels in (2, 4) else channels
+    # Alpha is preserved because sensor correction only writes color channels.
     source = image[..., None] if image.ndim == 2 else image
     output = result[..., None] if image.ndim == 2 else result
     if mask is not None:

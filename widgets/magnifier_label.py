@@ -1,6 +1,6 @@
 from typing import Optional
 
-from PyQt6.QtCore import QEvent, QPointF, QRectF, QSizeF, Qt, QTimer, QPropertyAnimation, QEasingCurve, pyqtProperty, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSizeF, Qt, QTimer, QPropertyAnimation, QEasingCurve, pyqtProperty, pyqtSignal
 from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QInputDevice, QPainter, QPixmap, QPen, QRegion
 from PyQt6.QtWidgets import QLabel
 
@@ -265,6 +265,13 @@ class MagnifierLabel(QLabel):
         y = base_y + self._pan_offset.y()
 
         return scale, x, y
+
+    def visible_image_rect(self) -> QRect:
+        """Return the drawn image bounds clipped to the viewport."""
+        if self._base_pixmap is None or self._base_pixmap.isNull():
+            return QRect()
+        _, x, y = self._get_layout_params()
+        return QRectF(x, y, *self._display_size()).toAlignedRect().intersected(self.rect())
 
     def _map_from_base(self, point: QPointF) -> QPointF:
         scale, dx, dy = self._get_layout_params()

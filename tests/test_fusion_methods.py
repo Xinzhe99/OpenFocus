@@ -106,6 +106,43 @@ def test_tiled_flat_16bit_retains_fractional_precision(algorithm):
     np.testing.assert_allclose(result, 10001 / 257, rtol=0, atol=1e-4)
 
 
+@pytest.mark.parametrize('method,dtype,directory', [
+    ('openfocus_a', np.uint8, False),
+    ('openfocus_b', np.uint16, True),
+    ('openfocus_c', np.uint16, False),
+    ('guided_filter', np.uint8, True),
+])
+@pytest.mark.parametrize('reference_index,match_rgb', [(None, False), (1, True)])
+def test_exposure_targets_reference_in_input_order(tmp_path, method, dtype, directory,
+                                                   reference_index, match_rgb):
+    colors = np.array([(20, 30, 40), (70, 40, 55), (90, 75, 60), (100, 125, 150)])
+    samples = (colors * (257 if dtype == np.uint16 else 1)).astype(dtype)
+    frames = [np.broadcast_to(color, (32, 40, 3)).copy() for color in samples]
+    input_source = frames
+    if directory:
+        for index, frame in enumerate(frames):
+            ok, encoded = cv2.imencode('.png', frame)
+            assert ok
+            (tmp_path / f'frame{index}.png').write_bytes(encoded.tobytes())
+        input_source = str(tmp_path)
+
+    fusion = MultiFocusFusion(method, use_gpu=False, sort_mode='desc',
+                              tile_enabled=method == 'guided_filter', tile_threshold=16,
+                              tile_block_size=24, tile_overlap=8,
+                              exposure_reference_index=reference_index,
+                              exposure_match_rgb=match_rgb)
+    result = fusion.fuse(input_source, thread_count=1)
+    effective_reference = reference_index if reference_index is not None else (
+        3 if fusion.descriptor.sort_frames else 0)
+    details = dict(fusion.fusion_details.options)
+    assert details['exposure_reference_index'] == effective_reference
+    assert details['exposure_match_rgb'] is match_rgb
+    if match_rgb:
+        np.testing.assert_allclose(result.mean(axis=(0, 1)), colors[effective_reference], atol=1)
+    else:
+        np.testing.assert_allclose(result.mean(), colors[effective_reference].mean(), atol=1)
+
+
 def test_dct_tiles_follow_the_global_block_grid():
     h, w = 300, 400
     sharp = np.random.default_rng(2).integers(0, 255, (h, w, 3), np.uint8).astype(np.float32)

@@ -184,6 +184,44 @@ def test_project_keeps_base_frame_correction(tmp_path):
     assert restored.base_frame_correct is True
 
 
+def test_project_round_trip_keeps_excluded_exposure_reference_and_render_options(tmp_path):
+    src = str(tmp_path / "src")
+    paths = _make_stack(src)
+    paths.reverse()
+    window = _window(paths, src)
+    window.exposure_reference_index = 1
+    window.excluded_frames = {1}
+    window.exposure_match_rgb = True
+    window.auto_defect_repair = True
+    path = tmp_path / "session.ofproj"
+    ok, error = project_file.save_project(window, path)
+    assert ok, error
+    ok, error, state = project_file.validate_project(path)
+    assert ok, error
+    assert state["frame_order"][1]["name"] == window.image_filenames[1]
+
+    restored = _window(paths, src)
+    project_file._apply_after_load(restored, state)
+    assert restored.exposure_reference_index == 1
+    assert restored.excluded_frames == {1}
+    assert restored.exposure_match_rgb is True
+    assert restored.auto_defect_repair is True
+    template = project_file.template_from_state(state)
+    assert template["exposure_match_rgb"] is True
+    assert template["auto_defect_repair"] is True
+    assert "exposure_reference_index" not in template
+
+    for key in ("exposure_reference_index", "exposure_match_rgb", "auto_defect_repair"):
+        del state["settings"][key]
+    project_file.atomic_json_write(path, state)
+    ok, error, state = project_file.validate_project(path)
+    assert ok, error
+    project_file._apply_after_load(restored, state)
+    assert restored.exposure_reference_index is None
+    assert restored.exposure_match_rgb is False
+    assert restored.auto_defect_repair is False
+
+
 def test_output_sharpening_round_trip(tmp_path):
     src = str(tmp_path / "src")
     paths = _make_stack(src)

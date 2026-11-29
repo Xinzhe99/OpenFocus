@@ -50,7 +50,7 @@ def test_streamed_v1_color_keeps_nearest_frame_chroma():
 
 
 @pytest.mark.parametrize('mixed_depth', [False, True])
-@pytest.mark.parametrize('gains', [None, (1.0, 0.79, 1.21)])
+@pytest.mark.parametrize('gains', [None, (1.0, 0.79, 1.21), (1.0, (1.2, 0.8, 1.4), 1.21)])
 def test_lazy_tiles_match_eager_packed_exposure(mixed_depth, gains):
     from core.source_frames import resolve_frame
     from utils.image_utils import apply_exposure_gain
@@ -274,18 +274,22 @@ def test_v2_whole_and_tiled_match_padded_reference(monkeypatch, channels, mixed)
         np.testing.assert_array_equal(image, expected)
 
 
-@pytest.mark.parametrize('mixed', [False, True])
-def test_v2_tiled_selected_pixels_keep_exposure_and_alpha(monkeypatch, mixed):
+@pytest.mark.parametrize('mixed,channels,gains', [
+    (False, 4, (1.14, 0.71)),
+    (True, 4, (1.14, 0.71)),
+    (True, 3, ((1.14, 0.76, 1.20), (0.71, 1.02, 0.54))),
+    (False, 4, ((1.14, 0.76, 1.20), (0.71, 1.02, 0.54))),
+])
+def test_v2_tiled_selected_pixels_keep_exposure_and_alpha(monkeypatch, mixed, channels, gains):
     from fusion_methods import stackmff_v2_tiled as tiled
     from utils.image_utils import apply_exposure_gain
 
     rng = np.random.default_rng(316)
     h, w = 129, 11
-    shape = (h, w, 4)
+    shape = (h, w, channels)
     dtype = np.uint16 if mixed else np.uint8
     frames = [rng.integers(0, 256, shape, np.uint8),
               rng.integers(0, np.iinfo(dtype).max + 1, shape, dtype)]
-    gains = (1.14, 0.71)
     index = rng.integers(0, 2, (h, w), np.int64)
     normalized, _ = normalize_fuse_input(frames)
     adjusted = np.stack([apply_exposure_gain(frame, gain) for frame, gain in zip(normalized, gains)])

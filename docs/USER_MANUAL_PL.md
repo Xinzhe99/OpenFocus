@@ -477,7 +477,7 @@ B używa mapy głębi (promień 8, wygładzanie 4, feather 3). C używa ważonej
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-W interfejsie dopasowanie ekspozycji jest domyślnie włączone dla A/B/C i odnosi się do pierwszej przetworzonej klatki; dla innych metod jest domyślnie wyłączone i odnosi się do ostatniej. Jawnie zapisane wybory są zachowane; włączone A/B/C używa pierwszej klatki. Korekcja dryfu jasności pozostaje domyślnie wyłączona. Przywrócenie ustawień przywraca wartości domyślne każdej metody. W CLI jest domyślnie włączone dla wszystkich metod; `--no-exposure-match` je wyłącza.
+Dopasowanie ekspozycji domyślnie używa pierwszej przetworzonej klatki we wszystkich metodach. Kliknij prawym przyciskiem myszy podgląd źródłowy, aby wybrać inną klatkę odniesienia. Zapisane ustawienia są zachowywane. Korekcja dryfu jasności jest domyślnie wyłączona. Opcja `--no-exposure-match` wyłącza dopasowanie w CLI.
 
 Wybór A/B/C włącza wyrównanie OpenFocus, chyba że jawnie wybrano wyrównanie lub przywrócono projekt. Domyślne przesunięcie wynosi 0,03, a powiększenie 5%.
 
@@ -918,7 +918,7 @@ Na przykład dodaj `--align openfocus --alignment-report alignment.json` do poje
 | `--align-param KEY=JSON_VALUE` | Ustawia dowolny parametr rejestracji; można powtarzać |
 | `--align-shift-limit` | Zakres wyszukiwania przesunięcia jako ułamek rozmiaru klatki (domyślnie 0,03); przesunięcie skumulowane może być większe. |
 | `--alignment-report PATH` | Zapisuje wyniki wyrównania klatek w JSON dla pojedynczego, niegrupowego renderu z włączonym wyrównaniem; renderowania wsadowe i grupowe nie są obsługiwane |
-| `--exposure-match` | W CLI domyślnie włączone dla wszystkich metod; A/B/C używają pierwszej przetworzonej klatki, inne metody ostatniej. `--no-exposure-match` wyłącza. |
+| `--exposure-match` | Dopasowuje ekspozycję do pierwszej przetworzonej klatki. Domyślnie włączone. `--no-exposure-match` wyłącza. |
 | `--base-frame` | Opcjonalny krok po fuzji: dopasowuje niskie częstotliwości wyniku do klatki `last`/`first` (domyślnie `none`) |
 | `--sort` | Kolejność klatek dla `openfocus_a/b/c`: `asc` (domyślnie, kolejność plików), `desc` (odwrócenie przemiatania od dalekich do bliskich), `off` |
 | `--frame-order` | Folder na wejściu: `auto` (domyślnie) porządkuje klatki od bliskich do dalekich według kroków ostrości z EXIF, gdy mają je wszystkie klatki (bracketing ostrości OM SYSTEM zaczyna się w połowie głębi), w przeciwnym razie według nazwy; `name` zawsze według nazwy pliku. Pliki podane jawnie zachowują swoją kolejność |

@@ -127,7 +127,8 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
             validate_frame_source(frame)
             continue
         gain = gains[layer] if gains is not None else 1.0
-        if (kernels is not None and out_is_3ch and is_direct_rgb_tiff(frame)
+        is_scalar_gain = not isinstance(gain, tuple)
+        if (is_scalar_gain and kernels is not None and out_is_3ch and is_direct_rgb_tiff(frame)
                 and frame.ndim == 3 and frame.shape[2] == 3 and not round_uint8):
             # Gain in the integer source domain truncates before normalization.
             # Use the generic path when that order is required.
@@ -165,7 +166,7 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
             rows = slice(start, start + _STRIP_ROWS)
             with frame_region(image, rows) as pixels:
                 scattered = False
-                if (kernels is not None and out_is_3ch and not round_uint8
+                if (is_scalar_gain and kernels is not None and out_is_3ch and not round_uint8
                         and pixels.ndim == 3 and pixels.shape[2] == 3):
                     is_c = pixels.flags.c_contiguous
                     is_rev = False if is_c else common.is_bgr_rev_contiguous(pixels)

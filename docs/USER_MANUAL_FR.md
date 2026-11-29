@@ -459,7 +459,7 @@ B utilise une carte de profondeur (rayon 8, lissage 4, feather 3). C utilise une
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-Dans l’interface, l’égalisation d’exposition est activée par défaut pour A/B/C et utilise la première image traitée ; pour les autres méthodes, elle est désactivée par défaut et utilise la dernière. Les choix explicitement enregistrés sont conservés ; si A/B/C est activé, la première image sert de référence. La correction de dérive de luminosité reste désactivée par défaut. Réinitialiser rétablit les valeurs propres à chaque méthode. Dans la CLI, elle est activée par défaut pour toutes les méthodes ; `--no-exposure-match` la désactive.
+L’égalisation d’exposition utilise par défaut la première image traitée pour toutes les méthodes. Un clic droit dans l’aperçu source permet de choisir une autre image de référence. Les réglages enregistrés sont conservés. La correction de dérive de luminosité reste désactivée par défaut. Dans la CLI, `--no-exposure-match` désactive l’égalisation.
 
 ECC reste le recalage par défaut pour A/B/C, même si les fonctions expérimentales sont activées. Sélectionnez explicitement le recalage OpenFocus pour l’utiliser. Ses valeurs par défaut sont un décalage de 0,03 et un grossissement de 5 %.
 
@@ -903,7 +903,7 @@ Par exemple, ajoutez `--align openfocus --alignment-report alignment.json` à un
 | `--align-param KEY=JSON_VALUE` | Définit tout paramètre de recalage ; répétable |
 | `--align-shift-limit` | Domaine de recherche du décalage en fraction de la taille de l’image (0,03 par défaut) ; le décalage cumulé peut être supérieur. |
 | `--alignment-report PATH` | Enregistre les résultats d'alignement par image en JSON pour un rendu unique non groupé avec alignement ; les lots et groupes ne sont pas pris en charge |
-| `--exposure-match` | Dans la CLI, activée par défaut pour toutes les méthodes ; A/B/C utilisent la première image traitée, les autres la dernière. `--no-exposure-match` désactive. |
+| `--exposure-match` | Harmonise l’exposition avec la première image traitée. Activée par défaut. `--no-exposure-match` la désactive. |
 | `--base-frame` | Étape post-fusion facultative : aligne les basses fréquences de la sortie sur l'image `last`/`first` (`none` par défaut) |
 | `--sort` | Ordre des images pour `openfocus_a/b/c` : `asc` (défaut, ordre des fichiers), `desc` (inverse un balayage de loin en proche), `off` |
 | `--frame-order` | Dossier en entrée : `auto` (défaut) ordonne les images du plus proche au plus lointain selon les pas de mise au point EXIF quand toutes les images en ont (le bracketing de mise au point OM SYSTEM commence à mi-profondeur), sinon par nom ; `name` trie toujours par nom de fichier. Les fichiers listés explicitement gardent leur ordre |

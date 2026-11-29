@@ -2059,7 +2059,9 @@ class DepthMapDialog(QDialog):
             if (not self._current_images or candidate.roi_rect is not None
                     or depth.index.shape != self._current_images[0].shape[:2]
                     or not candidate.matches_stack(self._current_source_revision, self._current_indices)
-                    or candidate.parameters.get('defect_mask_path') or candidate.parameters.get('sensor_denoise')):
+                    or candidate.parameters.get('defect_mask_path')
+                    or candidate.parameters.get('sensor_denoise')
+                    or candidate.parameters.get('auto_defect_repair')):
                 continue
             reverse = get_fusion(method).sort_frames and self._reverse_order
             if depth.reverse_order != reverse:

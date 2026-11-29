@@ -1574,9 +1574,10 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
 
     host = _make_workspace_host(qapp, alignment='none', fusion_method='dct')
     expected = np.full((160, 560, 3), 210, dtype=np.uint8)
-    _add_workspace_fusion(
+    saved = _add_workspace_fusion(
         host, 'dct', 'Workspace dct', expected, alignment_options=(),
     )
+    saved.context.parameters['exposure_reference_index'] = 0
     records = []
     host.output_manager.publish_compare_output = records.append
 

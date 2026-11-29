@@ -579,6 +579,37 @@ def test_tiled_v3_retains_gains_for_frames_that_were_mapped_already(tmp_path, mo
     np.testing.assert_array_equal(fusion.fuse(prepared, thread_count=1), expected)
 
 
+@pytest.mark.parametrize('resize', [None, (36, 28)])
+def test_tiled_v3_rebuilds_preparation_for_reference_and_rgb_changes(tmp_path, monkeypatch, resize):
+    from fusion_methods import stackmffv3
+
+    colors = [(20, 30, 40), (60, 40, 80), (70, 90, 120)]
+    frames = [np.broadcast_to(np.array(color, np.uint16) * 257, (32, 40, 3)).copy()
+              for color in colors]
+    descriptors = _write_sources(tmp_path, frames)
+    monkeypatch.setattr(stackmffv3, '_probabilities',
+                        lambda batch, *args: np.full_like(batch, 1 / batch.shape[1]))
+    fusion = _fusion('stackmffv3', tiled=True)
+    fusion.retain_preparation = True
+    original = fusion.fuse(descriptors, img_resize=resize, thread_count=1)
+    cache = fusion.prepared_cache
+    assert isinstance(cache, source_frames.TileExposureCache)
+    assert (cache.gains is None) == (resize is not None)
+
+    fusion.exposure_reference_index = 1
+    matched = fusion.fuse(descriptors, img_resize=resize, thread_count=1)
+    assert fusion.prepared_cache is not cache
+    np.testing.assert_allclose(matched.mean(), np.mean(colors[1]), atol=1e-4)
+    assert not np.allclose(original, matched)
+
+    cache = fusion.prepared_cache
+    fusion.exposure_match_rgb = True
+    matched_rgb = fusion.fuse(descriptors, img_resize=resize, thread_count=1)
+    assert fusion.prepared_cache is not cache
+    np.testing.assert_allclose(matched_rgb.mean(axis=(0, 1)), colors[1], atol=1e-3)
+    assert not np.allclose(matched_rgb, matched)
+
+
 def test_tiled_v3_rechecks_staged_source_after_last_tile(tmp_path, monkeypatch):
     from fusion_methods import stackmffv3
 
@@ -697,6 +728,15 @@ def test_openfocus_b_reuses_disk_preparation_without_redecoding_or_warping(tmp_p
         result = warm.fuse(frames, thread_count=1, progress_callback=progress)
     np.testing.assert_array_equal(result, first)
     assert decodes == warps == cache_writes == preparations == []
+
+    different_reference = fusion()
+    different_reference.prepared_cache = warm.prepared_cache
+    different_reference.exposure_reference_index = 1
+    with cache.render_scope(frames):
+        changed = different_reference.fuse(frames, thread_count=1)
+    assert warps
+    assert different_reference.prepared_cache is not warm.prepared_cache
+    assert not np.array_equal(changed, first)
 
     # Replacing a file while preserving its size and mtime still invalidates
     # the stronger identity recorded alongside the retained pixels.

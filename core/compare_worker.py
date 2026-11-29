@@ -47,6 +47,9 @@ def align_frames(images, alignment, shared, should_cancel, reverse_registration=
         raise ValueError("The image stack is empty.")
     if should_cancel():
         return None
+    if shared.get('auto_defect_repair', False):
+        from utils.sensor_cleanup import repair_persistent_defects
+        frames = repair_persistent_defects(frames, should_cancel)
     if reverse_registration:
         frames.reverse()
     from core.algorithms import alignment_steps, desktop_registration_parameters
@@ -218,6 +221,8 @@ class PreviewWorker(_CancellableWorker):
             'base_frame': options.get('base_frame', 'none'),
             'sort_mode': shared.get('sort_mode', 'asc'),
             'exposure_match': bool(options.get('exposure_match', False)),
+            'exposure_reference_index': shared.get('exposure_reference_index'),
+            'exposure_match_rgb': bool(shared.get('exposure_match_rgb', False)),
         }
         for key in ('tile_block_size', 'tile_overlap', 'tile_threshold'):
             if shared.get(key) is not None:
@@ -284,6 +289,7 @@ class PreviewWorker(_CancellableWorker):
                               requested_region=self.region, input_region=context, output_region=bounds,
                               sharpen_output=bool(self.shared.get('sharpen_output', False)),
                               sharpen_strength=self.sharpen_strength,
+                              auto_defect_repair=bool(self.shared.get('auto_defect_repair', False)),
                               registration_parameters=self.shared.get('registration_parameters'))
         inputs, is_16bit = prepare_fusion_input(inputs, self._should_cancel)
         if self._should_cancel():

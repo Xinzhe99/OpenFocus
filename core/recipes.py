@@ -17,7 +17,7 @@ VERSION = 2
 _FIELDS = (
     "native_raw", "native_batch_format",
     "method", "align", "base_frame", "exposure_match", "sort", "dust_map",
-    "defect_mask_path", "sensor_denoise",
+    "defect_mask_path", "sensor_denoise", "auto_defect_repair", "exposure_match_rgb",
     "threads", "resource_preference", "batch_size", "cpu", "downscale",
     "tile_size", "tile_enabled", "tile_overlap", "tile_threshold",
     "scale_bar", "scale_um", "depth_map", "depth_colormap", "sharpen_output",
@@ -164,7 +164,8 @@ def validate_recipe(recipe, recipe_path):
         elif key == "native_batch_format" and value is None:
             continue
         elif key in ("cpu", "scale_bar", "exposure_match", "tile_enabled", "sharpen_output",
-                     "sensor_denoise", "keep_soft_parts", "native_raw"):
+                     "sensor_denoise", "auto_defect_repair", "exposure_match_rgb",
+                     "keep_soft_parts", "native_raw"):
             if type(value) is not bool:
                 raise ValueError(f"{key} must be boolean")
             if key in ("exposure_match", "tile_enabled"):
@@ -401,6 +402,9 @@ def capture_project_recipe(path, project_path, argv):
                   # The desktop app loads folders in filename order; a recipe
                   # captured from a project must reproduce that order.
                   "--frame-order", "name"]
+    for key in ("auto_defect_repair", "exposure_match_rgb"):
+        if settings.get(key, False):
+            processing.append("--" + key.replace("_", "-"))
     project_settings = state.get("settings", {})
     if project_settings.get("sensor_denoise", False):
         processing.append("--sensor-denoise")

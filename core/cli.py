@@ -138,9 +138,13 @@ def build_parser() -> argparse.ArgumentParser:
                              "frequencies to the last/first frame (default: none).")
     parser.add_argument("--exposure-match", dest="exposure_match",
                         action=argparse.BooleanOptionalAction, default=True,
-                        help="Match exposure before fusion: OpenFocus A/B/C use the first "
-                             "processed frame, other methods use the last (default: on; "
-                             "--no-exposure-match disables it). Applied before tiling.")
+                        help="Match exposure to the first processed frame before fusion and tiling "
+                             "(default: on; --no-exposure-match disables it).")
+    parser.add_argument("--exposure-match-rgb", action="store_true",
+                        help="Use separate RGB gains when exposure matching is enabled.")
+    parser.add_argument("--auto-defect-repair", action="store_true",
+                        help="Repair persistent isolated hot/dead pixels before registration "
+                             "(requires an ungrouped stack).")
     parser.add_argument("--sharpen-output", action="store_true",
                         help="Apply unsharp masking to the fused output (off by default).")
     parser.add_argument("--sharpen-strength", type=_parse_sharpen_strength,
@@ -296,6 +300,9 @@ def _validate_execution_args(args):
     for name in ('exposure_match', 'sharpen_output', 'cpu', 'keep_soft_parts'):
         if type(getattr(args, name)) is not bool:
             raise ValueError(f"{name} must be boolean")
+    for name in ('exposure_match_rgb', 'auto_defect_repair'):
+        if type(getattr(args, name, False)) is not bool:
+            raise ValueError(f"{name} must be boolean")
     validate_sharpen_strength(getattr(args, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
     actions = {action.dest: action for action in build_parser()._actions}
     for name in ('method', 'align', 'base_frame', 'sort', 'frame_order', 'ai_mode',
@@ -316,6 +323,8 @@ def _validate_execution_args(args):
         raise ValueError('invalid group_size or group_overlap')
     if args.group_size and args.depth_map:
         raise ValueError('depth_map is unavailable with grouped fusion')
+    if args.group_size and getattr(args, 'auto_defect_repair', False):
+        raise ValueError('auto_defect_repair is unavailable with grouped fusion')
     if args.tile_overlap is not None and args.tile_size is not None and args.tile_overlap >= args.tile_size:
         raise ValueError('tile_overlap must be smaller than tile_size')
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
@@ -791,6 +800,9 @@ def _fuse_stack_admitted_body(images, args):
     _resolve_algorithm_arguments(args)
     streaming_sources = get_fusion(args.method).streaming_sources
     should_cancel = getattr(args, '_should_cancel', None)
+    if getattr(args, 'auto_defect_repair', False):
+        from utils.sensor_cleanup import repair_persistent_defects
+        images = repair_persistent_defects(images, should_cancel)
     if not streaming_sources:
         images = materialize_frames(images, should_cancel)
     images, transparent = _transparent_region(images, args)
@@ -849,6 +861,7 @@ def _fuse_stack_admitted_body(images, args):
                          base_frame=getattr(args, "base_frame", "none"),
                          sort_mode=fusion_order,
                          exposure_match=getattr(args, "exposure_match", True),
+                         exposure_match_rgb=getattr(args, "exposure_match_rgb", False),
                          ai_batch_size=args.batch_size)
     if args.tile_size:
         fusion_kwargs["tile_block_size"] = args.tile_size
@@ -869,6 +882,7 @@ def _fuse_stack_admitted_body(images, args):
         sharpen_strength=sharpen_strength,
         sensor_denoise=bool(getattr(args, 'sensor_denoise', False)),
         defect_mask=bool(getattr(args, 'defect_mask_path', None)),
+        auto_defect_repair=bool(getattr(args, 'auto_defect_repair', False)),
         flat_field=bool(getattr(args, 'dust_map', None)), grouped=bool(getattr(args, '_grouped', False)))
     profile = performance_profile.current()
     with profile.stage('prepare_input'):
@@ -1945,7 +1959,7 @@ def _warn_low_storage(args, paths, *, folder=None):
         minimum, expected, optional, sources = render_storage_estimate(
             frames, algorithm=args.method, alignment=args.align,
             exposure_match=bool(getattr(args, "exposure_match", False)),
-            cleanup=bool(args.defect_mask_path or args.sensor_denoise))
+            cleanup=bool(args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair))
         assessment = assess_scratch(minimum, expected, optional, sources)
     except Exception:
         _log.info("storage preflight unavailable", exc_info=True)
@@ -2044,7 +2058,7 @@ def _run_cli_parsed(args) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_USAGE
     if args.suggest_duplicates:
-        if args.defect_mask_path or args.sensor_denoise:
+        if args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair:
             print("error: sensor cleanup is unavailable with --suggest-duplicates", file=sys.stderr)
             return EXIT_USAGE
         return _suggest_duplicates(args)
@@ -2172,6 +2186,7 @@ def _run_cli_parsed(args) -> int:
             unknown = set(override) - {
                 "method", "align", "kernel",
                 "ai_mode", "base_frame", "sort", "frame_order", "exposure_match",
+                "exposure_match_rgb", "auto_defect_repair",
                 "sharpen_output", "sharpen_strength", "cpu", "threads",
                 "batch_size", "downscale", "tile_size", "tile_overlap", "align_shift_limit",
                 "resource_preference", "fusion_parameters", "registration_parameters",

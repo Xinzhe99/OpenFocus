@@ -2712,6 +2712,86 @@ def test_discovery_file_is_private_before_first_write(tmp_path, monkeypatch):
     assert stale.read_text(encoding="utf-8") == "untrusted"
 
 
+def test_exposure_reference_menus_badge_and_undo(control_window, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QContextMenuEvent
+    from PyQt6.QtWidgets import QMenu
+    from controllers.source_manager import LoadOptions
+    from locales import trans
+
+    window = control_window
+    window.set_fusion_method("openfocus_a")
+    window.chk_exposure_match.setChecked(True)
+    window.chk_reverse_order.setChecked(True)
+    names = [f"frame{i}.tif" for i in range(3)]
+    frames = [np.full((24, 40, 3), i, np.uint16) for i in range(3)]
+    window.image_loader.image_paths = names
+    window.source_manager._apply_load_options(LoadOptions(1.0, names, list(frames), list(frames)))
+    badge = window.exposure_reference_badge
+    assert badge.isHidden()
+    window.stack_slider.setValue(2)
+    assert not badge.isHidden()
+    image_rect = window.lbl_source_img.visible_image_rect()
+    assert image_rect.contains(badge.geometry())
+
+    pick = trans.t("source_set_exposure_reference")
+    auto = trans.t("source_reset_exposure_reference")
+    clicks = []
+    target = pick
+
+    def choose_action(menu, _position):
+        actions = {action.text(): action for action in menu.actions()}
+        clicks.append(actions[pick].isEnabled())
+        action = actions[target]
+        if action.isEnabled():
+            action.trigger()
+
+    monkeypatch.setattr(QMenu, "exec", choose_action)
+    canvas = window.lbl_source_img
+    window.stack_slider.setValue(1)
+    QTest.mouseClick(canvas, Qt.MouseButton.RightButton, pos=canvas.rect().center())
+    assert clicks == [True]
+    assert window.exposure_reference_index == 1
+    assert not badge.isHidden()
+
+    view = window.file_list
+    view.item(1).setCheckState(Qt.CheckState.Unchecked)
+    assert window.exposure_reference_index == 1
+    assert badge.isHidden()
+    window.stack_slider.setValue(2)
+    assert not badge.isHidden()
+    view.item(1).setCheckState(Qt.CheckState.Checked)
+    assert badge.isHidden()
+
+    viewport = view.viewport()
+    position = view.visualItemRect(view.item(0)).center()
+
+    def right_click_list():
+        QApplication.sendEvent(viewport, QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position)))
+
+    window.render_manager._set_render_settings_enabled(False)
+    right_click_list()
+    assert clicks == [True, False]
+    assert window.exposure_reference_index == 1
+    window.render_manager._set_render_settings_enabled(True)
+    right_click_list()
+    assert clicks == [True, False, True]
+    assert window.exposure_reference_index == 0
+
+    target = auto
+    right_click_list()
+    assert window.exposure_reference_index is None
+    window.undo()
+    assert window.exposure_reference_index == 0
+    window.redo()
+    assert window.exposure_reference_index is None
+    window.stack_slider.setValue(2)
+    assert not badge.isHidden()
+    window.chk_exposure_match.setChecked(False)
+    assert badge.isHidden()
+
+
 def test_reset_stack_menu_clears_real_wipe_and_restores_import(qapp, control_window, monkeypatch):
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QMessageBox
@@ -2727,6 +2807,7 @@ def test_reset_stack_menu_clears_real_wipe_and_restores_import(qapp, control_win
     window.source_manager._apply_load_options(
         LoadOptions(1.0, ["frame0.tif", "frame1.tif"], list(frames), list(frames)))
     window.stack_slider.setValue(1)
+    window.exposure_reference_index = 1
     window.ui_objs["action_rotate_90_cw"].trigger()
     assert window.current_display_index == 1
     assert window.raw_images[0].shape == (40, 24, 3)
@@ -2762,6 +2843,7 @@ def test_reset_stack_menu_clears_real_wipe_and_restores_import(qapp, control_win
     assert confirmation == [(True, trans.t("btn_continue"), trans.t("btn_cancel_generic"))]
     assert all(current is original for current, original in zip(window.raw_images, frames))
     assert window.current_display_index == 0
+    assert window.exposure_reference_index is None
     assert window.output_list.count() == 0 and not window.fusion_results
     assert not list(window.label_manager.labels) and not window.scale_bar_enabled
     assert window.scale_um_per_px_manual == 0.5

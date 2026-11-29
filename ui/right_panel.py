@@ -611,6 +611,8 @@ class RightPanelComponents:
     combo_align: QComboBox
     chk_base_correct: QCheckBox
     chk_exposure_match: QCheckBox
+    chk_exposure_match_rgb: QCheckBox
+    chk_auto_defect_repair: QCheckBox
     chk_sharpen_output: QCheckBox
     chk_reverse_order: QCheckBox
     fusion_parameter_panel: _WorkspaceParameterPanel
@@ -875,6 +877,8 @@ def create_right_panel() -> RightPanelComponents:
     chk_quick_preview = _option('chk_quick_preview', False)
     chk_reverse_order = _option('chk_reverse_order', False)
     chk_exposure_match = _option('chk_exposure_match', True)
+    chk_exposure_match_rgb = _option('chk_exposure_match_rgb', False)
+    chk_auto_defect_repair = _option('chk_auto_defect_repair', False)
     chk_base_correct = _option('chk_base_correct', False)
     chk_sharpen_output = _option('chk_sharpen_output', False)
 
@@ -977,8 +981,8 @@ def create_right_panel() -> RightPanelComponents:
                      "registration_parameter_panel", "btn_reset", "btn_render",
                      "btn_live_preview", "btn_render_more", "btn_enqueue", "btn_render_queue",
                      "btn_render_settings", "btn_compare", "chk_quick_preview", "chk_reverse_order",
-                     "chk_exposure_match", "chk_base_correct", "chk_sharpen_output", "file_list",
-                     "output_list"):
+                     "chk_exposure_match", "chk_exposure_match_rgb", "chk_base_correct",
+                     "chk_auto_defect_repair", "chk_sharpen_output", "file_list", "output_list"):
         _widget = locals().get(_control)
         if _widget is not None:
             _widget.setProperty("controlId", _control)
@@ -1014,6 +1018,8 @@ def create_right_panel() -> RightPanelComponents:
         combo_align=combo_align,
         chk_base_correct=chk_base_correct,
         chk_exposure_match=chk_exposure_match,
+        chk_exposure_match_rgb=chk_exposure_match_rgb,
+        chk_auto_defect_repair=chk_auto_defect_repair,
         chk_sharpen_output=chk_sharpen_output,
         chk_reverse_order=chk_reverse_order,
         fusion_parameter_panel=fusion_parameter_panel,
@@ -1073,6 +1079,8 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     components.chk_base_correct.toggled.connect(window.set_base_correct)
     # Exposure matching is remembered per method and applied before fusion.
     components.chk_exposure_match.toggled.connect(window.set_exposure_match)
+    components.chk_exposure_match_rgb.toggled.connect(window.set_exposure_match_rgb)
+    components.chk_auto_defect_repair.toggled.connect(window.set_auto_defect_repair)
     components.chk_sharpen_output.toggled.connect(window.set_sharpen_output)
     # 反转帧序（倒序栈）：仅影响 openfocus 族的帧序方向语义
     components.chk_reverse_order.toggled.connect(window.set_reverse_order)

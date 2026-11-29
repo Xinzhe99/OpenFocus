@@ -469,6 +469,7 @@ class OpenFocus(QMainWindow):
         self.current_img_index = -1
         self.image_filenames = []  # 文件名列表
         self.raw_images = []  # 存储原始的numpy数组图像，用于配准和融合
+        self.exposure_reference_index: int | None = None
         self.linear_dng_metadata = None
         self.base_images = []  # 存储首次加载的基准尺寸图像，用于恢复和resize计算
         # Scale the loader used to decode base_images, relative to the files on
@@ -523,6 +524,8 @@ class OpenFocus(QMainWindow):
         self.base_frame_correct = False
         # The current method's brightness option is synchronized after UI setup.
         self.exposure_match = True
+        self.exposure_match_rgb = False
+        self.auto_defect_repair = False
         # Explicit choices and restored projects take priority over method defaults.
         self._alignment_choice_explicit = False
         self._applying_alignment_default = False
@@ -717,6 +720,10 @@ class OpenFocus(QMainWindow):
         self._panel_widgets = [source_panel.widget]
         self.lbl_source_title = source_panel.title
         self.lbl_source_img = source_panel.image_label
+        self.exposure_reference_badge = source_panel.exposure_reference_badge
+        self.lbl_source_img.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.lbl_source_img.customContextMenuRequested.connect(
+            self.source_manager.show_canvas_context_menu)
         self.source_control_bar = source_panel.control_bar
         self.stack_slider = source_panel.slider
         self.lbl_stack_info = source_panel.info_label
@@ -820,6 +827,10 @@ class OpenFocus(QMainWindow):
                     combo.setCurrentIndex(index)
         self.chk_base_correct = right_panel_components.chk_base_correct
         self.chk_exposure_match = right_panel_components.chk_exposure_match
+        self.chk_exposure_match_rgb = right_panel_components.chk_exposure_match_rgb
+        self.chk_exposure_match_rgb.setChecked(self.exposure_match_rgb)
+        self.chk_auto_defect_repair = right_panel_components.chk_auto_defect_repair
+        self.chk_auto_defect_repair.setChecked(self.auto_defect_repair)
         self.chk_sharpen_output = right_panel_components.chk_sharpen_output
         self.chk_reverse_order = right_panel_components.chk_reverse_order
         self.fusion_parameter_panel = right_panel_components.fusion_parameter_panel
@@ -1199,6 +1210,7 @@ class OpenFocus(QMainWindow):
             "icc_profiles": list(getattr(self, "image_icc_profiles", [])),
             "base": list(getattr(self, "base_images", [])),
             "excluded": set(getattr(self, "excluded_frames", set())),
+            "exposure_reference_index": getattr(self, "exposure_reference_index", None),
             "current": getattr(self, "current_display_index", getattr(self, "current_img_index", 0)),
             "scale": float(getattr(self, "current_scale_factor", 1.0) or 1.0),
             "base_scale": float(getattr(self, "base_scale_factor", 1.0) or 1.0),
@@ -1313,6 +1325,8 @@ class OpenFocus(QMainWindow):
             "method": self.current_fusion_method(),
             "alignment": self.current_alignment_method(),
             "stack_reverse_order": self.stack_reverse_order,
+            "exposure_match_rgb": getattr(self, "exposure_match_rgb", False),
+            "auto_defect_repair": getattr(self, "auto_defect_repair", False),
             "fusion_parameters": {spec.id: self.fusion_parameters_for(spec.id)
                                   for spec in fusion_algorithms()},
             "registration_parameters": {
@@ -1342,6 +1356,8 @@ class OpenFocus(QMainWindow):
             self.set_fusion_method(saved["method"])
             self.set_alignment_method(saved["alignment"])
             self.chk_reverse_order.setChecked(saved["stack_reverse_order"])
+            self.chk_exposure_match_rgb.setChecked(saved.get("exposure_match_rgb", False))
+            self.chk_auto_defect_repair.setChecked(saved.get("auto_defect_repair", False))
             self.refresh_algorithm_parameters()
             self.refresh_registration_parameters()
         self.persist_settings()
@@ -1407,6 +1423,7 @@ class OpenFocus(QMainWindow):
         self.image_icc_profiles = list(state.get("icc_profiles", []))
         self.base_images = list(state["base"])
         self.excluded_frames = set(state["excluded"])
+        self.exposure_reference_index = state.get("exposure_reference_index")
         self.current_img_index = state["current"]
         # Resize is undoable too; without the scale factors the Resize dialog
         # reopened with the post-resize percentage while showing the old pixels.
@@ -1509,6 +1526,8 @@ class OpenFocus(QMainWindow):
             self.chk_base_correct.setChecked(False)
             self.chk_reverse_order.setChecked(False)
             self.chk_sharpen_output.setChecked(False)
+            self.chk_exposure_match_rgb.setChecked(False)
+            self.chk_auto_defect_repair.setChecked(False)
             self.sharpen_strength = DEFAULT_SHARPEN_STRENGTH
             self.defect_mask_path = ""
             self.sensor_denoise = False
@@ -2259,6 +2278,7 @@ class OpenFocus(QMainWindow):
         changed = self.stack_reverse_order != enabled
         self.stack_reverse_order = enabled
         if changed:
+            self.source_manager.refresh_exposure_reference_badge()
             self._mark_project_setting_changed()
         self.persist_settings()
 
@@ -2322,6 +2342,7 @@ class OpenFocus(QMainWindow):
         memory[(option, method)] = enabled
         if option == "exposure_match":
             self.exposure_match = enabled
+            self.source_manager.refresh_exposure_reference_badge()
         else:
             self.base_frame_correct = enabled
         if not existed or enabled != previous:
@@ -2341,14 +2362,33 @@ class OpenFocus(QMainWindow):
             widget.blockSignals(True)
             widget.setChecked(self.brightness_option_for(option, method))
             widget.blockSignals(False)
+        self.source_manager.refresh_exposure_reference_badge()
 
     def set_base_correct(self, enabled: bool) -> None:
         """右面板开关：融合后的低频基底校正（按算法记忆）。"""
         self._set_brightness_option("base_correct", enabled)
 
     def set_exposure_match(self, enabled: bool) -> None:
-        """Match exposure to the OpenFocus first frame or other methods' last frame."""
+        """Match frame brightness to the exposure reference before fusion."""
         self._set_brightness_option("exposure_match", enabled)
+
+    def set_exposure_match_rgb(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.exposure_match_rgb != enabled:
+            self.exposure_match_rgb = enabled
+            self._mark_project_setting_changed()
+        self.persist_settings()
+
+    def set_auto_defect_repair(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.auto_defect_repair != enabled:
+            self.auto_defect_repair = enabled
+            if self.btn_preview_roi.isChecked():
+                self.btn_preview_roi.setChecked(False)
+            self.transform_manager.reset_roi_selection()
+            self._invalidate_aligned_preview(refresh=True)
+            self._mark_project_setting_changed()
+        self.persist_settings()
 
     def _show_update_result(self, state: str, tag: str, page_url: str,
                             zip_url: str = "", setup_url: str = "") -> None:
@@ -3262,8 +3302,7 @@ class OpenFocus(QMainWindow):
                                        if i != remove_index]
             self.image_icc_profiles = [profile for i, profile in enumerate(self.image_icc_profiles)
                                        if i != remove_index]
-            self.excluded_frames = {i - (i > remove_index)
-                                    for i in self.excluded_frames if i != remove_index}
+            self.source_manager.remap_source_rows_after_delete((remove_index,))
         same_scale = abs(float(getattr(self, "current_scale_factor", 1.0) or 1.0)
                          - float(getattr(self, "base_scale_factor", 1.0) or 1.0)) < 1e-9
         if reference and remove_index is None and same_scale:
@@ -3505,6 +3544,7 @@ class OpenFocus(QMainWindow):
             
         if 0 <= index < len(self.stack_images):
             self.current_display_index = index
+            self.source_manager.refresh_exposure_reference_badge()
             frame = self.raw_images[index]
             generation = getattr(self, '_source_display_generation', 0) + 1
             self._source_display_generation = generation
@@ -3709,7 +3749,6 @@ class OpenFocus(QMainWindow):
         specs = () if spec is None else spec.parameters
         self.fusion_parameter_panel.set_parameters(specs, self.fusion_parameters_for(method))
         self._sync_brightness_checkboxes(method)
-        # Exposure also selects the registration reference.
         self._set_fusion_option_available(
             getattr(self, "chk_exposure_match", None), True, "chk_exposure_match_hint")
         no_fusion = spec is None
@@ -4386,7 +4425,7 @@ class OpenFocus(QMainWindow):
                                        tuple(indices), tuple(names), alignment_key)
             self._roi_frame_ids = tuple(self.label_manager.frame_ids("input")[i]
                                         for i in indices)
-            if alignment_method == 'none':
+            if alignment_method == 'none' and not self.auto_defect_repair:
                 self.roi_alignment_worker = None
                 self._on_roi_alignment_finished(list(images), 0.0)
                 return
@@ -4398,6 +4437,7 @@ class OpenFocus(QMainWindow):
                 alignment=alignment_method,
                 registration_parameters=self.registration_parameters_for(alignment_method),
                 exposure_match=self.brightness_option_for('exposure_match'),
+                auto_defect_repair=self.auto_defect_repair,
                 use_gpu=self.use_gpu,
                 reverse_registration=alignment_key[-1] == 'reverse-registration-v1',
                 alignment_roi=getattr(self, 'alignment_roi', None),
@@ -5127,6 +5167,9 @@ class OpenFocus(QMainWindow):
         preview_widget = getattr(self, "chk_quick_preview", None)
         resolved_options = {
             "exposure_match": bool(self.brightness_option_for("exposure_match", resolved_method)),
+            "exposure_reference_index": getattr(self, "exposure_reference_index", None),
+            "exposure_match_rgb": bool(getattr(self, "exposure_match_rgb", False)),
+            "auto_defect_repair": bool(getattr(self, "auto_defect_repair", False)),
             "base_correct": bool(self.brightness_option_for("base_correct", resolved_method)),
             "reverse_order": bool(getattr(self, "stack_reverse_order", False)),
             "sharpen_output": bool(getattr(self, "sharpen_output", False)),
@@ -5954,6 +5997,10 @@ class OpenFocus(QMainWindow):
             set_panel_label(c.chk_exposure_match,
                             trans.t('chk_exposure_match'),
                             trans.t('chk_exposure_match_hint'))
+        set_panel_label(c.chk_exposure_match_rgb, trans.t('chk_exposure_match_rgb'),
+                        trans.t('chk_exposure_match_rgb_hint'))
+        set_panel_label(c.chk_auto_defect_repair, trans.t('chk_auto_defect_repair'),
+                        trans.t('chk_auto_defect_repair_hint'))
         if getattr(c, 'chk_sharpen_output', None) is not None:
             set_panel_label(c.chk_sharpen_output, trans.t('chk_sharpen_output'),
                             trans.t('chk_sharpen_output_hint'))
@@ -6013,6 +6060,7 @@ class OpenFocus(QMainWindow):
         if queue_dialog is not None and not sip.isdeleted(queue_dialog):
             queue_dialog.retranslate()
         self.source_manager.decorate_source_items()
+        self.source_manager.refresh_exposure_reference_badge()
         # Keep the cancel/progress affordance while a render or comparison
         # runs — the retranslation must not reset "Cancel render"/"Cancel" to
         # the idle labels, and a language switch must not re-arm Compare-all

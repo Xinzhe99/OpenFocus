@@ -247,14 +247,18 @@ def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
         for idx in range(worker_id, count, io_workers):
             common.cancel(should_cancel)
             item = source.items[idx]
-            gain = float(gains[idx]) if gains is not None else 1.0
+            gain = gains[idx] if gains is not None else 1.0
+            rgb_gain = isinstance(gain, tuple)
+            scalar_gain = 1.0 if rgb_gain else gain
             if item.dtype == np.uint16:
                 band = read_rgb_tiff_rows(item, y_top, y_bot, b_u16, should_cancel=should_cancel)
                 for k_idx, (fast, a, b_idx) in enumerate(tile_specs):
                     if fast:
-                        kernels.pack_rgb_u16_to_bgr_f32(band, 0, a, block, block, bgr_f32, gain)
+                        kernels.pack_rgb_u16_to_bgr_f32(band, 0, a, block, block, bgr_f32, scalar_gain)
                     else:
-                        kernels.pack_rgb_u16_to_bgr_f32_indexed(band, a, b_idx, bgr_f32, gain)
+                        kernels.pack_rgb_u16_to_bgr_f32_indexed(band, a, b_idx, bgr_f32, scalar_gain)
+                    if rgb_gain:
+                        apply_exposure_gain(bgr_f32, gain, copy=False)
                     dst = chunk_planes[k_idx, idx]
                     cv2.cvtColor(bgr_f32, cv2.COLOR_BGR2GRAY, dst=dst)
                     np.divide(dst, inv255, out=dst, dtype=np.float32)
@@ -264,9 +268,11 @@ def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
                     dst = chunk_planes[k_idx, idx]
                     if mixed_16:
                         if fast:
-                            kernels.pack_rgb_u8_to_bgr_f32(band, 0, a, block, block, bgr_f32, gain)
+                            kernels.pack_rgb_u8_to_bgr_f32(band, 0, a, block, block, bgr_f32, scalar_gain)
                         else:
-                            kernels.pack_rgb_u8_to_bgr_f32_indexed(band, a, b_idx, bgr_f32, gain)
+                            kernels.pack_rgb_u8_to_bgr_f32_indexed(band, a, b_idx, bgr_f32, scalar_gain)
+                        if rgb_gain:
+                            apply_exposure_gain(bgr_f32, gain, copy=False)
                         cv2.cvtColor(bgr_f32, cv2.COLOR_BGR2GRAY, dst=dst)
                         np.divide(dst, inv255, out=dst, dtype=np.float32)
                     elif gain == 1.0:

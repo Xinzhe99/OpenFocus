@@ -96,15 +96,19 @@ def copy_tile_colors(pixels, normalize_stack, gain=1.0):
         if kernels is not None:
             rgb = pixels[:, :, ::-1]
             h, w = pixels.shape[:2]
+            rgb_gain = isinstance(gain, tuple)
+            scalar_gain = 1.0 if rgb_gain else gain
             try:
                 if normalize_stack:
                     dst = np.empty((h, w, 3), dtype=np.float32)
                     if pixels.dtype == np.uint16:
-                        kernels.pack_rgb_u16_to_bgr_f32(rgb, 0, 0, h, w, dst, float(gain))
+                        kernels.pack_rgb_u16_to_bgr_f32(rgb, 0, 0, h, w, dst, scalar_gain)
                     else:
-                        kernels.pack_rgb_u8_to_bgr_f32(rgb, 0, 0, h, w, dst, float(gain))
+                        kernels.pack_rgb_u8_to_bgr_f32(rgb, 0, 0, h, w, dst, scalar_gain)
+                    if rgb_gain:
+                        apply_exposure_gain(dst, gain, copy=False)
                     return dst
-                if pixels.dtype == np.uint8 and float(gain) == 1.0:
+                if pixels.dtype == np.uint8 and gain == 1.0:
                     dst = np.empty((h, w, 3), dtype=np.uint8)
                     kernels.pack_rgb_u8_to_bgr_u8(rgb, 0, 0, h, w, dst)
                     return dst

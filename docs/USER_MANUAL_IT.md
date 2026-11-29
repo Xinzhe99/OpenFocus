@@ -459,7 +459,7 @@ B usa una mappa di profondità (raggio 8, levigatura 4, feather 3). C usa una pi
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-Nell’interfaccia, l’abbinamento esposizione è attivo per A/B/C per impostazione predefinita e usa il primo fotogramma elaborato; per gli altri metodi è disattivato e usa l’ultimo. Le scelte salvate esplicitamente sono mantenute; quando A/B/C è attivo si usa il primo. La correzione della deriva di luminosità resta disattivata per impostazione predefinita. Reimposta ripristina i valori di ogni metodo. Nella CLI è attivo per impostazione predefinita per tutti i metodi; `--no-exposure-match` lo disattiva.
+L’uniformazione dell’esposizione usa per impostazione predefinita il primo fotogramma elaborato per tutti i metodi. Fai clic destro nell’anteprima sorgente per scegliere un altro fotogramma di riferimento. Le scelte salvate vengono mantenute. La correzione della deriva di luminosità resta disattivata per impostazione predefinita. Nella CLI, `--no-exposure-match` disattiva l’uniformazione.
 
 ECC resta la registrazione predefinita per A/B/C anche quando le funzioni sperimentali sono attive. Per usare l’allineamento OpenFocus, selezionalo esplicitamente. I valori predefiniti sono uno spostamento di 0,03 e un ingrandimento del 5%.
 
@@ -901,7 +901,7 @@ Ad esempio, aggiungi `--align openfocus --alignment-report alignment.json` a un 
 | `--align-param KEY=JSON_VALUE` | Imposta qualsiasi parametro di registrazione; ripetibile |
 | `--align-shift-limit` | Dominio di ricerca dello spostamento come frazione della dimensione del fotogramma (0,03 predefinito); lo spostamento cumulativo può essere maggiore. |
 | `--alignment-report PATH` | Salva gli esiti di allineamento per fotogramma in JSON per un rendering singolo non raggruppato con allineamento attivo; batch e gruppi non supportati |
-| `--exposure-match` | Nella CLI è attivo per impostazione predefinita per tutti i metodi; A/B/C usano il primo fotogramma elaborato, gli altri l’ultimo. `--no-exposure-match` disattiva. |
+| `--exposure-match` | Uniforma l’esposizione al primo fotogramma elaborato. Attivo per impostazione predefinita. `--no-exposure-match` lo disattiva. |
 | `--base-frame` | Passo facoltativo post-fusione: abbina le basse frequenze dell'output al fotogramma `last`/`first` (`none` predefinito) |
 | `--sort` | Ordine fotogrammi per `openfocus_a/b/c`: `asc` (predefinito, ordine file), `desc` (inverte una scansione da lontano a vicino), `off` |
 | `--frame-order` | Cartella in ingresso: `auto` (predefinito) ordina i fotogrammi da vicino a lontano secondo i passi di messa a fuoco EXIF quando tutti li hanno (il bracketing di fuoco OM SYSTEM parte da metà profondità), altrimenti per nome; `name` ordina sempre per nome file. I file elencati esplicitamente mantengono il loro ordine |

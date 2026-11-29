@@ -139,6 +139,11 @@ def test_exposure_gains_matches_fallback(monkeypatch):
     assert image_utils.exposure_gains([np.zeros((8, 8, 3), np.uint8)] * 2) == [1.0, 1.0]
 
 
+def test_rgb_mode_keeps_scalar_gains_for_grayscale():
+    frames = [np.full((8, 8), level, np.uint8) for level in (30, 60, 120)]
+    assert image_utils.exposure_gains(frames, reference_index=1, match_rgb=True) == [2.0, 1.0, 0.5]
+
+
 def test_image_kernel_memory_refusal_does_not_disable_future_admission(monkeypatch):
     from utils import _image_kernels
 

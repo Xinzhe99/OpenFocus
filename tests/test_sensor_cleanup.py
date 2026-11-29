@@ -8,6 +8,7 @@ from utils.sensor_cleanup import (
     SensorCleanupCancelled,
     cleanup_sensor_image,
     load_sensor_defect_mask,
+    repair_persistent_defects,
     validate_sensor_source_orientation,
 )
 
@@ -16,6 +17,26 @@ def _save_mask(tmp_path, mask):
     path = tmp_path / "mask.png"
     assert cv2.imwrite(str(path), mask)
     return path
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+def test_repairs_persistent_sites_without_touching_transient_ones(dtype, scale):
+    from core.source_frames import resolve_frame
+
+    frames = [np.full((260, 18, 4), (90 * scale, 100 * scale, 110 * scale, 200 * scale), dtype)
+              for _ in range(3)]
+    for index, frame in enumerate(frames):
+        frame[256, 7, 2] = (250 + index) * scale
+        frame[0, 5, 1] = 0
+        frame[30, index * 3, 0] = 240 * scale
+    originals = [frame.copy() for frame in frames]
+    repaired = repair_persistent_defects(frames)
+    for frame, original, output in zip(frames, originals, repaired):
+        expected = original.copy()
+        expected[256, 7, 2] = 110 * scale
+        expected[0, 5, 1] = 100 * scale
+        np.testing.assert_array_equal(resolve_frame(output), expected)
+        np.testing.assert_array_equal(frame, original)
 
 
 def test_disabled_cleanup_leaves_input_untouched():

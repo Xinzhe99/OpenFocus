@@ -51,6 +51,14 @@ QLabel#panelCanvas, QLabel#panelCanvasHint, QWidget#livePreviewPage {{
     background-color: {t['canvas']};
     color: {t['canvasText']};
 }}
+QLabel#exposureReferenceBadge {{
+    background-color: {t['surface']};
+    color: {t['textMuted']};
+    border: 1px solid {t['border']};
+    border-radius: {RADIUS['sm']}px;
+    padding: 2px {SPACE['sm']}px;
+    font-size: 9pt;
+}}
 QWidget#panelTitleBar {{
     background-color: {t['surface']};
     border-bottom: 1px solid {t['border']};
@@ -169,6 +177,7 @@ class SourcePanel:
     widget: QWidget
     title: QLabel
     image_label: MagnifierLabel
+    exposure_reference_badge: QLabel
     control_bar: QWidget
     slider: QSlider
     info_label: QLabel
@@ -519,6 +528,34 @@ class _WipeBar(QWidget):
             QTimer.singleShot(0, win._update_wipe_images)
 
 
+class _ExposureReferenceBadge(QLabel):
+    def __init__(self, canvas):
+        super().__init__(canvas)
+        self._active = False
+        self.setObjectName("exposureReferenceBadge")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        canvas.viewStateChanged.connect(self._anchor)
+        self.hide()
+
+    def set_active(self, active):
+        self._active = active
+        text = trans.t("source_exposure_reference_badge")
+        if text != self.text():
+            self.setText(text)
+        if active:
+            self.adjustSize()
+        self._anchor()
+
+    def _anchor(self):
+        image = self.parentWidget().visible_image_rect() if self._active else QRect()
+        if image.isEmpty():
+            self.hide()
+            return
+        margin = SPACE['sm']
+        self.move(max(margin, image.right() + 1 - self.width() - margin), image.top() + margin)
+        self.show()
+
+
 def create_source_panel() -> SourcePanel:
     container = QWidget()
     container.setMinimumWidth(200)
@@ -577,6 +614,7 @@ def create_source_panel() -> SourcePanel:
     image_label.setScaledContents(False)
     image_label.setMinimumSize(100, 100)
     image_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+    exposure_reference_badge = _ExposureReferenceBadge(image_label)
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
@@ -631,6 +669,7 @@ def create_source_panel() -> SourcePanel:
         widget=container,
         title=title,
         image_label=image_label,
+        exposure_reference_badge=exposure_reference_badge,
         control_bar=control_bar,
         slider=slider,
         info_label=info_label,

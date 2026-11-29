@@ -103,7 +103,7 @@ class BatchProcessingDialog(QDialog):
                 ('tile_block_size', None), ('tile_overlap', None),
                 ('tile_threshold', None), ('thread_count', 4),
                 ('resource_preference', 'balanced'),
-                ('ai_batch_size', 2), ('use_gpu', True))}
+                ('ai_batch_size', 2), ('use_gpu', True), ('exposure_match_rgb', False))}
         # Folder decoding runs on BatchImportWorker; these track the live
         # request so a late result cannot mutate a replaced preview.
         self._import_worker = None
