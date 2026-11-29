@@ -16,6 +16,13 @@ os.chdir(PROJECT_ROOT)
 # any QApplication exists; child processes inherit the same environment.
 os.environ.pop("QT_QPA_PLATFORMTHEME", None)
 
+# Run GUI tests offscreen, as CI does, so a local run never opens windows on
+# the developer's desktop or steals focus. A desktop session usually exports
+# its own platform (for example "wayland;xcb"), so this overrides it rather
+# than filling a default. Set OPENFOCUS_TEST_QT_PLATFORM to choose another
+# platform, for example to watch a test on screen.
+os.environ["QT_QPA_PLATFORM"] = os.environ.get("OPENFOCUS_TEST_QT_PLATFORM") or "offscreen"
+
 
 @pytest.fixture(autouse=True)
 def isolate_scratch_registry(request, tmp_path, monkeypatch):
