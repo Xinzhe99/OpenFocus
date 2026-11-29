@@ -226,6 +226,24 @@ def test_new_project_sidecars_follow_default_acl(tmp_path, monkeypatch, umask_02
     assert os.getxattr(root, acl) == os.getxattr(generation, acl)
 
 
+def test_overwritten_project_sidecars_keep_the_projects_acl(tmp_path, monkeypatch, umask_022, default_acl):
+    from utils.project_file import save_project
+
+    path = tmp_path / 'memory.ofproj'
+    ok, error = save_project(_project_window(tmp_path), str(path))
+    assert ok, error
+    # Give the saved file a different named reader from the directory default.
+    acl = 'system.posix_acl_access'
+    os.setxattr(path, acl, _access_acl(os.getuid() + 2))
+    path.chmod(0o640)
+    access = os.getxattr(path, acl)
+
+    ok, error = save_project(_pathless_window(tmp_path, monkeypatch), str(path))
+    assert ok, error
+    sidecar, = (tmp_path / 'memory.ofproj.sources').glob('generation-*/*.tif')
+    assert os.getxattr(path, acl) == os.getxattr(sidecar, acl) == access
+
+
 @pytest.mark.parametrize("existing_root_mode", [None, 0o750])
 def test_restricted_project_sidecars_stay_private_on_save(tmp_path, monkeypatch, umask_022,
                                                         existing_root_mode):

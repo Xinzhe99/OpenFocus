@@ -16,8 +16,7 @@ import shutil
 import stat
 from typing import Any, Dict, List, Optional, Tuple
 
-from utils.file_modes import (apply_default_directory_mode, apply_default_mode,
-                              apply_destination_mode)
+from utils.file_modes import apply_default_directory_mode, apply_destination_mode
 
 from core.algorithms import (fusion_algorithms, registration_algorithms, get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
@@ -447,7 +446,7 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
     if not pending:
         return
     root = os.path.abspath(str(project_path) + ".sources")
-    file_mode, directory_mode = 0o666, 0o700 if private else 0o777
+    directory_mode = 0o700 if private else 0o777
     if not private and os.name != 'nt':
         try:
             previous_mode = os.stat(project_path).st_mode
@@ -474,8 +473,6 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
                     raise OSError("Cannot preserve project source: " + destination)
             else:
                 shutil.copyfile(source, destination)
-            if not private:
-                apply_default_mode(destination, destination, limit=file_mode)
             paths[index] = (destination, pathless)
         return paths
     paths = run_pixel_worker(window, "OpenFocus project", persist)
@@ -543,9 +540,13 @@ def save_project(window, path: str, *, recovery_document=None,
                     f.flush()
                     os.fsync(f.fileno())
             if not private:
+                apply_destination_mode(tmp, path)
+                # Match the manifest's individual ACL entries before making
+                # the generation accessible under its directory policy.
+                for sidecar in created:
+                    apply_destination_mode(sidecar, tmp)
                 for directory in directories:
                     apply_default_directory_mode(directory, limit=directory_mode)
-                apply_destination_mode(tmp, path)
             os.replace(tmp, path)
         except BaseException:
             try:
