@@ -2174,12 +2174,11 @@ class MultiFocusFusion:
         return fused
 
     def _fuse_tiled_neural(self, imgs, img_dir, h, w, channels,
-                           block_size, overlap, *, label,
+                           block_size, overlap, min_tile_edge=1, /, *, label,
                            default_weights, mode_normalizer=None,
                            should_cancel=None, progress_callback=None,
                            out_dtype=np.uint8, exposure_gains=None,
-                           thread_count=None, focus_callback=None,
-                           min_tile_edge=1, **kwargs):
+                           thread_count=None, focus_callback=None, **kwargs):
         """Admit and fuse one complete-stack tile at a time."""
         from core.image_loader import admit_image_decode, decode_image
         from core.registration import RegistrationCancelled
@@ -2524,13 +2523,12 @@ class MultiFocusFusion:
     def _fuse_tiled_stackmff(self, imgs, img_dir, h, w,
                              channels, block_size, overlap, **kwargs):
         """StackMFF (V1) tiles: whole-stack attention per semantic tile."""
+        # Unpadded tiles need at least two pixels per side at V1's second inference scale.
         return self._fuse_tiled_neural(
-            imgs, img_dir, h, w, channels, block_size, overlap,
+            imgs, img_dir, h, w, channels, block_size, overlap, 2,
             label="StackMFF",
             default_weights=self.descriptor.weights or 'weights/stackmff_final.onnx',
-            # V1 fuses tiles unpadded, and its three-quarter inference scale
-            # needs at least two pixels on each side.
-            min_tile_edge=2, **kwargs)
+            **kwargs)
 
     def set_device(self, use_gpu: bool):
         """

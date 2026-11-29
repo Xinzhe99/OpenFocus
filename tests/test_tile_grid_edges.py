@@ -101,7 +101,7 @@ def test_cpu_tile_overlap_of_one_renders_like_no_overlap():
 
 
 def _neural(monkeypatch, frames, block, overlap, *, algorithm='stackmffv3', mode='soft',
-            min_tile_edge=None, predict=None):
+            min_tile_edge=1, predict=None):
     h, w = frames[0].shape[:2]
     fusion = MultiFocusFusion(algorithm, use_gpu=False, exposure_match=False)
     shapes = []
@@ -114,10 +114,9 @@ def _neural(monkeypatch, frames, block, overlap, *, algorithm='stackmffv3', mode
     runner, resolve = fusion.descriptor.runner, mff.resolve_runner
     monkeypatch.setattr(mff, 'resolve_runner', lambda name: (
         predict or first_frame) if name == runner else resolve(name))
-    extra = {} if min_tile_edge is None else {'min_tile_edge': min_tile_edge}
     out = fusion._fuse_tiled_neural(
-        frames, None, h, w, 3, block, overlap, label='test',
-        default_weights=V3_WEIGHTS, mode_normalizer=lambda value: value, mode=mode, **extra)
+        frames, None, h, w, 3, block, overlap, min_tile_edge, label='test',
+        default_weights=V3_WEIGHTS, mode_normalizer=lambda value: value, mode=mode)
     return out, shapes
 
 
@@ -131,9 +130,39 @@ def test_neural_tile_grid_gives_every_pixel_weight(monkeypatch, size, block, ove
     assert (out == 100).all()
 
 
+@pytest.mark.parametrize('method', ['stackmffv3', 'stackmffv4'])
+def test_neural_depth_tiling_preserves_indices_at_narrow_tile_edges(monkeypatch, method):
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    from core import depth_map
+
+    def predict(crops, *_args, **_kwargs):
+        probabilities = np.zeros((2, *crops[0].shape[:2]), np.float32)
+        probabilities[1] = 1
+        return probabilities
+
+    model = import_module(f'fusion_methods.{method}')
+    monkeypatch.setattr(model, 'model_probabilities', predict)
+    frames = [np.zeros((65, 3, 3), np.uint8) for _ in range(2)]
+    measure = getattr(depth_map, f'_measure_{method}')
+    depth = measure(frames, None, None, use_gpu=False, execution_plan=SimpleNamespace(tile_size=3))
+    np.testing.assert_array_equal(depth, np.ones((65, 3), np.float32))
+
+
 def test_v1_tile_grid_has_no_one_pixel_edge_tile(monkeypatch):
     frames = [np.full((129, 100, 3), value, np.uint8) for value in (100, 200)]
-    out, shapes = _neural(monkeypatch, frames, 64, 0, algorithm='stackmff', min_tile_edge=2)
+    fusion = MultiFocusFusion('stackmff', use_gpu=False, exposure_match=False)
+    shapes = []
+
+    def predict(_fusion, crops, _resize, *, min_tile_edge, **_kwargs):
+        assert min_tile_edge == 7
+        shapes.append(crops[0].shape[:2])
+        return resolve_frame(crops[0])
+
+    runner, resolve = fusion.descriptor.runner, mff.resolve_runner
+    monkeypatch.setattr(mff, 'resolve_runner', lambda name: predict if name == runner else resolve(name))
+    out = fusion._fuse_tiled_stackmff(frames, None, 129, 100, 3, 64, 0, min_tile_edge=7)
     assert min(min(shape) for shape in shapes) >= 2
     assert (out == 100).all()
     _block, _batch, coords = _ai_effective_tiling(2, 64, 129, 100, 0, 1, min_tile_edge=2)
