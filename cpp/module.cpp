@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "alignment_kernels.hpp"
+#include "background_area.hpp"
 #include "ecc_solver.hpp"
 #include "openfocus_ab.hpp"
 #include "openfocus_c.hpp"
@@ -952,10 +953,34 @@ void of_bgr_to_rgb_py(
     openfocus::of_bgr_to_rgb_cpp(sv, dv, num_threads);
 }
 
+void background_area4_py(
+    nb::ndarray<const uint16_t, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> image,
+    nb::ndarray<const bool, nb::ndim<2>, nb::c_contig, nb::device::cpu> mask,
+    nb::ndarray<const float, nb::shape<3>, nb::c_contig, nb::device::cpu> gains,
+    nb::ndarray<float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> small,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> coverage,
+    int threads
+) {
+    const size_t height = image.shape(0), width = image.shape(1);
+    if (height < 16 || width < 16 || small.shape(0) != height / 4 || small.shape(1) != width / 4
+        || mask.is_valid() != coverage.is_valid()
+        || (mask.is_valid() && (mask.shape(0) != height || mask.shape(1) != width
+                               || coverage.shape(0) != height / 4 || coverage.shape(1) != width / 4))) {
+        throw std::invalid_argument("Invalid Auto Background area reduction shape");
+    }
+    nb::gil_scoped_release release;
+    openfocus::background_area4(image.data(), mask.is_valid() ? mask.data() : nullptr, gains.data(),
+                                height, width, small.data(), coverage.is_valid() ? coverage.data() : nullptr,
+                                threads);
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
     m.def("compiler_info", &compiler_info);
+    m.def("background_area4", &background_area4_py, nb::arg("image").noconvert(),
+          nb::arg("mask").none().noconvert(), nb::arg("gains").noconvert(),
+          nb::arg("small").noconvert(), nb::arg("coverage").none().noconvert(), nb::arg("threads"));
     m.def("simd_info", &openfocus::simd::simd_info);
     m.def("set_force_scalar", &openfocus::simd::set_force_scalar, nb::arg("force"));
     m.def(

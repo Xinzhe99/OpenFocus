@@ -41,6 +41,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   budget covers the extra decodes. CLI and Retouch respect the render thread limit.
 - Measure background spill and edge occlusion with one set of distance labels
   per analysis, preserving the original pixel order within each band.
+- Reduce 16-bit aligned frames directly to quarter size during Auto Background
+  edge cleaning with the native area-reduction kernel when available.
 - Nest RGB balancing under exposure matching and disable it when matching is
   off. Both modes use the reference selected in the source stack. The source
   preview marks the reference with a rounded, translucent label and regular-weight text.

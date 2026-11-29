@@ -49,3 +49,52 @@ def test_range_reports_each_completed_frame_and_preserves_warp_fill():
     np.testing.assert_array_equal(lo, expected_lo)
     np.testing.assert_array_equal(hi, expected_hi)
     assert fractions == [1 / 3, 2 / 3, 1.0]
+
+
+@pytest.mark.parametrize("height,width", [(128, 204), (77, 105), (80, 69)])
+@pytest.mark.parametrize("masked", [True, False])
+def test_recorded_range_area_matches_opencv(monkeypatch, height, width, masked):
+    from core import _native, background_fill as bf
+
+    module = _native.load_native()
+    kernel = getattr(module, "background_area4", None)
+    if kernel is None:
+        pytest.skip("requires the native background area kernel")
+    rng = np.random.default_rng(958)
+    frame = rng.integers(0, 65536, (height, width, 3), dtype=np.uint16)
+    mask = rng.random((height, width)) > 0.18 if masked else None
+    gains = np.array([0.8927963, 1.0018321, 1.2472357], dtype=np.float32)
+    size = (width // 4, height // 4)
+    called = []
+
+    def observe(*args):
+        called.append(1)
+        kernel(*args)
+
+    monkeypatch.setattr(module, "background_area4", observe)
+    small, coverage = bf._range_area(frame, mask, size, gains, threads=2)
+    assert called == [1]
+    matched = _apply_match_gains(frame, gains)
+    if masked:
+        expected_mask = cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+        np.testing.assert_array_equal(coverage, expected_mask)
+        matched = cv2.copyTo(matched, mask.view(np.uint8))
+    else:
+        assert coverage is None
+    expected = cv2.resize(matched, size, interpolation=cv2.INTER_AREA)
+    np.testing.assert_allclose(small, expected, atol=1e-3, rtol=0)
+
+
+@pytest.mark.parametrize("module", [None, object()])
+def test_recorded_range_area_with_missing_capability(monkeypatch, module):
+    from core import _native, background_fill as bf
+
+    monkeypatch.setattr(_native, "load_native", lambda: module)
+    frame = np.arange(64 * 68 * 3, dtype=np.uint16).reshape(64, 68, 3)
+    mask = frame[..., 0] % 7 != 0
+    gains = np.array([0.7, 1, 1.3], np.float32)
+    small, coverage = bf._range_area(frame, mask, (17, 16), gains, threads=2)
+    expected = cv2.copyTo(_apply_match_gains(frame, gains), mask.view(np.uint8))
+    np.testing.assert_array_equal(small, cv2.resize(expected, (17, 16), interpolation=cv2.INTER_AREA))
+    np.testing.assert_array_equal(coverage, cv2.resize(mask.astype(np.float32), (17, 16),
+                                                      interpolation=cv2.INTER_AREA))

@@ -23,6 +23,7 @@ nanobind_add_module(
   _openfocus_native
   NB_STATIC
   cpp/module.cpp
+  cpp/background_area.cpp
   cpp/ecc_solver.cpp
   cpp/openfocus_ab.cpp
   cpp/openfocus_c.cpp
@@ -35,6 +36,11 @@ target_include_directories(_openfocus_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR
 
 if(MSVC)
   target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set_property(SOURCE cpp/background_area.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+  else()
+    set_property(SOURCE cpp/background_area.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+  endif()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # SIMD and scalar kernels use separate rounding for multiply and add.
     set_property(SOURCE cpp/simd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
@@ -46,6 +52,7 @@ if(MSVC)
   endif()
 else()
   target_compile_options(_openfocus_native PRIVATE -O3 -fno-fast-math)
+  set_property(SOURCE cpp/background_area.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   # Select A background blending and resampling round multiplication and addition separately.
   set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")

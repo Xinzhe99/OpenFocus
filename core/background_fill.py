@@ -1280,12 +1280,38 @@ def lp_background(img, bgmask, sigma, scale=4):
     return out
 
 
+def _range_area(image, mask, size, gains=None, threads=1):
+    """Apply the exposure gain and validity weights before area averaging."""
+    if (gains is not None and image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
+            and image.flags.c_contiguous and min(image.shape[:2]) >= 16
+            and size == (image.shape[1] // 4, image.shape[0] // 4)
+            and (mask is None or mask.dtype == np.bool_ and mask.flags.c_contiguous)):
+        from core._native import load_native
+        kernel = getattr(load_native(), "background_area4", None)
+        if kernel is not None:
+            small = np.empty((size[1], size[0], 3), np.float32)
+            coverage = None if mask is None else np.empty(small.shape[:2], np.float32)
+            kernel(image, mask, gains, small, coverage, threads)
+            return small, coverage
+    # Other layouts, resize factors and older builds keep the OpenCV path.
+    if gains is not None:
+        image = _apply_match_gains(image, gains)
+    coverage = None
+    if mask is not None:
+        coverage = cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+        image = (cv2.copyTo(image, mask.view(np.uint8)) if mask.dtype == np.bool_
+                 else image * mask[..., None])
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA), coverage
+
+
 def recorded_range(count, load_matched, shape, sigma=None, scale=4,
-                   valid_masks=None, *, cancelled=None, progress=None):
+                   valid_masks=None, *, cancelled=None, progress=None, match_frame=None, threads=1):
     """Per-pixel min and max (quarter res, low-passed, exposure-matched) over
     every frame: the span of what the camera actually recorded at each spot.
     Near an edge the frame where it is sharp records the darkened view and
-    the defocused frames record the glow; the clean background lies between."""
+    the defocused frames record the glow; the clean background lies between.
+    With match_frame, the loader supplies source pixels and match_frame returns
+    the integer pixels and channel gains to use during area reduction."""
     sigma = _px(6.0) if sigma is None else sigma
     H, W = shape
     size = (W // scale, H // scale)
@@ -1297,17 +1323,14 @@ def recorded_range(count, load_matched, shape, sigma=None, scale=4,
         f, mask = load_matched(k)
         if valid_masks is not None:
             mask = valid_masks[k]
-        if mask is None:
-            q = cv2.GaussianBlur(cv2.resize(f, size, interpolation=cv2.INTER_AREA),
-                                 (0, 0), sigma / scale)
-            usable = None
-        else:
-            m = cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_AREA)
-            valid_pixels = (cv2.copyTo(f, mask.view(np.uint8)) if mask.dtype == np.bool_
-                            else f * mask[..., None])
-            small = cv2.resize(valid_pixels, size, interpolation=cv2.INTER_AREA)
-            del valid_pixels
-            q = cv2.GaussianBlur(small, (0, 0), sigma / scale)
+        gains = None
+        if match_frame is not None:
+            f, gains = match_frame(k, f, mask)
+        small, m = _range_area(f, mask, size, gains, threads)
+        del f
+        q = cv2.GaussianBlur(small, (0, 0), sigma / scale)
+        usable = None
+        if m is not None:
             denominator = cv2.GaussianBlur(m, (0, 0), sigma / scale)
             usable = denominator > 1e-3
             np.maximum(denominator, 1e-12, out=denominator)
@@ -1324,7 +1347,6 @@ def recorded_range(count, load_matched, shape, sigma=None, scale=4,
             np.minimum(lo, q, out=lo, where=usable[..., None])
             np.maximum(hi, q, out=hi, where=usable[..., None])
             seen |= usable
-        del f
         if progress is not None:
             progress((k + 1) / count)
     lo[~seen] = -np.inf
@@ -2120,7 +2142,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     band_target = None
     frame_gains = {}
 
-    def load_matched(k, frame, mask):
+    def matching_inputs(k, frame, mask):
         nonlocal band_target
         if frame.dtype not in (np.uint8, np.uint16):
             frame = _u16(frame)
@@ -2145,14 +2167,14 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             medians = _match_medians(frame, sample, count)
             frame_gains[k] = np.array([target[c] / max(medians[c], 1e-3)
                                        for c in range(3)], np.float32)
-        gains = frame_gains[k]
-        return _apply_match_gains(frame, gains), gains
+        return frame, frame_gains[k]
 
     step("checking aligned frames")
     selected = load_frame(k_bg)
     valid_bg = load_mask(k_bg, selected)
     step("matching the background frame")
-    bgf, gains = load_matched(k_bg, selected, valid_bg)
+    selected, gains = matching_inputs(k_bg, selected, valid_bg)
+    bgf = _apply_match_gains(selected, gains)
     del selected
     # Rebuild the near-edge zone where no single source recorded a clean view.
     size_cap = object_size_cap(sub_half, (H, W))
@@ -2212,10 +2234,13 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         def load_for_range(k):
             frame = load_frame(k)
             mask = valid_bg if k == k_bg else load_mask(k, frame)
-            return load_matched(k, frame, mask)[0], mask
+            return frame, mask
 
+        from core.resource_policy import native_thread_ceiling
+        threads = thread_count or min(cv2.getNumThreads(), native_thread_ceiling())
         lo_q, hi_q = recorded_range(N, load_for_range, (H, W), cancelled=cancelled,
-                                    progress=advance if progress is not None else None)
+                                    progress=advance if progress is not None else None,
+                                    match_frame=matching_inputs, threads=threads)
         if cancelled is not None and cancelled():
             raise BackgroundFillCancelled()
         shift = clean_edges(fz, est, sub, dist, Wmap, lo_q, hi_q, 1.0)
