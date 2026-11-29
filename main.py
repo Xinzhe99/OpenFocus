@@ -5196,11 +5196,11 @@ class OpenFocus(QMainWindow):
             return
         rx, ry, rw, rh = (int(round(v)) for v in roi)
         if self.raw_images:
+            from utils.validators import intersect_roi
             h, w = self.raw_images[0].shape[:2]
-            rx = max(0, min(rx, max(0, w - 1)))
-            ry = max(0, min(ry, max(0, h - 1)))
-            rw = max(0, min(rw, w - rx))
-            rh = max(0, min(rh, h - ry))
+            # Keep only the part on the image, as the render ROI does.
+            area = intersect_roi(rx, ry, rw, rh, w, h)
+            rx, ry, rw, rh = area if area is not None else (0, 0, 0, 0)
         if rw < 8 or rh < 8:
             self.clear_alignment_roi(refresh=True)
             return
