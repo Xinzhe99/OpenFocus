@@ -49,7 +49,7 @@ def lock_path() -> str:
 def init_lock() -> None:
     """Create the recovery dir and mark the session as live."""
     try:
-        os.makedirs(recovery_dir(), exist_ok=True)
+        os.makedirs(recovery_dir(), mode=0o700, exist_ok=True)
         with open(lock_path(), "w", encoding="utf-8") as f:
             f.write("live")
     except OSError:
@@ -86,10 +86,11 @@ def write_snapshot(window) -> bool:
             return False
     try:
         from utils.project_file import save_project
-        os.makedirs(recovery_dir(), exist_ok=True)
+        os.makedirs(recovery_dir(), mode=0o700, exist_ok=True)
         document = {"version": 1, "project_path": str(getattr(window, "project_path", "") or ""),
                     "dirty": bool(getattr(window, "_project_dirty", False))}
-        ok, _err = save_project(window, session_path(), recovery_document=document)
+        ok, _err = save_project(window, session_path(), recovery_document=document,
+                                private=True)
         return bool(ok)
     except Exception:
         return False
@@ -129,7 +130,7 @@ def mark_pending_restore(window) -> bool:
         if not getattr(window, "raw_images", None):
             clear_pending_restore()
             return True
-        os.makedirs(recovery_dir(), exist_ok=True)
+        os.makedirs(recovery_dir(), mode=0o700, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=recovery_dir(), suffix=".pending.tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:

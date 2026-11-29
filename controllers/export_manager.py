@@ -1234,7 +1234,7 @@ class ExportManager:
                         import shutil
                         path = publish_unique(
                             path, lambda staging: shutil.copy2(frame, staging),
-                            should_cancel=should_cancel)
+                            should_cancel=should_cancel, preserve_writer_permissions=True)
                         saved += 1
                         if progress is not None:
                             progress.update(index + 1, total)

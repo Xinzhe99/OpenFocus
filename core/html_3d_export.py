@@ -36,6 +36,7 @@ from core.html_viewer_i18n import (
     normalize_viewer_lang,
 )
 from core.stereo_3d_export import LightingSettings, RENDER_MODES
+from utils.file_modes import apply_destination_mode
 
 
 HTML_3D_MOTION_MODES: Tuple[str, ...] = (
@@ -408,6 +409,7 @@ def export_html_3d(
             tmp_path = handle.name
             handle.write(html_text)
         _check_cancel(should_cancel)
+        apply_destination_mode(tmp_path, out_path)
         os.replace(tmp_path, out_path)
         tmp_path = None
     finally:

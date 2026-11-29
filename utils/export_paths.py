@@ -4,6 +4,7 @@ import re
 import errno
 import tempfile
 
+from utils.file_modes import apply_default_mode
 from utils.logging_setup import get_logger
 
 
@@ -25,20 +26,26 @@ def _rename_noreplace(source, destination):
         raise OSError(code, os.strerror(code), destination)
 
 
-def publish_unique(path, writer, *, start=2, should_cancel=None):
-    """Encode once, then atomically publish to the first unoccupied name."""
+def publish_unique(path, writer, *, start=2, should_cancel=None, preserve_writer_permissions=False):
+    """Encode once, then atomically publish to the first unoccupied name.
+
+    Writers that copy an existing file's metadata keep that access policy.
+    """
     path = os.fspath(path)
     directory = os.path.dirname(os.path.abspath(path))
     stem, extension = os.path.splitext(path)
-    fd, staging = tempfile.mkstemp(prefix='.openfocus-staging-', suffix=extension,
-                                   dir=directory)
-    os.close(fd)
+    staging_dir = tempfile.mkdtemp(prefix='.openfocus-staging-', dir=directory)
+    staging = None
     published = False
     try:
+        fd, staging = tempfile.mkstemp(suffix=extension, dir=staging_dir)
+        os.close(fd)
         if writer(staging) is False:
             raise OSError('Image encoding or writing failed')
         if should_cancel and should_cancel():
             raise InterruptedError('Export cancelled')
+        if not preserve_writer_permissions:
+            apply_default_mode(staging, path)
         number = start
         candidate = path
         while True:
@@ -63,17 +70,19 @@ def publish_unique(path, writer, *, start=2, should_cancel=None):
                 candidate = f'{stem}_{number}{extension}'
                 number += 1
     finally:
-        if staging is not None:
-            try:
-                os.unlink(staging)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                if not published:
-                    raise
-                get_logger(__name__).warning(
-                    'Published export but could not remove staging file %s', staging,
-                    exc_info=True)
+        try:
+            if staging is not None:
+                try:
+                    os.unlink(staging)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(staging_dir)
+        except OSError:
+            if not published:
+                raise
+            get_logger(__name__).warning(
+                'Published export but could not remove staging directory %s', staging_dir,
+                exc_info=True)
 
 
 # Suffixes this app appends when it writes an aligned copy of a frame. A

@@ -117,6 +117,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   video references as absolute paths and preserve the working-directory path
   used by older OpenFocus video projects.
 - Refuse to save a project over one of the stack's source images.
+### Fixed
+- Give saved images, projects, templates, recipes and other files OpenFocus
+  writes through a temporary file the permissions a direct write would give
+  them. An overwritten file keeps its permissions, and a new file follows
+  the destination directory's default access policy and the system umask.
+  Crash-recovery snapshots, account data, feedback packages and caches stay
+  readable by the owner only.
+- Flush saved projects, templates and recipes to disk before they replace the
+  previous file, so a power loss cannot leave an empty or partial file in its
+  place. The crash-recovery snapshot is not synced, to keep the window
+  responsive after loads and renders.
 
 ## [2.1.0] - 2026-11-28
 

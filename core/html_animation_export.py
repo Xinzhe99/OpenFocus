@@ -1496,6 +1496,8 @@ def export_html_animation(
             handle.write(html_content)
         if should_cancel is not None and should_cancel():
             raise HtmlAnimationExportCancelled("cancelled")
+        from utils.file_modes import apply_destination_mode
+        apply_destination_mode(part, target)
         os.replace(part, target)
         part = None
         return target
