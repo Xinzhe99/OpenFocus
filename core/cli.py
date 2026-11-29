@@ -612,7 +612,8 @@ def _load_native_stack(paths, args):
     return images, metadata
 
 
-def _save_native(path, fused, metadata, scale_cfg=None, watermark_cfg=None, should_cancel=None):
+def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg=None,
+                 should_cancel=None):
     from utils.linear_dng import develop_linear, write_linear_dng
 
     if os.path.splitext(path)[1].lower() == ".dng":
@@ -628,7 +629,7 @@ def _save_native(path, fused, metadata, scale_cfg=None, watermark_cfg=None, shou
                   "transforms and baseline exposure are not applied", file=sys.stderr)
         from utils.image_utils import srgb_icc_profile
         _save(path, develop_linear(fused, metadata), scale_cfg,
-              icc_profile=srgb_icc_profile(), watermark_cfg=watermark_cfg,
+              icc_profile=srgb_icc_profile(), exif=exif, watermark_cfg=watermark_cfg,
               should_cancel=should_cancel)
 
 
@@ -1301,12 +1302,12 @@ def _auto_background(args, fused):
 
 
 def _save_background_extras(args, fused_out, stacked, result, scale_cfg, icc_profile,
-                            watermark_cfg=None, should_cancel=None) -> List[str]:
+                            exif=None, watermark_cfg=None, should_cancel=None) -> List[str]:
     """Write --save-stacked / --missing-data-map files; returns their paths."""
     written = []
     if getattr(args, "save_stacked", None):
         path = _extra_out_path(args.save_stacked, fused_out, "_stacked")
-        _save(path, stacked, scale_cfg, icc_profile,
+        _save(path, stacked, scale_cfg, icc_profile, exif=exif,
               watermark_cfg=watermark_cfg, should_cancel=should_cancel)
         _say(f"Saved stacked result: {path}")
         written.append(path)
@@ -1377,8 +1378,9 @@ def _resolve_watermark_cfg(args):
     return watermark.normalize_config(payload)
 
 
-def _save(path: str, fused, scale_cfg=None, icc_profile=b"",
+def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
           watermark_cfg=None, should_cancel=None) -> None:
+    """Write a result; `exif` None embeds the single-stack source EXIF."""
     from utils.image_utils import imwrite_auto
     from core.registration import RegistrationCancelled
 
@@ -1401,7 +1403,8 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"",
         except watermark.WatermarkCancelled as exc:
             raise KeyboardInterrupt from exc
     try:
-        if not imwrite_auto(path, fused, icc_profile=icc_profile, should_cancel=should_cancel):
+        if not imwrite_auto(path, fused, exif=exif, icc_profile=icc_profile,
+                            should_cancel=should_cancel):
             raise RuntimeError(f"Failed to write output: {path}")
     except RegistrationCancelled as exc:
         raise KeyboardInterrupt from exc
@@ -1572,11 +1575,15 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                 fused = _fuse_stack(images, folder_args)
                 images = None
             background = stacked = None
+            # Each folder's result carries its own first frame's EXIF.
+            from core.image_loader import _read_exif_bytes
+            source_exif = _read_exif_bytes(paths[0]) if paths else b""
             watermark_cfg = _resolve_watermark_cfg(folder_args)
             folder_cancel = getattr(folder_args, "_should_cancel", None)
             if args.native_raw:
                 _save_native(out_path, fused, metadata, _resolve_scale_cfg(folder_args, paths),
-                             watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
+                             exif=source_exif, watermark_cfg=watermark_cfg,
+                             should_cancel=folder_cancel)
             else:
                 from core.image_loader import common_icc_profile
                 scale_cfg = _resolve_scale_cfg(folder_args, paths)
@@ -1585,12 +1592,13 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     stacked = fused
                     background = _auto_background(folder_args, fused)
                     fused = background.image
-                _save(out_path, fused, scale_cfg, icc_profile,
+                _save(out_path, fused, scale_cfg, icc_profile, exif=source_exif,
                       watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
             _say(f"Saved: {out_path}")
             if background is not None:
                 _save_background_extras(folder_args, out_path, stacked, background,
-                                        scale_cfg, icc_profile, watermark_cfg=watermark_cfg,
+                                        scale_cfg, icc_profile, exif=source_exif,
+                                        watermark_cfg=watermark_cfg,
                                         should_cancel=folder_cancel)
                 background = stacked = None
             if folder_args.depth_map:

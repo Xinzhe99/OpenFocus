@@ -19,7 +19,7 @@ from utils import resource_path
 from utils.image_utils import prepare_fusion_input, to_display_uint8
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from copy import deepcopy
-from utils.export_paths import create_stack_directory, frame_export_name, resolve_output_subfolder
+from utils.export_paths import create_stack_directory, frame_export_name
 from utils.logging_setup import frame_details, get_logger, log_action, log_operation
 from utils import performance_profile
 from core.storage_preflight import defers_warps
@@ -1762,8 +1762,13 @@ class BatchWorker(QThread):
         return max(64, int(round(widest * int(ratio) / 100.0)))
 
     def _save_image(self, path: str, image, extension: str, scale_cfg=None,
-                    watermark_cfg=None) -> bool:
-        """Commit a file and record only real, successful artifacts."""
+                    watermark_cfg=None, exif=None) -> bool:
+        """Commit a file and record only real, successful artifacts.
+
+        `exif` defaults to the stack's first frame, which the fused result
+        carries; an aligned frame passes its own.
+        """
+        exif = self._source_exif if exif is None else exif
         if self.is_cancelled:
             raise RegistrationCancelled()
         params = []
@@ -1795,7 +1800,7 @@ class BatchWorker(QThread):
                 path = publish_unique(
                     path,
                     lambda staging: imwrite_auto(
-                        staging, image, params, exif=self._source_exif,
+                        staging, image, params, exif=exif,
                         icc_profile=(b"" if is_dng else self._source_icc_profile),
                         linear_dng_metadata=linear_meta,
                         linear_dng_px_size_um=linear_px),
@@ -1848,6 +1853,7 @@ class BatchWorker(QThread):
                 else:
                     tasks = [(os.path.basename(os.path.normpath(path)), path)
                              for path in self.folder_paths]
+                self._refuse_earlier_result_as_input(stacks if split else None)
                 total = len(tasks)
                 for index, (name, data) in enumerate(tasks):
                     task = {'name': name, 'status': 'not_started', 'artifacts': [], 'failures': []}
@@ -1904,6 +1910,28 @@ class BatchWorker(QThread):
             except Exception as exc:
                 operation.fail()
                 self.error.emit(str(exc))
+
+    def _refuse_earlier_result_as_input(self, stacks):
+        """Stop before any work when a planned result is already an input frame.
+
+        An earlier run's result in a source folder would otherwise be fused
+        into the new one as an extra frame.
+        """
+        method = self.processing_settings.get('fusion_method')
+        if not method or method == 'none':
+            return
+        from utils.export_paths import batch_result_among_inputs
+        existing = batch_result_among_inputs(
+            () if stacks is not None else self.folder_paths,
+            [[item[0] for item in stack] for stack in stacks] if stacks is not None else None,
+            self.output_type, self.output_path, self.processing_settings.get('format', 'png'),
+            exclude_paths=(self.processing_settings.get('flat_field_path', ''),
+                           self.processing_settings.get('defect_mask_path', '')),
+            prefix=self.processing_settings.get('output_name_prefix') or '',
+            template=self.processing_settings.get('output_filename_template') or '')
+        if existing:
+            from locales import trans
+            raise ValueError(trans.t('batch_result_is_input').format(path=existing))
 
     def _is_correction_reference(self, path) -> bool:
         from utils.path_identity import same_path
@@ -2007,6 +2035,7 @@ class BatchWorker(QThread):
             try:
                 original_paths = [item[0] for item in stack_images_with_times]
                 export_names = [item[3] if len(item) > 3 else item[0] for item in stack_images_with_times]
+                frame_exifs = [item[4] if len(item) > 4 else None for item in stack_images_with_times]
                 if self.is_cancelled:
                     raise RegistrationCancelled()
                 if not images:
@@ -2206,9 +2235,13 @@ class BatchWorker(QThread):
                     self.aligned_stacks.append(artifact)
                     for index, image in enumerate(aligned_for_export):
                         filename = frame_export_name(export_names[index], index, output_format)
+                        exif = frame_exifs[index]
+                        if exif is None:
+                            from core.image_loader import _read_exif_bytes
+                            exif = _read_exif_bytes(original_paths[index]) if original_paths[index] else b''
                         ok = self._save_image(os.path.join(directory, filename), image,
                                               output_format, scale_cfg=stack_cfg,
-                                              watermark_cfg=stack_wm)
+                                              watermark_cfg=stack_wm, exif=exif)
                         saved.append(ok)
                         if ok:
                             artifact['files'].append(self._task_artifacts[-1])
@@ -2239,7 +2272,8 @@ class BatchWorker(QThread):
         if not os.path.isdir(folder_path):
             raise ValueError("Selected path is not a valid directory")
         excluded = [self.processing_settings.get('flat_field_path', ''),
-                    self.processing_settings.get('defect_mask_path', '')]
+                    self.processing_settings.get('defect_mask_path', ''),
+                    *self.written_paths]
         image_files = []
         for filename in os.listdir(folder_path):
             ext = os.path.splitext(filename)[1].lower()
@@ -2281,7 +2315,8 @@ class BatchWorker(QThread):
                 thread_count=self.thread_count,
                 resource_preference=getattr(self, 'resource_preference', 'balanced'),
                 exclude_paths=[self.processing_settings.get('flat_field_path', ''),
-                               self.processing_settings.get('defect_mask_path', '')])
+                               self.processing_settings.get('defect_mask_path', ''),
+                               *self.written_paths])
             if self.is_cancelled:
                 raise RegistrationCancelled()
             if getattr(self.image_loader, 'failed_count', 0):
@@ -2294,8 +2329,11 @@ class BatchWorker(QThread):
         if len(source_paths) != len(images):
             source_paths = ([None] * len(images) if self.processing_settings.get('defect_mask_path')
                             else [os.path.join(folder_path, name) for name in filenames])
-        entries = [(source_path, image, None, name)
-                   for name, image, source_path in zip(filenames, images, source_paths)]
+        exifs = tuple(getattr(self.image_loader, 'source_exifs', ()) or ())
+        if len(exifs) != len(images):
+            exifs = (None,) * len(images)
+        entries = [(source_path, image, None, name, exif)
+                   for name, image, source_path, exif in zip(filenames, images, source_paths, exifs)]
         self._process_single_stack(entries, self._get_output_path_for_single_folder(folder_path),
                                    os.path.basename(os.path.normpath(folder_path)), 0)
 
@@ -2329,7 +2367,11 @@ class BatchWorker(QThread):
         files = [(name, os.path.join(folder_path, name)) for name in os.listdir(folder_path)
                  if os.path.splitext(name)[1].lower() in self.image_loader.SUPPORTED_FORMATS]
         files = self.image_loader._drop_derived_aligned_copies(files)
-        files = [(name, path) for name, path in files if not self._is_correction_reference(path)]
+        # Results this batch wrote into a source folder are not frames of a later group.
+        from utils.path_identity import same_path
+        files = [(name, path) for name, path in files
+                 if not self._is_correction_reference(path)
+                 and not any(same_path(path, written) for written in self.written_paths)]
         files.sort(key=lambda item: natural_sort_key(item[0]))
         paths = [path for _, path in files]
         if len(paths) < 2:
@@ -2481,12 +2523,8 @@ class BatchWorker(QThread):
         return apply_output_naming(default_stem, template=template, prefix=prefix, context=ctx)
 
     def _get_output_path_for_single_folder(self, source_folder_path):
-        if self.output_type == 'subfolder':
-            output_dir = resolve_output_subfolder(source_folder_path, self.output_path)
-        elif self.output_type == 'same':
-            output_dir = source_folder_path
-        else:
-            output_dir = self.output_path
+        from utils.export_paths import batch_output_dir
+        output_dir = batch_output_dir(source_folder_path, self.output_type, self.output_path)
         os.makedirs(output_dir, exist_ok=True)
         return output_dir
 
