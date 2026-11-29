@@ -394,6 +394,7 @@ class FakeWorker:
         self.storage_directory = None
         self.finished_signal = self.error_signal = _Signal()
         self.progress_signal = self.stage_signal = _Signal()
+        self.cpu_fallback_signal = _Signal()
         FakeWorker.created.append(self)
 
     def start(self):
