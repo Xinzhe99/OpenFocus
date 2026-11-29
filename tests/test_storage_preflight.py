@@ -222,6 +222,33 @@ def test_automatic_assessment_warns_about_volume_selected_at_runtime(tmp_path, m
         assert os.path.dirname(selected) == os.path.join(str(small), frame_storage.SCRATCH_FOLDER_NAME)
 
 
+@pytest.mark.parametrize('placement_goal', [None, 2 * GIB])
+def test_automatic_selection_skips_root_scratch_on_another_filesystem(
+        tmp_path, monkeypatch, placement_goal):
+    root, fallback = tmp_path / 'root', tmp_path / 'fallback'
+    redirected = root / frame_storage.SCRATCH_FOLDER_NAME
+    redirected.mkdir(parents=True)
+    fallback.mkdir()
+    monkeypatch.setattr(frame_storage, '_storage_directory', None)
+    monkeypatch.setattr(frame_storage, '_user_scratch_folder', lambda: None)
+    monkeypatch.setattr(frame_storage, '_scratch_candidates',
+                        lambda explicit, paths: iter([str(root), str(fallback)]))
+    # Simulate an existing mount at the app folder with less space than its parent.
+    monkeypatch.setattr(frame_storage, '_scratch_volume',
+                        lambda path: 2 if path == str(redirected) else 1)
+    monkeypatch.setattr(frame_storage, '_space', _fake_space(
+        {str(root): 60 * GIB, str(redirected): 5 * GIB, str(fallback): 6 * GIB}))
+
+    assessment = frame_storage.assess_scratch(2 * GIB, 3 * GIB, placement_goal=placement_goal)
+    assert (assessment['directory'], assessment['status']) == (str(fallback), 'advisory')
+    assert assessment['available_bytes'] == 2 * GIB
+    assert not (fallback / frame_storage.SCRATCH_FOLDER_NAME).exists()
+    with frame_storage.scratch_directory():
+        selected = frame_storage.select_scratch(2 * GIB)
+        assert os.path.dirname(selected) == str(fallback / frame_storage.SCRATCH_FOLDER_NAME)
+        assert not list(redirected.iterdir())
+
+
 def test_untiled_dct_output_estimate_never_causes_critical(tmp_path, monkeypatch):
     from core.storage_preflight import render_storage_estimate
 

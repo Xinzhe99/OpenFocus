@@ -16,9 +16,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   job larger than a quarter of the computer's memory only after the disk
   volumes. Automatic scratch on a disk goes to an `OpenFocus-scratch` folder at
   the drive root, or to the per-user cache folder (`~/.cache/OpenFocus/scratch`
-  on Linux) when the root is not writable and that folder is on the same disk,
-  instead of a folder next to the source images. The setting's
-  empty choice is now labelled **Automatic**, and each render logs the
+  on Linux) when the root folder is unwritable or leads to another filesystem,
+  provided the cache folder is on the selected disk. If no volume fits the full
+  estimate, later stages can select a directory for their own needs.
+  The setting's empty choice is now labelled **Automatic**, and each render logs the
   directory it chose (`render.scratch`).
 
 ## [2.1.0] - 2026-11-28

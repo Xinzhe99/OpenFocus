@@ -964,15 +964,16 @@ registration. Existing method selections are preserved.
 
 For large stacks, leave space in the temporary directory for source frames and
 any additional aligned or corrected frames. With the directory left on
-**Automatic**, a render first estimates everything it may store (source frames,
-its frame cache and staging) and chooses a volume with room for that before any
-stage starts: the system temporary directory, otherwise a writable fixed local
-disk, starting with the disk that holds the images. On a disk it uses an
-`OpenFocus-scratch` folder at the drive root. When the user cannot write the
-drive root, it uses the per-user cache folder instead (`~/.cache/OpenFocus/scratch`
-on Linux) if that folder is on the same disk. It never uses the folder that
-holds the images. On Linux, a RAM-backed temporary directory (tmpfs) is used for a render
-larger than a quarter of the computer's memory only when no disk has room,
+**Automatic**, a render looks for a temporary directory with room for its
+estimated frame cache and staging before any stage starts. It considers the
+system temporary directory and writable fixed local disks, with the source disk
+first among those disks. If no directory fits the full estimate, later stages
+can choose a directory based on their own needs. On a disk, OpenFocus uses an
+`OpenFocus-scratch` folder at the drive root. If that folder is unwritable or
+leads to another filesystem, OpenFocus tries the per-user cache folder
+(`~/.cache/OpenFocus/scratch` on Linux) on the same disk. On Linux, a RAM-backed
+temporary directory (tmpfs) is used for a render larger than a quarter of the
+computer's memory only when no disk has room
 because its files occupy memory. The log records the chosen folder. An
 explicitly selected directory stays in the settings. If it becomes unavailable,
 OpenFocus warns and temporarily uses the system temporary directory; each new

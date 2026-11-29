@@ -487,17 +487,18 @@ def _existing_ancestor(path):
 def _volume_scratch_parents(candidate):
     """Folders that may hold a job's scratch on ``candidate``'s volume, in order.
 
-    First the app folder at the volume root. A volume whose root the user
-    cannot write (a root-owned Linux mount such as /home) can still hold
-    scratch in the per-user cache folder when that folder is on the same
-    volume. Never the folder that holds the source images.
+    First the app folder at the volume root, unless it leads to another
+    filesystem. If that folder is unusable, try the per-user cache folder
+    when it is on the same volume. Never use the source image folder.
     """
-    yield os.path.join(candidate, SCRATCH_FOLDER_NAME)
+    root = os.path.join(candidate, SCRATCH_FOLDER_NAME)
+    volume = _scratch_volume(candidate)
+    if not os.path.exists(root) or (volume is not None and _scratch_volume(root) == volume):
+        yield root
     user = _user_scratch_folder()
     ancestor = _existing_ancestor(user) if user is not None else None
     if ancestor is None:
         return
-    volume = _scratch_volume(candidate)
     if volume is not None and _scratch_volume(ancestor) == volume:
         yield user
 
@@ -511,7 +512,7 @@ def _create_job_directory(candidate):
             return tempfile.mkdtemp(prefix='openfocus-', dir=parent)
         except OSError as exc:
             error = exc
-    raise error
+    raise error or OSError(f'No scratch folder on the volume at {candidate}')
 
 
 def _probe_job_directory(candidate):
@@ -540,7 +541,7 @@ def _probe_job_directory(candidate):
                     os.rmdir(folder)
                 except OSError:
                     break
-    raise error
+    raise error or OSError(f'No scratch folder on the volume at {candidate}')
 
 
 def _ram_backed(path):
@@ -594,7 +595,7 @@ def _scratch_volume(directory):
             kernel = ctypes.windll.kernel32
             mount = ctypes.create_unicode_buffer(32768)
             volume = ctypes.create_unicode_buffer(32768)
-            if (kernel.GetVolumePathNameW(os.path.abspath(directory), mount, len(mount))
+            if (kernel.GetVolumePathNameW(os.path.realpath(directory), mount, len(mount))
                     and kernel.GetVolumeNameForVolumeMountPointW(mount.value, volume, len(volume))):
                 return volume.value.lower()
             return None

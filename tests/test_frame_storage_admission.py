@@ -470,24 +470,22 @@ def test_render_binds_scratch_for_the_whole_job_before_its_stages(qapp, monkeypa
 def test_render_without_a_whole_job_volume_leaves_selection_to_its_stages(
         qapp, monkeypatch, tmp_path):
     import cv2
-    from core import source_frames
     from core.source_frames import scan_source
     path = tmp_path / 'frame.tif'
     assert cv2.imwrite(str(path), np.full((40, 56, 3), 1000, np.uint16))
     frames = [scan_source(str(path))[0]]
-
-    def no_volume(*args, **kwargs):
-        raise frame_storage.ScratchSpaceError(str(tmp_path), 0, 0)
-    monkeypatch.setattr(source_frames, 'select_frame_scratch', no_volume)
+    _, alternative = _fake_volumes(monkeypatch, tmp_path, 1024 * 1024, 8 * 1024 * 1024)
     worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='ecc',
                                   exposure_match=True, use_gpu=False, thread_count=1)
-    monkeypatch.setattr(worker, '_run_admitted_body',
-                        lambda: frame_storage.capture_scratch().directory)
-    warnings = []
-    monkeypatch.setattr(workers.logger, 'warning', lambda message, *args, **kwargs: warnings.append(message))
+
+    def stage():
+        assert frame_storage.capture_scratch().directory is None
+        return frame_storage.select_scratch(4 * 1024 * 1024)
+
+    monkeypatch.setattr(worker, '_run_admitted_body', stage)
     with frame_storage.scratch_directory():
-        assert worker._run_admitted() is None
-    assert any('whole render' in message for message in warnings)
+        chosen = worker._run_admitted()
+        assert os.path.dirname(chosen) == _app_folder(alternative)
 
 
 def _deny_folder(monkeypatch, folder):
