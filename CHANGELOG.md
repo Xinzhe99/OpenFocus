@@ -12,8 +12,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and opening the project saved the value for later sessions.
 - Report a project file that is not valid UTF-8 as unreadable instead of
   raising an unhandled error from File > Open.
-- Resolve a relative source folder in a project file against the project's
-  own folder instead of the current working directory.
+- Resolve portable project source folders from the project directory. Save new
+  video references as absolute paths and preserve the working-directory path
+  used by older OpenFocus video projects.
 - Refuse to save a project over one of the stack's source images.
 
 ## [2.1.0] - 2026-11-28

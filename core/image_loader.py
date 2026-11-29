@@ -1669,7 +1669,7 @@ class ImageStackLoader:
         frame_count = len(loaded_images)
         video_name = os.path.splitext(os.path.basename(video_path))[0]
         filenames = [f"{video_name}_frame_{index:04d}.png" for index in range(frame_count)]
-        source_paths = [video_path] * frame_count
+        source_paths = [os.path.abspath(video_path)] * frame_count
         empty_metadata = (b"",) * frame_count
 
         self.images = loaded_images

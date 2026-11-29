@@ -277,24 +277,24 @@ def _collect_state(window) -> Dict[str, Any]:
     images = list(getattr(window, "raw_images", ()) or ())
     if not names:
         names = [f"frame_{index + 1:04d}.tif" for index in range(len(images))]
-    abs_paths = []
+    paths = []
     for i, name in enumerate(names):
         image = images[i] if i < len(images) else None
         descriptor_path = getattr(image, "path", None)
         if descriptor_path:
-            abs_paths.append(os.path.abspath(descriptor_path))
+            paths.append(descriptor_path)
             continue
         if i < len(recorded) and recorded[i] and os.path.isfile(recorded[i]):
-            abs_paths.append(recorded[i])
+            paths.append(recorded[i])
             continue
         cand = os.path.join(folder, name)
         if os.path.isfile(cand):
-            abs_paths.append(cand)
+            paths.append(cand)
             continue
         # 多页 TIFF 的每帧是合成名（X_page_NNN.tif），磁盘上只有容器
         # X.tif——不映射回容器的话工程永远校验失败，快照也无法恢复
         mapped = _multipage_container_for(name, folder)
-        abs_paths.append(mapped if mapped else name)
+        paths.append(mapped if mapped else name)
     # Decode each container once; a separate ordered frame list preserves
     # deleted, repeated and reordered TIFF pages without expanding N pages N times.
     source_indices = {}
@@ -307,8 +307,9 @@ def _collect_state(window) -> Dict[str, Any]:
             if getattr(image, "path", None) and image.scale != baseline["scale"]:
                 key = (os.path.normcase(os.path.abspath(image.path)), image.page)
                 snapshot_scales[key] = baseline["scale"] / image.scale
-    for index, (path, name) in enumerate(zip(abs_paths, names)):
-        key = os.path.normcase(os.path.abspath(path))
+    for index, (path, name) in enumerate(zip(paths, names)):
+        path = os.path.abspath(path)
+        key = os.path.normcase(path)
         if key not in source_indices:
             source_indices[key] = len(sources)
             sources.append(path)
@@ -322,16 +323,11 @@ def _collect_state(window) -> Dict[str, Any]:
             if snapshot_scale is not None:
                 frame.update(snapshot=True, snapshot_scale=snapshot_scale)
         frame_order.append(frame)
-    abs_paths = sources
     return {
         "openfocus_project": FORMAT_VERSION,
         "app_version": app_display_version(),
-        "sources": abs_paths,
-        # Folder each frame was read from, so the stack still round-trips after
-        # the frames are reached through another directory (moved, network
-        # share, appended from a second folder).
-        "source_folders": [os.path.dirname(p) if os.path.dirname(p) else ""
-                           for p in abs_paths],
+        "sources": sources,
+        "source_folders": [os.path.dirname(path) for path in sources],
         "scale_factor": getattr(window, "current_scale_factor", 1.0),
         "source_px_um": getattr(window, "source_px_um", None),
         "linear_raw": getattr(window, "linear_dng_metadata", None) is not None,
@@ -483,13 +479,13 @@ def save_project(window, path: str, *, recovery_document=None) -> Tuple[bool, st
     if limitations:
         return False, "Export the processed source stack before saving a project: " + "; ".join(limitations)
     from utils.path_identity import same_path
-    if any(same_path(path, source) for source in getattr(window, "image_source_paths", None) or ()):
-        return False, "Cannot overwrite a source image"
     created, directories = set(), set()
     committed = False
-    old_owned = _owned_sidecars(path)
     try:
         state = _collect_state(window)
+        if any(same_path(path, source) for source in state["sources"]):
+            return False, "Cannot overwrite a source image"
+        old_owned = _owned_sidecars(path)
         if recovery_document is not None:
             _validate_recovery_document(recovery_document)
             state["recovery_document"] = dict(recovery_document)
@@ -542,13 +538,34 @@ def save_project(window, path: str, *, recovery_document=None) -> Tuple[bool, st
 
 def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=None) -> Optional[List[str]]:
     """Locate every recorded frame. Returns the aligned path list, or None.
-    Absolute references must still exist. Legacy bare names may resolve next
-    to the project or in their recorded folder; a missing absolute reference
-    never silently binds to an unrelated same-named file.
+    Legacy generated video paths are relative to the working directory.
+    Other relative paths resolve from the project or its recorded folders.
+    Missing absolute references require explicit relocation.
     """
     recorded_folders = state.get("source_folders") or []
+    sources = state["sources"]
+    if len(sources) == 1 and not os.path.isabs(sources[0]):
+        from core.image_loader import ImageStackLoader
+
+        recorded = sources[0]
+        if os.path.splitext(recorded)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS:
+            app_version = state.get("app_version")
+            # Older saves copied the video import argument and its dirname
+            # verbatim, including an empty folder for a bare filename.
+            if (isinstance(app_version, str) and app_version
+                    and recorded_folders == [os.path.dirname(recorded)]):
+                source = recorded
+            elif recorded_folders and recorded_folders[0]:
+                source = os.path.join(project_dir, str(recorded_folders[0]), os.path.basename(recorded))
+            else:
+                source = os.path.join(project_dir, recorded)
+            # A video must use the selected location even if another file
+            # with the same name exists next to the project.
+            source = os.path.abspath(source)
+            return [source] if _project_source_exists(source, should_cancel) else None
+
     resolved: List[str] = []
-    for i, recorded in enumerate(state.get("sources", [])):
+    for i, recorded in enumerate(sources):
         name = os.path.basename(recorded)
         candidates = [recorded] if os.path.isabs(recorded) else []
         if not os.path.isabs(recorded):
