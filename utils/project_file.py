@@ -19,6 +19,7 @@ from core.algorithms import (fusion_algorithms, registration_algorithms, get_fus
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
+from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE
 
 PROJECT_SUFFIX = ".ofproj"
 FORMAT_VERSION = 4
@@ -57,7 +58,9 @@ def validate_template_settings(settings, *, old_parameters=False):
         value = settings.get(key)
         if value is None and key == "reg_downscale_width":
             continue
-        if key in settings and (type(value) is not int or value < (0 if key in ("thread_count", "tile_overlap") else 1)):
+        minimum = (0 if key in ("thread_count", "tile_overlap")
+                   else TILE_BLOCK_MIN if key == "tile_block_size" else 1)
+        if key in settings and (type(value) is not int or value < minimum):
             raise ValueError(f"invalid {key}")
     if settings.get("tile_overlap", 0) >= settings.get("tile_block_size", 1024):
         raise ValueError("tile overlap must be smaller than the tile size")
@@ -274,24 +277,24 @@ def _collect_state(window) -> Dict[str, Any]:
     images = list(getattr(window, "raw_images", ()) or ())
     if not names:
         names = [f"frame_{index + 1:04d}.tif" for index in range(len(images))]
-    abs_paths = []
+    paths = []
     for i, name in enumerate(names):
         image = images[i] if i < len(images) else None
         descriptor_path = getattr(image, "path", None)
         if descriptor_path:
-            abs_paths.append(os.path.abspath(descriptor_path))
+            paths.append(descriptor_path)
             continue
         if i < len(recorded) and recorded[i] and os.path.isfile(recorded[i]):
-            abs_paths.append(recorded[i])
+            paths.append(recorded[i])
             continue
         cand = os.path.join(folder, name)
         if os.path.isfile(cand):
-            abs_paths.append(cand)
+            paths.append(cand)
             continue
         # 多页 TIFF 的每帧是合成名（X_page_NNN.tif），磁盘上只有容器
         # X.tif——不映射回容器的话工程永远校验失败，快照也无法恢复
         mapped = _multipage_container_for(name, folder)
-        abs_paths.append(mapped if mapped else name)
+        paths.append(mapped if mapped else name)
     # Decode each container once; a separate ordered frame list preserves
     # deleted, repeated and reordered TIFF pages without expanding N pages N times.
     source_indices = {}
@@ -304,8 +307,9 @@ def _collect_state(window) -> Dict[str, Any]:
             if getattr(image, "path", None) and image.scale != baseline["scale"]:
                 key = (os.path.normcase(os.path.abspath(image.path)), image.page)
                 snapshot_scales[key] = baseline["scale"] / image.scale
-    for index, (path, name) in enumerate(zip(abs_paths, names)):
-        key = os.path.normcase(os.path.abspath(path))
+    for index, (path, name) in enumerate(zip(paths, names)):
+        path = os.path.abspath(path)
+        key = os.path.normcase(path)
         if key not in source_indices:
             source_indices[key] = len(sources)
             sources.append(path)
@@ -319,16 +323,11 @@ def _collect_state(window) -> Dict[str, Any]:
             if snapshot_scale is not None:
                 frame.update(snapshot=True, snapshot_scale=snapshot_scale)
         frame_order.append(frame)
-    abs_paths = sources
     return {
         "openfocus_project": FORMAT_VERSION,
         "app_version": app_display_version(),
-        "sources": abs_paths,
-        # Folder each frame was read from, so the stack still round-trips after
-        # the frames are reached through another directory (moved, network
-        # share, appended from a second folder).
-        "source_folders": [os.path.dirname(p) if os.path.dirname(p) else ""
-                           for p in abs_paths],
+        "sources": sources,
+        "source_folders": [os.path.dirname(path) for path in sources],
         "scale_factor": getattr(window, "current_scale_factor", 1.0),
         "source_px_um": getattr(window, "source_px_um", None),
         "linear_raw": getattr(window, "linear_dng_metadata", None) is not None,
@@ -479,11 +478,14 @@ def save_project(window, path: str, *, recovery_document=None) -> Tuple[bool, st
     limitations = getattr(window, "unrecoverable_source_changes", [])
     if limitations:
         return False, "Export the processed source stack before saving a project: " + "; ".join(limitations)
+    from utils.path_identity import same_path
     created, directories = set(), set()
     committed = False
-    old_owned = _owned_sidecars(path)
     try:
         state = _collect_state(window)
+        if any(same_path(path, source) for source in state["sources"]):
+            return False, "Cannot overwrite a source image"
+        old_owned = _owned_sidecars(path)
         if recovery_document is not None:
             _validate_recovery_document(recovery_document)
             state["recovery_document"] = dict(recovery_document)
@@ -536,18 +538,40 @@ def save_project(window, path: str, *, recovery_document=None) -> Tuple[bool, st
 
 def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=None) -> Optional[List[str]]:
     """Locate every recorded frame. Returns the aligned path list, or None.
-    Absolute references must still exist. Legacy bare names may resolve next
-    to the project or in their recorded folder; a missing absolute reference
-    never silently binds to an unrelated same-named file.
+    Legacy generated video paths are relative to the working directory.
+    Other relative paths resolve from the project or its recorded folders.
+    Missing absolute references require explicit relocation.
     """
     recorded_folders = state.get("source_folders") or []
+    sources = state["sources"]
+    if len(sources) == 1 and not os.path.isabs(sources[0]):
+        from core.image_loader import ImageStackLoader
+
+        recorded = sources[0]
+        if os.path.splitext(recorded)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS:
+            app_version = state.get("app_version")
+            # Older saves copied the video import argument and its dirname
+            # verbatim, including an empty folder for a bare filename.
+            if (isinstance(app_version, str) and app_version
+                    and recorded_folders == [os.path.dirname(recorded)]):
+                source = recorded
+            elif recorded_folders and recorded_folders[0]:
+                source = os.path.join(project_dir, str(recorded_folders[0]), os.path.basename(recorded))
+            else:
+                source = os.path.join(project_dir, recorded)
+            # A video must use the selected location even if another file
+            # with the same name exists next to the project.
+            source = os.path.abspath(source)
+            return [source] if _project_source_exists(source, should_cancel) else None
+
     resolved: List[str] = []
-    for i, recorded in enumerate(state.get("sources", [])):
+    for i, recorded in enumerate(sources):
         name = os.path.basename(recorded)
         candidates = [recorded] if os.path.isabs(recorded) else []
         if not os.path.isabs(recorded):
             if i < len(recorded_folders) and recorded_folders[i]:
-                candidates.append(os.path.join(str(recorded_folders[i]), name))
+                # A relative folder is relative to the project, not the CWD.
+                candidates.append(os.path.join(project_dir, str(recorded_folders[i]), name))
             candidates.append(os.path.join(project_dir, recorded))
         hit = next((c for c in candidates if c and _project_source_exists(c, should_cancel)), None)
         if hit is None:
@@ -578,7 +602,7 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
     try:
         with open(path, encoding="utf-8") as f:
             state = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError covers JSON and UTF-8 errors
         return False, f"cannot read project: {exc}", {}
     if not isinstance(state, dict) or "openfocus_project" not in state:
         return False, "not an OpenFocus project file", {}
@@ -695,6 +719,10 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
         return False, str(exc), {}
     _num("thread_count", int, 4)
     _num("tile_block_size", int, 1024)
+    if settings["tile_block_size"] < TILE_BLOCK_MIN:
+        # Smaller tiles than Advanced Settings allows split a frame into
+        # millions of tiles, and apply_project saves the value for later sessions.
+        settings["tile_block_size"] = TILE_BLOCK_SIZE
     _num("tile_overlap", int, 256)
     _num("tile_threshold", int, 2048)
     _num("reg_downscale_width", int, 1024)
