@@ -814,6 +814,10 @@ from the session or cache.
 - Suitable for subtle misalignments
 - Provides sub-pixel accuracy
 - Slower than Homography but more precise
+- During desktop fusion, ECC can relax the scale limit when a larger
+  transform has strong correlation and enough image overlap. If ECC cannot
+  use a transform, fusion keeps the frame at the previous frame's cumulative
+  transform. The result details show the fallback and its reason.
 
 #### Homography
 

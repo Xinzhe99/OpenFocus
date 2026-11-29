@@ -660,6 +660,7 @@ class RenderWorker(QThread):
         self.alignment_reused = False
         self.alignment_computed = False
         self.registration_details = None
+        self._ecc_recovery_applied = False
         self.alignment_report = [] if collect_alignment_report else None
         self.prepared_cache = prepared_cache
         self.retain_preparation = bool(retain_preparation)
@@ -1073,7 +1074,7 @@ class RenderWorker(QThread):
         # not another alignment stage.
         if self.is_cancelled:
             raise RegistrationCancelled()
-        if self.alignment_computed:
+        if self.alignment_computed and not self._ecc_recovery_applied:
             with profile.stage('alignment_cache_save'):
                 self._save_cached_alignment(list(reversed(processed_images))
                                             if self._reverse_registration else processed_images)
@@ -1294,7 +1295,7 @@ class RenderWorker(QThread):
             downscale_width=self.reg_downscale_width,
             brightness_reference='last' if self.exposure_match else 'first',
             accelerate_ecc=self.use_gpu, defer_warps=self._defer_warps,
-            alignment_roi=effective_roi)
+            alignment_roi=effective_roi, recover_ecc=self.need_fusion and 'ecc' in self.alignment)
         try:
             images = _registration_process(registration, images, self._reverse_registration,
                 thread_count=self.thread_count, resource_preference=self.resource_preference,
@@ -1305,6 +1306,16 @@ class RenderWorker(QThread):
                 self.alignment_report = [{'method': error.method.lower(), 'status': 'failed',
                     'frame_index': error.frame_index, 'reason': error.reason}]
             raise
+        recovery = registration.ecc_recovery_report
+        if recovery:
+            self._ecc_recovery_applied = True
+            if self.alignment_report is None:
+                if self._reverse_registration:
+                    for entry in recovery:
+                        for key in ('frame_index', 'reference_index'):
+                            entry[key] = len(images) - 1 - entry[key]
+                self.alignment_report = recovery
+                self.alignment_report_provenance = 'fresh'
         self._alignment_plan = registration.alignment_plan if self._defer_warps else None
         self.registration_details = RegistrationDetails(getattr(registration, 'dispatch', ()))
         return images, time.monotonic() - started
