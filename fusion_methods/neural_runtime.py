@@ -36,6 +36,7 @@ _JOB_PACK = None
 _WORKER = None
 _WORKER_CUDA_TILE = None
 _JOB_RAM_LIMIT = _JOB_VRAM_LIMIT = None
+_JOB_RETRY_BLOCK = None
 _WORKER_FAILURE = None
 _FAILED_SHAPES = {}
 _FALLBACK_REASONS = []
@@ -47,6 +48,7 @@ _LOCK = threading.RLock()
 _ACTUAL_DEVICE = None
 _JOB_ACCELERATOR = None
 _FALLBACK_CPU = False
+_CPU_FALLBACK_CALLBACK = None
 _ACTUAL_CHECKPOINT = None
 _AVAILABLE_PROVIDERS = ()
 _HARDWARE_ADAPTERS = ()
@@ -136,27 +138,35 @@ atexit.register(finish_inference_job)
 
 
 @contextmanager
-def inference_job(owned=True):
+def inference_job(owned=True, *, on_cpu_fallback=None):
     """Enter after acquiring the heavy-job lease. Nested callers borrow it."""
+    global _CPU_FALLBACK_CALLBACK
     if owned:
         start_inference_job()
+        _CPU_FALLBACK_CALLBACK = on_cpu_fallback
     try:
         yield
     finally:
         if owned:
+            _CPU_FALLBACK_CALLBACK = None
             finish_inference_job()
+            # An idle session can retain most of the previous tile's VRAM.
+            # Release it before another job takes its admission snapshot.
+            _clear_sessions(accelerators_only=True)
 
 
 def start_inference_job():
     """Reset actual-device reporting and fallback for a new serialized job."""
     global _ACTUAL_DEVICE, _JOB_ACCELERATOR, _FALLBACK_CPU, _ACTUAL_CHECKPOINT
     global _JOB_PACK, _WORKER_FAILURE, _JOB_RAM_LIMIT, _JOB_VRAM_LIMIT
+    global _JOB_RETRY_BLOCK
     from fusion_methods.neural_common import reset_stackmff_kernels
 
     reset_stackmff_kernels()
     finish_inference_job()
     _JOB_PACK = _WORKER_FAILURE = None
     _JOB_RAM_LIMIT = _JOB_VRAM_LIMIT = None
+    _JOB_RETRY_BLOCK = None
     _FAILED_SHAPES.clear()
     _FALLBACK_REASONS.clear()
     _JOB_DEVICES.clear()
@@ -495,13 +505,14 @@ def _describe_session(key):
     return (os.path.basename(key[0]), tuple(int(v) for v in key[3]), key[4], key[6])
 
 
-def _clear_sessions():
+def _clear_sessions(*, accelerators_only=False):
+    keys = tuple(key for key in _SESSIONS if not accelerators_only or key[4] != 'CPU')
     profile = _profile()
-    if profile.enabled and _SESSIONS:
-        profile.sessions_cleared([_describe_session(key) for key in _SESSIONS])
-    for key in _SESSIONS:
+    if profile.enabled and keys:
+        profile.sessions_cleared([_describe_session(key) for key in keys])
+    for key in keys:
         _end_trace(key)
-    _SESSIONS.clear()
+        del _SESSIONS[key]
 
 
 def _session(path, shape, device, threads):
@@ -609,14 +620,28 @@ def _log_session_failure(shape, session, device):
         pass
 
 
-def apply_inference_budget(plan):
+def _mark_cpu_fallback():
+    global _FALLBACK_CPU
+    if _FALLBACK_CPU:
+        return
+    _FALLBACK_CPU = True
+    reasons = tuple(_FALLBACK_REASONS)
+    log_action('neural_cpu_fallback', reasons=reasons)
+    if _CPU_FALLBACK_CALLBACK is not None:
+        _CPU_FALLBACK_CALLBACK(reasons)
+
+
+def apply_inference_budget(plan, *, retry_block=None):
     """Carry a serialized stage's frozen limits into actual shape admission."""
-    global _JOB_RAM_LIMIT, _JOB_VRAM_LIMIT, _FALLBACK_CPU
+    global _JOB_RAM_LIMIT, _JOB_VRAM_LIMIT, _JOB_RETRY_BLOCK
+    _JOB_RETRY_BLOCK = retry_block
     _JOB_RAM_LIMIT = plan.ram_budget
     _JOB_VRAM_LIMIT = plan.vram_budget or None
-    if plan.device_fallback and plan.device_fallback not in _FALLBACK_REASONS:
-        _FALLBACK_REASONS.append(plan.device_fallback)
-        _FALLBACK_CPU |= plan.device_kind == 'CPU'
+    if plan.device_fallback:
+        if plan.device_fallback not in _FALLBACK_REASONS:
+            _FALLBACK_REASONS.append(plan.device_fallback)
+        if plan.device_kind == 'CPU':
+            _mark_cpu_fallback()
 
 
 def candidate_devices(device, *, probe_ort=True):
@@ -640,7 +665,6 @@ def candidate_devices(device, *, probe_ort=True):
 
 
 def resolve_job_device(use_gpu):
-    global _FALLBACK_CPU
     device = resolve_device(use_gpu)
     if device == 'CPU' and use_gpu:
         # A provider declined the bundled probe graph, but a custom graph may
@@ -650,7 +674,7 @@ def resolve_job_device(use_gpu):
             reason = 'no eligible GPU inference backend'
             if reason not in _FALLBACK_REASONS:
                 _FALLBACK_REASONS.append(reason)
-            _FALLBACK_CPU = True
+            _mark_cpu_fallback()
     return device
 
 
@@ -784,6 +808,26 @@ def _record_fallback(device, shape, reason):
         _LOG.warning('Neural fallback: %s', message)
 
 
+class NeuralTileMemoryError(MemoryError):
+    def __init__(self, block_size, reason):
+        super().__init__(reason)
+        self.block_size = block_size
+
+
+def _is_memory_failure(error):
+    if isinstance(error, MemoryError):
+        return True
+    if isinstance(error, UnicodeDecodeError):
+        # The Windows provider can return localized driver text in the system
+        # code page. ONNX Runtime's Python exception still holds the HRESULT.
+        message = error.object.decode('ascii', errors='ignore')
+    else:
+        message = str(error)
+    message = message.lower()
+    return any(marker in message for marker in ('8007000e', 'out of memory',
+                                                  'failed to allocate', 'bad_alloc'))
+
+
 def logits(planes, path, device, threads, should_cancel=None):
     from fusion_methods.neural_common import cancel
     from core.registration import RegistrationCancelled
@@ -795,11 +839,12 @@ def logits(planes, path, device, threads, should_cancel=None):
         planes = np.pad(planes, ((0, 0), (0, 0), (0, ph), (0, pw)), mode=mode)
     planes = np.ascontiguousarray(planes, dtype=np.float32)
     shape = planes.shape[1:]
-    global _ACTUAL_DEVICE, _JOB_ACCELERATOR, _FALLBACK_CPU, _ACTUAL_CHECKPOINT
+    global _ACTUAL_DEVICE, _JOB_ACCELERATOR, _ACTUAL_CHECKPOINT
     requested = device
     model = os.path.abspath(path)
     profile = _profile()
     placed_on_cpu = None
+    memory_failure = None
     for device in candidate_devices(requested):
         cancel(should_cancel)
         key = (model, shape, device)
@@ -807,14 +852,18 @@ def logits(planes, path, device, threads, should_cancel=None):
             continue
         if device == 'CPU' and placed_on_cpu is not None:
             result = placed_on_cpu
+            _mark_cpu_fallback()
             break
         if placed_on_cpu is not None:
             # Trying another GPU must not retain an extra full stack of logits.
             placed_on_cpu = result = None
         if device == 'CPU' and requested != 'CPU':
+            if memory_failure is not None and _JOB_RETRY_BLOCK is not None:
+                raise NeuralTileMemoryError(_JOB_RETRY_BLOCK, memory_failure)
             from core.resource_policy import require_memory
             require_memory(estimate_inference_bytes(*shape, device, linear_layers=_is_v4_checkpoint(model)),
                            None, _JOB_RAM_LIMIT)
+            _mark_cpu_fallback()
         reason = _memory_refusal(model, shape, device, threads)
         if reason is None:
             try:
@@ -833,9 +882,14 @@ def logits(planes, path, device, threads, should_cancel=None):
                 if device == 'CPU':
                     raise
                 from fusion_methods.inference_client import WorkerError
-                reason = str(exc) if isinstance(exc, WorkerError) else f'inference failed ({type(exc).__name__})'
+                if _is_memory_failure(exc):
+                    reason = 'inference ran out of memory'
+                else:
+                    reason = str(exc) if isinstance(exc, WorkerError) else f'inference failed ({type(exc).__name__})'
                 _LOG.warning('%s inference failed for %s %s\n%s', device, os.path.basename(path),
                              shape, traceback.format_exc())
+        if reason.startswith(('GPU memory', 'Host memory', 'inference ran out of memory')):
+            memory_failure = f'{device} {tuple(shape)}: {reason}'
         cancel(should_cancel)
         _record_fallback(device, shape, reason)
         _FAILED_SHAPES[key] = reason
@@ -843,7 +897,6 @@ def logits(planes, path, device, threads, should_cancel=None):
         if device in _NATIVE_ORDER and _WORKER is not None:
             # Release native allocations before admission on another engine.
             finish_inference_job()
-    _FALLBACK_CPU = _FALLBACK_CPU or (requested != 'CPU' and device == 'CPU')
     if device not in _JOB_DEVICES:
         _JOB_DEVICES.append(device)
     _ACTUAL_DEVICE = device

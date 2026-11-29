@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "Ajustes de desempenho e registro afetam velocidade e memória. O modo de saída da IA altera o resultado fundido e a largura de registro altera a estimativa de alinhamento.",
     "render_memory_commit": "Folga de memória comprometida do Windows (RAM e arquivo de paginação): {size}.",
     "render_memory_device": "Dispositivo previsto para a fusão: {device}.",
-    "render_memory_fallback_actual": "Mudança automática de {device} para a CPU.",
+    "render_gpu_cpu_fallback": "O processamento passou da GPU para a CPU.",
     "render_memory_fallback_plan": "Mudança automática de {device} para a CPU prevista.",
     "render_memory_fallback_warning": "Esta renderização deve usar a CPU e pode levar mais tempo.",
     "render_memory_fusion": "Memória de fusão com paralelismo mínimo: cerca de {size}.",

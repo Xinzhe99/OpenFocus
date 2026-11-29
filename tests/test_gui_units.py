@@ -407,6 +407,7 @@ def _fake_worker_class():
             self.error_signal = _StubSignal()
             self.progress_signal = _StubSignal()
             self.stage_signal = _StubSignal()
+            self.cpu_fallback_signal = _StubSignal()
 
         def isRunning(self):
             return self._running

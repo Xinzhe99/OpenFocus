@@ -3,6 +3,7 @@ import importlib
 import os
 import threading
 import time
+from dataclasses import replace
 import numpy as np
 from typing import Union, List, Tuple, Optional
 from utils import memory, resource_path
@@ -685,6 +686,7 @@ class MultiFocusFusion:
              img_resize: Optional[Tuple[int, int]] = None,
              should_cancel=None,
              progress_callback=None,
+             *, cpu_fallback_callback=None,
              **kwargs) -> np.ndarray:
         """Fuse under one cancellable lease, including preparation and publication."""
         # A focus callback receives the merger's 2D positions and their scale.
@@ -699,7 +701,7 @@ class MultiFocusFusion:
         inference = nullcontext()
         if self.descriptor.neural:
             from fusion_methods import neural_runtime
-            inference = neural_runtime.inference_job()
+            inference = neural_runtime.inference_job(on_cpu_fallback=cpu_fallback_callback)
         with heavy_job(should_cancel), inference, scratch_directory(), log_operation(
                 'fusion', method=self.algorithm,
                 checkpoint=kwargs.get('model_path') or self.descriptor.weights,
@@ -728,9 +730,16 @@ class MultiFocusFusion:
                                accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
                 log_action('deferred_ecc_warp', device=self.ecc_warp_device,
                            accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
+            cpu_fallback = False
             if self.descriptor.neural:
                 self._actual_device = neural_runtime.actual_device_report()
-                self._fallback_reasons = neural_runtime.device_diagnostics()['fallback_reasons']
+                diagnostics = neural_runtime.device_diagnostics()
+                self._fallback_reasons = diagnostics['fallback_reasons']
+                cpu_fallback = diagnostics['fallback_cpu']
+            if self.fusion_details is not None:
+                self.fusion_details = replace(
+                    self.fusion_details, device=self._actual_device or 'CPU',
+                    cpu_fallback=cpu_fallback, fallback_reasons=self._fallback_reasons)
             log_action('fusion_result', method=self.algorithm,
                        checkpoint=kwargs.get('model_path') or self.descriptor.weights,
                        device=self._actual_device or 'CPU', **image_result_details(result))
@@ -2179,8 +2188,24 @@ class MultiFocusFusion:
         return fused
 
     def _fuse_tiled_neural(self, imgs, img_dir, h, w, channels,
+                           block_size, overlap, min_tile_edge=1, /, **kwargs):
+        from fusion_methods.neural_runtime import NeuralTileMemoryError, start_inference_job
+
+        requested_block = block_size
+        while True:
+            try:
+                return self._run_neural_tile_grid(
+                    imgs, img_dir, h, w, channels, block_size, overlap, min_tile_edge,
+                    requested_block=requested_block, **kwargs)
+            except NeuralTileMemoryError as exc:
+                block_size = exc.block_size
+                log_debug('neural_tile_retry', block=block_size, reason=str(exc))
+            # The next grid must own all the pixels and focus positions it publishes.
+            start_inference_job()
+
+    def _run_neural_tile_grid(self, imgs, img_dir, h, w, channels,
                            block_size, overlap, min_tile_edge=1, /, *, label,
-                           default_weights, mode_normalizer=None,
+                           requested_block, default_weights, mode_normalizer=None,
                            should_cancel=None, progress_callback=None,
                            out_dtype=np.uint8, exposure_gains=None,
                            thread_count=None, focus_callback=None, **kwargs):
@@ -2242,7 +2267,6 @@ class MultiFocusFusion:
         # crops avoid a second full decode or warp when preparation did not fit.
         streamed_crops = imgs is not None and source_resolution == 0
         check_cancel()
-        clamped_block = block_size
         with profile.stage('plan_neural_tiles'):
             block_size, tile_plan = plan_neural_tiles(
                 count, h, w, channels, block_size, requested_device,
@@ -2253,15 +2277,18 @@ class MultiFocusFusion:
                 output_bytes=remaining_output, resident_output_bytes=resident_output,
                 streamed_crops=streamed_crops,
                 preference=self.resource_preference, user_threads=thread_count)
-        apply_inference_budget(tile_plan)
+        minimum = min(requested_block, max(ATTENTION_PAD_ALIGN, min_tile_edge))
+        retry_block = (max(minimum, (block_size * 3 // 4 // ATTENTION_PAD_ALIGN) * ATTENTION_PAD_ALIGN)
+                       if block_size > minimum else None)
+        apply_inference_budget(tile_plan, retry_block=retry_block)
         planned_block = block_size
-        overlap = _planned_tile_overlap(overlap, clamped_block, planned_block)
+        overlap = _planned_tile_overlap(overlap, requested_block, planned_block)
         block_size, _, tile_coords = _ai_effective_tiling(
             count, block_size, h, w, overlap, self.ai_batch_size, min_tile_edge)
         overlap = _effective_tile_overlap(overlap, block_size)
         self._record_tile_grid(block_size, overlap, len(tile_coords))
         log_debug('fusion_tiling', method=self.algorithm, frames=count, shape=(h, w, channels),
-                  block_requested=self.tile_block_size, block_after_image_clamp=clamped_block,
+                  block_requested=self.tile_block_size, block_after_image_clamp=requested_block,
                   block_after_memory_plan=planned_block, block=block_size,
                   overlap_requested=self.tile_overlap, overlap=overlap,
                   tiles=len(tile_coords), native_threads=tile_plan.native_threads,
@@ -2272,7 +2299,7 @@ class MultiFocusFusion:
             profile.tiling(height=h, width=w, coords=tile_coords,
                            overlap_requested=self.tile_overlap, overlap_effective=overlap,
                            block_requested=self.tile_block_size,
-                           block_after_image_clamp=clamped_block,
+                           block_after_image_clamp=requested_block,
                            block_after_memory_plan=planned_block, block_effective=block_size,
                            pad_alignment=ATTENTION_PAD_ALIGN)
         if imgs is not None:

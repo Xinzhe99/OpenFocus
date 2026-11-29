@@ -41,6 +41,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Match illustrated help text and diagrams to the owning window's theme.
 - Close the workspace without importing unopened tools or waiting on the UI
   thread for an idle render child to exit.
+- Release StackMFF accelerator sessions when a render ends so the next render
+  can use the freed GPU memory. Retry with smaller tiles if a GPU allocation
+  fails. Show the actual fusion device and any CPU fallback reason in render
+  and comparison results.
 
 ## [2.1.0] - 2026-11-29
 

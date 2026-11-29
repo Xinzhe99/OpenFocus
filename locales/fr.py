@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "Les réglages de performance et de recalage influent sur la vitesse et la mémoire. Le mode de sortie IA change le résultat de fusion, la largeur de recalage change l’estimation d’alignement.",
     "render_memory_commit": "Marge d’engagement Windows (RAM et pagination) : {size}.",
     "render_memory_device": "Matériel de fusion prévu : {device}.",
-    "render_memory_fallback_actual": "Basculement automatique de {device} vers le CPU.",
+    "render_gpu_cpu_fallback": "Basculement du GPU vers le CPU.",
     "render_memory_fallback_plan": "Basculement automatique de {device} vers le CPU prévu.",
     "render_memory_fallback_warning": "Ce rendu devrait utiliser le CPU et peut prendre plus de temps.",
     "render_memory_fusion": "Mémoire de fusion avec le parallélisme minimal : environ {size}.",

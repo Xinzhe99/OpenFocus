@@ -1313,16 +1313,24 @@ class CompareDialog(QDialog):
                 strength, self.ref_canvas.region() if roi else None)
 
     def _refresh_panes(self):
+        from core.multi_focus_fusion import short_render_device_name
+        from controllers.output_manager import fusion_device_lines
+
         region = self.ref_canvas.region()
         for method in self._selected_methods():
             canvas = self._canvases[method]
             key = self._result_key(method)
             entry = self._results.get(method)
             current = entry is not None and entry['key'] == key
+            device_lines = []
             if current:
                 record = entry.get('record')
                 status = (trans.t('compare_workspace_result').format(name=record.label)
                           if record is not None else trans.t('compare_state_current'))
+                details = entry.get('fusion_details')
+                device_lines = fusion_device_lines(details)
+                if device_lines:
+                    status += ' · ' + short_render_device_name(details.device)
             elif self._errors.get(method, (None,))[0] == key:
                 status = trans.t("msg_error") + ": " + self._errors[method][1]
             elif self._worker is not None and self._active_revision != self._revision:
@@ -1338,7 +1346,7 @@ class CompareDialog(QDialog):
             else:
                 status = trans.t("compare_no_image")
             self._card_status[method].setText(status)
-            self._card_status[method].setToolTip(status)
+            self._card_status[method].setToolTip('\n'.join([status, *device_lines]))
             canvas.set_region(region)
             canvas.set_view_mode(self.view_combo.currentData())
             same_fusion = entry is not None and entry['key'][:-1] == key[:-1]
@@ -1540,6 +1548,7 @@ class CompareDialog(QDialog):
         worker.result_ready.connect(self._preview_ready)
         worker.method_failed.connect(self._preview_failed)
         worker.progress.connect(self._progress_changed)
+        worker.cpu_fallback.connect(self._preview_cpu_fallback)
         self.status_label.setText(trans.t("render_stage_fuse"))
         self.progress.setRange(0, len(pending))
         self.progress.setValue(0)
@@ -1787,7 +1796,14 @@ class CompareDialog(QDialog):
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
         if method:
+            self.status_label.setToolTip('')
             self.status_label.setText(f"{trans.t('render_stage_fuse')} {_method_label(method)}")
+
+    def _preview_cpu_fallback(self, method, reasons):
+        if self._current_worker() and not self._cancel_requested:
+            text = f"{_method_label(method)} · {trans.t('render_gpu_cpu_fallback')}"
+            self.status_label.setText(text)
+            self.status_label.setToolTip('\n'.join([text, *reasons]))
 
     def _worker_finished(self):
         worker = self.sender()
@@ -1819,6 +1835,7 @@ class CompareDialog(QDialog):
     def _set_idle(self, *, preserve_status: bool = False):
         self.btn_run.setText(trans.t("compare_run"))
         self.progress.hide()
+        self.status_label.setToolTip('')
         methods = self._selected_methods()
         failed = [m for m in methods
                   if self._errors.get(m, (None,))[0] == self._result_key(m)]

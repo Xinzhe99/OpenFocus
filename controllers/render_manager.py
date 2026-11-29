@@ -2191,6 +2191,7 @@ class RenderManager:
         self.worker.error_signal.connect(self.on_render_error)
         self.worker.progress_signal.connect(self.on_render_progress)
         self.worker.stage_signal.connect(self.on_render_stage)
+        self.worker.cpu_fallback_signal.connect(self.on_render_cpu_fallback)
         window.statusBar().clearMessage()
         gallery = getattr(window, "gallery_controller", None)
         if gallery is not None:
@@ -2679,6 +2680,7 @@ class RenderManager:
                 result_info['elapsed_seconds'] = round(total_time, 3)
 
             info_lines = []
+            completion_notice = ''
             if fusion_result is not None:
                 height, width = fusion_result.shape[:2]
                 info_lines.append(trans.t("status_res_fmt").format(width, height))
@@ -2709,12 +2711,12 @@ class RenderManager:
                     compare_method or fusion_method)
                 info_lines.append(trans.t("info_fusion_method").format(method_name))
                 info_lines.append(trans.t("info_fusion_time").format(fusion_time))
-                info_lines.append(trans.t("info_fusion_device").format(device_name))
-                estimate = (context or {}).get('memory_estimate')
-                if estimate and estimate.accelerator and device_name == 'CPU':
-                    from fusion_methods.neural_runtime import display_name
-                    info_lines.append(trans.t('render_memory_fallback_actual').format(
-                        device=display_name(estimate.accelerator)))
+                from controllers.output_manager import fusion_device_lines
+                details = getattr(self.worker, 'fusion_details', None)
+                info_lines.extend(fusion_device_lines(details) or [
+                    trans.t('info_fusion_device').format(device_name)])
+                if details is not None and details.cpu_fallback:
+                    completion_notice = trans.t('render_gpu_cpu_fallback') + ' '
 
             info_lines.append(trans.t("info_total_time").format(total_time))
             if self.alignment_diagnostics[0]:
@@ -2740,12 +2742,10 @@ class RenderManager:
                     else:
                         summary_prefix = trans.t("stack_outputs_done").format(
                             count=len((context or {}).get("source_output_names") or ()))
-                    window.statusBar().showMessage(
-                        summary_prefix + " — " + " · ".join(info_lines), 15000)
                 else:
-                    window.statusBar().showMessage(
-                        trans.t("dialog_completed_title") + " — "
-                        + " · ".join(info_lines), 15000)
+                    summary_prefix = trans.t('dialog_completed_title')
+                window.statusBar().showMessage(
+                    completion_notice + summary_prefix + ' · ' + ' · '.join(info_lines), 15000)
             if (fusion_result is not None and not preview
                     and window.output_list.count() > 0):
                 newest = window.output_list.item(0)
@@ -3032,6 +3032,14 @@ class RenderManager:
         else:
             worker.is_cancelled = True
 
+
+    def on_render_cpu_fallback(self, reasons: tuple) -> None:
+        if self._render_is_cancelling():
+            return
+        text = trans.t('render_gpu_cpu_fallback')
+        if reasons:
+            text += ' ' + reasons[-1]
+        self.window.statusBar().showMessage(text, 15000)
 
     def on_render_stage(self, stage: str) -> None:
         self._render_progress_stage = stage

@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "성능 및 정렬 설정은 속도와 메모리에 영향을 줍니다. AI 출력 모드는 융합 결과를, 정렬 너비는 정렬 추정을 바꿉니다.",
     "render_memory_commit": "Windows 커밋 여유(RAM과 페이지 파일): {size}.",
     "render_memory_device": "예상 융합 장치: {device}.",
-    "render_memory_fallback_actual": "{device}에서 CPU로 자동 전환했습니다.",
+    "render_gpu_cpu_fallback": "GPU 가속에서 CPU 처리로 전환했습니다.",
     "render_memory_fallback_plan": "{device}에서 CPU로 자동 전환할 것으로 예상됩니다.",
     "render_memory_fallback_warning": "이 렌더는 CPU를 사용할 것으로 예상되며 시간이 더 걸릴 수 있습니다.",
     "render_memory_fusion": "최소 동시 실행 시 융합 작업 메모리: 약 {size}.",

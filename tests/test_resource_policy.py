@@ -794,6 +794,20 @@ def test_neural_tiles_admit_decoder_and_future_cache_growth():
                                       source_cache_bytes=cache, **options)
 
 
+@pytest.mark.parametrize('total_vram, reason', [
+    (0, 'free GPU memory could not be read'),
+    (2 * GiB, 'VRAM needs'),
+])
+def test_tiled_cpu_fallback_explains_missing_or_exhausted_vram(total_vram, reason):
+    from fusion_methods.neural_runtime import estimate_linear_inference_bytes
+
+    snapshot = _snapshot(device_kind='DIRECTML', free_vram=0, total_vram=total_vram)
+    block, plan = policy.plan_neural_tiles(
+        3, 256, 192, 3, 128, 'DIRECTML', estimate_linear_inference_bytes, snapshot=snapshot)
+    assert (block, plan.device_kind) == (128, 'CPU')
+    assert reason in plan.device_fallback
+
+
 def test_explicit_source_resolution_replaces_legacy_directory_estimate():
     mib = 1024 ** 2
     snapshot = _snapshot(total_ram=4 * GiB, available_ram=GiB + 2 * mib)

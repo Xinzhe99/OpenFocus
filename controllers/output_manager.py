@@ -280,6 +280,16 @@ def registration_tooltip_lines(details):
     return lines
 
 
+def fusion_device_lines(details):
+    if details is None or details.device is None:
+        return []
+    lines = [trans.t('info_fusion_device').format(details.device)]
+    if details.cpu_fallback:
+        lines.append(trans.t('render_gpu_cpu_fallback'))
+    lines.extend(details.fallback_reasons)
+    return lines
+
+
 def _fusion_tooltip_lines(record):
     from core.algorithms import get_fusion
 
@@ -308,6 +318,7 @@ def _fusion_tooltip_lines(record):
         spec = None
     if spec is not None and record.kind == 'fusion':
         lines.insert(0, trans.t('info_fusion_method').format(trans.t(spec.label_key)))
+    lines.extend(fusion_device_lines(details))
     parameters = []
     for parameter in spec.parameters if spec is not None else ():
         if parameter.key not in params:

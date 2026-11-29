@@ -1762,7 +1762,7 @@ EN = {
     "render_memory_vram": "{device} GPU memory: {available} available, {budget} usable, approximately {required} needed for the estimated inference size.",
     "render_memory_device": "Estimated fusion device: {device}.",
     "render_memory_fallback_plan": "Automatic CPU fallback expected for {device}.",
-    "render_memory_fallback_actual": "Automatically used the CPU instead of {device}.",
+    "render_gpu_cpu_fallback": "GPU acceleration fell back to CPU.",
     "render_memory_snapshot": "Estimates are based on current headroom. The worker checks again as the render runs.",
     "render_memory_warning": "The estimated working set exceeds current memory headroom.",
     "render_memory_guidance": "Free memory by closing other applications. Try Quick Preview, reopen at a lower image scale, or render fewer included frames.",

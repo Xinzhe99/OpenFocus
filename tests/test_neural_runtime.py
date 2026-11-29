@@ -285,6 +285,44 @@ def test_cached_gpu_workspace_is_not_charged_again(monkeypatch, tmp_path):
         neural_runtime.start_inference_job()
 
 
+def test_next_tiled_job_recovers_memory_held_by_the_previous_gpu_session(monkeypatch, tmp_path):
+    from core import resource_policy as policy
+
+    path = tmp_path / 'model.onnx'
+    path.write_bytes(b'model')
+    planes = np.zeros((1, 2, 64, 64), np.float32)
+    device = 'DIRECTML'
+    key = neural_runtime._session_key(str(path), planes.shape[1:], device, 1)
+    sessions = OrderedDict()
+    monkeypatch.setattr(neural_runtime, '_SESSIONS', sessions)
+
+    def resources(kind):
+        return policy.ResourceSnapshot(available_ram=4 * 1024**3, total_ram=8 * 1024**3,
+            device_kind=kind, free_vram=0 if key in sessions else 2 * 1024**3,
+            total_vram=2 * 1024**3)
+
+    class Session:
+        actual_device = device
+
+        def run(self, _outputs, inputs):
+            return [inputs['input']]
+
+    def session(*_args):
+        return sessions.setdefault(key, Session())
+
+    monkeypatch.setattr(policy, 'probe_resources', resources)
+    monkeypatch.setattr(neural_runtime, '_session', session)
+    with neural_runtime.inference_job():
+        neural_runtime.logits(planes, str(path), device, 1)
+        assert neural_runtime.actual_device() == device
+        assert policy.vram_budget(resources(device)) == 0
+
+    with neural_runtime.inference_job():
+        block, plan = policy.plan_neural_tiles(
+            2, 256, 256, 3, 128, device, neural_runtime.estimate_linear_inference_bytes)
+        assert (block, plan.device_kind) == (128, device)
+
+
 def test_gpu_readmission_releases_old_session_before_fallback(monkeypatch, tmp_path):
     from core import resource_policy
 

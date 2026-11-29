@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "Leistungs- und Registrierungseinstellungen wirken auf Geschwindigkeit und Speicher. Der KI-Ausgabemodus verändert das Fusionsergebnis, die Registrierungsbreite die Ausrichtungsschätzung.",
     "render_memory_commit": "Freier Windows-Commit (RAM und Auslagerungsdatei): {size}.",
     "render_memory_device": "Voraussichtliches Fusionsgerät: {device}.",
-    "render_memory_fallback_actual": "Automatisch von {device} auf die CPU gewechselt.",
+    "render_gpu_cpu_fallback": "Von der GPU auf die CPU gewechselt.",
     "render_memory_fallback_plan": "Automatischer Wechsel von {device} auf die CPU erwartet.",
     "render_memory_fallback_warning": "Für dieses Rendering wird voraussichtlich die CPU verwendet. Es kann länger dauern.",
     "render_memory_fusion": "Fusionsspeicher bei kleinster Parallelität: etwa {size}.",

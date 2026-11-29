@@ -232,6 +232,9 @@ class FusionDetails:
     options: tuple
     tile_grid: Optional[Tuple[int, int, int]] = None  # block size, configured overlap, passes
     defect_repair: Optional[DefectRepairReport] = None
+    device: Optional[str] = None
+    cpu_fallback: bool = False
+    fallback_reasons: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
