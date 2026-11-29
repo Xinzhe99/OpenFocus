@@ -51,7 +51,7 @@ def test_range_reports_each_completed_frame_and_preserves_warp_fill():
     assert fractions == [1 / 3, 2 / 3, 1.0]
 
 
-@pytest.mark.parametrize("height,width", [(128, 204), (77, 105), (80, 69)])
+@pytest.mark.parametrize("height,width", [(128, 204), (77, 105), (80, 69), (77, 128)])
 @pytest.mark.parametrize("masked", [True, False])
 def test_recorded_range_area_matches_opencv(monkeypatch, height, width, masked):
     from core import _native, background_fill as bf
@@ -98,3 +98,54 @@ def test_recorded_range_area_with_missing_capability(monkeypatch, module):
     np.testing.assert_array_equal(small, cv2.resize(expected, (17, 16), interpolation=cv2.INTER_AREA))
     np.testing.assert_array_equal(coverage, cv2.resize(mask.astype(np.float32), (17, 16),
                                                       interpolation=cv2.INTER_AREA))
+
+
+@pytest.mark.parametrize("gains,expect_native", [
+    ((0.8927963, 1.0018321, 1.2472357), False),
+    (np.array([0.8927963, 1.0018321, 1.2472357], dtype=np.float64), False),
+    (np.array([0.8927963, 0.0, 1.0018321, 0.0, 1.2472357], dtype=np.float32)[::2], True),
+])
+def test_recorded_range_area_handles_gain_layouts(monkeypatch, gains, expect_native):
+    from core import _native, background_fill as bf
+
+    module = _native.load_native()
+    kernel = getattr(module, "background_area4", None)
+    if kernel is None:
+        pytest.skip("requires the native background area kernel")
+    rng = np.random.default_rng(107)
+    frame = rng.integers(0, 65536, (64, 68, 3), dtype=np.uint16)
+    mask = rng.random((64, 68)) > 0.2
+    called = []
+
+    def observe(*args):
+        called.append(1)
+        kernel(*args)
+
+    monkeypatch.setattr(module, "background_area4", observe)
+    small, coverage = bf._range_area(frame, mask, (17, 16), gains, threads=2)
+    assert called == ([1] if expect_native else [])
+    expected = cv2.copyTo(_apply_match_gains(frame, gains), mask.view(np.uint8))
+    np.testing.assert_allclose(small, cv2.resize(expected, (17, 16), interpolation=cv2.INTER_AREA),
+                               atol=1e-3 if expect_native else 0, rtol=0)
+    np.testing.assert_array_equal(coverage, cv2.resize(mask.astype(np.float32), (17, 16),
+                                                       interpolation=cv2.INTER_AREA))
+
+
+@pytest.mark.parametrize("thread_count,cv_threads,expected", [
+    (None, 8, 1),
+    (1, 8, 1),
+    (0, 0, 1),
+    (0, 2, 2),
+    (0, 8, 6),
+    (2, 0, 2),
+    (16, 8, 6),
+    (-3, 0, 1),
+])
+def test_range_threads_clamps_and_handles_disabled_opencv(monkeypatch, thread_count, cv_threads, expected):
+    from core import background_fill as bf, resource_policy as policy
+
+    snapshot = policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
+                                       physical_cores=8, logical_cpus=16)
+    monkeypatch.setattr(policy, "probe_resources", lambda *args: snapshot)
+    monkeypatch.setattr(cv2, "getNumThreads", lambda: cv_threads)
+    assert bf._range_threads(thread_count) == expected

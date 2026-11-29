@@ -23,8 +23,8 @@ AreaAxis area_axis(int64_t source, int64_t target) {
         const double left = i * scale;
         const double right = left + scale;
         const double width = std::min(scale, source - left);
-        const int64_t start = std::min<int64_t>(std::ceil(left), source - 1);
-        const int64_t stop = std::min<int64_t>(std::floor(right), source - 1);
+        const int64_t start = std::min<int64_t>(static_cast<int64_t>(std::ceil(left)), source - 1);
+        const int64_t stop = std::min<int64_t>(static_cast<int64_t>(std::floor(right)), source - 1);
         auto& taps = axis[i];
         // INTER_AREA omits overlaps of at most 1e-3 source pixels.
         if (start - left > 1e-3) {

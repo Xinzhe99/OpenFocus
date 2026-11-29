@@ -463,13 +463,25 @@ def test_background_preparation_admits_extra_decodes(preservation_scene, monkeyp
     _assert_same_result(actual, expected)
 
 
-def test_parallel_background_preparation_stops_on_cancel(preservation_scene, tmp_path):
+def test_parallel_background_preparation_stops_on_cancel(preservation_scene, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from core import resource_policy as policy
     from core.frame_storage import scratch_directory
     from core.registration import RegistrationCancelled
     from core.source_frames import ProcessedFrame
 
     frames, fused, _ = preservation_scene
     lazy = [ProcessedFrame(f, np.copy, f.shape, f.dtype, scratch_bytes=f.nbytes) for f in frames]
+    snapshot = policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
+                                       physical_cores=8, logical_cpus=16)
+    monkeypatch.setattr(policy, "probe_resources", lambda *args: snapshot)
+    pools = []
+
+    def observe_pool(*args, max_workers, **kwargs):
+        pools.append(max_workers)
+        return ThreadPoolExecutor(*args, max_workers=max_workers, **kwargs)
+
+    monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor", observe_pool)
     progress = []
 
     def observe(fraction, stage):
@@ -478,6 +490,15 @@ def test_parallel_background_preparation_stops_on_cancel(preservation_scene, tmp
 
     with (scratch_directory(separate=True, explicit_directory=str(tmp_path)),
           pytest.raises((RegistrationCancelled, bf.BackgroundFillCancelled))):
-        bf.replace_background(lazy, fused, thread_count=2, progress=observe,
+        bf.replace_background(lazy, fused, use_gpu=False, thread_count=2, progress=observe,
                               cancelled=lambda: any(progress))
+    assert pools == [2]
     assert progress[-1] > 0 and progress == sorted(progress)
+
+
+def test_background_working_set_bytes_clamps_prepare_workers():
+    base = bf.background_working_set_bytes(128, 128, 4, use_gpu=False, decode_bytes=4096)
+    assert bf.background_working_set_bytes(128, 128, 4, use_gpu=False, decode_bytes=4096,
+                                           prepare_workers=0) == base
+    assert bf.background_working_set_bytes(128, 128, 4, use_gpu=False, decode_bytes=4096,
+                                           prepare_workers=-2) == base
