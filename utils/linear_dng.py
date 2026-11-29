@@ -555,20 +555,64 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None):
             wb /= wb.min()
         if abs(cfg.exposure_ev) > 1e-6:
             gain = float(2.0 ** cfg.exposure_ev)
-    require_memory(linear_bgr.nbytes + min(128, linear_bgr.shape[0]) * linear_bgr.shape[1] * 80)
+    height = linear_bgr.shape[0]
+    strips = range(0, height, _DEVELOP_STRIP_ROWS)
+    workers = _develop_workers(len(strips))
+    strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
+    require_memory(linear_bgr.nbytes + strip_bytes * workers)
     # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
     scale = (wb * (gain / 65535.0)).astype(np.float32)
-    for start in range(0, linear_bgr.shape[0], 128):
-        stop = min(start + 128, linear_bgr.shape[0])
+    conversion = conversion.astype(np.float32)
+
+    def develop_strip(start):
+        stop = min(start + _DEVELOP_STRIP_ROWS, height)
         rgb = linear_bgr[start:stop, :, ::-1].astype(np.float32)
         rgb *= scale
-        rgb = cv2.transform(rgb, conversion.astype(np.float32))
+        rgb = cv2.transform(rgb, conversion)
         np.maximum(rgb, 0, out=rgb)
-        rgb = np.where(rgb <= 0.0031308, 12.92 * rgb,
-                       1.055 * np.power(rgb, 1.0 / 2.4) - 0.055)
-        result[start:stop] = np.rint(np.clip(rgb[:, :, ::-1], 0, 1) * 65535).astype(np.uint16)
+        # sRGB transfer, evaluated in place: the same float32 operations as
+        # np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+        # without its full-strip temporaries.
+        low = rgb <= 0.0031308
+        linear_part = 12.92 * rgb[low]
+        np.power(rgb, 1.0 / 2.4, out=rgb)
+        rgb *= 1.055
+        rgb -= 0.055
+        rgb[low] = linear_part
+        np.clip(rgb, 0, 1, out=rgb)
+        rgb *= 65535
+        np.rint(rgb, out=rgb)
+        result[start:stop] = rgb[:, :, ::-1]
+
+    if workers == 1:
+        for start in strips:
+            develop_strip(start)
+    else:
+        # OpenCV and NumPy release the GIL for these strip operations, and each
+        # strip writes its own rows, so the output does not depend on scheduling.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers,
+                                thread_name_prefix='openfocus-develop') as pool:
+            for _ in pool.map(develop_strip, strips):
+                pass
     return result
+
+
+_DEVELOP_STRIP_ROWS = 128
+# Small displays and thumbnails stay on the calling thread.
+_DEVELOP_PARALLEL_STRIPS = 4
+
+
+def _develop_workers(strips):
+    if strips < _DEVELOP_PARALLEL_STRIPS:
+        return 1
+    try:
+        from utils.platform_utils import cpu_limits
+        physical = int(cpu_limits()[0] or 1)
+    except Exception:
+        physical = 1
+    return max(1, min(8, physical, strips))
 
 
 def _rationals(values, signed=False):
