@@ -303,7 +303,8 @@ def render_help_diagram(kind: str, theme: str = "light") -> QImage:
             p.drawLine(QPointF(158, 78), QPointF(196, 56))
             p.drawLine(QPointF(196, 56), QPointF(242, 32))
             label(146, 74, 108, 16, "RAW -> 16-bit", accent_text, 7, True)
-        elif kind in ("mosaic", "mosaic_layout", "mosaic_align", "mosaic_control_points", "mosaic_mask", "mosaic_export"):
+        elif kind in ("mosaic", "mosaic_layout", "mosaic_align", "mosaic_control_points",
+                      "mosaic_mask", "mosaic_export", "mosaic_scan"):
             # Overlapping tiles with tie-point markers.
             box(34, 22, 92, 60, accent_soft, border_strong, 4.0)
             box(106, 30, 92, 60, _alpha(colors["accent"], 90), accent, 4.0)

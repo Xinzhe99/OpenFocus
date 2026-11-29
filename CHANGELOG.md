@@ -24,6 +24,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Z planes. TIFF outputs retain channel, timing and calibration metadata.
 - Review stable arrivals in Watch Folder Monitor for possible duplicate frames,
   large shifts and gaps in explicitly numbered focus steps.
+- Save a resumable retouch project and reopen its exact fused result, sources,
+  and brush undo/redo history.
+- Measure calibrated physical line profiles and step heights in the depth
+  viewer. Show valid sample coverage and export measurements to CSV.
+- Color-manage desktop previews with the active monitor profile and fuse
+  mixed-profile 16-bit RGB stacks in a shared wide-gamut working space with a
+  matching export ICC tag.
+- Export developed images from darktable through the OpenFocus CLI and import
+  the finished 16-bit TIFF back into the library.
+- Import a calibrated microscope scan in Stitch Images, fuse each XY view's Z
+  stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
 - Nest RGB balancing under exposure matching and disable it when matching is

@@ -229,7 +229,7 @@ Results with automatic repair data can export a defect map in source coordinates
 can export a color PNG or a 32-bit floating-point TIFF of the original normalized focus positions.
 The TIFF stores positions from 0 to 1 in processing order and uses NaN for invalid pixels.
 
-**Tools → Stitch Images… (In development)** is currently unavailable. The following describes the workspace under development.
+Open **Tools → Stitch Images…** to arrange and blend images or import a calibrated microscope scan.
 
 The **Project assistant** tab gathers import, alignment and control points;
 **Source images** holds the list, grid and manual placement; **Panorama editor**
@@ -241,6 +241,24 @@ folder, not subfolders. Imports use natural filename order, ignore duplicate
 paths, and add multi-page TIFF pages as separate images. Select an image and
 press Delete or Backspace to remove it from the workspace without deleting the
 file.
+
+#### Microscope scans
+
+In an empty stitching workspace, choose **Import Microscope Scan…** and open a
+UTF-8 CSV with the columns `file,x_um,y_um,z_um,pixel_size_x_um,pixel_size_y_um`.
+Use micrometres throughout and enter both positive pixel sizes on at least one
+row. XY is the specimen position at the centre of the oriented image's top-left
+pixel, with X increasing right and Y increasing down. Relative image paths start
+at the CSV folder.
+
+The preview shows each view's available Z planes and missing captures. Leave
+`file` blank with a numeric `z_um` to declare a missing plane. Leave both blank
+to declare a missing view. **Fuse and Place Views** fuses the available planes
+in ascending Z order for each XY position and places each result at its calibrated
+coordinates. Refine overlaps on the placement canvas or with control points.
+Saving as TIFF streams the mosaic with its X/Y spacing and physical origin.
+Automatic transparency shows uncovered areas. Outputs beyond the classic TIFF
+size limit use BigTIFF.
 
 **Auto-align** finds shared features on bounded thumbnails, ignoring masked and
 transparent pixels, and fits each connected overlap. Planar mode estimates
@@ -405,15 +423,22 @@ appear under **Show more options**. Imports append to an existing stack.
 File → Save Project stores input references and reproducible settings in an
 `.ofproj`: exact frame order (including TIFF pages and duplicate frames),
 exclusions, rotations/flips, load scale, per-method rendering parameters,
-labels, scale-bar style and current frame. Result and retouch pixels must be
-exported separately. Operations that cannot be reconstructed from the source
-files require saving a new input stack first.
+labels, scale-bar style and current frame. Export result images separately.
+Operations that cannot be reconstructed from the source files require saving a
+new input stack first.
 
 File → Open Project rebuilds the recorded frames before replacing the current
 stack. If sources moved, choose the new source root and confirm the complete
 old/new path mapping. Save the project again to retain the relocated references.
 You can also drop one `.ofproj` file into the desktop window or pass its path
 to `openfocus gui`. On macOS, OpenFocus also handles files sent to its Dock icon.
+
+To continue editing a result later, choose **Save Resumable Project…** from the
+retouch workspace. The `.ofproj` stores the selected fused result, its ordered
+retouch sources and the undo/redo history. Keep its adjacent `.sources` folder
+with the project and keep referenced originals accessible. **File → Open Project**
+or opening the `.ofproj` directly restores the retouch workspace at the saved
+edit state.
 
 The title bar shows a named project's file name with a `*` while it has unsaved
 changes. An unnamed workspace displays **OpenFocus**. Closing the app or opening
@@ -607,6 +632,12 @@ Compute stays visible and is disabled while computing, cancelling or exporting.
   confirmation; confirm the capture order again. Excluded frames keep their gaps.
   Float32 TIFF stores micrometres, NaN for missing data, and source metadata.
   A physical OBJ also needs XY calibration; it uses a 1:1 physical Z scale.
+- **Line Profile** and **Step Height** require confirmed Z calibration and positive
+  X/Y pixel spacing in **Appearance**. Drag a line over the depth map to plot
+  height against distance. For step height, drag reference region A and comparison
+  region B. The result is the mean height of B minus A. Both tools show the valid
+  sample fraction. **Export CSV…** saves the profile samples or region statistics
+  in micrometres. Invalid profile samples appear as gaps.
 - **3D model / 3D texture**: choose the grid's longest side (600 vertices by default).
   Each newly opened dialog defaults to **Automatic (true color)**: use the associated
   output only when its identity and coordinates/ROI match the completed map;
@@ -704,19 +735,37 @@ model or proprietary profile.
 
 ### Color Profiles
 
-Single-image PNG, TIFF, JPEG and WebP exports retain the RGB ICC profile when
-every source frame has the same embedded profile. Mixed or untagged stacks are exported
-without an ICC profile. OpenFocus preserves the profile; it does not convert
-source pixels into a common color space or color-manage the preview. Convert
-mixed-profile images to a common color space before loading them. Regular RAW
-import is developed to sRGB and uses a generated sRGB profile rather than a
-camera ICC profile. Native RAW mode uses camera calibration for its developed
-preview and Linear DNG export.
+**Settings → Color-Managed Preview** uses the active monitor's ICC profile when
+available and uses sRGB otherwise. It applies to the source and result canvases,
+registered previews, and comparisons, including native zoom.
 
-For a multi-page TIFF, all pages in the file must have the same valid RGB
-profile; otherwise its frames are treated as untagged. Video frames are also
-treated as untagged. Appended frames and the frames selected for a render all
-contribute to its profile, which stays with that result for later exports.
+When a mixed RGB stack contains 16-bit sources, OpenFocus transforms the pixels
+used for fusion into a shared wide-gamut, 16-bit working space. Untagged frames
+in that stack are interpreted as sRGB. The result carries the working ICC profile
+in PNG, TIFF, JPEG and WebP exports that support it. Stacks with a common profile
+use their original pixel codes and retain that profile. Mixed 8-bit-only stacks
+use their existing pixel values and export untagged. Regular RAW import develops
+to sRGB. Native RAW uses camera calibration for preview and Linear DNG export.
+
+TIFF pages are evaluated individually for RGB ICC profiles. Video frames are
+treated as untagged. Profile selection uses the frames participating in that
+render, and the resulting profile travels with the saved result.
+
+### Focus stacking from darktable
+
+Install the OpenFocus CLI and enable Lua in darktable. Copy `openfocus_stack.lua`
+and `stack_worker.ps1` from `integrations/darktable` into `lua/openfocus/` under
+darktable's configuration folder. Add `require("openfocus/openfocus_stack")` to
+`luarc` and restart darktable. Windows uses Windows PowerShell. Linux and macOS
+require `pwsh` 7 on the path. [Integration files](../integrations/darktable/) · [darktable Lua setup](https://docs.darktable.org/usermanual/5.6/en/lua/basic-principles/)
+
+In darktable's Lua preferences, set **OpenFocus CLI executable** and optionally
+**OpenFocus result folder**. Select at least two images. In **Export**, pick
+**OpenFocus Focus Stack** and **16-bit unsigned TIFF** with a common output
+profile. Turn off grayscale and mask export. Use `0 × 0` dimensions for full
+developed resolution. Darktable renders the current edits in its export order
+and imports the finished stack once. If you leave the result folder empty, the
+TIFF is saved beside the first photo in the export order.
 
 ### Clearing the Stack
 

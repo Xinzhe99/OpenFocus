@@ -215,6 +215,20 @@ def cmyk_to_bgr(image, path, profile=b''):
     return cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR)
 
 
+def _pil_source_dtype(image):
+    """Return the decoder's sample dtype from a still-open Pillow header."""
+    if image.format == 'PNG':
+        # Pillow reports RGB16 PNG as RGB8. Read IHDR on this same handle.
+        stream = image.fp
+        position = stream.tell()
+        try:
+            stream.seek(24)
+            return np.dtype(np.uint16 if stream.read(1) == b'\x10' else np.uint8)
+        finally:
+            stream.seek(position)
+    return np.dtype(np.uint16 if image.mode in ('I', 'I;16', 'I;16B', 'I;16L') else np.uint8)
+
+
 def validate_pil_header(path, image, *, stream=None):
     """Reject unsupported display sample types and CMYK profiles without decoding."""
     if image.mode == 'F':
@@ -1047,6 +1061,10 @@ def _safe_exif_bytes(path, raw):
 
 def _display_profile(path, profile, cmyk):
     """Validate an embedded profile against the output pixel representation."""
+    if not cmyk and not (isinstance(profile, bytes) and len(profile) >= 128
+                         and profile[16:20] == b'RGB ' and profile[36:40] == b'acsp'
+                         and int.from_bytes(profile[:4], 'big') == len(profile)):
+        return b''
     from io import BytesIO
     try:
         from PIL import ImageCms
@@ -1057,10 +1075,6 @@ def _display_profile(path, profile, cmyk):
             from utils.image_utils import srgb_icc_profile
             _cmyk_profiles(path, profile)
             return srgb_icc_profile()
-        if not (isinstance(profile, bytes) and len(profile) >= 128
-                and profile[16:20] == b'RGB ' and profile[36:40] == b'acsp'
-                and int.from_bytes(profile[:4], 'big') == len(profile)):
-            return b''
         ImageCms.ImageCmsProfile(BytesIO(profile))
         return profile
     except UnsupportedColorSpace:
@@ -1069,9 +1083,22 @@ def _display_profile(path, profile, cmyk):
         return b''
 
 
-def _tiff_page_profile(path, page):
+def _tiff_page_profile(path, page, *, cache=None):
     tag = page.tags.get('InterColorProfile')
-    return _display_profile(path, tag.value if tag is not None else b'', int(page.photometric) == 5)
+    embedded = tag.value if tag is not None else b''
+    cmyk = int(page.photometric) == 5
+    if not embedded and not cmyk:
+        return b''
+    if cache is None or not isinstance(embedded, bytes):
+        return _display_profile(path, embedded, cmyk)
+    key = (embedded, cmyk)
+    if key not in cache:
+        cache[key] = _display_profile(path, embedded, cmyk)
+    return cache[key]
+
+
+def _pil_image_profile(path, image):
+    return _display_profile(path, image.info.get('icc_profile', b''), image.mode == 'CMYK')
 
 
 def _read_icc_profile(path: str, page: Optional[int] = None) -> bytes:
@@ -1090,7 +1117,7 @@ def _read_icc_profile(path: str, page: Optional[int] = None) -> bytes:
                 return common_profile_values(_tiff_page_profile(path, entry)
                                              for _, entry in tiff_source_pages(tif))
         with PILImage.open(path) as image:
-            return _display_profile(path, image.info.get('icc_profile', b''), image.mode == 'CMYK')
+            return _pil_image_profile(path, image)
     except UnsupportedColorSpace:
         raise
     except (OSError, ValueError, TypeError, EOFError):
@@ -1135,7 +1162,7 @@ def _pil_metadata_from_image(path: str, image, *, pre_exif=None) -> Tuple[bytes,
                 if ext in ('.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp') else b'')
     safe_exif = _safe_exif_bytes(path, raw_exif)
     try:
-        profile = _display_profile(path, image.info.get('icc_profile', b''), image.mode == 'CMYK')
+        profile = _pil_image_profile(path, image)
     except UnsupportedColorSpace:
         raise
     except (OSError, ValueError, TypeError, EOFError):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import dataclasses
+from contextlib import nullcontext
 from functools import lru_cache
 from math import isqrt, prod
 import threading
@@ -74,39 +75,43 @@ def _display_capture(pixels, is_display, metadata):
     return to_display_uint8(pixels)
 
 
-def prepare_retouch_document(base_image, context):
+def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=False):
     """Prepare strip icons and frame-local navigation pixels on the pixel worker."""
     from core.aligned_previews import registered_preview
+    from core.frame_storage import frame_region
     from core.source_frames import _small, resolve_frame
 
-    document = RetouchDocument(resolve_frame(base_image), context)
+    document = RetouchDocument(resolve_frame(base_image, should_cancel=cancelled), context,
+                                restoring=restoring)
     document.source_previews = []
     document.source_navigation_previews = []
     edge = _navigation_edge(document.frames)
     remaining = _NAVIGATION_PREVIEW_BYTES
     for frame in document.frames:
-        preview = registered_preview(frame.image, captured_only=True, edge=max(edge, _STRIP_EDGE))
-        navigation = None
-        if preview is None:
-            strip, is_display = _strip_fallback(frame.image)
-            if strip is not None:
-                strip = _display_capture(strip, is_display, context.linear_dng_metadata)
-        else:
-            image, is_display = preview
-            image = _display_capture(image, is_display, context.linear_dng_metadata)
-            source = _preview_source(frame.image)
-            if isinstance(source, np.ndarray) and np.shares_memory(image, source):
-                # Small array-backed frames are already within the edge limit.
-                # Own the capture even when the input is a view of a larger array.
-                image = image.copy()
-            strip = _small(image, _STRIP_EDGE)
-            if edge:
-                candidate = _small(image, edge)
-                if candidate.nbytes <= remaining:
-                    navigation = candidate
-                    remaining -= candidate.nbytes
-        document.source_previews.append(strip)
-        document.source_navigation_previews.append(navigation)
+        lease = frame_region(frame.image) if isinstance(frame.image, np.ndarray) else nullcontext(frame.image)
+        with lease as pixels:
+            preview = registered_preview(pixels, should_cancel=cancelled, captured_only=True,
+                                         edge=max(edge, _STRIP_EDGE))
+            navigation = None
+            if preview is None:
+                strip, is_display = _strip_fallback(pixels)
+                if strip is not None:
+                    strip = _display_capture(strip, is_display, context.linear_dng_metadata)
+            else:
+                image, is_display = preview
+                image = _display_capture(image, is_display, context.linear_dng_metadata)
+                source = _preview_source(pixels)
+                if isinstance(source, np.ndarray) and np.shares_memory(image, source):
+                    # Even small previews must outlive the frame lease.
+                    image = image.copy()
+                strip = _small(image, _STRIP_EDGE)
+                if edge:
+                    candidate = _small(image, edge)
+                    if candidate.nbytes <= remaining:
+                        navigation = candidate
+                        remaining -= candidate.nbytes
+            document.source_previews.append(strip)
+            document.source_navigation_previews.append(navigation)
     return document
 
 TILE = 128  # undo granularity (pixels)
@@ -919,7 +924,7 @@ class RetouchDocument:
 
     def __init__(self, base_image: np.ndarray, context: RenderContext,
                  *, max_strokes: int = DEFAULT_MAX_STROKES,
-                 max_bytes: int = DEFAULT_MAX_BYTES):
+                 max_bytes: int = DEFAULT_MAX_BYTES, restoring=False):
         if base_image is None:
             raise ValueError("a base image is required")
         if base_image.shape[0] != context.height or base_image.shape[1] != context.width:
@@ -935,10 +940,16 @@ class RetouchDocument:
                 for frame in context.frames)):
             raise UnsupportedTransparency("Retouching transparent images is unsupported")
         from core.frame_storage import scratch_directory, storage_directory, store_frame
-        with scratch_directory(explicit_directory=storage_directory()):
-            base = store_frame(base_image)
-            working = store_frame(base)
-        self._initialize(base, working, context, max_strokes, max_bytes)
+        if restoring:
+            # A restored workspace is published only after checkpoint loading
+            # installs its working pixels and history. Borrow its owned base until then.
+            base = working = base_image
+        else:
+            with scratch_directory(explicit_directory=storage_directory()):
+                base = store_frame(base_image)
+                working = store_frame(base)
+        self._initialize(base, working, context, max_strokes, max_bytes,
+                         frame_index=0 if restoring else None)
 
     @classmethod
     def _for_replay(cls, document, *, max_strokes, max_bytes, snapshot=False):
@@ -950,18 +961,19 @@ class RetouchDocument:
             working = (create_transient_frame(document.base.shape, document.base.dtype)
                        if snapshot else store_frame(document.base))
         replay = cls.__new__(cls)
-        replay._initialize(document.base, working, document.context, max_strokes, max_bytes)
+        replay._initialize(document.base, working, document.context, max_strokes, max_bytes,
+                           frame_index=document.frame_index)
         replay.frames = list(document.frames)
         return replay
 
-    def _initialize(self, base, working, context, max_strokes, max_bytes):
+    def _initialize(self, base, working, context, max_strokes, max_bytes, *, frame_index=None):
         self.base = base
         self.working = working
         self.context = context
         self.frames: list[SourceFrame] = list(context.frames)
         self._source_cache = OrderedDict()
         self._source_lock = threading.Lock()
-        self.frame_index = self._first_usable_frame()
+        self.frame_index = self._first_usable_frame() if frame_index is None else frame_index
         self.tool = "source"
         self.diameter = 64
         self.hardness = 0.4
@@ -1706,14 +1718,16 @@ class RetouchDocument:
         return best_index
 
     # ------------------------------------------------------ source masks
-    def mask_for(self, index: int) -> Optional[np.ndarray]:
+    def mask_for(self, index: int, *, cancelled=None) -> Optional[np.ndarray]:
         frame = self.frames[index]
         if not frame.aligned:
             return None
         if index in self._mask_cache:
             self._mask_cache.move_to_end(index)
             return self._mask_cache[index]
-        mask = dataclasses.replace(frame, image=self.source_pixels(index)).valid_mask()
+        from core.frame_storage import frame_region
+        with frame_region(self.source_pixels(index)) as pixels:
+            mask = dataclasses.replace(frame, image=pixels).valid_mask(should_cancel=cancelled)
         self._remember_mask(index, mask)
         return mask
 

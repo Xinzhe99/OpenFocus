@@ -622,7 +622,8 @@ class RenderWorker(QThread):
                  load_scale_factor=1.0, source_paths=None,
                  collect_alignment_report=False, prepared_cache=None,
                  retain_preparation=False, profile_performance=False,
-                 retain_aligned_pixels=False, alignment_roi=None, fusion_masks=None):
+                 retain_aligned_pixels=False, alignment_roi=None, fusion_masks=None,
+                 fusion_color=None):
         super().__init__()
         configure_native_worker_stack(self)
         if algorithm is None:
@@ -679,6 +680,7 @@ class RenderWorker(QThread):
             self.disk_cache['identity'] = dict(self.disk_cache.get('identity') or {})
         self._cache_identity_prepared = False
         self.fusion_masks = dict(fusion_masks or {}) if self.need_fusion else {}
+        self.fusion_color = fusion_color if self.need_fusion else None
         self._defer_warps = defers_warps(self.alignment, self.preview, self.need_fusion,
                                          self.algorithm, preserve_geometry=bool(self.fusion_masks))
         self._alignment_plan = None
@@ -1395,7 +1397,8 @@ class RenderWorker(QThread):
 
             if self.roi_mode == "paste":
                 idx = max(0, min(self.roi_base_index, len(images) - 1))
-                base_full_image = store_frame(resolve_frame(images[idx]))
+                base = images[idx] if self.fusion_color is None else self.fusion_color.frame(images[idx], idx)
+                base_full_image = store_frame(resolve_frame(base, should_cancel=lambda: self.is_cancelled))
 
             from core.source_frames import crop_frame
             cropped_stack = [crop_frame(image, rx, ry, rw, rh,
@@ -1457,6 +1460,9 @@ class RenderWorker(QThread):
         domain_shape = images[0].shape[:2]
         with deferred_alignment_timer() as align_timer:
             images, transparent = _crop_transparent_for_gui(images, should_cancel)
+            geometry = images
+            if self.fusion_color is not None:
+                images = self.fusion_color.apply(images)
             from utils.image_utils import quantize_fuse_output
             fusion = MultiFocusFusion(algorithm=self.algorithm,
                 fusion_parameters=self.fusion_parameters, use_gpu=self.use_gpu,
@@ -1514,7 +1520,7 @@ class RenderWorker(QThread):
                 from core.fusion_masks import mask_regions
 
                 with profile.stage('fusion_mask_projection'):
-                    callbacks['mask_regions'] = mask_regions(images, self.fusion_masks, should_cancel)
+                    callbacks['mask_regions'] = mask_regions(geometry, self.fusion_masks, should_cancel)
             if (self.live_preview_sink is not None and not self.preview and not self.fusion_masks
                     and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')):
                 from core.fusion_live_preview import LiveFusionPreview
@@ -1902,7 +1908,7 @@ class BatchWorker(QThread):
         return _read_exif_bytes(path) if path else b''
 
     def _save_image(self, path: str, image, extension: str, scale_cfg=None,
-                    watermark_cfg=None, exif=b'', ome_metadata=None) -> bool:
+                    watermark_cfg=None, exif=b'', ome_metadata=None, icc_profile=None) -> bool:
         """Commit a file and record only real, successful artifacts."""
         if self.is_cancelled:
             raise RegistrationCancelled()
@@ -1930,13 +1936,14 @@ class BatchWorker(QThread):
                     except watermark.WatermarkCancelled as exc:
                         raise RegistrationCancelled() from exc
                 is_dng = extension.lower().lstrip('.') == 'dng'
+                profile = b'' if is_dng else (self._source_icc_profile if icc_profile is None else icc_profile)
                 linear_meta = self._linear_dng_metadata if is_dng else None
                 linear_px = getattr(self.image_loader, 'px_size_um', None) if is_dng else None
 
                 def write_image(staging):
                     return imwrite_auto(
                         staging, image, params, exif=exif,
-                        icc_profile=(b"" if is_dng else self._source_icc_profile),
+                        icc_profile=profile,
                         linear_dng_metadata=linear_meta,
                         linear_dng_px_size_um=linear_px, strip_exif=self._strip_exif)
 
@@ -1947,7 +1954,7 @@ class BatchWorker(QThread):
                     from core.ome_tiff import write_ome_image
                     path = publish_unique(
                         path, lambda staging: write_ome_image(
-                            staging, image, ome_metadata, self._source_icc_profile),
+                            staging, image, ome_metadata, profile),
                         should_cancel=should_cancel)
                 else:
                     from core.ome_tiff import publish_ome_image_with_sidecar
@@ -2226,6 +2233,8 @@ class BatchWorker(QThread):
                 original_paths = [item[0] for item in stack_images_with_times]
                 export_names = [item[3] if len(item) > 3 else item[0] for item in stack_images_with_times]
                 frame_exifs = [item[4] if len(item) > 4 else None for item in stack_images_with_times]
+                frame_profiles = [item[5] if len(item) > 5 else None for item in stack_images_with_times]
+                result_profile = self._source_icc_profile
                 if self.is_cancelled:
                     raise RegistrationCancelled()
                 if not images:
@@ -2253,6 +2262,8 @@ class BatchWorker(QThread):
                         export_names = linear_names
                     self._linear_dng_metadata = self.image_loader.linear_dng_metadata
                     self._source_icc_profile = b''
+                    frame_profiles = [b''] * len(images)
+                    result_profile = b''
         
                 alignment = self.processing_settings.get('alignment', self.processing_settings.get('reg_methods', ()))
                 steps = alignment_steps(alignment)
@@ -2373,6 +2384,24 @@ class BatchWorker(QThread):
                     from core.transparency import restore_transparent_canvas
                     color_frames, transparent = _crop_transparent_for_gui(
                         aligned_images, lambda: self.is_cancelled)
+                    if any(frame.dtype == np.uint16 for frame in color_frames) and ome_group is None:
+                        from core.fusion_color import plan_fusion_colors
+                        from core.image_loader import _read_icc_profile
+
+                        read_profiles = {}
+                        for index, (path, source) in enumerate(zip(original_paths, images)):
+                            if frame_profiles[index] is not None or not path:
+                                continue
+                            if self.is_cancelled:
+                                raise RegistrationCancelled()
+                            key = path, getattr(source, 'page', None)
+                            if key not in read_profiles:
+                                read_profiles[key] = _read_icc_profile(*key)
+                            frame_profiles[index] = read_profiles[key]
+                        color = plan_fusion_colors(color_frames, frame_profiles)
+                        if color is not None:
+                            color_frames = color.apply(color_frames)
+                            result_profile = color.output_profile
         
                     fusion = MultiFocusFusion(
                         algorithm=fusion_method, fusion_parameters=fusion_params, use_gpu=self.use_gpu,
@@ -2429,6 +2458,7 @@ class BatchWorker(QThread):
                     ok = self._save_image(output_path, result, output_format,
                                           scale_cfg=stack_cfg, watermark_cfg=stack_wm,
                                           exif=self._frame_exif(original_paths[0], frame_exifs[0]),
+                                          icc_profile=result_profile,
                                           **metadata)
                     saved.append(ok)
                     if ok:
@@ -2449,7 +2479,8 @@ class BatchWorker(QThread):
                                     if ome_group is not None else {})
                         ok = self._save_image(os.path.join(directory, filename), image,
                                               output_format, scale_cfg=stack_cfg,
-                                              watermark_cfg=stack_wm, exif=exif, **metadata)
+                                              watermark_cfg=stack_wm, exif=exif,
+                                              icc_profile=frame_profiles[index], **metadata)
                         saved.append(ok)
                         if ok:
                             artifact['files'].append(self._task_artifacts[-1])
@@ -2525,8 +2556,12 @@ class BatchWorker(QThread):
         exifs = tuple(getattr(self.image_loader, 'source_exifs', ()) or ())
         if len(exifs) != len(images):
             exifs = (None,) * len(images)
-        entries = [(source_path, image, None, name, exif)
-                   for name, image, source_path, exif in zip(filenames, images, source_paths, exifs)]
+        profiles = tuple(getattr(self.image_loader, 'source_icc_profiles', ()) or ())
+        if len(profiles) != len(images):
+            profiles = (None,) * len(images)
+        entries = [(source_path, image, None, name, exif, icc)
+                   for name, image, source_path, exif, icc
+                   in zip(filenames, images, source_paths, exifs, profiles)]
         self._process_single_stack(entries, self._get_output_path_for_single_folder(folder_path),
                                    os.path.basename(os.path.normpath(folder_path)), 0)
 
@@ -2640,10 +2675,13 @@ class BatchWorker(QThread):
             self.progress_updated.emit(task_index, task_total, trans.t('batch_group_progress').format(
                 stage=stage, completed=completed, total=total))
 
+        from core.grouped_fusion import prepare_grouped_colors
+
+        color_preparation = prepare_grouped_colors(paths, should_cancel=lambda: self.is_cancelled)
         result = grouped_fuse(paths, size, overlap, fuse_group,
             scale_factor=float(settings.get('load_scale_factor', 1.0)), thread_count=self.thread_count,
             resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled,
-            progress=progress, preprocess=preprocess)
+            progress=progress, preprocess=preprocess, color_preparation=color_preparation)
         if runtime.get('sharpen_output', False) and self.sharpen_strength:
             from utils.output_sharpen import sharpen_output
             frames, is_16bit = normalize_fuse_input([result])
@@ -2664,7 +2702,8 @@ class BatchWorker(QThread):
         output = os.path.join(self._get_output_path_for_single_folder(folder_path), f'{stem}.{output_format}')
         if not self._save_image(output, result, output_format,
                                 scale_cfg=self._stack_scale_cfg(),
-                                watermark_cfg=self._stack_watermark('output'), exif=source_exif):
+                                watermark_cfg=self._stack_watermark('output'), exif=source_exif,
+                                icc_profile=color_preparation.output_profile):
             raise OSError(f'No files were written for {name}')
         self.written_paths.append(self._task_artifacts[-1])
 

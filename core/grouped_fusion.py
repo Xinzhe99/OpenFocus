@@ -7,6 +7,7 @@ responsible for admitting its own algorithm-specific working memory.
 """
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import math
 import os
 import tempfile
@@ -16,7 +17,10 @@ from PIL import Image
 
 from core import resource_policy
 from core.frame_storage import require_disk_space, storage_directory
-from core.image_loader import RAW_FORMATS, _downscale_page, decode_image, is_raw_source, tiff_source_pages
+from core.fusion_color import FusionColorTransform, plan_fusion_colors
+from core.image_loader import (RAW_FORMATS, _downscale_page, _pil_image_profile,
+                               _pil_source_dtype, _tiff_page_profile, common_profile_values,
+                               decode_image, tiff_source_pages)
 from core.registration import RegistrationCancelled
 from core.registration_errors import RejectedAlignmentFrame
 from utils.image_utils import get_imwrite_params, imwrite_auto, read_image_exif
@@ -40,25 +44,32 @@ def _check_cancel(should_cancel):
         raise RegistrationCancelled()
 
 
-def _header(path):
-    """Read dimensions and reject containers that contribute multiple frames."""
+def _header(path, color_inputs=None):
+    """Read one original's dimensions and optional color metadata."""
     extension = os.path.splitext(os.fspath(path))[1].lower()
-    if extension in RAW_FORMATS or is_raw_source(path):
+    if extension in RAW_FORMATS:
         raise ValueError(f"Grouped fusion cannot safely size RAW input: {path}")
     try:
         if extension in ('.tif', '.tiff'):
             import tifffile
             with tifffile.TiffFile(path) as tif:
-                pages = list(tiff_source_pages(tif))
-                if len(pages) != 1:
+                if tif.is_dng:
+                    raise ValueError(f"Grouped fusion cannot safely size RAW input: {path}")
+                pages = tiff_source_pages(tif)
+                entry = next(pages, None)
+                if entry is None or next(pages, None) is not None:
                     raise ValueError(f"Grouped fusion does not support multipage files: {path}")
-                _, page = pages[0]
+                _, page = entry
                 if page.extrasamples:
                     raise ValueError(f"Grouped fusion does not support alpha-channel inputs: {path}. Remove alpha or disable grouping")
                 width, height = page.imagewidth, page.imagelength
                 tag = page.tags.get('Orientation')
                 if tag is not None and int(tag.value) in (5, 6, 7, 8):
                     width, height = height, width
+                if color_inputs is not None:
+                    grayscale = page.samplesperpixel in (1, 2) and page.photometric in (0, 1)
+                    color_inputs[path] = (_ColorInput(np.dtype(page.dtype), grayscale),
+                                          _tiff_page_profile(path, page))
             if width <= 0 or height <= 0:
                 raise ValueError(f"Invalid image dimensions: {path}")
             return width, height, os.path.getsize(path)
@@ -70,6 +81,10 @@ def _header(path):
             width, height = image.size
             if read_image_exif(image).get(274, 1) in (5, 6, 7, 8):
                 width, height = height, width
+            if color_inputs is not None:
+                grayscale = image.mode in ('1', 'L', 'I', 'I;16', 'I;16B', 'I;16L')
+                color_inputs[path] = (_ColorInput(_pil_source_dtype(image), grayscale),
+                                      _pil_image_profile(path, image))
     except ValueError:
         raise
     except Exception as exc:
@@ -81,16 +96,56 @@ def _header(path):
 
 def inspect_grouped_inputs(paths, should_cancel=None):
     """Check grouped file restrictions before any fusion, including dry runs."""
+    return _inspect_headers(paths, should_cancel)
+
+
+def _inspect_headers(paths, should_cancel, color_inputs=None):
     headers = {}
     for path in paths:
         _check_cancel(should_cancel)
         if path not in headers:
-            headers[path] = _header(path)
+            headers[path] = _header(path, color_inputs)
     if not headers:
         raise ValueError('Grouped fusion requires at least one input')
     if len({(width, height) for width, height, _ in headers.values()}) != 1:
         raise ValueError('Grouped fusion requires matching oriented image dimensions')
     return headers
+
+@dataclass(frozen=True)
+class _ColorInput:
+    dtype: np.dtype
+    grayscale: bool
+    # Only RGB shape and depth are needed to choose a color plan.
+    shape = (0, 0, 3)
+    ndim = 3
+
+
+@dataclass(frozen=True)
+class _GroupedColors:
+    headers: dict
+    transforms: dict
+    output_profile: bytes
+
+
+def prepare_grouped_colors(paths, should_cancel=None):
+    """Read group headers once and choose the color space for every original.
+
+    Pass the preparation to ``grouped_fuse``. Its ``output_profile`` describes
+    the final pixels and can be used for the result's ICC tag.
+    """
+    color_inputs = {}
+    headers = _inspect_headers(map(os.fspath, paths), should_cancel, color_inputs)
+    frames, profiles = zip(*color_inputs.values())
+    plan = plan_fusion_colors(frames, profiles)
+    if plan is None:
+        return _GroupedColors(headers, {}, common_profile_values(profiles))
+    transforms = {
+        path: FusionColorTransform(profile, plan.output_profile)
+        for path, frame, profile in zip(headers, frames, plan.source_profiles)
+        if profile != plan.output_profile or frame.dtype != np.uint16
+    }
+    return _GroupedColors(headers, transforms, plan.output_profile)
+
 
 
 def _windows(count, group_size, overlap):
@@ -105,7 +160,7 @@ def _windows(count, group_size, overlap):
 
 def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
                  thread_count=0, resource_preference='balanced',
-                 should_cancel=None, progress=None, preprocess=None):
+                 should_cancel=None, progress=None, preprocess=None, color_preparation=None):
     """Fuse ordered files in bounded groups, returning a quantized BGR image.
 
     ``progress`` receives (1-based round, completed groups, total groups). A
@@ -115,6 +170,8 @@ def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
     Cancellation is observed between decode, fusion, and scratch operations;
     the callback must provide its own cancellation for a long-running fusion.
     ``preprocess`` applies only to original decoded frames, never intermediates.
+    ``color_preparation`` reuses the headers and working profile selected by
+    ``prepare_grouped_colors``. If omitted, the same preparation runs here.
     """
     paths = [os.fspath(path) for path in paths]
     if not paths:
@@ -135,7 +192,12 @@ def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
     from core.multi_focus_fusion import memory_budget_bytes
 
     _check_cancel(should_cancel)
-    headers = inspect_grouped_inputs(paths, should_cancel)
+    if color_preparation is None:
+        color_preparation = prepare_grouped_colors(paths, should_cancel)
+    if color_preparation.headers.keys() != set(paths):
+        raise ValueError('Grouped color preparation does not match the input files')
+    headers = color_preparation.headers.copy()
+    transforms = color_preparation.transforms
     width, height, _ = next(iter(headers.values()))
     width, height = int(width * scale_factor), int(height * scale_factor)
     if width < 1 or height < 1:
@@ -190,6 +252,9 @@ def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
                         if image.shape[:2] != (y1 - y, x1 - x):
                             raise ValueError('Grouped input dimensions changed during processing')
                         image = image[top-y:bottom-y, left-x:right-x]
+                        transform = transforms.get(path) if not intermediate and transforms else None
+                        if transform is not None:
+                            image = transform(image, should_cancel=should_cancel)
                         if images and image.shape != images[0].shape:
                             raise ValueError("Grouped fusion requires matching image dimensions")
                         images.append(image)

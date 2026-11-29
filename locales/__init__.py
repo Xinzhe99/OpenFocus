@@ -8,6 +8,8 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from .en import EN
 from .batch_ome_i18n import BATCH_OME_TRANSLATIONS
 from .fusion_mask_i18n import FUSION_MASK_TRANSLATIONS
+from .microscope_scan_i18n import MICROSCOPE_SCAN_TRANSLATIONS
+from .retouch_project_i18n import RETOUCH_PROJECT_TRANSLATIONS
 from ._retouch_macro import RETOUCH_MACRO_TRANSLATIONS
 from .ui_polish_i18n import get_ui_polish_pack
 from .stackmff_v4_i18n import get_stackmff_v4_pack
@@ -1187,6 +1189,8 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
         table.update(context_help)
     table.update(BATCH_OME_TRANSLATIONS.get(code, {}))
     table.update(FUSION_MASK_TRANSLATIONS.get(code, {}))
+    table.update(MICROSCOPE_SCAN_TRANSLATIONS.get(code, {}))
+    table.update(RETOUCH_PROJECT_TRANSLATIONS.get(code, {}))
     table.update(get_ui_polish_pack(code))
     table.update(get_stackmff_v4_pack(code))
     return table

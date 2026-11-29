@@ -534,35 +534,49 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
 def _load_images(paths: List[str], thread_count: int = 0,
                  resource_preference: str = "balanced",
                  should_cancel=None, registration_steps=0, exposure_match=False, lazy=False,
-                 loaded_paths=None):
+                 loaded_paths=None, *, stack_args=None, stack_folder=None):
     with scratch_directory():
         return _load_images_admitted(paths, thread_count, resource_preference,
                                      should_cancel, registration_steps, exposure_match,
-                                     lazy, loaded_paths)
+                                     lazy, loaded_paths, stack_args, stack_folder)
 
 
 def _load_images_admitted(paths, thread_count, resource_preference,
                           should_cancel, registration_steps, exposure_match, lazy=False,
-                          loaded_paths=None):
-    from core.image_loader import iter_decoded_sources, _DecodeCancelled
+                          loaded_paths=None, stack_args=None, stack_folder=None):
+    from core.image_loader import iter_decoded_sources, _DecodeCancelled, _read_icc_profile
     from core.frame_storage import is_mapped_frame, store_frame
     from core.frame_storage import select_scratch, estimate_registration_space, estimate_fusion_space
     from core.source_frames import scan_source
     # Admit known headers without consuming the decoder's streaming iterator.
     # Unknown formats remain subject to per-frame checks as they are decoded.
     manifest = []
+    profiles = []
+    eager_profiles = {}
     for path in paths:
         if should_cancel is not None and should_cancel():
             raise RuntimeError('Loading cancelled')
         try:
-            manifest.extend(scan_source(path, header_only=True, should_cancel=should_cancel))
+            source_profiles = [] if stack_args is not None else None
+            frames = scan_source(path, header_only=True, should_cancel=should_cancel,
+                                 profiles_out=source_profiles)
         except InterruptedError as exc:
             raise RuntimeError('Loading cancelled') from exc
         except (OSError, ValueError, ImportError):
             if lazy:
                 raise
             continue
+        manifest.extend(frames)
+        if source_profiles is not None:
+            if lazy:
+                profiles.extend(source_profiles)
+            else:
+                eager_profiles[path] = source_profiles
+    if stack_args is not None:
+        _warn_low_storage(stack_args, paths, folder=stack_folder, frames=manifest)
     if lazy:
+        if stack_args is not None:
+            _set_stack_colors(stack_args, manifest, profiles)
         if loaded_paths is not None:
             loaded_paths.extend(frame.path for frame in manifest)
         return manifest
@@ -587,12 +601,30 @@ def _load_images_admitted(paths, thread_count, resource_preference,
                               for page in item.pages)
                 if loaded_paths is not None:
                     loaded_paths.extend([item.path] * len(item.pages))
+                if stack_args is not None:
+                    page_profiles = eager_profiles.get(item.path, ())
+                    if len(page_profiles) != len(item.pages):
+                        page_profiles = [_read_icc_profile(item.path)] * len(item.pages)
+                    profiles.extend(page_profiles)
                 del item
         finally:
             decoded.close()
     except _DecodeCancelled:
         raise RuntimeError("Loading cancelled")
+    if stack_args is not None:
+        _set_stack_colors(stack_args, images, profiles,
+                          allow_conversion=not any(frame.grayscale for frame in manifest))
     return images
+
+
+def _set_stack_colors(args, frames, profiles, *, allow_conversion=True):
+    from core.fusion_color import plan_fusion_colors
+    from core.image_loader import common_profile_values
+
+    plan = plan_fusion_colors(frames, profiles) if allow_conversion else None
+    args._fusion_color_plan = plan
+    args._output_icc_profile = plan.output_profile if plan is not None else common_profile_values(profiles)
+
 
 def _validate_native_paths(paths, destinations=()):
     from core.image_loader import is_raw_source
@@ -851,6 +883,14 @@ def _fuse_stack_admitted_body(images, args):
                                  resource_preference=getattr(args, "resource_preference", "balanced"),
                                  should_cancel=should_cancel)
         _say(f"Registration ({args.align}) done in {time.time() - t0:.1f}s")
+    color_plan = getattr(args, '_fusion_color_plan', None)
+    if color_plan is not None:
+        # Registration may already have reversed the stack. Fusion's own sort
+        # runs later, so keep the profiles paired to today's frame order.
+        indices = range(len(images) - 1, -1, -1) if preordered else range(len(images))
+        images = [color_plan.frame(image, index) for image, index in zip(images, indices)]
+        if not streaming_sources:
+            images = materialize_frames(images, should_cancel)
 
     spec = get_fusion(args.method)
     fusion_kwargs = dict(algorithm=args.method, use_gpu=not args.cpu,
@@ -948,22 +988,24 @@ def _depth_order_paths(args, count, flipped):
     return paths
 
 
-def _inspect_grouped_cli(paths, args):
-    from core.grouped_fusion import inspect_grouped_inputs
+def _inspect_grouped_cli(paths, args, prepare_colors=False):
+    from core.grouped_fusion import inspect_grouped_inputs, prepare_grouped_colors
     _resolve_algorithm_arguments(args)
     if (args.align == 'openfocus'
             and args._registration_parameters.get('reference_frame', 1) != 1):
         raise ValueError('Grouped fusion cannot use a stack-wide alignment reference; use frame 1 or disable grouping')
-    inspect_grouped_inputs(paths, should_cancel=getattr(args, "_should_cancel", None))
+    inspect = prepare_grouped_colors if prepare_colors else inspect_grouped_inputs
+    return inspect(paths, should_cancel=getattr(args, "_should_cancel", None))
 
 
 def _fuse_grouped(paths, args):
     """Fuse an ordered folder in bounded groups, then combine the results."""
     from core.grouped_fusion import grouped_fuse
-    _inspect_grouped_cli(paths, args)
+    color_preparation = _inspect_grouped_cli(paths, args, True)
 
     group_args = argparse.Namespace(**vars(args))
     group_args._grouped = True
+    group_args._fusion_color_plan = None
     group_args.sharpen_output = False
     group_args.dust_map = None
     group_args.defect_mask_path = None
@@ -1011,7 +1053,9 @@ def _fuse_grouped(paths, args):
                           thread_count=args.threads,
                           resource_preference=args.resource_preference,
                           should_cancel=getattr(args, "_should_cancel", None),
-                          progress=progress, preprocess=preprocess)
+                          progress=progress, preprocess=preprocess,
+                          color_preparation=color_preparation)
+    args._output_icc_profile = color_preparation.output_profile
     sharpen_strength = getattr(args, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH)
     if args.sharpen_output and sharpen_strength:
         from utils.image_utils import normalize_fuse_input, quantize_fuse_output
@@ -1369,7 +1413,7 @@ def _save_background_extras(args, fused_out, stacked, result, scale_cfg, icc_pro
         outputs = [(overlay, missing_data_overlay(result.image, result.missing))]
         outputs += [(f"{stem}-{name}.png", layer) for name, layer, _c in result.missing.layers()]
         for path, image in outputs:
-            if not imwrite_auto(path, image):
+            if not imwrite_auto(path, image, icc_profile=icc_profile if path == overlay else b''):
                 raise RuntimeError(f"Failed to write missing-data map: {path}")
             written.append(path)
         _say(f"Missing-data map saved: {overlay} (+{len(outputs) - 1} masks)")
@@ -1598,8 +1642,6 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
         try:
             paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
             _validate_sensor_sources(paths, folder_args)
-            if not folder_args.group_size:
-                _warn_low_storage(folder_args, paths, folder=folder)
             # Count frames, not files: a folder holding one multi-page TIFF
             # Z-stack is a complete stack (same rule as single-stack mode).
             from core.image_loader import count_frames
@@ -1620,7 +1662,8 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     registration_steps=int(folder_args.align != 'none'),
                     exposure_match=getattr(folder_args, 'exposure_match', False),
                     lazy=get_fusion(folder_args.method).streaming_sources,
-                    loaded_paths=folder_args._stack_paths)
+                    loaded_paths=folder_args._stack_paths, stack_args=folder_args,
+                    stack_folder=folder)
                 fused = _fuse_stack(images, folder_args)
                 images = None
             background = stacked = None
@@ -1634,9 +1677,8 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                              exif=source_exif, watermark_cfg=watermark_cfg,
                              should_cancel=folder_cancel)
             else:
-                from core.image_loader import common_icc_profile
                 scale_cfg = _resolve_scale_cfg(folder_args, paths)
-                icc_profile = common_icc_profile(paths)
+                icc_profile = getattr(folder_args, '_output_icc_profile', b'')
                 if getattr(folder_args, "auto_background", None):
                     stacked = fused
                     background = _auto_background(folder_args, fused)
@@ -1664,6 +1706,8 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
             # background; release them before the next folder loads.
             for holder in {id(args): args, id(folder_args): folder_args}.values():
                 holder._depth_frames = None
+                holder._fusion_color_plan = None
+                holder._output_icc_profile = b''
             scratch_scope.__exit__(None, None, None)
 
     summary = {
@@ -1944,16 +1988,14 @@ def _run_with_logging(argv: List[str]) -> int:
                 _machine_event(state, **done)
 
 
-def _warn_low_storage(args, paths, *, folder=None):
+def _warn_low_storage(args, paths, *, folder=None, frames=None):
     """Print a stderr warning when temporary storage looks low; never blocks."""
     try:
         from core.frame_storage import assess_scratch, readable_bytes
-        from core.source_frames import scan_source
         from core.storage_preflight import render_storage_estimate
-        frames = []
-        for path in paths:
-            # Every page: a multipage TIFF is rendered as a whole stack.
-            frames.extend(scan_source(path, header_only=True))
+        if frames is None:
+            from core.source_frames import scan_source
+            frames = [frame for path in paths for frame in scan_source(path, header_only=True)]
         minimum, expected, optional, sources = render_storage_estimate(
             frames, algorithm=args.method, alignment=args.align,
             exposure_match=bool(getattr(args, "exposure_match", False)),
@@ -2394,8 +2436,6 @@ def _run_cli_parsed(args) -> int:
                             "output": args.output})
                 return EXIT_OK
 
-            if not args.native_raw and not args.group_size:
-                _warn_low_storage(args, paths)
             _progress(event="load", done=1, total=1, frames=len(paths))
             args._performance_started = True
             if args.native_raw:
@@ -2409,7 +2449,7 @@ def _run_cli_parsed(args) -> int:
                         registration_steps=int(args.align != 'none'),
                         exposure_match=getattr(args, 'exposure_match', False),
                         lazy=get_fusion(args.method).streaming_sources,
-                        loaded_paths=args._stack_paths)
+                        loaded_paths=args._stack_paths, stack_args=args)
             if paths:
                 from utils.image_utils import set_source_exif
                 from core.image_loader import _read_exif_bytes
@@ -2431,10 +2471,7 @@ def _run_cli_parsed(args) -> int:
                 raise RuntimeError("The selected alignment method did not provide diagnostics")
             scale_cfg = _resolve_scale_cfg(args, paths)
             watermark_cfg = _resolve_watermark_cfg(args)
-            source_icc_profile = b""
-            if not args.native_raw:
-                from core.image_loader import common_icc_profile
-                source_icc_profile = common_icc_profile(paths)
+            source_icc_profile = getattr(args, '_output_icc_profile', b'')
             frame_count = len(images) if not args.group_size else len(paths)
             background = stacked = None
             if args.auto_background:

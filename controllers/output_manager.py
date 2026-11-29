@@ -440,6 +440,7 @@ class OutputRecord:
         return cls(output_id=uuid.uuid4().hex, image=image, label=label,
                    context=context, kind=kind, parent_id=parent_id,
                    exported=exported,
+                   icc_profile=bytes(getattr(context, 'icc_profile', b'') or b''),
                    source_exif=bytes(getattr(context, 'source_exif', b'') or b''),
                    frame_exif=tuple(getattr(context, 'frame_exif', ()) or ()),
                    frame_icc_profiles=tuple(getattr(context, 'frame_icc_profiles', ()) or ()),
@@ -2044,14 +2045,20 @@ class OutputManager:
             record = self.record_for_image(fusion_image)
             source_shape = fusion_image.shape
             image = source_display_image(fusion_image)
-            metadata = record.linear_dng_metadata if record is not None else linear_dng_metadata
-            if metadata is None and record is None:
+            color_record = record
+            if color_record is None:
                 preview_record = getattr(window, '_wipe_preview_record', None)
                 if preview_record is not None and preview_record.image is fusion_image:
-                    metadata = preview_record.linear_dng_metadata
-            if metadata is None and record is None and fusion_image is window.fusion_result:
-                context = getattr(getattr(window, 'render_manager', None), '_render_context', None) or {}
-                metadata = context.get('linear_dng_metadata')
+                    color_record = preview_record
+            active_context = {}
+            if color_record is None and fusion_image is window.fusion_result:
+                draft = getattr(window, 'preview_result', None) or {}
+                if draft.get('image') is fusion_image:
+                    active_context = draft
+                else:
+                    active_context = getattr(getattr(window, 'render_manager', None), '_render_context', None) or {}
+            metadata = (color_record.linear_dng_metadata if color_record is not None else
+                        linear_dng_metadata or active_context.get('linear_dng_metadata'))
             if metadata is not None and not getattr(fusion_image, "preview_is_display", False):
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, metadata)
@@ -2064,21 +2071,20 @@ class OutputManager:
                 watermark_cfg=watermark.export_cfg(window, target='output', record=record),
                 watermark_canvas=source_shape,
                 annotations_baked=bool(record is not None and record.annotations_baked))
-            display_image = to_display_uint8(image)
+            from core.display_profiles import display_profile_for
+
             profile = b""
             if metadata is None:
-                if record is not None:
-                    profile = (
-                        getattr(record, "icc_profile", b"")
-                        or getattr(getattr(record, "context", None), "icc_profile", b"")
-                        or b""
-                    )
+                if color_record is not None:
+                    profile = color_record.icc_profile or getattr(color_record.context, 'icc_profile', b'')
+                elif active_context:
+                    profile = active_context.get('icc_profile', b'')
                 else:
-                    ctx = getattr(window, "last_render_context", None)
-                    profile = getattr(ctx, "icc_profile", b"") or b""
+                    profile = getattr(getattr(window, 'last_render_context', None), 'icc_profile', b'')
             apply_icc = bool(getattr(window, "enable_ui_icc_preview", True))
             window.lbl_result_img.set_display_pixmap(
-                cv2_to_pixmap(display_image, icc_profile=profile, apply_icc=apply_icc)
+                cv2_to_pixmap(image, icc_profile=profile, apply_icc=apply_icc,
+                              display_profile=display_profile_for(window) if apply_icc else b'')
             )
             window.result_control_bar.setVisible(False)
             window.lbl_result_info.setText("-- / --")
@@ -2310,7 +2316,6 @@ class OutputManager:
                 watermark_cfg=watermark.export_cfg(window, target='registered', record=record),
                 watermark_canvas=source_shape,
                 annotations_baked=bool(record is not None and record.annotations_baked))
-            image = to_display_uint8(image)
 
             view = window.lbl_result_img
             if not self._registration_region_connected:
@@ -2327,7 +2332,10 @@ class OutputManager:
                     frame_iccs[index] if 0 <= index < len(frame_iccs) else b""
                 ) or getattr(record, "icc_profile", b"") or b""
             apply_icc = bool(getattr(window, "enable_ui_icc_preview", True))
-            pixmap = cv2_to_pixmap(image, icc_profile=reg_profile, apply_icc=apply_icc)
+            from core.display_profiles import display_profile_for
+
+            pixmap = cv2_to_pixmap(image, icc_profile=reg_profile, apply_icc=apply_icc,
+                                   display_profile=display_profile_for(window) if apply_icc else b'')
             native = pixmap if isinstance(frame, np.ndarray) and image.shape[:2] == source_shape[:2] else None
             view.set_display_pixmap(pixmap, source_size=(source_shape[1], source_shape[0]),
                                     source_key=key, source_pixmap=native)
@@ -2370,11 +2378,14 @@ class OutputManager:
         if id(frame) != key[2] or getattr(record, 'output_id', None) != key[1]:
             return
         from core.source_previews import SourceRegionWorker
+        from core.display_profiles import display_profile_for
+
         baked = bool(record is not None and record.annotations_baked)
         metadata = (record.linear_dng_metadata if record is not None and record.kind == 'aligned'
                     else getattr(window, 'linear_dng_metadata', None))
         reg_profile = b""
-        if metadata is None and record is not None and bool(getattr(window, "enable_ui_icc_preview", True)):
+        apply_icc = bool(getattr(window, 'enable_ui_icc_preview', True))
+        if metadata is None and record is not None and apply_icc:
             frame_iccs = getattr(record, "frame_icc_profiles", ()) or ()
             reg_profile = (
                 frame_iccs[index] if 0 <= index < len(frame_iccs) else b""
@@ -2384,7 +2395,7 @@ class OutputManager:
             scale_cfg=None if baked else scalebar.export_cfg(window, target='registered', record=record),
             watermark_cfg=watermark.export_cfg(window, target='registered', record=record),
             metadata=metadata,
-            icc_profile=reg_profile)
+            icc_profile=reg_profile, display_profile=display_profile_for(window) if apply_icc else b'')
         self._registration_region_worker = worker
         _ACTIVE_REGISTRATION_REGION_WORKERS.add(worker)
 

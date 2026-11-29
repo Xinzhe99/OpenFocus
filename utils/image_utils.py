@@ -11,14 +11,12 @@ from functools import lru_cache
 
 import cv2
 import numpy as np
-from typing import Iterable, Optional
+from typing import TYPE_CHECKING, Iterable, Optional
 
 from utils.file_modes import apply_destination_mode
 
-try:  # GUI stack; the headless CLI package runs without PyQt6
-    from PyQt6.QtGui import QPixmap, QImage
-except ImportError:  # pragma: no cover - headless openfocus package
-    QPixmap = QImage = None
+if TYPE_CHECKING:
+    from PyQt6.QtGui import QPixmap
 
 
 @lru_cache(maxsize=1)
@@ -30,6 +28,8 @@ def srgb_icc_profile() -> bytes:
 
 def pixmap_to_cv2(pixmap) -> Optional[np.ndarray]:
     try:
+        from PyQt6.QtGui import QImage
+
         qimage = pixmap.toImage()
         qimage = qimage.convertToFormat(QImage.Format.Format_RGBA8888)
 
@@ -88,18 +88,30 @@ def cv2_to_pixmap(
     *,
     icc_profile: bytes = b"",
     apply_icc: bool = True,
-) -> QPixmap:
-    """BGR ndarray -> QPixmap, with optional ICC -> display sRGB preview conversion.
+    display_profile: bytes = b"",
+) -> 'QPixmap':
+    """Make a raster pixmap, optionally rendering directly to the monitor ICC space."""
+    from PyQt6.QtGui import QImage, QPixmap
 
-    QImage.Format_BGR888 takes OpenCV's byte order directly, so a 12 MP
-    frame costs 11 ms instead of 23 ms (cvtColor BGR->RGB + RGB888).
-    """
     try:
+        if apply_icc and (icc_profile or display_profile):
+            from core.color_management import convert_bgr_for_display, _qimage_for_display_pixels
+
+            converted = convert_bgr_for_display(cv2_img, icc_profile, display_profile)
+            qimage = _qimage_for_display_pixels(converted) if converted is not cv2_img else None
+            cv2_img = converted
+            if qimage is not None:
+                # Checkerboard the converted alpha in bounded bands and keep
+                # the Qt-owned RGB32 allocation for the final pixmap.
+                if cv2_img.shape[2] == 4:
+                    for top in range(0, len(cv2_img), 128):
+                        band = cv2_img[top:top + 128]
+                        band[..., :3] = composite_transparent_for_display(band, origin=(0, top))
+                        band[..., 3] = 255
+                    qimage.reinterpretAsFormat(QImage.Format.Format_RGB32)
+                return QPixmap.fromImage(qimage)
         if cv2_img.dtype != np.uint8:
             cv2_img = to_display_uint8(cv2_img)
-        if apply_icc and icc_profile and cv2_img.ndim == 3 and cv2_img.shape[2] in (3, 4):
-            from core.color_management import convert_bgr_to_srgb_preview
-            cv2_img = convert_bgr_to_srgb_preview(cv2_img, icc_profile, enabled=True)
         if cv2_img.ndim == 3 and cv2_img.shape[2] == 4:
             cv2_img = composite_transparent_for_display(cv2_img)
 

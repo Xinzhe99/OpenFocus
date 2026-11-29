@@ -357,10 +357,50 @@ def _fit_camera_points(cameras, points, optimize_fov, should_cancel):
     return tuple(fitted), measure_camera_control_points(tuple(fitted), points, should_cancel)
 
 
+def _overlapping_pairs(frames, transforms, should_cancel):
+    boxes = tuple(_bounds(frame, matrix) for frame, matrix in zip(frames, transforms))
+
+    def coverage(axis):
+        image_span = max(box[axis + 2] - box[axis] for box in boxes)
+        scan_span = max(box[axis + 2] for box in boxes) - min(box[axis] for box in boxes)
+        return scan_span / max(1, image_span)
+
+    major = max(range(2), key=coverage)
+    minor = 1 - major
+    active, pairs = [], []
+    for index in sorted(range(len(boxes)), key=lambda i: boxes[i][major]):
+        _cancel(should_cancel)
+        current = boxes[index]
+        active = [other for other in active if boxes[other][major + 2] > current[major]]
+        pairs.extend(tuple(sorted((index, other))) for other in active
+                     if boxes[other][minor] < current[minor + 2]
+                     and boxes[other][minor + 2] > current[minor])
+        active.append(index)
+    return boxes, pairs
+
+
+def _features_near_box(features, positions, box, tolerance):
+    if features is None:
+        return None
+    points, descriptors, scale = features
+    x, y = positions.T
+    inside = ((x >= box[0] - tolerance) & (x < box[2] + tolerance)
+              & (y >= box[1] - tolerance) & (y < box[3] + tolerance))
+    count = np.count_nonzero(inside)
+    if count == len(points):
+        return features
+    if count < 12:
+        return None
+    return points[inside], descriptors[inside], scale
+
+
 def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
                control_points=(), cameras=(), optimize_fov=False,
-               detect_features=True):
-    """Detect CPs, or fit exactly the edited records without resurrecting them."""
+               detect_features=True, overlap_only=False):
+    """Detect CPs, or fit exactly the edited records without resurrecting them.
+
+    Calibrated placements can limit detection to overlapping neighbors.
+    """
     try:
         frames = tuple(frames)
         if not frames:
@@ -375,31 +415,62 @@ def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
         points = [point for point in control_points
                   if not detect_features or point.source != 'auto']
         if detect_features:
-            pairs = len(frames) * (len(frames) - 1) // 2
-            require_memory(len(frames) * 12000 * 520 + pairs * 512 * 512
-                + max(f.preview.shape[0] * f.preview.shape[1] for f in frames) * 128)
-            detector = cv2.SIFT_create(nfeatures=12000, contrastThreshold=0.008)
-            features, total, done = [], len(frames) + pairs + 1, 0
+            count = len(frames)
+            largest_preview = max(f.preview.shape[0] * f.preview.shape[1] for f in frames)
+            calibrated = overlap_only and not cameras
+            if calibrated:
+                boxes, candidates = _overlapping_pairs(frames, original, should_cancel)
+                pair_count = len(candidates)
+                feature_indices = sorted({i for pair in candidates for i in pair})
+                feature_limit = min(12000, max(500, largest_preview // 16))
+            else:
+                candidates = ((i, j) for i in range(count) for j in range(i + 1, count))
+                pair_count = count * (count - 1) // 2
+                feature_indices = range(count)
+                feature_limit = 12000
+            feature_count = len(feature_indices)
+            require_memory(feature_count * (feature_limit * 520) + pair_count * 512 * 512
+                           + (largest_preview * 128 if feature_count else 0))
+            detector = cv2.SIFT_create(nfeatures=feature_limit, contrastThreshold=0.008)
+            features, total, done = {}, feature_count + pair_count + 1, 0
+            world = {}
             if progress is not None:
                 progress(0, total)
-            for frame in frames:
+            for index in feature_indices:
                 _cancel(should_cancel)
-                features.append(_features(frame, detector))
+                features[index] = _features(frames[index], detector)
+                if calibrated and features[index] is not None:
+                    world[index] = _project(original[index], features[index][0])
                 done += 1
                 if progress is not None:
                     progress(done, total)
-            for i in range(len(frames)):
-                for j in range(i + 1, len(frames)):
-                    _cancel(should_cancel)
-                    match = _pair_match(frames[i], frames[j], features[i], features[j],
-                        (cameras[i], cameras[j]) if cameras else None)
-                    if match is not None:
-                        points.extend(MosaicControlPoint(i, j, tuple(a), tuple(b),
-                            source='auto', weight=1.0)
-                            for a, b in zip(match.target, match.source))
-                    done += 1
-                    if progress is not None:
-                        progress(done, total)
+            for i, j in candidates:
+                _cancel(should_cancel)
+                first, second = features[i], features[j]
+                if calibrated:
+                    tolerance = max(16.0, .10 * min(*frames[i].image.shape[:2],
+                                                    *frames[j].image.shape[:2]))
+                    first = _features_near_box(first, world.get(i), boxes[j], tolerance)
+                    second = _features_near_box(second, world.get(j), boxes[i], tolerance)
+                match = _pair_match(frames[i], frames[j], first, second,
+                    (cameras[i], cameras[j]) if cameras else None)
+                if match is not None and calibrated:
+                    # Reject matches implausibly far from the calibrated placement.
+                    delta = (_project(original[i], match.target)
+                             - _project(original[j], match.source))
+                    close = np.linalg.norm(delta, axis=1) <= tolerance
+                    accepted = np.count_nonzero(close)
+                    if accepted < 12:
+                        match = None
+                    elif accepted < len(close):
+                        match = _ControlPoints(match.source[close], match.target[close])
+                if match is not None:
+                    points.extend(MosaicControlPoint(i, j, tuple(a), tuple(b),
+                        source='auto', weight=1.0)
+                        for a, b in zip(match.target, match.source))
+                done += 1
+                if progress is not None:
+                    progress(done, total)
         else:
             total = 1
             if progress is not None:
@@ -472,6 +543,7 @@ class OutputSpec:
     scale: float = 1.0
     crop: tuple = (0.0, 0.0, 1.0, 1.0)
     alpha: str = 'auto'
+    canvas_bounds: tuple = ()
 
     def __post_init__(self):
         if self.dtype is not None:
@@ -491,6 +563,12 @@ class OutputSpec:
         object.__setattr__(self, 'crop', crop)
         if self.alpha not in ('auto', 'on', 'off'):
             raise ValueError('Unknown mosaic transparency policy')
+        if self.canvas_bounds:
+            bounds = tuple(float(value) for value in self.canvas_bounds)
+            if (len(bounds) != 4 or not all(map(math.isfinite, bounds))
+                    or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+                raise ValueError('Mosaic canvas bounds must be finite and nonempty')
+            object.__setattr__(self, 'canvas_bounds', bounds)
 
 
 @dataclass(frozen=True)
@@ -622,8 +700,13 @@ def _geometry(frames, transforms, spec, cancel):
                              center_x=projection.center_x * spec.output.scale,
                              center_y=projection.center_y * spec.output.scale)
         boxes = tuple(_camera_box(camera, projection, cancel) for camera in spec.cameras)
-    left, top = math.floor(min(b[0] for b in boxes)), math.floor(min(b[1] for b in boxes))
-    right, bottom = math.ceil(max(b[2] for b in boxes)), math.ceil(max(b[3] for b in boxes))
+    if spec.output.canvas_bounds:
+        boxes_for_extent = (*boxes, tuple(value * spec.output.scale
+                                          for value in spec.output.canvas_bounds))
+    else:
+        boxes_for_extent = boxes
+    left, top = (math.floor(min(b[axis] for b in boxes_for_extent)) for axis in (0, 1))
+    right, bottom = (math.ceil(max(b[axis] for b in boxes_for_extent)) for axis in (2, 3))
     width, height = right - left, bottom - top
     crop = spec.output.crop
     origin = (left + math.floor(crop[0] * width), top + math.floor(crop[1] * height))
@@ -689,44 +772,45 @@ def _sample(frames, matrices, cameras, projection, icc, dtype, index,
     """Sample native pixels; gray/BGR promotion follows bounded gathering."""
     _cancel(cancel)
     frame = frames[index]
-    with frame_region(frame.image) as source, frame_region(frame.mask) as mask:
-        sh, sw = source.shape[:2]
-        mx, my, valid = _maps(frames, matrices, cameras, projection, index, xx, yy, cancel)
-        shape = np.broadcast_shapes(np.shape(xx), np.shape(yy))
-        maximum = float(np.iinfo(dtype).max)
-        if not np.any(valid):
-            return np.zeros((*shape, 3), np.float32), np.zeros(shape, np.float32), mx, my
-        x0 = max(0, int(np.floor(mx[valid].min())) - 1)
-        y0 = max(0, int(np.floor(my[valid].min())) - 1)
-        x1 = min(sw, int(np.ceil(mx[valid].max())) + 2)
-        y1 = min(sh, int(np.ceil(my[valid].max())) + 2)
-        if (mask is not None or source.ndim == 3 and source.shape[2] == 4
-                or max(x1-x0, y1-y0) >= 32767):
+    image = frame.image
+    sh, sw = image.shape[:2]
+    mx, my, valid = _maps(frames, matrices, cameras, projection, index, xx, yy, cancel)
+    shape = valid.shape
+    maximum = float(np.iinfo(dtype).max)
+    if not np.any(valid):
+        return np.zeros((*shape, 3), np.float32), np.zeros(shape, np.float32), mx, my
+    x0 = max(0, math.floor(np.min(mx, where=valid, initial=np.inf)) - 1)
+    y0 = max(0, math.floor(np.min(my, where=valid, initial=np.inf)) - 1)
+    x1 = min(sw, math.ceil(np.max(mx, where=valid, initial=-np.inf)) + 2)
+    y1 = min(sh, math.ceil(np.max(my, where=valid, initial=-np.inf)) + 2)
+    if (frame.mask is not None or image.ndim == 3 and image.shape[2] == 4
+            or max(x1-x0, y1-y0) >= 32767):
+        with frame_region(image) as source, frame_region(frame.mask) as mask:
             colors, alpha = _masked_sample(source, mask, mx, my, valid, cancel)
-            if icc.convert_frames[index]:
-                colors = convert_icc_tile(np.rint(np.clip(colors, 0, 255)).astype(np.uint8),
-                    index, icc, should_cancel=cancel).astype(np.float32)
-        else:
-            sample = cv2.remap(source[y0:y1, x0:x1],
-                np.where(valid, mx - x0, -1).astype(np.float32),
-                np.where(valid, my - y0, -1).astype(np.float32),
-                cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            if sample.ndim == 2 or sample.shape[2] == 1:
-                sample = cv2.cvtColor(sample.reshape(shape), cv2.COLOR_GRAY2BGR)
-            if icc.convert_frames[index]:
-                sample = convert_icc_tile(sample, index, icc, should_cancel=cancel)
-            colors = sample.astype(np.float32)
-            alpha = valid.astype(np.float32)
-        native_max = float(np.iinfo(source.dtype).max)
-        if native_max != maximum:
-            colors *= maximum / native_max
-        if photo is not None and (photo.spec.mode != 'off' or photo.spec.linear
-                                  or photo.spec.vignette_coefficients):
-            ux = np.clip(np.where(valid, mx, 0) * (2.0 / max(1, sw - 1)) - 1, -1, 1)
-            uy = np.clip(np.where(valid, my, 0) * (2.0 / max(1, sh - 1)) - 1, -1, 1)
-            colors = apply_photometric_tile(colors / maximum, index, ux, uy, photo) * maximum
-        colors[alpha <= 0] = 0
-        return colors, alpha, mx, my
+        if icc.convert_frames[index]:
+            colors = convert_icc_tile(np.rint(np.clip(colors, 0, 255)).astype(np.uint8),
+                index, icc, should_cancel=cancel).astype(np.float32)
+    else:
+        with frame_region(image, np.s_[y0:y1, x0:x1]) as source:
+            sample = cv2.remap(source, np.where(valid, mx - x0, -1).astype(np.float32),
+                               np.where(valid, my - y0, -1).astype(np.float32),
+                               cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if sample.ndim == 2 or sample.shape[2] == 1:
+            sample = cv2.cvtColor(sample.reshape(shape), cv2.COLOR_GRAY2BGR)
+        if icc.convert_frames[index]:
+            sample = convert_icc_tile(sample, index, icc, should_cancel=cancel)
+        colors = sample.astype(np.float32)
+        alpha = valid.astype(np.float32)
+    native_max = float(np.iinfo(image.dtype).max)
+    if native_max != maximum:
+        colors *= maximum / native_max
+    if photo is not None and (photo.spec.mode != 'off' or photo.spec.linear
+                              or photo.spec.vignette_coefficients):
+        ux = np.clip(np.where(valid, mx, 0) * (2.0 / max(1, sw - 1)) - 1, -1, 1)
+        uy = np.clip(np.where(valid, my, 0) * (2.0 / max(1, sh - 1)) - 1, -1, 1)
+        colors = apply_photometric_tile(colors / maximum, index, ux, uy, photo) * maximum
+    colors[alpha <= 0] = 0
+    return colors, alpha, mx, my
 
 
 def _low_box(box, origin, size, scale):
@@ -965,7 +1049,7 @@ def _labels_have_holes(labels, cancel):
 
 
 def plan_mosaic(frames, transforms, *, spec=RenderSpec(), alignment=None,
-                should_cancel=None, progress=None):
+                should_cancel=None, progress=None, streamed_output=False):
     try:
         frames = tuple(frames)
         _cancel(should_cancel)
@@ -997,7 +1081,7 @@ def plan_mosaic(frames, transforms, *, spec=RenderSpec(), alignment=None,
         low_boxes = tuple(_low_box(box, origin, size, p) for box in boxes)
         largest = max(((box[2] - box[0]) * (box[3] - box[1])
                        for box in low_boxes), default=0)
-        output_bytes = size[0] * size[1] * 4 * dtype.itemsize
+        output_bytes = 0 if streamed_output else size[0] * size[1] * 4 * dtype.itemsize
         require_disk_space(_planning_disk_bytes(low_boxes, low_shape, groups, spec, output_bytes)
                            + 64 * 1024**2, directory)
         require_memory(max(largest * 96, 128 * 256 * 128, _LABEL_BLOCK_PIXELS))
@@ -1029,7 +1113,8 @@ def plan_mosaic(frames, transforms, *, spec=RenderSpec(), alignment=None,
         labels.flags.writeable = False
         if spec.output.alpha == 'auto' and _labels_have_holes(labels, should_cancel):
             has_alpha = True
-            require_disk_space(size[0] * size[1] * 4 * dtype.itemsize + 64 * 1024**2, directory)
+            if not streamed_output:
+                require_disk_space(size[0] * size[1] * 4 * dtype.itemsize + 64 * 1024**2, directory)
         if progress is not None:
             progress(4, 4)
         return MosaicPlan(frames, matrices, spec, origin, size, boxes, labels, lows, model,
@@ -1042,16 +1127,14 @@ def plan_mosaic(frames, transforms, *, spec=RenderSpec(), alignment=None,
         raise RegistrationCancelled() from exc
 
 
-def _tile_sources(plan, x0, y0, x1, y1, cancel):
+def _tile_sources(plan, candidates, x0, y0, x1, y1, cancel):
     spec, origin = plan.spec, plan.origin
     shape = (y1-y0, x1-x0)
     xx = np.arange(origin[0]+x0, origin[0]+x1, dtype=np.float64)[None, :]
     yy = np.arange(origin[1]+y0, origin[1]+y1, dtype=np.float64)[:, None]
     maximum = float(np.iinfo(plan.dtype).max)
-    for number, group in enumerate(plan.groups):
-        box = _group_box(group, plan.boxes)
-        if box[2] <= origin[0]+x0 or box[0] >= origin[0]+x1 or box[3] <= origin[1]+y0 or box[1] >= origin[1]+y1:
-            continue
+    for number in candidates:
+        group = plan.groups[number]
         _cancel(cancel)
         colors, opacities = [], []
         distance = None
@@ -1093,6 +1176,57 @@ def _tile_sources(plan, x0, y0, x1, y1, cancel):
         yield image, alpha, weight
 
 
+def _render_tiles(plan, tile, should_cancel, progress):
+    """Yield each block's position, size, BGR and coverage in storage order."""
+    width, height = plan.size
+    levels = max(plan.spec.blend.levels, plan.spec.hdr.levels if plan.spec.hdr.mode != 'off' else 1)
+    band = plan.spec.seam.band
+    if plan.spec.hdr.mode != 'off':
+        band = max(band, 4 * (1 << (levels - 1)))
+    if not 32 <= tile <= 1024:
+        raise ValueError('Mosaic tile size must be between 32 and 1024')
+    margin = max(4 * (1 << (levels-1)), 2 * band + 16)
+    if plan.spec.halo is not None:
+        margin = max(margin, plan.spec.halo)
+    group_size = max(map(len, plan.groups))
+    require_memory((tile + 2 * margin + (1 << levels)) ** 2 * (192 + group_size * 48))
+    group_boxes = tuple(_group_box(group, plan.boxes) for group in plan.groups)
+    total = math.ceil(width/tile) * math.ceil(height/tile)
+    done = 0
+    maximum = float(np.iinfo(plan.dtype).max)
+    if progress is not None:
+        progress(0, total)
+    for y in range(0, height, tile):
+        for x in range(0, width, tile):
+            _cancel(should_cancel)
+            tw, th = min(tile, width-x), min(tile, height-y)
+            (x0, y0, x1, y1), crop = expanded_tile(x, y, tw, th, width, height,
+                levels=levels, band=band, halo=plan.spec.halo)
+            if x == 0:
+                top, bottom = plan.origin[1] + y0, plan.origin[1] + y1
+                row_sources = [(i, box) for i, box in enumerate(group_boxes)
+                               if box[3] > top and box[1] < bottom]
+            left, right = plan.origin[0] + x0, plan.origin[0] + x1
+            candidates = [i for i, box in row_sources if box[2] > left and box[0] < right]
+            colors = opacity = None
+            if candidates:
+                colors, alpha = blend_tiles(_tile_sources(plan, candidates, x0, y0, x1, y1,
+                    should_cancel), shape=(y1-y0, x1-x0), mode=plan.spec.blend.mode,
+                    levels=plan.spec.blend.levels, should_cancel=should_cancel)
+                colors = colors[crop]
+                if plan.photometric.spec.linear:
+                    colors = linear_to_srgb(colors / maximum, preserve_alpha=False) * maximum
+                np.clip(colors, 0, maximum, out=colors)
+                np.rint(colors, out=colors)
+                if plan.has_alpha:
+                    opacity = np.rint(np.clip(alpha[crop], 0, 1) * maximum)
+            done += 1
+            if progress is not None:
+                progress(done, total)
+            yield x, y, tw, th, colors, opacity
+    _cancel(should_cancel)
+
+
 def render_mosaic(frames, transforms, *, plan=None, spec=None, feather=64,
                   tile_size=512, should_cancel=None, progress=None):
     """Render one captured global plan into a bounded, disk-backed canvas."""
@@ -1107,47 +1241,20 @@ def render_mosaic(frames, transforms, *, plan=None, spec=None, feather=64,
             plan = plan_mosaic(frames, transforms, spec=spec,
                                should_cancel=should_cancel)
         width, height = plan.size
-        levels = max(plan.spec.blend.levels, plan.spec.hdr.levels if plan.spec.hdr.mode != 'off' else 1)
-        band = plan.spec.seam.band
-        if plan.spec.hdr.mode != 'off':
-            band = max(band, 4 * (1 << (levels - 1)))
         tile = int(tile_size if spec is None else plan.spec.tile_size)
         if not 32 <= tile <= 1024:
             raise ValueError('Mosaic tile size must be between 32 and 1024')
-        margin = max(4 * (1 << (levels-1)), 2 * band + 16)
-        if plan.spec.halo is not None:
-            margin = max(margin, plan.spec.halo)
-        group_size = max(map(len, plan.groups))
-        require_memory((tile + 2 * margin + (1 << levels)) ** 2 * (192 + group_size * 48))
+        _cancel(should_cancel)
         channels = 4 if plan.has_alpha else 3
         output = create_frame((height, width, channels), plan.dtype, directory=plan.directory)
-        total = math.ceil(width/tile) * math.ceil(height/tile)
-        done = 0
-        maximum = float(np.iinfo(plan.dtype).max)
-        if progress is not None:
-            progress(0, total)
-        for y in range(0, height, tile):
-            for x in range(0, width, tile):
-                _cancel(should_cancel)
-                tw, th = min(tile, width-x), min(tile, height-y)
-                (x0, y0, x1, y1), crop = expanded_tile(x, y, tw, th, width, height,
-                    levels=levels, band=band, halo=plan.spec.halo)
-                colors, alpha = blend_tiles(_tile_sources(plan, x0, y0, x1, y1, should_cancel),
-                    shape=(y1-y0, x1-x0), mode=plan.spec.blend.mode,
-                    levels=plan.spec.blend.levels, should_cancel=should_cancel)
-                colors = colors[crop]
-                if plan.photometric.spec.linear:
-                    colors = linear_to_srgb(colors / maximum, preserve_alpha=False) * maximum
-                np.clip(colors, 0, maximum, out=colors)
-                np.rint(colors, out=colors)
-                with frame_region(output, np.s_[y:y+th, x:x+tw], write=True) as target:
+        for x, y, tw, th, colors, opacity in _render_tiles(plan, tile, should_cancel, progress):
+            with frame_region(output, np.s_[y:y+th, x:x+tw], write=True) as target:
+                if colors is None:
+                    target.fill(0)
+                else:
                     target[:, :, :3] = colors
-                    if plan.has_alpha:
-                        target[:, :, 3] = np.rint(np.clip(alpha[crop], 0, 1) * maximum)
-                done += 1
-                if progress is not None:
-                    progress(done, total)
-        _cancel(should_cancel)
+                    if opacity is not None:
+                        target[:, :, 3] = opacity
         output.flush()
         return output, plan.origin
     except InterruptedError as exc:

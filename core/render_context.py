@@ -587,6 +587,7 @@ def build_render_context(
     rendered_depth: Optional[dict] = None,
     fusion_details: Optional[FusionDetails] = None,
     registration_details: Optional[RegistrationDetails] = None,
+    fusion_color=None,
     should_cancel=None,
 ) -> Optional[RenderContext]:
     """Build the provenance context for one completed fusion.
@@ -650,6 +651,8 @@ def build_render_context(
                 source = source.copy()
             # Lazy source-frame crops stay lazy: their preview is bounded and
             # resolving them here would decode full pixels on this thread.
+        if fusion_color is not None:
+            source = fusion_color.frame(source, index)
         frames.append(SourceFrame(
             frame_id=(str(frame_ids[index]) if frame_ids is not None
                       and index < len(frame_ids)
@@ -676,6 +679,9 @@ def build_render_context(
     source_exif = bytes(source_exif or (frame_exif[0] if frame_exif else b""))
     frame_icc_profiles = tuple(frame_icc_profiles or ())
     frame_icc_profiles = (frame_icc_profiles + (b'',) * len(frames))[:len(frames)]
+    if fusion_color is not None:
+        icc_profile = fusion_color.output_profile
+        frame_icc_profiles = (icc_profile,) * len(frames)
 
     depth = None
     if (rendered_depth is not None and len(frames) == rendered_depth['frame_count']
