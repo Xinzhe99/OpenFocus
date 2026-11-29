@@ -1327,6 +1327,41 @@ def test_gpu_action_can_turn_off_while_probe_is_pending(qapp, tmp_path, monkeypa
         _destroy_main_window(qapp, window)
 
 
+def test_startup_probes_only_opencl_until_neural_fusion_is_selected(qapp, tmp_path, monkeypatch):
+    from core import multi_focus_fusion as mff
+
+    probes = []
+    neural_kind = None
+
+    def probe_opencl():
+        probes.append('opencl')
+        mff._OPENFOCUS_GPU_NAME = 'OpenCL: Test GPU'
+        return True
+
+    def probe_neural():
+        nonlocal neural_kind
+        probes.append('neural')
+        neural_kind = 'N/A'
+        return neural_kind
+
+    monkeypatch.setattr(mff, '_OPENFOCUS_GPU_NAME', None)
+    monkeypatch.setattr(mff, 'ensure_openfocus_gpu_available', probe_opencl)
+    monkeypatch.setattr(mff, 'ensure_neural_device_kind', probe_neural)
+    monkeypatch.setattr(mff, 'neural_device_kind', lambda: neural_kind)
+    monkeypatch.setattr(mff, 'is_ai_fusion_available', lambda: True)
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=True)
+    try:
+        assert wait_until(lambda: mff.openfocus_gpu_available() is True)
+        assert probes == ['opencl']
+        window.experimental_features = True
+        window.apply_experimental_features()
+        window.set_fusion_method('stackmffv4')
+        assert wait_until(lambda: neural_kind == 'N/A')
+        assert probes == ['opencl', 'neural']
+    finally:
+        _destroy_main_window(qapp, window)
+
+
 def test_device_probe_thread_does_not_touch_a_destroyed_window(
         qapp, tmp_path, monkeypatch):
     from main import OpenFocus

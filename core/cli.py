@@ -37,7 +37,7 @@ from core.frame_storage import scratch_directory
 from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion,
                              get_registration, resolve_fusion_parameters,
                              resolve_registration_parameters, alignment_steps)
-from constants import app_display_version
+from constants import CLI_SUBCOMMANDS, app_display_version
 from utils.logging_setup import (setup_logging, log_session_start, log_operation,
                                  log_action, get_logger, frame_details)
 
@@ -50,8 +50,6 @@ VALID_FORMATS = [".png", ".jpg", ".webp", ".bmp", ".tif", ".tiff"]
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
-
-SUBCOMMANDS = {"ctl", "gui", "describe", "version", "recipe", "retouch"}
 
 # With --json-progress, stdout belongs to NDJSON: engine and progress prose is
 # redirected to stderr, while events are written to this saved stream.
@@ -2564,7 +2562,7 @@ def describe_payload() -> dict:
             "order": ["--sort", "--frame-order"],
             "parameters": ["--kernel", "--ai-mode", "--align-shift-limit",
                            "--param", "--align-param"],
-            "subcommands": sorted(SUBCOMMANDS),
+            "subcommands": sorted(CLI_SUBCOMMANDS),
             "options": sorted(option for action in build_parser()._actions
                               if action.help != argparse.SUPPRESS
                               for option in action.option_strings if option.startswith("--")),
