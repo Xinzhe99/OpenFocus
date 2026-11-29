@@ -53,7 +53,7 @@ QLabel#panelCanvas, QLabel#panelCanvasHint, QWidget#livePreviewPage {{
 }}
 QLabel#exposureReferenceBadge {{
     font-size: 9pt;
-    font-weight: {WEIGHT['bold']};
+    font-weight: {WEIGHT['regular']};
 }}
 QWidget#panelTitleBar {{
     background-color: {t['surface']};
@@ -572,9 +572,11 @@ class _ExposureReferenceBadge(QLabel):
         brightness = self.parentWidget().displayed_image_brightness(self.geometry())
         background = 255 if brightness >= 128 else 0
         painter = QPainter(self)
-        # Match the zoom indicator's square, translucent scrim. The fill keeps
-        # the text readable even where a mixed patch differs from its average.
-        painter.fillRect(self.rect(), QColor(background, background, background, 160))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(background, background, background, 140))
+        radius = RADIUS['sm']
+        painter.drawRoundedRect(self.rect(), radius, radius)
         painter.setPen(Qt.GlobalColor.black if background else Qt.GlobalColor.white)
         painter.setFont(self.font())
         padding = SPACE['sm']
