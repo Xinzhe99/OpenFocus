@@ -441,10 +441,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         require_memory(width * height * 8)
         raw.unpack()
         # Bayer half-size decoding combines each sensor block before demosaic.
-        # Other mosaics and LinearRaw DNGs keep the full-resolution path.
+        # Other mosaics and LinearRaw DNGs keep the full-resolution path, as
+        # do odd sizes: the block on an odd edge is incomplete and decodes
+        # with a colour missing, which would tint the last row or column.
         pattern = raw.raw_pattern if raw.raw_type == rawpy.RawType.Flat else None
         half_size = (scale_factor <= 0.5 and pattern is not None
-                     and np.shape(pattern) == (2, 2))
+                     and np.shape(pattern) == (2, 2)
+                     and sizes.width % 2 == 0 and sizes.height % 2 == 0)
         output_width, output_height = sizes.width, sizes.height
         if aspect < 1:
             output_height = round(output_height / aspect)

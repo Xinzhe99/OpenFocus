@@ -77,6 +77,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a multiple of a 64-pixel tile at overlap 0. The last tile was one pixel
   wide and the second inference scale failed after all other tiles had run;
   it now ends at the image edge with the full tile size.
+### Fixed
+- Decode camera-linear RAW files with an odd sensor width or height at full
+  resolution when they are loaded at half scale or less. The incomplete
+  colour block on the odd edge tinted the last row or column. Even-sized
+  sensors decode as before.
+- Honor grayscale PNG transparency keys at every supported bit depth in
+  previews and renders.
+- Reject non-opaque grayscale TIFF alpha and retain 16-bit grayscale samples
+  when the page is opaque, including separate planes and partial edge tiles.
 
 ## [2.1.0] - 2026-11-28
 

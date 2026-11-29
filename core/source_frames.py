@@ -608,6 +608,28 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
         return _unavailable_preview(width, height)
     require_memory(working)
     _check_preview_cancel(should_cancel)
+    if (getattr(image, 'format', None) == 'PNG' and alpha and type(info.get('transparency')) is int
+            and image.mode in ('1', 'L', 'I', 'I;16', 'I;16B')):
+        # Apply the key before resizing. Pillow expands packed grayscale samples
+        # to bytes but reports the 2- and 4-bit keys in the original sample range.
+        key = info['transparency']
+        if image.mode == 'L' and image.fp is not None:
+            stream = image.fp
+            position = stream.tell()
+            try:
+                stream.seek(24)
+                bits = int.from_bytes(stream.read(1), 'big')
+            finally:
+                stream.seek(position)
+            if bits in (2, 4):
+                key *= 255 // ((1 << bits) - 1)
+        gray = np.asarray(image, dtype=np.uint16 if itemsize == 2 else np.uint8)
+        if image.mode == '1':
+            gray = gray * 255
+        display = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA)
+        display[..., 3][gray == key] = 0
+        _check_preview_cancel(should_cancel)
+        return _small(display)
     image.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
     _check_preview_cancel(should_cancel)
     if cmyk:
@@ -2349,8 +2371,11 @@ def _prefer_eager_opencv_lzw(page) -> bool:
 
 def _validate_tiff_alpha(page, should_cancel=None):
     """Prove every alpha-bearing page is opaque before accepting its container."""
-    if page.samplesperpixel != 4:
+    samples = page.samplesperpixel
+    if samples not in (2, 4):
         return
+    alpha = samples - 1
+    separate = page.planarconfig == 2
     from core.image_loader import UnsupportedTransparency
     dtype = np.dtype(page.dtype)
     if dtype not in (np.dtype(np.uint8), np.dtype(np.uint16)):
@@ -2360,12 +2385,14 @@ def _validate_tiff_alpha(page, should_cancel=None):
         mapped = page.asarray(out='memmap')
         for y in range(0, page.imagelength, 128):
             _check_preview_cancel(should_cancel)
-            if np.min(mapped[y:y + 128, :, 3]) != opaque:
+            band = mapped[alpha, y:y + 128, :] if separate else mapped[y:y + 128, :, alpha]
+            if np.min(band) != opaque:
                 raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
         return
     # Missing optional codecs and oversized strips must use the same admitted
     # native decoder as previews. An unavailable preview cannot prove opacity.
-    if int(page.compression) == 5 and _prefer_eager_opencv_lzw(page):
+    # OpenCV decodes a gray page without its alpha, so only tifffile can.
+    if int(page.compression) == 5 and samples == 4 and not separate and _prefer_eager_opencv_lzw(page):
         _check_preview_cancel(should_cancel)
         preview = _opencv_tiff_preview(page)
         _check_preview_cancel(should_cancel)
@@ -2381,13 +2408,25 @@ def _validate_tiff_alpha(page, should_cancel=None):
     require_memory(working)
     try:
         # The budget covers one compressed segment and its decoded pixels.
-        for segment, _position, _shape in page.segments(maxworkers=1, buffersize=0):
+        for segment, position, _shape in page.segments(maxworkers=1, buffersize=0):
             _check_preview_cancel(should_cancel)
-            if segment is not None and np.min(segment[..., 3]) != opaque:
+            plane, _, y, x, _ = position
+            if separate and plane != alpha:
+                continue
+            if segment is None:
+                if page.nodata == opaque:
+                    continue
+                raise UnsupportedTransparency('TIFF alpha segment is missing')
+            height = min(segment_h, page.imagelength - y)
+            width = min(segment_w, page.imagewidth - x)
+            channel = 0 if separate else alpha
+            if height > 0 and width > 0 and np.min(segment[:, :height, :width, channel]) != opaque:
                 raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
     except UnsupportedTransparency:
         raise
     except (ImportError, ValueError):
+        if samples == 2 or separate:
+            raise UnsupportedTransparency('TIFF alpha cannot be validated without a TIFF codec')
         _check_preview_cancel(should_cancel)
         preview = _opencv_tiff_preview(page)
         _check_preview_cancel(should_cancel)
@@ -2401,15 +2440,18 @@ def _tiff_preview(page, should_cancel=None):
     h, w = page.imagelength, page.imagewidth
     step = max(1, math.ceil(max(h, w) / PREVIEW_EDGE))
     channels = page.samplesperpixel
-    if channels not in (1, 3, 4) or page.planarconfig != 1:
+    separate = page.planarconfig == 2
+    if channels not in (1, 2, 3, 4) or (separate and channels != 2):
         raise ValueError('Unsupported TIFF sample/planar layout')
     orientation = _tiff_orientation(page)
     from core.image_loader import validate_tiff_page, cmyk_to_bgr, tiff_palette_bgr
     path = page.parent.filehandle.path
     cmyk = validate_tiff_page(path, page)
     palette = int(page.photometric) == 3
-    if int(getattr(page, 'compression', 1)) == 5 and not (cmyk or palette) and _prefer_eager_opencv_lzw(page):
-        # Ordinary small LZW pages can use OpenCV's bundled libtiff without requiring imagecodecs.
+    if (int(getattr(page, 'compression', 1)) == 5 and not (cmyk or palette or channels == 2)
+            and _prefer_eager_opencv_lzw(page)):
+        # Ordinary small LZW pages can use OpenCV's bundled libtiff without
+        # requiring imagecodecs. It reduces gray-with-alpha samples to 8 bits.
         return _opencv_tiff_preview(page)
     from core.resource_policy import require_memory
     small_bytes = math.ceil(h / step) * math.ceil(w / step) * channels * np.dtype(page.dtype).itemsize
@@ -2420,7 +2462,8 @@ def _tiff_preview(page, should_cancel=None):
         # is_memmappable guarantees asarray maps the existing source rather
         # than decoding it to a temporary full-page allocation.
         mapped = page.asarray(out='memmap')
-        sampled = mapped[::step, ::step]
+        sampled = (mapped[:, ::step, ::step].transpose(1, 2, 0) if separate
+                   else mapped[::step, ::step])
         small = np.array(sampled if sampled.ndim == 3 else sampled[:, :, None], copy=True)
         del sampled, mapped
     else:
@@ -2432,14 +2475,15 @@ def _tiff_preview(page, should_cancel=None):
             logger.warning('TIFF preview segment exceeds budget need=%d budget=%d', working, PREVIEW_DECODE_BUDGET)
             return _orient(_unavailable_preview(w, h), orientation)
         require_memory(working)
-        small = np.zeros((math.ceil(h / step), math.ceil(w / step), channels), dtype=page.dtype)
+        nodata = page.nodata if channels == 2 else 0
+        small = np.full((math.ceil(h / step), math.ceil(w / step), channels), nodata, dtype=page.dtype)
         try:
             # The default TIFF read buffer can hold more than the preview budget.
             for segment, position, _shape in page.segments(maxworkers=1, buffersize=0):
                 _check_preview_cancel(should_cancel)
                 if segment is None:
                     continue
-                _, _, y, x, _ = position
+                plane, _, y, x, _ = position
                 tile = segment[0]
                 y0, x0 = (-y) % step, (-x) % step
                 sampled = tile[y0::step, x0::step]
@@ -2447,9 +2491,10 @@ def _tiff_preview(page, should_cancel=None):
                 hh = min(sampled.shape[0], small.shape[0] - sy)
                 ww = min(sampled.shape[1], small.shape[1] - sx)
                 if hh > 0 and ww > 0:
-                    small[sy:sy + hh, sx:sx + ww] = sampled[:hh, :ww]
+                    channel = slice(plane, plane + 1) if separate else slice(None)
+                    small[sy:sy + hh, sx:sx + ww, channel] = sampled[:hh, :ww]
         except (ImportError, ValueError):
-            if cmyk or palette:
+            if cmyk or palette or channels == 2:
                 raise
             return _opencv_tiff_preview(page)
     if palette:
@@ -2458,6 +2503,12 @@ def _tiff_preview(page, should_cancel=None):
         tag = page.tags.get(34675)
         profile = tag.value if tag is not None else b''
         return _orient(cmyk_to_bgr(Image.fromarray(small, 'CMYK'), path, profile), orientation)
+    if channels == 2:
+        # Gray with alpha: an opaque page previews as gray.
+        if np.any(small[:, :, 1] != np.iinfo(small.dtype).max):
+            from core.image_loader import UnsupportedTransparency
+            raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
+        small, channels = small[:, :, :1], 1
     if int(page.photometric) == 0:
         small = np.iinfo(small.dtype).max - small
     if channels == 1:
@@ -2577,7 +2628,7 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel,
         frames.append(SourceFrame(path, index, (max(1, int(h * scale)), max(1, int(w * scale)), 3),
                                   np.dtype(page.dtype), store_preview(preview), stamp, scale, orientation,
                                   native_shape=(h, w, 3),
-                                  grayscale=page.samplesperpixel == 1 and page.photometric in (0, 1),
+                                  grayscale=page.samplesperpixel in (1, 2) and page.photometric in (0, 1),
                                   preview_is_available=not isinstance(preview, _UnavailablePreview)))
         del preview
         if metadata_out is not None:

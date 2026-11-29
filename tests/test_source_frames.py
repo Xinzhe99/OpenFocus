@@ -1467,7 +1467,7 @@ def test_tiff_alpha_validation_stops_before_next_band():
         def __getitem__(self, key):
             cancelled.append(True)
             return np.full((1, 1), 255, np.uint8)
-    page = SimpleNamespace(samplesperpixel=4, dtype=np.uint8, is_memmappable=True,
+    page = SimpleNamespace(samplesperpixel=4, planarconfig=1, dtype=np.uint8, is_memmappable=True,
                            imagelength=256, asarray=lambda **kwargs: Bands())
     with pytest.raises(InterruptedError):
         sources._validate_tiff_alpha(page, lambda: bool(cancelled))
