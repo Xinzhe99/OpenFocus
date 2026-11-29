@@ -114,7 +114,10 @@ def orf_jpeg_ranges(stream, size, should_cancel=None):
         entries = reader.ifd(base + ifd_at, mbo)
         settings_offset = _scalar(entries.get(0x2020), mbo)
         if settings_offset is not None and entries[0x2020][0] in (4, 13):
-            settings = reader.ifd(base + settings_offset, mbo)
+            try:
+                settings = reader.ifd(base + settings_offset, mbo)
+            except (_Malformed, struct.error):
+                settings = {}
             valid = _scalar(settings.get(0x0100), mbo)
             start = _scalar(settings.get(0x0101), mbo)
             length = _scalar(settings.get(0x0102), mbo)

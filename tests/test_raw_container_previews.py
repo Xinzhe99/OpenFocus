@@ -37,7 +37,7 @@ def _ifd(bo, entries, next_offset=0):
 
 
 def _orf(preview, thumbnail=None, *, bo='<', header='om', valid=1,
-         start_delta=0, length_delta=0, cs_type=13):
+         start_delta=0, length_delta=0, cs_type=13, cs_offset_delta=0):
     """IFD0 -> Exif IFD -> Olympus MakerNote -> CameraSettings preview."""
     magic = (b'IIRO' if bo == '<' else b'MMOR') + struct.pack(bo + 'I', 8)
     ifd0_at, exif_at = 8, 64
@@ -53,7 +53,7 @@ def _orf(preview, thumbnail=None, *, bo='<', header='om', valid=1,
     cs_rel = mn_ifd_rel + 2 + 12 * 2 + 4 + 8
     thumb_rel = cs_rel + 2 + 12 * 3 + 4 + 8
     preview_rel = thumb_rel + len(thumbnail or b'') + 8
-    mn_entries = [(0x2020, cs_type, 1, cs_rel)]
+    mn_entries = [(0x2020, cs_type, 1, cs_rel + cs_offset_delta)]
     if thumbnail is not None:
         mn_entries.append((0x0100, 7, len(thumbnail), thumb_rel))
     else:
@@ -202,14 +202,17 @@ def test_orf_raw_preview_is_oriented_and_needs_no_sensor(tmp_path, orientation, 
     np.testing.assert_allclose(result[2, 2], top_left, atol=12)
 
 
-def test_orf_scan_source_publishes_display_preview_without_sensor(tmp_path, monkeypatch):
+@pytest.mark.parametrize('cs_offset_delta', [0, 10 ** 6])
+def test_orf_scan_source_publishes_display_preview_without_sensor(tmp_path, monkeypatch, cs_offset_delta):
     rawpy = pytest.importorskip('rawpy')
     preview = _jpeg((200, 40, 30), (48, 36))
-    path = _write(tmp_path, 'frame.orf', _orf(preview))
+    thumbnail = _jpeg((10, 10, 220), (16, 12))
+    path = _write(tmp_path, 'frame.orf', _orf(preview, thumbnail, cs_offset_delta=cs_offset_delta))
     monkeypatch.setattr(rawpy, 'RawPy', _NoSensorRaw)
     frame = sources.scan_source(path, 1.0)[0]
     assert frame.preview_is_available and frame.preview_is_display
-    np.testing.assert_array_equal(sources.ensure_preview(frame), _bgr(preview))
+    expected = thumbnail if cs_offset_delta else preview
+    np.testing.assert_array_equal(sources.ensure_preview(frame), _bgr(expected))
 
 
 @pytest.mark.parametrize('variant', [
@@ -269,14 +272,19 @@ def test_cr3_prvw_directly_after_uuid(tmp_path, extended_prvw):
     assert list(batch_converter._embedded_raw_jpegs(path)) == [preview]
 
 
-def test_cr3_scan_source_publishes_display_preview_without_sensor(tmp_path, monkeypatch):
+@pytest.mark.parametrize('preview_over_limit', [False, True])
+def test_cr3_scan_source_publishes_display_preview_without_sensor(tmp_path, monkeypatch, preview_over_limit):
     rawpy = pytest.importorskip('rawpy')
     preview = _jpeg((30, 200, 40), (48, 32))
-    path = _write(tmp_path, 'frame.cr3', _cr3(preview, _jpeg((1, 2, 3), (16, 12))))
+    thumbnail = _jpeg((1, 2, 3), (16, 12))
+    path = _write(tmp_path, 'frame.cr3', _cr3(preview, thumbnail))
+    if preview_over_limit:
+        monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 256)
     monkeypatch.setattr(rawpy, 'RawPy', _NoSensorRaw)
     frame = sources.scan_source(path, 1.0)[0]
     assert frame.preview_is_available and frame.preview_is_display
-    np.testing.assert_array_equal(sources.ensure_preview(frame), _bgr(preview))
+    expected = thumbnail if preview_over_limit else preview
+    np.testing.assert_array_equal(sources.ensure_preview(frame), _bgr(expected))
 
 
 @pytest.mark.parametrize('variant', [

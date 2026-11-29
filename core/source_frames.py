@@ -747,7 +747,7 @@ def _raw_preview(raw, orientation, path, should_cancel=None):
                 return _orient(preview, orientation)
         except InterruptedError:
             raise
-        except (OSError, ValueError, MemoryError):
+        except (OSError, ValueError, MemoryError, Image.DecompressionBombError):
             pass
         finally:
             del encoded
