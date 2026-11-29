@@ -84,8 +84,9 @@ def test_admission_and_cancellation_keep_existing_file(tmp_path, monkeypatch):
     path.write_bytes(b'previous')
     monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
     monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 1)
-    with pytest.raises(ValueError, match='memory budget'):
+    with pytest.raises(layered_tiff.LayeredExportTooLarge, match='memory budget') as refused:
         layered_tiff.export_layered_tiff(path, image, context)
+    assert refused.value.limit == 1 and refused.value.needed > refused.value.limit
     monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': False})())
     with pytest.raises(ValueError, match='memory budget'):
         layered_tiff.export_layered_tiff(path, image, context)

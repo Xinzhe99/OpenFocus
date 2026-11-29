@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "Wybrany wynik nie ma klatek źródłowych do retuszu.",
     "layered_tiff_extension": "Wybierz plik .tif lub .tiff.",
     "layered_tiff_exporting": "Eksportowanie TIFF z warstwami…",
+    "layered_tiff_too_large": "Ten stos jest zbyt duży, aby zapisać go jako TIFF z warstwami.\n\nTIFF z warstwami zawiera końcowy wynik oraz każdą wyrównaną klatkę źródłową jako osobną ukrytą warstwę, aby można było później retuszować stos w edytorze obrazów. Moduł zapisu warstw TIFF musi zbudować wszystkie te warstwy w pamięci przed zapisaniem pliku, co wymaga kilkukrotności rozmiaru danych obrazu: około {needed} dla tego stosu, podczas gdy eksport TIFF z warstwami jest ograniczony do {limit}.\n\nAby zapisać tylko końcowy obraz, wybierz „TIFF 8/16-bit” w oknie Zapisz. Aby zachować klatki źródłowe jako warstwy, wybierz „Warstwowy PSD / PSB”, który obsługuje duże stosy.",
     "action_retouch_hint": "Przenieś piksele z klatki źródłowej na wynik fuzji, aby naprawić aureole lub błędnie wybrane detale.",
     "retouch_title": "Retusz wyniku",
     "retouch_result_title": "Wynik fuzji (retusz tutaj)",

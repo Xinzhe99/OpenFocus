@@ -1917,7 +1917,12 @@ class OutputManager:
                 filters, image_save_filter(filters))
             if not file_path:
                 return
-            remember_image_save(file_path, selected_filter)
+            # Layered TIFF is memory-hungry and often refused. Remember plain
+            # TIFF for now; a layered export that succeeds makes itself the
+            # default (see ExportManager._layered_tiff_completed), so a failed
+            # or cancelled attempt never sticks.
+            remember_image_save(file_path, 'TIFF 8/16-bit (*.tif *.tiff)'
+                                if selected_filter == layered_filter else selected_filter)
             if selected_filter == layered_filter:
                 window.export_manager.export_layered_tiff(record, original, file_path)
                 return

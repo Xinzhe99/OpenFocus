@@ -125,9 +125,9 @@ class LayeredTiffWorker(QThread):
     def run(self):
         try:
             from core.source_frames import ProcessedFrame, SourceFrame
-            from utils.layered_tiff import (MAX_WORKING_BYTES, _cancelled, _preflight,
-                                            _preflight_structure, export_layered_tiff,
-                                            protect_sources, source_paths)
+            from utils.layered_tiff import (MAX_WORKING_BYTES, LayeredExportTooLarge,
+                                            _cancelled, _preflight, _preflight_structure,
+                                            export_layered_tiff, protect_sources, source_paths)
             cancelled = self._cancelled.is_set
             _cancelled(cancelled)
             sources_to_protect = source_paths(
@@ -140,7 +140,8 @@ class LayeredTiffWorker(QThread):
             sources = [self.image, *(frame.image for frame in self.context.frames)]
             developed_bytes = 0
             if metadata is not None:
-                from core.resource_policy import require_memory
+                from core.resource_policy import (ResourceLimitError, probe_resources,
+                                                  ram_ceiling, require_memory)
                 developed_bytes = sum(source.nbytes for source in sources)
                 pixels = self.image.shape[0] * self.image.shape[1]
                 largest = max(source.shape[0] * source.shape[1] for source in sources)
@@ -149,9 +150,13 @@ class LayeredTiffWorker(QThread):
                     for frame in self.context.frames)
                 strips = max(min(128, source.shape[0]) * source.shape[1] * 80
                              for source in sources)
-                require_memory(developed_bytes + layers * 8 + largest * 24 + strips
-                               + len(self.icc_profile) * 2 + 16 * 1024 * 1024,
-                               user_limit=MAX_WORKING_BYTES)
+                needed = (developed_bytes + layers * 8 + largest * 24 + strips
+                          + len(self.icc_profile) * 2 + 16 * 1024 * 1024)
+                try:
+                    require_memory(needed, user_limit=MAX_WORKING_BYTES)
+                except ResourceLimitError as exc:
+                    raise LayeredExportTooLarge(
+                        needed, min(MAX_WORKING_BYTES, ram_ceiling(probe_resources()))) from exc
             image = resolve_frame(self.image, should_cancel=cancelled)
             _cancelled(cancelled)
             if image.shape != self.image.shape or image.dtype != self.image.dtype:
@@ -192,10 +197,24 @@ class LayeredTiffWorker(QThread):
         except Exception as exc:  # Errors must reach the GUI thread.
             if self._cancelled.is_set():
                 self.completed.emit(False, '')
+            elif isinstance(exc, LayeredExportTooLarge):
+                self.completed.emit(False, layered_tiff_too_large_message(exc.needed, exc.limit))
             else:
                 self.completed.emit(False, str(exc) or type(exc).__name__)
         else:
             self.completed.emit(True, os.fsdecode(self.path))
+
+
+def _format_bytes(count):
+    if count >= 1024 ** 3:
+        return f'{count / 1024 ** 3:.1f} GB'
+    return f'{max(1, round(count / 1024 ** 2))} MB'
+
+
+def layered_tiff_too_large_message(needed, limit):
+    """Explain a layered TIFF refusal: what the format holds and why it needs memory."""
+    return trans.t('layered_tiff_too_large').format(
+        needed=_format_bytes(needed), limit=_format_bytes(limit))
 
 
 class LayeredPsdWorker(QThread):
@@ -585,6 +604,10 @@ class ExportManager:
                 self.window.output_manager._mark_record_exported(
                     self._layered_record, self.layered_worker.image, message,
                     {'labels': [], 'scale': None, 'watermark': None})
+            # Only a layered export that worked becomes the Save dialog's
+            # default format; the dialog remembered plain TIFF until now.
+            from utils.settings_store import remember_image_save
+            remember_image_save(message, trans.t('layered_tiff_filter'))
             from utils.output_share import notify_saved_path
             notify_saved_path(self.window, message)
         elif message:

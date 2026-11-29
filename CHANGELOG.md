@@ -14,6 +14,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   busy animation, used before by Auto background, stack loading, the render
   status bar, exports and other waits, drew a block that scrolled and wrapped
   around the bar and jumped about while a worker kept the window busy.
+- The Save dialog no longer keeps Layered TIFF as its default format after a
+  layered save fails or is cancelled: Layered TIFF becomes the default only when
+  a layered export succeeds, and plain TIFF is remembered otherwise.
+- When a stack is too large for layered TIFF export, the error now explains what
+  a layered TIFF holds, why it needs several times the image's size in memory,
+  the estimated and allowed amounts, and suggests plain TIFF or Layered PSD / PSB
+  instead of only reporting that the memory budget was exceeded.
 
 ## [2.1.0] - 2026-11-28
 

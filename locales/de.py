@@ -930,6 +930,7 @@ PACK = {
     "layered_tiff_no_source": "Das ausgewählte Ergebnis hat keine retuschierbaren Quellbilder.",
     "layered_tiff_extension": "Wählen Sie eine .tif- oder .tiff-Datei.",
     "layered_tiff_exporting": "TIFF mit Ebenen wird exportiert…",
+    "layered_tiff_too_large": "Dieser Stapel ist zu groß, um als TIFF mit Ebenen gespeichert zu werden.\n\nEin TIFF mit Ebenen enthält das fertige Ergebnis sowie jedes ausgerichtete Quellbild als eigene ausgeblendete Ebene, damit der Stapel später in einem Bildbearbeitungsprogramm retuschiert werden kann. Der TIFF-Ebenen-Writer muss alle diese Ebenen im Arbeitsspeicher aufbauen, bevor er die Datei schreibt, und braucht dafür ein Mehrfaches der Bilddatengröße: etwa {needed} für diesen Stapel, während der Export von TIFF mit Ebenen auf {limit} begrenzt ist.\n\nUm nur das fertige Bild zu speichern, wählen Sie im Speichern-Dialog „TIFF 8/16-bit“. Um die Quellbilder als Ebenen zu behalten, wählen Sie „Ebenen-PSD / PSB“, das auch große Stapel verarbeitet.",
     "action_retouch_hint": "Pixel aus einem Quellbild auf das fusionierte Ergebnis malen, um Halos oder falsch gewählte Details zu korrigieren.",
     "retouch_title": "Ergebnis retuschieren",
     "retouch_result_title": "Fusionsergebnis (hier retuschieren)",
