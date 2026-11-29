@@ -1222,7 +1222,7 @@ class RetouchDocument:
                 cancelled=cancelled, progress=analyse if progress is not None else None,
                 use_gpu=use_gpu)
 
-    def _focus_near_end(self) -> Optional[int]:
+    def _focus_near_end(self, cancelled=None) -> Optional[int]:
         """The nearest-focus end of the frames from their sources' EXIF focus
         steps, or None when the sources are not all known and readable."""
         import os
@@ -1234,10 +1234,7 @@ class RetouchDocument:
         if any(os.path.basename(path) != frame.name for path, frame in zip(paths, self.frames)):
             return None
         from core.focus_order import focus_near_end
-        try:
-            return focus_near_end(paths)
-        except Exception:
-            return None
+        return focus_near_end(paths, cancelled=cancelled)
 
     def auto_background(self, preset: str = "auto", clean: bool = True,
                         cancelled=None, progress=None, keep_soft_parts: bool = False,
@@ -1258,6 +1255,7 @@ class RetouchDocument:
         source files still being readable.
         """
         from core.background_fill import BackgroundFillCancelled
+        from core.focus_order import FocusProbeCancelled
         from core.registration import RegistrationCancelled   # heavy_job's cancel
         if self.stroke_active:
             return "busy"
@@ -1269,12 +1267,12 @@ class RetouchDocument:
         stacked = self.stacked_image
         if stacked is None or stacked.shape != self.working.shape:
             stacked = self.base
-        if near_end is _FROM_SOURCES:
-            near_end = self._focus_near_end()
         try:
+            if near_end is _FROM_SOURCES:
+                near_end = self._focus_near_end(cancelled)
             result = self._compute_background(stacked, preset, clean, keep_soft_parts,
                                               cancelled, progress, use_gpu, near_end)
-        except (BackgroundFillCancelled, RegistrationCancelled):
+        except (BackgroundFillCancelled, FocusProbeCancelled, RegistrationCancelled):
             return "cancelled"
         if progress is not None:
             progress(0.96, 'saving the retouch')

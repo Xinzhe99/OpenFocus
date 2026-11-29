@@ -24,6 +24,7 @@ import os
 import shutil
 import struct
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -41,6 +42,15 @@ class FocusPosition:
     distance_m: Optional[float] = None
 
 
+class FocusProbeCancelled(InterruptedError):
+    """The caller cancelled a focus metadata probe."""
+
+
+def _check_cancelled(cancelled):
+    if cancelled is not None and cancelled():
+        raise FocusProbeCancelled("Focus metadata probe cancelled")
+
+
 def _number(record: dict, *names: str) -> Optional[float]:
     for name in names:
         value = record.get(name)
@@ -48,7 +58,7 @@ def _number(record: dict, *names: str) -> Optional[float]:
             continue
         try:
             return float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return None
 
@@ -77,7 +87,7 @@ def read_om_system_focus(path: str) -> Optional[FocusPosition]:
     try:
         with open(path, "rb") as handle:
             data = handle.read(1024 * 1024)     # maker notes sit near the start
-    except OSError:
+    except (OSError, ValueError):
         return None
     marker = b"OM SYSTEM\0\0\0"
     base = data.find(marker)
@@ -108,7 +118,8 @@ def read_om_system_focus(path: str) -> Optional[FocusPosition]:
                          near_step=values.get(0x0304), infinity_step=values.get(0x0303))
 
 
-def _read_with_exiftool(paths: Sequence[str]) -> List[FocusPosition]:
+def _read_with_exiftool(paths: Sequence[str], *, cancelled=None) -> List[FocusPosition]:
+    _check_cancelled(cancelled)
     executable = shutil.which("exiftool") or shutil.which("exiftool.exe")
     if not executable:
         return []
@@ -116,16 +127,39 @@ def _read_with_exiftool(paths: Sequence[str]) -> List[FocusPosition]:
             "-FocusStepNear", "-FocusDistance", "-FocusDistance2", "-SubjectDistance",
             "--", *paths]
     try:
-        done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=60, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+            deadline = time.monotonic() + 60
+            try:
+                while True:
+                    _check_cancelled(cancelled)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, 60)
+                    try:
+                        stdout, _ = process.communicate(
+                            timeout=min(0.1, remaining) if cancelled is not None else remaining)
+                    except subprocess.TimeoutExpired:
+                        continue
+                    break
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+            _check_cancelled(cancelled)
+            if process.returncode != 0:
+                return []
+    except FocusProbeCancelled:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         _log.info("exiftool unavailable for focus ordering: %s", exc)
         return []
-    if done.returncode != 0:
-        return []
     try:
-        records = json.loads(done.stdout)
-    except ValueError:
+        records = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(records, list):
         return []
     key = lambda p: os.path.normcase(os.path.abspath(p))
     by_path = {key(r["SourceFile"]): r for r in records
@@ -135,14 +169,18 @@ def _read_with_exiftool(paths: Sequence[str]) -> List[FocusPosition]:
         record = by_path.get(key(path))
         if record is None:
             return []
+        step = _number(record, "FocusStepCount")
+        near_step = _number(record, "FocusStepNear")
+        infinity_step = _number(record, "FocusStepInfinity")
         distance = _number(record, "FocusDistance", "FocusDistance2", "SubjectDistance")
         if distance is not None and distance <= 0:
-            # Olympus writes 0 for infinity; elsewhere 0 can mean unknown.
-            distance = math.inf if _number(record, "FocusStepInfinity") is not None else None
+            # Olympus writes 0 for infinity. Elsewhere 0 can mean unknown.
+            distance = math.inf if infinity_step is not None else None
         positions.append(FocusPosition(
-            path=path, step=_number(record, "FocusStepCount"),
-            near_step=_number(record, "FocusStepNear"),
-            infinity_step=_number(record, "FocusStepInfinity"), distance_m=distance))
+            path=path, step=step if step is not None and math.isfinite(step) else None,
+            near_step=near_step if near_step is not None and math.isfinite(near_step) else None,
+            infinity_step=infinity_step if infinity_step is not None and math.isfinite(infinity_step) else None,
+            distance_m=distance))
     return positions
 
 
@@ -179,27 +217,45 @@ def _order(positions: Sequence[FocusPosition]) -> Tuple[Optional[List[str]], str
     return [p.path for p in ordered], ""
 
 
-def _positions(paths: Sequence[str]) -> List[FocusPosition]:
-    om = [read_om_system_focus(p) for p in paths]
-    if all(p is not None for p in om):
-        return om
-    found = _read_with_exiftool(paths)
-    return found if len(found) == len(paths) else []
+def _positions(paths, *, cancelled=None):
+    native = []
+    for path in paths:
+        _check_cancelled(cancelled)
+        native.append(read_om_system_focus(path))
+    _check_cancelled(cancelled)
+    if (all(p is not None and p.step is not None for p in native)
+            and _steps_descend_toward_far(native) is not None):
+        return native, "OM SYSTEM focus steps"
+
+    exif = _read_with_exiftool(paths, cancelled=cancelled)
+    if len(exif) != len(paths):
+        return [], None
+    # ExifTool can supply lens endpoints or distances for direction even
+    # when only the native reader found the focus-step counts.
+    merged = [FocusPosition(
+        path=p.path,
+        step=om.step if om is not None and om.step is not None else p.step,
+        near_step=om.near_step if om is not None and om.near_step is not None else p.near_step,
+        infinity_step=(om.infinity_step if om is not None and om.infinity_step is not None
+                       else p.infinity_step),
+        distance_m=p.distance_m,
+    ) for om, p in zip(native, exif)]
+    return merged, "EXIF focus steps (exiftool)"
 
 
-def focus_near_end(paths: Sequence[str]) -> Optional[int]:
-    """Which end of `paths`, in the given order, holds the nearest focus: 0,
-    len(paths) - 1, or None when EXIF focus steps cannot tell.
+def focus_near_end(paths: Sequence[str], *, cancelled=None) -> Optional[int]:
+    """Return the nearest-focus endpoint in the given frame order.
 
-    The frames need not be strictly ordered (an OM SYSTEM burst's mid-depth
-    first shot stays where it is): the steps only have to run clearly from
-    one end to the other (rank correlation with the position of at least
-    0.8 in size)."""
+    Both endpoints must be actual focus extrema. Interior shots may be out
+    of order when the rank trend is at least 80% as strong as a sorted stack
+    with the same ties. Return None if the metadata cannot establish this.
+    """
     paths = list(paths)
     count = len(paths)
-    if count < 2 or not all(paths):
+    _check_cancelled(cancelled)
+    if count < 2 or not all(paths) or len(set(paths)) != count:
         return None
-    positions = _positions(paths)
+    positions, _evidence = _positions(paths, cancelled=cancelled)
     if not positions or not all(p.step is not None for p in positions):
         return None
     if len({p.step for p in positions}) < 2:
@@ -219,22 +275,17 @@ def focus_near_end(paths: Sequence[str]) -> Optional[int]:
         for k in range(start, stop + 1):
             rank[order[k]] = (start + stop) / 2.0
         start = stop + 1
+    # Normalize against sorted ranks with these same ties. Even a stack
+    # with many repeated steps can give a clear, monotonic direction.
     mean = (count - 1) / 2.0
-    cov = sum((i - mean) * (rank[i] - mean) for i in range(count))
-    var_i = sum((i - mean) ** 2 for i in range(count))
-    var_r = sum((r - mean) ** 2 for r in rank)
-    if var_r == 0:
+    trend = sum((i - mean) * rank[i] for i in range(count))
+    ordered_trend = sum((i - mean) * rank[k] for i, k in enumerate(order))
+    if abs(trend) < 0.8 * ordered_trend:
         return None
-    correlation = cov / math.sqrt(var_i * var_r)
-    if abs(correlation) < 0.8:
+    near, far = (0, count - 1) if trend < 0 else (count - 1, 0)
+    if nearness[near] != nearness[order[-1]] or nearness[far] != nearness[order[0]]:
         return None
-    # Rank grows with nearness: a negative correlation puts the near end first.
-    end = 0 if correlation < 0 else count - 1
-    # The end frame itself must be (nearly) the nearest: callers compare
-    # against it, and a mid-depth first shot left in name order is not.
-    if rank[end] < count - 2:
-        return None
-    return end
+    return near
 
 
 def order_by_focus(paths: Sequence[str]) -> Tuple[List[str], Optional[str]]:
@@ -243,14 +294,9 @@ def order_by_focus(paths: Sequence[str]) -> Tuple[List[str], Optional[str]]:
     paths = list(paths)
     if len(paths) < 2:
         return paths, None
-    om = [read_om_system_focus(p) for p in paths]
-    if all(p is not None for p in om):
-        ordered, _why = _order(om)
+    positions, how = _positions(paths)
+    if positions:
+        ordered, _why = _order(positions)
         if ordered is not None:
-            return ordered, "OM SYSTEM focus steps"
-    found = _read_with_exiftool(paths)
-    if len(found) == len(paths):
-        ordered, _why = _order(found)
-        if ordered is not None:
-            return ordered, "EXIF focus steps (exiftool)"
+            return ordered, how
     return paths, None
