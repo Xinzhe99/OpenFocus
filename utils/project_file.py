@@ -22,7 +22,7 @@ from core.algorithms import (fusion_algorithms, registration_algorithms, get_fus
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
-from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE
+from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 
 PROJECT_SUFFIX = ".ofproj"
 FORMAT_VERSION = 4
@@ -69,7 +69,7 @@ def validate_template_settings(settings, *, old_parameters=False):
                    else TILE_BLOCK_MIN if key == "tile_block_size" else 1)
         if key in settings and (type(value) is not int or value < minimum):
             raise ValueError(f"invalid {key}")
-    if settings.get("tile_overlap", 0) >= settings.get("tile_block_size", 1024):
+    if settings.get("tile_overlap", 0) >= settings.get("tile_block_size", TILE_BLOCK_SIZE):
         raise ValueError("tile overlap must be smaller than the tile size")
     _normalize_algorithm_settings(settings, legacy=False, old_parameters=old_parameters)
     return settings
@@ -228,9 +228,9 @@ def _collect_state(window) -> Dict[str, Any]:
         "auto_defect_repair": bool(getattr(window, "auto_defect_repair", False)),
         "thread_count": getattr(window, "thread_count", 4),
         "tile_enabled": getattr(window, "tile_enabled", True),
-        "tile_block_size": getattr(window, "tile_block_size", 1024),
-        "tile_overlap": getattr(window, "tile_overlap", 256),
-        "tile_threshold": getattr(window, "tile_threshold", 2048),
+        "tile_block_size": getattr(window, "tile_block_size", TILE_BLOCK_SIZE),
+        "tile_overlap": getattr(window, "tile_overlap", TILE_OVERLAP),
+        "tile_threshold": getattr(window, "tile_threshold", TILE_THRESHOLD),
         "reg_downscale_width": getattr(window, "reg_downscale_width", None),
         "ai_batch_size": getattr(window, "ai_batch_size", 2),
         "quick_preview": getattr(window, "chk_quick_preview", None) is not None
@@ -772,13 +772,13 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
     except (TypeError, ValueError) as exc:
         return False, str(exc), {}
     _num("thread_count", int, 4)
-    _num("tile_block_size", int, 1024)
+    _num("tile_block_size", int, TILE_BLOCK_SIZE)
     if settings["tile_block_size"] < TILE_BLOCK_MIN:
         # Smaller tiles than Advanced Settings allows split a frame into
         # millions of tiles, and apply_project saves the value for later sessions.
         settings["tile_block_size"] = TILE_BLOCK_SIZE
-    _num("tile_overlap", int, 256)
-    _num("tile_threshold", int, 2048)
+    _num("tile_overlap", int, TILE_OVERLAP)
+    _num("tile_threshold", int, TILE_THRESHOLD)
     _num("reg_downscale_width", int, 1024)
     _num("ai_batch_size", int, 2)
     for key, default in (("scale_um_per_px_manual", 0.0), ("scale_bar_font_size", 0.0),
@@ -1203,9 +1203,9 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     # after-update restore overrode this machine's Advanced Settings value, and
     # persist_settings() then wrote it back. Templates apply it explicitly.
     window.tile_enabled = bool(settings.get("tile_enabled", True))
-    window.tile_block_size = int(settings.get("tile_block_size", 1024))
-    window.tile_overlap = int(settings.get("tile_overlap", 256))
-    window.tile_threshold = int(settings.get("tile_threshold", 2048))
+    window.tile_block_size = int(settings.get("tile_block_size", TILE_BLOCK_SIZE))
+    window.tile_overlap = int(settings.get("tile_overlap", TILE_OVERLAP))
+    window.tile_threshold = int(settings.get("tile_threshold", TILE_THRESHOLD))
     if settings.get("reg_downscale_width"):
         window.reg_downscale_width = int(settings["reg_downscale_width"])
     if settings.get("ai_batch_size"):

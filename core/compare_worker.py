@@ -6,6 +6,7 @@ adaptive algorithms can differ from a full-frame render. Native operations are
 allowed to finish when cancelled; their output is never published afterwards.
 """
 
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from threading import Event, Semaphore
@@ -14,7 +15,7 @@ import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 from core.resource_policy import heavy_job
 from core.registration import RegistrationCancelled
-from utils.logging_setup import frame_details, log_operation
+from utils.logging_setup import frame_details, get_logger, log_operation
 from utils.platform_utils import configure_native_worker_stack
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from core.frame_storage import store_frame, scratch_directory
@@ -39,17 +40,21 @@ class _CancellableWorker(QThread):
         return self._cancelled.is_set() or self.isInterruptionRequested()
 
 
-def align_frames(images, alignment, shared, should_cancel, reverse_registration=False):
+def align_frames(images, alignment, shared, should_cancel, reverse_registration=False, *, return_report=False):
     """Register a captured stack without writing files or reading live UI state."""
     from core.registration import ImageRegistration
     frames = list(images)
     if not frames:
         raise ValueError("The image stack is empty.")
     if should_cancel():
-        return None
+        return (None, None) if return_report else None
+    defect_repair = None
     if shared.get('auto_defect_repair', False):
         from utils.sensor_cleanup import repair_persistent_defects
-        frames = repair_persistent_defects(frames, should_cancel)
+        if return_report:
+            frames, defect_repair = repair_persistent_defects(frames, should_cancel, return_report=True)
+        else:
+            frames = repair_persistent_defects(frames, should_cancel)
     if reverse_registration:
         frames.reverse()
     from core.algorithms import alignment_steps, desktop_registration_parameters
@@ -74,7 +79,9 @@ def align_frames(images, alignment, shared, should_cancel, reverse_registration=
             should_cancel=should_cancel)
     if reverse_registration:
         frames = list(reversed(frames))
-    return None if should_cancel() else frames
+    if should_cancel():
+        return (None, None) if return_report else None
+    return (frames, defect_repair) if return_report else frames
 
 
 class AlignmentWorker(_CancellableWorker):
@@ -90,6 +97,7 @@ class AlignmentWorker(_CancellableWorker):
         self.alignment = alignment
         self.shared = deepcopy(shared)
         self.reverse_registration = reverse_registration
+        self.defect_repair = None
 
     def run(self):
         with log_operation("comparison_alignment", registration=self.alignment,
@@ -102,9 +110,9 @@ class AlignmentWorker(_CancellableWorker):
                 with heavy_job(self._should_cancel), scratch_directory():
                     # Returned descriptors outlive this QThread's native object.
                     # cancel() sets the event even before the thread starts.
-                    images = align_frames(self.images, self.alignment, self.shared,
-                                          self._cancelled.is_set,
-                                          reverse_registration=self.reverse_registration)
+                    images, self.defect_repair = align_frames(
+                        self.images, self.alignment, self.shared, self._cancelled.is_set,
+                        reverse_registration=self.reverse_registration, return_report=True)
                 if images is not None and not self._should_cancel():
                     self.ready.emit(images)
                 else:
@@ -192,7 +200,7 @@ class PreviewWorker(_CancellableWorker):
     progress = pyqtSignal(int, int, str)
 
     def __init__(self, images, methods, per_method, shared, region,
-                 roi_only=True, parent=None):
+                 roi_only=True, parent=None, *, defect_repair=None, aligned=False):
         super().__init__(parent)
         configure_native_worker_stack(self)
         self.images = images
@@ -204,7 +212,10 @@ class PreviewWorker(_CancellableWorker):
         self.region = tuple(region) if region is not None else None
         self.roi_only = bool(roi_only)
         self._materialized_images = None
+        self.rendered_depth = {}
+        self.aligned = aligned
         self.fusion_details = {}
+        self.defect_repair = defect_repair
 
     def _settings(self, method):
         own = self.per_method.get(method, {})
@@ -294,10 +305,50 @@ class PreviewWorker(_CancellableWorker):
         inputs, is_16bit = prepare_fusion_input(inputs, self._should_cancel)
         if self._should_cancel():
             return None
-        result = fusion.fuse(input_source=inputs, img_resize=None,
-                             should_cancel=self._should_cancel, **params)
+        observer = nullcontext()
+        validity = None
+        depth = None
+        if not self.roi_only:
+            from core.workers import _RENDER_DEPTH_METHODS
+
+            if method in _RENDER_DEPTH_METHODS:
+                from core.render_context import RenderAlignmentMask, store_rendered_focus
+                from core.source_frames import observe_resolved_frames
+
+                def capture(positions, scale):
+                    nonlocal depth
+                    try:
+                        stored = store_rendered_focus(positions, scale, (ch, cw),
+                                                      should_cancel=self._should_cancel)
+                    except (OSError, MemoryError):
+                        get_logger(__name__).warning('could not retain rendered focus positions', exc_info=True)
+                        return
+                    if stored is not None:
+                        index, valid_rect = stored
+                        index.flags.writeable = False
+                        depth = {
+                            'index': index, 'valid_rect': valid_rect, 'frame_count': len(inputs),
+                            'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
+                            'parameters': dict(constructor['fusion_parameters']),
+                            'method': method, 'roi_rect': None,
+                        }
+
+                params['focus_callback'] = capture
+                if self.aligned:
+                    validity = RenderAlignmentMask(inputs, None, self._should_cancel)
+                    observer = observe_resolved_frames(validity.capture)
+        with observer:
+            result = fusion.fuse(input_source=inputs, img_resize=None,
+                                 should_cancel=self._should_cancel, **params)
         if self._should_cancel():
             return None
+        if depth is not None and validity is not None:
+            mask, failed = validity.complete()
+            if failed:
+                get_logger(__name__).warning('could not retain aligned focus validity')
+                depth = None
+            else:
+                depth['valid_mask'] = mask
         if not isinstance(result, np.ndarray) or result.shape[:2] != (ch, cw):
             raise ValueError("Fusion returned an invalid comparison image size.")
         if self.shared.get('sharpen_output', False):
@@ -314,7 +365,10 @@ class PreviewWorker(_CancellableWorker):
             options = details.options + (('sharpen_output', sharpened),)
             if sharpened:
                 options += (('sharpen_strength', self.sharpen_strength),)
-            self.fusion_details[method] = replace(details, options=options)
+            self.fusion_details[method] = replace(details, options=options,
+                                                  defect_repair=self.defect_repair)
+        if depth is not None:
+            self.rendered_depth[method] = depth
         return result, bounds
 
     def run(self):
@@ -352,7 +406,7 @@ class PreviewWorker(_CancellableWorker):
                         return failed
                     if rendered is not None:
                         result, bounds = rendered
-                        from utils.logging_setup import image_result_details, get_logger
+                        from utils.logging_setup import image_result_details
                         get_logger(__name__).info(
                             'comparison final result method=%s bounds=%s pixels=%s',
                             method, bounds, image_result_details(result))

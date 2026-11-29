@@ -1052,6 +1052,27 @@ def test_context_menu_catalog_and_trigger(server, control_window):
     menu.hide()
 
 
+def test_context_menu_can_open_submenu_then_trigger_leaf(server, control_window):
+    from PyQt6.QtWidgets import QMenu
+
+    menu = QMenu(control_window)
+    exports = menu.addMenu('Export')
+    hit = []
+    exports.addAction('Depth PNG', lambda: hit.append(True))
+    menu.popup(control_window.mapToGlobal(control_window.rect().center()))
+    try:
+        assert wait_until(menu.isVisible)
+        root_action, = call(server, 'ui.menu')['result']['actions']
+        assert root_action['submenu'] and root_action['text'] == 'Export'
+        assert call(server, 'ui.menu', index=root_action['index'])['result']['opened'] == 'Export'
+        assert wait_until(exports.isVisible)
+        assert call(server, 'ui.menu', action='Depth PNG')['result']['scheduled']
+        assert wait_until(lambda: hit == [True])
+    finally:
+        menu.close()
+        menu.deleteLater()
+
+
 def test_color_dialog_command(server, control_window):
     from PyQt6.QtGui import QColor
     from PyQt6.QtWidgets import QColorDialog

@@ -54,7 +54,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
         item = w.combo_align.model().item(w.combo_align.findData(spec.id))
         assert item.isEnabled() == (spec.id in ('none', 'ecc'))
     assert not w.ui_objs['mosaic_title'].isEnabled()
-    assert not w.ui_objs['menu_dust_map'].isEnabled()
+    assert all(trans.t('menu_dust_map') not in a.text() for a in w.ui_objs['menu_tools'].actions())
 
     w._stackmff_available = True
     dialog = AdvancedSettingsDialog(w)
@@ -65,7 +65,6 @@ def test_experimental_default_toggle_and_stable_fallback(window):
         item = w.combo_fusion.model().item(w.combo_fusion.findData(method))
         assert item.isEnabled()
     assert not w.ui_objs['mosaic_title'].isEnabled()
-    assert not w.ui_objs['menu_dust_map'].isEnabled()
     w.set_fusion_method('stackmffv4')
     w.set_alignment_method('openfocus')
     assert w.current_fusion_method() == 'stackmffv4'
@@ -81,7 +80,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     assert w._preferred_alignment_method == 'ecc'
     assert w.btn_render.isEnabled()
     assert not w.ui_objs['mosaic_title'].isEnabled()
-    assert not w.ui_objs['menu_dust_map'].isEnabled()
+    assert 'menu_dust_map' not in w.ui_objs
     with pytest.raises(ValueError) as error:
         w.set_alignment_method('openfocus')
     assert str(error.value) == trans.t('experimental_locked_hint')
@@ -161,13 +160,12 @@ def test_recipe_template_restores_locked_fusion_selection(window, tmp_path):
     assert not w.experimental_features and not w.btn_render.isEnabled()
 
 
-@pytest.mark.parametrize('key', ['mosaic_title', 'menu_dust_map'])
-def test_clicking_locked_tool_shows_guidance(window, qapp, key):
+def test_clicking_locked_tool_shows_guidance(window, qapp):
     from locales import trans
 
     w, _settings = window
     menu = w.ui_objs['menu_tools']
-    action = w.ui_objs[key]
+    action = w.ui_objs['mosaic_title']
     menu.popup(w.mapToGlobal(w.rect().center()))
     qapp.processEvents()
     QToolTip.hideText()

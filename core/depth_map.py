@@ -12,6 +12,7 @@ from typing import Callable, List, Optional, Sequence
 import cv2
 import numpy as np
 
+from constants import TILE_BLOCK_SIZE, TILE_OVERLAP
 from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import create_frame, store_frame, scratch_directory
 
@@ -349,9 +350,8 @@ def _neural_depth_tiles(images, tile_size):
     if ((max(h, w) + 63) // 64) * 64 <= ((tile_size + 63) // 64) * 64:
         return 0, [(0, 0, w, h)]
     from core.multi_focus_fusion import _ai_effective_tiling, _effective_tile_overlap
-    overlap = 256
-    block, _batch, coords = _ai_effective_tiling(len(images), tile_size, h, w, overlap, 1)
-    return _effective_tile_overlap(overlap, block), coords
+    block, _batch, coords = _ai_effective_tiling(len(images), tile_size, h, w, TILE_OVERLAP, 1)
+    return _effective_tile_overlap(TILE_OVERLAP, block), coords
 
 
 def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *, linear_layers=False):
@@ -363,7 +363,7 @@ def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *, lin
 
     h, w = images[0].shape[:2]
     channels = images[0].shape[2] if images[0].ndim == 3 else 1
-    requested = max(h, w) if len(images) * h * w <= _NEURAL_WHOLE_FRAME_PIXELS else 1024
+    requested = max(h, w) if len(images) * h * w <= _NEURAL_WHOLE_FRAME_PIXELS else TILE_BLOCK_SIZE
     estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
     tile_size, plan = plan_neural_tiles(
         len(images), h, w, channels, requested, resolve_job_device(use_gpu),
@@ -403,7 +403,7 @@ def _measure_stackmffv2(images, progress, should_cancel,
         model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
     n = len(images)
     tile_size = getattr(execution_plan, 'tile_size', None)
-    overlap = min(256, tile_size // 2) if tile_size is not None else 0
+    overlap = min(TILE_OVERLAP, tile_size // 2) if tile_size is not None else 0
     result = depth_positions(
         images, model_path, use_gpu,
         should_cancel=should_cancel, execution_plan=execution_plan,

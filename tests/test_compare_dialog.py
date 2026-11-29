@@ -1567,17 +1567,25 @@ def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(
         host.deleteLater()
 
 
-def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, monkeypatch):
+@pytest.mark.parametrize('method', ['dct', 'openfocus_b'])
+def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, monkeypatch, method):
     import numpy as np
     from PyQt6.QtCore import QEvent
     from PyQt6.QtGui import QKeyEvent
+    from core.algorithms import resolve_fusion_parameters
+    from core.render_context import RenderedDepth
 
-    host = _make_workspace_host(qapp, alignment='none', fusion_method='dct')
+    host = _make_workspace_host(qapp, alignment='none', fusion_method=method)
     expected = np.full((160, 560, 3), 210, dtype=np.uint8)
     saved = _add_workspace_fusion(
-        host, 'dct', 'Workspace dct', expected, alignment_options=(),
+        host, method, f'Workspace {method}', expected, alignment_options=(),
     )
     saved.context.parameters['exposure_reference_index'] = 0
+    if method == 'openfocus_b':
+        index = np.full(expected.shape[:2], 0.25, dtype=np.float32)
+        index.flags.writeable = False
+        saved.context.rendered_depth = RenderedDepth(
+            index, (0, 0, 560, 160), False, resolve_fusion_parameters(method))
     records = []
     host.output_manager.publish_compare_output = records.append
 
@@ -1586,25 +1594,25 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
         dialog.show()
         dialog.view_combo.setCurrentIndex(dialog.view_combo.findData("full"))
         dialog.run_comparison()
-        _until(qapp, lambda: _finished(dialog) and dialog._canvases['dct'].can_show_full())
-        canvas = dialog._canvases['dct']
+        _until(qapp, lambda: _finished(dialog) and dialog._canvases[method].can_show_full())
+        canvas = dialog._canvases[method]
         dialog.eventFilter(canvas, QKeyEvent(
             QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
-        assert dialog._selected_method == 'dct'
+        assert dialog._selected_method == method
         assert dialog.btn_adopt_output.isEnabled()
 
         # Switching to ROI mode clears full-frame adopt eligibility until returning to Full.
         dialog.ref_canvas.set_magnification(4)
         dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(True))
-        _until(qapp, lambda: _finished(dialog) and dialog._canvases['dct'].has_region())
+        _until(qapp, lambda: _finished(dialog) and dialog._canvases[method].has_region())
         assert not dialog.btn_adopt_output.isEnabled()
 
         dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(False))
         assert dialog.btn_adopt_output.isEnabled()
         dialog.view_combo.setCurrentIndex(dialog.view_combo.findData("full"))
-        _until(qapp, lambda: _finished(dialog) and dialog._canvases['dct'].can_show_full())
-        if dialog._selected_method != 'dct':
-            dialog._select_method('dct')
+        _until(qapp, lambda: _finished(dialog) and dialog._canvases[method].can_show_full())
+        if dialog._selected_method != method:
+            dialog._select_method(method)
         else:
             dialog._update_adopt_actions()
         assert dialog.btn_adopt_output.isEnabled()
@@ -1612,6 +1620,12 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
         dialog._adopt_output()
         assert len(records) == 1
         np.testing.assert_array_equal(records[0].image, expected)
+        retained = records[0].context.rendered_depth
+        if method == 'openfocus_b':
+            assert retained.index is saved.context.rendered_depth.index
+            assert retained.parameters == saved.context.rendered_depth.parameters
+        else:
+            assert retained is None
     finally:
         if not sip.isdeleted(dialog):
             dialog.reject()

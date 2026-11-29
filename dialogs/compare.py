@@ -104,6 +104,7 @@ class CompareDialog(QDialog):
         self._total_frames = len(getattr(window_main, "raw_images", None) or [])
         self._frames = self._raw_frames
         self._aligned_frames = None
+        self._defect_repair = None
         self._reverse_registration = False
         self._epoch = 0
         self._revision = 0
@@ -695,6 +696,7 @@ class CompareDialog(QDialog):
     def _invalidate_alignment(self):
         self._epoch += 1
         self._aligned_frames = None
+        self._defect_repair = None
         self._frames = self._raw_frames
         self._reused_full.clear()
         self._clear_compare_results()
@@ -1175,12 +1177,13 @@ class CompareDialog(QDialog):
                     self._parameter_panels[method].set_parameters(
                         get_fusion(method).parameters, params)
             previous = self._results.get(method)
+            details = getattr(record, 'fusion_details', None) or context.fusion_details
             entry = {
                 'key': self._result_key(method), 'image': image, 'bounds': bounds,
                 'full': not roi, 'record': record,
                 'display': (previous.get('display') if previous and previous.get('record') is record
                             else None),
-                'fusion_details': getattr(record, 'fusion_details', None),
+                'fusion_details': details,
             }
             self._results[method] = entry
             if not roi:
@@ -1194,8 +1197,11 @@ class CompareDialog(QDialog):
             pending.remove(method)
             matched += 1
             if adopt_grid and aligned_grid:
-                self._aligned_frames = [frame.image for frame in context.frames]
-                self._frames = self._aligned_frames
+                defect_repair = getattr(details, 'defect_repair', None)
+                if not self._shared['auto_defect_repair'] or defect_repair is not None:
+                    self._aligned_frames = [frame.image for frame in context.frames]
+                    self._frames = self._aligned_frames
+                    self._defect_repair = defect_repair
             if not pending:
                 break
         return matched
@@ -1528,7 +1534,9 @@ class CompareDialog(QDialog):
                 return
         self._active_keys = {method: self._result_key(method) for method in pending}
         worker = PreviewWorker(self._aligned_frames, pending, self._method_params,
-                               self._shared, region, bool(self.mode_combo.currentData()), self)
+                               self._shared, region, bool(self.mode_combo.currentData()), self,
+                               defect_repair=self._defect_repair,
+                               aligned=self.align_combo.currentData() != 'none')
         worker.result_ready.connect(self._preview_ready)
         worker.method_failed.connect(self._preview_failed)
         worker.progress.connect(self._progress_changed)
@@ -1557,6 +1565,7 @@ class CompareDialog(QDialog):
         if not self._current_worker():
             return
         self._aligned_frames = list(frames)
+        self._defect_repair = self._worker.defect_repair
         self._frames = self._aligned_frames
         self._show_frame(self._ref_index)
         self._refresh_panes()
@@ -1699,8 +1708,21 @@ class CompareDialog(QDialog):
             from controllers.output_manager import OutputRecord
             label = f"{_method_label(method)} · {trans.t('compare_output_suffix')}"
             alignment = self.align_combo.currentData()
+            frames = self._aligned_frames or self._raw_frames
+            depth = entry.get('rendered_depth')
+            reused = entry.get('record')
+            if reused is not None and reused.context.rendered_depth is not None:
+                source = reused.context
+                retained = source.rendered_depth
+                frames = [frame.image for frame in source.frames]
+                depth = {
+                    'index': retained.index, 'valid_rect': retained.valid_rect,
+                    'valid_mask': retained.valid_mask, 'reverse_order': retained.reverse_order,
+                    'parameters': retained.parameters, 'frame_count': len(source.frames),
+                    'method': source.algorithm, 'roi_rect': source.roi_rect,
+                }
             context = build_render_context(
-                self._aligned_frames or self._raw_frames, image,
+                frames, image,
                 filenames=self._source_names, algorithm=method,
                 alignment_options=alignment_steps(alignment),
                 aligned=alignment != "none", source_indices=self._source_indices,
@@ -1711,6 +1733,7 @@ class CompareDialog(QDialog):
                     **self._shared['method_options'][method],
                     'fusion_parameters': self._method_params[method]},
                 fusion_details=entry.get('fusion_details'),
+                rendered_depth=depth,
                 **self._calibration)
             record = OutputRecord.create(
                 image, label, context=context, kind="compare", exported=False,
@@ -1739,7 +1762,8 @@ class CompareDialog(QDialog):
         same_fusion = previous is not None and previous['key'][:-1] == key[:-1]
         entry = {'key': key, 'image': image, 'bounds': tuple(bounds),
                  'full': is_full, 'display': previous.get('display') if same_fusion else None,
-                 'fusion_details': self._worker.fusion_details.get(method)}
+                 'fusion_details': self._worker.fusion_details.get(method),
+                 'rendered_depth': self._worker.rendered_depth.get(method) if is_full else None}
         self._results[method] = entry
         if is_full:
             self._full_results[method] = entry
@@ -1943,6 +1967,7 @@ class CompareDialog(QDialog):
         with QSignalBlocker(self.ref_canvas):
             self.ref_canvas.set_pixmap(None)
         self._aligned_frames = None
+        self._defect_repair = None
         self._frames = []
         self._raw_frames = []
         self._workspace_outputs.clear()

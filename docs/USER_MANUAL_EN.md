@@ -200,12 +200,18 @@ The right panel contains all configuration options organized vertically:
 
 The top menu bar provides access to all functions:
 
-- **File**: import/export operations, projects, processing templates and the recent-files list
-- **Edit**: Undo/redo, reset the current stack, image transformations and retouching
-- **Tools**: Image stitching, batch processing and conversion, method comparison, depth map, flat-field correction, scale bar, watermark and labels
-- **Settings** offers Advanced Settings, GPU acceleration, theme, font size, and language.
-- **Help**: Report a Problem, Contact Us, Support Us, and check for updates. Contact Us shows the published contact details, GitHub and Discord links, and QR codes for Discord and WeChat. Support Us loads the current Alipay and PayPal codes. Reopen either dialog to fetch updates.
+- **File** groups import, projects, processing templates, result exports, stack exports, and closing commands.
+- **Edit** groups undo and redo, stack transforms, retouching, and reset.
+- **Tools** groups batch processing and queues, preview and analysis, image tools, and overlays.
+- **Settings** groups processing and color, acceleration, appearance and language, and restoring defaults.
+- **Help** groups account access, learning, feedback and contact, and version information.
+  Contact Us shows the published contact details and community links. Support Us loads the current payment codes.
 - **Extensions (In development)** is visible and disabled.
+
+Right-click a result and open **Export** to save a copy, export a layered PSD, or export a contrast map.
+Results with automatic repair data can export a defect map in source coordinates. Results with stored depth
+can export a color PNG or a 32-bit floating-point TIFF of the original normalized focus positions.
+The TIFF stores positions from 0 to 1 in processing order and uses NaN for invalid pixels.
 
 **Tools → Stitch Images… (In development)** is currently unavailable. The following describes the workspace under development.
 
@@ -1440,7 +1446,7 @@ Automatic update downloads run while idle and never install automatically. A com
 
 On Windows, the updater builds a separate candidate and moves the portable marker and `OpenFocusData` during the switch. If the switch fails it restores the old installation; if rollback cannot finish, the backup is kept and the app does not restart automatically. A permission prompt may appear once. Cancelling extraction discards incomplete staging and is checked between 256 KiB reads and writes; a blocked disk or network operation can delay it.
 
-**Dust Map (In development)** and white-field correction in Batch Processing and the command line are currently unavailable.
+Flat-field correction requires a white reference image and is currently unavailable for new corrections. Older projects can replay their recorded correction when the original reference is available.
 
 Sensor cleanup is optional and runs on the original sensor-coordinate frames
 before registration. In the desktop application it lives in **Settings →
@@ -2056,8 +2062,8 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--cpu` | Force CPU even if a GPU is available |
 | `--downscale` | Registration feature-detection downscale width |
 | `--tile-enabled` / `--no-tile-enabled` | Enable tiled fusion when needed (default: on) |
-| `--tile-size` | Tile block size for large images (default: automatic) |
-| `--tile-overlap` | Tile overlap in pixels (default: automatic) |
+| `--tile-size` | Requested tile edge in pixels (default 1024). Neural fusion can use a smaller tile under memory pressure. |
+| `--tile-overlap` | Requested tile overlap in pixels (default 128) |
 | `--tile-threshold` | Minimum image size that triggers tiling (default: automatic) |
 | `--group-size` | Fuse a folder in groups of this many frames; `0` disables grouping (default). Folders only; no `--depth-map`, RAW/alpha/multipage input, or non-default OpenFocus reference frame |
 | `--group-overlap` | Frames shared by consecutive groups; default `0`, at most group size minus 2 |

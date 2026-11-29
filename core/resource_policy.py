@@ -879,10 +879,12 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
         raise ValueError('Source workspace and resident output sizes must be nonnegative')
     if output_bytes is not None and output_bytes < 0:
         raise ValueError('Output workspace size must be nonnegative')
+    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN
+
     live = snapshot is None
     snapshot = snapshot or probe_resources(device_kind)
     maximum = max(1, min(int(block_size), height, width))
-    minimum = min(maximum, 64)
+    minimum = min(maximum, ATTENTION_PAD_ALIGN)
     source_bytes = source_cache_bytes + source_resolution_bytes
     if not source_resolution_bytes and directory:
         # Legacy directories lack descriptor geometry/decoder information.
@@ -909,14 +911,23 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             device_snapshot = probe_resources(kind) if live and not same_device else snapshot
             expected_kind = requested if same_device else kind
             if device_snapshot.device_kind.upper() != expected_kind or not device_snapshot.vram_known:
+                log_debug('neural_tile_device_skipped', device=kind,
+                          probed_device=device_snapshot.device_kind,
+                          free_vram_bytes=device_snapshot.free_vram,
+                          total_vram_bytes=device_snapshot.total_vram)
                 continue
             device_budget = vram_budget(device_snapshot)
         elif kind == 'CPU' or kind in UNIFIED_MEMORY_KINDS:
             device_budget = 0
         else:
             continue
+        # Try the exact request first. A smaller tile is sized on the model's
+        # padding grid so it uses the space already paid for by inference.
+        # The working-set estimate increases with the size for each device.
+        first = 1 if best is None else best[0] // ATTENTION_PAD_ALIGN + 1
+        last = (maximum - 1) // ATTENTION_PAD_ALIGN
         block = maximum
-        while best is None or block > best[0]:
+        while True:
             required, device_required = neural_tile_bytes(
                 frames, height, width, channels, block, kind, estimate_inference,
                 source_bytes, output_bytes=output_bytes, streamed_crops=streamed_crops)
@@ -924,14 +935,19 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             ram_fits = ceiling > 0 and required <= ceiling
             if ram_fits and device_fits:
                 best = block, kind, required, device_required if dedicated else 0, device_budget
+                if block == maximum:
+                    break
+                first = block // ATTENTION_PAD_ALIGN + 1
+            else:
+                log_debug('neural_tile_rejected', block=block, device=kind,
+                          required_bytes=required, ram_ceiling=ceiling, ram_fits=ram_fits,
+                          required_vram_bytes=device_required if dedicated else 0,
+                          vram_budget=device_budget, vram_fits=device_fits)
+                if block != maximum:
+                    last = block // ATTENTION_PAD_ALIGN - 1
+            if first > last:
                 break
-            log_debug('neural_tile_rejected', block=block, device=kind,
-                      required_bytes=required, ram_ceiling=ceiling, ram_fits=ram_fits,
-                      required_vram_bytes=device_required if dedicated else 0,
-                      vram_budget=device_budget, vram_fits=device_fits)
-            if block <= minimum:
-                break
-            block = max(minimum, block // 2)
+            block = ((first + last) // 2) * ATTENTION_PAD_ALIGN
         if best is not None and best[0] == maximum:
             break
     if best is not None:

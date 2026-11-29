@@ -56,7 +56,11 @@ def test_repairs_matching_polarity_at_edges_and_excludes_clusters(monkeypatch, l
     color[0, 1, :3] = (20001, 21001, 20004)
     color[0, 16, 3] = 65535  # Alpha cannot create a repair site.
     frames = [gray, color]
-    corrected = repair_persistent_defects(frames)
+    corrected, report = repair_persistent_defects(frames, return_report=True)
+    assert (report.width, report.height, report.count) == (shape[1], shape[0], 1)
+    image = sensor_cleanup.visualize_defect_map(report)
+    assert image.shape == shape and image.dtype == np.uint8
+    np.testing.assert_array_equal(np.argwhere(image == 255), [[0, 0]])
 
     for frame, descriptor in zip(frames, corrected):
         expected = frame.copy()

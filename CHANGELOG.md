@@ -11,8 +11,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the active reference, and projects save an explicit selection.
 - Render Settings offers optional per-channel RGB balancing and automatic
   repair of persistent isolated hot and dead pixels before alignment.
+- Fusion results show the automatic defect repair state and repaired site count.
+  Export a defect map for an individual result from its context menu. The PNG
+  uses the source stack's pixel coordinates before alignment.
+- Export stored depth from a fusion result as a color PNG or a 32-bit float TIFF
+  that preserves normalized focus positions and marks invalid pixels with NaN.
 
 ### Changed
+- Nest RGB balancing under exposure matching and disable it when matching is
+  off. Both modes use the reference selected in the source stack. The source
+  preview marks the reference with a translucent label that adapts to the image.
 - Reduce preprocessing time and memory for RGB exposure balancing. Accumulate
   channel means without converting full row strips to float32, and normalize
   directly into the destination frame.
@@ -23,6 +31,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the restored local account session without a sign-in dialog. Probe OpenCL
   for the selected fusion method and defer neural accelerator initialization
   until a neural method or the GPU settings need it.
+- Group the desktop menus by task and place result exports in an Export submenu.
+  Remove the unavailable flat-field entry from Tools.
+- Default fusion overlap to 128 pixels and retain the 1024-pixel requested tile.
+  Under memory pressure neural fusion searches the model's aligned tile sizes
+  for the largest tile that fits.
+
+### Fixed
+- Match illustrated help text and diagrams to the owning window's theme.
+- Close the workspace without importing unopened tools or waiting on the UI
+  thread for an idle render child to exit.
 
 ## [2.1.0] - 2026-11-29
 

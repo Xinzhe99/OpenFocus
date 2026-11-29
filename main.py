@@ -581,6 +581,7 @@ class OpenFocus(QMainWindow):
         
         # ROI模式相关属性
         self.roi_aligned_images = []  # 存储ROI模式下对齐的图像栈
+        self.roi_defect_repair = None
         self.roi_alignment_worker = None  # ROI配准工作线程
         self.roi_mode_active = False  # ROI模式是否激活
         self.roi_aligned_raw_count = 0  # 记录对齐时原始图像的数量，用于判断是否可以复用
@@ -2457,6 +2458,9 @@ class OpenFocus(QMainWindow):
             widget.blockSignals(True)
             widget.setChecked(self.brightness_option_for(option, method))
             widget.blockSignals(False)
+        dialog = getattr(self, '_render_settings_dialog', None)
+        if dialog is not None:
+            dialog.sync_exposure_options()
         self.source_manager.refresh_exposure_reference_badge()
 
     def set_base_correct(self, enabled: bool) -> None:
@@ -4578,6 +4582,7 @@ class OpenFocus(QMainWindow):
                 self.lbl_result_img.setText(trans.t("result_hint"))
             # 清理ROI对齐图像
             self.roi_aligned_images = []
+            self.roi_defect_repair = None
 
     def _on_roi_alignment_finished(self, aligned_images, alignment_time):
         """ROI配准完成的回调"""
@@ -4601,6 +4606,7 @@ class OpenFocus(QMainWindow):
 
         self.roi_aligned_images = aligned_images
         self.roi_registration_details = getattr(self.roi_alignment_worker, 'registration_details', None)
+        self.roi_defect_repair = getattr(self.roi_alignment_worker, 'defect_repair', None)
         self.roi_aligned_raw_count = snapshot_count  # 对齐时快照的帧数
         self.roi_source_revision = context_now[0]
         self.roi_reg_downscale_width = self.reg_downscale_width
@@ -5605,12 +5611,20 @@ class OpenFocus(QMainWindow):
                         break
             finally:
                 self._close_confirmation_active = False
+
+        def opened_dialogs(module_name, class_name):
+            dialog_type = getattr(sys.modules.get(f'dialogs.{module_name}'), class_name, None)
+            return self.findChildren(dialog_type) if dialog_type is not None else ()
+
+        if not getattr(self, '_shutting_down', False):
+            render_process = sys.modules.get('core.render_process')
+            if render_process is not None:
+                render_process.shutdown_persistent_worker(background=True)
         self._shutting_down = True
         tour = getattr(self, "_onboarding_tour", None)
         if tour is not None:
             tour.stop()
-        from dialogs.welcome import WelcomeDialog
-        for dialog in self.findChildren(WelcomeDialog):
+        for dialog in opened_dialogs('welcome', 'WelcomeDialog'):
             if dialog.isVisible():
                 dialog.reject()
         self._cancel_depth_warmup()
@@ -5627,27 +5641,25 @@ class OpenFocus(QMainWindow):
         # A Python reference to a QThread cannot protect it from destruction
         # with its QObject parent. Retry the authorized close on the GUI loop
         # instead of waiting here or orphaning a dialog-owned worker.
-        from dialogs.account import AccountDialog, cancel_account_jobs
-        from dialogs.retouch import RetouchDialog, _SHARPNESS_WORKERS
-        shutdown_running = cancel_account_jobs(self)
+        account_dialog = sys.modules.get('dialogs.account')
+        shutdown_running = account_dialog is not None and account_dialog.cancel_account_jobs(self)
         gallery = getattr(self, 'gallery_controller', None)
         if gallery is not None:
             shutdown_running = gallery.publication_in_progress or shutdown_running
         accelerator = getattr(self, 'accelerator_banner', None)
         if accelerator is not None:
             shutdown_running = accelerator.shutdown_running() or shutdown_running
-        from ui.sensor_cleanup import cancel_sensor_inspections
-        shutdown_running = cancel_sensor_inspections(self) or shutdown_running
-        from dialogs.batch_converter import BatchConverterDialog
-        from dialogs.compare import CompareDialog
-        from dialogs.live_preview import LivePreviewDialog
-        from dialogs.scalebar import ScaleBarDialog
-        from dialogs.watch_folder import WatchFolderDialog
-        from dialogs.watermark import WatermarkDialog
-        for dialog_type in (ScaleBarDialog, WatermarkDialog, CompareDialog, WatchFolderDialog, LivePreviewDialog):
-            for dialog in self.findChildren(dialog_type):
+        sensor_cleanup = sys.modules.get('ui.sensor_cleanup')
+        if sensor_cleanup is not None:
+            shutdown_running = sensor_cleanup.cancel_sensor_inspections(self) or shutdown_running
+        for module_name, class_name in (('scalebar', 'ScaleBarDialog'),
+                                        ('watermark', 'WatermarkDialog'),
+                                        ('compare', 'CompareDialog'),
+                                        ('watch_folder', 'WatchFolderDialog'),
+                                        ('live_preview', 'LivePreviewDialog')):
+            for dialog in opened_dialogs(module_name, class_name):
                 shutdown_running = dialog.shutdown_running() or shutdown_running
-        for dialog in self.findChildren(BatchConverterDialog):
+        for dialog in opened_dialogs('batch_converter', 'BatchConverterDialog'):
             if not dialog.close():
                 shutdown_running = True
         loader = getattr(self, '_standalone_retouch_load_dialog', None)
@@ -5655,6 +5667,15 @@ class OpenFocus(QMainWindow):
             loader.reject()
             shutdown_running = True
         self.render_manager._closing = True
+        render_worker = getattr(self.render_manager, 'worker', None)
+        if render_worker is not None and render_worker.isRunning():
+            render_worker.cancel()
+            shutdown_running = True
+        batch_manager = getattr(self, 'batch_manager', None)
+        batch_thread = getattr(batch_manager, '_thread', None)
+        if batch_thread is not None and batch_thread.isRunning():
+            batch_manager._teardown_worker()
+            shutdown_running = True
         context_worker = getattr(self.render_manager, 'context_worker', None)
         if context_worker is not None:
             context_worker.cancel()
@@ -5663,7 +5684,7 @@ class OpenFocus(QMainWindow):
             if worker.isRunning():
                 worker.cancel()
             shutdown_running = True
-        for dialog in self.findChildren(RetouchDialog):
+        for dialog in opened_dialogs('retouch', 'RetouchDialog'):
             dialog.setEnabled(False)
             dialog_busy = False
             for name in ("_edit_dialog", "_checkpoint_dialog"):
@@ -5683,7 +5704,8 @@ class OpenFocus(QMainWindow):
                 dialog_busy = not dialog.close()
             shutdown_running = shutdown_running or dialog_busy
         # Include detail-map workers detached by an already closed workspace.
-        for worker in tuple(_SHARPNESS_WORKERS):
+        retouch = sys.modules.get('dialogs.retouch')
+        for worker in tuple(getattr(retouch, '_SHARPNESS_WORKERS', ())):
             if worker.isRunning():
                 worker.requestInterruption()
                 shutdown_running = True
@@ -5694,10 +5716,10 @@ class OpenFocus(QMainWindow):
                     worker.next_request = None
                 worker.request_cancel()
                 shutdown_running = worker.isRunning() or shutdown_running
-        from dialogs.roi import ROIRenderOptionsDialog, _ROI_PREVIEW_WORKERS
-        for dialog in self.findChildren(ROIRenderOptionsDialog):
+        for dialog in opened_dialogs('roi', 'ROIRenderOptionsDialog'):
             dialog._cancel_previews()
-        for worker in tuple(_ROI_PREVIEW_WORKERS):
+        roi = sys.modules.get('dialogs.roi')
+        for worker in tuple(getattr(roi, '_ROI_PREVIEW_WORKERS', ())):
             worker.request_cancel()
             shutdown_running = worker.isRunning() or shutdown_running
         output_manager = getattr(self, 'output_manager', None)
@@ -5778,20 +5800,14 @@ class OpenFocus(QMainWindow):
             manager.shutdown()
         _shutdown_worker(getattr(self, '_update_download_worker', None))
         try:
-            from dialogs.depthmap import _ORPHAN_WORKERS
-            for orphan in list(_ORPHAN_WORKERS):
+            depth_dialog = sys.modules.get('dialogs.depthmap')
+            for orphan in tuple(getattr(depth_dialog, '_ORPHAN_WORKERS', ())):
                 orphan.cancel()
                 _shutdown_worker(orphan)
         except Exception:
             pass
 
-        # Stop render worker if running
-        if hasattr(self, 'render_manager'):
-            _shutdown_worker(self.render_manager.worker)
-            self.render_manager.worker = None
-        render_process = sys.modules.get('core.render_process')
-        if render_process is not None:
-            render_process.shutdown_persistent_worker()
+        self.render_manager.worker = None
 
         # Stop GIF saver worker if running (no cancel support; wait briefly)
         if hasattr(self, 'export_manager'):
@@ -5800,14 +5816,8 @@ class OpenFocus(QMainWindow):
         if hasattr(self, 'output_manager'):
             _shutdown_worker(getattr(self.output_manager, 'linear_dng_worker', None))
 
-        # Stop batch worker if running
-        if hasattr(self, 'batch_manager') and self.batch_manager._thread is not None:
-            if self.batch_manager._worker:
-                self.batch_manager._worker.cancel()
-            if self.batch_manager._thread.isRunning():
-                self.batch_manager._thread.quit()
-                self.batch_manager._thread.wait(5000)
-            self.batch_manager._teardown_worker()
+        if batch_manager is not None and batch_manager._thread is not None:
+            batch_manager._teardown_worker()
 
         # Stop status update timer
         if hasattr(self, 'status_timer') and self.status_timer.isActive():
@@ -5824,7 +5834,7 @@ class OpenFocus(QMainWindow):
             start_shutdown_reports(self)
         except Exception:
             get_logger(__name__).exception('Could not start error reporting')
-        for dialog in self.findChildren(AccountDialog):
+        for dialog in opened_dialogs('account', 'AccountDialog'):
             dialog.reject()
         if getattr(self, '_context_help_manager', None) is not None:
             self._context_help_manager.uninstall()

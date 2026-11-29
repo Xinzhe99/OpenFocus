@@ -37,7 +37,7 @@ from core.frame_storage import scratch_directory
 from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion,
                              get_registration, resolve_fusion_parameters,
                              resolve_registration_parameters, alignment_steps)
-from constants import CLI_SUBCOMMANDS, app_display_version
+from constants import CLI_SUBCOMMANDS, TILE_BLOCK_SIZE, TILE_OVERLAP, app_display_version
 from utils.logging_setup import (setup_logging, log_session_start, log_operation,
                                  log_action, get_logger, frame_details)
 
@@ -177,11 +177,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--downscale", type=int, default=None,
                         help="Registration feature-detection downscale width")
     parser.add_argument("--tile-size", type=int, default=None,
-                        help="Tile block size for large images (default: auto)")
+                        help=f"Requested tile block size for large images (default: {TILE_BLOCK_SIZE})")
     parser.add_argument("--tile-enabled", action=argparse.BooleanOptionalAction, default=True,
                         help="Enable tiled fusion when needed (default: on)")
     parser.add_argument("--tile-overlap", type=int, default=None,
-                        help="Tile overlap in pixels (default: automatic)")
+                        help=f"Requested tile overlap in pixels (default: {TILE_OVERLAP})")
     parser.add_argument("--tile-threshold", type=int, default=None,
                         help="Minimum image size for tiling (default: automatic)")
     parser.add_argument("--scale-bar", action="store_true",

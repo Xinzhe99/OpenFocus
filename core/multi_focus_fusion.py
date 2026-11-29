@@ -10,7 +10,7 @@ from utils.image_utils import apply_exposure_gain, normalize_fuse_input
 from utils.logging_setup import log_action, log_debug
 from utils.performance_profile import current as _profile
 from utils.sorting import natural_sort_key
-from constants import FRAME_RAM_BUDGET_BYTES
+from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from core.algorithms import (FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion,
                              resolve_fusion_parameters, resolve_runner)
 from core.frame_storage import (capture_scratch, create_frame, is_mapped_frame,
@@ -22,9 +22,9 @@ from core.render_context import FusionDetails
 
 # Module-level defaults for backwards compatibility and convenience
 _DEFAULT_TILE_ENABLED = True
-_DEFAULT_TILE_BLOCK_SIZE = 1024
-_DEFAULT_TILE_OVERLAP = 256
-_DEFAULT_TILE_THRESHOLD = 2048
+_DEFAULT_TILE_BLOCK_SIZE = TILE_BLOCK_SIZE
+_DEFAULT_TILE_OVERLAP = TILE_OVERLAP
+_DEFAULT_TILE_THRESHOLD = TILE_THRESHOLD
 _DEFAULT_AI_BATCH_SIZE = 2
 _PREPARED_CACHE_BYTES = 2 * 1024 ** 3
 _MAX_NEURAL_CHUNK_BYTES = 256 * 1024 ** 2
@@ -303,8 +303,8 @@ class MultiFocusFusion:
         return get_fusion(self.algorithm)
 
     def __init__(self, algorithm: str = FUSION_DEFAULT, use_gpu: bool = True,
-                 tile_enabled: bool = True, tile_block_size: int = 1024,
-                 tile_overlap: int = 256, tile_threshold: int = 2048,
+                 tile_enabled: bool = True, tile_block_size: int = TILE_BLOCK_SIZE,
+                 tile_overlap: int = TILE_OVERLAP, tile_threshold: int = TILE_THRESHOLD,
                  ai_batch_size: int = 2,
                  base_frame: str = "none",
                  sort_mode: str = "asc",
@@ -1549,7 +1549,7 @@ class MultiFocusFusion:
             thread_count=kwargs.get('thread_count'),
             resource_preference=self.resource_preference,
             execution_plan=kwargs.get('execution_plan'),
-            tile_size=kwargs.get('tile_size'), tile_overlap=kwargs.get('tile_overlap', 0),
+            tile_size=kwargs.get('tile_size'), tile_overlap=kwargs.get('tile_overlap', self.tile_overlap),
             exposure_gains=kwargs.get('exposure_gains'),
             source_all_uint8=kwargs.get('source_all_uint8'),
             focus_callback=kwargs.get('focus_callback'),
@@ -1757,8 +1757,8 @@ class MultiFocusFusion:
                     input_source: Union[List[np.ndarray], str],
                     algorithm: str,
                     img_resize: Optional[Tuple[int, int]] = None,
-                    block_size: int = 1024,
-                    overlap: int = 256,
+                    block_size: int = TILE_BLOCK_SIZE,
+                    overlap: int = TILE_OVERLAP,
                     thread_count: int = None,
                     should_cancel=None,
                     progress_callback=None,

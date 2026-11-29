@@ -312,6 +312,7 @@ class TransformManager:
                 window._roi_display_key = None
 
         window.roi_aligned_images = []
+        window.roi_defect_repair = None
         window.roi_aligned_raw_count = 0
         window.roi_mode_active = False
         window.roi_source_revision = None

@@ -414,6 +414,11 @@ class OutputRecord:
     source_output_names: tuple = ()
     source_output_ids: tuple = ()
 
+    @property
+    def defect_repair_report(self):
+        details = self.fusion_details or getattr(self.context, 'fusion_details', None)
+        return getattr(details, 'defect_repair', None)
+
     @classmethod
     def create(cls, image, label: str, *, context=None, kind: str = "fusion",
                parent_id: Optional[str] = None, exported: bool = False, fusion_details=None,
@@ -642,6 +647,17 @@ class OutputManager:
         lines.extend(line for line in registration_tooltip_lines(details) if line not in lines)
         if record.kind in ('fusion', 'compare'):
             lines.extend(line for line in _fusion_tooltip_lines(record) if line not in lines)
+        report = record.defect_repair_report
+        fusion = record.fusion_details or getattr(record.context, 'fusion_details', None)
+        options = dict(fusion.options) if fusion is not None else {}
+        captured_parameters = getattr(record.context, 'parameters', None) or {}
+        enabled = options.get('auto_defect_repair', captured_parameters.get('auto_defect_repair'))
+        if report is not None or isinstance(enabled, bool):
+            label = trans.t('chk_auto_defect_repair')
+            state = trans.t('output_fusion_on' if report is not None or enabled else 'output_fusion_off')
+            if report is not None:
+                state = trans.t('output_defect_repair_count').format(state=state, count=report.count)
+            lines.append(f'{label} {state}')
         if record.export_path:
             lines.append(record.export_path)
         if not record.exported:
@@ -1685,32 +1701,11 @@ class OutputManager:
         menu = QMenu(window.output_list)
         menu.setToolTipsVisible(True)
 
-        delete_action = QAction(trans.t("action_delete"), menu)
-        delete_action.triggered.connect(self.delete_selected_output_images)
-        menu.addAction(delete_action)
-
         # Save As and Retouch follow the right-click target; on blank space
         # they retain the previous current-row behaviour.
         action_target = (target_item if target_item is not None
                          else window.output_list.currentItem())
-        save_as_action = QAction(trans.t("action_save_as"), menu)
-        save_as_action.triggered.connect(
-            lambda: self.save_output_image_as(action_target))
-        save_as_action.setEnabled(action_target is not None)
-        menu.addAction(save_as_action)
-
         record = self.record_for_item(action_target)
-        export_psd_action = QAction(trans.t("action_export_layered_psd"), menu)
-        export_psd_action.triggered.connect(
-            lambda: window.export_manager.export_layered_psd_dialog(action_target))
-        export_psd_action.setEnabled(record is not None and record.image is not None)
-        menu.addAction(export_psd_action)
-
-        contrast_action = QAction(trans.t("action_export_contrast_map"), menu)
-        contrast_action.triggered.connect(
-            lambda: window.export_manager.export_contrast_map_dialog(action_target))
-        contrast_action.setEnabled(record is not None and record.image is not None)
-        menu.addAction(contrast_action)
 
         retouch_action = QAction(trans.t("action_retouch"), menu)
         retouch_action.triggered.connect(
@@ -1733,6 +1728,44 @@ class OutputManager:
             lambda _checked=False, recs=tuple(stackable): self.stack_selected_outputs(list(recs))
         )
         menu.addAction(stack_outputs_action)
+        menu.addSeparator()
+
+        exports = menu.addMenu(trans.t('output_export_menu'))
+        exports.setToolTipsVisible(True)
+        save_as_action = QAction(trans.t("action_save_as"), exports)
+        save_as_action.triggered.connect(
+            lambda: self.save_output_image_as(action_target))
+        save_as_action.setEnabled(action_target is not None)
+        exports.addAction(save_as_action)
+        exports.setEnabled(action_target is not None)
+
+        export_psd_action = QAction(trans.t("action_export_layered_psd"), exports)
+        export_psd_action.triggered.connect(
+            lambda: window.export_manager.export_layered_psd_dialog(action_target))
+        export_psd_action.setEnabled(record is not None and record.image is not None)
+        exports.addAction(export_psd_action)
+        exports.addSeparator()
+
+        contrast_action = QAction(trans.t("action_export_contrast_map"), exports)
+        contrast_action.triggered.connect(
+            lambda: window.export_manager.export_contrast_map_dialog(action_target))
+        contrast_action.setEnabled(record is not None and record.image is not None)
+        exports.addAction(contrast_action)
+
+        clicked_record = self.record_for_item(target_item) if target_item is not None else None
+        if clicked_record is not None and clicked_record.defect_repair_report is not None:
+            defect_action = QAction(trans.t('action_export_defect_map'), exports)
+            defect_action.setToolTip(trans.t('action_export_defect_map_hint'))
+            defect_action.triggered.connect(
+                lambda: window.export_manager.export_defect_map_dialog(clicked_record))
+            exports.addAction(defect_action)
+        if clicked_record is not None and getattr(clicked_record.context, 'rendered_depth', None) is not None:
+            for colorized, key in ((True, 'output_depth_color'), (False, 'output_depth_values')):
+                action = exports.addAction(trans.t(key))
+                action.setToolTip(trans.t(key + '_hint'))
+                action.triggered.connect(
+                    lambda _checked=False, colorized=colorized:
+                    window.export_manager.export_rendered_depth_dialog(clicked_record, colorized=colorized))
 
         share_menu = menu.addMenu(trans.t("menu_share"))
         preview_action = QAction(trans.t("share_copy_preview"), share_menu)
@@ -1751,6 +1784,7 @@ class OutputManager:
             lambda: self.share_copy_paths(target_item))
         paths_action.setEnabled(paths_ok)
         share_menu.addAction(paths_action)
+        share_menu.addSeparator()
 
         reveal_action = QAction(trans.t("share_reveal"), share_menu)
         reveal_action.triggered.connect(
@@ -1761,6 +1795,8 @@ class OutputManager:
         private_action = QAction(trans.t("share_private_link"), share_menu)
         private_action.setEnabled(False)
         share_menu.addAction(private_action)
+
+        menu.addSeparator()
 
         # Drag-out export format submenu (persisted per user)
         drag_menu = menu.addMenu(trans.t("menu_drag_format"))
@@ -1774,6 +1810,13 @@ class OutputManager:
             act.triggered.connect(lambda _checked, f=fmt: set_drag_export_format(window, f))
             group.addAction(act)
             drag_menu.addAction(act)
+
+        menu.addSeparator()
+
+        delete_action = QAction(trans.t("action_delete"), menu)
+        delete_action.triggered.connect(self.delete_selected_output_images)
+        menu.addAction(delete_action)
+
         return menu
 
     def show_output_context_menu(self, position: QPoint) -> None:

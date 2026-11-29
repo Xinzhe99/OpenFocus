@@ -162,7 +162,7 @@ Die Menüleiste am oberen Rand bietet Zugriff auf alle Funktionen:
 
 - **Datei**: Importieren, Projekte, Verarbeitungsvorlagen, Speichern, Stapel speichern und die Liste der zuletzt geöffneten Dateien
 - **Bearbeiten**: Bildtransformationen, Retusche und Bearbeitung einzelner Bilddateien
-- **Werkzeuge**: Bilder zusammenfügen, Stapelverarbeitung, Methodenvergleich, Tiefenkarte, Staubkarte (Flat-Field), Maßstabsbalken und Beschriftungen
+- **Werkzeuge**: Bilder zusammenfügen, Stapelverarbeitung, Methodenvergleich, Tiefenkarte, Maßstabsbalken und Beschriftungen
 - **Einstellungen**: Erweiterte Einstellungen (Allgemein, Fusion, Registrierung, Start und Updates), GPU-Beschleunigung, Design und Sprache
 - **Hilfe**: Schnellstart, Feedback senden (Diagnose und Protokolle), Kontakt und Update-Prüfung
 

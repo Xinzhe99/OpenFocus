@@ -1107,3 +1107,15 @@ def set_current_theme(theme: str, *, font_size=FONT['body']) -> None:
 def tokens(theme: str = None) -> Dict[str, str]:
     """Colour tokens for the active theme (convenience for widgets)."""
     return palette(theme or CURRENT_THEME)
+
+
+def widget_theme(widget) -> str:
+    """Find the nearest owning widget's theme, including across dialogs."""
+    from PyQt6 import sip
+
+    while widget is not None and not sip.isdeleted(widget):
+        theme = getattr(widget, 'ui_theme', None)
+        if theme in PALETTES:
+            return theme
+        widget = widget.parentWidget()
+    return CURRENT_THEME

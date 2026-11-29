@@ -17,7 +17,7 @@ from core.algorithms import (fusion_algorithms, get_fusion, get_registration,
                              resolve_registration_parameters)
 from locales import trans
 from utils import app_paths
-from constants import TILE_BLOCK_MIN
+from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from utils.design_tokens import PALETTES, UI_FONT_PRESETS, UI_FONT_RANGE
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.validators import normalize_kernel_size
@@ -84,9 +84,9 @@ _PERSISTED_FIELDS = {
     "resource_preference": ("rendering/resource_preference", "balanced", "str"),
     "storage_directory": ("rendering/storage_directory", "", "str"),
     "tile_enabled": ("rendering/tile_enabled", True, "bool"),
-    "tile_block_size": ("rendering/tile_block_size", 1024, int),
-    "tile_overlap": ("rendering/tile_overlap", 256, int),
-    "tile_threshold": ("rendering/tile_threshold", 2048, int),
+    "tile_block_size": ("rendering/tile_block_size", TILE_BLOCK_SIZE, int),
+    "tile_overlap": ("rendering/tile_overlap", TILE_OVERLAP, int),
+    "tile_threshold": ("rendering/tile_threshold", TILE_THRESHOLD, int),
     "reg_downscale_width": ("registration/downscale_width", 1024, int),
     "ai_batch_size": ("rendering/ai_batch_size", 2, int),
     "use_gpu": ("rendering/use_gpu", True, "bool"),

@@ -162,7 +162,7 @@ De menubalk bovenaan biedt toegang tot alle functies:
 
 - **Bestand**: importeren, projecten, verwerkingssjablonen, opslaan, stapel opslaan en de lijst met recent geopende bestanden
 - **Bewerken**: beeldtransformaties, retoucheren en het bewerken van losse beeldbestanden
-- **Extra**: afbeeldingen samenvoegen, batchverwerking, methodenvergelijking, dieptekaart, stofkaart (flat-field), schaalbalk en labels
+- **Extra**: afbeeldingen samenvoegen, batchverwerking, methodenvergelijking, dieptekaart, schaalbalk en labels
 - **Instellingen**: geavanceerde instellingen (Algemeen, Fusie, Registratie, Opstarten en updates), GPU-versnelling, thema en taal
 - **Help**: snelstartgids, Feedback versturen (diagnostiek en logboeken), contact en updatecontrole
 

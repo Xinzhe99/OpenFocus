@@ -26,7 +26,6 @@ def test_settings_round_trip(qapp, clean_settings):
         thread_count = 4
         tile_enabled = True
         tile_block_size = 1024
-        tile_overlap = 256
         tile_threshold = 2048
         reg_downscale_width = 1024
         ai_batch_size = 2
@@ -36,6 +35,7 @@ def test_settings_round_trip(qapp, clean_settings):
     w = FakeWindow()
     load_window_settings(w)  # defaults on empty store
     assert w.thread_count == 4 and w.use_gpu is True
+    assert (w.tile_block_size, w.tile_overlap) == (1024, 128)
     assert w.sharpen_output is False
     assert w.sharpen_strength == 100
     assert w.output_name_prefix == ""
@@ -43,6 +43,7 @@ def test_settings_round_trip(qapp, clean_settings):
     w.thread_count = 11
     w.use_gpu = False
     w.tile_block_size = 640
+    w.tile_overlap = 256
     w.sharpen_output = True
     w.sharpen_strength = 0
     w.output_name_prefix = "sample_12"
@@ -57,6 +58,7 @@ def test_settings_round_trip(qapp, clean_settings):
     assert w2.thread_count == 11
     assert w2.use_gpu is False
     assert w2.tile_block_size == 640
+    assert w2.tile_overlap == 256
     assert w2.sharpen_output is True
     assert w2.sharpen_strength == 0
     assert w2.output_name_prefix == "sample_12"

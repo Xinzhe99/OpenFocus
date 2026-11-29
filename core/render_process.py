@@ -460,24 +460,36 @@ def _create_persistent_worker(context, directory, source_revision, generation):
         raise
 
 
-def shutdown_persistent_worker():
+def shutdown_persistent_worker(*, background=False):
     """Retire the cached child and cancel any background warmup."""
+    # The GUI can close while a detached child releases its native libraries.
+    # A non-daemon thread still gives the child a bounded cleanup at exit.
     global _PERSISTENT_HANDLE, _PERSISTENT_GENERATION
     with _PERSISTENT_LOCK:
         _PERSISTENT_GENERATION += 1
         handle = _PERSISTENT_HANDLE
         _PERSISTENT_HANDLE = None
         prewarm = _PREWARM
-    try:
-        if handle is not None:
-            handle.close(bounded=True)
-    finally:
-        if prewarm is not None:
-            owner, finished = prewarm
-            if owner is not threading.current_thread():
-                # Process.start() can still be inside the OS. Warmup owns its
-                # child until it exits and cannot publish it after shutdown.
-                finished.wait(1.0)
+    if handle is None and prewarm is None:
+        return
+
+    def retire():
+        try:
+            if handle is not None:
+                handle.close(bounded=True)
+        finally:
+            if prewarm is not None:
+                owner, finished = prewarm
+                if owner is not caller:
+                    # Warmup owns its child until it exits and cannot publish
+                    # it after the generation changed.
+                    finished.wait(1.0)
+
+    caller = threading.current_thread()
+    if background:
+        threading.Thread(target=retire, name='openfocus-render-retire', daemon=False).start()
+    else:
+        retire()
 
 
 def prewarm_persistent_worker(directory=None, *, min_ram_bytes=512 * 1024**2, block: bool = False) -> bool:

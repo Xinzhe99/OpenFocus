@@ -38,7 +38,9 @@ class _FirstParagraph(HTMLParser):
 
 def _method_help(title, sections, parent, intro=''):
     """Build a themed, wrapping document from translated registry metadata."""
-    colors = palette(getattr(parent, 'ui_theme', 'dark'))
+    from ui import styles
+
+    colors = palette(styles.widget_theme(parent))
     parts = [
         f'<h1 style="color:{colors["text"]}; margin-bottom:12px;">'
         f'{escape(title)}</h1>'

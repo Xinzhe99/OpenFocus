@@ -119,6 +119,52 @@ def test_full_render_matches_real_fusion_and_keeps_dtype(method, dtype):
         assert np.any(result % 257), "16-bit details were quantized to 8 bits"
 
 
+@pytest.mark.parametrize('roi_only, aligned', [(False, True), (False, False), (True, True)])
+def test_comparison_retains_merger_focus_only_for_full_results(monkeypatch, roi_only, aligned):
+    frames = _stack()
+    frames[0][:, :5] = 0
+    frames[1][:4] = 0
+    captures = []
+    original = MultiFocusFusion.fuse
+
+    def observe(fusion, *args, **kwargs):
+        callback = kwargs.get('focus_callback')
+        assert (callback is not None) == (not roi_only)
+        if callback is not None:
+            def capture(positions, scale):
+                captures.append(np.clip(positions / np.float32(scale), 0, 1))
+                callback(positions, scale)
+
+            kwargs['focus_callback'] = capture
+        return original(fusion, *args, **kwargs)
+
+    monkeypatch.setattr(MultiFocusFusion, 'fuse', observe)
+    method = 'openfocus_b'
+    worker = PreviewWorker(frames, [method], {method: {'smoothing': 0}},
+                           {'use_gpu': False, 'thread_count': 1, 'sort_mode': 'desc'},
+                           (20, 20, 20, 20), roi_only=roi_only, aligned=aligned)
+    results, errors, _ = _run(worker)
+    assert errors == []
+    assert len(results) == 1
+    if roi_only:
+        assert worker.rendered_depth == {}
+        return
+
+    depth = worker.rendered_depth[method]
+    assert len(captures) == 1
+    np.testing.assert_array_equal(depth['index'], captures[0])
+    assert not depth['index'].flags.writeable
+    assert depth['valid_rect'] == (0, 0, 112, 80)
+    assert depth['reverse_order'] is True
+    assert depth['parameters']['smoothing'] == 0
+    if aligned:
+        valid = np.zeros((80, 112), dtype=bool)
+        valid[4:, 5:] = True
+        np.testing.assert_array_equal(depth['valid_mask'], valid)
+    else:
+        assert depth.get('valid_mask') is None
+
+
 @pytest.mark.parametrize("height,width,region", [
     (281, 703, (0, 0, 31, 31)),
     (281, 703, (672, 0, 31, 31)),

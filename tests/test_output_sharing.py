@@ -128,7 +128,7 @@ def menu_action(menu, text):
 def share_actions(window, target):
     menu = window.output_manager._build_output_context_menu(target)
     share = menu_action(menu, trans.t("menu_share")).menu()
-    return share.actions()
+    return [action for action in share.actions() if not action.isSeparator()]
 
 
 def item_position(qapp, window, item):
@@ -233,11 +233,10 @@ def test_save_as_and_retouch_follow_the_right_click_target(qapp):
     window.output_manager.save_output_image_as = saved.append
     window.show_retouch_dialog = retouched.append
 
-    actions = window.output_manager._build_output_context_menu(first).actions()
-    next(action for action in actions
-         if action.text() == trans.t("action_save_as")).trigger()
-    next(action for action in actions
-         if action.text() == trans.t("action_retouch")).trigger()
+    menu = window.output_manager._build_output_context_menu(first)
+    exports = menu_action(menu, trans.t("output_export_menu")).menu()
+    menu_action(exports, trans.t("action_save_as")).trigger()
+    menu_action(menu, trans.t("action_retouch")).trigger()
     assert saved == [first] and retouched == [first]
     assert first_record.retouchable
     assert {item.text() for item in window.output_list.selectedItems()} == {

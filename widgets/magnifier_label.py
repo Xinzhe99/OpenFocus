@@ -1,7 +1,7 @@
 from typing import Optional
 
 from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSizeF, Qt, QTimer, QPropertyAnimation, QEasingCurve, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QInputDevice, QPainter, QPixmap, QPen, QRegion
+from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QInputDevice, QPainter, QPixmap, QPen, QRegion, qGray
 from PyQt6.QtWidgets import QLabel
 
 from locales import trans
@@ -272,6 +272,27 @@ class MagnifierLabel(QLabel):
             return QRect()
         _, x, y = self._get_layout_params()
         return QRectF(x, y, *self._display_size()).toAlignedRect().intersected(self.rect())
+
+    def displayed_image_brightness(self, rect: QRect) -> float:
+        """Sample a canvas rectangle from the last composited image in widget coordinates."""
+        pixmap = self._backing_pixmaps[self._backing_index]
+        background = self.palette().color(self.backgroundRole())
+        if pixmap is None or rect.isEmpty():
+            return qGray(background.rgb())
+
+        dpr = pixmap.devicePixelRatio()
+        source = QRectF(rect.x() * dpr, rect.y() * dpr,
+                        rect.width() * dpr, rect.height() * dpr)
+        # Sample the same preview/native composite the canvas paints, without
+        # copying the covered pixels or converting the backing pixmap to an image.
+        patch = QImage(12, 4, QImage.Format.Format_RGB32)
+        patch.fill(background)
+        painter = QPainter(patch)
+        painter.drawPixmap(QRectF(patch.rect()), pixmap, source)
+        painter.end()
+        total = sum(qGray(patch.pixel(x, y)) for y in range(patch.height())
+                    for x in range(patch.width()))
+        return total / (patch.width() * patch.height())
 
     def _map_from_base(self, point: QPointF) -> QPointF:
         scale, dx, dy = self._get_layout_params()
@@ -620,6 +641,7 @@ class MagnifierLabel(QLabel):
                 self._begin_interactive_transform()
                 self._composite_key = None
                 self.update()
+                self.viewStateChanged.emit()
             event.accept()
             return
 
@@ -1005,7 +1027,10 @@ class MagnifierLabel(QLabel):
         self._pan_offset += pos - self._last_mouse_pos
         self._last_mouse_pos = pos
         self._clamp_pan_offset()
-        return self._pan_offset != previous
+        if self._pan_offset == previous:
+            return False
+        self.viewStateChanged.emit()
+        return True
 
     def _update_align_roi_drag(self, pos: QPointF) -> None:
         base_pos = self._map_to_base(pos)

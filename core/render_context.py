@@ -21,7 +21,10 @@ import time
 from threading import Lock
 import uuid
 from dataclasses import dataclass, field, fields
-from typing import Iterable, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Iterable, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from utils.sensor_cleanup import DefectRepairReport
 
 
 import cv2
@@ -228,6 +231,7 @@ class FusionDetails:
     parameters: tuple
     options: tuple
     tile_grid: Optional[Tuple[int, int, int]] = None  # block size, configured overlap, passes
+    defect_repair: Optional[DefectRepairReport] = None
 
 
 @dataclass(frozen=True)

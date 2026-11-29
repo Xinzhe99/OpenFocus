@@ -9,6 +9,7 @@ source pixels are selected.
 import cv2
 import numpy as np
 
+from constants import TILE_OVERLAP
 from fusion_methods import neural_common as common
 from utils.image_utils import apply_exposure_gain
 from core.frame_storage import create_frame
@@ -295,7 +296,7 @@ def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
 
 def tiled_depth(source, model_path, use_gpu, should_cancel=None,
                 execution_plan=None, thread_count=None,
-                resource_preference='balanced', tile_size=None, tile_overlap=0,
+                resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
                 progress_callback=None, result_count=0):
     """Return globally normalized depth and sampled indices for a source."""
     with common.neural_lease(execution_plan, should_cancel):
@@ -307,7 +308,7 @@ def tiled_depth(source, model_path, use_gpu, should_cancel=None,
 
 def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
                              execution_plan=None, thread_count=None,
-                             resource_preference='balanced', tile_size=None, tile_overlap=0,
+                             resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
                              progress_callback=None, result_count=0, tile_grid_callback=None):
     from fusion_methods import neural_runtime
     source_h, source_w = source.shape[:2]
@@ -446,7 +447,7 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
 
 def tiled_fusion(input_source, img_resize, model_path, use_gpu,
                  should_cancel=None, execution_plan=None, thread_count=None,
-                 resource_preference='balanced', tile_size=None, tile_overlap=0,
+                 resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
                  progress_callback=None, exposure_gains=None, source_all_uint8=None):
     """Fuse a list or directory without materializing a full-frame stack."""
     with common.neural_lease(execution_plan, should_cancel):
@@ -458,7 +459,7 @@ def tiled_fusion(input_source, img_resize, model_path, use_gpu,
 
 def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu,
                               should_cancel=None, execution_plan=None, thread_count=None,
-                              resource_preference='balanced', tile_size=None, tile_overlap=0,
+                              resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
                               progress_callback=None, exposure_gains=None, source_all_uint8=None,
                               focus_callback=None, tile_grid_callback=None):
     source = _Source(input_source, img_resize, exposure_gains, should_cancel)
