@@ -61,23 +61,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to the first frame (or to the frame last restored by undo).
 - Reopen the load-scale dialog at a remembered 29%, 57% or 58% instead of
   one percent lower.
-
-### Changed
-- Fuse each tile of a CPU tiled render once. When the image size made the
-  last tile origin repeat (for example 1600, 2400 or 4000 pixels at the
-  default 1024-pixel tile and 256-pixel overlap), that row or column of
-  tiles was fused twice and counted twice in the blend. Those renders now
-  fuse fewer tiles, and pixels in the overlap band can differ by about one
-  level. Neural renders and other image sizes are unchanged.
-- Apply a tile overlap of 1 pixel as no overlap. Adjacent tiles shared one
-  row or column where both feather weights were zero, which rendered black
-  seams on the CPU and neural tiled paths and shifted the depth range of
-  tiled StackMFF V2. Overlap 0 and every overlap of 2 or more are unchanged.
-- Finish tiled StackMFF V1 renders whose width or height is one pixel past
-  a multiple of a 64-pixel tile at overlap 0. The last tile was one pixel
-  wide and the second inference scale failed after all other tiles had run;
-  it now ends at the image edge with the full tile size.
-### Fixed
 - Decode camera-linear RAW files with an odd sensor width or height at full
   resolution when they are loaded at half scale or less. The incomplete
   colour block on the odd edge tinted the last row or column. Even-sized
@@ -86,27 +69,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   previews and renders.
 - Reject non-opaque grayscale TIFF alpha and retain 16-bit grayscale samples
   when the page is opaque, including separate planes and partial edge tiles.
-### Changed
-- Reuse verified camera-linear RAW calibration when reopening unchanged
-  source files during the same session. A new or changed file is calibrated
-  from its own sensor data.
-### Changed
-- Choose a desktop render's automatic temporary directory from everything the
-  render may store (source frames, its frame cache and staging) before any
-  stage starts. Before, the first small request (registration asks for a few
-  frames) chose the directory, and the frame cache, which uses the same
-  directory, was disabled when it did not fit there: a 110-frame Olympus ORF
-  render on Linux chose a 16 GB RAM-backed `/tmp` and decoded every frame four
-  times. On Linux, a RAM-backed temporary directory (tmpfs) is now used for a
-  job larger than a quarter of the computer's memory only after the disk
-  volumes. Automatic scratch on a disk goes to an `OpenFocus-scratch` folder at
-  the drive root, or to the per-user cache folder (`~/.cache/OpenFocus/scratch`
-  on Linux) when the root folder is unwritable or leads to another filesystem,
-  provided the cache folder is on the selected disk. If no volume fits the full
-  estimate, later stages can select a directory for their own needs.
-  The setting's empty choice is now labelled **Automatic**, and each render logs the
-  directory it chose (`render.scratch`).
-### Fixed
 - Use the default tile size when a project, or a value saved in the
   preferences, sets a tile smaller than the 64-pixel minimum, and reject such
   a template. A 0- or 1-pixel tile split each frame into millions of tiles,
@@ -117,7 +79,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   video references as absolute paths and preserve the working-directory path
   used by older OpenFocus video projects.
 - Refuse to save a project over one of the stack's source images.
-### Fixed
 - Give saved images, projects, templates, recipes and other files OpenFocus
   writes through a temporary file the permissions a direct write would give
   them. An overwritten file keeps its permissions, and a new file follows
@@ -128,7 +89,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   previous file, so a power loss cannot leave an empty or partial file in its
   place. The crash-recovery snapshot is not synced, to keep the window
   responsive after loads and renders.
-### Fixed
 - Refuse a batch whose fused result already exists among its input frames,
   for example after an earlier run with "Same folder" output, instead of
   fusing the earlier result into the new one as an extra frame. A result one
@@ -138,7 +98,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack. The desktop Strip EXIF setting applies to fused and aligned exports.
 - Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
   single-stack output already does.
-### Fixed
 - Auto background no longer blurs out-of-focus foreground in front of the
   subject (moss or leaves between the lens and the subject). When the source
   files' EXIF focus steps identify both focus endpoints, that direction
@@ -157,7 +116,40 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before, so the background frame showed in the others as smoothed blotches.
   Patches under 1 % of the image that border the near foreground are kept;
   the open background behind the subject is replaced as before.
+
 ### Changed
+- Fuse each tile of a CPU tiled render once. When the image size made the
+  last tile origin repeat (for example 1600, 2400 or 4000 pixels at the
+  default 1024-pixel tile and 256-pixel overlap), that row or column of
+  tiles was fused twice and counted twice in the blend. Those renders now
+  fuse fewer tiles, and pixels in the overlap band can differ by about one
+  level. Neural renders and other image sizes are unchanged.
+- Apply a tile overlap of 1 pixel as no overlap. Adjacent tiles shared one
+  row or column where both feather weights were zero, which rendered black
+  seams on the CPU and neural tiled paths and shifted the depth range of
+  tiled StackMFF V2. Overlap 0 and every overlap of 2 or more are unchanged.
+- Finish tiled StackMFF V1 renders whose width or height is one pixel past
+  a multiple of a 64-pixel tile at overlap 0. The last tile was one pixel
+  wide and the second inference scale failed after all other tiles had run;
+  it now ends at the image edge with the full tile size.
+- Reuse verified camera-linear RAW calibration when reopening unchanged
+  source files during the same session. A new or changed file is calibrated
+  from its own sensor data.
+- Choose a desktop render's automatic temporary directory from everything the
+  render may store (source frames, its frame cache and staging) before any
+  stage starts. Before, the first small request (registration asks for a few
+  frames) chose the directory, and the frame cache, which uses the same
+  directory, was disabled when it did not fit there: a 110-frame Olympus ORF
+  render on Linux chose a 16 GB RAM-backed `/tmp` and decoded every frame four
+  times. On Linux, a RAM-backed temporary directory (tmpfs) is now used for a
+  job larger than a quarter of the computer's memory only after the disk
+  volumes. Automatic scratch on a disk goes to an `OpenFocus-scratch` folder at
+  the drive root, or to the per-user cache folder (`~/.cache/OpenFocus/scratch`
+  on Linux) when the root folder is unwritable or leads to another filesystem,
+  provided the cache folder is on the selected disk. If no volume fits the full
+  estimate, later stages can select a directory for their own needs.
+  The setting's empty choice is now labelled **Automatic**, and each render logs the
+  directory it chose (`render.scratch`).
 - Retouch prioritizes the selected source over queued thumbnails. When it
   can replay the render's adjustments on reduced pixels, it shows a bounded
   preview while loading full detail. Reduced linear RAW pixels receive the
