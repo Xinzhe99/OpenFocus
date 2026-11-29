@@ -11,6 +11,7 @@ from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import QMessageBox, QProgressDialog, QInputDialog
 
 from ui import styles as ui_styles
+from ui.progress import show_waiting
 from utils import (
     show_error_box,
     show_message_box,
@@ -548,6 +549,7 @@ class ExportManager:
 
         progress = QProgressDialog(trans.t('layered_tiff_exporting'),
                                    trans.t('btn_cancel'), 0, 0, window)
+        show_waiting(progress)
         progress.setWindowTitle(trans.t('action_export_layered_tiff'))
         progress.setStyleSheet(ui_styles.PROGRESS_DIALOG_STYLE)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
@@ -640,6 +642,7 @@ class ExportManager:
         progress = QProgressDialog(
             trans.t("layered_psd_exporting"), trans.t("btn_cancel"), 0, 0, window
         )
+        show_waiting(progress)
         progress.setWindowTitle(trans.t("action_export_layered_psd"))
         progress.setStyleSheet(ui_styles.PROGRESS_DIALOG_STYLE)
         progress.setWindowModality(Qt.WindowModality.WindowModal)

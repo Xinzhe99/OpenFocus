@@ -229,26 +229,29 @@ class AcceleratorBanner(QWidget):
                 self.dialog.fit()
 
     def _show_progress(self):
+        from ui.progress import show_waiting
         bar = self.dialog.progress
         if self.job.isInterruptionRequested():
-            bar.setRange(0, 0)
+            show_waiting(bar)
             self.dialog.feedback.setText(trans.t('depth_cancelling'))
             self.dialog.feedback.show()
             return
         if self._progress is None:
-            bar.setRange(0, 0)
+            show_waiting(bar)
             self.dialog.feedback.hide()
             return
         phase, name, done, total = self._progress
         stage = trans.t(f'ai_pack_progress_{phase}').format(name=name)
-        bar.setRange(0, 100 if total else 0)
         if total:
+            bar.setRange(0, 100)
             percent = 100 * done // total
             bar.setValue(percent)
             locale = QLocale(trans.current_lang)
             current = locale.toString(done / 1048576, 'f', 1)
             expected = locale.toString(total / 1048576, 'f', 1)
             stage += f'\n{current} / {expected} MiB ({percent}%)'
+        else:
+            show_waiting(bar)
         self.dialog.feedback.setText(stage)
         self.dialog.feedback.show()
 

@@ -10,6 +10,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an output drag, where it blocked all input and could not be closed.
 - Ignore results dragged from the output list and dropped back on the main
   window instead of starting an import while the drag is still running.
+- Show work whose size is not known yet as a still, empty progress bar. Qt's
+  busy animation, used before by Auto background, stack loading, the render
+  status bar, exports and other waits, drew a block that scrolled and wrapped
+  around the bar and jumped about while a worker kept the window busy.
 
 ## [2.1.0] - 2026-11-28
 

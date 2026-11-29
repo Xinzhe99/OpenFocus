@@ -32,8 +32,9 @@ def prompt_crash_recovery(parent):
     restore.setEnabled(False)
     box.setDefaultButton(fresh)
     box.setEscapeButton(fresh)
+    from ui.progress import show_waiting
     progress = QProgressBar(box)
-    progress.setRange(0, 0)
+    show_waiting(progress)
     progress.setTextVisible(False)
     layout = box.layout()
     layout.addWidget(progress, layout.rowCount(), 0, 1, layout.columnCount())

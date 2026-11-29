@@ -70,7 +70,8 @@ def test_pixel_progress_cancel_sets_flag(qapp):
     dialog = _PixelProgress(parent, "Export", cancellable=True)
     try:
         dialog.canceled.connect(progress.cancel)
-        assert dialog.minimum() == 0 and dialog.maximum() == 0
+        from ui.progress import is_waiting
+        assert is_waiting(dialog)
         dialog.reject()
         assert progress.cancelled
     finally:

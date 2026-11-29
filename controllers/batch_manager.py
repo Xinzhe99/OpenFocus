@@ -137,7 +137,11 @@ class BatchManager:
 
     def _initialise_progress_dialog(self, total: int) -> None:
         dialog = _PixelProgress(self.window, trans.t("batch_title"), cancellable=True)
-        dialog.setRange(0, total)
+        if total > 0:
+            dialog.setRange(0, total)
+        else:
+            from ui.progress import show_waiting
+            show_waiting(dialog)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.canceled.connect(self._cancel_running_batch)
         dialog.show()

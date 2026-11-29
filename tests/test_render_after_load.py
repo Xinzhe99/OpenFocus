@@ -327,7 +327,8 @@ def test_resource_wait_preparation_fusion_and_late_cancel_stages_are_truthful(qa
     assert render._status_bar_label.text().endswith('100% (3/3)')
     render.on_render_stage('finalize')
     assert render._control_progress is None
-    assert render._status_bar_progress.maximum() == 0
+    from ui.progress import is_waiting
+    assert is_waiting(render._status_bar_progress)
     assert render._status_bar_label.text() == trans.t('render_stage_finalize')
     render.on_render_stage('publish')
     assert render._status_bar_label.text() == trans.t('render_stage_publish')

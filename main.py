@@ -2022,9 +2022,12 @@ class OpenFocus(QMainWindow):
             self.lbl_update_status.setText(
                 trans.t('update_bg_downloading').format(version=tag, percent=percent)
                 if percent >= 0 else trans.t('update_downloading'))
-            self.update_progress.setRange(0, 100 if percent >= 0 else 0)
             if percent >= 0:
+                self.update_progress.setRange(0, 100)
                 self.update_progress.setValue(percent)
+            else:
+                from ui.progress import show_waiting
+                show_waiting(self.update_progress)
             self.update_progress.show()
             self.btn_update_action.setText(trans.t('btn_cancel_download'))
             self.btn_update_action.show()
@@ -2032,7 +2035,8 @@ class OpenFocus(QMainWindow):
             self.lbl_update_status.setText(
                 trans.t('msg_update_cancel_stopping') if state == STATE_CANCELLING
                 else trans.t('update_status_preparing'))
-            self.update_progress.setRange(0, 0)  # busy indicator
+            from ui.progress import show_waiting
+            show_waiting(self.update_progress)
             self.update_progress.show()
             self.btn_update_action.setText(trans.t('btn_cancel_download'))
             self.btn_update_action.show()

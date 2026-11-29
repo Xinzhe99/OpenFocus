@@ -1172,7 +1172,8 @@ class _AutoBackgroundDialog(QDialog):
         self.stage_label.setText(stage)
         self.progress.setAccessibleName(stage)
         if fraction <= 0 or message == "waiting for processing":
-            self.progress.setRange(0, 0)
+            from ui.progress import show_waiting
+            show_waiting(self.progress)
             self.lbl_progress.clear()
         else:
             self.progress.setRange(0, 1000)
@@ -1212,7 +1213,6 @@ class _AutoBackgroundDialog(QDialog):
             self.worker.requestInterruption()
             self.stage_label.setText(trans.t("depth_cancelling"))
             self.progress.setAccessibleName(self.stage_label.text())
-            self.progress.setRange(0, 0)
             self.lbl_progress.clear()
             self.cancel_button.setEnabled(False)
         else:
