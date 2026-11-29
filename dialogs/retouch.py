@@ -1104,7 +1104,8 @@ class _AutoBackgroundDialog(QDialog):
         self.selection_label.setWordWrap(True)
         working.addWidget(self.selection_label)
         self.progress_box.hide()
-        layout.addWidget(self.progress_box)
+        # The dialog keeps the options height while working; stay compact at the top.
+        layout.addWidget(self.progress_box, 0, Qt.AlignmentFlag.AlignTop)
         buttons = QHBoxLayout()
         self.run_button = QPushButton(trans.t("retouch_auto_bg_run"))
         self.run_button.setProperty("controlId", "auto_background_run")
@@ -1155,7 +1156,9 @@ class _AutoBackgroundDialog(QDialog):
         self.cancel_button.setText(trans.t("btn_cancel"))
         self.cancel_button.setFocus()
         self._show_progress(0.0, "preparing source frames")
-        self.resize(self.width(), self.layout().totalHeightForWidth(self.width()))
+        # Keep the window size. Shrinking it here raced the worker's first
+        # seconds: a compositor that keeps a floating window's size (Hyprland)
+        # showed stale frames of both layouts while the starved GUI thread caught up.
         window = getattr(self.parentWidget(), "window_main", None)
         use_gpu = (window.use_gpu if hasattr(window, "use_gpu")
                    else settings.value("rendering/use_gpu", True, type=bool))
@@ -1192,7 +1195,6 @@ class _AutoBackgroundDialog(QDialog):
             self.run_button.show()
             self.cancel_button.setEnabled(True)
             self.cancel_button.setText(trans.t("dialog_close"))
-            self._fit_options()
             self.run_button.setFocus()
             failure = trans.t("retouch_auto_bg_failed")
             detail = failure if worker.error == failure else f"{failure}\n\n{worker.error}"

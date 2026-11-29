@@ -21,6 +21,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a layered TIFF holds, why it needs several times the image's size in memory,
   the estimated and allowed amounts, and suggests plain TIFF or Layered PSD / PSB
   instead of only reporting that the memory budget was exceeded.
+- Auto background no longer flickers when the mouse moves over its dialog in
+  the first seconds of a run. **Replace background** shrank the dialog to the
+  progress card while the worker was starting and keeping the window busy; a
+  window manager that keeps a floating window's size (Hyprland) then showed
+  stale frames of both layouts until the window caught up. The dialog now keeps
+  its size, with the progress card at the top.
 
 ## [2.1.0] - 2026-11-28
 
