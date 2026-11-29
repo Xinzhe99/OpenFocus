@@ -295,9 +295,22 @@ def ensure_display_preview(frame, should_cancel=None):
     preview = ensure_preview(frame, should_cancel=should_cancel)
     if not isinstance(frame, SourceFrame) or frame.preview_is_available:
         return preview
+    image = _decode_raw_preview(frame, should_cancel, develop=True)
+    if image is None:
+        return preview
+    stored = store_preview(image)
+    _check_preview_cancel(should_cancel)
+    object.__setattr__(frame, 'preview_is_display', True)
+    object.__setattr__(frame, 'preview_is_available', True)
+    object.__setattr__(frame, 'preview', stored)
+    return image
+
+
+def _decode_raw_preview(frame, should_cancel, *, develop):
+    """Recover bounded RAW pixels, keeping camera-linear codes for replay when needed."""
     from core.image_loader import is_raw_source, decode_image, linear_raw_metadata_matches
     if not is_raw_source(frame.path):
-        return preview
+        return None
     _check_preview_cancel(should_cancel)
     if _fingerprint(frame.path) != frame.fingerprint:
         raise OSError(f'Source changed since it was opened: {frame.path}')
@@ -316,7 +329,8 @@ def ensure_display_preview(frame, should_cancel=None):
         _check_preview_cancel(should_cancel)
         if not linear_raw_metadata_matches(metadata, frame.linear_metadata):
             raise ValueError(f'Camera calibration changed: {frame.path}')
-        image = develop_linear(_small(image), metadata)
+        if develop:
+            image = develop_linear(_small(image), metadata)
     else:
         image = decode_image(frame.path, allow_transparent_png=True, scale_factor=scale)
         _check_preview_cancel(should_cancel)
@@ -332,11 +346,6 @@ def ensure_display_preview(frame, should_cancel=None):
     _check_preview_cancel(should_cancel)
     if _fingerprint(frame.path) != frame.fingerprint:
         raise OSError(f'Source changed while decoding its display: {frame.path}')
-    stored = store_preview(image)
-    _check_preview_cancel(should_cancel)
-    object.__setattr__(frame, 'preview_is_display', True)
-    object.__setattr__(frame, 'preview_is_available', True)
-    object.__setattr__(frame, 'preview', stored)
     return image
 
 def _fingerprint(path):
@@ -1769,9 +1778,12 @@ class _ExposureGain:
                     destination[y:y + 128] = adjust(image[y:y + 128], self.gain)
         return output
 
+    def can_preview(self, is_display, linear_metadata):
+        # A developed thumbnail cannot reproduce a gain applied before development.
+        return self.gain is not None and (self.gain == 1 or not is_display or linear_metadata is None)
+
     def preview(self, image, is_display, linear_metadata):
-        if self.gain is None or (self.gain != 1 and is_display and linear_metadata is not None):
-            # A developed thumbnail cannot reproduce a gain applied before development.
+        if not self.can_preview(is_display, linear_metadata):
             return None
         if self.gain == 1:
             return image

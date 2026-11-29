@@ -2,7 +2,7 @@
 import threading
 import math
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
 
@@ -26,6 +26,21 @@ def _preview_parallelism():
     snapshot = probe_resources()
     return max(1, min(_MAX_PREVIEW_WORKERS, cpu_capacity(snapshot, PREFERENCE_RESPONSIVE),
                       ram_budget(snapshot) // _PREVIEW_WORKING_BYTES))
+
+
+@contextmanager
+def _priority_preview_request():
+    """Signal bulk workers to yield once their active decodes finish."""
+    global _PREVIEW_PRIORITY_WAITERS
+    with _PREVIEW_CONDITION:
+        _PREVIEW_PRIORITY_WAITERS += 1
+        _PREVIEW_CONDITION.notify_all()
+    try:
+        yield
+    finally:
+        with _PREVIEW_CONDITION:
+            _PREVIEW_PRIORITY_WAITERS -= 1
+            _PREVIEW_CONDITION.notify_all()
 
 
 def _acquire_preview_turn(cancelled, priority, *, yield_to_priority=False):
@@ -91,7 +106,6 @@ class SourcePreviewWorker(QThread):
     cancel = request_cancel
 
     def run(self):
-        global _PREVIEW_PRIORITY_WAITERS
         from core.resource_policy import heavy_job
 
         def cancelled():
@@ -101,11 +115,8 @@ class SourcePreviewWorker(QThread):
             return self._cancel_event.is_set()
 
         priority = len(self.indices) == 1
-        if priority:
-            with _PREVIEW_CONDITION:
-                _PREVIEW_PRIORITY_WAITERS += 1
-                _PREVIEW_CONDITION.notify_all()
-        with log_operation('source_previews', frames=len(self.indices)) as operation:
+        priority_request = _priority_preview_request() if priority else nullcontext()
+        with priority_request, log_operation('source_previews', frames=len(self.indices)) as operation:
             executor = None
             position = 0
             try:
@@ -214,10 +225,6 @@ class SourcePreviewWorker(QThread):
             finally:
                 if executor is not None:
                     executor.shutdown(wait=True, cancel_futures=True)
-                if priority:
-                    with _PREVIEW_CONDITION:
-                        _PREVIEW_PRIORITY_WAITERS -= 1
-                        _PREVIEW_CONDITION.notify_all()
 
 
 DISPLAY_REGION_MAX_SIDE = 4096

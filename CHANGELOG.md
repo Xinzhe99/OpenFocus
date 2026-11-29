@@ -157,6 +157,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before, so the background frame showed in the others as smoothed blotches.
   Patches under 1 % of the image that border the near foreground are kept;
   the open background behind the subject is replaced as before.
+### Changed
+- Retouch prioritizes the selected source over queued thumbnails. When it
+  can replay the render's adjustments on reduced pixels, it shows a bounded
+  preview while loading full detail. Reduced linear RAW pixels receive the
+  render's exposure adjustment before display development. Retouch keeps
+  these displays within its navigation budget for quick revisits.
+- Retouch resolves full-resolution alignment with OpenCV's current thread
+  setting. Camera-linear RAW development uses less temporary memory, and
+  full-resolution Retouch development can process strips in parallel within
+  the available memory budget.
 
 ## [2.1.0] - 2026-11-28
 

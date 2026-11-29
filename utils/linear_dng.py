@@ -539,8 +539,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), metadata
 
 
-def develop_linear(linear_bgr, metadata, *, develop_settings=None):
-    """Render camera-linear pixels to white-balanced, display-referred BGR."""
+def develop_linear(linear_bgr, metadata, *, develop_settings=None, workers=1, should_cancel=None):
+    """Render camera-linear pixels. A caller may lend workers within RAM admission."""
+    def check_cancel():
+        if should_cancel is not None and should_cancel():
+            raise InterruptedError('RAW development cancelled')
+
+    check_cancel()
     _validate_image(linear_bgr)
     matrix, neutral = _validate_metadata(metadata)
     conversion = matrix @ _RGB_TO_XYZ
@@ -565,20 +570,63 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None):
             wb /= wb.min()
         if abs(cfg.exposure_ev) > 1e-6:
             gain = float(2.0 ** cfg.exposure_ev)
-    require_memory(linear_bgr.nbytes + min(128, linear_bgr.shape[0]) * linear_bgr.shape[1] * 80)
+    height = linear_bgr.shape[0]
+    strips = range(0, height, _DEVELOP_STRIP_ROWS)
+    strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
+    # Admit the serial working set first; add workers only while the returned
+    # budget covers their strips, so a tight budget develops serially instead
+    # of failing.
+    budget = require_memory(linear_bgr.nbytes + strip_bytes)
+    workers = min(max(1, workers), 8, len(strips),
+                  max(1, (budget - linear_bgr.nbytes) // strip_bytes))
+    if len(strips) < 4:
+        workers = 1
     # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
     scale = (wb * (gain / 65535.0)).astype(np.float32)
-    for start in range(0, linear_bgr.shape[0], 128):
-        stop = min(start + 128, linear_bgr.shape[0])
+    conversion = conversion.astype(np.float32)
+
+    def develop_strip(start):
+        stop = min(start + _DEVELOP_STRIP_ROWS, height)
         rgb = linear_bgr[start:stop, :, ::-1].astype(np.float32)
         rgb *= scale
-        rgb = cv2.transform(rgb, conversion.astype(np.float32))
+        rgb = cv2.transform(rgb, conversion)
         np.maximum(rgb, 0, out=rgb)
-        rgb = np.where(rgb <= 0.0031308, 12.92 * rgb,
-                       1.055 * np.power(rgb, 1.0 / 2.4) - 0.055)
-        result[start:stop] = np.rint(np.clip(rgb[:, :, ::-1], 0, 1) * 65535).astype(np.uint16)
+        # sRGB transfer, evaluated in place: the same float32 operations as
+        # np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+        # without its full-strip temporaries.
+        low = rgb <= 0.0031308
+        linear_part = 12.92 * rgb[low]
+        np.power(rgb, 1.0 / 2.4, out=rgb)
+        rgb *= 1.055
+        rgb -= 0.055
+        rgb[low] = linear_part
+        np.clip(rgb, 0, 1, out=rgb)
+        rgb *= 65535
+        np.rint(rgb, out=rgb)
+        result[start:stop] = rgb[:, :, ::-1]
+
+    if workers == 1:
+        for start in strips:
+            check_cancel()
+            develop_strip(start)
+    else:
+        # Each worker writes its own strips using identical float32 arithmetic.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=workers,
+                                thread_name_prefix='openfocus-develop') as pool:
+            # Join each bounded batch before checking the caller's cancellation
+            # again. Some callbacks must run on the owning thread.
+            for first in range(0, len(strips), workers):
+                check_cancel()
+                for _ in pool.map(develop_strip, strips[first:first + workers]):
+                    pass
+    check_cancel()
     return result
+
+
+_DEVELOP_STRIP_ROWS = 128
 
 
 def _rationals(values, signed=False):

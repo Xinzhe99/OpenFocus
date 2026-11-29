@@ -78,8 +78,15 @@ def _source_region(image, x, y, width, height):
     height = min(height, image.shape[0] - y)
     if width <= 0 or height <= 0:
         return np.empty((0, 0) + image.shape[2:], dtype=image.dtype)
-    preview = display_image(image)
-    sx, sy = preview.shape[1] / image.shape[1], preview.shape[0] / image.shape[0]
+    crop = _sample_source_region(display_image(image), image.shape, x, y, width, height)
+    values = {item.name: getattr(image, item.name) for item in fields(LazySourceFrame)}
+    values.update(shape=(height, width) + image.shape[2:],
+                  preview=store_preview(crop), source=image, region=(x, y, width, height))
+    return _SourceRegion(**values)
+
+
+def _sample_source_region(preview, source_shape, x, y, width, height):
+    sx, sy = preview.shape[1] / source_shape[1], preview.shape[0] / source_shape[0]
     pw, ph = max(1, round(width * sx)), max(1, round(height * sy))
     if sx == sy == 1:
         crop = preview[y:y + height, x:x + width]
@@ -92,10 +99,7 @@ def _source_region(image, x, y, width, height):
         crop = cv2.warpAffine(preview, inverse, (pw, ph),
                               flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                               borderMode=cv2.BORDER_REPLICATE)
-    values = {item.name: getattr(image, item.name) for item in fields(LazySourceFrame)}
-    values.update(shape=(height, width) + image.shape[2:],
-                  preview=store_preview(crop), source=image, region=(x, y, width, height))
-    return _SourceRegion(**values)
+    return crop
 
 
 def new_context_id() -> str:
