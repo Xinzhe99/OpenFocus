@@ -4,9 +4,11 @@ Exports, projects and templates are staged in a ``mkstemp`` file, which is
 owner-only. Publishing that file must not leave the user's result unreadable
 to the rest of the system; private files must keep the owner-only mode.
 """
+import errno
 import json
 import os
 import stat
+import struct
 
 import numpy as np
 import pytest
@@ -22,16 +24,12 @@ def _mode(path):
 
 
 @pytest.fixture
-def umask_022(monkeypatch):
+def umask_022():
     previous = os.umask(0o022)
     try:
-        from utils import file_modes
-    except ImportError:
-        file_modes = None
-    if file_modes is not None:
-        monkeypatch.setattr(file_modes, "_UMASK", 0o022)
-    yield
-    os.umask(previous)
+        yield
+    finally:
+        os.umask(previous)
 
 
 def _image():
@@ -63,7 +61,7 @@ def test_direct_image_write_uses_default_mode(tmp_path, umask_022, ext):
 def test_streamed_tiff_write_uses_default_mode(tmp_path, umask_022):
     from utils.image_utils import imwrite_auto
     path = tmp_path / "streamed.tif"
-    assert imwrite_auto(str(path), _image(), exif=b"")
+    assert imwrite_auto(str(path), _image(), stream_tiff=True)
     assert _mode(path) == 0o644
 
 
@@ -76,23 +74,75 @@ def test_overwritten_image_keeps_its_mode(tmp_path, umask_022):
     assert _mode(path) == 0o640
 
 
-def test_default_mode_follows_the_umask(tmp_path, monkeypatch):
-    from utils import file_modes
+def test_default_mode_follows_the_current_umask(tmp_path, umask_022):
     from utils.image_utils import imwrite_auto
-    monkeypatch.setattr(file_modes, "_UMASK", 0o077)
     path = tmp_path / "private.png"
-    assert imwrite_auto(str(path), _image())
+    previous = os.umask(0o077)
+    try:
+        assert imwrite_auto(str(path), _image())
+    finally:
+        os.umask(previous)
     assert _mode(path) == 0o600
 
 
-def test_startup_umask_reading_does_not_change_it():
-    from utils import file_modes
-    current = os.umask(0o027)
+def _access_acl(uid):
+    # Linux POSIX ACL xattr format. Keep a named reader and exclude everyone else.
+    undefined = 0xffffffff
+    entries = ((0x01, 7, undefined), (0x02, 5, uid), (0x04, 0, undefined),
+               (0x10, 5, undefined), (0x20, 0, undefined))
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+@pytest.fixture
+def default_acl(tmp_path):
+    if not hasattr(os, "setxattr"):
+        pytest.skip("POSIX ACL xattrs unavailable")
     try:
-        assert file_modes._read_umask() == 0o027
-        assert os.umask(0o027) == 0o027
-    finally:
-        os.umask(current)
+        os.setxattr(tmp_path, "system.posix_acl_default", _access_acl(os.getuid() + 1))
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM):
+            pytest.skip(f"Temporary filesystem does not support POSIX ACLs: {exc}")
+        raise
+
+
+@pytest.mark.parametrize(("ext", "stream"), [("png", False), ("tif", True)])
+def test_image_exports_keep_posix_acls(tmp_path, umask_022, default_acl, ext, stream):
+    from utils.export_paths import publish_unique
+    from utils.image_utils import imwrite_auto
+
+    reference = tmp_path / "reference"
+    reference.touch()
+    path = tmp_path / f"output.{ext}"
+    acl = "system.posix_acl_access"
+    assert _mode(reference) == 0o640
+
+    def write(target):
+        return imwrite_auto(target, _image(), stream_tiff=stream, raise_on_error=True)
+
+    assert write(path)
+    published = publish_unique(path, write)
+    assert published == str(tmp_path / f"output_2.{ext}")
+    for result in (path, published):
+        assert _mode(result) == _mode(reference)
+        assert os.getxattr(result, acl) == os.getxattr(reference, acl)
+
+    os.setxattr(path, acl, _access_acl(os.getuid() + 2))
+    path.chmod(0o640)
+    previous_acl = os.getxattr(path, acl)
+    assert write(path)
+    assert _mode(path) == 0o640
+    assert os.getxattr(path, acl) == previous_acl
+
+
+def test_replaced_obj_texture_keeps_private_mode(tmp_path, umask_022):
+    from utils.mesh_export import export_obj
+
+    texture = tmp_path / "model_texture.png"
+    texture.write_bytes(b"previous texture")
+    texture.chmod(0o600)
+    result = export_obj(tmp_path / "model.obj", np.zeros((2, 2), np.float32), _image(), overwrite=True)
+    assert [_mode(path) for path in result["files"]] == [0o644, 0o644, 0o600, 0o644]
+    np.testing.assert_array_equal(cv2.imread(str(texture)), _image())
 
 
 def test_template_and_json_writes_keep_or_default_the_mode(tmp_path, umask_022):
@@ -157,6 +207,44 @@ def test_saved_project_sidecars_use_default_mode(tmp_path, monkeypatch, umask_02
     assert _mode(path) == 0o644
     assert all(_mode(sidecar) == 0o644 for sidecar in sidecars)
     assert all(_mode(os.path.dirname(sidecar)) == 0o755 for sidecar in sidecars)
+    assert _mode(path + ".sources") == 0o755
+
+
+def test_new_project_sidecars_follow_default_acl(tmp_path, monkeypatch, umask_022, default_acl):
+    from utils.project_file import save_project
+
+    path = tmp_path / "memory.ofproj"
+    ok, error = save_project(_pathless_window(tmp_path, monkeypatch), str(path))
+    assert ok, error
+    root = tmp_path / "memory.ofproj.sources"
+    generation, = root.iterdir()
+    sidecar, = generation.iterdir()
+    assert _mode(path) == _mode(sidecar) == 0o640
+    assert _mode(root) == _mode(generation) == 0o750
+    acl = "system.posix_acl_access"
+    assert os.getxattr(path, acl) == os.getxattr(sidecar, acl)
+    assert os.getxattr(root, acl) == os.getxattr(generation, acl)
+
+
+@pytest.mark.parametrize("existing_root_mode", [None, 0o750])
+def test_restricted_project_sidecars_stay_private_on_save(tmp_path, monkeypatch, umask_022,
+                                                        existing_root_mode):
+    from utils.project_file import save_project
+
+    path = tmp_path / "memory.ofproj"
+    ok, error = save_project(_project_window(tmp_path), str(path))
+    assert ok, error
+    path.chmod(0o600)
+    root = tmp_path / "memory.ofproj.sources"
+    if existing_root_mode is not None:
+        root.mkdir(mode=existing_root_mode)
+    ok, error = save_project(_pathless_window(tmp_path, monkeypatch), str(path))
+    assert ok, error
+    generation, = root.iterdir()
+    sidecar, = generation.iterdir()
+    assert _mode(path) == _mode(sidecar) == 0o600
+    assert _mode(root) == (existing_root_mode or 0o700)
+    assert _mode(generation) == 0o700
 
 
 def test_recovery_snapshot_and_sidecars_stay_private(tmp_path, monkeypatch, umask_022):
@@ -170,6 +258,9 @@ def test_recovery_snapshot_and_sidecars_stay_private(tmp_path, monkeypatch, umas
     assert sidecars
     assert _mode(session) == 0o600
     assert all(_mode(sidecar) == 0o600 for sidecar in sidecars)
+    assert _mode(recovery.recovery_dir()) == 0o700
+    assert _mode(session + ".sources") == 0o700
+    assert all(_mode(os.path.dirname(sidecar)) == 0o700 for sidecar in sidecars)
     # Rewriting an existing snapshot keeps it private as well.
     assert recovery.write_snapshot(window)
     assert _mode(session) == 0o600
@@ -181,6 +272,7 @@ def test_account_session_file_stays_private(tmp_path, umask_022):
     store = account_client.TokenStore(tmp_path / "private" / "session")
     store.save(session())
     assert _mode(store.path) == 0o600
+    assert _mode(store.path.parent) == 0o700
 
 
 def test_aligned_frames_use_default_mode(tmp_path, umask_022):
@@ -217,10 +309,13 @@ def test_turntable_export_uses_default_mode(tmp_path, umask_022, output_format):
     assert _mode(written) == 0o644
 
 
-def test_feedback_package_uses_default_mode(tmp_path, umask_022):
+def test_feedback_package_stays_private(tmp_path, umask_022):
     from utils.logging_setup import export_feedback_package
-    path = export_feedback_package(tmp_path / "feedback.zip", "note", include_all_logs=False)
-    assert _mode(path) == 0o644
+    destination = tmp_path / "feedback.zip"
+    path = export_feedback_package(destination, "note", include_all_logs=False)
+    assert _mode(path) == 0o600
+    path.chmod(0o644)
+    assert _mode(export_feedback_package(destination, "new note", include_all_logs=False)) == 0o600
 
 
 def test_animated_gif_uses_default_mode(tmp_path, umask_022):

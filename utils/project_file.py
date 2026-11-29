@@ -13,6 +13,7 @@ import math
 import re
 import tempfile
 import shutil
+import stat
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils.file_modes import (apply_default_directory_mode, apply_default_mode,
@@ -429,7 +430,7 @@ def remove_project_snapshot(path):
     _retire_owned_files(owned)
 
 
-def _persist_pathless_sources(window, state, project_path, created, directories, private=False):
+def _persist_pathless_sources(window, state, project_path, created, directories, *, private=False):
     """Create a private generation for in-memory and foreign-owned sources."""
     import numpy as np
     from utils.frame_pixels import run_pixel_worker
@@ -447,14 +448,23 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
     if not pending:
         return
     root = os.path.abspath(str(project_path) + ".sources")
+    file_mode, directory_mode = 0o666, 0o700 if private else 0o777
+    if not private and os.name != 'nt':
+        try:
+            previous_mode = os.stat(project_path).st_mode
+        except FileNotFoundError:
+            previous_mode = 0
+        if stat.S_ISREG(previous_mode):
+            # Keep new source snapshots within the existing project's access.
+            file_mode = 0o600 | (previous_mode & 0o066)
+            directory_mode = file_mode | ((file_mode & 0o444) >> 2) | ((file_mode & 0o222) >> 1)
+
     def persist():
-        os.makedirs(root, exist_ok=True)
+        os.makedirs(root, mode=directory_mode, exist_ok=True)
         if os.path.islink(root):
             raise OSError("Project sidecar directory is a symbolic link")
         directory = tempfile.mkdtemp(prefix="generation-", dir=root)
         directories.add(directory)
-        if not private:
-            apply_default_directory_mode(directory)
         paths = {}
         for index, image, source, pathless in pending:
             fd, destination = tempfile.mkstemp(suffix=".tif", dir=directory)
@@ -466,7 +476,7 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
             else:
                 shutil.copyfile(source, destination)
             if not private:
-                apply_default_mode(destination)
+                apply_default_mode(destination, destination, limit=file_mode)
             paths[index] = (destination, pathless)
         return paths
     paths = run_pixel_worker(window, "OpenFocus project", persist)
@@ -480,6 +490,7 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
         folders.append(os.path.dirname(source))
         order.append(updated)
     state.update(sources=sources, source_folders=folders, frame_order=order)
+    return directory_mode
 
 
 def save_project(window, path: str, *, recovery_document=None,
@@ -504,7 +515,8 @@ def save_project(window, path: str, *, recovery_document=None,
         if recovery_document is not None:
             _validate_recovery_document(recovery_document)
             state["recovery_document"] = dict(recovery_document)
-        _persist_pathless_sources(window, state, path, created, directories, private)
+        directory_mode = _persist_pathless_sources(window, state, path, created, directories,
+                                                  private=private)
         _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"])
         missing = [source for source in state["sources"] if not os.path.isfile(source)]
         if missing:
@@ -529,6 +541,8 @@ def save_project(window, path: str, *, recovery_document=None,
                     f.flush()
                     os.fsync(f.fileno())
             if not private:
+                for directory in directories:
+                    apply_default_directory_mode(directory, limit=directory_mode)
                 apply_destination_mode(tmp, path)
             os.replace(tmp, path)
         except BaseException:

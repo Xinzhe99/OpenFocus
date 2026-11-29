@@ -58,8 +58,6 @@ class _MissingDataExportWorker(QThread):
                     record["existed"] = os.path.lexists(target)
                     if record["existed"] and not os.path.isfile(target):
                         raise OSError(f"Unsupported export target: {target}")
-                    # Before the target moves aside: a replaced map keeps its mode.
-                    apply_destination_mode(record["temporary"], target)
                     directory = os.path.dirname(os.path.abspath(target))
                     descriptor, backup = tempfile.mkstemp(
                         prefix=".openfocus-map-backup-", dir=directory)
@@ -73,6 +71,8 @@ class _MissingDataExportWorker(QThread):
                             os.replace(record["target"], record["backup"])
                             record["moved"] = True
                     for record in records:
+                        reference = record["backup"] if record["moved"] else record["target"]
+                        apply_destination_mode(record["temporary"], reference)
                         os.replace(record["temporary"], record["target"])
                         record["published"] = True
                 except Exception as exc:

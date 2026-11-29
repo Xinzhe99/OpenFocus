@@ -1,5 +1,6 @@
 """Behavioral boundaries for directory artifacts and stable image exports."""
 import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -360,6 +361,10 @@ def test_export_all_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monke
     record.annotations_baked = True
     window.output_manager._insert_output(image, record.label, record)
     source = make_stack(tmp_path / 'source', dtype=np.uint8)
+    image_source = source / 'img1.png'
+    os.utime(image_source, (1234567890, 1234567890))
+    if os.name != 'nt':
+        image_source.chmod(0o600)
     files = [str(path) for path in sorted(source.iterdir())]
     window.output_manager.add_batch_aligned_stacks([{'path': str(source), 'files': files, 'name': 'source'}])
     destination = tmp_path / 'export'
@@ -370,7 +375,11 @@ def test_export_all_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monke
     window.output_manager.export_all_results()
     assert (destination / 'historical_name.png').read_bytes() == b'keep'
     assert _read_image_any(str(destination / 'historical_name_2.png'))[0, 0, 0] == 80
-    assert (destination / 'source_aligned' / 'img1.png').read_bytes() == (source / 'img1.png').read_bytes()
+    copied = destination / 'source_aligned' / 'img1.png'
+    assert copied.read_bytes() == image_source.read_bytes()
+    assert copied.stat().st_mtime_ns == image_source.stat().st_mtime_ns
+    if os.name != 'nt':
+        assert stat.S_IMODE(copied.stat().st_mode) == 0o600
     assert window.output_list.count() == 2
 
 

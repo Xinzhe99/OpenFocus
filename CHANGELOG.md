@@ -8,9 +8,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - Give saved images, projects, templates, recipes and other files OpenFocus
   writes through a temporary file the permissions a direct write would give
-  them: an overwritten file keeps its mode, and a new file follows the umask
-  (for example 0644 instead of 0600). Crash-recovery snapshots, account data
-  and caches stay readable by the owner only.
+  them. An overwritten file keeps its permissions, and a new file follows
+  the destination directory's default access policy and the system umask.
+  Crash-recovery snapshots, account data, feedback packages and caches stay
+  readable by the owner only.
 - Flush saved projects, templates and recipes to disk before they replace the
   previous file, so a power loss cannot leave an empty or partial file in its
   place. The crash-recovery snapshot is not synced, to keep the window
