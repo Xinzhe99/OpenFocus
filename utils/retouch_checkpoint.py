@@ -414,18 +414,20 @@ def _legacy_background_states(operations, analyses, first):
 
 
 def _replay_background(replay, operation, cancelled, expected_status):
-    _validate_background_operation(operation)
+    _validate_background_operation(operation, len(replay.frames))
     stacked = replay.stacked_image
     if operation.get('from_stacked') and (stacked is None or stacked.shape != replay.working.shape):
         raise ValueError('Stacked image required by checkpoint is missing or has the wrong shape')
     # Older v1 records analysed the then-current pixels. New operations name
     # their immutable analysis source explicitly; snapshots never recompute it.
+    # Passing None also keeps older operations independent of live metadata.
     if not operation.get('from_stacked'):
         replay.stacked_image = replay.base if operation.get('from_base') else replay.working
     try:
         status = replay.auto_background(
             operation['preset'], operation['clean'], cancelled,
-            keep_soft_parts=operation.get('keep_soft_parts', False))
+            keep_soft_parts=operation.get('keep_soft_parts', False),
+            near_end=operation.get('near_end'))
     finally:
         replay.stacked_image = stacked
     if status == 'cancelled':
@@ -686,17 +688,20 @@ def _snapshot_operations(doc, operations):
             for name in ('highlights', 'shadows', 'saturation', 'temperature'):
                 _number(operation.get(name, 0), -1, 1)
         elif kind == 'auto_background':
-            _validate_background_operation(operation)
+            _validate_background_operation(operation, len(doc.frames))
         elif kind != 'restore_all':
             raise ValueError('Unknown retouch operation')
     return points_count
 
 
-def _validate_background_operation(operation):
+def _validate_background_operation(operation, frame_count):
     if (not isinstance(operation, dict) or operation.get('type') != 'auto_background'
             or operation.get('preset') not in ('auto', 'soft', 'sharp')
             or type(operation.get('clean')) is not bool
             or type(operation.get('keep_soft_parts', False)) is not bool
+            or not (operation.get('near_end') is None
+                    or (type(operation.get('near_end')) is int
+                        and operation['near_end'] in (0, frame_count - 1)))
             or type(operation.get('from_base', False)) is not bool
             or type(operation.get('from_stacked', False)) is not bool
             or (operation.get('from_base') and operation.get('from_stacked'))):
@@ -801,7 +806,7 @@ def _load_snapshot(doc, path, cancelled):
                 state = _integer(analysis['cursor'], 0, len(operations))
                 if state in background_analyses:
                     raise ValueError('Duplicate background analysis')
-                _validate_background_operation(analysis['operation'])
+                _validate_background_operation(analysis['operation'], len(doc.frames))
                 background_analyses[state] = analysis['operation']
             snapshot, payloads = record['snapshot'], record['payloads']
             if not isinstance(snapshot, dict) or not isinstance(payloads, dict):

@@ -526,14 +526,17 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
 
 def _load_images(paths: List[str], thread_count: int = 0,
                  resource_preference: str = "balanced",
-                 should_cancel=None, registration_steps=0, exposure_match=False, lazy=False):
+                 should_cancel=None, registration_steps=0, exposure_match=False, lazy=False,
+                 loaded_paths=None):
     with scratch_directory():
         return _load_images_admitted(paths, thread_count, resource_preference,
-                                     should_cancel, registration_steps, exposure_match, lazy)
+                                     should_cancel, registration_steps, exposure_match,
+                                     lazy, loaded_paths)
 
 
 def _load_images_admitted(paths, thread_count, resource_preference,
-                          should_cancel, registration_steps, exposure_match, lazy=False):
+                          should_cancel, registration_steps, exposure_match, lazy=False,
+                          loaded_paths=None):
     from core.image_loader import iter_decoded_sources, _DecodeCancelled
     from core.frame_storage import is_mapped_frame, store_frame
     from core.frame_storage import select_scratch, estimate_registration_space, estimate_fusion_space
@@ -553,6 +556,8 @@ def _load_images_admitted(paths, thread_count, resource_preference,
                 raise
             continue
     if lazy:
+        if loaded_paths is not None:
+            loaded_paths.extend(frame.path for frame in manifest)
         return manifest
     size = sum(frame.nbytes for frame in manifest)
     staging = estimate_registration_space(manifest, registration_steps) if registration_steps else 0
@@ -573,6 +578,8 @@ def _load_images_admitted(paths, thread_count, resource_preference,
                     raise RuntimeError(f"Failed to decode image: {item.path}: {item.error}")
                 images.extend(page if is_mapped_frame(page) else store_frame(page)
                               for page in item.pages)
+                if loaded_paths is not None:
+                    loaded_paths.extend([item.path] * len(item.pages))
                 del item
         finally:
             decoded.close()
@@ -898,11 +905,13 @@ def _fuse_stack_admitted_body(images, args):
     # 计算，0/N-1 标签就指向相反的一端。
     if not getattr(args, "_grouped", False):
         depth_frames = list(images)
+        flipped = False
         if spec.sort_frames:
             from fusion_methods.openfocus_ab import sort_frames_for_openfocus
-            depth_frames, _flipped = sort_frames_for_openfocus(
+            depth_frames, flipped = sort_frames_for_openfocus(
                 depth_frames, fusion_order)
         args._depth_frames = depth_frames
+        args._depth_paths = _depth_order_paths(args, len(depth_frames), flipped)
     raw_fusion_elapsed = time.monotonic() - t0
     deferred_align = min(float(getattr(fusion, 'deferred_alignment_seconds', 0.0) or 0.0), raw_fusion_elapsed)
     fusion_elapsed = max(0.0, raw_fusion_elapsed - deferred_align)
@@ -910,6 +919,21 @@ def _fuse_stack_admitted_body(images, args):
         _say(f"Registration warp ({args.align}) done in {deferred_align:.1f}s")
     _say(f"Fusion ({args.method}, device={info['device']}) done in {fusion_elapsed:.1f}s")
     return fused
+
+
+def _depth_order_paths(args, count, flipped):
+    """The loaded source paths in the order of `args._depth_frames`, or None.
+
+    `--align openfocus --sort desc` reverses the frames before registration
+    (`args._alignment_reversed`); otherwise the fusion's frame sort may
+    reverse them (`flipped`).  Exactly one reversal flips the paths."""
+    paths = getattr(args, "_stack_paths", None)
+    if not paths or len(paths) != count:
+        return None
+    paths = list(paths)
+    if bool(getattr(args, "_alignment_reversed", False)) != bool(flipped):
+        paths.reverse()
+    return paths
 
 
 def _inspect_grouped_cli(paths, args):
@@ -1290,10 +1314,16 @@ def _auto_background(args, fused):
         def progress(fraction, message):
             args._progress(event="background", stage=message, fraction=round(fraction, 3))
     t0 = time.time()
+    near_end = None
+    paths = getattr(args, "_depth_paths", None)
+    if paths and len(paths) == len(frames):
+        from core.focus_order import focus_near_end
+        near_end = focus_near_end(paths, cancelled=cancelled)
     result = replace_background(
         frames, fused, preset=args.auto_background,
         clean=args.background_mode == "clean",
         keep_soft_parts=bool(getattr(args, "keep_soft_parts", False)),
+        near_end=near_end,
         aligned=args.align != "none", cancelled=cancelled,
         use_gpu=not getattr(args, 'cpu', False), progress=progress)
     if result.changed:
@@ -1571,12 +1601,14 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
             elif folder_args.group_size:
                 fused = _fuse_grouped(paths, folder_args)
             else:
+                folder_args._stack_paths = [] if folder_args.auto_background else None
                 images = _load_images(
                     paths, thread_count=folder_args.threads,
                     resource_preference=folder_args.resource_preference,
                     registration_steps=int(folder_args.align != 'none'),
                     exposure_match=getattr(folder_args, 'exposure_match', False),
-                    lazy=get_fusion(folder_args.method).streaming_sources)
+                    lazy=get_fusion(folder_args.method).streaming_sources,
+                    loaded_paths=folder_args._stack_paths)
                 fused = _fuse_stack(images, folder_args)
                 images = None
             background = stacked = None
@@ -2356,13 +2388,15 @@ def _run_cli_parsed(args) -> int:
             if args.native_raw:
                 images, native_metadata = _load_native_stack(paths, args)
             elif not args.group_size:
+                args._stack_paths = [] if args.auto_background else None
                 with performance_profile.current().stage('load', resources=True):
                     images = _load_images(
                         paths, thread_count=getattr(args, "threads", 0) or 0,
                         resource_preference=getattr(args, "resource_preference", "balanced"),
                         registration_steps=int(args.align != 'none'),
                         exposure_match=getattr(args, 'exposure_match', False),
-                        lazy=get_fusion(args.method).streaming_sources)
+                        lazy=get_fusion(args.method).streaming_sources,
+                        loaded_paths=args._stack_paths)
             if paths:
                 from utils.image_utils import set_source_exif
                 from core.image_loader import _read_exif_bytes

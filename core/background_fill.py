@@ -15,6 +15,10 @@ Principles:
   own brightness is kept and only its grain comes from the frame.
 * Preserve the subject.  Anything a frame shows in focus and the stack
   kept is subject, even where the focus measures miss it (a smooth cap).
+* Keep the near foreground.  Out-of-focus objects in front of the stack's
+  focus range (moss or leaves between the lens and the subject) are
+  sharpest in the nearest frame, which the stack already used; the
+  background frame would only blur them further, so they stay as stacked.
 * Clean (default) removes only edge flaws that follow the outline and that
   a halo can physically cause (darkening, or a shift toward the subject's
   own colour), and never leaves the range the frames recorded at that pixel.
@@ -110,7 +114,7 @@ def background_working_set_bytes(height: int, width: int, frame_count: int, *,
     # Half-size subject fitting, then full-size matte and colour operations.
     # The gray stack is released before the full-resolution colour passes.
     outline = resident + 50 * pixels
-    composite = max(96 * pixels, 78 * pixels + decode_bytes)
+    composite = max(100 * pixels, 78 * pixels + decode_bytes)
     return max(focus, outline, composite) + min(stack, _CPU_FOCUS_STRIPE_BYTES) + 4096 * frame_count + 1024 * 1024
 
 
@@ -1055,6 +1059,99 @@ def protect_visible_detail(sub_half, G, k_bg, fused_half=None, factor=4.0, ratio
     return sub.astype(bool), float(keep.mean())
 
 
+# Share of the non-subject area the near foreground must cover before it is
+# left out of the soft-frame choice.
+NEAR_FOREGROUND_CURVE_SHARE = 0.05
+
+
+def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.0,
+                    factor=4.0, min_area=1e-3, max_gap=1e-2, *, valid=None, cancelled=None):
+    """Background regions in front of the stack's focus range.
+
+    Moss or leaves between the lens and the subject are never sharp in any
+    frame, so the focus measures leave them out of the subject, but they are
+    least blurred in the nearest frame and the stack already took them from
+    there.  A background frame focused near the subject or beyond blurs them
+    further: the near foreground turns to haze.  Their mid-scale structure
+    (band-pass sigma 1.5-4 half-size px at the reference size, with a
+    one-sample minimum at the finer scale) is many times stronger in the
+    near-end frame than in the far-end frame (`ratio`). The real background
+    behind the subject is as strong or stronger at the far end. The
+    structure must also stand above the noise floor (`factor` times the
+    1st percentile over valid data) and form a sizeable connected area
+    (`min_area` of the image). Smooth bokeh and the thin glow beside a
+    defocused edge do not. Gaps in that area
+    smaller than `max_gap` of the image are filled too, including gaps open
+    to the image border or to the subject: smooth patches of a blurred leaf
+    at the frame edge belong to the near foreground, and the background
+    frame would show there as blotches.
+
+    Needs the true focus direction (`near_end`, `far_end` from the caller's
+    metadata): from the pixels alone, content blurred in front of the focus
+    range and content blurred behind it look the same.  Returns a half-size
+    bool mask. `valid` marks the half-size pixels recorded by both frames.
+    """
+    fine = max(1.0, _px(1.5))
+    coarse = max(8.0 / 3.0, _px(4.0))
+    eligible = ~sub_half
+    medians = frame_medians
+    if valid is not None:
+        # The widest Gaussian runs twice (band-pass then energy smoothing).
+        # Require fully valid support so the padding edge contributes no energy.
+        radius = 2 * math.ceil(4 * coarse)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * radius + 1,) * 2)
+        valid = cv2.erode(valid.view(np.uint8), kernel).view(bool)
+        if not valid.any():
+            return np.zeros_like(sub_half)
+        eligible &= valid
+        medians = {k: float(np.median(G[k][valid], overwrite_input=True))
+                   for k in (near_end, far_end)}
+    elif medians is None:
+        medians = {k: float(np.median(G[k])) for k in (near_end, far_end)}
+    ref = float(medians[far_end])
+
+    def band(k):
+        if cancelled is not None and cancelled():
+            raise BackgroundFillCancelled()
+        g = G[k] * np.float32(ref / max(float(medians[k]), 1e-6))
+        d = cv2.GaussianBlur(g, (0, 0), fine)
+        d -= cv2.GaussianBlur(g, (0, 0), coarse)
+        np.square(d, out=d)
+        return cv2.GaussianBlur(d, (0, 0), coarse)
+
+    e_near = band(near_end)
+    e_far = band(far_end)
+    floor = np.percentile(e_near if valid is None else e_near[valid], 1)
+    front = eligible & (e_near > ratio * e_far) & (e_near > factor * floor)
+    del e_near, e_far
+    small = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_ksize(7), _ksize(7)))
+    large = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_ksize(21), _ksize(21)))
+    front = cv2.morphologyEx(front.astype(np.uint8), cv2.MORPH_OPEN, small)
+    front = cv2.morphologyEx(front, cv2.MORPH_CLOSE, large)
+    front &= eligible
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(front, connectivity=8)
+    keep = stats[:, cv2.CC_STAT_AREA] >= min_area * front.size
+    keep[0] = False
+    if not keep.any():
+        return np.zeros(sub_half.shape, bool)
+    front = keep[labels]
+    del labels
+    # Keep foreground holes and small gaps that directly touch foreground.
+    # Subject and invalid pixels separate gaps from the measured foreground.
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (eligible & ~front).astype(np.uint8), connectivity=4)
+    cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    touching = np.zeros(count, bool)
+    touching[labels[cv2.dilate(front.astype(np.uint8), cross) > 0]] = True
+    height, width = front.shape
+    x, y, w, h, area = stats.T
+    enclosed = (x > 0) & (y > 0) & (x + w < width) & (y + h < height)
+    enclosed[labels[cv2.dilate((~eligible).astype(np.uint8), cross) > 0]] = False
+    keep_gap = touching & (enclosed | (area < max_gap * front.size))
+    keep_gap[0] = False
+    return front | keep_gap[labels]
+
+
 def protect_focused_objects(sub_half, G, k_bg, fused_half, ratio=6.0, factor=4.0, keep_share=0.25,
                             ring=None, min_area=2e-4, frame_medians=None, *, cancelled=None):
     """Keep soft objects that some frame focused on and the stack kept.
@@ -1344,12 +1441,13 @@ def halo_directions(prof, bg, img_q, sub_q, ring=None):
     return (c1[..., None] * u1 + c2[..., None] * u2).astype(np.float32)
 
 
-def clean_edges(fz, bgf, est, sub, dist, Wmap, lo_q, hi_q, strength, scale=4):
+def clean_edges(fz, est, sub, dist, Wmap, lo_q, hi_q, strength, scale=4):
     """'Clean' mode: remove the outline-following part of the fused image's
     near-edge deviation from the clean background estimate, never going
-    outside what some frame recorded there.  Background only, fading out by
-    the clean distance W.  Returns the corrected background and the applied
-    shift (full res)."""
+    outside what some frame recorded there. Returns the full-resolution
+    shift, which fades out around the clean distance W. The compositor
+    applies it to background pixels only.
+    """
     H, W = dist.shape
     bgmask = (~sub) & (dist > _px(2))
     lpf = lp_background(fz, bgmask, _px(6.0), scale)
@@ -1395,11 +1493,7 @@ def clean_edges(fz, bgf, est, sub, dist, Wmap, lo_q, hi_q, strength, scale=4):
     if (~sub_q).any():
         shift_q = normconv(shift_q, ~sub_q, tuple(_sigma(v) for v in (1.0, 2.0, 4.0)))
     del sub_q
-    shift = cv2.resize(shift_q, (W, H), interpolation=cv2.INTER_LINEAR)
-    del shift_q
-    for rows in _composite_rows(dist.shape):
-        shift[rows] *= (~sub[rows])[..., None]
-    return bgf + shift, shift
+    return cv2.resize(shift_q, (W, H), interpolation=cv2.INTER_LINEAR)
 
 
 def classify_never_sharp(sub, peak_half, peak_t, idx_half, N, fused, dist, *, cancelled=None):
@@ -1696,6 +1790,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                        background_frame: Optional[int] = None,
                        max_subject: float = MAX_SUBJECT_DEFAULT,
                        keep_soft_parts: bool = False,
+                       near_end: Optional[int] = None,
                        valid_masks: Optional[Sequence[Optional[np.ndarray]]] = None,
                        aligned: bool | Sequence[bool] = False,
                        composite_onto: Optional[np.ndarray] = None,
@@ -1713,8 +1808,12 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     recorded; False keeps them (Faithful).  `keep_soft_parts` also keeps
     soft objects attached to the subject that some frame focused on (peg
     knobs just past the depth of field), which can keep background objects
-    near the subject in the stack's own rendering too.  When the subject covers more
-    than `max_subject` of the frame (a ground-level scene) the image is left
+    near the subject in the stack's own rendering too.  `near_end` (0 or
+    N-1), when the caller knows it from focus metadata, names the
+    nearest-focus end of `frames`: it overrides the far end guessed from the
+    pixels, and background in front of the focus range then stays as stacked
+    and, once it is a sizeable share, no longer counts toward the blurriest
+    (soft) frame.  When the subject covers more than `max_subject` of the frame (a ground-level scene) the image is left
     as stacked and only the missing-data maps are computed.  `valid_masks`
     optionally marks registration-valid pixels for each frame; invalid warp
     fill is excluded from matching and never composited into the result.
@@ -1728,6 +1827,12 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     N = len(frames)
     if N < 2:
         raise BackgroundFillError("background replacement needs at least two frames")
+    if near_end is not None:
+        if (not isinstance(near_end, (int, np.integer)) or isinstance(near_end, bool)
+                or near_end not in (0, N - 1)):
+            raise BackgroundFillError("near_end must be the first or the last frame")
+        near_end = int(near_end)
+    known_far = None if near_end is None else N - 1 - near_end
     H, W = fused.shape[:2]
     if composite_onto is not None and (composite_onto.shape != fused.shape
                                        or composite_onto.dtype != fused.dtype):
@@ -1822,6 +1927,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     shape = (N, H // 2, W // 2)
     G = create_frame(shape, np.float32) if disk_backed else np.empty(shape, np.float32)
     frame_medians = []
+    valid_ends = None
     g = np.empty((H, W), np.float32)
     for k in range(N):
         if cancelled is not None and cancelled():
@@ -1835,6 +1941,16 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             band_f32 /= np.float32(65535.0)
             cv2.cvtColor(band_f32, cv2.COLOR_BGR2GRAY, dst=g[y0:y1])
         cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA, dst=G[k])
+        if k in (near_end, known_far):
+            valid = load_mask(k, f)
+            if valid is not None:
+                # A half-size cell is valid only when all its source pixels are.
+                np.logical_not(valid, out=g)
+                valid = cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA) == 0
+                if valid_ends is None:
+                    valid_ends = valid
+                else:
+                    valid_ends &= valid
         frame_medians.append(np.median(G[k]))
         del f
         if progress is not None:
@@ -1857,8 +1973,25 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     away = cv2.distanceTransform((~sub_half).astype(np.uint8), cv2.DIST_L2, 5) > _px(20)
     if away.sum() < _area(64):
         raise BackgroundFillError("no background found: the whole frame looks like subject")
+    front_half = None
+    if near_end is not None:
+        front_half = near_foreground(sub_half, G, near_end, known_far, frame_medians,
+                                     valid=valid_ends, cancelled=cancelled)
+        del valid_ends
+        # Judge the blurriest frame on the background behind the subject
+        # only, once the near foreground is a real share of what is not
+        # subject: a few small kept patches must not swing the choice where
+        # every frame's background scores about the same.
+        if front_half.sum() >= NEAR_FOREGROUND_CURVE_SHARE * max(int((~sub_half).sum()), 1):
+            spare = away & ~front_half
+            if spare.sum() >= _area(64):
+                away = spare
     curve = background_curve(G, away, cancelled=cancelled)
     far_end = N - 1 if curve[-1] >= curve[0] else 0
+    if near_end is not None:
+        if far_end != known_far:
+            log.info("focus metadata puts the far end at frame %d, not %d", known_far, far_end)
+        far_end = known_far
     # Blurriest background: least coarse-scale detail away from the
     # subject.  Frames within 3% of that look equally blurry; of those take
     # the one closest in focus to the subject, which carries the least
@@ -1905,6 +2038,11 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     del color_half, away
     log.info("background frame %d (preset %s -> %s, far end %d, recorded detail %.1f%% of background)",
              k_bg, preset, used, far_end, recorded_share * 100)
+    if front_half is not None:
+        front_half &= ~sub_half
+        if front_half.any():
+            log.info("near foreground kept as stacked: %.1f%% of the background",
+                     100 * float(front_half.mean()) / free)
     k_edge = edge_frame_map(sub_half, idx, cancelled=cancelled)
     spill_results = _spill_radius_results(
         G, sub_half, k_edge, (k_bg, far_end), map_targets=(k_bg,), cancelled=cancelled)
@@ -2042,13 +2180,22 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                                     progress=advance if progress is not None else None)
         if cancelled is not None and cancelled():
             raise BackgroundFillCancelled()
-        bgf, shift = clean_edges(fz, bgf, est, sub, dist, Wmap, lo_q, hi_q, 1.0)
+        shift = clean_edges(fz, est, sub, dist, Wmap, lo_q, hi_q, 1.0)
         del lo_q, hi_q
     del est, Wmap
 
     step("compositing")
     if valid_bg is not None:
         np.copyto(alpha, np.float32(0), where=~valid_bg)
+    keep_front = None
+    if front_half is not None and front_half.any():
+        # The near foreground stays as stacked; feather its edge so the
+        # hand-over to the background frame does not draw a line.
+        keep_front = cv2.GaussianBlur(front_half.astype(np.float32), (0, 0), _sigma(3.0))
+        keep_front = cv2.resize(keep_front, (W, H), interpolation=cv2.INTER_LINEAR)
+        np.subtract(np.float32(1), keep_front, out=keep_front)
+        alpha *= keep_front
+    del front_half
     subject_fraction = float(sub.mean())
     changed = subject_fraction <= max_subject
     if changed:
@@ -2062,11 +2209,16 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             opacity = alpha[rows]
             comp = base * (1 - opacity[..., None]) + bgf[rows] * opacity[..., None]
             if shift is not None:
-                # Also correct the background side of the blend strip.
+                # Apply the same foreground feather to the correction and
+                # the background blend, including where the subject feathers.
                 region = ~sub[rows]
                 if valid_bg is not None:
                     region &= valid_bg[rows]
-                comp += shift[rows] * ((1 - opacity) * region)[..., None]
+                correction = shift[rows]
+                correction *= region[..., None]
+                if keep_front is not None:
+                    correction *= keep_front[rows][..., None]
+                comp += correction
             unchanged = np.all(comp == base, axis=2)
             if np.issubdtype(original.dtype, np.floating):
                 output = _from16f(comp, original[rows])

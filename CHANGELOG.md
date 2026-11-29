@@ -138,6 +138,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack. The desktop Strip EXIF setting applies to fused and aligned exports.
 - Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
   single-stack output already does.
+### Fixed
+- Auto background no longer blurs out-of-focus foreground in front of the
+  subject (moss or leaves between the lens and the subject). When the source
+  files' EXIF focus steps identify both focus endpoints, that direction
+  replaces the one guessed from the pixels, which a large foreground could turn
+  around: the soft preset then took the far-focus frame and hazed the
+  foreground, and the sharp preset took the nearest frame. Regions in front of
+  the focus range now stay as stacked and, once they are a sizeable share of
+  the background, no longer count toward choosing the soft frame. Retouch
+  checkpoints record the direction used so a replay does not depend on the
+  source files. Foreground protection works on small results and ignores
+  alignment padding. Clean mode feathers its correction at the same edge
+  where the replacement blends into the preserved foreground.
+- Auto background keeps small smooth patches in that near foreground as
+  stacked when they reach the frame edge or the subject, such as a blurred
+  leaf at the bottom of the frame. Only fully enclosed patches were kept
+  before, so the background frame showed in the others as smoothed blotches.
+  Patches under 1 % of the image that border the near foreground are kept;
+  the open background behind the subject is replaced as before.
 
 ## [2.1.0] - 2026-11-28
 
