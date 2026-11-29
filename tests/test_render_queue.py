@@ -338,6 +338,7 @@ def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeyp
         error_signal = pyqtSignal(str)
         progress_signal = pyqtSignal(int, int)
         stage_signal = pyqtSignal(str)
+        cpu_fallback_signal = pyqtSignal(tuple)
 
         def __init__(self, source_images, *args, **kwargs):
             super().__init__()

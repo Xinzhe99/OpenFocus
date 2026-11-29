@@ -182,6 +182,8 @@ class SourcePanel:
     show_aligned_btn: QPushButton
     align_area_btn: QPushButton
     clear_align_area_btn: QPushButton
+    fusion_mask_btn: QPushButton
+    fusion_mask_editor: QWidget
 
 
 @dataclass
@@ -627,11 +629,21 @@ def create_source_panel() -> SourcePanel:
     show_aligned_btn.setToolTip(trans.t('btn_show_aligned_hint'))
     show_aligned_btn.setProperty("controlId", "btn_show_aligned")
 
+    fusion_mask_btn = QPushButton(trans.t('fusion_mask_tool'))
+    fusion_mask_btn.setObjectName('panelToggle')
+    fusion_mask_btn.setProperty('controlId', 'btn_fusion_mask')
+    fusion_mask_btn.setCheckable(True)
+    fusion_mask_btn.setEnabled(False)
+    fusion_mask_btn.setAccessibleName(trans.t('fusion_mask_tool'))
+    fusion_mask_btn.setToolTip(trans.t('fusion_mask_tool_hint'))
+
     title_layout.addWidget(title)
     title_layout.addStretch()
     title_layout.addWidget(align_area_btn)
     title_layout.addWidget(clear_align_area_btn)
     title_layout.addWidget(show_aligned_btn)
+    title_layout.addWidget(fusion_mask_btn)
+    register_help_target(fusion_mask_btn, 'fusion_mask')
 
     image_label = MagnifierLabel("Drag images here to add source files\nor use the image menu")
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -683,7 +695,13 @@ def create_source_panel() -> SourcePanel:
     sharpness_curve = SharpnessCurveWidget()
     sharpness_curve.setVisible(False)
 
+    from ui.fusion_mask_editor import FusionMaskEditor
+
+    fusion_mask_editor = FusionMaskEditor(image_label, container)
+    image_label.fusion_mask_editor = fusion_mask_editor
+
     layout.addWidget(title_bar)
+    layout.addWidget(fusion_mask_editor)
     layout.addWidget(image_label, 1)
     layout.addWidget(sharpness_curve)
     layout.addWidget(control_bar)
@@ -708,6 +726,8 @@ def create_source_panel() -> SourcePanel:
         show_aligned_btn=show_aligned_btn,
         align_area_btn=align_area_btn,
         clear_align_area_btn=clear_align_area_btn,
+        fusion_mask_btn=fusion_mask_btn,
+        fusion_mask_editor=fusion_mask_editor,
     )
 
 

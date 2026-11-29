@@ -21,6 +21,7 @@ from typing import Callable, Optional, Sequence
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, pyqtSignal
 
 from core.algorithms import FUSION_DEFAULT, alignment_steps, get_fusion, get_registration
+from core.capture_review import CaptureFile, CaptureGroup, CaptureMonitor, compile_step_pattern
 from core.filename_template import apply_output_naming, build_template_context
 from core.image_loader import ImageStackLoader
 from utils.export_paths import derived_aligned_source, publish_unique
@@ -54,6 +55,7 @@ class WatchFolderConfig:
     thread_count: int = 0
     resource_preference: str = "balanced"
     use_gpu: bool = True
+    capture_step_pattern: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,20 +90,23 @@ def _list_stack_files(
     directory: str,
     *,
     excluded_paths: frozenset[str] = frozenset(),
-) -> tuple[list[tuple[str, str, int, int]], bool]:
-    """Return sorted ``(name, full_path, size, mtime_ns)`` and a ``writing`` flag.
+    retained_paths: frozenset[str] = frozenset(),
+) -> tuple[list[CaptureFile], bool, list[CaptureFile], list[CaptureFile]]:
+    """Return incoming and claimed entries, plus the names of unfinished files.
 
     If any candidate file is zero-byte or temporarily unreadable (locked while
     being written), ``writing`` is set to ``True`` so the caller waits for
     stabilization before accepting the folder.
     """
     exts = _supported_extensions()
-    entries: list[tuple[str, str, int, int]] = []
+    entries: list[CaptureFile] = []
+    retained: list[CaptureFile] = []
+    pending: list[CaptureFile] = []
     writing = False
     try:
         names = os.listdir(directory)
     except OSError:
-        return [], True
+        return entries, True, retained, pending
 
     for name in sorted(names, key=natural_sort_key):
         if name.startswith(".") or name.startswith("~"):
@@ -117,19 +122,30 @@ def _list_stack_files(
         if ext.lower() not in exts or derived_aligned_source(name):
             continue
         norm_full = os.path.normcase(os.path.realpath(full))
-        if norm_full in excluded_paths:
+        excluded = norm_full in excluded_paths
+        if excluded and norm_full not in retained_paths:
             continue
         try:
             st = os.stat(full)
         except OSError:
-            writing = True
+            if not excluded:
+                writing = True
+                pending.append((name, full, 0, 0))
             continue
-        if st.st_size <= 0:
+        entry = (name, full, int(st.st_size), int(st.st_mtime_ns))
+        if excluded:
+            retained.append(entry)
+        elif st.st_size <= 0:
             writing = True
-            continue
-        entries.append((name, full, int(st.st_size), int(st.st_mtime_ns)))
+            pending.append(entry)
+        else:
+            entries.append(entry)
 
-    return entries, writing
+    return entries, writing, retained, pending
+
+
+def _capture_files(entries: list[CaptureFile], pending: list[CaptureFile]) -> list[CaptureFile]:
+    return sorted(entries + pending, key=lambda item: natural_sort_key(item[0])) if pending else entries
 
 
 def _snapshot_digest(entries: Sequence[tuple[str, str, int, int]]) -> str:
@@ -354,6 +370,8 @@ class FolderMonitorEngine(QObject):
         self._active_worker: Optional[_WatchRenderWorker] = None
         self._retiring_workers: set[_WatchRenderWorker] = set()
         self._root_batch_index = 0
+        self._capture = CaptureMonitor(self)
+        self._capture_root_paths: frozenset[str] = frozenset()
 
     @property
     def is_running(self) -> bool:
@@ -378,6 +396,15 @@ class FolderMonitorEngine(QObject):
     @property
     def config(self) -> Optional[WatchFolderConfig]:
         return self._config
+
+    @property
+    def capture_review(self) -> CaptureMonitor:
+        return self._capture
+
+    @property
+    def has_running_workers(self) -> bool:
+        return (self._capture.busy or self._active_worker is not None
+                or any(worker.isRunning() for worker in self._retiring_workers))
 
     def _set_status(self, state: str) -> None:
         if state != self._status:
@@ -462,6 +489,7 @@ class FolderMonitorEngine(QObject):
             raise ValueError(f"Watch folder does not exist: {config.watch_dir}")
         if not output_dir:
             raise ValueError("Output folder must be specified")
+        step_pattern = compile_step_pattern(config.capture_step_pattern)
         os.makedirs(output_dir, exist_ok=True)
 
         if self._running:
@@ -483,11 +511,14 @@ class FolderMonitorEngine(QObject):
             thread_count=int(config.thread_count),
             resource_preference=config.resource_preference,
             use_gpu=bool(config.use_gpu),
+            capture_step_pattern=config.capture_step_pattern,
         )
         self._pending_stability.clear()
         self._in_flight_ids.clear()
         self._queue.clear()
         self._processed_count = 0
+        self._capture.reset(step_pattern)
+        self._capture_root_paths = frozenset()
         self._load_ledger(self._config.ledger_path)
 
         self._running = True
@@ -506,6 +537,7 @@ class FolderMonitorEngine(QObject):
         if not self._running or self._paused:
             return
         self._paused = True
+        self._capture.pause()
         self._set_status("paused")
         self.paused_changed.emit(True)
         self.log_message.emit("warning", "Monitoring paused")
@@ -514,6 +546,7 @@ class FolderMonitorEngine(QObject):
         if not self._running or not self._paused:
             return
         self._paused = False
+        self._capture.resume()
         self._set_status("processing" if self._active_worker is not None else "watching")
         self.paused_changed.emit(False)
         self.log_message.emit("info", "Monitoring resumed")
@@ -530,16 +563,14 @@ class FolderMonitorEngine(QObject):
         self._pending_stability.clear()
         self._queue.clear()
         self._in_flight_ids.clear()
+        self._capture.reset()
+        self._capture_root_paths = frozenset()
 
         worker = self._active_worker
         self._active_worker = None
         if worker is not None:
             worker.cancel()
-            if worker.isRunning():
-                self._retiring_workers.add(worker)
-                worker.finished.connect(lambda w=worker: self._retire_worker(w))
-            else:
-                worker.deleteLater()
+            self._retiring_workers.add(worker)
 
         self._set_status("idle")
         self.stopped.emit()
@@ -548,13 +579,11 @@ class FolderMonitorEngine(QObject):
     def shutdown(self, timeout_ms: int = 3000) -> None:
         """Stop monitoring and wait briefly for any active worker before exit."""
         self.stop()
+        self._capture.wait(timeout_ms)
         for worker in tuple(self._retiring_workers):
             if worker.isRunning():
                 worker.wait(timeout_ms)
 
-    def _retire_worker(self, worker: _WatchRenderWorker) -> None:
-        self._retiring_workers.discard(worker)
-        worker.deleteLater()
 
     def _on_fs_event(self, _path: str) -> None:
         if self._running and not self._paused:
@@ -573,6 +602,7 @@ class FolderMonitorEngine(QObject):
         if cfg is None or not self._running or self._paused:
             return []
         if not os.path.isdir(cfg.watch_dir):
+            self._capture.update([], self._clock(), 0.0)
             return []
 
         clock = self._clock() if now is None else float(now)
@@ -581,10 +611,12 @@ class FolderMonitorEngine(QObject):
         active_ids: set[str] = set()
         subdirs_to_watch: list[str] = []
         enqueued: list[StackCandidate] = []
+        capture_groups: list[CaptureGroup] = []
 
         try:
             root_names = sorted(os.listdir(cfg.watch_dir), key=natural_sort_key)
         except OSError:
+            self._capture.update([], clock, 0.0)
             return []
 
         # 1. Inspect child subdirectories as individual stacks.
@@ -599,13 +631,17 @@ class FolderMonitorEngine(QObject):
                 continue
             subdirs_to_watch.append(sub_path)
             stack_id = f"dir:{name}"
-            entries, writing = _list_stack_files(sub_path)
+            entries, writing, _, pending = _list_stack_files(sub_path)
+            sig = _snapshot_digest(entries) if entries else ""
+            already_submitted = self._processed_stacks.get(stack_id) == sig
+            if (entries or pending) and (pending or not already_submitted or self._capture.tracks(stack_id)):
+                capture_groups.append(CaptureGroup(stack_id, name, _capture_files(entries, pending),
+                                                   already_submitted and not pending))
             if len(entries) < cfg.min_frames:
                 self._pending_stability.pop(stack_id, None)
                 continue
             active_ids.add(stack_id)
-            sig = _snapshot_digest(entries)
-            if self._processed_stacks.get(stack_id) == sig or stack_id in self._in_flight_ids:
+            if already_submitted or stack_id in self._in_flight_ids:
                 self._pending_stability.pop(stack_id, None)
                 continue
             if writing:
@@ -624,11 +660,19 @@ class FolderMonitorEngine(QObject):
                 enqueued.append(candidate)
 
         # 2. Inspect loose incoming images directly inside watch_dir.
-        root_entries, root_writing = _list_stack_files(
+        root_entries, root_writing, previous_root, pending_root = _list_stack_files(
             cfg.watch_dir,
             excluded_paths=frozenset(self._processed_root_files),
+            retained_paths=self._capture_root_paths,
         )
         root_id = "root:incoming"
+        current_root = _capture_files(root_entries, pending_root)
+        capture_index = self._root_batch_index + bool(current_root)
+        if current_root or previous_root:
+            root_base = os.path.basename(cfg.watch_dir) or "WatchStack"
+            batch_name = f"{root_base}_batch_{capture_index:03d}"
+            capture_groups.append(CaptureGroup(f"capture:{capture_index}", batch_name,
+                                               current_root or previous_root, not current_root))
         if len(root_entries) >= cfg.min_frames:
             active_ids.add(root_id)
             sig = _snapshot_digest(root_entries)
@@ -636,9 +680,7 @@ class FolderMonitorEngine(QObject):
                 if root_writing:
                     self._pending_stability[root_id] = (sig, clock)
                 elif self._is_stabilized(root_id, sig, clock, cfg.settle_seconds):
-                    self._root_batch_index += 1
-                    root_base = os.path.basename(cfg.watch_dir) or "WatchStack"
-                    batch_name = f"{root_base}_batch_{self._root_batch_index:03d}"
+                    self._root_batch_index = capture_index
                     candidate = StackCandidate(
                         stack_id=f"root:{sig[:12]}",
                         name=batch_name,
@@ -649,10 +691,10 @@ class FolderMonitorEngine(QObject):
                     )
                     # Record root files as claimed immediately so the next tick
                     # does not double-queue the exact same loose files.
-                    for item in root_entries:
-                        self._processed_root_files.add(
-                            os.path.normcase(os.path.realpath(item[1]))
-                        )
+                    self._capture_root_paths = frozenset(
+                        os.path.normcase(os.path.realpath(item[1])) for item in root_entries
+                    )
+                    self._processed_root_files.update(self._capture_root_paths)
                     self._pending_stability.pop(root_id, None)
                     self._enqueue_candidate(candidate)
                     enqueued.append(candidate)
@@ -665,6 +707,9 @@ class FolderMonitorEngine(QObject):
                 self._pending_stability.pop(stale_id, None)
 
         self._sync_watcher_dirs(subdirs_to_watch)
+        # Capture checks settle per file. Whole-stack rendering above retains
+        # its normal delay, minimum frame count and temporary-file handling.
+        self._capture.update(capture_groups, clock, max(0.25, cfg.settle_seconds))
         if enqueued:
             self._drain_queue()
         return enqueued
@@ -708,6 +753,8 @@ class FolderMonitorEngine(QObject):
     def _on_worker_completed(
         self, candidate: StackCandidate, output_path: str, elapsed: float
     ) -> None:
+        if self.sender() is not self._active_worker:
+            return
         self._in_flight_ids.discard(candidate.stack_id)
         self._processed_stacks[candidate.stack_id] = candidate.signature
         self._processed_count += 1
@@ -722,6 +769,8 @@ class FolderMonitorEngine(QObject):
             play_completion_sound(True)
 
     def _on_worker_failed(self, candidate: StackCandidate, error_message: str) -> None:
+        if self.sender() is not self._active_worker:
+            return
         self._in_flight_ids.discard(candidate.stack_id)
         if error_message == "CANCELLED":
             if candidate.is_root_batch:
@@ -738,6 +787,7 @@ class FolderMonitorEngine(QObject):
         )
 
     def _on_worker_finished(self, worker: _WatchRenderWorker) -> None:
+        self._retiring_workers.discard(worker)
         if self._active_worker is worker:
             self._active_worker = None
         worker.deleteLater()

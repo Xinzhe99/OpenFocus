@@ -69,6 +69,7 @@ class MagnifierLabel(QLabel):
         super().__init__(parent)
         if text:
             self.setText(text)
+        self.fusion_mask_editor = None
         self._magnifier_active = False
         self._magnifier_pos = QPointF()
         self._magnifier_size = 320  # 2x of original 160
@@ -1182,6 +1183,8 @@ class MagnifierLabel(QLabel):
         self._update_scaled_pixmap(clamp=False, schedule_update=False)
         painter = QPainter(self)
         painter.drawPixmap(QPointF(0, 0), self._backing_pixmaps[self._backing_index])
+        if self.fusion_mask_editor is not None:
+            self.fusion_mask_editor.paint_overlay(painter)
 
         if self._magnifier_active:
             source, target = self._magnifier_rects()

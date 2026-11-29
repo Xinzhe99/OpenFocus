@@ -7,11 +7,11 @@ only a point-in-time estimate, and every runtime check remains in force.
 from core.algorithms import alignment_steps, get_fusion
 
 
-def defers_warps(steps, preview, need_fusion, algorithm):
+def defers_warps(steps, preview, need_fusion, algorithm, *, preserve_geometry=False):
     """Whether registration keeps lazy warps instead of materializing frames."""
-    return (bool(steps) and not preview
+    return (bool(steps) and (preserve_geometry or not preview)
             and all(step in ('openfocus', 'homography', 'ecc') for step in steps)
-            and (not need_fusion or get_fusion(algorithm).streaming_sources))
+            and (preserve_geometry or not need_fusion or get_fusion(algorithm).streaming_sources))
 
 
 def render_storage_estimate(frames, *, algorithm, alignment, need_fusion=True,

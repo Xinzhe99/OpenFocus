@@ -16,6 +16,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   uses the source stack's pixel coordinates before alignment.
 - Export stored depth from a fusion result as a color PNG or a 32-bit float TIFF
   that preserves normalized focus positions and marks invalid pixels with NaN.
+- Paint per-frame fusion exclusion masks from the source header. Brush, erase,
+  undo and redo work in the source view. Projects restore masks, and full,
+  regional, comparison and queued renders apply them to eligible frames.
+- Open microscopy OME-TIFF files from the image picker or by dropping them into
+  the workspace. Preview series, channel and time groups, then fuse each group's
+  Z planes. TIFF outputs retain channel, timing and calibration metadata.
+- Review stable arrivals in Watch Folder Monitor for possible duplicate frames,
+  large shifts and gaps in explicitly numbered focus steps.
 
 ### Changed
 - Nest RGB balancing under exposure matching and disable it when matching is
@@ -50,6 +58,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   still detected.
 
 ### Fixed
+- Reuse ECC registration when changing fusion methods with compatible alignment
+  settings and automatic defect repair. Render details report preparation,
+  registration, deferred warps, fusion, finalization and dispatch/display time.
 - Match illustrated help text and diagrams to the owning window's theme.
 - Close the workspace without importing unopened tools or waiting on the UI
   thread for an idle render child to exit.

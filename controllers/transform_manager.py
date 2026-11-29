@@ -66,6 +66,26 @@ class TransformManager:
         window.raw_images = raw
         window.base_images = transformed_base
         window.source_transforms = transforms
+        masks = getattr(window, 'fusion_masks', {})
+        if masks:
+            if operation == 'rotate':
+                transform = {
+                    cv2.ROTATE_90_CLOCKWISE: lambda x, y: (1 - y, x),
+                    cv2.ROTATE_180: lambda x, y: (1 - x, 1 - y),
+                    cv2.ROTATE_90_COUNTERCLOCKWISE: lambda x, y: (y, 1 - x),
+                }[code]
+                swap_axes = code != cv2.ROTATE_180
+            else:
+                def transform(x, y):
+                    return (1 - x if code != 0 else x, 1 - y if code <= 0 else y)
+
+                swap_axes = False
+            window.fusion_masks = {
+                row: tuple((erase, ry if swap_axes else rx, rx if swap_axes else ry,
+                            tuple(transform(x, y) for x, y in points))
+                           for erase, rx, ry, points in strokes)
+                for row, strokes in masks.items()
+            }
         self._invalidate_processing_results(clear_output_view=True, preserve_outputs=True)
         self.reload_image_stack(initial_index=index, transform_committed=True)
 
@@ -367,6 +387,7 @@ class TransformManager:
         window.aligned_images = []
         window.is_images_aligned = False
         window.last_alignment_options = None
+        window.alignment_defect_repair = None
 
         # 清空ROI对齐缓存（含结果视图上的选区与按钮状态）
         self.reset_roi_selection()

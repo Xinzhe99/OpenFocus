@@ -84,11 +84,11 @@ class BatchManager:
         if processing_settings is None:
             return
 
-        if import_mode == "multiple_folders":
+        if import_mode in ('multiple_folders', 'ome_tiff'):
             folder_paths = list(folder_paths)
             if not folder_paths:
                 return
-            total_items = len(folder_paths)
+            total_items = 0 if import_mode == 'ome_tiff' else len(folder_paths)
         else:
             total_items = 1
 

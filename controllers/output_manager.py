@@ -363,6 +363,9 @@ def _fusion_tooltip_lines(record):
             flags.append(f'{trans.t(label)} {text}')
     if flags:
         lines.append(' · '.join(flags))
+    masked_frames = options.get('fusion_mask_frames', 0)
+    if masked_frames:
+        lines.append(trans.t('fusion_mask_result_count').format(count=masked_frames))
     return lines
 
 

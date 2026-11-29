@@ -24,6 +24,7 @@ _STORAGE_UNSET = object()
 _RENDER_STAGE_KEYS = {
     'waiting': 'render_stage_waiting', 'prepare': 'render_stage_prepare',
     'align': 'render_stage_align', 'fuse': 'render_stage_fuse',
+    'mask': 'fusion_mask_applying',
     'finalize': 'render_stage_finalize', 'publish': 'render_stage_publish',
 }
 
@@ -406,7 +407,17 @@ class RenderManager:
         values["sort_mode"] = "desc" if values["stack_reverse_order"] else "asc"
         values["exposure_reference_index"] = (
             included.index(reference_row) if reference_row in included else None)
+        if method != 'none':
+            masks = self._fusion_masks_for(included, queue_item)
+            if masks:
+                values['fusion_masks'] = masks
         return values
+
+    def _fusion_masks_for(self, included, queue_item):
+        source_masks = ((queue_item.options or {}).get('fusion_masks', {}) if queue_item is not None
+                        else getattr(self.window, 'fusion_masks', {}))
+        return ({index: source_masks[row] for index, row in enumerate(included) if row in source_masks}
+                if source_masks else {})
 
     def _disk_cache_eligible(self) -> bool:
         window = self.window
@@ -1579,7 +1590,9 @@ class RenderManager:
             registration_parameters = window.registration_parameters_for(alignment_method)
             need_fusion = force_algorithm is not None or method != "none"
         requested_steps = alignment_steps(alignment_method)
+        fusion_masks = self._fusion_masks_for(included_idx, queue_item) if need_fusion and not is_stack_outputs else {}
         collect_report = bool(getattr(window, 'collect_alignment_report', False) and requested_steps and not is_stack_outputs)
+        cached_defect_repair = None
         if is_stack_outputs:
             alignment_key = None
             reusable = False
@@ -1604,7 +1617,15 @@ class RenderManager:
                             and getattr(window, "aligned_images", None)
                             and len(window.aligned_images) == len(stack_images)
                             and getattr(window, "alignment_request_key", None) == alignment_key
-                            and not cleanup)
+                            and not manual_cleanup)
+            if reusable and auto_defect_repair:
+                cached_defect_repair = getattr(window, 'alignment_defect_repair', None)
+                reusable = cached_defect_repair is not None
+        if reusable and requested_steps and fusion_masks:
+            from core.fusion_masks import has_alignment_geometry
+
+            aligned = reusable_aligned_slice if is_substack else window.aligned_images
+            reusable = all(has_alignment_geometry(aligned[index]) for index in fusion_masks)
         preview = getattr(window, 'chk_quick_preview', None)
         queue_preview = bool((queue_item.options or {}).get("preview", False)) if queue_item is not None else False
         preview_requested = queue_preview if queue_item is not None else (preview is not None and preview.isChecked())
@@ -1846,7 +1867,7 @@ class RenderManager:
             # it; the alignment is a global transform, so scaling it to the
             # preview grid is exact.
             # Reuse requires the exact frame selection and registration parameters.
-            if reusable and not collect_report:
+            if reusable and not collect_report and not fusion_masks:
                 effective_alignment = "none"
                 effective_aligned_images = window.aligned_images
                 source_images = effective_aligned_images
@@ -2011,6 +2032,7 @@ class RenderManager:
                 getattr(getattr(window, 'roi_registration_details', None), 'dispatch', ())
                 if use_roi_aligned_images else
                 getattr(window, 'alignment_registration_dispatch', ()) if reusable else ()),
+            "cached_defect_repair": cached_defect_repair if reusable and not collect_report else None,
             "filenames": list(stack_filenames),
             "included": list(included_idx),
             "source_revision": getattr(window, "source_revision", 0),
@@ -2128,6 +2150,7 @@ class RenderManager:
             and queue_item is None and need_fusion
             and method in ('openfocus_a', 'openfocus_b', 'openfocus_c')
             and not self._preview_mode and roi_rect is None and not use_roi_aligned_images
+            and not fusion_masks
             and getattr(window, 'live_preview_page', None) is not None
             and not window.wipe_active and not getattr(window, 'roi_mode_active', False))
         if live_preview:
@@ -2171,6 +2194,7 @@ class RenderManager:
             auto_defect_repair=auto_defect_repair,
             roi_preprocessed=use_roi_aligned_images,
             roi_defect_repair=getattr(window, 'roi_defect_repair', None) if use_roi_aligned_images else None,
+            aligned_defect_repair=self._render_context['cached_defect_repair'],
             source_paths=source_paths,
             load_scale_factor=getattr(window, "current_scale_factor", 1.0),
             disk_cache=disk_cache_request,
@@ -2183,6 +2207,7 @@ class RenderManager:
             preview=self._preview_mode,
             profile_performance=bool(getattr(window, "profile_performance", False)),
             alignment_roi=getattr(window, "alignment_roi", None),
+            fusion_masks=fusion_masks,
         )
         self.worker.storage_directory = storage_override
         self.worker.live_preview_requested = live_preview
@@ -2382,7 +2407,9 @@ class RenderManager:
         if not reuse and getattr(self.worker, 'alignment_reused', False):
             reuse = 'session'
         if reuse in ('session', 'roi'):
-            registration_details = RegistrationDetails(ctx.get('cached_registration_dispatch', ()), reuse)
+            registration_details = RegistrationDetails(
+                ctx.get('cached_registration_dispatch', ()), reuse,
+                getattr(registration_details, 'applied_warp', None))
         elif registration_details is None and registration_performed:
             registration_details = RegistrationDetails()
         effective_registration = bool(registration_details is not None)
@@ -2667,6 +2694,8 @@ class RenderManager:
                 window.last_alignment_options = context["alignment_identity"]
                 window.alignment_request_key = context["alignment_key"]
                 window.alignment_registration_dispatch = getattr(registration_details, 'dispatch', ())
+                window.alignment_defect_repair = getattr(
+                    self.worker, 'defect_repair', ctx.get('cached_defect_repair'))
                 refresh_aligned = getattr(window, '_on_cached_alignment_updated', None)
                 if callable(refresh_aligned):
                     refresh_aligned()
@@ -2674,12 +2703,20 @@ class RenderManager:
                 # encode); writing it here again re-encoded the whole stack on
                 # the GUI thread for nothing.
 
-            started_at = (context or {}).get('started_at')
-            total_time = monotonic() - started_at if started_at is not None else alignment_time + fusion_time
+            timings = getattr(self.worker, 'render_timings', None) or {}
+            preparation_time = timings.get('preparation_seconds', 0.0)
+            finalization_time = timings.get('finalization_seconds', 0.0)
+            processing_time = preparation_time + alignment_time + fusion_time + finalization_time
+            started_at = ctx.get('started_at')
+            total_time = monotonic() - started_at if started_at is not None else processing_time
+            dispatch_time = max(0.0, total_time - processing_time)
             if result_info is not None:
-                result_info['elapsed_seconds'] = round(total_time, 3)
+                result_info.update({name: round(seconds, 3) for name, seconds in timings.items()})
+                result_info.update(elapsed_seconds=round(total_time, 3),
+                                   dispatch_display_seconds=round(dispatch_time, 3),
+                                   alignment_reuse=reuse)
 
-            info_lines = []
+            info_lines = [trans.t('info_total_time').format(total_time)]
             completion_notice = ''
             if fusion_result is not None:
                 height, width = fusion_result.shape[:2]
@@ -2697,6 +2734,12 @@ class RenderManager:
             else:
                 info_lines.append(trans.t("info_align_none"))
                 info_lines.append(trans.t("info_align_time").format(0.0))
+            if timings and effective_registration:
+                info_lines.append(trans.t('info_registration_stage_time').format(
+                    timings['registration_stage_seconds']))
+                if timings['deferred_warp_seconds'] > 0:
+                    info_lines.append(trans.t('info_deferred_warp_time').format(
+                        timings['deferred_warp_seconds']))
             from controllers.output_manager import registration_tooltip_lines
             info_lines.extend(registration_tooltip_lines(registration_details))
 
@@ -2718,7 +2761,10 @@ class RenderManager:
                 if details is not None and details.cpu_fallback:
                     completion_notice = trans.t('render_gpu_cpu_fallback') + ' '
 
-            info_lines.append(trans.t("info_total_time").format(total_time))
+            if timings:
+                info_lines.extend((trans.t('info_preparation_time').format(preparation_time),
+                                   trans.t('info_finalization_time').format(finalization_time),
+                                   trans.t('info_dispatch_display_time').format(dispatch_time)))
             if self.alignment_diagnostics[0]:
                 fallback_count = len({entry['frame_index'] for entry in self.alignment_diagnostics[0]
                                       if entry.get('status') == 'fallback' and 'frame_index' in entry})
@@ -2764,8 +2810,10 @@ class RenderManager:
                 self.last_error = "Render completed without producing a result"
             else:
                 from utils.logging_setup import log_action
-                log_action('render_finished', preview=bool(preview), seconds=round(total_time, 2),
-                           alignment_seconds=round(alignment_time, 2), fusion_seconds=round(fusion_time, 2))
+                log_action('render_finished', preview=bool(preview), seconds=round(total_time, 3),
+                           alignment_seconds=round(alignment_time, 3), fusion_seconds=round(fusion_time, 3),
+                           alignment_reuse=reuse, dispatch_display_seconds=round(dispatch_time, 3),
+                           **{name: round(seconds, 3) for name, seconds in timings.items()})
 
         except Exception as exc:
             if not display_committed:

@@ -30,6 +30,7 @@ from core.algorithms import (
     fusion_algorithms,
     registration_algorithms,
 )
+from core.capture_review import CaptureReport, compile_step_pattern
 from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
 from locales import trans
 from ui.algorithm_combo import apply_method_availability, fill_fusion_combo
@@ -43,6 +44,7 @@ WATCH_INPUT_DIR_KEY = "watch_folder/input_dir"
 WATCH_OUTPUT_DIR_KEY = "watch_folder/output_dir"
 WATCH_SETTLE_KEY = "watch_folder/settle_seconds"
 WATCH_FORMAT_KEY = "watch_folder/output_format"
+WATCH_STEP_PATTERN_KEY = "watch_folder/capture_step_pattern"
 
 
 class WatchFolderDialog(QDialog):
@@ -60,13 +62,14 @@ class WatchFolderDialog(QDialog):
         self.setModal(False)
         self.setObjectName("watchFolderDialog")
         self.setWindowTitle(trans.t("watch_folder_title"))
-        self.resize(780, 620)
+        self.resize(780, 720)
         self.setMinimumSize(640, 500)
 
         self.engine = engine if engine is not None else FolderMonitorEngine(self)
         self._theme = theme or getattr(parent, "ui_theme", None) or "light"
         self._status_code = "idle"
         self._log_rows_meta: list[str] = []
+        self._capture_findings = ()
 
         self._build_ui()
         self._wire_engine()
@@ -213,6 +216,18 @@ class WatchFolderDialog(QDialog):
         settings_grid.addWidget(self.lbl_settle, 1, 2)
         settings_grid.addLayout(settle_row, 1, 3)
 
+        self.lbl_step_pattern = QLabel(trans.t("watch_capture_pattern"))
+        self.step_pattern_edit = QLineEdit()
+        self.step_pattern_edit.setProperty("controlId", "watch_step_pattern_edit")
+        self.step_pattern_edit.setPlaceholderText("capture_{step}.jpg")
+        self.step_pattern_edit.setMaxLength(255)
+        self.lbl_step_pattern.setBuddy(self.step_pattern_edit)
+        pattern_hint = trans.t("watch_capture_pattern_hint")
+        self.lbl_step_pattern.setToolTip(pattern_hint)
+        self.step_pattern_edit.setToolTip(pattern_hint)
+        settings_grid.addWidget(self.lbl_step_pattern, 2, 0)
+        settings_grid.addWidget(self.step_pattern_edit, 2, 1, 1, 3)
+
         self._apply_method_availability()
         self._seed_methods_from_parent()
         root.addWidget(self.settings_group)
@@ -250,6 +265,36 @@ class WatchFolderDialog(QDialog):
         controls.addWidget(self.btn_clear_log)
 
         root.addLayout(controls)
+
+        self.capture_group = QGroupBox(trans.t("watch_capture_title"))
+        self.capture_group.setToolTip(trans.t("watch_capture_hint"))
+        capture_layout = QVBoxLayout(self.capture_group)
+        capture_layout.setContentsMargins(10, 8, 10, 10)
+        self.capture_status = QLabel()
+        self.capture_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.capture_status.setObjectName("mutedLabel")
+        self.capture_status.setWordWrap(True)
+        capture_layout.addWidget(self.capture_status)
+
+        self.capture_table = QTableWidget(0, 3)
+        self.capture_table.setProperty("controlId", "watch_capture_table")
+        self._translate_capture_headers()
+        self.capture_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.capture_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.capture_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.capture_table.setAlternatingRowColors(True)
+        self.capture_table.setWordWrap(False)
+        self.capture_table.setShowGrid(False)
+        self.capture_table.verticalHeader().hide()
+        self.capture_table.verticalHeader().setDefaultSectionSize(27)
+        capture_header = self.capture_table.horizontalHeader()
+        capture_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        capture_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        capture_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.capture_table.setColumnWidth(0, 165)
+        self.capture_table.setFixedHeight(140)
+        capture_layout.addWidget(self.capture_table)
+        root.addWidget(self.capture_group)
 
         # ---- Activity Log Table ------------------------------------------
         self.log_group = QGroupBox(trans.t("watch_folder_log_group"))
@@ -289,6 +334,8 @@ class WatchFolderDialog(QDialog):
         register_help_target(self.align_combo, "batch_methods")
         register_help_target(self.format_combo, "batch_output_format")
         register_help_target(self.settle_spin, "watch_settle")
+        register_help_target(self.step_pattern_edit, "watch_folder")
+        register_help_target(self.capture_table, "watch_folder")
         register_help_target(self.activity_table, "watch_folder")
 
     def _apply_method_availability(self) -> None:
@@ -341,6 +388,7 @@ class WatchFolderDialog(QDialog):
         fmt = str(store.value(WATCH_FORMAT_KEY, "PNG") or "PNG").upper()
         if self.format_combo.findText(fmt) >= 0:
             self.format_combo.setCurrentText(fmt)
+        self.step_pattern_edit.setText(str(store.value(WATCH_STEP_PATTERN_KEY, "") or ""))
 
     def _save_preferences(self) -> None:
         store = get_settings()
@@ -348,6 +396,7 @@ class WatchFolderDialog(QDialog):
         store.setValue(WATCH_OUTPUT_DIR_KEY, self.output_dir_edit.text().strip())
         store.setValue(WATCH_SETTLE_KEY, float(self.settle_spin.value()))
         store.setValue(WATCH_FORMAT_KEY, self.format_combo.currentText().upper())
+        store.setValue(WATCH_STEP_PATTERN_KEY, self.step_pattern_edit.text().strip())
 
     def _wire_engine(self) -> None:
         self.engine.started.connect(self._on_engine_started)
@@ -357,6 +406,7 @@ class WatchFolderDialog(QDialog):
         self.engine.stack_detected.connect(self._on_stack_detected)
         self.engine.stack_completed.connect(self._on_stack_completed)
         self.engine.stack_failed.connect(self._on_stack_failed)
+        self.engine.capture_review.changed.connect(self._show_capture_report)
 
     def _browse_watch_dir(self) -> None:
         path = FileDialog.getExistingDirectory(
@@ -396,6 +446,7 @@ class WatchFolderDialog(QDialog):
             thread_count=int(getattr(w, "thread_count", 0) or 0),
             resource_preference=str(getattr(w, "resource_preference", "balanced") or "balanced"),
             use_gpu=bool(getattr(w, "use_gpu", True)),
+            capture_step_pattern=self.step_pattern_edit.text().strip(),
         )
 
     def start_monitoring(self) -> bool:
@@ -424,9 +475,15 @@ class WatchFolderDialog(QDialog):
                 trans.t("watch_folder_err_same_dir"),
             )
             return False
+        config = self.build_config()
+        try:
+            compile_step_pattern(config.capture_step_pattern)
+        except ValueError:
+            QMessageBox.warning(self, trans.t("watch_folder_title"), trans.t("watch_capture_pattern_invalid"))
+            return False
         self._save_preferences()
         try:
-            self.engine.start(self.build_config())
+            self.engine.start(config)
         except Exception as exc:
             QMessageBox.critical(self, trans.t("msg_error"), str(exc))
             return False
@@ -533,7 +590,7 @@ class WatchFolderDialog(QDialog):
             "—",
             trans.t("watch_folder_status_paused" if paused else "watch_folder_status_watching"),
             "",
-            level="warning" if paused else "info",
+            level="info",
         )
         self._sync_controls()
 
@@ -570,6 +627,50 @@ class WatchFolderDialog(QDialog):
             level="error",
         )
 
+    def _translate_capture_headers(self) -> None:
+        self.capture_table.setHorizontalHeaderLabels([
+            trans.t("watch_folder_col_stack"),
+            trans.t("watch_capture_col_finding"),
+            trans.t("watch_folder_col_details"),
+        ])
+
+    def _show_capture_report(self, report: CaptureReport, *, retranslate: bool = False) -> None:
+        if not self.engine.is_running:
+            summary = [trans.t("watch_capture_idle")]
+        elif self.engine.is_paused:
+            summary = [trans.t("watch_capture_paused")]
+        elif not report.checked and not report.failed and not report.findings:
+            summary = [trans.t("watch_capture_waiting")]
+        else:
+            summary = [trans.t("watch_capture_progress").format(checked=report.checked, total=report.selected_files)]
+        if report.failed:
+            summary.append(trans.t("watch_capture_failed"))
+        if report.unavailable:
+            summary.append(trans.t("watch_capture_unavailable").format(count=report.unavailable))
+        if report.unnumbered_groups:
+            summary.append(trans.t("watch_capture_unnumbered").format(count=report.unnumbered_groups))
+        if report.selected_files < report.total_files or report.selected_groups < report.total_groups:
+            summary.append(trans.t("watch_capture_limit").format(
+                frames=report.selected_files, total=report.total_files,
+                groups=report.selected_groups, all_groups=report.total_groups))
+        if report.hidden_findings:
+            summary.append(trans.t("watch_capture_more").format(count=report.hidden_findings))
+        self.capture_status.setText(" ".join(summary))
+        if self._capture_findings == report.findings and not retranslate:
+            return
+        self._capture_findings = report.findings
+        self.capture_table.setRowCount(len(report.findings))
+        for row, finding in enumerate(report.findings):
+            if finding.kind == "gap":
+                detail = str(finding.first) if finding.first == finding.second else f"{finding.first}–{finding.second}"
+            else:
+                detail = f"{finding.first}  ↔  {finding.second}"
+            values = (finding.group, trans.t(f"watch_capture_{finding.kind}"), detail)
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.capture_table.setItem(row, column, item)
+
     def _sync_controls(self) -> None:
         running = self.engine.is_running
         paused = self.engine.is_paused
@@ -590,9 +691,11 @@ class WatchFolderDialog(QDialog):
             self.align_combo,
             self.format_combo,
             self.settle_spin,
+            self.step_pattern_edit,
         ):
             widget.setEnabled(editable)
         self._refresh_status_badge()
+        self._show_capture_report(self.engine.capture_review.report)
 
     def _refresh_status_badge(self) -> None:
         tokens = palette(self._theme)
@@ -741,6 +844,14 @@ class WatchFolderDialog(QDialog):
         self.lbl_format.setText(trans.t("watch_folder_format_label"))
         self.lbl_settle.setText(trans.t("watch_folder_settle_label"))
         self.lbl_settle_unit.setText(trans.t("watch_folder_settle_unit"))
+        self.lbl_step_pattern.setText(trans.t("watch_capture_pattern"))
+        pattern_hint = trans.t("watch_capture_pattern_hint")
+        self.lbl_step_pattern.setToolTip(pattern_hint)
+        self.step_pattern_edit.setToolTip(pattern_hint)
+        self.capture_group.setTitle(trans.t("watch_capture_title"))
+        self.capture_group.setToolTip(trans.t("watch_capture_hint"))
+        self._translate_capture_headers()
+        self._show_capture_report(self.engine.capture_review.report, retranslate=True)
         self.btn_start.setText(trans.t("watch_folder_btn_start"))
         self.btn_stop.setText(trans.t("watch_folder_btn_stop"))
         self.btn_open_output.setText(trans.t("watch_folder_btn_open_output"))
@@ -759,7 +870,7 @@ class WatchFolderDialog(QDialog):
 
     def shutdown_running(self) -> bool:
         self.engine.stop()
-        return False
+        return self.engine.has_running_workers
 
     def closeEvent(self, event) -> None:
         self._save_preferences()

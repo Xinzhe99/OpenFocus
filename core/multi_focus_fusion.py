@@ -767,6 +767,14 @@ class MultiFocusFusion:
         for key in tuple(kwargs):
             if key in parameter_keys:
                 values[key] = kwargs.pop(key)
+        mask_regions = kwargs.pop('mask_regions', ())
+        mask_focus = []
+        focus_callback = kwargs.get('focus_callback')
+        if mask_regions and focus_callback is not None:
+            def capture_mask_focus(positions, scale):
+                mask_focus[:] = [positions, scale]
+
+            kwargs['focus_callback'] = capture_mask_focus
         runtime_keys = {'thread_count', 'model_path', 'execution_plan', 'block_size',
                         'focus_callback', 'live_preview'}
         unknown = set(kwargs) - runtime_keys
@@ -1316,6 +1324,18 @@ class MultiFocusFusion:
             result = self._apply_base_correction(result, input_source, exposure_gains_,
                                                  deferred_exposure, should_cancel=should_cancel,
                                                  thread_count=kwargs.get('thread_count'))
+        if mask_regions:
+            from core.masked_fusion import compose_masked_fusion
+
+            with _profile().stage('fusion_masks', resources=True):
+                result = compose_masked_fusion(
+                    self, result, input_source, mask_regions, parameters,
+                    reverse=spec.sort_frames and self.sort_mode == 'desc',
+                    gains=exposure_gains_ if deferred_exposure else None,
+                    focus=mask_focus, focus_callback=focus_callback,
+                    progress_callback=progress_callback, should_cancel=should_cancel,
+                    ecc_warp=ecc_warp, thread_count=kwargs.get('thread_count'),
+                    model_path=kwargs.get('model_path'))
         check_cancel()
         if streaming_sources:
             from core.source_frames import validate_frame_source

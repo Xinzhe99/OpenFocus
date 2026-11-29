@@ -181,6 +181,7 @@ class SourceManager(QObject):
         window.source_px_um = baseline["source_px_um"]
         window.linear_dng_metadata = baseline.get("linear_dng_metadata")
         window.excluded_frames = set()
+        window.fusion_masks = {}
         window.exposure_reference_index = None
         window.source_transforms = []
         window.unrecoverable_source_changes = []
@@ -1058,6 +1059,8 @@ class SourceManager(QObject):
         else:
             # Appending to a stack inherits its import mode regardless of the folder contents.
             paths = () if append and getattr(window, 'raw_images', None) else self._folder_import_paths(folder_path)
+            if self._offer_ome_import(paths):
+                return
             linear_raw = self._choose_raw_import_mode(paths, append=append)
         if linear_raw is None:
             return
@@ -1100,13 +1103,45 @@ class SourceManager(QObject):
                 set_last_dialog_dir(selected[0])
                 self.load_image_stack(selected[0])
 
+    def _offer_ome_import(self, paths) -> bool:
+        """Route OME file opens to the same confirmation screen as OME batch jobs."""
+        from core.ome_tiff import OME_TIFF_SUFFIXES, is_ome_tiff
+
+        tiffs = [path for path in paths if os.path.splitext(path)[1].lower() in OME_TIFF_SUFFIXES]
+        if not tiffs:
+            return False
+        from utils.frame_pixels import run_pixel_worker
+
+        ome_paths = run_pixel_worker(self.window, trans.t('batch_ome_reading'), lambda: [
+            path for path in tiffs
+            if os.path.splitext(path)[0].lower().endswith('.ome') or is_ome_tiff(path)
+        ])
+        if not ome_paths:
+            return False
+        if len(ome_paths) != len(paths):
+            show_warning_box(self.window, trans.t('msg_warning'), trans.t('ome_open_separately'))
+            return True
+
+        from dialogs import BatchProcessingDialog
+
+        dialog = BatchProcessingDialog(self.window)
+        try:
+            dialog.preload_ome_tiffs(ome_paths, focused=True)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.window._start_batch_from_dialog(dialog)
+                return True
+            return not dialog.ome_open_as_regular
+        finally:
+            dialog.deleteLater()
+
     def prompt_and_load_frames(self) -> None:
         """Select image files and load them together as a new stack."""
         from core.image_loader import ImageStackLoader
+        from core.ome_tiff import OME_TIFF_SUFFIXES
         from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
         from utils.sorting import natural_sort_key
 
-        image_exts = " ".join(f"*{ext}" for ext in sorted(ImageStackLoader.SUPPORTED_FORMATS))
+        image_exts = ' '.join(f'*{ext}' for ext in sorted(ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES))
         paths, _ = FileDialog.getOpenFileNames(
             self.window, trans.t("action_open_frames"), get_last_dialog_dir(),
             f"{trans.t('action_open_frames')} ({image_exts});;All Files (*)",
@@ -1116,6 +1151,8 @@ class SourceManager(QObject):
             return
         set_last_dialog_dir(paths[0])
         paths = sorted(paths, key=lambda path: natural_sort_key(os.path.basename(path)))
+        if self._offer_ome_import(paths):
+            return
         linear_raw = self._choose_raw_import_mode(paths, append=False)
         if linear_raw is None:
             return
@@ -1223,17 +1260,13 @@ class SourceManager(QObject):
 
         # Filter by supported image extensions (use ImageStackLoader.SUPPORTED_FORMATS)
         from core.image_loader import ImageStackLoader
-        if getattr(self.window, "linear_dng_metadata", None) is not None:
-            from core.image_loader import is_raw_source
-            if len(filepaths) != len(paths) or any(not is_raw_source(path) for path in paths):
-                show_warning_box(self.window, trans.t("msg_load_failed"), trans.t("linear_raw_invalid"))
-                event.ignore()
-                return
+        from core.ome_tiff import OME_TIFF_SUFFIXES
 
+        supported = ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES
         valid_paths = []
         for p in filepaths:
             ext = os.path.splitext(p)[1].lower()
-            if ext in ImageStackLoader.SUPPORTED_FORMATS:
+            if ext in supported:
                 valid_paths.append(p)
 
         if not valid_paths:
@@ -1243,6 +1276,15 @@ class SourceManager(QObject):
 
         # Prompt for downsample (same UX as folder loading)
         try:
+            if self._offer_ome_import(valid_paths):
+                event.acceptProposedAction()
+                return
+            if getattr(self.window, 'linear_dng_metadata', None) is not None:
+                from core.image_loader import is_raw_source
+                if len(filepaths) != len(paths) or any(not is_raw_source(path) for path in paths):
+                    show_warning_box(self.window, trans.t('msg_load_failed'), trans.t('linear_raw_invalid'))
+                    event.ignore()
+                    return
             linear_raw = self._choose_raw_import_mode(valid_paths, append=True)
             if linear_raw is None:
                 event.ignore()
@@ -1386,6 +1428,7 @@ class SourceManager(QObject):
             window.image_source_exifs = exifs
             window.image_icc_profiles = profiles
             window.excluded_frames = set()
+            window.fusion_masks = {}
             window.exposure_reference_index = None
             window.source_transforms = []
             window.unrecoverable_source_changes = []
@@ -1463,6 +1506,7 @@ class SourceManager(QObject):
         window.linear_dng_metadata = None
         window.image_icc_profiles = []
         window.excluded_frames = set()
+        window.fusion_masks = {}
         window.exposure_reference_index = None
         window.source_transforms = []
         window.unrecoverable_source_changes = []
@@ -1691,7 +1735,7 @@ class SourceManager(QObject):
         window.transform_manager.invalidate_processing_results(clear_output_view=False, preserve_outputs=True)
 
         self._pop_frame_at(row)
-        self._remap_exclusions_after_delete([row])
+        self.remap_source_rows_after_delete([row])
 
         if window.raw_images:
             new_index = min(row, len(window.raw_images) - 1)
@@ -1757,6 +1801,10 @@ class SourceManager(QObject):
         self.window.excluded_frames = {
             i - bisect_left(removed_rows, i)
             for i in getattr(self.window, "excluded_frames", set()) if i not in removed}
+        masks = getattr(self.window, 'fusion_masks', {})
+        if masks:
+            self.window.fusion_masks = {i - bisect_left(removed_rows, i): strokes
+                                        for i, strokes in masks.items() if i not in removed}
         selected = getattr(self.window, "exposure_reference_index", None)
         if selected is not None:
             self.window.exposure_reference_index = (
@@ -1843,6 +1891,7 @@ class SourceManager(QObject):
         if key is None:
             window.aligned_images = []
             window.last_alignment_options = None
+            window.alignment_defect_repair = None
         window.is_images_aligned = bool(key and tuple(window.included_indices()) == key[1])
         window.transform_manager.reset_roi_selection()
         invalidate_aligned = getattr(window, "_invalidate_aligned_preview", None)
@@ -1906,6 +1955,9 @@ class SourceManager(QObject):
         excluded = getattr(window, "excluded_frames", None)
         if excluded:
             window.excluded_frames = {row for row, old in enumerate(new_order) if old in excluded}
+        masks = getattr(window, 'fusion_masks', {})
+        if masks:
+            window.fusion_masks = {row: masks[old] for row, old in enumerate(new_order) if old in masks}
         selected = getattr(window, "exposure_reference_index", None)
         if selected is not None:
             window.exposure_reference_index = new_order.index(selected)
@@ -1939,6 +1991,8 @@ class SourceManager(QObject):
 
     def load_image_files_from_icon(self, file_paths: list[str]) -> None:
         """Load image files dropped on app icon."""
+        if self._offer_ome_import(file_paths):
+            return
         linear_raw = self._choose_raw_import_mode(file_paths, append=True)
         if linear_raw is None:
             return
