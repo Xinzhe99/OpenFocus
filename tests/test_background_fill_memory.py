@@ -418,3 +418,66 @@ def test_guided_filter_color_matches_linalg_solve_reference(r, eps):
     actual = bf.guided_filter_color(guide, p, r, eps)
     assert actual.dtype == np.float32
     np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("extra,expected_workers", [(0, 1), (1, 2), (6, 3)])
+def test_background_preparation_admits_extra_decodes(preservation_scene, monkeypatch, tmp_path,
+                                                      extra, expected_workers):
+    from concurrent.futures import ThreadPoolExecutor
+    from core import resource_policy as policy, source_frames as sources
+    from core.frame_storage import scratch_directory
+
+    frames, fused, _ = preservation_scene
+    decode = frames[0].nbytes * 4
+    lazy = [sources.ProcessedFrame(f, np.copy, f.shape, f.dtype, scratch_bytes=decode) for f in frames]
+    base = bf.background_working_set_bytes(*fused.shape[:2], len(frames), use_gpu=False, decode_bytes=decode)
+    snapshot = policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
+                                       physical_cores=8, logical_cpus=16)
+    monkeypatch.setattr(policy, "probe_resources", lambda *args: snapshot)
+    pools = []
+
+    def observe_pool(*args, max_workers, **kwargs):
+        pools.append(max_workers)
+        return ThreadPoolExecutor(*args, max_workers=max_workers, **kwargs)
+
+    monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor", observe_pool)
+    expected = bf.replace_background(frames, fused, use_gpu=False)
+    limit = base + extra * decode
+    admitted = []
+    original = policy.require_memory
+
+    def observe_admission(required, *args):
+        admitted.append(required)
+        return original(required, *args)
+
+    monkeypatch.setattr(policy, "require_memory", observe_admission)
+    progress = []
+    with (policy.process_budget(policy.ProcessBudget(comfortable_ram=limit, maximum_ram=limit)),
+          scratch_directory(separate=True, explicit_directory=str(tmp_path))):
+        actual = bf.replace_background(lazy, fused, use_gpu=False, thread_count=3,
+                                       progress=lambda fraction, stage: progress.append(fraction))
+
+    assert pools == ([expected_workers] if expected_workers > 1 else [])
+    assert base + (expected_workers - 1) * decode in admitted
+    assert progress == sorted(progress) and progress[-1] == 1.0
+    _assert_same_result(actual, expected)
+
+
+def test_parallel_background_preparation_stops_on_cancel(preservation_scene, tmp_path):
+    from core.frame_storage import scratch_directory
+    from core.registration import RegistrationCancelled
+    from core.source_frames import ProcessedFrame
+
+    frames, fused, _ = preservation_scene
+    lazy = [ProcessedFrame(f, np.copy, f.shape, f.dtype, scratch_bytes=f.nbytes) for f in frames]
+    progress = []
+
+    def observe(fraction, stage):
+        assert stage == "preparing source frames"
+        progress.append(fraction)
+
+    with (scratch_directory(separate=True, explicit_directory=str(tmp_path)),
+          pytest.raises((RegistrationCancelled, bf.BackgroundFillCancelled))):
+        bf.replace_background(lazy, fused, thread_count=2, progress=observe,
+                              cancelled=lambda: any(progress))
+    assert progress[-1] > 0 and progress == sorted(progress)

@@ -1215,7 +1215,7 @@ class RetouchDocument:
             for frame in self.frames)
 
     def _compute_background(self, stacked, preset, clean, keep_soft_parts,
-                            cancelled, progress, use_gpu, near_end=None):
+                            cancelled, progress, use_gpu, near_end=None, thread_count=1):
         from core.background_fill import replace_background
         from core.resource_policy import heavy_job
 
@@ -1232,7 +1232,7 @@ class RetouchDocument:
                 keep_soft_parts=keep_soft_parts, near_end=near_end,
                 composite_onto=None if stacked is self.base and not self.is_dirty else self.working,
                 cancelled=cancelled, progress=analyse if progress is not None else None,
-                use_gpu=use_gpu)
+                use_gpu=use_gpu, thread_count=thread_count)
 
     def _focus_near_end(self, cancelled=None) -> Optional[int]:
         """The nearest-focus end of the frames from their sources' EXIF focus
@@ -1250,7 +1250,7 @@ class RetouchDocument:
 
     def auto_background(self, preset: str = "auto", clean: bool = True,
                         cancelled=None, progress=None, keep_soft_parts: bool = False,
-                        *, use_gpu: bool = True, near_end=_FROM_SOURCES) -> str:
+                        *, use_gpu: bool = True, near_end=_FROM_SOURCES, thread_count: int = 1) -> str:
         """Replace the background of the current result with one source
         frame (see core.background_fill) as one history transaction.
 
@@ -1283,7 +1283,7 @@ class RetouchDocument:
             if near_end is _FROM_SOURCES:
                 near_end = self._focus_near_end(cancelled)
             result = self._compute_background(stacked, preset, clean, keep_soft_parts,
-                                              cancelled, progress, use_gpu, near_end)
+                                              cancelled, progress, use_gpu, near_end, thread_count)
         except (BackgroundFillCancelled, FocusProbeCancelled, RegistrationCancelled):
             return "cancelled"
         if progress is not None:

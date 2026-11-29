@@ -102,7 +102,7 @@ def _gray_stack_bytes(height, width, count):
 
 
 def background_working_set_bytes(height: int, width: int, frame_count: int, *,
-                                 disk_backed=False, use_gpu=True, decode_bytes=0) -> int:
+                                 disk_backed=False, use_gpu=True, decode_bytes=0, prepare_workers=1) -> int:
     """Incremental RAM for one background job, excluding its supplied arrays."""
     pixels = int(height) * int(width)
     stack = _gray_stack_bytes(height, width, frame_count)
@@ -115,7 +115,11 @@ def background_working_set_bytes(height: int, width: int, frame_count: int, *,
     # The gray stack is released before the full-resolution colour passes.
     outline = resident + 50 * pixels
     composite = max(100 * pixels, 78 * pixels + decode_bytes)
-    return max(focus, outline, composite) + min(stack, _CPU_FOCUS_STRIPE_BYTES) + 4096 * frame_count + 1024 * 1024
+    # The serial estimate includes one decode. Reserve each additional
+    # in-flight frame at the largest source's full decode/warp peak.
+    extra = (prepare_workers - 1) * decode_bytes
+    overhead = min(stack, _CPU_FOCUS_STRIPE_BYTES) + 4096 * frame_count + 1024 * 1024
+    return max(focus, outline, composite) + overhead + extra
 
 
 @dataclass
@@ -1794,7 +1798,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                        valid_masks: Optional[Sequence[Optional[np.ndarray]]] = None,
                        aligned: bool | Sequence[bool] = False,
                        composite_onto: Optional[np.ndarray] = None,
-                       use_gpu: bool = True,
+                       use_gpu: bool = True, thread_count: int = 1,
                        progress: Optional[Callable[[float, str], None]] = None,
                        cancelled: Optional[Callable[[], bool]] = None) -> BackgroundFillResult:
     """Replace the background of `fused` with one of `frames`.
@@ -1854,7 +1858,8 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     from core.frame_storage import ScratchSpaceError, create_frame
     from core.registration import deferred_ecc_warp_accelerator
     from core.render_context import _alignment_valid_mask
-    from core.resource_policy import probe_memory, ram_budget, require_memory
+    from core.resource_policy import (Workload, plan_execution, probe_memory, probe_resources,
+                                      ram_budget, require_memory)
     from core.source_frames import (frame_resolution_bytes, materialize_for_repeated_access,
                                     resolve_frame, select_frame_scratch, validate_frame_source,
                                     without_source_cache_growth)
@@ -1870,16 +1875,28 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         from ._background_focus_gpu import device_available
         gpu_focus = device_available()
     resident = background_working_set_bytes(H, W, N, use_gpu=gpu_focus, decode_bytes=decode)
-    disk_backed = resident > ram_budget(probe_memory())
+    plan_preparation = clean and decode > 0 and thread_count not in (None, 1)
+    snapshot = probe_resources() if plan_preparation else probe_memory()
+    disk_backed = resident > ram_budget(snapshot)
     required = (background_working_set_bytes(H, W, N, disk_backed=True,
                                              use_gpu=gpu_focus, decode_bytes=decode)
                 if disk_backed else resident)
-    require_memory(required)
+    prepare_workers = 1
+    if plan_preparation and not disk_backed:
+        plan = plan_execution(Workload(algorithm="decode", frames=N, outer_tasks=min(8, N),
+                                       fixed_bytes=resident - decode, per_worker_bytes=decode),
+                              snapshot=snapshot, user_threads=thread_count)
+        prepare_workers = min(plan.workers, plan.max_in_flight)
+        required = background_working_set_bytes(H, W, N, use_gpu=gpu_focus, decode_bytes=decode,
+                                                prepare_workers=prepare_workers)
+        require_memory(required, snapshot)
+    else:
+        require_memory(required)
     scratch_bytes = stack_bytes if disk_backed else 0
     if disk_backed and gpu_focus:
         scratch_bytes += stack_bytes
-    log.info('Background working set: %d admitted RAM bytes, %d focus table scratch bytes, %d frames',
-             required, scratch_bytes, N)
+    log.info('Background working set: %d admitted RAM bytes, %d focus table scratch bytes, %d frames, up to %d preparation workers',
+             required, scratch_bytes, N, prepare_workers)
 
     def load_frame(index):
         with without_source_cache_growth():
@@ -1919,7 +1936,8 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         with without_source_cache_growth(), deferred_ecc_warp_accelerator(use_gpu):
             try:
                 frames = materialize_for_repeated_access(
-                    frames, cancelled, thread_count=1, staging_bytes=scratch_bytes,
+                    frames, cancelled, thread_count=prepare_workers, staging_bytes=scratch_bytes,
+                    parallel_processed=prepare_workers > 1,
                     progress_callback=None if progress is None else
                     lambda done, total: advance(0.5 * done / total))
             except ScratchSpaceError as exc:
