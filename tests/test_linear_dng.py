@@ -170,9 +170,8 @@ def _develop_reference(linear_bgr, metadata, gain=1.0):
 
 @pytest.mark.parametrize("workers", [1, 3])
 @pytest.mark.parametrize("exposure_ev", [0.0, 1.5])
-def test_develop_matches_reference_formula_exactly(monkeypatch, camera_metadata, workers, exposure_ev):
+def test_develop_matches_reference_formula_exactly(camera_metadata, workers, exposure_ev):
     from core.raw_develop import RawDevelopSettings
-    monkeypatch.setattr(linear_dng, "_develop_workers", lambda strips: min(workers, strips))
     rng = np.random.default_rng(7)
     # Odd height spans a partial final strip; codes cover black, the toe,
     # midtones and clipped highlights.
@@ -182,19 +181,20 @@ def test_develop_matches_reference_formula_exactly(monkeypatch, camera_metadata,
     image[41, :, :] = 65535
     settings = RawDevelopSettings(exposure_ev=exposure_ev)
     expected = _develop_reference(image, camera_metadata, gain=2.0 ** exposure_ev)
-    actual = linear_dng.develop_linear(image, camera_metadata, develop_settings=settings)
+    actual = linear_dng.develop_linear(image, camera_metadata, develop_settings=settings, workers=workers)
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_develop_keeps_small_images_on_the_calling_thread(monkeypatch, camera_metadata):
+@pytest.mark.parametrize('height,kwargs', [(128 * 3, {'workers': 4}), (128 * 6, {})])
+def test_develop_stays_serial_for_small_images_or_without_lent_workers(monkeypatch, camera_metadata, height, kwargs):
     import concurrent.futures
 
     def refuse(*_args, **_kwargs):
-        raise AssertionError("small developments must not start a thread pool")
+        pytest.fail('serial developments must not start a thread pool')
 
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", refuse)
-    image = np.full((128 * 3, 8, 3), 12000, dtype=np.uint16)
-    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata),
+    image = np.full((height, 8, 3), 12000, dtype=np.uint16)
+    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata, **kwargs),
                                   _develop_reference(image, camera_metadata))
 
 
@@ -217,12 +217,37 @@ def test_develop_workers_fit_the_admitted_budget(monkeypatch, camera_metadata, s
         return real_pool(*args, **kwargs)
 
     monkeypatch.setattr(linear_dng, "require_memory", admit)
-    monkeypatch.setattr(linear_dng, "_develop_workers", lambda strips: min(4, strips))
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", pool)
-    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata),
+    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata, workers=4),
                                   _develop_reference(image, camera_metadata))
     assert requests == [image.nbytes + strip_bytes]
     assert pools == ([] if expected_workers == 1 else [expected_workers])
+
+
+def test_parallel_develop_checks_cancellation_between_batches(monkeypatch, camera_metadata):
+    from threading import Event, get_ident
+
+    image = np.full((128 * 6, 16, 3), 12000, dtype=np.uint16)
+    cancelled = Event()
+    owner = get_ident()
+    transformed = []
+    real_transform = linear_dng.cv2.transform
+
+    def transform(*args, **kwargs):
+        transformed.append(args[0].shape)
+        cancelled.set()
+        return real_transform(*args, **kwargs)
+
+    def should_cancel():
+        assert get_ident() == owner
+        return cancelled.is_set()
+
+    strip_bytes = 128 * image.shape[1] * 80
+    monkeypatch.setattr(linear_dng, 'require_memory', lambda required: required + 2 * strip_bytes)
+    monkeypatch.setattr(linear_dng.cv2, 'transform', transform)
+    with pytest.raises(InterruptedError, match='RAW development cancelled'):
+        linear_dng.develop_linear(image, camera_metadata, workers=3, should_cancel=should_cancel)
+    assert len(transformed) == 3
 
 
 @pytest.mark.parametrize("metadata", [

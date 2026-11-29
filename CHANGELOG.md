@@ -6,18 +6,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
-- Retouch shows a selected input frame sooner. A frame without a captured
-  preview (a RAW file without an embedded preview, for example) first gets a
-  bounded display from a reduced RAW decode, then the full-resolution frame
-  replaces it; the dialog keeps these displays within its navigation budget, so
-  returning to a frame is immediate. The full-resolution alignment warp now
-  uses the render thread setting (physical cores when automatic) instead of one
-  thread. On a 20 MP linear ORF stack on a 4-core laptop, the first image
-  appears after about 0.7 s instead of 3.5–5.5 s, and full detail after about
-  2–3 s.
-- Develop camera-linear RAW pixels to display with fewer temporary buffers and
-  on parallel strips for large images; the output is unchanged (about 1.6 s to
-  0.22 s for a 20 MP frame on 4 cores).
+- Retouch prioritizes the selected source over queued thumbnails. When it
+  can replay the render's adjustments on reduced pixels, it shows a bounded
+  preview while loading full detail. Reduced linear RAW pixels receive the
+  render's exposure adjustment before display development. Retouch keeps
+  these displays within its navigation budget for quick revisits.
+- Retouch resolves full-resolution alignment with OpenCV's current thread
+  setting. Camera-linear RAW development uses less temporary memory, and
+  full-resolution Retouch development can process strips in parallel within
+  the available memory budget.
 
 ## [2.1.0] - 2026-11-28
 

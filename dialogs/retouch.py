@@ -12,6 +12,7 @@ dialog open.
 from __future__ import annotations
 
 import os
+from functools import partial
 from typing import Optional
 import weakref
 
@@ -85,7 +86,7 @@ class _SourceWorker(QThread):
     # request, index, bounded display published before the full-resolution load
     preview_ready = pyqtSignal(int, int, object)
 
-    def __init__(self, frame, index, request, metadata, prepared, threads=1, *,
+    def __init__(self, frame, index, request, metadata, prepared, develop_threads=1, *,
                  navigation_edge=0):
         super().__init__()
         configure_native_worker_stack(self)
@@ -94,7 +95,7 @@ class _SourceWorker(QThread):
         self.request = request
         self.metadata = metadata
         self.prepared = prepared
-        self.threads = max(1, int(threads or 1))
+        self.develop_threads = develop_threads
         # Nonzero when the dialog has no bounded display for this frame yet.
         self.navigation_edge = max(0, int(navigation_edge or 0))
         self.navigation = None
@@ -105,75 +106,107 @@ class _SourceWorker(QThread):
 
     def _bounded_preview(self):
         """Registered display at most navigation_edge, or None when unavailable."""
-        from core.aligned_previews import registered_preview
-        from core.source_frames import ProcessedFrame, SourceFrame, ensure_display_preview
+        from core.aligned_previews import can_preview, registered_preview
+        from core.render_context import _SourceRegion, _sample_source_region
+        from core.source_frames import ProcessedFrame, SourceFrame, _decode_raw_preview, ensure_preview
+        from core.source_previews import (_acquire_preview_turn, _priority_preview_request,
+                                          _release_preview_turn)
+
         image = self.input_frame.image
-        root = image
-        while isinstance(root, ProcessedFrame):
-            root = root.source
-        if not isinstance(root, SourceFrame):
+        if not can_preview(image):
             return None
-        # A RAW without a usable embedded image gets a reduced decode (a small
-        # fraction of the full-resolution load), kept on the source descriptor.
-        # Take the selected-frame preview turn so it does not overlap the main
-        # window's thumbnail decodes; the full-resolution load below admits its
-        # own memory, as before.
-        from core.source_previews import _acquire_preview_turn, _release_preview_turn
-        if not _acquire_preview_turn(self.isInterruptionRequested, True):
-            return None
-        try:
-            ensure_display_preview(root, should_cancel=self.isInterruptionRequested)
-        finally:
-            _release_preview_turn()
-        preview = registered_preview(image, should_cancel=self.isInterruptionRequested,
-                                     captured_only=True, edge=self.navigation_edge)
+        cancelled = self.isInterruptionRequested
+        replay = partial(registered_preview, image, should_cancel=cancelled,
+                         captured_only=True, edge=self.navigation_edge)
+        preview = replay()
+        if preview is None:
+            root = image
+            while isinstance(root, ProcessedFrame):
+                root = root.source
+            regions = []
+            while isinstance(root, _SourceRegion):
+                regions.append(root)
+                root = root.source
+            if not isinstance(root, SourceFrame):
+                return None
+
+            with _priority_preview_request():
+                if not _acquire_preview_turn(cancelled, True):
+                    return None
+                try:
+                    pixels = ensure_preview(root, should_cancel=cancelled)
+                    is_display = root.preview_is_display
+                    if not root.preview_is_available or not can_preview(image, is_display=is_display):
+                        # The captured display could not replay the full chain.
+                        # Stay in camera-linear codes through gain and geometry.
+                        pixels = _decode_raw_preview(root, cancelled, develop=False)
+                        is_display = root.linear_metadata is None
+                finally:
+                    _release_preview_turn()
+            if pixels is None or cancelled():
+                return None
+            for region in reversed(regions):
+                if cancelled():
+                    return None
+                pixels = _sample_source_region(pixels, region.source.shape, *region.region)
+            preview = replay(source_capture=(pixels, is_display))
         if preview is None:
             return None
         pixels, is_display = preview
-        if pixels is None or not pixels.size:
-            return None
         if not is_display and self.metadata is not None:
             from utils.linear_dng import develop_linear
-            pixels = develop_linear(pixels, self.metadata)
+            pixels = develop_linear(pixels, self.metadata, should_cancel=cancelled)
+        if cancelled():
+            return None
         return to_display_uint8(pixels)
 
     def run(self):
         try:
             from core.registration import deferred_warp_threads
             from core.source_frames import _small, validate_frame_source, without_source_cache_growth
+            cancelled = self.isInterruptionRequested
             if self.prepared is None and self.navigation_edge:
                 try:
                     preview = self._bounded_preview()
                 except Exception:
                     # The full-resolution load below reports real failures.
                     preview = None
-                if self.isInterruptionRequested():
+                if cancelled():
                     return
                 if preview is not None:
                     self.navigation = preview
                     self.preview_ready.emit(self.request, self.index, preview)
+            if cancelled():
+                return
             if self.prepared is None:
-                # Only this one frame is resolving, so its full-resolution
-                # alignment warp can use the threads a render would lend it.
-                with without_source_cache_growth(), deferred_warp_threads(self.threads):
-                    frame = RetouchDocument.resolve_source_frame(
-                        self.input_frame, self.isInterruptionRequested)
+                # Resolve with OpenCV's current thread setting. Changing it
+                # here would affect concurrent OpenCV work across the app.
+                with without_source_cache_growth(), deferred_warp_threads(None):
+                    frame = RetouchDocument.resolve_source_frame(self.input_frame, cancelled)
                 self.pixels = frame.image
-                self.valid = frame.valid_mask(should_cancel=self.isInterruptionRequested)
+                self.valid = frame.valid_mask(should_cancel=cancelled)
             else:
                 validate_frame_source(self.input_frame.image)
                 self.pixels, self.valid = self.prepared
-            if self.isInterruptionRequested():
+            if cancelled():
                 return
             image = self.pixels
             if self.metadata is not None:
                 from utils.linear_dng import develop_linear
-                image = develop_linear(image, self.metadata)
-            self.display = to_display_uint8(image)
+                image = develop_linear(image, self.metadata, workers=self.develop_threads,
+                                       should_cancel=cancelled)
+            if cancelled():
+                return
+            display = to_display_uint8(image)
+            if cancelled():
+                return
             if self.navigation_edge and self.navigation is None:
-                self.navigation = _small(self.display, self.navigation_edge)
+                self.navigation = _small(display, self.navigation_edge)
+            if not cancelled():
+                self.display = display
         except Exception as exc:
-            self.error = exc
+            if not self.isInterruptionRequested():
+                self.error = exc
 
 
 class _StandaloneRetouchWorker(QThread):
@@ -2575,7 +2608,7 @@ class RetouchDialog(QDialog):
         request = self._source_request
         metadata = getattr(self.record.context, 'linear_dng_metadata', None)
         worker = _SourceWorker(self.doc.frames[index], index, request, metadata,
-                               self.doc.prepared_source(index), self._source_threads(),
+                               self.doc.prepared_source(index), self._source_develop_threads(metadata),
                                navigation_edge=(0 if self._navigation_preview(index) is not None
                                                 else self._display_preview_edge()))
         self._source_worker = worker
@@ -2622,20 +2655,20 @@ class RetouchDialog(QDialog):
         self._display_preview_bytes += display.nbytes
 
     def _source_preview_ready(self, request, index, display) -> None:
-        if self._closing:
+        if (self._closing or request != self._source_request
+                or index != self.doc.frame_index or self._source_ready):
             return
         self._remember_display_preview(index, display)
-        if (request != self._source_request or index != self.doc.frame_index
-                or self._source_ready):
-            return
         # Approximate pixels for orientation only: _source_published stays None
         # until the full-resolution frame arrives, so nothing samples them.
         self._set_source_display(display, None)
         self.source_canvas.update()
         self.result_canvas.update()
 
-    def _source_threads(self) -> int:
-        """Threads for one selected frame: the user's setting, else physical cores."""
+    def _source_develop_threads(self, metadata) -> int:
+        """Apply the user's thread setting to the selected frame's RAW development."""
+        if metadata is None:
+            return 1
         configured = getattr(self.window_main, 'thread_count', 0)
         try:
             configured = int(configured or 0)
@@ -2655,11 +2688,11 @@ class RetouchDialog(QDialog):
         self._source_worker = None
         if self._closing:
             return
-        self._remember_display_preview(worker.index, worker.navigation)
         if worker.request != self._source_request or worker.index != self.doc.frame_index:
             if not self._source_timer.isActive():
                 self._finish_source_request()
             return
+        self._remember_display_preview(worker.index, worker.navigation)
         self._source_loading = False
         if worker.error is not None or worker.display is None:
             if self._source_display_index != worker.index:

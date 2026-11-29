@@ -529,8 +529,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), metadata
 
 
-def develop_linear(linear_bgr, metadata, *, develop_settings=None):
-    """Render camera-linear pixels to white-balanced, display-referred BGR."""
+def develop_linear(linear_bgr, metadata, *, develop_settings=None, workers=1, should_cancel=None):
+    """Render camera-linear pixels. A caller may lend workers within RAM admission."""
+    def check_cancel():
+        if should_cancel is not None and should_cancel():
+            raise InterruptedError('RAW development cancelled')
+
+    check_cancel()
     _validate_image(linear_bgr)
     matrix, neutral = _validate_metadata(metadata)
     conversion = matrix @ _RGB_TO_XYZ
@@ -562,8 +567,10 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None):
     # budget covers their strips, so a tight budget develops serially instead
     # of failing.
     budget = require_memory(linear_bgr.nbytes + strip_bytes)
-    workers = min(_develop_workers(len(strips)),
+    workers = min(max(1, workers), 8, len(strips),
                   max(1, (budget - linear_bgr.nbytes) // strip_bytes))
+    if len(strips) < 4:
+        workers = 1
     # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
     scale = (wb * (gain / 65535.0)).astype(np.float32)
@@ -591,32 +598,25 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None):
 
     if workers == 1:
         for start in strips:
+            check_cancel()
             develop_strip(start)
     else:
-        # OpenCV and NumPy release the GIL for these strip operations, and each
-        # strip writes its own rows, so the output does not depend on scheduling.
+        # Each worker writes its own strips using identical float32 arithmetic.
         from concurrent.futures import ThreadPoolExecutor
+
         with ThreadPoolExecutor(max_workers=workers,
                                 thread_name_prefix='openfocus-develop') as pool:
-            for _ in pool.map(develop_strip, strips):
-                pass
+            # Join each bounded batch before checking the caller's cancellation
+            # again. Some callbacks must run on the owning thread.
+            for first in range(0, len(strips), workers):
+                check_cancel()
+                for _ in pool.map(develop_strip, strips[first:first + workers]):
+                    pass
+    check_cancel()
     return result
 
 
 _DEVELOP_STRIP_ROWS = 128
-# Small displays and thumbnails stay on the calling thread.
-_DEVELOP_PARALLEL_STRIPS = 4
-
-
-def _develop_workers(strips):
-    if strips < _DEVELOP_PARALLEL_STRIPS:
-        return 1
-    try:
-        from utils.platform_utils import cpu_limits
-        physical = int(cpu_limits()[0] or 1)
-    except Exception:
-        physical = 1
-    return max(1, min(8, physical, strips))
 
 
 def _rationals(values, signed=False):
