@@ -13,6 +13,7 @@ import logging
 import math
 import mmap
 import os
+import struct
 import threading
 import tempfile
 import weakref
@@ -726,7 +727,8 @@ def _raw_bitmap_preview(path, orientation, should_cancel=None):
                 return _orient(_orient(preview, inverse), orientation)
     except InterruptedError:
         raise
-    except (OSError, ValueError, tifffile.TiffFileError):
+    except (OSError, ValueError, struct.error, tifffile.TiffFileError):
+        # A truncated header can fail inside tifffile's own unpacking.
         pass
     return None
 
