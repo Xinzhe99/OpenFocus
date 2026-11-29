@@ -358,16 +358,19 @@ def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *, lin
     from dataclasses import replace
     from core.resource_policy import plan_neural_tiles
     from fusion_methods.neural_runtime import (
-        estimate_inference_bytes, estimate_linear_inference_bytes, resolve_job_device,
+        estimate_inference_bytes, estimate_linear_device_bytes, estimate_linear_inference_bytes,
+        resolve_job_device,
     )
 
     h, w = images[0].shape[:2]
     channels = images[0].shape[2] if images[0].ndim == 3 else 1
     requested = max(h, w) if len(images) * h * w <= _NEURAL_WHOLE_FRAME_PIXELS else TILE_BLOCK_SIZE
     estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
+    device_estimator = estimate_linear_device_bytes if linear_layers else None
     tile_size, plan = plan_neural_tiles(
         len(images), h, w, channels, requested, resolve_job_device(use_gpu),
         estimator, itemsize=max(image.dtype.itemsize for image in images),
+        estimate_device=device_estimator,
         preference=resource_preference, user_threads=thread_count)
     return replace(plan, tile_size=tile_size)
 

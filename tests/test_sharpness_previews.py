@@ -272,6 +272,7 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     window.raw_images = list(frames)
     window.image_filenames = names.copy()
     window.excluded_frames = {1}
+    window.exposure_reference_index = 2
     manager._review_frames = tuple(frames)
     manager._review_results = [{'index': 2, 'reference_index': 0, 'difference': 0.0}]
     manager._review_status_key = 'stack_review_found'
@@ -297,6 +298,7 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     assert [view.item(i).text() for i in range(3)] == [names[0], names[2], names[1]]
     assert not any(view.item(i).toolTip() for i in range(3))
     assert view.item(2).checkState() == Qt.CheckState.Unchecked
+    assert window.exposure_reference_index == 1
     assert {view.row(item) for item in view.selectedItems()} == {1, 2}
     assert window.stack_slider.value() == view.currentRow() == curve._current == 2
     assert curve._values == [original[0], original[2], original[1]]
@@ -305,6 +307,7 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     assert curve._values == [original[2], original[1]]
     assert window.stack_slider.value() == view.currentRow() == curve._current == 0
     assert view.item(1).checkState() == Qt.CheckState.Unchecked
+    assert window.exposure_reference_index == 0
     assert calls == [10, 20, 30]
 
     # Selected RAW decoding can replace a preview on the same descriptor.

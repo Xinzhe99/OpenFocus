@@ -60,28 +60,24 @@ def test_desc_orders_sources_before_openfocus_registration(monkeypatch, method):
             observed['registration'] = list(images)
             return images
 
-    class Fusion:
-        def __init__(self, **kwargs):
-            observed['sort'] = kwargs['sort_mode']
-
-        def fuse(self, input_source, **kwargs):
-            observed['fusion'] = list(input_source)
-            return input_source[0]
-
-        def get_info(self):
-            return {'device': 'test'}
+    def fuse(fusion, *, input_source, **kwargs):
+        observed['sort'] = fusion.sort_mode
+        observed['fusion'] = list(input_source)
+        observed['exposure_reference'] = fusion.exposure_reference_for(len(input_source))
+        return input_source[0]
 
     monkeypatch.setattr(registration, 'ImageRegistration', Registration)
-    monkeypatch.setattr(multi_focus_fusion, 'MultiFocusFusion', Fusion)
+    monkeypatch.setattr(multi_focus_fusion.MultiFocusFusion, 'fuse', fuse)
     monkeypatch.setattr(cli, '_transparent_region', lambda images, args: (images, None))
     monkeypatch.setattr(image_utils, 'prepare_fusion_input', lambda images, cancel: (images, False))
     args = cli.build_parser().parse_args(['-i', 'in', '-o', 'out.png', '-m', method,
-                                           '--align', 'openfocus', '--sort', 'desc'])
+                                           '--align', 'openfocus', '--sort', 'desc', '--cpu'])
     cli._fuse_stack_admitted_body(frames, args)
     assert [int(frame[0, 0]) for frame in observed['registration']] == [30, 20, 10]
     assert [int(frame[0, 0]) for frame in observed['fusion']] == [30, 20, 10]
     assert [int(frame[0, 0]) for frame in args._depth_frames] == [30, 20, 10]
     assert observed['sort'] == 'asc'
+    assert observed['exposure_reference'] == 0
     assert [int(frame[0, 0]) for frame in frames] == [10, 20, 30]
 
 

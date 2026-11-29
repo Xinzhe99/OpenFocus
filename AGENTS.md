@@ -16,6 +16,19 @@ or other verification. Delete temporary remote branches promptly after their
 changes are merged or preserved elsewhere. Keep branches and issues open
 while work still depends on them.
 
+## New feature performance
+
+Deeply optimize every new feature, including work already in progress. Profile
+the normal user workflow with representative inputs and a realistic large or
+long-running workload. Use measurements to find bottlenecks and optimize the
+stages that dominate latency, throughput, or resource use.
+
+Keep interaction responsive and bound the working set as input sizes grow.
+Verify correctness after tuning. Compare results with the same workload and
+record end-to-end time, peak RAM, and any material scratch I/O. For accelerated
+workloads, also record peak device memory and the backend that actually ran.
+Include the workload, results, and material tradeoffs in the PR verification.
+
 ## Pull request checks and end-of-day CI
 
 Run focused local tests for behavior changes before pushing a pull request.

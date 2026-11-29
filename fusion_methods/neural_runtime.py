@@ -418,6 +418,11 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
     workspace = 0
     if linear_layers:
         # StreamFocusNet: O(N) summary/refinement without quadratic N^2 attention.
+        if kind == 'CPU':
+            # The ONNX CPU provider holds several spatial feature buffers at
+            # once. The largest recorded peak was about 605 bytes per padded
+            # pixel and input layer, excluding the already allocated input.
+            return n * pixels * 640 + (4 << 20)
         if kind in _NATIVE_TORCH:
             stream_n = min(n, 8)
             attention = (pixels // 16) * 48 * 4 * (stream_n + 6)
@@ -445,6 +450,16 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
 def estimate_linear_inference_bytes(n, h, w, kind):
     """Estimate inference working set for O(N) StreamFocusNet graphs."""
     return estimate_inference_bytes(n, h, w, kind, linear_layers=True)
+
+
+def estimate_linear_device_bytes(n, h, w, kind):
+    """Device allocations for a V4 inference, separate from host staging."""
+    if kind == 'DIRECTML':
+        hp, wp = h + (-h) % 64, w + (-w) % 64
+        # DirectML retains provider-owned activations and its compiled graph.
+        # Allow for that memory without debiting it from available host RAM.
+        return hp * wp * n * 1152 + (64 << 20)
+    return estimate_linear_inference_bytes(n, h, w, kind)
 
 
 def _session_key(path, shape, device, threads):
@@ -718,7 +733,8 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
             return None
         del session
     n, hp, wp = shape
-    required = estimate_inference_bytes(*shape, device, linear_layers=linear_layers) + n * hp * wp * 4 * 6
+    estimator = estimate_linear_device_bytes if linear_layers else estimate_inference_bytes
+    required = estimator(*shape, device) + n * hp * wp * 4 * 6
     if _JOB_VRAM_LIMIT is not None and required > _JOB_VRAM_LIMIT:
         return f'GPU memory plan budget {_JOB_VRAM_LIMIT} bytes, requires {required}'
     if device == 'TORCH_CUDA' and _worker_covers_cuda_tile(path, shape):
@@ -842,6 +858,7 @@ def logits(planes, path, device, threads, should_cancel=None):
     global _ACTUAL_DEVICE, _JOB_ACCELERATOR, _ACTUAL_CHECKPOINT
     requested = device
     model = os.path.abspath(path)
+    linear_layers = _is_v4_checkpoint(model)
     profile = _profile()
     placed_on_cpu = None
     memory_failure = None
@@ -857,13 +874,21 @@ def logits(planes, path, device, threads, should_cancel=None):
         if placed_on_cpu is not None:
             # Trying another GPU must not retain an extra full stack of logits.
             placed_on_cpu = result = None
-        if device == 'CPU' and requested != 'CPU':
+        if device == 'CPU':
             if memory_failure is not None and _JOB_RETRY_BLOCK is not None:
                 raise NeuralTileMemoryError(_JOB_RETRY_BLOCK, memory_failure)
-            from core.resource_policy import require_memory
-            require_memory(estimate_inference_bytes(*shape, device, linear_layers=_is_v4_checkpoint(model)),
-                           None, _JOB_RAM_LIMIT)
-            _mark_cpu_fallback()
+            if linear_layers or requested != 'CPU':
+                from core.resource_policy import ResourceLimitError, probe_memory, require_memory
+
+                required = estimate_inference_bytes(*shape, device, linear_layers=linear_layers)
+                try:
+                    require_memory(required, probe_memory(), _JOB_RAM_LIMIT)
+                except ResourceLimitError as exc:
+                    if linear_layers and _JOB_RETRY_BLOCK is not None:
+                        raise NeuralTileMemoryError(_JOB_RETRY_BLOCK, str(exc)) from exc
+                    raise
+            if requested != 'CPU':
+                _mark_cpu_fallback()
         reason = _memory_refusal(model, shape, device, threads)
         if reason is None:
             try:
@@ -880,6 +905,8 @@ def logits(planes, path, device, threads, should_cancel=None):
                 raise
             except Exception as exc:
                 if device == 'CPU':
+                    if linear_layers and _JOB_RETRY_BLOCK is not None and _is_memory_failure(exc):
+                        raise NeuralTileMemoryError(_JOB_RETRY_BLOCK, str(exc)) from exc
                     raise
                 from fusion_methods.inference_client import WorkerError
                 if _is_memory_failure(exc):

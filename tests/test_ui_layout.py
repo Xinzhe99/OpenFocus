@@ -10,6 +10,8 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
+from tests.test_control_channel import control_window as control_window
+
 
 def _labels_that_must_fit():
     return ("chk_quick_preview", "chk_reverse_order",
@@ -1220,32 +1222,48 @@ def test_flat_field_failure_keeps_the_original_stack(qapp, monkeypatch):
     monkeypatch.setattr(dust_map, "apply_flat_field_stack", fail_on_second)
     result = main_module.OpenFocus.apply_flat_field_to_stack(host, object())
     assert result is False
+    assert calls["n"] == 2
     assert host.raw_images is frames, "raw frames were replaced on failure"
     assert host.base_images is base, "base frames were replaced on failure"
     assert warnings
 
 
-@pytest.mark.parametrize("remove_index, expected", [(None, 2), (3, 2), (0, 1)])
-def test_flat_field_apply_keeps_the_displayed_frame(qapp, remove_index, expected):
+@pytest.mark.parametrize("remove_index, expected, reference", [
+    (None, 2, 3), (3, 2, None), (0, 1, 2),
+])
+def test_flat_field_apply_keeps_the_displayed_frame(
+        control_window, remove_index, expected, reference):
     """Applying a flat field reloads the stack on the frame being viewed."""
     import numpy as np
-    from types import SimpleNamespace
-    import main as main_module
+    from PyQt6.QtCore import Qt
 
+    window = control_window
+    names = list("abcd")
     frames = [np.full((8, 8, 3), i, np.uint8) for i in range(4)]
-    reloads = []
-    host = SimpleNamespace(
-        raw_images=list(frames), base_images=[], image_filenames=list("abcd"),
-        image_source_paths=list("abcd"), image_source_exifs=[None] * 4,
-        image_icc_profiles=[None] * 4, excluded_frames=set(),
-        current_img_index=-1, current_display_index=2,
-        push_undo=lambda: None,
-        get_or_create_source_pixmap=lambda *a, **k: None,
-        transform_manager=SimpleNamespace(
-            _invalidate_processing_results=lambda **k: None,
-            reload_image_stack=lambda initial_index=0: reloads.append(initial_index)),
-        statusBar=lambda: SimpleNamespace(showMessage=lambda *a, **k: None),
-    )
-    assert main_module.OpenFocus.apply_flat_field_to_stack(
-        host, object(), remove_index=remove_index, prepared=(frames, None))
-    assert reloads == [expected]
+    base = [frame + 10 for frame in frames]
+    window.raw_images = frames
+    window.base_images = base
+    window.image_filenames = names
+    window.image_source_paths = [f"{name}.png" for name in names]
+    window.image_source_exifs = [name.encode() for name in names]
+    window.image_icc_profiles = [None] * 4
+    window.excluded_frames = {1}
+    window.exposure_reference_index = 3
+    assert window.transform_manager.reload_image_stack(initial_index=2)
+    window._clear_project_dirty()
+
+    prepared = ([frame + 1 for frame in frames], [frame + 1 for frame in base])
+    assert window.apply_flat_field_to_stack(object(), remove_index=remove_index, prepared=prepared)
+
+    remaining = [index for index in range(4) if index != remove_index]
+    assert window.image_filenames == [names[i] for i in remaining]
+    assert window.image_source_paths == [f"{names[i]}.png" for i in remaining]
+    assert window.image_source_exifs == [names[i].encode() for i in remaining]
+    assert [int(frame[0, 0, 0]) for frame in window.raw_images] == [i + 1 for i in remaining]
+    assert [int(frame[0, 0, 0]) for frame in window.base_images] == [i + 11 for i in remaining]
+    assert window.current_display_index == expected
+    assert window.stack_slider.value() == window.file_list.currentRow() == expected
+    assert window.file_list.currentItem().text() == "c"
+    assert window.file_list.item(window.image_filenames.index("b")).checkState() == Qt.CheckState.Unchecked
+    assert window.exposure_reference_index == reference
+    assert window._project_dirty

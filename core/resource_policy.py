@@ -843,7 +843,7 @@ def plan_execution(workload: Workload, snapshot: Optional[ResourceSnapshot] = No
 
 def neural_tile_bytes(frames, height, width, channels, block, kind,
                       estimate_inference, source_bytes=0, *, output_bytes=None,
-                      streamed_crops=False):
+                      streamed_crops=False, estimate_device=None):
     """Host and device working sets for one complete-stack spatial tile."""
     padded = ((block + 63) // 64) * 64
     tile_pixels = padded * padded
@@ -856,8 +856,10 @@ def neural_tile_bytes(frames, height, width, channels, block, kind,
     staging = frames * tile_pixels * 4 * (6 if streamed_crops else 2 * channels + 3)
     reduction = tile_pixels * (channels * 4 * 3 + 8)
     inference = estimate_inference(frames, block, block, kind)
-    device = inference + staging + reduction
-    return output_bytes + source_bytes + crops + device + native_startup_bytes(kind), device
+    accelerator_workspace = (estimate_device(frames, block, block, kind)
+                             if estimate_device is not None else inference)
+    host = output_bytes + source_bytes + crops + inference + staging + reduction + native_startup_bytes(kind)
+    return host, accelerator_workspace + staging + reduction
 
 
 def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
@@ -866,6 +868,7 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
                       source_resolution_bytes: int = 0, source_cache_bytes: int = 0,
                       output_bytes: Optional[int] = None, resident_output_bytes: int = 0,
                       streamed_crops: bool = False,
+                      estimate_device=None,
                       snapshot: Optional[ResourceSnapshot] = None,
                       preference: str = PREFERENCE_BALANCED,
                       user_threads: Optional[int] = None):
@@ -933,7 +936,8 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
         while True:
             required, device_required = neural_tile_bytes(
                 frames, height, width, channels, block, kind, estimate_inference,
-                source_bytes, output_bytes=output_bytes, streamed_crops=streamed_crops)
+                source_bytes, output_bytes=output_bytes, streamed_crops=streamed_crops,
+                estimate_device=estimate_device)
             device_fits = not dedicated or fits_in_budget(device_required, device_budget)
             ram_fits = ceiling > 0 and required <= ceiling
             if ram_fits and device_fits:

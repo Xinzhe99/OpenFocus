@@ -262,8 +262,8 @@ def test_v2_whole_and_tiled_match_padded_reference(monkeypatch, channels, mixed)
 
     whole, depth, index = v2._infer_under_lease(frames, 'model', False)
     source = tiled._Source(frames, None, None, None)
-    tile_depth, tile_index = tiled._tiled_depth_under_lease(source, 'model', False)
-    tile_image = tiled._tiled_fusion_under_lease(frames, None, 'model', False)
+    tile_depth, tile_index = tiled._tiled_depth_under_lease(source, 'model', False, tile_overlap=0)
+    tile_image = tiled._tiled_fusion_under_lease(frames, None, 'model', False, tile_overlap=0)
 
     assert tile_calls == 4
     assert previous() is None
