@@ -11,7 +11,7 @@ if hasattr(errno, "ENODATA"):
     _NO_ACL.add(errno.ENODATA)
 
 
-def _apply_permissions(path, reference, mode, *, limit=0o777):
+def _apply_permissions(path, reference, mode):
     # chmod restores the effective mask on an inherited ACL. Copy the ACL
     # itself where available, since overwrite targets can have different entries.
     if hasattr(os, "getxattr"):
@@ -29,10 +29,10 @@ def _apply_permissions(path, reference, mode, *, limit=0o777):
             except OSError as exc:
                 if exc.errno not in _NO_ACL:
                     raise
-    os.chmod(path, mode & limit)
+    os.chmod(path, mode & 0o777)
 
 
-def apply_default_mode(path, destination, *, limit=0o777):
+def apply_default_mode(path, destination):
     """Use the permissions the kernel gives a new file beside destination."""
     if os.name == "nt":
         return
@@ -41,7 +41,7 @@ def apply_default_mode(path, destination, *, limit=0o777):
     # Keep the probe empty. The staged data is private until publication.
     fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
-        _apply_permissions(path, fd, os.fstat(fd).st_mode, limit=limit)
+        _apply_permissions(path, fd, os.fstat(fd).st_mode)
     finally:
         os.close(fd)
         os.unlink(probe)
