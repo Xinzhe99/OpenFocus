@@ -150,6 +150,10 @@ class CompareDialog(QDialog):
         self._close_code = QDialog.DialogCode.Rejected
         self._ref_index = 0
         self._shared = self._collect_shared_settings()
+        masks = getattr(window_main, 'fusion_masks', {})
+        if masks:
+            self._shared['fusion_masks'] = {index: masks[row] for index, row in enumerate(self._source_indices)
+                                            if row in masks}
         self._source_revision = int(getattr(window_main, "source_revision", 0))
         self._source_content_revision = int(getattr(window_main, "source_content_revision", 0))
         self._workspace_outputs = [record for record in workspace_fusions(window_main)
@@ -991,6 +995,8 @@ class CompareDialog(QDialog):
         method = context.algorithm
         spec = get_fusion(method)
         options = context.parameters
+        if options.get('fusion_masks', {}) != self._shared.get('fusion_masks', {}):
+            return None
         details_options = (dict(context.fusion_details.options)
                            if context.fusion_details is not None else {})
         brightness = self._shared['method_options'][method]

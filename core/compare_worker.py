@@ -275,6 +275,7 @@ class PreviewWorker(_CancellableWorker):
 
         if not self.images:
             raise ValueError("The image stack is empty.")
+        source_masks = self.shared.get('fusion_masks', {})
         if get_fusion(method).streaming_sources:
             frames = list(self.images)
         else:
@@ -293,6 +294,14 @@ class PreviewWorker(_CancellableWorker):
             from core.source_frames import crop_frame
             inputs = [crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
                       for frame in frames]
+        if source_masks:
+            from core.fusion_masks import mask_regions
+            from core.source_frames import crop_frame
+
+            geometry = self.images if context == (0, 0, width, height) else [
+                crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
+                for frame in self.images]
+            params['mask_regions'] = mask_regions(geometry, source_masks, self._should_cancel)
         # Fusion owns normalization under its processing lease.
         fusion = MultiFocusFusion(**constructor)
         from core.fusion_diagnostics import log_effective_fusion
@@ -366,6 +375,8 @@ class PreviewWorker(_CancellableWorker):
         if details is not None:
             sharpened = bool(self.shared.get('sharpen_output', False))
             options = details.options + (('sharpen_output', sharpened),)
+            if source_masks:
+                options += (('fusion_mask_frames', len(source_masks)),)
             if sharpened:
                 options += (('sharpen_strength', self.sharpen_strength),)
             self.fusion_details[method] = replace(details, options=options,

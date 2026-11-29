@@ -428,3 +428,39 @@ def test_pipelined_deferred_alignment_preserves_overlapped_fusion_time():
     assert seen == [(i, i) for i in range(6)]
     assert timer_ord.warps == 6
     assert (wall_ord - timer_ord.elapsed) >= 6 * 0.04 * 0.70
+
+
+def test_desktop_reuses_ecc_after_switching_fusion_with_defect_repair(qapp, tmp_path, monkeypatch):
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+
+    _textured_stack(tmp_path, count=3)
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    monkeypatch.setattr(trans, 'current_lang', 'en')
+    try:
+        window.source_manager._start_load_worker(folder=str(tmp_path), non_interactive=True)
+        assert wait_until(lambda: len(window.raw_images) == 3
+                          and window.source_manager._load_worker is None, timeout=15)
+        window.set_alignment_method('ecc')
+        window.chk_auto_defect_repair.setChecked(True)
+        manager = window.render_manager
+        for method in ('openfocus_b', 'openfocus_a'):
+            window.set_fusion_method(method)
+            status = manager.start_render(interactive=False, confirmed=True)
+            assert status in ('started', 'preflight'), status
+            assert wait_until(lambda: manager.last_state in ('done', 'error', 'discarded', 'cancelled')
+                              and manager._pending_storage is None, timeout=40)
+            assert manager.last_state == 'done', manager.last_error
+            result = manager.last_result
+            fields = ('preparation_seconds', 'alignment_seconds', 'fusion_seconds',
+                      'finalization_seconds', 'dispatch_display_seconds')
+            assert sum(result[field] for field in fields) == pytest.approx(result['elapsed_seconds'], abs=.008)
+            if method == 'openfocus_b':
+                assert result['registration_stage_seconds'] > 0
+            else:
+                assert result['alignment_reuse'] == 'session'
+                assert result['registration_stage_seconds'] == 0
+                tooltip = window.output_list.item(0).toolTip()
+                assert trans.t('output_registration_reuse_session') in tooltip
+            assert result['fusion_seconds'] > 0
+    finally:
+        _destroy_main_window(qapp, window)

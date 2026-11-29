@@ -320,6 +320,7 @@ def _collect_state(window) -> Dict[str, Any]:
             if getattr(image, "path", None) and image.scale != baseline["scale"]:
                 key = (os.path.normcase(os.path.abspath(image.path)), image.page)
                 snapshot_scales[key] = baseline["scale"] / image.scale
+    fusion_masks = getattr(window, 'fusion_masks', {})
     for index, (path, name) in enumerate(zip(paths, names)):
         path = os.path.abspath(path)
         key = os.path.normcase(path)
@@ -327,6 +328,8 @@ def _collect_state(window) -> Dict[str, Any]:
             source_indices[key] = len(sources)
             sources.append(path)
         frame = {"source": source_indices[key], "name": name}
+        if index in fusion_masks:
+            frame['fusion_mask'] = fusion_masks[index]
         image = images[index] if index < len(images) else None
         if getattr(image, "path", None):
             frame["page"] = getattr(image, "page", None)
@@ -741,6 +744,10 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
                         _validate_source_transforms([operation], frame.get("scale", 1.0), require_sources=False)
                     else:
                         raise ValueError("invalid frame transformations")
+            if 'fusion_mask' in frame:
+                from core.fusion_masks import validate_mask_strokes
+
+                frame['fusion_mask'] = validate_mask_strokes(frame['fusion_mask'])
     except (ValueError, TypeError) as exc:
         return False, str(exc), {}
     project_dir = os.path.dirname(os.path.abspath(path))
@@ -1235,6 +1242,9 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
         lm.import_state(labels)
 
     frame_count = len(getattr(window, "raw_images", None) or [])
+    window.fusion_masks = {i: frame['fusion_mask']
+                           for i, frame in enumerate(state.get('frame_order') or ())
+                           if i < frame_count and frame.get('fusion_mask')}
     reference = settings.get("exposure_reference_index")
     window.exposure_reference_index = (
         reference if type(reference) is int and 0 <= reference < frame_count else None)

@@ -54,7 +54,12 @@ class PlatformFileHandler:
     @staticmethod
     def is_image(path: str) -> bool:
         from core.image_loader import ImageStackLoader
-        return os.path.splitext(path)[1].lower() in ImageStackLoader.SUPPORTED_FORMATS
+        extension = os.path.splitext(path)[1].lower()
+        if extension in ImageStackLoader.SUPPORTED_FORMATS:
+            return True
+        from core.ome_tiff import OME_TIFF_SUFFIXES
+
+        return extension in OME_TIFF_SUFFIXES
 
     @staticmethod
     def classify(paths: List[str]) -> dict:

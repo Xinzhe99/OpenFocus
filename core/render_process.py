@@ -36,8 +36,8 @@ _LIVE_PREVIEW_EDGE = 512
 _ERROR_STATE_FIELDS = ('alignment_reused', 'alignment_computed', 'alignment_report',
                        'alignment_report_provenance', 'performance_report')
 _SUCCESS_STATE_FIELDS = (*_ERROR_STATE_FIELDS, 'prepared_cache', 'rendered_depth', 'fusion_details',
-                         'registration_details')
-_RENDER_STAGES = ('prepare', 'align', 'fuse', 'finish', 'finalize', 'publish')
+                         'registration_details', 'defect_repair', 'render_timings')
+_RENDER_STAGES = ('prepare', 'align', 'fuse', 'mask', 'finish', 'finalize', 'publish')
 _ERROR_CATEGORIES = ('resource_limit', 'memory', 'os', 'value', 'runtime', 'other')
 _ERROR_ORIGINS = ('child_worker', 'child_setup_or_transfer')
 _CHILD_EXIT_ORIGIN = 'child_exit'
@@ -823,6 +823,8 @@ class RenderProcessWorker(RenderWorker):
     def run(self):
         self.failure_category = None
         self.fusion_details = None
+        self.defect_repair = None
+        self.render_timings = {}
         self.registration_details = None
         self._child_error_evidence = None
         result = None

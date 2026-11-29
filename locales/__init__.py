@@ -6,6 +6,8 @@ from importlib.util import find_spec
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from .en import EN
+from .batch_ome_i18n import BATCH_OME_TRANSLATIONS
+from .fusion_mask_i18n import FUSION_MASK_TRANSLATIONS
 from ._retouch_macro import RETOUCH_MACRO_TRANSLATIONS
 from .ui_polish_i18n import get_ui_polish_pack
 from .stackmff_v4_i18n import get_stackmff_v4_pack
@@ -613,6 +615,32 @@ _ALIGNMENT_CONTROLS_TEXT = {
     ),
 }
 
+_RENDER_TIMING_KEYS = (
+    'info_registration_stage_time', 'info_deferred_warp_time',
+    'info_preparation_time', 'info_finalization_time', 'info_dispatch_display_time',
+)
+_RENDER_TIMING_LABELS = {
+    'de': ('Ausrichtung', 'Nachträgliche Transformation (in der Ausrichtungszeit enthalten)',
+           'Vorbereitung', 'Abschluss', 'Übergabe und Anzeige'),
+    'es': ('Fase de alineación', 'Transformación diferida (incluida en la alineación)',
+           'Preparación', 'Finalización', 'Transferencia y visualización'),
+    'fr': ('Étape d’alignement', 'Transformation différée (comprise dans l’alignement)',
+           'Préparation', 'Finalisation', 'Transfert et affichage'),
+    'it': ('Fase di allineamento', 'Trasformazione differita (inclusa nell’allineamento)',
+           'Preparazione', 'Finalizzazione', 'Trasferimento e visualizzazione'),
+    'ja': ('位置合わせ工程', '遅延変形（位置合わせ時間に含む）', '準備', '仕上げ', '転送と表示'),
+    'ko': ('정렬 단계', '지연 변환(정렬 시간에 포함)', '준비', '마무리', '전송 및 표시'),
+    'nl': ('Uitlijnfase', 'Uitgestelde vervorming (inbegrepen bij uitlijning)',
+           'Voorbereiding', 'Afronding', 'Overdracht en weergave'),
+    'pl': ('Etap wyrównania', 'Odroczona transformacja (w czasie wyrównania)',
+           'Przygotowanie', 'Finalizacja', 'Przekazanie i wyświetlenie'),
+    'pt': ('Etapa de alinhamento', 'Transformação adiada (incluída no alinhamento)',
+           'Preparação', 'Finalização', 'Transferência e exibição'),
+    'ru': ('Этап выравнивания', 'Отложенное преобразование (в составе выравнивания)',
+           'Подготовка', 'Завершение', 'Передача и отображение'),
+}
+
+
 _DEVELOPER_OPTIONS_KEYS = (
     'developer_options_tab',
     'dev_options_intro',
@@ -1122,6 +1150,11 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     align_controls = _ALIGNMENT_CONTROLS_TEXT.get(code)
     if align_controls is not None:
         table.update(zip(_ALIGNMENT_CONTROLS_KEYS, align_controls))
+    render_timings = _RENDER_TIMING_LABELS.get(code)
+    if render_timings:
+        seconds = '초' if code == 'ko' else ' с' if code == 'ru' else ' s'
+        table.update((key, f'{label}: {{:.2f}}{seconds}')
+                     for key, label in zip(_RENDER_TIMING_KEYS, render_timings))
     raw_develop = _raw_develop_pack(code)
     if raw_develop:
         table.update(raw_develop)
@@ -1152,6 +1185,8 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     context_help = _context_help_pack(code)
     if context_help:
         table.update(context_help)
+    table.update(BATCH_OME_TRANSLATIONS.get(code, {}))
+    table.update(FUSION_MASK_TRANSLATIONS.get(code, {}))
     table.update(get_ui_polish_pack(code))
     table.update(get_stackmff_v4_pack(code))
     return table

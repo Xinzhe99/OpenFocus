@@ -63,6 +63,22 @@ OpenFocus is a professional multi-focus image fusion desktop application designe
   several times faster; its pixels can differ slightly from a full-size decode
   followed by downsampling. Grouped fusion does not support RAW.
 
+Open microscopy OME-TIFF files from **Open Image Frames** or drag them into the
+workspace. The grouping preview shows the channel names, time points, Z plane
+count and available calibration for each series. **Process Groups** fuses only
+the Z planes for each channel and time point. A 2-channel, 3-time-point file
+with 20 Z planes per group produces six images. Use TIFF to retain standard OME
+metadata in the result. PNG, JPG and BMP save the same provenance next to the
+image in an `.ome.json` file. For a single Z stack, **Open as Regular Stack**
+opens eligible planes in the source list for editing.
+
+To exclude a region of an individual source, choose **Fusion Mask** in the
+source header and paint over the area. Use **Erase** to let the source contribute
+there again. Scroll to size the brush, hold Ctrl while scrolling to zoom, and
+hold Space while dragging to pan. Each source frame keeps its own mask in the
+project. If masks overlap on every contributing frame, erase part of a mask to
+leave a source for those pixels.
+
 Transparent PNG stacks can be fused in the desktop application, desktop batch
 processing, or the command-line interface, without grouped fusion. Every frame
 must be an 8-bit or 16-bit PNG of the same dimensions and bit depth, with the same alpha mask.
@@ -1717,6 +1733,11 @@ Process multiple folders automatically:
 5. Click **Start Batch** to begin
 
 The batch dialog shows real-time progress. You can cancel processing at any time.
+
+In **Watch Folder Monitor**, stable arrivals are reviewed during capture.
+Possible duplicates and large shifts are advisory. To show missing focus steps,
+set a filename pattern such as `capture_{step}.jpg`; the monitor reports gaps
+only when the filenames provide unique matching integers.
 
 ### Batch Processing Notes
 

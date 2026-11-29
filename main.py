@@ -571,6 +571,7 @@ class OpenFocus(QMainWindow):
         # Per-frame source EXIF, aligned with image_source_paths/image_filenames.
         self.image_source_exifs = []
         self.image_icc_profiles = []
+        self.fusion_masks = {}
         self.fusion_result = None  # 存储最新的融合结果
         self.fusion_results = []  # 存储所有融合结果的历史记录
         self.registration_results = []  # 存储配准后的图像栈
@@ -835,6 +836,12 @@ class OpenFocus(QMainWindow):
         self.btn_align_area.toggled.connect(self.toggle_alignment_area_mode)
         self.btn_clear_align_area.clicked.connect(self.clear_alignment_roi)
         self.btn_show_aligned.toggled.connect(self.toggle_show_aligned)
+        self.btn_fusion_mask = source_panel.fusion_mask_btn
+        self.fusion_mask_editor = source_panel.fusion_mask_editor
+        self.btn_fusion_mask.toggled.connect(self._toggle_fusion_mask)
+        self.fusion_mask_editor.strokesChanged.connect(self._commit_fusion_mask)
+        self.fusion_mask_editor.undoRequested.connect(self.undo)
+        self.fusion_mask_editor.redoRequested.connect(self.redo)
         self.lbl_source_img.alignRoiChanged.connect(self._on_alignment_roi_changed)
         self.lbl_source_img.alignRoiCleared.connect(self.clear_alignment_roi)
         self.lbl_source_img.alignRoiModeExitRequested.connect(self._on_alignment_area_mode_exit_requested)
@@ -1187,6 +1194,7 @@ class OpenFocus(QMainWindow):
                 self.lbl_status_resolution.setText(trans.t('status_res').format('-'))
         else:
             self.lbl_status_loaded.setText(trans.t('status_loaded').format(0))
+            self._sync_fusion_mask_frame(-1)
             self.lbl_status_resolution.setText(trans.t('status_res').format('-'))
         sync_align = getattr(self, '_sync_alignment_preview_controls', None)
         if callable(sync_align):
@@ -1306,6 +1314,7 @@ class OpenFocus(QMainWindow):
             "icc_profiles": list(getattr(self, "image_icc_profiles", [])),
             "base": list(getattr(self, "base_images", [])),
             "excluded": set(getattr(self, "excluded_frames", set())),
+            "fusion_masks": dict(getattr(self, "fusion_masks", {})),
             "exposure_reference_index": getattr(self, "exposure_reference_index", None),
             "current": getattr(self, "current_display_index", getattr(self, "current_img_index", 0)),
             "scale": float(getattr(self, "current_scale_factor", 1.0) or 1.0),
@@ -1487,6 +1496,12 @@ class OpenFocus(QMainWindow):
         self._refresh_undo_actions()
 
     def _restore_stack_state(self, state: dict) -> None:
+        if "fusion_mask_edit" in state:
+            row, strokes = state["fusion_mask_edit"]
+            self._set_fusion_mask(row, strokes)
+            if self.btn_fusion_mask.isChecked() and 0 <= row < len(self.raw_images):
+                self.stack_slider.setValue(row)
+            return
         if state.get("parameters_only"):
             before = self._capture_parameter_state()
             self._restore_parameter_state(state["parameters"])
@@ -1519,6 +1534,7 @@ class OpenFocus(QMainWindow):
         self.image_icc_profiles = list(state.get("icc_profiles", []))
         self.base_images = list(state["base"])
         self.excluded_frames = set(state["excluded"])
+        self.fusion_masks = dict(state.get("fusion_masks", {}))
         self.exposure_reference_index = state.get("exposure_reference_index")
         self.current_img_index = state["current"]
         # Resize is undoable too; without the scale factors the Resize dialog
@@ -1543,16 +1559,22 @@ class OpenFocus(QMainWindow):
         if hasattr(self, "file_list"):
             self.source_manager.decorate_source_items()
 
+    def _undo_counterpart(self, state):
+        if "fusion_mask_edit" in state:
+            row, _ = state["fusion_mask_edit"]
+            return {"fusion_mask_edit": (row, self.fusion_masks.get(row, ()))}
+        current = self._capture_stack_state()
+        current["annotations_only"] = state.get("annotations_only", False)
+        current["parameters_only"] = state.get("parameters_only", False)
+        return current
+
     def undo(self) -> None:
         if not self._undo_stack:
             return
         self._undo_guard = True
         try:
             state = self._undo_stack.pop()
-            current = self._capture_stack_state()
-            current["annotations_only"] = state.get("annotations_only", False)
-            current["parameters_only"] = state.get("parameters_only", False)
-            self._redo_stack.append(current)
+            self._redo_stack.append(self._undo_counterpart(state))
             self._restore_stack_state(state)
         finally:
             self._undo_guard = False
@@ -1565,10 +1587,7 @@ class OpenFocus(QMainWindow):
         self._undo_guard = True
         try:
             state = self._redo_stack.pop()
-            current = self._capture_stack_state()
-            current["annotations_only"] = state.get("annotations_only", False)
-            current["parameters_only"] = state.get("parameters_only", False)
-            self._undo_stack.append(current)
+            self._undo_stack.append(self._undo_counterpart(state))
             self._restore_stack_state(state)
         finally:
             self._undo_guard = False
@@ -1583,6 +1602,10 @@ class OpenFocus(QMainWindow):
             undo_action.setEnabled(bool(self._undo_stack))
         if redo_action is not None:
             redo_action.setEnabled(bool(self._redo_stack))
+        editor = getattr(self, "fusion_mask_editor", None)
+        if editor is not None:
+            editor.set_undo_state(bool(self._undo_stack and "fusion_mask_edit" in self._undo_stack[-1]),
+                                  bool(self._redo_stack and "fusion_mask_edit" in self._redo_stack[-1]))
 
     # --- Per-frame exclusion (checkboxes in the source list) ---
 
@@ -3643,6 +3666,7 @@ class OpenFocus(QMainWindow):
             
         if 0 <= index < len(self.stack_images):
             self.current_display_index = index
+            self._sync_fusion_mask_frame(index)
             self.source_manager.refresh_exposure_reference_badge()
             frame = self.raw_images[index]
             generation = getattr(self, '_source_display_generation', 0) + 1
@@ -4493,6 +4517,7 @@ class OpenFocus(QMainWindow):
                 self.btn_preview_roi.setChecked(False)
                 self.btn_preview_roi.blockSignals(False)
                 return
+            self.btn_fusion_mask.setChecked(False)
             alignment_method = self.current_alignment_method()
             alignment_key = self.render_manager._alignment_key(indices)
 
@@ -4755,6 +4780,47 @@ class OpenFocus(QMainWindow):
 
     # --- Alignment Detection Area (#14) & Pre-Render Alignment Preview (#13) ---
 
+    def _sync_fusion_mask_frame(self, index):
+        editor = getattr(self, 'fusion_mask_editor', None)
+        if editor is None:
+            return
+        available = len(self.raw_images) > 1 and 0 <= index < len(self.raw_images)
+        self.btn_fusion_mask.setEnabled(available)
+        if available:
+            editor.set_frame(index, self.raw_images[index].shape[:2], self.fusion_masks.get(index, ()))
+            self._refresh_undo_actions()
+        else:
+            self.btn_fusion_mask.setChecked(False)
+            editor.set_frame(None, None, ())
+
+    def _toggle_fusion_mask(self, enabled):
+        if enabled:
+            self.toggle_alignment_area_mode(False)
+            self.btn_show_aligned.setChecked(False)
+            self._sync_fusion_mask_frame(self.current_display_index)
+        self.fusion_mask_editor.set_active(enabled and self.btn_fusion_mask.isEnabled())
+
+    def _set_fusion_mask(self, row, strokes):
+        if strokes:
+            self.fusion_masks[row] = strokes
+        else:
+            self.fusion_masks.pop(row, None)
+        self._sync_fusion_mask_frame(self.current_display_index)
+        self._mark_project_dirty()
+
+    def _commit_fusion_mask(self, row, strokes):
+        if row != self.current_display_index or not 0 <= row < len(self.raw_images):
+            return
+        previous = self.fusion_masks.get(row, ())
+        if previous == strokes:
+            return
+        self._undo_stack.append({'fusion_mask_edit': (row, previous)})
+        if len(self._undo_stack) > self.UNDO_LIMIT:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._set_fusion_mask(row, strokes)
+        self._refresh_undo_actions()
+
     def _sync_alignment_preview_controls(self) -> None:
         has_multi = len(getattr(self, 'raw_images', ()) or ()) >= 2
         has_roi = getattr(self, 'alignment_roi', None) is not None
@@ -4800,6 +4866,8 @@ class OpenFocus(QMainWindow):
         enabled = bool(enabled)
         if enabled and len(getattr(self, 'raw_images', ()) or ()) < 2:
             enabled = False
+        if enabled and hasattr(self, 'btn_fusion_mask'):
+            self.btn_fusion_mask.setChecked(False)
         for btn_name in ('btn_align_area', 'btn_reg_align_area'):
             btn = getattr(self, btn_name, None)
             if btn is not None and btn.isChecked() != enabled:
@@ -4906,6 +4974,8 @@ class OpenFocus(QMainWindow):
             self._show_aligned_active = False
             self._update_source_title_text()
             return
+        if enabled and hasattr(self, 'btn_fusion_mask'):
+            self.btn_fusion_mask.setChecked(False)
         self._show_aligned_active = enabled
         self._update_source_title_text()
         if not enabled:
@@ -5281,6 +5351,9 @@ class OpenFocus(QMainWindow):
         }
         if options:
             resolved_options.update(deepcopy(options))
+        if self.fusion_masks:
+            resolved_options['fusion_masks'] = {row: self.fusion_masks[row] for row in resolved_indices
+                                                if row in self.fusion_masks}
 
         job_label = label or format_queue_job_label(
             resolved_method,
@@ -6210,6 +6283,11 @@ class OpenFocus(QMainWindow):
             self.btn_show_aligned.setText(
                 trans.t('btn_show_aligned_computing' if computing else 'btn_show_aligned'))
             self.btn_show_aligned.setToolTip(trans.t('btn_show_aligned_hint'))
+        if hasattr(self, 'btn_fusion_mask'):
+            self.btn_fusion_mask.setText(trans.t('fusion_mask_tool'))
+            self.btn_fusion_mask.setAccessibleName(trans.t('fusion_mask_tool'))
+            self.btn_fusion_mask.setToolTip(trans.t('fusion_mask_tool_hint'))
+            self.fusion_mask_editor.retranslate()
         if getattr(c, 'lbl_reg_align_area', None) is not None:
             c.lbl_reg_align_area.setText(trans.t('label_align_area'))
             c.lbl_reg_align_area.setToolTip(trans.t('btn_align_area_hint'))

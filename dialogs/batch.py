@@ -3,7 +3,7 @@
 
 import os
 from typing import Optional, Tuple
-from PyQt6.QtCore import Qt, QSize, QSignalBlocker
+from PyQt6.QtCore import Qt, QSize, QSignalBlocker, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QIcon, QTextOption, QShortcut, QKeySequence
 from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import (
@@ -31,6 +31,8 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QTabWidget,
     QCheckBox,
+    QTreeWidget,
+    QTreeWidgetItem,
 )
 from ui.styles import PRIMARY_BLUE, _ARROW_DOWN_DARK
 from core.algorithms import (alignment_steps, fusion_algorithms, get_fusion,
@@ -66,6 +68,28 @@ def _track_import_worker(worker) -> None:
     worker.finished.connect(release, Qt.ConnectionType.QueuedConnection)
 
 
+class _OmePreviewWorker(QThread):
+    inspected = pyqtSignal(str, object, str)
+
+    def __init__(self, paths):
+        super().__init__()
+        self.paths = tuple(paths)
+
+    def run(self):
+        from core.ome_tiff import inspect_ome_tiff
+
+        for path in self.paths:
+            if self.isInterruptionRequested():
+                return
+            try:
+                series = inspect_ome_tiff(path, self.isInterruptionRequested)
+            except Exception as exc:
+                if not self.isInterruptionRequested():
+                    self.inspected.emit(path, (), str(exc))
+            else:
+                self.inspected.emit(path, series, '')
+
+
 def _section_rule(text: str) -> QLabel:
     """A short heading that separates sections inside one group box.
 
@@ -89,10 +113,17 @@ class BatchProcessingDialog(QDialog):
         self.setWindowTitle(trans.t('batch_title'))
         
         # 存储选中的文件夹路径和对应的缩略图
-        self.folder_paths = []
+        self._folder_paths = []
         self.folder_thumbnails = []
         self.single_folder_stacks = []
         self.single_folder_images_with_times = []
+        self._ome_paths = []
+        self._ome_series = {}
+        self._ome_preview_worker = None
+        self._ome_focused = False
+        self._ome_format_active = False
+        self._ome_format = 'TIFF'
+        self.ome_open_as_regular = False
 
         # 获取父窗口的融合和对齐设置
         self.parent_window = parent
@@ -152,22 +183,27 @@ class BatchProcessingDialog(QDialog):
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 1)
 
-        import_mode_group = QGroupBox(trans.t('batch_import_mode'))
-        import_mode_layout = QVBoxLayout(import_mode_group)
+        self.import_mode_group = QGroupBox(trans.t('batch_import_mode'))
+        import_mode_layout = QVBoxLayout(self.import_mode_group)
         import_mode_layout.setSpacing(6)
 
         self.rb_multiple_folders = QRadioButton(trans.t('batch_mode_multi'))
         self.rb_multiple_folders.setChecked(True)
-        self.rb_multiple_folders.toggled.connect(self.on_import_mode_changed)
+        self.rb_multiple_folders.toggled.connect(self._on_import_mode_selected)
         import_mode_layout.addWidget(self.rb_multiple_folders)
 
         self.rb_single_folder = QRadioButton(trans.t('batch_mode_single'))
-        self.rb_single_folder.toggled.connect(self.on_import_mode_changed)
+        self.rb_single_folder.toggled.connect(self._on_import_mode_selected)
         import_mode_layout.addWidget(self.rb_single_folder)
-        import_mode_group.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                        QSizePolicy.Policy.Maximum)
+        self.rb_ome_tiff = QRadioButton(trans.t('batch_ome_mode'))
+        self.rb_ome_tiff.toggled.connect(self._on_import_mode_selected)
+        self.rb_ome_tiff.setToolTip(trans.t('batch_ome_grouping_hint'))
+        register_help_target(self.rb_ome_tiff, 'batch_ome')
+        import_mode_layout.addWidget(self.rb_ome_tiff)
+        self.import_mode_group.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                             QSizePolicy.Policy.Maximum)
 
-        layout.addWidget(import_mode_group)
+        layout.addWidget(self.import_mode_group)
 
         self.folder_group = QGroupBox(trans.t('batch_stack_folders'))
         folder_layout = QVBoxLayout(self.folder_group)
@@ -306,6 +342,41 @@ class BatchProcessingDialog(QDialog):
         single_folder_layout.addWidget(add_single_folder_btn)
 
         layout.addWidget(self.single_folder_group)
+        self.ome_group = QGroupBox(trans.t('batch_ome_sources'))
+        self.ome_group.hide()
+        self.ome_group.setToolTip(trans.t('batch_ome_grouping_hint'))
+        register_help_target(self.ome_group, 'batch_ome')
+        ome_layout = QVBoxLayout(self.ome_group)
+        self.ome_summary = QLabel(trans.t('batch_ome_empty'))
+        self.ome_summary.setObjectName('mutedLabel')
+        self.ome_summary.setWordWrap(True)
+        ome_layout.addWidget(self.ome_summary)
+        self.ome_list = QTreeWidget()
+        self.ome_list.setHeaderLabels((trans.t('batch_ome_source_column'),
+                                       trans.t('batch_ome_group_column')))
+        self.ome_list.setColumnWidth(0, 175)
+        self.ome_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.ome_list.setUniformRowHeights(True)
+        self.ome_list.setAcceptDrops(False)
+        self.ome_list.setMinimumHeight(155)
+        ome_layout.addWidget(self.ome_list)
+        ome_buttons = QHBoxLayout()
+        self.btn_add_ome = QPushButton(trans.t('batch_ome_add'))
+        self.btn_add_ome.clicked.connect(self._pick_ome_tiffs)
+        ome_buttons.addWidget(self.btn_add_ome)
+        self.btn_remove_ome = QPushButton(trans.t('batch_btn_remove'))
+        self.btn_remove_ome.setEnabled(False)
+        self.btn_remove_ome.clicked.connect(self._remove_ome_sources)
+        self.ome_list.itemSelectionChanged.connect(self._update_ome_controls)
+        ome_buttons.addWidget(self.btn_remove_ome)
+        ome_buttons.addStretch()
+        ome_layout.addLayout(ome_buttons)
+        self.ome_regular_btn = QPushButton(trans.t('batch_ome_open_regular'))
+        self.ome_regular_btn.setToolTip(trans.t('batch_ome_open_regular_hint'))
+        self.ome_regular_btn.clicked.connect(self._open_ome_as_regular)
+        self.ome_regular_btn.hide()
+        ome_layout.addWidget(self.ome_regular_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.ome_group, 1)
         layout.addStretch()
         
         output_group = QWidget()
@@ -641,8 +712,8 @@ class BatchProcessingDialog(QDialog):
         self.on_format_changed(self.format_combo.currentText())
         self._sync_split_method_controls()
 
-        for _control in ("rb_multiple_folders", "rb_single_folder",
-                         "split_method_combo",
+        for _control in ("rb_multiple_folders", "rb_single_folder", "rb_ome_tiff",
+                         "split_method_combo", "btn_add_ome", "btn_remove_ome", "ome_list",
                          "btn_add_folder", "btn_add_single_folder",
                          "folder_list", "format_combo", "rb_subfolder",
                          "subfolder_name", "rb_same_folder",
@@ -725,6 +796,9 @@ class BatchProcessingDialog(QDialog):
         return folders
 
     def _drop_event(self, event) -> None:
+        if self._ome_focused:
+            event.ignore()
+            return
         folders = self._dragged_folders(event)
         if not folders:
             event.ignore()
@@ -839,6 +913,134 @@ class BatchProcessingDialog(QDialog):
             sizes[1] = max(1, sum(sizes) - width)
             splitter.setSizes(sizes)
 
+    def preload_ome_tiffs(self, paths, scale_factor=1.0, *, focused=False) -> None:
+        """Open the OME workflow and preview metadata without decoding images."""
+        self.load_scale_factor = scale_factor
+        self._ome_focused = focused
+        if focused:
+            self.setWindowTitle(trans.t('batch_ome_title'))
+            self.import_mode_group.hide()
+            self.btn_add_ome.hide()
+            self.btn_remove_ome.hide()
+        self.rb_ome_tiff.setChecked(True)
+        self._add_ome_sources(paths)
+
+    def _pick_ome_tiffs(self) -> None:
+        paths, _ = FileDialog.getOpenFileNames(
+            self, trans.t('batch_ome_add'), self._last_pick_dir(), trans.t('batch_ome_filter'))
+        if paths:
+            from utils.settings_store import get_settings
+            get_settings().setValue(BATCH_PICK_DIR_KEY, os.path.dirname(paths[-1]))
+            self._add_ome_sources(paths)
+
+    def _add_ome_sources(self, paths) -> None:
+        if self._ome_preview_worker is not None:
+            return
+        identities = {os.path.normcase(os.path.realpath(path)) for path in self._ome_paths}
+        pending = []
+        for path in paths:
+            full_path = os.path.abspath(os.fspath(path))
+            identity = os.path.normcase(os.path.realpath(full_path))
+            if identity in identities:
+                continue
+            identities.add(identity)
+            pending.append(full_path)
+            self._ome_paths.append(full_path)
+            row = QTreeWidgetItem((os.path.basename(full_path), trans.t('batch_ome_reading')))
+            row.setToolTip(0, full_path)
+            self.ome_list.addTopLevelItem(row)
+        if pending:
+            worker = _OmePreviewWorker(pending)
+            self._ome_preview_worker = worker
+            worker.inspected.connect(self._on_ome_metadata)
+            worker.finished.connect(self._on_ome_preview_finished)
+            _track_import_worker(worker)
+            worker.start()
+        self._update_ome_controls()
+
+    def _on_ome_metadata(self, path, series, error) -> None:
+        if self.sender() is not self._ome_preview_worker:
+            return
+        self._ome_series[path] = series
+        row = self.ome_list.topLevelItem(self._ome_paths.index(path))
+        if error:
+            row.setText(1, trans.t('batch_ome_failed'))
+            row.setToolTip(1, error)
+            row.addChild(QTreeWidgetItem((error,)))
+        else:
+            row.setText(1, trans.t('batch_ome_summary').format(
+                files=1, series=len(series), groups=sum(item.group_count for item in series)))
+            for item in series:
+                name = item.name or trans.t('batch_ome_series').format(index=item.index + 1)
+                detail = trans.t('batch_ome_series_detail').format(
+                    times=item.times, channels=len(item.channels), depth=item.depth)
+                series_row = QTreeWidgetItem((name, detail))
+                row.addChild(series_row)
+                values = [trans.t('batch_ome_calibration').format(axis=axis, **quantity.as_dict())
+                          for axis, quantity in item.physical_sizes.items()]
+                if item.time_increment is not None:
+                    values.append(trans.t('batch_ome_interval').format(**item.time_increment.as_dict()))
+                if values:
+                    series_row.addChild(QTreeWidgetItem(('', ' · '.join(values))))
+                names = ', '.join(name or trans.t('batch_ome_channel').format(index=index + 1)
+                                  for index, name in enumerate(item.channels))
+                series_row.addChild(QTreeWidgetItem((trans.t('batch_ome_group_column'), names)))
+                example = next(item.groups()).name
+                series_row.addChild(QTreeWidgetItem((trans.t('batch_ome_example'), example)))
+                series_row.setExpanded(len(series) == 1)
+        row.setExpanded(True)
+
+    def _on_ome_preview_finished(self) -> None:
+        if self.sender() is self._ome_preview_worker:
+            self._ome_preview_worker = None
+            self._update_ome_controls()
+
+    def _remove_ome_sources(self) -> None:
+        if self._ome_preview_worker is not None:
+            return
+        rows = set()
+        for item in self.ome_list.selectedItems():
+            while item.parent() is not None:
+                item = item.parent()
+            rows.add(self.ome_list.indexOfTopLevelItem(item))
+        for index in sorted(rows, reverse=True):
+            path = self._ome_paths.pop(index)
+            self._ome_series.pop(path)
+            self.ome_list.takeTopLevelItem(index)
+        self._update_ome_controls()
+
+    def _ome_ready(self):
+        return (self._ome_preview_worker is None and bool(self._ome_paths)
+                and all(self._ome_series.get(path) for path in self._ome_paths))
+
+    def _can_open_ome_as_regular(self):
+        if not self._ome_focused or not self._ome_ready() or len(self._ome_paths) != 1:
+            return False
+        series = self._ome_series[self._ome_paths[0]]
+        return len(series) == 1 and series[0].regular_stack
+
+    def _open_ome_as_regular(self) -> None:
+        if self._can_open_ome_as_regular():
+            self.ome_open_as_regular = True
+            self.reject()
+
+    def _update_ome_controls(self) -> None:
+        busy = self._ome_preview_worker is not None
+        self.btn_add_ome.setEnabled(not busy)
+        self.btn_remove_ome.setEnabled(not busy and bool(self.ome_list.selectedItems()))
+        self.ome_regular_btn.setVisible(self._can_open_ome_as_regular())
+        if self.rb_ome_tiff.isChecked():
+            self.btn_start.setEnabled(self._ome_ready())
+        if busy:
+            summary = trans.t('batch_ome_reading')
+        elif not self._ome_paths:
+            summary = trans.t('batch_ome_empty')
+        else:
+            series = [item for items in self._ome_series.values() for item in items]
+            summary = trans.t('batch_ome_summary').format(
+                files=len(self._ome_paths), series=len(series), groups=sum(item.group_count for item in series))
+        self.ome_summary.setText(summary)
+
     def _last_pick_dir(self) -> str:
         from utils.settings_store import get_settings
         value = str(get_settings().value(BATCH_PICK_DIR_KEY, "") or "")
@@ -860,7 +1062,7 @@ class BatchProcessingDialog(QDialog):
         if self._import_busy:
             if mode == 'stack' and self._import_mode == 'thumbnails':
                 unfinished = [path for path in self._active_thumbnail_paths
-                              if path in self.folder_paths
+                              if path in self._folder_paths
                               and path not in self._invalid_thumbnail_paths
                               and path not in self._applied_thumbnail_paths]
                 pending = unfinished + self._pending_thumbnails
@@ -994,7 +1196,10 @@ class BatchProcessingDialog(QDialog):
             self._sync_option_states()
         btn_start = getattr(self, "btn_start", None)
         if btn_start is not None:
-            btn_start.setEnabled(not stack_busy)
+            if self.get_import_mode() == 'ome_tiff':
+                self._update_ome_controls()
+            else:
+                btn_start.setEnabled(not stack_busy)
         btn_single = getattr(self, "btn_add_single_folder", None)
         if btn_single is not None:
             btn_single.setEnabled(not stack_import_busy)
@@ -1031,22 +1236,32 @@ class BatchProcessingDialog(QDialog):
             worker.cancel()
 
     def done(self, result):
+        self._cancel_ome_preview()
         self.cancel_imports()
         super().done(result)
 
     def closeEvent(self, event):
+        self._cancel_ome_preview()
         self.cancel_imports()
         super().closeEvent(event)
 
     def reject(self):
+        self._cancel_ome_preview()
         self.cancel_imports()
         super().reject()
+
+    def _cancel_ome_preview(self) -> None:
+        if self._ome_preview_worker is not None:
+            self._ome_preview_worker.requestInterruption()
+            self._ome_preview_worker = None
 
     def accept(self):
         if (self._import_busy and self._import_mode == 'stack') or self._adaptive_busy:
             from PyQt6.QtWidgets import QMessageBox
             QMessageBox.information(self, trans.t('batch_title'),
                                     trans.t('batch_import_in_progress'))
+            return
+        if self.get_import_mode() == 'ome_tiff' and not self._ome_ready():
             return
         self.cancel_imports()
         super().accept()
@@ -1067,9 +1282,9 @@ class BatchProcessingDialog(QDialog):
         preview icon depends on the worker.
         """
         for folder_path in folder_paths:
-            if folder_path in self.folder_paths:
+            if folder_path in self._folder_paths:
                 continue
-            self.folder_paths.append(folder_path)
+            self._folder_paths.append(folder_path)
             self._append_folder_row(folder_path)
             self._pending_thumbnails.append(folder_path)
         self._pump_folder_thumbnails()
@@ -1077,7 +1292,7 @@ class BatchProcessingDialog(QDialog):
     def _pump_folder_thumbnails(self):
         if self._import_busy:
             return
-        pending = [path for path in self._pending_thumbnails if path in self.folder_paths]
+        pending = [path for path in self._pending_thumbnails if path in self._folder_paths]
         self._pending_thumbnails.clear()
         if pending:
             self._start_import('thumbnails', folder_paths=pending,
@@ -1088,14 +1303,14 @@ class BatchProcessingDialog(QDialog):
         from core.image_loader import ImageStackLoader
         loader = ImageStackLoader()
         for folder_path, first in results:
-            if folder_path not in self.folder_paths:
+            if folder_path not in self._folder_paths:
                 continue
             if first is None:
-                item = self.folder_list.item(self.folder_paths.index(folder_path))
+                item = self.folder_list.item(self._folder_paths.index(folder_path))
                 if item is not None:
                     item.setToolTip(trans.t('converter_no_preview'))
                 continue
-            index = self.folder_paths.index(folder_path)
+            index = self._folder_paths.index(folder_path)
             thumbnail = loader.create_thumbnails([first], thumb_size=60)[0]
             if index < len(self.folder_thumbnails):
                 self.folder_thumbnails[index] = thumbnail
@@ -1106,7 +1321,7 @@ class BatchProcessingDialog(QDialog):
 
     def add_folder_to_list(self, folder_path: str) -> None:
         """添加文件夹到批处理列表（用于拖入场景）"""
-        if folder_path in self.folder_paths:
+        if folder_path in self._folder_paths:
             return
         self.add_folders_to_list([folder_path])
 
@@ -1175,7 +1390,7 @@ class BatchProcessingDialog(QDialog):
                       reverse=True)
         for row in rows:
             self.folder_list.takeItem(row)
-            path = self.folder_paths.pop(row)
+            path = self._folder_paths.pop(row)
             self._pending_thumbnails = [p for p in self._pending_thumbnails if p != path]
             if self._import_busy:
                 self._invalid_thumbnail_paths.add(path)
@@ -1188,18 +1403,29 @@ class BatchProcessingDialog(QDialog):
         self.subfolder_controls.setVisible(self.rb_subfolder.isChecked())
         self.custom_folder_controls.setVisible(self.rb_custom_folder.isChecked())
     
+    def _on_import_mode_selected(self, checked):
+        if checked:
+            self.on_import_mode_changed()
+
     def on_import_mode_changed(self):
         """导入模式改变时的处理"""
-        is_multiple = self.rb_multiple_folders.isChecked()
-        
-        self.folder_group.setVisible(is_multiple)
-        self.single_folder_group.setVisible(not is_multiple)
-        
-        # 初始化质量滑块显示状态
-        self.on_format_changed(self.format_combo.currentText())
-        # Single-folder mode cannot use grouping; the state is disabled and
-        # explained here instead of surfacing a modal only after Start.
-        self._sync_option_states()
+        mode = self.get_import_mode()
+        ome = mode == 'ome_tiff'
+        self.folder_group.setVisible(mode == 'multiple_folders')
+        self.single_folder_group.setVisible(mode == 'single_folder')
+        self.ome_group.setVisible(ome)
+        dng_item = self.format_combo.model().item(self.format_combo.findText('DNG'))
+        dng_item.setEnabled(not ome)
+        if ome != self._ome_format_active:
+            if ome:
+                self._folder_format = self.format_combo.currentText()
+                self.format_combo.setCurrentText(self._ome_format)
+            else:
+                self._ome_format = self.format_combo.currentText()
+                self.format_combo.setCurrentText(self._folder_format)
+            self._ome_format_active = ome
+        self.btn_start.setText(trans.t('batch_ome_start') if ome else trans.t('batch_btn_start'))
+        self._set_import_busy(self._import_busy)
     
     def _current_split_method(self) -> str:
         """Return the active single-folder split method id."""
@@ -1451,15 +1677,26 @@ class BatchProcessingDialog(QDialog):
         self.update_single_folder_preview()
 
     
+    @property
+    def folder_paths(self):
+        """Paths consumed by the existing batch launch handoff."""
+        return self._ome_paths if self.rb_ome_tiff.isChecked() else self._folder_paths
+
+    @folder_paths.setter
+    def folder_paths(self, paths):
+        self._folder_paths = paths
+
     def get_import_mode(self):
         """获取导入模式"""
+        if self.rb_ome_tiff.isChecked():
+            return 'ome_tiff'
         if self.rb_single_folder.isChecked():
             return "single_folder"
         return "multiple_folders"
     
     def get_split_settings(self):
         """获取分割设置"""
-        if self.rb_multiple_folders.isChecked():
+        if not self.rb_single_folder.isChecked():
             return None, None
         
         split_method = self._current_split_method()
@@ -1609,7 +1846,9 @@ class BatchProcessingDialog(QDialog):
         fusion_off = method in (None, 'none')
         spec = None if fusion_off else get_fusion(method)
 
-        if not self.rb_multiple_folders.isChecked():
+        if self.rb_ome_tiff.isChecked():
+            grouping_reason = trans.t('batch_ome_grouping_hint')
+        elif not self.rb_multiple_folders.isChecked():
             grouping_reason = trans.t('batch_group_split_error')
         elif fusion_off or self._save_aligned_pref:
             grouping_reason = trans.t('batch_group_output_error')
@@ -1632,7 +1871,7 @@ class BatchProcessingDialog(QDialog):
         self.chk_grouping.setToolTip(
             grouping_reason or trans.t('batch_group_hint'))
         self.group_note.setText(grouping_reason)
-        self.group_note.setVisible(bool(grouping_reason))
+        self.group_note.setVisible(bool(grouping_reason) and not self.rb_ome_tiff.isChecked())
 
         align_only = method == 'none'
         if align_only:
@@ -1833,7 +2072,7 @@ class BatchProcessingDialog(QDialog):
         split_method, split_param = self.get_split_settings()
         group_size = self.group_size_spin.value() if self.chk_grouping.isChecked() else 0
         if group_size:
-            if import_mode == 'single_folder':
+            if import_mode != 'multiple_folders':
                 QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_group_split_error'))
                 return
             if group_size < 2 or self.group_overlap_spin.value() > group_size - 2:
@@ -1846,6 +2085,12 @@ class BatchProcessingDialog(QDialog):
         if import_mode == "multiple_folders":
             if not self.folder_paths:
                 QMessageBox.warning(self, trans.t("msg_no_folders_title"), trans.t("msg_no_folders_text"))
+                return
+        elif import_mode == 'ome_tiff':
+            if not self._ome_ready():
+                return
+            if self.format_combo.currentText().upper() == 'DNG':
+                QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_ome_format_error'))
                 return
         else:
             if not self.single_folder_images_with_times:
@@ -1892,6 +2137,8 @@ class BatchProcessingDialog(QDialog):
         """Folders the results are written into for the 'same'/'subfolder' modes."""
         if self.get_import_mode() == "single_folder":
             return [getattr(self, "single_folder_folder_path", "") or ""]
+        if self.get_import_mode() == 'ome_tiff':
+            return list(dict.fromkeys(os.path.dirname(path) for path in self._ome_paths))
         return list(self.folder_paths)
 
     def _validate_output_target(self, output_type: str, output_path: str):
@@ -1934,7 +2181,7 @@ class BatchProcessingDialog(QDialog):
 
     def _existing_result_input(self, output_type: str, output_path):
         """Message when an earlier fused result would be loaded as a frame, else None."""
-        if (self.fusion_combo.currentData() or 'none') == 'none':
+        if self.get_import_mode() == 'ome_tiff' or (self.fusion_combo.currentData() or 'none') == 'none':
             return None
         from utils.export_paths import batch_result_among_inputs
         split = self.get_import_mode() == 'single_folder'
