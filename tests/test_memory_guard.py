@@ -125,7 +125,7 @@ def test_exposure_match_admits_actual_matched_dtype(monkeypatch, dtype, count):
     monkeypatch.setattr(mff, "memory_budget_bytes", lambda: next(limits, 8 * 1024 ** 3))
     fusion = mff.MultiFocusFusion("dct", exposure_match=True, tile_enabled=False)
     result = fusion.fuse(frames)
-    expected = 50 * (255.0 / 65535.0) if dtype == np.uint16 else 50
+    expected = 10 * (255.0 / 65535.0) if dtype == np.uint16 else 10
     expected_dtype = np.uint8 if dtype == np.uint8 else np.float32
     assert result.dtype == expected_dtype
     np.testing.assert_allclose(result, expected, atol=1e-4)
@@ -161,7 +161,7 @@ def test_exposure_statistics_stream_mapped_source(tmp_path, dtype):
     color = frame[:, :, :3].astype(np.float32)
     if dtype == np.uint16:
         color *= 255.0 / 65535.0
-    expected_gain = 170.0 / color.mean(dtype=np.float64)
+    expected_gain = color.mean(dtype=np.float64) / 170.0
     fusion = mff.MultiFocusFusion('dct')
     # Native startup is admitted separately from exposure statistics scratch.
     fusion._exposure_gains_for_source([frame[:128], reference[:128]], normalize_uint16=True)
@@ -171,7 +171,7 @@ def test_exposure_statistics_stream_mapped_source(tmp_path, dtype):
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    np.testing.assert_allclose(gains, [expected_gain, 1.0], rtol=1e-12)
+    np.testing.assert_allclose(gains, [1.0, expected_gain], rtol=1e-12)
     assert peak <= 2 * 128 * color.shape[1] * color.shape[2] * color.dtype.itemsize
     np.testing.assert_array_equal(frame, before)
 

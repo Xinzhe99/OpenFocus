@@ -5,6 +5,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Choose the exposure matching reference from the input preview or source list.
+  All fusion methods default to the first processed frame. The preview marks
+  the active reference, and projects save an explicit selection.
+- Render Settings offers optional per-channel RGB balancing and automatic
+  repair of persistent isolated hot and dead pixels before alignment.
+
 ## [2.1.0] - 2026-11-29
 
 ### Added

@@ -202,7 +202,7 @@ class TestBaseCorrection:
         assert abs(lp(out) - lp(stack[0])) < 4.0
 
     def test_exposure_match_calibrates_before_fusion(self):
-        """OpenFocus matches the processing-order first frame; other methods use the last."""
+        """Every fusion method matches the first processed frame."""
         from core.multi_focus_fusion import MultiFocusFusion
         stack = self._drifted_stack()
         lp = lambda x: cv2.GaussianBlur(
@@ -213,8 +213,7 @@ class TestBaseCorrection:
             out = MultiFocusFusion(algorithm=algo, use_gpu=False,
                                    base_frame="none", exposure_match=True).fuse(
                 input_source=list(stack), img_resize=None, **params)
-            reference = stack[0] if algo.startswith('openfocus_') else stack[-1]
-            assert abs(lp(out) - lp(reference)) < 3.0, algo
+            assert abs(lp(out) - lp(stack[0])) < 3.0, algo
 
     @pytest.mark.parametrize('algo', ['openfocus_a', 'openfocus_b', 'openfocus_c'])
     @pytest.mark.parametrize('sort_mode,target', [('asc', 50), ('desc', 100)])

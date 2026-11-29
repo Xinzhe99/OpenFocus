@@ -1442,6 +1442,7 @@ def test_sharpening_controls_and_risk_are_reachable_in_small_render_dialog(qapp)
     window.sharpen_strength = 85
     window.set_sharpen_strength = lambda value: setattr(window, 'sharpen_strength', value)
     for name in ('chk_quick_preview', 'chk_reverse_order', 'chk_exposure_match',
+                 'chk_exposure_match_rgb', 'chk_auto_defect_repair',
                  'chk_base_correct', 'chk_sharpen_output'):
         setattr(window, name, ElidingCheckBox(trans.t(name), trans.t(name + '_hint'), window))
     dialog = RenderSettingsDialog(window)

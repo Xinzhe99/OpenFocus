@@ -327,6 +327,7 @@ class RenderManager:
             method = queue_item.method
             opts = queue_item.options or {}
             brightness = bool(opts.get("exposure_match", False))
+            auto_defect_repair = bool(opts.get("auto_defect_repair", False))
             alignment = queue_item.align_method
             parameters = deepcopy(queue_item.align_params or {})
             reverse_order = bool(opts.get("reverse_order", False))
@@ -335,6 +336,7 @@ class RenderManager:
             getter = getattr(window, "brightness_option_for", None)
             brightness = (bool(getter("exposure_match", method)) if callable(getter)
                           else bool(getattr(window, "exposure_match", False)))
+            auto_defect_repair = bool(getattr(window, "auto_defect_repair", False))
             alignment = window.current_alignment_method()
             parameters = window.registration_parameters_for(alignment)
             reverse_order = bool(getattr(window, "stack_reverse_order", False))
@@ -350,6 +352,7 @@ class RenderManager:
                 getattr(window, "reg_downscale_width", None), brightness,
                 reverse_order,
                 bool(getattr(window, "defect_mask_path", "") or getattr(window, "sensor_denoise", False)),
+                auto_defect_repair,
                 'reverse-registration-v1' if reverse_registration else None)
 
     def _source_exif_snapshot(self, included) -> tuple:
@@ -362,7 +365,7 @@ class RenderManager:
         return tuple(bytes(exifs[index]) if 0 <= index < len(exifs) else b""
                      for index in included)
 
-    def _processing_parameters(self, method, *, queue_item=None):
+    def _processing_parameters(self, method, *, queue_item=None, included=()):
         window = self.window
         values = {key: getattr(window, key, None) for key in (
             "tile_enabled", "tile_block_size", "tile_overlap", "tile_threshold",
@@ -372,6 +375,9 @@ class RenderManager:
             values.update(deepcopy(queue_item.method_params or {}))
             values["registration_parameters"] = deepcopy(queue_item.align_params or {})
             values["exposure_match"] = bool(opts.get("exposure_match", False))
+            values["exposure_match_rgb"] = bool(opts.get("exposure_match_rgb", False))
+            values["auto_defect_repair"] = bool(opts.get("auto_defect_repair", False))
+            reference_row = opts.get("exposure_reference_index")
             values["base_correct"] = bool(opts.get("base_correct", False))
             values["stack_reverse_order"] = bool(opts.get("reverse_order", False))
             values["sharpen_output"] = bool(opts.get("sharpen_output", False))
@@ -381,6 +387,9 @@ class RenderManager:
             values["registration_parameters"] = window.registration_parameters_for(
                 window.current_alignment_method())
             values["exposure_match"] = window.brightness_option_for("exposure_match", method)
+            values["exposure_match_rgb"] = bool(getattr(window, "exposure_match_rgb", False))
+            values["auto_defect_repair"] = bool(getattr(window, "auto_defect_repair", False))
+            reference_row = getattr(window, "exposure_reference_index", None)
             values["base_correct"] = window.brightness_option_for("base_correct", method)
             values["sharpen_output"] = bool(getattr(window, "sharpen_output", False))
             values["sharpen_strength"] = getattr(window, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH)
@@ -395,6 +404,8 @@ class RenderManager:
         values["sensor_denoise"] = bool(getattr(window, "sensor_denoise", False))
         values["base_frame"] = _base_frame(method, values["base_correct"])
         values["sort_mode"] = "desc" if values["stack_reverse_order"] else "asc"
+        values["exposure_reference_index"] = (
+            included.index(reference_row) if reference_row in included else None)
         return values
 
     def _disk_cache_eligible(self) -> bool:
@@ -516,7 +527,8 @@ class RenderManager:
             alignment=window.current_alignment_method(), need_fusion=fusion != 'none',
             exposure_match=exposure,
             cleanup=bool(getattr(window, 'defect_mask_path', '')
-                         or getattr(window, 'sensor_denoise', False)))
+                         or getattr(window, 'sensor_denoise', False)
+                         or getattr(window, 'auto_defect_repair', False)))
 
     def _storage_message(self, assessment: dict) -> str:
         from core.frame_storage import readable_bytes
@@ -882,6 +894,7 @@ class RenderManager:
 
     _RENDER_SETTING_NAMES = (
         "chk_quick_preview", "chk_exposure_match", "chk_base_correct",
+        "chk_exposure_match_rgb", "chk_auto_defect_repair",
         "chk_reverse_order", "chk_sharpen_output", "btn_render_settings",
     )
 
@@ -1505,12 +1518,17 @@ class RenderManager:
             self._abort_compare_run()
             self._abort_substack_run()
             return
-        cleanup = (
+        manual_cleanup = (
             False if is_stack_outputs
             else bool(getattr(window, "defect_mask_path", "")
                       or getattr(window, "sensor_denoise", False))
         )
-        if cleanup:
+        queue_options = (queue_item.options or {}) if queue_item is not None else None
+        auto_defect_repair = not is_stack_outputs and bool(
+            queue_options.get("auto_defect_repair", False) if queue_options is not None
+            else getattr(window, "auto_defect_repair", False))
+        cleanup = manual_cleanup or auto_defect_repair
+        if manual_cleanup:
             if (getattr(window, "source_transforms", None)
                     or getattr(window, "unrecoverable_source_changes", None)):
                 message = trans.t("sensor_history_unsupported")
@@ -1839,7 +1857,8 @@ class RenderManager:
                 effective_is_aligned = False
                 effective_last_alignment_options = None
         elif requested_steps \
-                and not reusable and not is_stack_outputs and self._disk_cache_eligible() \
+                and not reusable and not is_stack_outputs and not auto_defect_repair \
+                and self._disk_cache_eligible() \
                 and getattr(window, "align_cache_enabled", True):
             # Ask the worker to look in the on-disk registration cache.
             # The lookup itself (stat + decode every cached PNG) runs on the
@@ -2016,7 +2035,8 @@ class RenderManager:
                 (getattr(window, "image_icc_profiles", ()) or ())[i]
                 if i < len(getattr(window, "image_icc_profiles", ()) or ()) else b""
                 for i in included_idx)),
-            "parameters": self._processing_parameters(method, queue_item=queue_item),
+            "parameters": self._processing_parameters(
+                method, queue_item=queue_item, included=() if is_stack_outputs else included_idx),
             "substack": is_substack,
             "substack_range": substack_range,
             "full_included": list(full_included_idx) if is_substack else None,
@@ -2043,6 +2063,7 @@ class RenderManager:
 
         from utils.logging_setup import log_action
         processing = self._render_context["parameters"]
+        processing["auto_defect_repair"] = auto_defect_repair
         log_action("render_start", method=force_algorithm or fusion_method,
                    align=alignment_method, preview=self._preview_mode,
                    frames=len(stack_images), loaded_frames=len(window.raw_images or []),
@@ -2073,6 +2094,8 @@ class RenderManager:
         descriptor = get_fusion(method) if need_fusion else None
         native_preparation = method == 'openfocus_b'
         preparation_key = (alignment_key,)
+        if processing["exposure_match"]:
+            preparation_key += (processing["exposure_reference_index"], processing["exposure_match_rgb"])
         if native_preparation:
             from core.frame_storage import storage_directory
             preparation_key += (method, storage_override or storage_directory())
@@ -2138,10 +2161,14 @@ class RenderManager:
             base_frame=processing["base_frame"],
             sort_mode="asc" if is_stack_outputs else processing["sort_mode"],
             exposure_match=processing["exposure_match"],
+            exposure_reference_index=processing["exposure_reference_index"],
+            exposure_match_rgb=processing["exposure_match_rgb"],
             sharpen_output=processing["sharpen_output"],
             sharpen_strength=processing["sharpen_strength"],
             defect_mask_path="" if is_stack_outputs else getattr(window, "defect_mask_path", ""),
             sensor_denoise=False if is_stack_outputs else bool(getattr(window, "sensor_denoise", False)),
+            auto_defect_repair=auto_defect_repair,
+            roi_preprocessed=use_roi_aligned_images,
             source_paths=source_paths,
             load_scale_factor=getattr(window, "current_scale_factor", 1.0),
             disk_cache=disk_cache_request,
@@ -2271,7 +2298,7 @@ class RenderManager:
                     and full_included is not None
                     and self._alignment_key(full_included, context["algorithm"]) != context["full_alignment_key"])
                 or ("parameters" in context and self._processing_parameters(
-                    context["algorithm"]) != context["parameters"])
+                    context["algorithm"], included=context.get("included", ())) != context["parameters"])
             )
         return (
             window.raw_images is not context.get("source_ref")
@@ -2281,7 +2308,7 @@ class RenderManager:
             or ("alignment_key" in context and context["alignment_key"] is not None
                 and self._alignment_key(context["included"], context["algorithm"]) != context["alignment_key"])
             or ("parameters" in context and self._processing_parameters(
-                context["algorithm"]) != context["parameters"])
+                context["algorithm"], included=context.get("included", ())) != context["parameters"])
         )
 
     def on_render_finished(

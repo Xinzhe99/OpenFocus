@@ -1305,15 +1305,15 @@ def _can_map_exposure(frame):
 
 @dataclass(frozen=True, eq=False)
 class TileExposureCache:
-    """Native-depth tiled V3 frames and their whole-frame exposure gains.
+    """Retained neural tile sources and their exposure preparation options.
 
-    Unlike a plain list of prepared frames, these pixels are not exposure
-    adjusted: each tile applies its frame's gain to its own crop. Iterating
-    yields the frames, which is how the render worker counts retained pixels.
-    Frame transport carries the gains with them across desktop renders.
+    With gains present, the pixels are unadjusted and each tile applies its
+    frame's scalar or B/G/R gain. Otherwise these are fully prepared sources.
+    Iteration yields the frames for the render worker's retention accounting.
     """
     frames: list
-    gains: tuple[float, ...]
+    gains: tuple[float | tuple[float, float, float], ...] | None
+    options: tuple = ()
 
     def __iter__(self):
         return iter(self.frames)
@@ -1746,8 +1746,8 @@ class _ExposureGain:
     With ``normalize``, the same strips also convert an integer frame to the
     shared float32 domain. Previews keep their native codes either way.
     """
-    gain: float | None
-    target: float | None
+    gain: float | tuple[float, float, float] | None
+    target: float | tuple[float, float, float] | None
     should_cancel: object
     normalize: bool = False
 
@@ -1756,11 +1756,12 @@ class _ExposureGain:
 
     def _apply(self, image, should_cancel, *, mapped=False):
         from core.frame_storage import create_frame, create_transient_frame, frame_region
-        from utils.image_utils import _exposure_mean, apply_exposure_gain
+        from utils.image_utils import _exposure_gain_for_means, _exposure_mean, apply_exposure_gain
 
         if self.gain is None:
-            mean = _exposure_mean(image, should_cancel, normalize_uint16=True)
-            self.gain = 1.0 if self.target <= 1e-6 or mean <= 1e-6 else self.target / mean
+            mean = _exposure_mean(image, should_cancel, normalize_uint16=True,
+                                  match_rgb=isinstance(self.target, tuple))
+            self.gain = _exposure_gain_for_means(mean, self.target)
         if self.normalize:
             return _normalize_frame(image, should_cancel=should_cancel, gain=self.gain)
         if self.gain == 1.0:
@@ -1910,13 +1911,13 @@ def _exposure_workspace_bytes(frame):
     return max(strip, _exposure_table_entries(frame.shape, dtype) * 16)
 
 
-def match_exposure_frames(frames, should_cancel=None, *, reference_index=-1):
-    """Resolve the selected target mean once and retain one gain per source."""
+def match_exposure_frames(frames, should_cancel=None, *, reference_index=0, match_rgb=False):
+    """Measure the target in processing order; lazily match native sample codes."""
     from core.frame_storage import frame_region
     from utils.image_utils import _exposure_mean
     reference = frames[reference_index]
     with frame_region(resolve_frame(reference, should_cancel=should_cancel)) as pixels:
-        target = _exposure_mean(pixels, should_cancel, normalize_uint16=True)
+        target = _exposure_mean(pixels, should_cancel, normalize_uint16=True, match_rgb=match_rgb)
 
     # A matched frame is cached for every later reader in the render, so its
     # processed (for example aligned) source is needed again only when the GUI

@@ -496,7 +496,7 @@ B gebruikt een dieptekaart (straal 8, afvlakking 4, feather 3). C gebruikt een g
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-In de interface staat belichtingsafstemming bij A/B/C standaard aan en gebruikt het eerste verwerkte frame; bij andere methoden staat die standaard uit en gebruikt het laatste frame. Expliciet opgeslagen keuzes blijven behouden; bij ingeschakelde A/B/C geldt het eerste frame. Helderheidsdriftcorrectie blijft standaard uit. Herstellen zet de standaardwaarden van elke methode terug. In de CLI staat die voor alle methoden standaard aan; `--no-exposure-match` schakelt uit.
+Belichtingsafstemming gebruikt voor alle methoden standaard het eerste verwerkte frame. Klik met de rechtermuisknop op het bronvoorbeeld om een ander referentieframe te kiezen. Opgeslagen instellingen blijven behouden. Helderheidsdriftcorrectie staat standaard uit. In de CLI schakelt `--no-exposure-match` de belichtingsafstemming uit.
 
 Bij keuze van A/B/C wordt OpenFocus-uitlijning gebruikt, tenzij expliciet een uitlijning is gekozen of een project is hersteld. De standaardwaarden zijn verschuiving 0,03 en vergroting 5%.
 
@@ -938,7 +938,7 @@ Voeg voor één rendering bijvoorbeeld `--align openfocus --alignment-report ali
 | `--align-param KEY=JSON_VALUE` | Registratieparameter; herhaal voor meerdere sleutels |
 | `--align-shift-limit` | Zoekgebied voor verschuiving als fractie van de frameafmeting (standaard 0,03); cumulatieve verschuiving kan groter zijn. |
 | `--alignment-report PATH` | Uitlijningsresultaten per frame als JSON opslaan voor één niet-gegroepeerde rendering met uitlijning; batch- en gegroepeerde renders worden niet ondersteund |
-| `--exposure-match` | In de CLI standaard aan voor alle methoden; A/B/C gebruiken het eerste verwerkte frame, andere methoden het laatste. `--no-exposure-match` schakelt uit. |
+| `--exposure-match` | Stemt de belichting af op het eerste verwerkte frame. Standaard aan en uit te schakelen met `--no-exposure-match`. |
 | `--base-frame` | Optionele stap na fusie: de laagfrequentie van de uitvoer op het `last`/`first`-frame afstemmen (standaard `none`) |
 | `--sort` | Framevolgorde voor `openfocus_a/b/c`: `asc` (standaard, bestandsvolgorde), `desc` (keert een ver-naar-dichtbij-reeks om), `off` |
 | `--frame-order` | Map als invoer: `auto` (standaard) sorteert de beelden van dichtbij naar veraf op EXIF-focusstappen als alle beelden die hebben (OM SYSTEM-focusbracketing begint halverwege de diepte), anders op naam; `name` altijd op bestandsnaam. Expliciet opgegeven bestanden behouden hun volgorde |

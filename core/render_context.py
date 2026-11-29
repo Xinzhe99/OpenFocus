@@ -513,6 +513,8 @@ class RenderContext:
                         for a, b in zip(self.frames, other.frames))
                 and all(self.parameters.get(k) == other.parameters.get(k) for k in (
                     'defect_mask_path', 'sensor_denoise'))
+                and bool(self.parameters.get('auto_defect_repair')) == bool(
+                    other.parameters.get('auto_defect_repair'))
                 and not self.parameters.get('defect_mask_path')
                 and self.matches_registration(other.alignment_steps,
                     other.parameters.get('registration_parameters'),

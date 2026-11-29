@@ -39,10 +39,11 @@ TEMPLATE_SUFFIX = ".oftemplate"
 TEMPLATE_VERSION = 2
 TEMPLATE_SETTINGS = (
     "fusion_method", "alignment_method", "stack_reverse_order",
-    "base_frame_correct", "exposure_match", "thread_count", "tile_enabled",
+    "base_frame_correct", "exposure_match", "exposure_match_rgb", "thread_count", "tile_enabled",
     "tile_block_size", "tile_overlap", "tile_threshold", "reg_downscale_width",
     "ai_batch_size", "method_parameters", "registration_parameters",
     "brightness_by_method", "sharpen_output", "sharpen_strength", "sensor_denoise",
+    "auto_defect_repair",
 )
 
 
@@ -51,7 +52,10 @@ def validate_template_settings(settings, *, old_parameters=False):
     if not isinstance(settings, dict) or set(settings) - set(TEMPLATE_SETTINGS):
         raise ValueError("invalid template settings")
     settings = json.loads(json.dumps(settings, allow_nan=False))
-    for key in ("stack_reverse_order", "base_frame_correct", "exposure_match", "tile_enabled", "sharpen_output", "sensor_denoise"):
+    settings.setdefault("exposure_match_rgb", False)
+    settings.setdefault("auto_defect_repair", False)
+    for key in ("stack_reverse_order", "base_frame_correct", "exposure_match", "exposure_match_rgb",
+                "tile_enabled", "sharpen_output", "sensor_denoise", "auto_defect_repair"):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key} must be boolean")
     settings["sharpen_strength"] = validate_sharpen_strength(
@@ -219,6 +223,9 @@ def _collect_state(window) -> Dict[str, Any]:
         if callable(brightness) else bool(getattr(window, "base_frame_correct", False)),
         "exposure_match": bool(brightness("exposure_match", method))
         if callable(brightness) else bool(getattr(window, "exposure_match", False)),
+        "exposure_match_rgb": bool(getattr(window, "exposure_match_rgb", False)),
+        "exposure_reference_index": getattr(window, "exposure_reference_index", None),
+        "auto_defect_repair": bool(getattr(window, "auto_defect_repair", False)),
         "thread_count": getattr(window, "thread_count", 4),
         "tile_enabled": getattr(window, "tile_enabled", True),
         "tile_block_size": getattr(window, "tile_block_size", 1024),
@@ -668,6 +675,12 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
     except ValueError as exc:
         return False, str(exc), {}
     settings = state.setdefault("settings", {})
+    settings.setdefault("exposure_match_rgb", False)
+    if type(settings["exposure_match_rgb"]) is not bool:
+        return False, "invalid inter-frame RGB balancing setting", {}
+    settings.setdefault("auto_defect_repair", False)
+    if type(settings["auto_defect_repair"]) is not bool:
+        return False, "invalid automatic defect repair setting", {}
     if type(settings.get("sharpen_output", False)) is not bool:
         return False, "invalid output sharpening setting", {}
     try:
@@ -702,6 +715,10 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
             or (frame.get("page") is not None and
                 (type(frame["page"]) is not int or frame["page"] < 0)) for frame in frames)):
         return False, "invalid project frame order", {}
+    reference = settings.setdefault("exposure_reference_index", None)
+    if reference is not None and (type(reference) is not int or reference < 0
+                                  or (frames is not None and reference >= len(frames))):
+        return False, "invalid exposure matching reference frame", {}
     try:
         for frame in frames or ():
             _check_project_cancel(should_cancel)
@@ -1171,6 +1188,15 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     exp_chk = getattr(window, "chk_exposure_match", None)
     if exp_chk is not None:
         exp_chk.setChecked(exposure_match)
+    window.exposure_match_rgb = settings.get("exposure_match_rgb", False)
+    exp_rgb_chk = getattr(window, "chk_exposure_match_rgb", None)
+    if exp_rgb_chk is not None:
+        exp_rgb_chk.setChecked(window.exposure_match_rgb)
+    repair = settings.get("auto_defect_repair", False)
+    repair_chk = getattr(window, "chk_auto_defect_repair", None)
+    if repair_chk is not None:
+        repair_chk.setChecked(repair)
+    window.auto_defect_repair = repair
 
     # thread_count is still saved for provenance, but it describes the computer
     # that saved the file. Applying it on open, crash recovery or the
@@ -1208,9 +1234,12 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     if lm is not None and hasattr(lm, "import_state"):
         lm.import_state(labels)
 
+    frame_count = len(getattr(window, "raw_images", None) or [])
+    reference = settings.get("exposure_reference_index")
+    window.exposure_reference_index = (
+        reference if type(reference) is int and 0 <= reference < frame_count else None)
     excluded = settings.get("excluded_frames")
     if excluded is not None:
-        frame_count = len(getattr(window, "raw_images", None) or [])
         window.excluded_frames = {
             int(i) for i in excluded
             if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < frame_count}

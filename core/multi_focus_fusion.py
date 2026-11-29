@@ -309,7 +309,9 @@ class MultiFocusFusion:
                  base_frame: str = "none",
                  sort_mode: str = "asc",
                  exposure_match: bool = True,
-                 resource_preference: str = "balanced", fusion_parameters=None):
+                 resource_preference: str = "balanced", fusion_parameters=None, *,
+                 exposure_reference_index: int | None = None,
+                 exposure_match_rgb: bool = False):
         """
         初始化融合器
         
@@ -317,8 +319,11 @@ class MultiFocusFusion:
             algorithm (str): 融合算法名称,可选 'guided_filter', 'dct', 'dtcwt', 'stackmffv3'
             use_gpu (bool): 是否优先使用GPU加速(OpenCL / CUDA / ROCm / XPU / MPS),默认为True并在不可用时回退CPU
             ai_batch_size (int): StackMFF V3 批量处理大小，默认为2
-            exposure_match (bool): 融合前匹配整栈曝光；OpenFocus A/B/C 使用
-                处理序首帧，其余算法使用末帧。分块前统一计算，默认 True。
+            exposure_match (bool): Match whole-frame exposure before fusion.
+            exposure_reference_index: Zero-based input position before internal
+                sorting. None targets the first frame in processing order.
+            exposure_match_rgb (bool): Match B/G/R means independently for color
+                frames when exposure matching is enabled. Defaults to False.
         """
         self._ensure_supported_algorithm(algorithm)
         self.algorithm = algorithm
@@ -346,9 +351,11 @@ class MultiFocusFusion:
         # 仅对 openfocus 族生效（其余算法对帧序不敏感）。
         # 没有内容式自动检测——内容是反转变换协变的，方向只能显式给出。
         self.sort_mode = sort_mode if sort_mode in ("asc", "desc", "off") else "asc"
-        # 融合前曝光匹配：把整栈每帧均值标定到末帧，再交给任何后端。
+        # Measure each frame before tiling to keep all crops on the same scale.
         # 必须在分块之前按整栈计算，否则每个 tile 各自归一化会出现亮度接缝。
         self.exposure_match = bool(exposure_match)
+        self.exposure_reference_index = exposure_reference_index
+        self.exposure_match_rgb = bool(exposure_match_rgb)
         self.retain_aligned_pixels = False
         self.prepared_cache = None
         self.ecc_warp_device = None
@@ -524,6 +531,17 @@ class MultiFocusFusion:
     # ------------------------------------------------------------------
     # Frame-order sensitivity is declared by the selected descriptor.
 
+    def exposure_reference_for(self, frame_count: int) -> int | None:
+        """Return the effective reference position in the supplied input order."""
+        if not self.exposure_match or not frame_count:
+            return None
+        index = self.exposure_reference_index
+        if index is None:
+            return frame_count - 1 if self.descriptor.sort_frames and self.sort_mode == 'desc' else 0
+        if not 0 <= index < frame_count:
+            raise ValueError('Exposure reference index is outside the input stack')
+        return index
+
     def _maybe_sort_input(self, input_source, should_cancel=None):
         if (self.sort_mode == "off"
                 or not self.descriptor.sort_frames):
@@ -546,51 +564,23 @@ class MultiFocusFusion:
         return frames
 
     def _exposure_gains_for_source(self, input_source, should_cancel=None,
-                                   *, normalize_uint16=False):
+                                   *, normalize_uint16=False, reference_index=0):
         """Gains for a stack, reducing each frame in cancellable row strips."""
-        if isinstance(input_source, (list, tuple)):
-            from utils.image_utils import _exposure_mean
-            from core.registration import RegistrationCancelled
-            means = []
-            for frame in input_source:
-                if should_cancel is not None and should_cancel():
-                    raise RegistrationCancelled()
-                if frame is not None:
-                    from core.source_frames import resolve_frame
-                    means.append(_exposure_mean(
-                        resolve_frame(frame, should_cancel=should_cancel), should_cancel, normalize_uint16=normalize_uint16))
-            if not means:
-                return []
-            target = means[-1]
-            return ([1.0] * len(means) if target <= 1e-6 else
-                    [1.0 if mean <= 1e-6 else target / mean for mean in means])
-        if isinstance(input_source, str) and os.path.isdir(input_source):
-            from core.image_loader import admit_image_decode, decode_image
-            exts = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp',
-                    '.tif', '.tiff', '.bmp')
-            names = [f for f in sorted(os.listdir(input_source),
-                                       key=natural_sort_key)
-                     if f.lower().endswith(exts)]
-            means = []
-            for name in names:
-                if should_cancel is not None and should_cancel():
-                    from core.registration import RegistrationCancelled
-                    raise RegistrationCancelled()
-                path = os.path.join(input_source, name)
-                admit_image_decode(path, user_limit=memory_budget_bytes())
-                img = decode_image(path)
-                if img is None:
-                    raise RuntimeError(f"Unable to read image: {name}")
-                from utils.image_utils import _exposure_mean
-                means.append(_exposure_mean(
-                    img, should_cancel, normalize_uint16=normalize_uint16))
-            if not means:
-                return None
-            target = means[-1]
-            if target <= 1e-6:
-                return [1.0] * len(means)
-            return [1.0 if m <= 1e-6 else target / m for m in means]
-        return None
+        from utils.image_utils import _exposure_gain_for_means, _exposure_mean
+        from core.source_frames import resolve_frame
+        from core.registration import RegistrationCancelled
+
+        means = []
+        for frame in input_source:
+            if should_cancel is not None and should_cancel():
+                raise RegistrationCancelled()
+            means.append(_exposure_mean(resolve_frame(frame, should_cancel=should_cancel),
+                                        should_cancel, normalize_uint16=normalize_uint16,
+                                        match_rgb=self.exposure_match_rgb))
+        if not means:
+            return []
+        target = means[reference_index]
+        return [_exposure_gain_for_means(mean, target) for mean in means]
 
 
     def _apply_base_correction(self, fused, input_source, exposure_gains=None,
@@ -888,6 +878,10 @@ class MultiFocusFusion:
 
         h, w = first.shape[:2]
         spec = self.descriptor
+        exposure_reference = self.exposure_reference_for(count)
+        processed_reference = exposure_reference
+        if exposure_reference is not None and spec.sort_frames and self.sort_mode == 'desc':
+            processed_reference = count - 1 - exposure_reference
         width, height = ((int(img_resize[0]), int(img_resize[1])) if img_resize
                          else (w, h))
         allow_spatial_tiles = (spec.external_tiling_supported and (
@@ -921,13 +915,14 @@ class MultiFocusFusion:
         cached_preparation = self.prepared_cache
         cached_gains = None
         native_sources = None
-        native_options = (self.exposure_match, self.sort_mode, img_resize)
+        preparation_options = (self.exposure_match, self.sort_mode, img_resize,
+                               processed_reference, self.exposure_match and self.exposure_match_rgb)
         if (self.algorithm == 'openfocus_b' and self.retain_preparation
                 and sum(frame.nbytes for frame in input_source) + h * w
                 <= NATIVE_PREPARED_FRAME_LIMIT_BYTES):
             native_sources = NativePreparedCache.source_identities(identity_sources, should_cancel)
         reuse_native = (isinstance(cached_preparation, NativePreparedCache)
-                        and cached_preparation.options == native_options
+                        and cached_preparation.options == preparation_options
                         and cached_preparation.matches(native_sources))
         native_cache = cached_preparation if reuse_native else None
         if isinstance(cached_preparation, NativePreparedCache):
@@ -936,11 +931,13 @@ class MultiFocusFusion:
             else:
                 cached_preparation = cached_preparation.frames
                 log_action('fusion_b_preparation_reused', frames=len(cached_preparation))
-        elif isinstance(cached_preparation, TileExposureCache) != tile_raw_exposure:
-            cached_preparation = self.prepared_cache = None
-        elif tile_raw_exposure:
+        elif (isinstance(cached_preparation, TileExposureCache)
+              and cached_preparation.options == preparation_options
+              and (cached_preparation.gains is not None) == tile_raw_exposure):
             cached_gains = cached_preparation.gains
             cached_preparation = cached_preparation.frames
+        else:
+            cached_preparation = self.prepared_cache = None
         deferred_exposure = tile_raw_exposure or (
             (not streaming_sources or native_neural_tiles) and self.tile_enabled and needs_tiles
             and isinstance(input_source, list) and not resize_for_tiles
@@ -1029,13 +1026,15 @@ class MultiFocusFusion:
             from core.registration import deferred_warp_threads
             with _profile().stage('exposure_gains'), deferred_warp_threads(
                     policy.native_thread_ceiling(self.resource_preference, kwargs.get('thread_count'))):
-                input_source = match_exposure_frames(input_source, should_cancel, reference_index=0)
+                input_source = match_exposure_frames(
+                    input_source, should_cancel, reference_index=processed_reference,
+                    match_rgb=self.exposure_match_rgb)
         elif self.exposure_match:
             from core.registration import deferred_warp_threads
             with _profile().stage('exposure_gains'), deferred_warp_threads(
                     policy.native_thread_ceiling(self.resource_preference, kwargs.get('thread_count'))):
                 exposure_gains_ = self._exposure_gains_for_source(
-                    input_source, should_cancel,
+                    input_source, should_cancel, reference_index=processed_reference,
                     normalize_uint16=deferred_exposure or native_codes or normalize_with_gain)
             check_cancel()
             if streaming_sources and not deferred_exposure:
@@ -1072,9 +1071,10 @@ class MultiFocusFusion:
             if tile_raw_exposure:
                 from core.source_frames import frame_has_mapped_pixels, is_direct_rgb_tiff
                 if all(frame_has_mapped_pixels(frame) or is_direct_rgb_tiff(frame) for frame in input_source):
-                    self.prepared_cache = TileExposureCache(input_source, tuple(exposure_gains_))
+                    self.prepared_cache = TileExposureCache(
+                        input_source, tuple(exposure_gains_), preparation_options)
             elif not native_neural_tiles and input_source is not before_snapshot:
-                self.prepared_cache = input_source
+                self.prepared_cache = TileExposureCache(input_source, None, preparation_options)
         if native_codes and streaming_sources and not reuse_native:
             from contextlib import nullcontext
             from core.frame_resolution_cache import ScopedCache, current
@@ -1168,7 +1168,7 @@ class MultiFocusFusion:
                 if native_sources is not None and all(
                         isinstance(frame, PreparedFrame) or is_direct_rgb_tiff(frame)
                         for frame in input_source):
-                    native_cache = NativePreparedCache(input_source, native_sources, native_options)
+                    native_cache = NativePreparedCache(input_source, native_sources, preparation_options)
         tile_source, tile_resize = input_source, img_resize
         if resize_for_tiles:
             # Match the whole backend: normalize/sort/exposure above, then
@@ -1316,6 +1316,9 @@ class MultiFocusFusion:
                 NativePreparedCache.source_identities(identity_sources, should_cancel)) else None)
         result = result if is_mapped_frame(result) else store_frame(result)
         options = [('exposure_match', self.exposure_match), ('base_frame', self.base_frame)]
+        if exposure_reference is not None:
+            options.extend((('exposure_reference_index', exposure_reference),
+                            ('exposure_match_rgb', self.exposure_match_rgb)))
         if spec.sort_frames:
             options.append(('reverse_order', self.sort_mode == 'desc'))
         self.fusion_details = FusionDetails(self.algorithm, (width, height),
@@ -2433,13 +2436,17 @@ class MultiFocusFusion:
                             for idx in range(wid, count, io_workers):
                                 check_cancel()
                                 frame = imgs[idx]
-                                gain = float(exposure_gains[idx]) if exposure_gains is not None else 1.0
+                                gain = exposure_gains[idx] if exposure_gains is not None else 1.0
+                                rgb_gain = isinstance(gain, tuple)
+                                scalar_gain = 1.0 if rgb_gain else gain
                                 if frame.dtype == np.uint16:
                                     band = read_rgb_tiff_rows(frame, band_y0, band_y1, b_u16, should_cancel=should_cancel)
                                     for k_i, (tx0, _, tx1, _) in enumerate(chunk_coords):
                                         tw = tx1 - tx0
                                         dst = np.empty((band_h, tw, 3), dtype=np.float32)
-                                        kernels.pack_rgb_u16_to_bgr_f32(band, 0, tx0, band_h, tw, dst, gain)
+                                        kernels.pack_rgb_u16_to_bgr_f32(band, 0, tx0, band_h, tw, dst, scalar_gain)
+                                        if rgb_gain:
+                                            apply_exposure_gain(dst, gain, copy=False)
                                         chunk_crops[k_i][idx] = dst
                                 else:
                                     band = read_rgb_tiff_rows(frame, band_y0, band_y1, b_u8, should_cancel=should_cancel)
@@ -2447,7 +2454,9 @@ class MultiFocusFusion:
                                         tw = tx1 - tx0
                                         if normalize_stack:
                                             dst = np.empty((band_h, tw, 3), dtype=np.float32)
-                                            kernels.pack_rgb_u8_to_bgr_f32(band, 0, tx0, band_h, tw, dst, gain)
+                                            kernels.pack_rgb_u8_to_bgr_f32(band, 0, tx0, band_h, tw, dst, scalar_gain)
+                                            if rgb_gain:
+                                                apply_exposure_gain(dst, gain, copy=False)
                                         else:
                                             dst = np.empty((band_h, tw, 3), dtype=np.uint8)
                                             kernels.pack_rgb_u8_to_bgr_u8(band, 0, tx0, band_h, tw, dst)

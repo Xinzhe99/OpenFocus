@@ -1712,8 +1712,8 @@ def quantize_fuse_output(result, is_16bit: bool):
 # ---------------------------------------------------------------------------
 # Exposure matching (pipeline-level, before fusion)
 # ---------------------------------------------------------------------------
-def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False):
-    """Mean of color channels, with at most 128 rows of scratch on fallback.
+def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False, match_rgb=False):
+    """Mean of the color samples or B/G/R means, with bounded strip scratch.
 
     Deferred tiled input uses the same per-pixel uint16 normalization as the
     whole-frame preparation pass. Accumulate in float64 so strip boundaries
@@ -1731,7 +1731,8 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False):
     normalized = frame.dtype == np.uint16 and normalize_uint16
     # Keep OpenCV's reduction order for float inputs and normalized grayscale.
     # OpenCV builds can reduce single-channel float32 stripes differently.
-    if (frame.ndim in (2, 3) and frame.dtype in (np.uint8, np.uint16)
+    per_channel = match_rgb and channels >= 3
+    if (not per_channel and frame.ndim in (2, 3) and frame.dtype in (np.uint8, np.uint16)
             and (not normalized or channels >= 3)):
         from core._native import load_native
         native = load_native()
@@ -1784,6 +1785,7 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False):
                     total = math.fsum(parts) if normalized else sum(parts)
                     return total / count
 
+    totals = np.zeros(3, np.float64) if per_channel else None
     total = 0.0
     count = 0
     for y in range(0, frame.shape[0], 128):
@@ -1796,31 +1798,50 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False):
             strip *= 255.0 / 65535.0
         # Contiguous float32 input lets OpenCV accumulate into doubles without
         # another layout copy or NumPy's buffered float64 casting workspace.
-        total += sum(cv2.sumElems(strip))
-        count += strip.size
+        sums = cv2.sumElems(strip)
+        if per_channel:
+            totals += sums[:3]
+            count += strip.shape[0] * strip.shape[1]
+        else:
+            total += sum(sums)
+            count += strip.size
         del strip
     check()
+    if per_channel:
+        return tuple(float(value / count) for value in totals)
     return total / count if count else float('nan')
 
 
-def exposure_gains(frames):
-    """Per-frame gains that put every frame at the last frame's mean level.
+def _exposure_gain_for_means(mean, target):
+    def ratio(value, goal):
+        return 1.0 if goal <= 1e-6 or value <= 1e-6 else goal / value
 
-    Non-OpenFocus methods match each frame to the last frame before focus
-    measurement. Whole-stack gains keep tiled output free of exposure seams.
+    if isinstance(mean, tuple) and isinstance(target, tuple):
+        gains = tuple(ratio(value, goal) for value, goal in zip(mean, target))
+        return gains[0] if gains[0] == gains[1] == gains[2] else gains
+    # Grayscale has a single mean, including in a mixed color stack.
+    if isinstance(mean, tuple):
+        mean = sum(mean) / 3
+    if isinstance(target, tuple):
+        target = sum(target) / 3
+    return ratio(mean, target)
+
+
+def exposure_gains(frames, *, reference_index=0, match_rgb=False):
+    """Whole-frame gains targeting one frame in the supplied processing order.
+
+    Gains are scalars or B/G/R tuples. Whole-frame statistics keep tiled
+    output free of seams.
     """
-    n = len(frames)
-    if n == 0:
+    if not len(frames):
         return []
-    means = [_exposure_mean(f) for f in frames]
-    target = means[-1]
-    if target <= 1e-6:
-        return [1.0] * n
-    return [1.0 if m <= 1e-6 else target / m for m in means]
+    means = [_exposure_mean(frame, match_rgb=match_rgb) for frame in frames]
+    target = means[reference_index]
+    return [_exposure_gain_for_means(mean, target) for mean in means]
 
 
 def apply_exposure_gain(frame, gain, *, copy=True):
-    """Apply one gain to the color channels, preserving dtype and alpha.
+    """Apply one scalar gain or B/G/R gains, preserving dtype and alpha.
 
     Alpha is opacity, not exposure: scaling it turns transparent pixels
     opaque (or vice versa) and changes the fused result.
@@ -1830,6 +1851,14 @@ def apply_exposure_gain(frame, gain, *, copy=True):
     if gain == 1.0 or frame is None:
         return frame
     dtype = frame.dtype
+    if isinstance(gain, tuple):
+        # Tuple gains are only produced for color frames. Operate in the same
+        # float32 domain and with the same clipping as the scalar path.
+        out = frame.astype(np.float32, copy=copy)
+        color = out[:, :, :3]
+        color *= np.asarray(gain, dtype=np.float32)
+        np.clip(color, 0.0, 65535.0 if dtype == np.uint16 else 255.0, out=color)
+        return out.astype(dtype) if dtype in (np.uint8, np.uint16) else out
     gain_f = float(gain)
     if (frame.ndim in (2, 3) and frame.size > 0 and dtype in (np.uint8, np.uint16, np.float32)
             and math.isfinite(gain_f) and dtype.isnative):

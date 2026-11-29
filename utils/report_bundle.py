@@ -59,9 +59,9 @@ _METHODS = frozenset('''stackmffv4 stackmffv3 stackmffv2 stackmff openfocus_a op
 openfocus_c guided_filter gfgfgf dct dtcwt none homography ecc openfocus both'''.split())
 _METHOD_FIELDS = frozenset(('method', 'algorithm', 'registration', 'align', 'alignment'))
 _BOOL_FIELDS = frozenset(('preview', 'use_gpu', 'gpu_requested', 'cancelled', 'tile_enabled',
-    'roi_only', 'reverse_order', 'fallback', 'fallback_cpu', 'exposure_match',
+    'roi_only', 'reverse_order', 'fallback', 'fallback_cpu', 'exposure_match', 'exposure_match_rgb',
     'sharpen_output', 'reverse_registration', 'source_order_reversed', 'sensor_denoise',
-    'defect_mask', 'flat_field', 'grouped', 'need_fusion', 'full_frame_roi',
+    'defect_mask', 'auto_defect_repair', 'flat_field', 'grouped', 'need_fusion', 'full_frame_roi',
     'alignment_reused', 'alignment_computed', 'auto_crop'))
 _CONTROLS = frozenset('''fusion_method alignment_method render compare_all quick_preview
 exposure_match base_correct reverse_order sharpen_output wipe source_frame result_frame roi'''.split())

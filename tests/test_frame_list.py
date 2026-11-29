@@ -47,8 +47,10 @@ def test_update_file_list_is_checkable_and_does_not_crash(qapp, tmp_path):
     assert w.file_list.item(1).checkState() == Qt.CheckState.Unchecked
     # and a drag-drop order change maps back through the position tags:
     # simulate the widget-side drop by moving the last frame to the front
+    w.exposure_reference_index = 1
     moved = w.file_list.takeItem(2)
     w.file_list.insertItem(0, moved)  # rows now c,a,b -> UserRole order 2,0,1
     sm.apply_list_order()
     assert [os.path.basename(n) for n in w.image_filenames] == ["c.png", "a.png", "b.png"]
     assert w.excluded_frames == {2}  # old row 1 (b) moved to row 2 — still excluded
+    assert w.exposure_reference_index == 2

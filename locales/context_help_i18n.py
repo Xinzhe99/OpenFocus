@@ -179,12 +179,22 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "opt_exposure_match": (
         "Exposure Matching",
-        "Normalizes subtle frame-to-frame brightness and exposure flicker across the image sequence before alignment and fusion.",
-        "• Recommended ON for LED/flash flicker or natural outdoor light changes.",
+        "Matches each frame’s mean brightness to the exposure reference before fusion. Auto uses the first included frame in processing order.",
+        "• Right-click a source image to choose a reference or return to Auto.",
+    ),
+    "opt_exposure_match_rgb": (
+        "Inter-frame RGB balancing",
+        "Matches the red, green, and blue channels of color frames separately to the exposure reference.",
+        "• This option takes effect when exposure matching is enabled.",
+    ),
+    "opt_auto_defect_repair": (
+        "Automatic defect repair",
+        "Finds isolated hot and dead pixels that recur at the same coordinates across the input stack and repairs them before alignment.",
+        "• No calibration image is required.",
     ),
     "opt_base_correct": (
         "Base Brightness Correction",
-        "Anchors final tonal brightness toward the base reference frame to prevent gradual drift along long stacks.",
+        "Adjusts the fused result’s broad brightness and color toward a separate base frame to prevent gradual drift along long stacks.",
         "• Helpful on very deep stacks where average luminance slowly shifts.",
     ),
     "opt_sharpen_output": (
@@ -632,12 +642,22 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "opt_exposure_match": (
         "曝光匹配",
-        "在配准和融合前自动均衡各切片之间的轻微亮度起伏（如灯光频闪或自然光云影变化）。",
-        "• 绝大多数堆栈建议保持开启，可大幅减少合成图上的亮度斑块。",
+        "融合前，将各帧的平均亮度匹配到曝光参考帧。自动模式使用处理顺序中首个纳入的帧。",
+        "• 右键单击源图像可选择参考帧或恢复自动选择。",
+    ),
+    "opt_exposure_match_rgb": (
+        "帧间 RGB 均衡",
+        "将彩色帧的红、绿、蓝通道分别匹配到曝光参考帧。",
+        "• 开启曝光匹配时生效。",
+    ),
+    "opt_auto_defect_repair": (
+        "自动坏点修复",
+        "查找源图像栈中反复出现在相同坐标的孤立亮点或暗点，并在配准前修复。",
+        "• 无需校准图像。",
     ),
     "opt_base_correct": (
         "基底亮度校正",
-        "将融合结果整体影调锚定回基准参考帧水平，避免超长堆栈合成后出现整体偏亮或偏暗偏移。",
+        "将融合结果的整体亮度和色彩调整至接近独立的基底帧，避免长堆栈合成后出现整体明暗漂移。",
         "• 适合高动态或上百帧长堆栈。",
     ),
     "opt_sharpen_output": (
@@ -913,7 +933,7 @@ _EXTRA_KEYS: dict[str, dict[str, str]] = {
         "ctx_help_beacon_tooltip": "Click to pick any UI element, drag '?' onto any control, or hold H anywhere and click to view illustrated help.",
         "ctx_help_pick_banner": "Help Mode: click any panel, button, or setting to view illustrated help (or drag '?' / hold H anywhere) · Press Esc to exit",
         "ctx_help_footer_tip": "Tip: Drag the '?' pill in the top-right corner onto any area, or hold the H key anywhere (even inside sub-dialogs) and click any item to inspect it.",
-        "ctx_help_btn_render_settings_hint": "Configure quick preview draft, stack order reversal, exposure matching, base brightness correction, and output sharpening",
+        "ctx_help_btn_render_settings_hint": "Configure draft preview, stack order, defect repair, exposure matching, RGB balancing, base correction, and sharpening",
         "ctx_help_btn_reset_hint": "Restore registration, fusion method, core parameters, and render settings to defaults (keeps loaded sources and outputs)",
         "ctx_help_btn_menu_more": "Queue, Batch & Compare Methods",
         "ctx_help_btn_menu_more_hint": "Enqueue current settings, open Render Queue, or run Render All Methods",
@@ -925,7 +945,7 @@ _EXTRA_KEYS: dict[str, dict[str, str]] = {
         "ctx_help_beacon_tooltip": "按住拖动到任意不懂的区域即可图文讲解；单击进入点选模式；在软件任意界面（含子窗口）按住 H 键并用鼠标点击也可随时呼出说明。",
         "ctx_help_pick_banner": "帮助模式已开启：点击任意功能区、按钮或参数即可查看图文说明（也可拖动右上角 ? 或按住 H 键点击）· 按 Esc 退出",
         "ctx_help_footer_tip": "提示：平时也可直接按住右上角“?”拖到任何区域，或在软件任意界面按住 H 键并点击目标控件直接呼出图文帮助。",
-        "ctx_help_btn_render_settings_hint": "配置快速预览草稿、反转栈序、亮度匹配、基底亮度校正与输出锐化等后处理选项",
+        "ctx_help_btn_render_settings_hint": "配置快速预览、反转栈序、坏点修复、曝光匹配、帧间 RGB 均衡、基底校正与输出锐化",
         "ctx_help_btn_reset_hint": "将配准方式、融合算法、核心参数与渲染设置恢复为推荐默认值（保留已导入源图与历史输出）",
         "ctx_help_btn_menu_more": "队列与全部方法对比",
         "ctx_help_btn_menu_more_hint": "加入渲染队列、管理批量任务，或用所有可用融合算法对比渲染",

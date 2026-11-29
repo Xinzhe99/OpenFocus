@@ -42,12 +42,12 @@ def test_collect_native_sources_keeps_metadata_and_repeatable_provenance(tmp_pat
     assert frames == [first, last]
     assert calls == []
     matched = source_frames.match_exposure_frames(frames)
-    assert calls == [last.path]
+    assert calls == [first.path]
     assert [frame.dtype for frame in matched] == [np.uint8, np.uint16]
     assert matched[0].source is first and matched[1].source is last
-    initial = source_frames.resolve_frame(matched[0]).copy()
-    np.testing.assert_array_equal(source_frames.resolve_frame(matched[0]), initial)
-    assert calls == [last.path, first.path]
+    initial = source_frames.resolve_frame(matched[1]).copy()
+    np.testing.assert_array_equal(source_frames.resolve_frame(matched[1]), initial)
+    assert calls == [first.path, last.path]
     monkeypatch.setattr(source_frames, '_fingerprint', lambda path: (0, 0))
     with pytest.raises(OSError, match='Source changed'):
         source_frames.resolve_frame(matched[0])
@@ -59,12 +59,12 @@ def test_lazy_gain_does_not_modify_borrowed_input_and_retains_each_dtype():
     low.flags.writeable = False
     high.flags.writeable = False
     frames = source_frames.match_exposure_frames([low, high])
-    adjusted = source_frames.resolve_frame(frames[0])
-    assert adjusted.dtype == np.uint8
-    assert np.all(adjusted > low)
+    adjusted = source_frames.resolve_frame(frames[1])
+    assert adjusted.dtype == np.uint16
+    assert np.all(adjusted < high)
     assert np.all(low == 64) and np.all(high == 40000)
-    assert not np.shares_memory(adjusted, low)
-    assert source_frames.resolve_frame(frames[1]).dtype == np.uint16
+    assert not np.shares_memory(adjusted, high)
+    assert source_frames.resolve_frame(frames[0]).dtype == np.uint8
 
 
 def test_transparent_validation_keeps_lazy_crops_and_checks_every_alpha(tmp_path):
@@ -894,6 +894,18 @@ def test_exposure_table_maps_strided_frames_per_channel(monkeypatch):
     matched, gain = _matched_and_gain(np.full(image.shape, 30000, np.uint16), image)
     assert set(calls) == {(3, 3)}
     np.testing.assert_array_equal(matched, _strip_reference(image, gain))
+
+
+def test_rgb_exposure_table_keeps_independent_channels_and_alpha(monkeypatch):
+    calls = _count_table_rows(monkeypatch)
+    image = _every_code(np.uint8, (61, 67, 4))
+    reference = np.full_like(image, (35, 80, 120, 0))
+    matched = source_frames.match_exposure_frames([reference, image], match_rgb=True)[1]
+    resolved = source_frames.resolve_frame(matched)
+    gains = np.array([35, 80, 120]) / image[:, :, :3].mean(axis=(0, 1))
+    np.testing.assert_array_equal(resolved, _strip_reference(image, tuple(gains)))
+    np.testing.assert_array_equal(resolved[:, :, 3], image[:, :, 3])
+    assert set(calls) == {(3, 4)}
 
 
 def test_exposure_matching_keeps_the_strip_path_for_small_frames(monkeypatch):

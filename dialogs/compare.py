@@ -250,6 +250,7 @@ class CompareDialog(QDialog):
     def _collect_shared_settings(self):
         window = self.window_main
         reg_width = getattr(window, "reg_downscale_width", 1024)
+        reference_row = getattr(window, 'exposure_reference_index', None)
         settings = {
             "use_gpu": bool(getattr(window, "use_gpu", False)),
             "tile_enabled": bool(getattr(window, "tile_enabled", True)),
@@ -258,6 +259,11 @@ class CompareDialog(QDialog):
             "resource_preference": getattr(window, "resource_preference", "balanced"),
             "reg_downscale_width": int(reg_width) if reg_width is not None else None,
             "exposure_match": bool(getattr(window, "exposure_match", False)),
+            "exposure_reference_index": (self._source_indices.index(reference_row)
+                                         if reference_row is not None and reference_row in self._source_indices
+                                         else None),
+            "exposure_match_rgb": bool(getattr(window, 'exposure_match_rgb', False)),
+            "auto_defect_repair": bool(getattr(window, "auto_defect_repair", False)),
             "sharpen_output": bool(getattr(window, "sharpen_output", False)),
             "sharpen_strength": getattr(window, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
             "sort_mode": "desc" if getattr(window, "stack_reverse_order", False) else "asc",
@@ -1009,6 +1015,8 @@ class CompareDialog(QDialog):
         if (options.get('defect_mask_path') or options.get('sensor_denoise')
                 or details_options.get('defect_mask') or details_options.get('sensor_denoise')):
             return None
+        if bool(options.get('auto_defect_repair', False)) != self._shared['auto_defect_repair']:
+            return None
         if 'sort_mode' in options:
             ctx_sort = options.get('sort_mode', 'asc')
         elif 'stack_reverse_order' in options:
@@ -1019,6 +1027,13 @@ class CompareDialog(QDialog):
             ctx_sort = 'asc'
         if spec.sort_frames and ctx_sort != self._shared['sort_mode']:
             return None
+        if ctx_exp:
+            reference = self._shared.get('exposure_reference_index')
+            if reference is None:
+                reference = len(self._source_indices) - 1 if spec.sort_frames and ctx_sort == 'desc' else 0
+            if (details_options.get('exposure_reference_index') != reference
+                    or details_options.get('exposure_match_rgb', False) != self._shared['exposure_match_rgb']):
+                return None
         saved = options.get('fusion_parameters')
         if saved is None and context.fusion_details is not None:
             saved = dict(context.fusion_details.parameters)
@@ -1491,7 +1506,7 @@ class CompareDialog(QDialog):
             return
         if self._aligned_frames is None:
             alignment = self.align_combo.currentData()
-            if alignment == "none":
+            if alignment == "none" and not self._shared['auto_defect_repair']:
                 self._aligned_frames = self._raw_frames
                 self._frames = self._aligned_frames
             else:
@@ -1500,7 +1515,8 @@ class CompareDialog(QDialog):
                 worker.ready.connect(self._alignment_ready)
                 worker.failed.connect(self._alignment_failed)
                 from ui.progress import show_waiting
-                self.status_label.setText(trans.t("render_stage_align"))
+                self.status_label.setText(trans.t(
+                    "render_stage_prepare" if alignment == "none" else "render_stage_align"))
                 show_waiting(self.progress)
                 self._launch_worker(worker, "alignment")
                 return

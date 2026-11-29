@@ -459,7 +459,7 @@ B usa un mapa de profundidad (radio 8, suavizado 4, feather 3). C usa una pirám
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-En la interfaz, la igualación de exposición está activada por defecto en A/B/C y usa el primer fotograma procesado; en los demás métodos está desactivada y usa el último. Se conservan las opciones guardadas explícitamente; al activarla en A/B/C se usa el primero. La corrección de deriva de brillo permanece desactivada por defecto. Restablecer recupera los valores de cada método. En la CLI está activada por defecto para todos los métodos; `--no-exposure-match` la desactiva.
+La igualación de exposición usa el primer fotograma procesado por defecto para todos los métodos. Para elegir otro fotograma de referencia, haz clic derecho en la vista previa de origen. Se conservan las opciones guardadas. La corrección de deriva de brillo permanece desactivada por defecto. En la CLI, `--no-exposure-match` desactiva la igualación.
 
 El registro predeterminado para A/B/C sigue siendo ECC aunque actives las funciones experimentales. Para usar la alineación OpenFocus, selecciónala explícitamente. Sus valores predeterminados son un desplazamiento de 0,03 y un aumento del 5 %.
 
@@ -901,7 +901,7 @@ Por ejemplo, añade `--align openfocus --alignment-report alignment.json` a un r
 | `--align-param KEY=JSON_VALUE` | Define cualquier parámetro de registro; repetible |
 | `--align-shift-limit` | Dominio de búsqueda del desplazamiento como fracción del tamaño del fotograma (0,03 por defecto); el desplazamiento acumulado puede ser mayor. |
 | `--alignment-report PATH` | Guarda los resultados de alineación por fotograma como JSON para un renderizado único no agrupado con alineación activada; no se admiten lotes ni grupos |
-| `--exposure-match` | En la CLI está activada por defecto para todos los métodos; A/B/C usan el primer fotograma procesado y los demás el último. `--no-exposure-match` la desactiva. |
+| `--exposure-match` | Iguala la exposición al primer fotograma procesado. Activada por defecto. `--no-exposure-match` la desactiva. |
 | `--base-frame` | Paso opcional posterior a la fusión: iguala las frecuencias bajas de la salida al fotograma `last`/`first` (`none` por defecto) |
 | `--sort` | Orden de fotogramas para `openfocus_a/b/c`: `asc` (predeterminado, orden de archivo), `desc` (invierte un barrido de lejos a cerca), `off` |
 | `--frame-order` | Carpeta de entrada: `auto` (predeterminado) ordena los fotogramas de cerca a lejos según los pasos de enfoque EXIF cuando todos los tienen (el bracketing de enfoque de OM SYSTEM empieza a media profundidad); si no, por nombre; `name` siempre por nombre de archivo. Los archivos indicados explícitamente conservan su orden |

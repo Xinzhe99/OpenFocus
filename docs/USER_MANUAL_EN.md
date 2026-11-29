@@ -1033,15 +1033,26 @@ Each method remembers its own settings. For example, use `--method openfocus_b
 --param radius=8 --param smoothing=4 --param feather=3` in the CLI. Existing
 saved values are converted to the new units when read.
 
-**Brightness options are per method.** *Match exposure before fusion* defaults
-off for every desktop fusion method. OpenFocus A/B/C match the first frame in processing
-order; other methods use the last frame. *Remove brightness drift* is optional
-and defaults off. It adjusts the fused result's low frequencies toward the first
-processed frame for OpenFocus A/B/C, or the last for other methods. Reversing
-the stack changes processing order and therefore the reference frame. Explicit
-saved choices remain in use. **Reset** clears remembered choices and restores
-the method defaults. The CLI defaults exposure matching on and accepts
-`--no-exposure-match` to disable it.
+**Match exposure before fusion** remembers its on/off setting for each method.
+All methods use the first included frame in processing order by default. Move
+the input slider to a different frame and right-click the preview or its source
+list entry to set the reference. The preview shows an **Exposure matching
+reference** badge on the active frame. Projects save an explicit selection. If
+the selected frame is outside the current render, the first processed frame
+is used. Use the same menu to return to automatic selection.
+
+**Inter-frame RGB balancing** in Render Settings is off by default. When
+exposure matching is on, this option matches each color channel's mean to the
+same reference. The default uses one gain per frame and maintains the channel
+ratios. The optional **Remove brightness drift** option adjusts the result's
+low frequencies after fusion. OpenFocus A/B/C use the first processed frame
+for that correction. Other methods use the last.
+
+**Automatic defect repair** in Render Settings is off by default. It looks
+for isolated bright or dark pixels that recur at fixed coordinates and replaces
+them with each input frame's neighborhood median before alignment. It uses the
+loaded frames and needs no calibration image. Inspect the result if the stack
+contains fixed, isolated image detail.
 
 **Render settings → Output → Sharpen fused output** applies an unsharp mask
 after fusion and before conversion to the output bit depth. Sharpening is off
@@ -2027,7 +2038,9 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--align-param KEY=JSON_VALUE` | Set any registration parameter; repeatable |
 | `--align-shift-limit` | `openfocus` alignment search range as a fraction of the frame size (default 0.03) |
 | `--alignment-report PATH` | Save per-frame alignment outcomes as JSON for a single, non-grouped render with alignment enabled; batch and grouped renders are not supported |
-| `--exposure-match` | Match mean brightness to the first processed frame for OpenFocus A/B/C, or the last for other methods (default: on; `--no-exposure-match` disables). Gains are computed before tiling. |
+| `--exposure-match` | Match mean brightness to the first processed frame before tiling. On by default. Use `--no-exposure-match` to disable. |
+| `--exposure-match-rgb` | Match each RGB channel independently when exposure matching is on. Off by default. |
+| `--auto-defect-repair` | Repair persistent isolated hot and dead pixels before alignment in ungrouped stacks. Off by default. |
 | `--base-frame` | Optional post-fusion step: match the output's low frequencies to the `last`/`first` frame (`none` default) |
 | `--sort` | Frame order for `openfocus_a/b/c`: `asc` (default, file order), `desc` (reverse a far-to-near sweep), `off` |
 | `--frame-order` | Folder input: `auto` (default) orders frames near to far by EXIF focus steps when every frame has them (OM SYSTEM focus bracketing starts mid-depth), otherwise by name; `name` always sorts by filename. Explicit file lists keep their order |

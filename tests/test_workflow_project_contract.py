@@ -33,14 +33,16 @@ def test_excluding_last_frame_is_allowed_and_invalidates_alignment(qapp):
     assert window.source_revision == 2
 
 
-@pytest.mark.parametrize('excluded,removed,remaining', [
-    ({0, 2, 4}, [3, 0, 3], {1, 2}),
-    (set(range(2400)), list(range(1, 2400, 3)), set(range(1600))),
+@pytest.mark.parametrize('excluded,removed,remaining,reference,new_reference', [
+    ({0, 2, 4}, [3, 0, 3], {1, 2}, 4, 2),
+    ({0, 2, 4}, [3, 0, 3], {1, 2}, 3, None),
+    (set(range(2400)), list(range(1, 2400, 3)), set(range(1600)), None, None),
 ])
-def test_delete_remaps_excluded_frames_without_reincluding_them(excluded, removed, remaining):
-    window = SimpleNamespace(excluded_frames=excluded)
-    SourceManager(window)._remap_exclusions_after_delete(removed)
+def test_delete_remaps_source_rows(excluded, removed, remaining, reference, new_reference):
+    window = SimpleNamespace(excluded_frames=excluded, exposure_reference_index=reference)
+    SourceManager(window).remap_source_rows_after_delete(removed)
     assert window.excluded_frames == remaining
+    assert window.exposure_reference_index == new_reference
 
 
 def test_append_preserves_labels_exclusions_and_base_resolution(qapp):
@@ -51,9 +53,11 @@ def test_append_preserves_labels_exclusions_and_base_resolution(qapp):
     window.raw_images = [np.zeros((4, 4, 3), np.uint8) for _ in range(2)]
     window.base_images = [np.zeros((8, 8, 3), np.uint8) for _ in range(2)]
     window.excluded_frames = {1}
+    window.exposure_reference_index = 1
     new = np.ones((4, 4, 3), np.uint8)
     SourceManager(window)._apply_load_options(LoadOptions(0.5, ["c.png"], [new], [new]), append=True)
     assert window.excluded_frames == {1}
+    assert window.exposure_reference_index == 1
     assert window.label_manager.resets == 0
     assert window.base_scale_factor == 0.5
     assert [frame.shape[:2] for frame in window.base_images] == [(4, 4)] * 3
@@ -632,6 +636,7 @@ def test_roi_startup_rejects_stale_results(qapp, monkeypatch, changed):
         raw_images=original, image_filenames=['first.tif', 'second.tif'],
         source_revision=0, roi_aligned_images=[], roi_mode_active=False,
         use_gpu=False,
+        auto_defect_repair=False,
         reg_downscale_width=1024, thread_count=1, resource_preference='balanced',
         result_slider=QSlider(), result_control_bar=QWidget(),
         btn_preview_roi=QPushButton(), label_manager=SimpleNamespace(
