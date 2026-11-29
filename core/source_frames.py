@@ -388,6 +388,61 @@ def _file_generation(stream):
     return stat.st_size, stat.st_mtime_ns, stat.st_dev, stat.st_ino, change
 
 
+_change_time_volumes = {}
+_change_time_lock = threading.Lock()
+
+
+def _windows_change_time_trusted(path):
+    """Whether ``path`` is on a fixed NTFS volume.
+
+    Only there can a file's change time not be set back: every rewrite,
+    replacement or timestamp reset moves it. Other volumes answer False.
+    """
+    root = os.path.splitdrive(os.path.abspath(path))[0] + os.sep
+    with _change_time_lock:
+        trusted = _change_time_volumes.get(root)
+    if trusted is None:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.GetDriveTypeW.argtypes = (wintypes.LPCWSTR,)
+        kernel32.GetDriveTypeW.restype = wintypes.UINT
+        kernel32.GetVolumeInformationW.argtypes = (
+            wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD)
+        kernel32.GetVolumeInformationW.restype = wintypes.BOOL
+        name = ctypes.create_unicode_buffer(26)
+        try:
+            trusted = bool(
+                kernel32.GetDriveTypeW(root) == 3      # DRIVE_FIXED
+                and kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 26)
+                and name.value.strip().upper() == 'NTFS')
+        except OSError:
+            trusted = False
+        with _change_time_lock:
+            _change_time_volumes[root] = trusted
+    return trusted
+
+
+def _file_generation_at(path):
+    """``_file_generation`` of the file at ``path``, or None when it cannot be told.
+
+    A remembered content digest may be reused only while this value is
+    unchanged: a rewrite or timestamp reset moves the change time, and a
+    replacement also moves the identity. Platforms and volumes without a
+    dependable change time answer None, so callers verify the bytes again.
+    """
+    if os.name == 'nt' and not _windows_change_time_trusted(path):
+        return None
+    try:
+        with open(path, 'rb') as stream:
+            return _file_generation(stream)
+    except OSError:
+        return None
+
+
 def _small(image, edge=PREVIEW_EDGE):
     h, w = image.shape[:2]
     factor = min(1.0, edge / max(h, w))

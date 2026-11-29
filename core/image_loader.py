@@ -396,6 +396,71 @@ def validate_tiff_page(path, page):
     return True
 
 
+def _decode_strips_parallel(page, maxworkers):
+    """Decode a page's contiguous lossless strips in parallel, exactly as tifffile would.
+
+    tifffile schedules every strip as one pool task, which costs more than a
+    short strip decodes. Fewer tasks that each own a run of strips keep the
+    imagecodecs decoders busy instead. Returns None for anything this does not
+    cover, leaving the page to tifffile.
+    """
+    try:
+        return _decode_strip_runs(page, maxworkers)
+    except Exception:
+        # Anything unexpected, including a damaged strip, belongs to the
+        # reference decoders, which decide what the caller is told.
+        return None
+
+
+def _decode_strip_runs(page, maxworkers):
+    from concurrent.futures import ThreadPoolExecutor
+    import tifffile
+
+    predictor = int(page.predictor)
+    dtype = page.dtype
+    if predictor not in (1, 2) or dtype not in (np.uint8, np.uint16):
+        return None
+    try:
+        decompress = tifffile.TIFF.DECOMPRESSORS[int(page.compression)]
+        unpredict = None if predictor == 1 else tifffile.TIFF.UNPREDICTORS[predictor]
+    except (KeyError, ImportError, NotImplementedError):
+        return None
+    rows, width, samples = int(page.imagelength), int(page.imagewidth), int(page.samplesperpixel)
+    per_strip = int(page.rowsperstrip)
+    strips = len(page.dataoffsets)
+    workers = max(1, min(int(maxworkers or 1), strips, os.cpu_count() or 1))
+    if workers < 2:
+        return None
+    handle = page.parent.filehandle
+    segments = [data for data, _ in handle.read_segments(
+        page.dataoffsets, page.databytecounts, lock=handle.lock, flat=True)]
+    image = np.empty((rows, width, samples), dtype)
+    stored = dtype.newbyteorder(page.parent.byteorder)
+    itemsize = dtype.itemsize
+
+    def decode(first, last):
+        top = first * per_strip
+        block = image[top:min(rows, last * per_strip)]
+        flat = block.reshape(-1)
+        for index in range(first, last):
+            count = min(per_strip, rows - index * per_strip) * width * samples
+            decoded = np.frombuffer(decompress(segments[index], out=count * itemsize), stored)
+            if decoded.size < count:
+                raise ValueError(f'strip {index} is shorter than its rows')
+            flat[:count] = decoded[:count]
+            flat = flat[count:]
+        if unpredict is not None:
+            # Horizontal differencing is independent per row, so one run of
+            # strips is undone exactly as each strip would be on its own.
+            unpredict(block, axis=-2, out=block)
+
+    step = -(-strips // workers)
+    starts = range(0, strips, step)
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(decode, starts, (min(start + step, strips) for start in starts)))
+    return image.reshape(rows, width) if samples == 1 else image
+
+
 def _decode_compressed_tiff_page(tif, page, maxworkers):
     """Decode complete, lossless grayscale or RGB strips with bounded workers."""
     photometric = int(page.photometric)
@@ -422,7 +487,9 @@ def _decode_compressed_tiff_page(tif, page, maxworkers):
         maxworkers = min(_MAX_DECODE_WORKERS, physical_core_count())
 
     try:
-        image = page.asarray(maxworkers=maxworkers)
+        image = _decode_strips_parallel(page, maxworkers)
+        if image is None:
+            image = page.asarray(maxworkers=maxworkers)
     except (KeyError, ImportError, OSError, RuntimeError, ValueError):
         return None
     shape = (rows, width, 3) if channels == 3 else (rows, width)

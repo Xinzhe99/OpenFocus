@@ -176,6 +176,58 @@ def test_file_backed_alignment_rejects_changed_pixels_with_same_stamp(tmp_path):
             openfocus_alignment.apply_alignment_region(source, transform, 128, 128, 16, 16)
 
 
+@pytest.mark.parametrize('replace_file', [False, True])
+def test_scope_remembers_an_unchanged_source_digest_and_rejects_same_stamp_changes(
+        tmp_path, monkeypatch, replace_file):
+    from core import frame_resolution_cache, source_frames
+
+    path = tmp_path / 'source.bmp'
+    pixels = np.random.default_rng(7).integers(0, 256, (512, 512, 3), dtype=np.uint8)
+    assert cv2.imwrite(str(path), pixels)
+    source = scan_source(str(path), header_only=True)[0]
+    if source_frames._file_generation_at(source.path) is None:
+        pytest.skip('requires a file identity with a change time')
+    hashes = []
+    real_digest = openfocus_alignment._file_digest
+
+    def counted(target, should_cancel):
+        hashes.append(target)
+        return real_digest(target, should_cancel)
+
+    monkeypatch.setattr(openfocus_alignment, '_file_digest', counted)
+    with frame_resolution_cache.render_scope([source]):
+        # A one-frame stack keeps the identity transform, so each region
+        # request is a crop that only has to validate its source.
+        transform = openfocus_alignment.estimate_alignment_plan([source]).transforms[0]
+        assert transform.source.digest_kind == 'file' and len(hashes) == 1
+        for left, top in ((128, 128), (64, 64), (300, 200)):
+            region = openfocus_alignment.apply_alignment_region(
+                source, transform, left, top, 16, 16)
+            np.testing.assert_array_equal(region, pixels[top:top + 16, left:left + 16])
+        assert len(hashes) == 1
+
+        # A change that preserves size and write time moves the file's
+        # generation, so the bytes are hashed again and the change is caught.
+        stamp = os.stat(path)
+        modified = pixels.copy()
+        modified[0, 0] ^= 255
+        if replace_file:
+            replacement = tmp_path / 'replacement.bmp'
+            assert cv2.imwrite(str(replacement), modified)
+            os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            os.replace(replacement, path)
+        else:
+            assert cv2.imwrite(str(path), modified)
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert (os.stat(path).st_size, os.stat(path).st_mtime_ns) == source.fingerprint
+        with pytest.raises(ValueError, match='Alignment source pixels changed'):
+            openfocus_alignment.apply_alignment_region(source, transform, 128, 128, 16, 16)
+        assert len(hashes) == 2
+    with pytest.raises(ValueError, match='Alignment source pixels changed'):
+        openfocus_alignment.apply_alignment_region(source, transform, 128, 128, 16, 16)
+    assert len(hashes) == 3
+
+
 def test_perspective_gpu_vram_ttl_refreshes_before_fallback(monkeypatch):
     from core import _perspective_gpu
 

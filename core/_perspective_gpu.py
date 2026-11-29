@@ -158,8 +158,14 @@ def _weights():
     return table
 
 
-def _warp_geometry(matrix, x0, y0, width, height):
-    inverse = cv2.invert(np.asarray(matrix, dtype=np.float64).reshape(3, 3))
+def _warp_geometry(matrix, x0, y0, width, height, *, inverse_map=False):
+    """The inverse map and its quantization tolerance, or None when unusable.
+
+    ``inverse_map`` takes ``matrix`` as the map OpenCV's ``WARP_INVERSE_MAP``
+    consumes instead of inverting a forward matrix.
+    """
+    matrix = np.asarray(matrix, dtype=np.float64).reshape(3, 3)
+    inverse = (True, matrix) if inverse_map else cv2.invert(matrix)
     if not inverse[0] or not np.isfinite(inverse[1]).all():
         return None
     corners = np.array(((x0, y0, 1), (x0 + width - 1, y0, 1),
@@ -256,11 +262,13 @@ def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, sho
         result[y - y0, left - x0:right - x0] = row[0, left - x:right - x]
 
 
-def _self_check(cl, device, program):
+def _self_check(cl, device, program, *, inverse_map=False):
     """Prove the active interpolation paths, or raise.
 
     Covers borders, bands, phases, channel counts, reversed storage and
     destination regions. The host repair is proved on block edges too.
+    ``inverse_map`` proves the entry that receives OpenCV's inverse map as is:
+    it selects no other kernel, so one colour layout per sample type suffices.
     """
     rng = np.random.default_rng(4916)
     dsize = (417, 293)
@@ -269,19 +277,24 @@ def _self_check(cl, device, program):
     columns = (0, block - 1, block, 150, 151, 383, 416)
     probe = ExactPerspectiveGpu()
     probe._cl, probe._device = cl, device
+    layouts = (((3, False),) if inverse_map else
+               ((1, False), (3, False), (3, True), (4, False)))
     try:
         for dtype, high in ((np.uint8, 256), (np.uint16, 65536)):
-            for channels, reverse in ((1, False), (3, False), (3, True), (4, False)):
+            for channels, reverse in layouts:
                 shape = (317, 461) if channels == 1 else (317, 461, channels)
                 sample = rng.integers(0, high, shape, dtype)
                 logical = np.ascontiguousarray(sample[..., ::-1]) if reverse else sample
                 for matrix in _CHECK_MATRICES:
-                    geometry = _warp_geometry(matrix, 0, 0, *dsize)
+                    # Inverse-map mode receives these matrices' inverses directly.
+                    entry = cv2.invert(matrix)[1] if inverse_map else matrix
+                    geometry = _warp_geometry(entry, 0, 0, *dsize, inverse_map=inverse_map)
                     if geometry is None:
                         raise RuntimeError('OpenCL Lanczos4 self-check geometry was declined')
                     inverse, tolerance = geometry
-                    expected = cv2.warpPerspective(logical, matrix, dsize,
-                                                   flags=cv2.INTER_LANCZOS4)
+                    expected = cv2.warpPerspective(
+                        logical, entry, dsize,
+                        flags=cv2.INTER_LANCZOS4 | (cv2.WARP_INVERSE_MAP if inverse_map else 0))
                     for rect in rects:
                         x0, y0, width, height = rect
                         wanted = expected[y0:y0 + height, x0:x0 + width]
@@ -298,32 +311,49 @@ def _self_check(cl, device, program):
         probe.close()
 
 
-def _verified_program(cl, device):
-    global _program
+_inverse_verified = None
+
+
+def _verified_program(cl, device, *, inverse_map=False):
+    """Build and prove the program once per device; prove the inverse-map entry on first use."""
+    global _program, _inverse_verified
     from fusion_methods._openfocus_gpu import _build_cached_program, _get_shared_context
 
     context = _get_shared_context(cl, device)
     key = _device_cache_key(device)
     if _program is not None and _program[0] == key and _program[1][0] is context:
-        return _program[1]
-    queue = cl.CommandQueue(context, device=device)
-    program = _build_cached_program(
-        cl, device, context, _SOURCE, options=[f'-DREPAIR_LIMIT={_REPAIR_LIMIT}'],
-    )
-    kernels = {(2 if pixel == 'ushort' else 1, channels, reverse): cl.Kernel(program, name)
-               for name, pixel, _, _, channels, reverse in _VARIANTS}
-    flags = cl.mem_flags
-    weights = (cl.Buffer(context, flags.READ_ONLY | flags.COPY_HOST_PTR, hostbuf=_coefficients()),
-               cl.Buffer(context, flags.READ_ONLY | flags.COPY_HOST_PTR, hostbuf=_weights()))
-    built = (context, queue, kernels, *weights)
-    try:
-        _self_check(cl, device, built)
-        queue.finish()
-    except Exception:
-        for table in weights:
-            table.release()
-        raise
-    _program = (key, built)
+        built = _program[1]
+    else:
+        queue = cl.CommandQueue(context, device=device)
+        program = _build_cached_program(
+            cl, device, context, _SOURCE, options=[f'-DREPAIR_LIMIT={_REPAIR_LIMIT}'],
+        )
+        kernels = {(2 if pixel == 'ushort' else 1, channels, reverse): cl.Kernel(program, name)
+                   for name, pixel, _, _, channels, reverse in _VARIANTS}
+        flags = cl.mem_flags
+        copy_host = flags.READ_ONLY | flags.COPY_HOST_PTR
+        weights = (cl.Buffer(context, copy_host, hostbuf=_coefficients()),
+                   cl.Buffer(context, copy_host, hostbuf=_weights()))
+        built = (context, queue, kernels, *weights)
+        try:
+            _self_check(cl, device, built)
+            queue.finish()
+        except Exception:
+            for table in weights:
+                table.release()
+            raise
+        _program = (key, built)
+        _inverse_verified = None
+    if inverse_map and _inverse_verified is not built:
+        if _inverse_verified is False:
+            raise RuntimeError('OpenCL Lanczos4 inverse-map self-check differed from OpenCV')
+        try:
+            _self_check(cl, device, built, inverse_map=True)
+            built[1].finish()
+        except Exception:
+            _inverse_verified = False
+            raise
+        _inverse_verified = built
     return built
 
 
@@ -392,12 +422,14 @@ class ExactPerspectiveGpu:
             self._cpu_by_method[method] += 1
 
     def warp(self, image, matrix, dsize, should_cancel, *, bgr_rev=False, region=None, method='',
-             destination=None):
+             destination=None, inverse_map=False):
         """Return exact pixels when the device, layout and geometry are admitted.
 
         ``bgr_rev`` reads a contiguous RGB frame as its reversed BGR view.
         ``region`` selects a rectangle of the full-frame warp.
         ``destination`` optionally receives the output directly (avoiding a full-frame allocation).
+        ``inverse_map`` passes ``matrix`` as the map OpenCV's ``WARP_INVERSE_MAP`` consumes
+        instead of a forward matrix to invert.
         """
         global _program
         from core.registration import RegistrationCancelled, _check_cancel
@@ -420,7 +452,7 @@ class ExactPerspectiveGpu:
                     or not destination.flags.writeable
                     or not destination.flags.c_contiguous):
                 return None
-        geometry = _warp_geometry(matrix, x0, y0, rw, rh)
+        geometry = _warp_geometry(matrix, x0, y0, rw, rh, inverse_map=inverse_map)
         if geometry is None:
             return None
         inverse, tolerance = geometry
@@ -441,7 +473,8 @@ class ExactPerspectiveGpu:
                     return None
                 if cv2.ipp.useIPP_NotExact() or self._round_mode() != 0:
                     return None
-                program = _verified_program(self._cl, self._device)
+                program = (_verified_program(self._cl, self._device, inverse_map=True)
+                           if inverse_map else _verified_program(self._cl, self._device))
                 queue = program[1]
                 result = self._dispatch(program, image, inverse, tolerance, bgr_rev,
                                         (x0, y0, rw, rh), (width, height), should_cancel,
