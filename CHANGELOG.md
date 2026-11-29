@@ -5,121 +5,54 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-29
+
 ### Added
+- Integrate StackMFF V4 Flash neural focus stacking and depth estimation (`stackmffv4`, marked experimental while legacy V1-V3 remain selectable via Settings -> Advanced Settings -> Enable legacy features), with bundled V4 weights in desktop and release packages.
+- Add standalone interactive HTML5 WebGL 3D depth viewer export and upgrade the HTML5 focus-stack animation viewer with a desktop-parity magnifier loupe and offline 12-language UI switcher.
+- Add Linear DNG export support in Batch Processing and Watch Folders, and add PSB v2 (64-bit) alongside bounded-memory per-frame progress for large layered PSD exports.
+- Upgrade the Result panel zoom bar with 1:1 actual-pixels toggle, Fit-to-Window button, continuous logarithmic zoom slider, and clickable actual-pixel readout across themes and locales.
+- Introduce a compact right-hand control panel, refreshed Retouch layout with faster sharpness map estimation, FolderImportDialog image/subfolder counts, and full interactive context help (`H` / help beacon) across desktop dialogs.
+- Graduate DCT, DTCWT, Guided Filter, and GFG-FGF out of experimental gating, add OpenFocusAlign parameter parity with optimized region warping, and enable render completion sound by default.
+- Avoid blocking modals on mixed-size stack loads in headless/control-channel mode and enable Adopt Output in Method Comparison when reusing compatible workspace full-frame outputs.
+- Add an interactive desktop tour from the welcome dialog and Help menu.
+  Follow the highlighted controls to browse source frames, choose methods,
+  render, and compare the result.
+- Add Gallery Hub, Account Center, and Honor Card dialogs in all supported
+  languages. Preserve public camera and exposure metadata in Gallery uploads.
+- Display Gallery comment and danmaku translations when the Gallery service
+  supplies them. Choose automatic, original, or same-language danmaku.
+- Open Gallery and Account Center from the main window. Browse bundled
+  showcase images when the Gallery service is unavailable, and finish active
+  Gallery publishing before the application closes.
+- Open the Gallery showcase in a standalone window during fusion, with
+  progress and a return button that preserves the workspace's live preview.
+- Download smaller desktop updates for matching installations on Windows,
+  Apple Silicon macOS, and Linux x86-64. Publish a patch helper for the
+  official 2.0.0 desktop builds when the patch is smaller than the full package.
+- Offer PyTorch CUDA on supported NVIDIA Linux systems and PyTorch MPS on
+  Apple Silicon. The optional packs use the same installer and verify all
+  three StackMFF models before activation.
+- Use single-scale inference by default in StackMFF V3. Select dual-scale
+  inference in fusion, batch, method comparison, and depth settings, or
+  with the command-line inference scale option.
+- Add tiled text watermarks to command-line exports and recipes. Open the
+  Watermark and Batch Image Converter dialogs through desktop control.
+- Show live grayscale focus layers while OpenFocus A, B, and C render. The
+  selected source row follows the frame in processing order, and OpenFocus B
+  keeps the focus map readable during layer blending.
+- Report registration and fusion devices separately in result details. Show
+  ECC resize acceleration and where reused registration came from.
+- Sign in from the desktop app through your browser, including when the
+  browser is signed out of OpenFocus. The app also offers direct email sign-in
+  while the browser is open.
+- Verify desktop email sign-in in your browser, then confirm the email link on
+  your phone or computer to sign in automatically on the desktop.
 - Show the embedded camera preview for Olympus/OM System ORF and Canon CR3
   files in thumbnails, Retouch navigation, compare and other preview views.
   The preview is located by reading a few bounds-checked header fields, so
   the sensor is not decoded. Before, every ORF showed a placeholder until a
   reduced sensor decode (about 0.6 s per 20 MP frame) ran.
-
-### Fixed
-- Relax the ECC scale limit during desktop fusion when a larger transform has
-  strong correlation and enough overlap. If ECC cannot use a transform, keep
-  the frame and finish fusion with the previous transform. The output details
-  identify the fallback.
-- Keep a finished progress dialog from reappearing four seconds later during
-  an output drag, where it blocked all input and could not be closed.
-- Ignore results dragged from the output list and dropped back on the main
-  window instead of starting an import while the drag is still running.
-- Show work whose size is not known yet as a still, empty progress bar. Qt's
-  busy animation, used before by Auto background, stack loading, the render
-  status bar, exports and other waits, drew a block that scrolled and wrapped
-  around the bar and jumped about while a worker kept the window busy.
-- The Save dialog no longer keeps Layered TIFF as its default format after a
-  layered save fails or is cancelled: Layered TIFF becomes the default only when
-  a layered export succeeds, and plain TIFF is remembered otherwise.
-- When a stack is too large for layered TIFF export, the error now explains what
-  a layered TIFF holds, why it needs several times the image's size in memory,
-  the estimated and allowed amounts, and suggests plain TIFF or Layered PSD / PSB
-  instead of only reporting that the memory budget was exceeded.
-- Auto background no longer flickers when the mouse moves over its dialog in
-  the first seconds of a run. **Replace background** shrank the dialog to the
-  progress card while the worker was starting and keeping the window busy; a
-  window manager that keeps a floating window's size (Hyprland) then showed
-  stale frames of both layouts until the window caught up. The dialog now keeps
-  its size, with the progress card at the top.
-- Write the messages of twelve processing modules to the session log. They
-  used loggers outside the `openfocus` namespace, whose file handler does not
-  pass records on, so OpenFocus B's GPU fallback warnings and full-GPU-depth
-  decisions, the ECC GPU resize device, OpenCL Lanczos4 warp diagnostics,
-  source preview and temporary-directory warnings, background fill and RAW
-  develop diagnostics never reached the log or a report bundle. Closing the
-  session log now also restores the logger's propagation, so embedding and
-  test handlers receive these records again.
-- Show the current Japanese and Spanish translation of the comparison
-  "Stopping…" status. Their locale tables listed the key twice, and the older
-  wording won. Other keys listed twice in one locale table were removed as
-  well, and a test now rejects a key listed twice.
-- Render only the part of an ROI that lies on the image when the selection
-  starts left of or above it. The origin was clamped but the width and height
-  kept, so the render, the pasted region and the provenance covered pixels
-  outside the selection. A selection entirely outside the image now starts
-  no render and says so in the status bar.
-- Stop a leftover update-restore marker from restoring a later session. An
-  update with an empty workspace no longer leaves a marker, and a marker
-  whose snapshot is gone is removed at startup instead of waiting for the
-  next session's snapshot.
-- Restore the stack folder when undo crosses a stack load, so exports and
-  folder-based names use the restored stack's folder.
-- Keep the displayed frame after applying a flat field instead of jumping
-  to the first frame (or to the frame last restored by undo).
-- Reopen the load-scale dialog at a remembered 29%, 57% or 58% instead of
-  one percent lower.
-- Decode camera-linear RAW files with an odd sensor width or height at full
-  resolution when they are loaded at half scale or less. The incomplete
-  colour block on the odd edge tinted the last row or column. Even-sized
-  sensors decode as before.
-- Honor grayscale PNG transparency keys at every supported bit depth in
-  previews and renders.
-- Reject non-opaque grayscale TIFF alpha and retain 16-bit grayscale samples
-  when the page is opaque, including separate planes and partial edge tiles.
-- Use the default tile size when a project, or a value saved in the
-  preferences, sets a tile smaller than the 64-pixel minimum, and reject such
-  a template. A 0- or 1-pixel tile split each frame into millions of tiles,
-  and opening the project saved the value for later sessions.
-- Report a project file that is not valid UTF-8 as unreadable instead of
-  raising an unhandled error from File > Open.
-- Resolve portable project source folders from the project directory. Save new
-  video references as absolute paths and preserve the working-directory path
-  used by older OpenFocus video projects.
-- Refuse to save a project over one of the stack's source images.
-- Give saved images, projects, templates, recipes and other files OpenFocus
-  writes through a temporary file the permissions a direct write would give
-  them. An overwritten file keeps its permissions, and a new file follows
-  the destination directory's default access policy and the system umask.
-  Crash-recovery snapshots, account data, feedback packages and caches stay
-  readable by the owner only.
-- Flush saved projects, templates and recipes to disk before they replace the
-  previous file, so a power loss cannot leave an empty or partial file in its
-  place. The crash-recovery snapshot is not synced, to keep the window
-  responsive after loads and renders.
-- Refuse a batch whose fused result already exists among its input frames,
-  for example after an earlier run with "Same folder" output, instead of
-  fusing the earlier result into the new one as an extra frame. A result one
-  folder of a run writes into another source folder is no longer loaded as a
-  frame of that folder.
-- Preserve each aligned frame's own EXIF, including pages of a split TIFF
-  stack. The desktop Strip EXIF setting applies to fused and aligned exports.
-- Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
-  single-stack output already does.
-- Auto background no longer blurs out-of-focus foreground in front of the
-  subject (moss or leaves between the lens and the subject). When the source
-  files' EXIF focus steps identify both focus endpoints, that direction
-  replaces the one guessed from the pixels, which a large foreground could turn
-  around: the soft preset then took the far-focus frame and hazed the
-  foreground, and the sharp preset took the nearest frame. Regions in front of
-  the focus range now stay as stacked and, once they are a sizeable share of
-  the background, no longer count toward choosing the soft frame. Retouch
-  checkpoints record the direction used so a replay does not depend on the
-  source files. Foreground protection works on small results and ignores
-  alignment padding. Clean mode feathers its correction at the same edge
-  where the replacement blends into the preserved foreground.
-- Auto background keeps small smooth patches in that near foreground as
-  stacked when they reach the frame edge or the subject, such as a blurred
-  leaf at the bottom of the frame. Only fully enclosed patches were kept
-  before, so the background frame showed in the others as smoothed blotches.
-  Patches under 1 % of the image that border the near foreground are kept;
-  the open background behind the subject is replaced as before.
 
 ### Changed
 - Fuse each tile of a CPU tiled render once. When the image size made the
@@ -163,52 +96,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   setting. Camera-linear RAW development uses less temporary memory, and
   full-resolution Retouch development can process strips in parallel within
   the available memory budget.
-
-## [2.1.0] - 2026-11-28
-
-### Added
-- Integrate StackMFF V4 Flash neural focus stacking and depth estimation (`stackmffv4`, marked experimental while legacy V1-V3 remain selectable via Settings -> Advanced Settings -> Enable legacy features), with bundled V4 weights in desktop and release packages.
-- Add standalone interactive HTML5 WebGL 3D depth viewer export and upgrade the HTML5 focus-stack animation viewer with a desktop-parity magnifier loupe and offline 12-language UI switcher.
-- Add Linear DNG export support in Batch Processing and Watch Folders, and add PSB v2 (64-bit) alongside bounded-memory per-frame progress for large layered PSD exports.
-- Upgrade the Result panel zoom bar with 1:1 actual-pixels toggle, Fit-to-Window button, continuous logarithmic zoom slider, and clickable actual-pixel readout across themes and locales.
-- Introduce a compact right-hand control panel, refreshed Retouch layout with faster sharpness map estimation, FolderImportDialog image/subfolder counts, and full interactive context help (`H` / help beacon) across desktop dialogs.
-- Graduate DCT, DTCWT, Guided Filter, and GFG-FGF out of experimental gating, add OpenFocusAlign parameter parity with optimized region warping, and enable render completion sound by default.
-- Avoid blocking modals on mixed-size stack loads in headless/control-channel mode and enable Adopt Output in Method Comparison when reusing compatible workspace full-frame outputs.
-- Add an interactive desktop tour from the welcome dialog and Help menu.
-  Follow the highlighted controls to browse source frames, choose methods,
-  render, and compare the result.
-- Add Gallery Hub, Account Center, and Honor Card dialogs in all supported
-  languages. Preserve public camera and exposure metadata in Gallery uploads.
-- Display Gallery comment and danmaku translations when the Gallery service
-  supplies them. Choose automatic, original, or same-language danmaku.
-- Open Gallery and Account Center from the main window. Browse bundled
-  showcase images when the Gallery service is unavailable, and finish active
-  Gallery publishing before the application closes.
-- Open the Gallery showcase in a standalone window during fusion, with
-  progress and a return button that preserves the workspace's live preview.
-- Download smaller desktop updates for matching installations on Windows,
-  Apple Silicon macOS, and Linux x86-64. Publish a patch helper for the
-  official 2.0.0 desktop builds when the patch is smaller than the full package.
-- Offer PyTorch CUDA on supported NVIDIA Linux systems and PyTorch MPS on
-  Apple Silicon. The optional packs use the same installer and verify all
-  three StackMFF models before activation.
-- Use single-scale inference by default in StackMFF V3. Select dual-scale
-  inference in fusion, batch, method comparison, and depth settings, or
-  with the command-line inference scale option.
-- Add tiled text watermarks to command-line exports and recipes. Open the
-  Watermark and Batch Image Converter dialogs through desktop control.
-- Show live grayscale focus layers while OpenFocus A, B, and C render. The
-  selected source row follows the frame in processing order, and OpenFocus B
-  keeps the focus map readable during layer blending.
-- Report registration and fusion devices separately in result details. Show
-  ECC resize acceleration and where reused registration came from.
-- Sign in from the desktop app through your browser, including when the
-  browser is signed out of OpenFocus. The app also offers direct email sign-in
-  while the browser is open.
-- Verify desktop email sign-in in your browser, then confirm the email link on
-  your phone or computer to sign in automatically on the desktop.
-
-### Changed
 - Start renders and tiles sooner on macOS: OpenFocus remembers which volumes
   are internal until a volume is mounted or unmounted, and no longer asks
   the system before every scratch choice.
@@ -450,6 +337,113 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   control sockets up to the platform path limit.
 
 ### Fixed
+- Relax the ECC scale limit during desktop fusion when a larger transform has
+  strong correlation and enough overlap. If ECC cannot use a transform, keep
+  the frame and finish fusion with the previous transform. The output details
+  identify the fallback.
+- Keep a finished progress dialog from reappearing four seconds later during
+  an output drag, where it blocked all input and could not be closed.
+- Ignore results dragged from the output list and dropped back on the main
+  window instead of starting an import while the drag is still running.
+- Show work whose size is not known yet as a still, empty progress bar. Qt's
+  busy animation, used before by Auto background, stack loading, the render
+  status bar, exports and other waits, drew a block that scrolled and wrapped
+  around the bar and jumped about while a worker kept the window busy.
+- The Save dialog no longer keeps Layered TIFF as its default format after a
+  layered save fails or is cancelled: Layered TIFF becomes the default only when
+  a layered export succeeds, and plain TIFF is remembered otherwise.
+- When a stack is too large for layered TIFF export, the error now explains what
+  a layered TIFF holds, why it needs several times the image's size in memory,
+  the estimated and allowed amounts, and suggests plain TIFF or Layered PSD / PSB
+  instead of only reporting that the memory budget was exceeded.
+- Auto background no longer flickers when the mouse moves over its dialog in
+  the first seconds of a run. **Replace background** shrank the dialog to the
+  progress card while the worker was starting and keeping the window busy; a
+  window manager that keeps a floating window's size (Hyprland) then showed
+  stale frames of both layouts until the window caught up. The dialog now keeps
+  its size, with the progress card at the top.
+- Write the messages of twelve processing modules to the session log. They
+  used loggers outside the `openfocus` namespace, whose file handler does not
+  pass records on, so OpenFocus B's GPU fallback warnings and full-GPU-depth
+  decisions, the ECC GPU resize device, OpenCL Lanczos4 warp diagnostics,
+  source preview and temporary-directory warnings, background fill and RAW
+  develop diagnostics never reached the log or a report bundle. Closing the
+  session log now also restores the logger's propagation, so embedding and
+  test handlers receive these records again.
+- Show the current Japanese and Spanish translation of the comparison
+  "Stopping…" status. Their locale tables listed the key twice, and the older
+  wording won. Other keys listed twice in one locale table were removed as
+  well, and a test now rejects a key listed twice.
+- Render only the part of an ROI that lies on the image when the selection
+  starts left of or above it. The origin was clamped but the width and height
+  kept, so the render, the pasted region and the provenance covered pixels
+  outside the selection. A selection entirely outside the image now starts
+  no render and says so in the status bar.
+- Stop a leftover update-restore marker from restoring a later session. An
+  update with an empty workspace no longer leaves a marker, and a marker
+  whose snapshot is gone is removed at startup instead of waiting for the
+  next session's snapshot.
+- Restore the stack folder when undo crosses a stack load, so exports and
+  folder-based names use the restored stack's folder.
+- Keep the displayed frame after applying a flat field instead of jumping
+  to the first frame (or to the frame last restored by undo).
+- Reopen the load-scale dialog at a remembered 29%, 57% or 58% instead of
+  one percent lower.
+- Decode camera-linear RAW files with an odd sensor width or height at full
+  resolution when they are loaded at half scale or less. The incomplete
+  colour block on the odd edge tinted the last row or column. Even-sized
+  sensors decode as before.
+- Honor grayscale PNG transparency keys at every supported bit depth in
+  previews and renders.
+- Reject non-opaque grayscale TIFF alpha and retain 16-bit grayscale samples
+  when the page is opaque, including separate planes and partial edge tiles.
+- Use the default tile size when a project, or a value saved in the
+  preferences, sets a tile smaller than the 64-pixel minimum, and reject such
+  a template. A 0- or 1-pixel tile split each frame into millions of tiles,
+  and opening the project saved the value for later sessions.
+- Report a project file that is not valid UTF-8 as unreadable instead of
+  raising an unhandled error from File > Open.
+- Resolve portable project source folders from the project directory. Save new
+  video references as absolute paths and preserve the working-directory path
+  used by older OpenFocus video projects.
+- Refuse to save a project over one of the stack's source images.
+- Give saved images, projects, templates, recipes and other files OpenFocus
+  writes through a temporary file the permissions a direct write would give
+  them. An overwritten file keeps its permissions, and a new file follows
+  the destination directory's default access policy and the system umask.
+  Crash-recovery snapshots, account data, feedback packages and caches stay
+  readable by the owner only.
+- Flush saved projects, templates and recipes to disk before they replace the
+  previous file, so a power loss cannot leave an empty or partial file in its
+  place. The crash-recovery snapshot is not synced, to keep the window
+  responsive after loads and renders.
+- Refuse a batch whose fused result already exists among its input frames,
+  for example after an earlier run with "Same folder" output, instead of
+  fusing the earlier result into the new one as an extra frame. A result one
+  folder of a run writes into another source folder is no longer loaded as a
+  frame of that folder.
+- Preserve each aligned frame's own EXIF, including pages of a split TIFF
+  stack. The desktop Strip EXIF setting applies to fused and aligned exports.
+- Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
+  single-stack output already does.
+- Auto background no longer blurs out-of-focus foreground in front of the
+  subject (moss or leaves between the lens and the subject). When the source
+  files' EXIF focus steps identify both focus endpoints, that direction
+  replaces the one guessed from the pixels, which a large foreground could turn
+  around: the soft preset then took the far-focus frame and hazed the
+  foreground, and the sharp preset took the nearest frame. Regions in front of
+  the focus range now stay as stacked and, once they are a sizeable share of
+  the background, no longer count toward choosing the soft frame. Retouch
+  checkpoints record the direction used so a replay does not depend on the
+  source files. Foreground protection works on small results and ignores
+  alignment padding. Clean mode feathers its correction at the same edge
+  where the replacement blends into the preserved foreground.
+- Auto background keeps small smooth patches in that near foreground as
+  stacked when they reach the frame edge or the subject, such as a blurred
+  leaf at the bottom of the frame. Only fully enclosed patches were kept
+  before, so the background frame showed in the others as smoothed blotches.
+  Patches under 1 % of the image that border the near foreground are kept;
+  the open background behind the subject is replaced as before.
 - Match scalar and AVX2 rounding in OpenFocus A background accumulation.
 - Initialize OpenFocus A's first selection band safely when no background
   accumulator is present.
