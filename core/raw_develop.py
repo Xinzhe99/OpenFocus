@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
-import logging
 import math
 import os
 import shutil
@@ -22,7 +21,9 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 import cv2
 import numpy as np
 
-logger = logging.getLogger(__name__)
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 WB_MODES: tuple[str, ...] = ("camera", "auto", "daylight", "custom")
 HIGHLIGHT_MODES: tuple[str, ...] = ("clip", "unclip", "blend", "rebuild")
