@@ -357,6 +357,28 @@ def _verified_program(cl, device, *, inverse_map=False):
     return built
 
 
+def warm_programs():
+    """Build and prove both warp programs before a render needs them.
+
+    Nothing is warped. A device that declines leaves the decision to the
+    first warp, which then uses the CPU as before. Returns whether the
+    programs are ready.
+    """
+    backend = ExactPerspectiveGpu()
+    with _queue_lock:
+        try:
+            if (backend._initialize() and backend._round_mode() == 0
+                    and not cv2.ipp.useIPP_NotExact()):
+                _verified_program(backend._cl, backend._device)
+                _verified_program(backend._cl, backend._device, inverse_map=True)
+                return True
+        except Exception as exc:
+            _log.info('Deferred Lanczos4 warp waits for its first use: %s', exc)
+        finally:
+            backend.close()
+    return False
+
+
 class ExactPerspectiveGpu:
     """One scope's device buffers and dispatch counts."""
 

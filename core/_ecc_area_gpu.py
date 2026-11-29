@@ -121,15 +121,21 @@ BLOCK(block16_bgr_rev, ushort, convert_ushort_sat_rte, 1)
 '''
 
 
+# Windows x64 wheels whose generic CPU paths were audited against the exact
+# OpenCL kernels. Desktop releases resolve 4.11.0 with NumPy 1.x.
+_AUDITED_OPENCV = ('4.11.0', '5.0.0')
+
+
 def _cpu_contract():
     """Admit only the audited generic CPU path and its rounding semantics."""
-    if sys.platform != 'win32' or cv2.__version__ != '5.0.0':
+    version = cv2.__version__
+    if sys.platform != 'win32' or version not in _AUDITED_OPENCV:
         return False
     fields = dict(line.strip().split(':', 1) for line in cv2.getBuildInformation().splitlines()
                   if ':' in line)
     fields = {key: value.strip() for key, value in fields.items()}
     flags = fields.get('C++ flags (Release)', '').lower().split()
-    return (fields.get('Version control') == '5.0.0'
+    return (fields.get('Version control') == version
             and fields.get('Host', '').endswith('AMD64')
             and fields.get('Baseline') == 'SSE SSE2 SSE3'
             and '/cl.exe ' in fields.get('C++ Compiler', '').lower()

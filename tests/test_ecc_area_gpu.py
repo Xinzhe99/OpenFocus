@@ -1,4 +1,5 @@
 """ECC resize numerical contract, device admission and optional hardware parity."""
+import sys
 from types import SimpleNamespace
 
 import cv2
@@ -17,6 +18,51 @@ def test_area_table_preserves_opencv_small_edge_cutoff():
     np.testing.assert_array_equal(table['start'][-1:], [2048])
     assert table['count'][-1] == 1
     assert table['weight'][-1, 0] == np.float32(2048 / 2049)
+
+
+_AUDITED_BUILD = (
+    '\n'
+    '  Version control:               {version}\n'
+    '  Host:                          Windows 10.0.17763 AMD64\n'
+    '  Baseline:                      SSE SSE2 SSE3\n'
+    '  C++ Compiler:                  C:/Program Files (x86)/Microsoft Visual Studio 14.0/VC/bin/x86_amd64/cl.exe  (ver 19.0.24247.2)\n'
+    '  C++ flags (Release):           /DWIN32 /D_WINDOWS /W4 /GR  /Gy /bigobj /Oi  /fp:precise    /EHa  /O2 /Ob2\n'
+    '  Custom HAL:                    NO\n'
+)
+
+
+@pytest.mark.parametrize('version', ['4.11.0', '5.0.0'])
+def test_cpu_contract_admits_each_audited_windows_build(monkeypatch, version):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(cv2, '__version__', version)
+    monkeypatch.setattr(cv2, 'getBuildInformation',
+                        lambda: _AUDITED_BUILD.format(version=version))
+    assert area._cpu_contract()
+
+
+@pytest.mark.parametrize('version,build', [
+    ('5.1.0', _AUDITED_BUILD),  # newer than either audit
+    ('4.12.0', _AUDITED_BUILD),
+    ('4.11.0', _AUDITED_BUILD.replace('/fp:precise', '/fp:fast')),
+    ('4.11.0', _AUDITED_BUILD.replace('SSE SSE2 SSE3', 'SSE SSE2 SSE3 SSE4.1 AVX')),
+    ('4.11.0', _AUDITED_BUILD.replace('Custom HAL:                    NO',
+                                      'Custom HAL:                    YES (opencl (ver 0.0.1))')),
+    ('4.11.0', _AUDITED_BUILD.replace('{version}', '4.10.0')),  # bindings disagree with the build
+])
+def test_cpu_contract_rejects_builds_outside_the_audit(monkeypatch, version, build):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(cv2, '__version__', version)
+    monkeypatch.setattr(cv2, 'getBuildInformation',
+                        lambda: build.format(version=version))
+    assert not area._cpu_contract()
+
+
+def test_cpu_contract_stays_off_other_platforms(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setattr(cv2, '__version__', '4.11.0')
+    monkeypatch.setattr(cv2, 'getBuildInformation',
+                        lambda: _AUDITED_BUILD.format(version='4.11.0'))
+    assert not area._cpu_contract()
 
 
 @pytest.mark.parametrize('image,dsize', [

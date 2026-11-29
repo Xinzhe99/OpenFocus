@@ -506,6 +506,27 @@ def _invalidate_program_cache(context=None):
         _TRANSFER_QUEUE_CACHE = None
     _invalidate_shared_context(context)
 
+
+def warm_programs():
+    """Build the fusion programs and the deferred warp's while no render waits.
+
+    Returns whether the selected device built them. A failure is left to the
+    render, which decides its own fallback.
+    """
+    try:
+        import pyopencl as cl
+        from core._perspective_gpu import warm_programs as warm_warp_programs
+
+        device = _device(cl)
+        if device is None:
+            return False
+        context = _get_or_build_merge_program(cl, device)[0]
+        _get_or_build_depth_program(cl, device, context)
+        return warm_warp_programs()
+    except Exception as exc:
+        get_logger(__name__).debug('OpenCL programs wait for the first render: %s', exc)
+        return False
+
 _MERGE_KERNEL = r'''
 __kernel void activity(__global const ushort *gray, __global const ushort *fine,
                        __global ushort *out)

@@ -151,6 +151,52 @@ CLI renders of these inputs, whole-frame, tiled, with a depth map and on the
 CPU, were identical byte for byte to main. Peak memory and the frozen
 application's native kernels were not measured for this change.
 
+## Release-build accelerators and TIFF source preparation (unreleased)
+
+The exact OpenCL accelerators admitted only the OpenCV 5.0.0 Windows build.
+Desktop releases install with NumPy 1.x on Python 3.12 and resolve OpenCV
+4.11.0, so a released application proved neither the Lanczos4 warp nor ECC's
+`INTER_AREA` reduction and used the CPU for every warp and reduction. Both
+builds now pass the admission: the same compiler flags and generic CPU paths.
+On a real device each kernel reproduced its OpenCV result pixel for pixel on
+both builds, over the hardware checks of the test suite and 128 random frames
+per kernel.
+
+TIFF pages whose strips are stored back to back, as libtiff and tifffile write
+them, read one run of strips at a time inside the decoding tasks, and in the
+host byte order each strip decodes straight into its rows. Such a page resolves
+within twice its decoded size plus its compressed bytes, a bound the source
+descriptor carries from its header, so OpenFocusAlign prepares up to four
+sources at a time where one fitted before. The idle render child builds the
+OpenCL programs of OpenFocus B and of the deferred warp during its warmup.
+
+Measured on 2026-11-30 on the same machine in a release-like environment:
+CPython 3.12.16, NumPy 1.26.4, OpenCV 4.11.0.86, Numba 0.68.1 and the
+`core._openfocus_native` module of the 2.1.0 desktop build. The table gives
+the median whole-process wall time of the CLI, including interpreter start,
+for main at `fbb2aef9` and for this change, and the median of the per-pair
+quotient (this change ÷ main) of three pairs. The first run of each pair
+alternated, and other work shared the machine.
+
+| CLI run | Input | main (s) | This change (s) | Per-pair quotient |
+| --- | --- | ---: | ---: | ---: |
+| OpenFocus B, OpenFocusAlign | 10 × 3000 × 2000 RGB16 LZW TIFF | 6.04 | 5.11 | 0.83 |
+| OpenFocus B, OpenFocusAlign | 8 × 6000 × 4000 RGB8 JPEG | 6.59 | 5.60 | 0.78 |
+| OpenFocus B, OpenFocusAlign | 8 × 6000 × 4000 RGB16 LZW TIFF | 19.01 | 9.05 | 0.48 |
+| OpenFocus A, OpenFocusAlign | 8 × 6000 × 4000 RGB8 JPEG | 7.62 | 4.44 | 0.60 |
+| OpenFocus C, OpenFocusAlign | 8 × 6000 × 4000 RGB8 JPEG | 7.68 | 4.58 | 0.58 |
+| OpenFocus B, ECC | 8 × 6000 × 4000 RGB8 JPEG | 7.09 | 6.11 | 0.84 |
+| OpenFocus B, Homography + ECC | 8 × 6000 × 4000 RGB8 JPEG | 11.09 | 9.51 | 0.84 |
+
+On the 6000 × 4000 RGB16 TIFF stack, registration fell from 5.7 s to 2.5 s and
+the deferred warps from 9.1 s to 2.2 s. One such frame decodes in about 170 ms
+against 300 ms before. Building the OpenCL programs takes 0.7–0.8 s, which the
+warmup moves off the first render of a process. Two earlier three-pair runs of
+the same renders, against main at `509164fa`, gave quotients within 0.1 of
+these for every render. Twenty-seven CLI renders of these inputs,
+whole-frame, tiled, with a depth map and on the CPU, were identical byte for
+byte to main. Peak memory was not measured for this change.
+
 ## Diagnosing a slow render
 
 Local logs record the plan used by each render. Optional profiling measures
