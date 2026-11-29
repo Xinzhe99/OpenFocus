@@ -1747,7 +1747,7 @@ ZH = {
     "render_memory_vram": "{device} 显存：当前可用 {available}，预算 {budget}，预计推理尺寸约需 {required}。",
     "render_memory_device": "预计融合设备：{device}。",
     "render_memory_fallback_plan": "预计将自动从 {device} 回退至 CPU。",
-    "render_memory_fallback_actual": "已自动从 {device} 切换至 CPU。",
+    "render_gpu_cpu_fallback": "GPU 加速已回退到 CPU。",
     "render_memory_snapshot": "根据当前资源余量估算。渲染过程中会再次检查。",
     "render_memory_warning": "预计需要的工作内存超过当前余量。",
     "render_memory_guidance": "可关闭其他应用释放内存，试用快速预览，按较低比例重新载入图像，或减少参与渲染的帧。",

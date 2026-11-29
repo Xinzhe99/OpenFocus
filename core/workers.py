@@ -603,6 +603,7 @@ class RenderWorker(QThread):
     finished_signal = pyqtSignal(object, object, bool, float, float, str)
     progress_signal = pyqtSignal(int, int)  # done, total (tiled fusion)
     stage_signal = pyqtSignal(str)  # waiting | prepare | align | fuse | finalize | publish
+    cpu_fallback_signal = pyqtSignal(tuple)
     error_signal = pyqtSignal(str)
 
     def __init__(self, raw_images, aligned_images=None, is_images_aligned=False,
@@ -1481,7 +1482,8 @@ class RenderWorker(QThread):
                 callbacks['live_preview'] = LiveFusionPreview(self.live_preview_sink)
             with profile.stage('fusion', resources=True), profile.stage('fuse'):
                 result = fusion.fuse(images, thread_count=self.thread_count,
-                    should_cancel=should_cancel, progress_callback=progress_callback, **callbacks)
+                    should_cancel=should_cancel, progress_callback=progress_callback,
+                    cpu_fallback_callback=self.cpu_fallback_signal.emit, **callbacks)
         raw_fusion_time = time.monotonic() - started
         deferred_alignment_time = min(align_timer.elapsed, raw_fusion_time)
         self._deferred_alignment_time = deferred_alignment_time

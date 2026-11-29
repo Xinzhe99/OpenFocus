@@ -104,7 +104,7 @@ class ResourceSnapshot:
 
     @property
     def vram_known(self) -> bool:
-        return self.free_vram > 0 and self.total_vram > 0
+        return self.free_vram >= 0 and self.total_vram > 0
 
 
 @dataclass(frozen=True)
@@ -901,6 +901,7 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
     kinds = candidate_devices(requested, probe_ort=live)
     native_cuda = ('TENSORRT', 'TORCH_CUDA')
     best = None
+    requested_failure = None
     for kind in kinds:
         if kind == 'CPU' and best is not None:
             break
@@ -911,6 +912,8 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             device_snapshot = probe_resources(kind) if live and not same_device else snapshot
             expected_kind = requested if same_device else kind
             if device_snapshot.device_kind.upper() != expected_kind or not device_snapshot.vram_known:
+                if kind == requested:
+                    requested_failure = 'free GPU memory could not be read'
                 log_debug('neural_tile_device_skipped', device=kind,
                           probed_device=device_snapshot.device_kind,
                           free_vram_bytes=device_snapshot.free_vram,
@@ -939,6 +942,15 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
                     break
                 first = block // ATTENTION_PAD_ALIGN + 1
             else:
+                if kind == requested:
+                    limits = []
+                    if not ram_fits:
+                        limits.append(f'RAM needs {memory.mb(required):.0f} MiB, '
+                                      f'{memory.mb(ceiling):.0f} MiB usable')
+                    if not device_fits:
+                        limits.append(f'VRAM needs {memory.mb(device_required):.0f} MiB, '
+                                      f'{memory.mb(device_budget):.0f} MiB usable')
+                    requested_failure = f'{block}px tile: ' + ', '.join(limits)
                 log_debug('neural_tile_rejected', block=block, device=kind,
                           required_bytes=required, ram_ceiling=ceiling, ram_fits=ram_fits,
                           required_vram_bytes=device_required if dedicated else 0,
@@ -955,9 +967,12 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
         capacity = cpu_capacity(snapshot, preference)
         threads = (min(capacity, int(user_threads))
                    if user_threads is not None and user_threads > 0 else capacity)
+        fallback = (None if kind == requested else
+                    f'{requested}: {requested_failure or "backend unavailable"}')
         log_debug('neural_tile_plan', frames=frames, shape=(height, width, channels),
                   block_requested=int(block_size), block_after_image_clamp=maximum,
-                  block=block, device=kind, required_bytes=required,
+                  block=block, device=kind, requested_device=requested,
+                  fallback=fallback, required_bytes=required,
                   required_vram_bytes=device_required, ram_ceiling=ceiling,
                   available_ram=snapshot.available_ram, resident_output_bytes=resident_output_bytes,
                   preference=preference, user_threads=user_threads, cpu_capacity=capacity,
@@ -966,8 +981,7 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             workers=1, native_threads=max(1, threads), max_in_flight=1,
             ram_budget=ceiling, vram_budget=device_budget, device_kind=kind,
             required_ram=required, required_vram=device_required,
-            device_fallback=(None if kind == requested else
-                             f'{requested} did not fit the selected {block}px tile within the available memory budget'),
+            device_fallback=fallback,
             reasons=(f'neural tile {block}px, {kind}',))
     raise ResourceLimitError(
         f'Insufficient memory for neural fusion: minimum {minimum}px tile '

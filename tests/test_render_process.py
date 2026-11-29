@@ -804,6 +804,7 @@ def test_spawned_tiled_fusion_publishes_frozen_tooltip_details(qapp, tmp_path, s
     details = worker.fusion_details
     # Tile 48 with overlap 24: origins 0, 16 by 0, each fused once.
     assert (details.input_size, details.tile_grid) == ((64, 48), (48, 24, 2))
+    assert details.device == 'CPU' and not details.cpu_fallback
     assert dict(details.parameters) == {'kernel_size': 9}
 
     frames, image, *_ = results[0]
@@ -819,6 +820,7 @@ def test_spawned_tiled_fusion_publishes_frozen_tooltip_details(qapp, tmp_path, s
     assert 'spatial tiles (64 × 48 px input)' in tooltip
     assert 'Block: 48 × 48 px · Grid overlap setting: 24 px · Tile passes: 2' in tooltip
     assert f'{trans.t("label_kernel_guided").rstrip(":： ")} 9' in tooltip
+    assert trans.t('info_fusion_device').format('CPU') in tooltip
     assert trans.t('retouch_unexported') in tooltip
 
 

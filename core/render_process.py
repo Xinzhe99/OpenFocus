@@ -247,6 +247,9 @@ class _Relay:
                 self.last_progress = None
                 self.send(('stage', stage))
 
+    def cpu_fallback(self, reasons):
+        self.send(('cpu_fallback', reasons))
+
     def shared_memory(self, name):
         self.send(('shm', name))
 
@@ -306,6 +309,7 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
             direct = Qt.ConnectionType.DirectConnection
             worker.progress_signal.connect(relay.progress, direct)
             worker.stage_signal.connect(relay.stage, direct)
+            worker.cpu_fallback_signal.connect(relay.cpu_fallback, direct)
             worker.finished_signal.connect(lambda *result: results.append(result), direct)
             worker.error_signal.connect(errors.append, direct)
             worker.run()
@@ -343,6 +347,7 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
             encoder = None
         if worker is not None:
             for sig in (worker.progress_signal, worker.stage_signal,
+                        worker.cpu_fallback_signal,
                         worker.finished_signal, worker.error_signal):
                 try:
                     sig.disconnect()
@@ -744,6 +749,8 @@ class _RenderExchange:
             stage = message[1]
             self.last_stage = stage if type(stage) is str and stage in _RENDER_STAGES else 'unknown'
             self.worker.stage_signal.emit(message[1])
+        elif kind == 'cpu_fallback':
+            self.worker.cpu_fallback_signal.emit(message[1])
         elif kind == 'error':
             self.error_metadata = None
             self.error = message[1]

@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "Ustawienia wydajności i rejestracji wpływają na szybkość i pamięć. Tryb wyjścia AI zmienia wynik fuzji, a szerokość rejestracji — szacowanie wyrównania.",
     "render_memory_commit": "Zapas pamięci zadeklarowanej systemu Windows (RAM i plik stronicowania): {size}.",
     "render_memory_device": "Przewidywane urządzenie fuzji: {device}.",
-    "render_memory_fallback_actual": "Automatycznie przełączono z {device} na CPU.",
+    "render_gpu_cpu_fallback": "Przełączono z GPU na CPU.",
     "render_memory_fallback_plan": "Przewidywane automatyczne przełączenie z {device} na CPU.",
     "render_memory_fallback_warning": "Ten render prawdopodobnie użyje CPU i może potrwać dłużej.",
     "render_memory_fusion": "Pamięć fuzji przy minimalnej równoległości: około {size}.",

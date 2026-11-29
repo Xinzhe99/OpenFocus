@@ -274,6 +274,54 @@ def _check_late_cpu_fallback(monkeypatch):
     np.testing.assert_array_equal(focus[0], focus[1])
 
 
+@pytest.mark.skipif(not is_ai_fusion_available(), reason='ONNX Runtime not installed')
+def test_v4_restarts_the_grid_when_directml_runs_out_of_memory(monkeypatch):
+    from core import resource_policy as policy
+    from fusion_methods import neural_runtime as runtime
+
+    frames = _stack((140, 155))
+    snapshot = policy.ResourceSnapshot(available_ram=4 * 1024**3, total_ram=8 * 1024**3,
+                                       free_vram=4 * 1024**3, total_vram=8 * 1024**3)
+    monkeypatch.setattr(policy, 'probe_resources',
+                        lambda kind='CPU': replace(snapshot, device_kind=kind))
+    positions = []
+    notices = []
+
+    def render(block, use_gpu):
+        fusion = MultiFocusFusion('stackmffv4', use_gpu=use_gpu, exposure_match=False,
+                                  tile_block_size=block, tile_overlap=16, tile_threshold=32)
+        image = fusion.fuse(frames, thread_count=1, cpu_fallback_callback=notices.append,
+                            focus_callback=lambda focus, _: positions.append(focus))
+        return image, fusion.fusion_details
+
+    expected, cpu_details = render(64, False)
+    monkeypatch.setattr(runtime, 'resolve_device', lambda _: 'DIRECTML')
+    monkeypatch.setattr(runtime, '_AVAILABLE_PROVIDERS', ('DmlExecutionProvider',))
+    ort = runtime._run_ort
+    large_tiles = 0
+
+    def run(planes, path, device, *args):
+        nonlocal large_tiles
+        assert device == 'DIRECTML'
+        if max(planes.shape[-2:]) > 64:
+            large_tiles += 1
+            if large_tiles == 2:
+                message = b'DirectML 8007000E \xc4\x20'
+                raise UnicodeDecodeError('utf8', message, len(message) - 2, len(message) - 1, 'driver text')
+            logits = np.zeros_like(planes)
+            logits[:, -1, :, :] = 12
+            return logits, device
+        return ort(planes, path, 'CPU', *args)[0], device
+
+    monkeypatch.setattr(runtime, '_run_ort', run)
+    actual, details = render(128, True)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(positions[0], positions[1])
+    assert large_tiles == 2
+    assert details.tile_grid == cpu_details.tile_grid and details.tile_grid[0] == 64
+    assert details.device.startswith('DirectML') and not notices
+
+
 def test_v3_refuses_an_unaffordable_minimum_before_cropping(monkeypatch):
     from core import resource_policy as policy
     from core import source_frames

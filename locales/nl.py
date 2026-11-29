@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "Prestatie- en registratie-instellingen beïnvloeden snelheid en geheugen. De AI-uitvoermodus verandert het fusieresultaat, de registratiebreedte de uitlijnschatting.",
     "render_memory_commit": "Windows-commitruimte (RAM en wisselbestand): {size}.",
     "render_memory_device": "Verwacht fusieapparaat: {device}.",
-    "render_memory_fallback_actual": "Automatisch omgeschakeld van {device} naar de CPU.",
+    "render_gpu_cpu_fallback": "Overgeschakeld van GPU naar CPU.",
     "render_memory_fallback_plan": "Automatische overschakeling van {device} naar de CPU verwacht.",
     "render_memory_fallback_warning": "Deze render gebruikt waarschijnlijk de CPU en kan langer duren.",
     "render_memory_fusion": "Fusiegeheugen met minimale parallelliteit: ongeveer {size}.",

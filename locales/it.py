@@ -1092,7 +1092,7 @@ PACK = {
     "advanced_settings_intro": "Le impostazioni di prestazioni e registrazione influiscono su velocità e memoria. La modalità di output IA cambia il risultato della fusione, la larghezza di registrazione cambia la stima di allineamento.",
     "render_memory_commit": "Margine di memoria impegnata di Windows (RAM e file di paging): {size}.",
     "render_memory_device": "Dispositivo di fusione previsto: {device}.",
-    "render_memory_fallback_actual": "Passaggio automatico da {device} alla CPU.",
+    "render_gpu_cpu_fallback": "Passaggio dalla GPU alla CPU.",
     "render_memory_fallback_plan": "Passaggio automatico da {device} alla CPU previsto.",
     "render_memory_fallback_warning": "Questo rendering dovrebbe usare la CPU e potrebbe richiedere più tempo.",
     "render_memory_fusion": "Memoria di fusione con il parallelismo minimo: circa {size}.",

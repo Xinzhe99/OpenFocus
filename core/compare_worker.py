@@ -198,6 +198,7 @@ class PreviewWorker(_CancellableWorker):
     result_ready = pyqtSignal(str, object, object)
     method_failed = pyqtSignal(str, str)
     progress = pyqtSignal(int, int, str)
+    cpu_fallback = pyqtSignal(str, tuple)
 
     def __init__(self, images, methods, per_method, shared, region,
                  roi_only=True, parent=None, *, defect_repair=None, aligned=False):
@@ -339,7 +340,9 @@ class PreviewWorker(_CancellableWorker):
                     observer = observe_resolved_frames(validity.capture)
         with observer:
             result = fusion.fuse(input_source=inputs, img_resize=None,
-                                 should_cancel=self._should_cancel, **params)
+                                 should_cancel=self._should_cancel,
+                                 cpu_fallback_callback=lambda reasons: self.cpu_fallback.emit(method, reasons),
+                                 **params)
         if self._should_cancel():
             return None
         if depth is not None and validity is not None:
