@@ -33,6 +33,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Pause background monitor ICC polling when the application is inactive, use `nullcontext()` instead of `torch.autocast('cuda', enabled=False)` for FP32/non-CUDA inference, accept `ai.onnx` as a standard ONNX domain in TensorRT attention stabilization, and remove an unused local variable in registration.
 - On Linux, reclaim loose render frame scratch after ten minutes when the
   filesystem can confirm that no process still has it open or mapped.
+- Stop logging "RAW format 0x4F52 not supported" at error level for every ORF
+  in a camera-linear stack. Checking whether a RAW is a DNG now reads its TIFF
+  signature first, so ORF, CR3 and RAF files no longer reach the TIFF parser.
+  A truncated TIFF header is now reported as not a DNG instead of raising.
 
 ## [2.1.1] - 2026-11-30
 
