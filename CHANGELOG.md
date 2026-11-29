@@ -11,8 +11,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fusing the earlier result into the new one as an extra frame. A result one
   folder of a run writes into another source folder is no longer loaded as a
   frame of that folder.
-- Give each aligned frame a batch saves its own EXIF. Every frame used to
-  carry the first frame's metadata.
+- Preserve each aligned frame's own EXIF, including pages of a split TIFF
+  stack. The desktop Strip EXIF setting applies to fused and aligned exports.
 - Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
   single-stack output already does.
 

@@ -170,7 +170,7 @@ def batch_output_dir(source_folder: str, output_type: str, output_path) -> str:
 
 
 def batch_result_among_inputs(folders, stacks, output_type, output_path, extension,
-                              exclude_paths=(), prefix='', template='') -> str:
+                              exclude_paths=(), prefix='', template='', *, listing_errors=None) -> str:
     """Return a fused result the batch would write that is already one of its frames.
 
     A result written into a source folder (the "same folder" option, or an
@@ -179,17 +179,17 @@ def batch_result_among_inputs(folders, stacks, output_type, output_path, extensi
     the folders of a multiple-folder batch; `stacks` holds the frame paths of
     each split stack instead. `prefix` is the output name prefix the batch
     applies. A filename `template` can depend on the result itself, so with a
-    template no name is predicted and '' is returned. Only exact paths are
-    compared. Returns '' when no planned result is an input.
+    template no name is predicted and '' is returned. Path and file identities
+    detect aliases of an existing input. When supplied, `listing_errors` records
+    individual folder errors so the worker can account for them with its tasks.
     """
     if str(template or '').strip():
         return ''
-    from utils.path_identity import same_path
+    from utils.path_identity import PathIdentitySet
     extension = str(extension or 'png').lstrip('.').lower()
-    exclude = [path for path in exclude_paths if path]
-    planned, inputs = [], []
+    planned = []
     if stacks is not None:
-        inputs = [path for stack in stacks for path in stack if path]
+        inputs = {path for stack in stacks for path in stack if path}
         source = os.path.dirname(stacks[0][0]) if stacks and stacks[0] else ''
         try:
             output_dir = batch_output_dir(source, output_type, output_path)
@@ -204,10 +204,18 @@ def batch_result_among_inputs(folders, stacks, output_type, output_path, extensi
     else:
         from core.image_loader import ImageStackLoader
         loader = ImageStackLoader()
+        inputs = []
+        excluded = (exclude_paths if isinstance(exclude_paths, PathIdentitySet)
+                    else PathIdentitySet(exclude_paths))
         for folder in folders:
-            if not os.path.isdir(folder):
+            try:
+                files = loader.folder_image_files(folder, excluded)
+            except OSError as exc:
+                if listing_errors is None:
+                    raise OSError(f'{folder}: {exc}') from exc
+                listing_errors[folder] = exc
                 continue
-            inputs += [path for _name, path in loader.folder_image_files(folder, exclude)]
+            inputs.extend(path for _name, path in files)
             try:
                 output_dir = batch_output_dir(folder, output_type, output_path)
             except ValueError:
@@ -216,7 +224,8 @@ def batch_result_among_inputs(folders, stacks, output_type, output_path, extensi
                 continue
             name = os.path.basename(os.path.normpath(folder))
             planned.append(os.path.join(output_dir, f'{prefix_output_name(prefix, name)}.{extension}'))
-    for result in planned:
-        if os.path.isfile(result) and any(same_path(result, path) for path in inputs):
-            return result
-    return ''
+    existing_results = [result for result in planned if os.path.isfile(result)]
+    if not existing_results:
+        return ''
+    input_index = PathIdentitySet(inputs)
+    return next((result for result in existing_results if result in input_index), '')

@@ -400,14 +400,15 @@ def _list_folder_images(folder: str, loader) -> List[str]:
     )
 
 
-def _folder_stack_paths(folder: str, loader, args) -> List[str]:
+def _folder_stack_paths(folder: str, loader, args, paths=None) -> List[str]:
     """A folder's frames: by name, or near to far by EXIF focus steps.
 
     Calibration files selected from the same folder (dust map, defect mask)
     are not stack frames.  Remove them before reading EXIF, otherwise their
     missing focus metadata silently disables the ordering for every frame.
     """
-    paths = _list_folder_images(folder, loader)
+    if paths is None:
+        paths = _list_folder_images(folder, loader)
     for reference in (getattr(args, "dust_map", None),
                       getattr(args, "defect_mask_path", None)):
         paths = _filter_stack_paths(paths, reference)
@@ -1228,7 +1229,7 @@ def _output_over_inputs(args, fused_out: str, paths):
 
 
 def _batch_inputs(args, folders, loader):
-    """Collect all batch sources without decoding or inspecting frame counts."""
+    """Snapshot batch sources before any result can enter a later folder."""
     import stat
 
     candidates = [getattr(args, "config", None)]
@@ -1236,14 +1237,16 @@ def _batch_inputs(args, folders, loader):
         info = os.stat(entry)
         if not stat.S_ISDIR(info.st_mode):
             candidates.append(entry)
+    folder_paths = {}
     for folder in folders:
         name = os.path.basename(folder.rstrip("/\\")) or "stack"
         folder_args, _override = _folder_run_args(args, folder, name)
-        candidates.extend(_list_folder_images(folder, loader))
+        folder_paths[folder] = _list_folder_images(folder, loader)
+        candidates.extend(folder_paths[folder])
         candidates.append(getattr(folder_args, "dust_map", None))
         candidates.append(getattr(folder_args, "defect_mask_path", None))
         candidates.append(getattr(folder_args, "config", None))
-    return candidates, _admitted_input_keys(candidates)
+    return folder_paths, candidates, _admitted_input_keys(candidates)
 
 
 def _folder_run_args(args, folder: str, name: str):
@@ -1460,7 +1463,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     # until this holds; if the inputs cannot be listed, refuse the run rather
     # than write without the guarantee.
     try:
-        candidates, (input_keys, input_files) = _batch_inputs(args, folders, loader)
+        folder_paths, candidates, (input_keys, input_files) = _batch_inputs(args, folders, loader)
     except Exception as exc:  # noqa: BLE001 - refuse rather than write blind
         print(f"error: cannot list the batch inputs: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -1522,8 +1525,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
 
         if args.dry_run:
             try:
-                paths = _filter_stack_paths(_folder_stack_paths(folder, loader, folder_args), folder_args.dust_map)
-                paths = _filter_stack_paths(paths, getattr(folder_args, "defect_mask_path", None))
+                paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
                 _validate_sensor_sources(paths, folder_args)
                 from core.image_loader import count_frames
                 frames = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
@@ -1548,8 +1550,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
         scratch_scope = scratch_directory(separate=True)
         scratch_scope.__enter__()
         try:
-            paths = _filter_stack_paths(_folder_stack_paths(folder, loader, folder_args), folder_args.dust_map)
-            paths = _filter_stack_paths(paths, getattr(folder_args, "defect_mask_path", None))
+            paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
             _validate_sensor_sources(paths, folder_args)
             if not folder_args.group_size:
                 _warn_low_storage(folder_args, paths, folder=folder)
