@@ -25,6 +25,7 @@ from core.algorithms import fusion_algorithms, registration_algorithms
 from core.experimental import alignment_is_experimental
 from dialogs.help import HelpDialog
 from locales import trans
+from ui import styles
 from ui.context_help_diagrams import render_help_diagram
 from utils.design_tokens import RADIUS, WEIGHT, palette
 
@@ -271,7 +272,7 @@ class IllustratedHelpDialog(HelpDialog):
 
     def __init__(self, topic_id: str, parent: Optional[QWidget] = None, *, title_override: Optional[str] = None):
         owner = parent.window() if (parent is not None and not sip.isdeleted(parent)) else None
-        theme = getattr(owner, "ui_theme", "light") if owner is not None else "light"
+        theme = styles.widget_theme(parent)
         title, diagram_kind, body, tips, _ = _topic_title_and_diagram(topic_id, parent)
         if title_override:
             title = title_override
@@ -536,7 +537,7 @@ class ContextHelpManager(QObject):
         return self._mode
 
     def _theme(self) -> str:
-        return getattr(self.main_window, "ui_theme", "light")
+        return styles.widget_theme(self.main_window)
 
     def _set_help_cursor(self, active: bool) -> None:
         if active and not self._cursor_active:

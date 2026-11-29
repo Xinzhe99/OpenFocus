@@ -1,7 +1,7 @@
-"""Products derived from estimated normalized focus positions.
+"""Products derived from normalized focus positions.
 
-Indices identify positions in the exact ordered stack used for the estimate;
-they do not establish which pixels contributed to a fused image.
+Positions identify locations in the ordered focus stack. They do not
+establish which pixels contributed to a fused image.
 """
 import numpy as np
 
@@ -14,6 +14,120 @@ _ROWS = 128
 def _cancel(should_cancel):
     if should_cancel is not None and should_cancel():
         raise DepthMapCancelled()
+
+
+def _rendered_depth_pixels(depth, shape, origin, *, colorized, should_cancel):
+    from core.frame_storage import create_transient_frame, frame_region
+    from utils.colormap import colorize
+
+    index = depth.index
+    x, y = origin
+    left, top, width, height = depth.valid_rect
+    rows = min(_ROWS, max(1, (1 << 20) // shape[1]))
+    if (not colorized and origin == (0, 0) and index.shape == shape
+            and depth.valid_rect == (0, 0, shape[1], shape[0]) and depth.valid_mask is None):
+        # A clean full-size map can go straight to the strip TIFF writer.
+        for start in range(0, shape[0], rows):
+            _cancel(should_cancel)
+            with frame_region(index, np.s_[start:start + rows]) as strip:
+                if not np.isfinite(strip).all():
+                    break
+        else:
+            return index
+
+    pixels = (create_transient_frame((*shape, 3), np.uint8) if colorized
+              else create_transient_frame(shape, np.float32))
+    invalid = 0 if colorized else np.nan
+    for start in range(0, shape[0], rows):
+        _cancel(should_cancel)
+        stop = min(start + rows, shape[0])
+        with frame_region(pixels, np.s_[start:stop], write=True, writeback=True) as target:
+            target.fill(invalid)
+            first, last = max(start - y, top), min(stop - y, top + height)
+            if first >= last or not width:
+                continue
+            region = np.s_[first:last, left:left + width]
+            dest = target[y + first - start:y + last - start, x + left:x + left + width]
+            with frame_region(index, region) as values, frame_region(depth.valid_mask, region) as mask:
+                valid = np.isfinite(values)
+                if mask is not None:
+                    np.logical_and(valid, mask, out=valid)
+                if colorized:
+                    colors = colorize(values, 'turbo', invert=False, gamma=1.0)
+                    np.copyto(dest, colors, where=valid[..., None])
+                else:
+                    np.copyto(dest, values, where=valid)
+    return pixels
+
+
+def _rendered_depth_metadata(context, depth, origin):
+    step = -1 if depth.reverse_order else 1
+    return {
+        'description': 'Normalized focus positions 0..1 (first to last in processing order).',
+        'method': context.algorithm,
+        'parameters': depth.parameters,
+        'source_indices': [int(index) for index in context.source_indices[::step]],
+        'frame_names': [frame.name for frame in context.frames[::step]],
+        'roi_mode': context.roi_mode,
+        'roi_rect': context.roi_rect,
+        'mapping': {
+            'frame_count': len(context.frames),
+            'frame_position': 'value * (frame_count - 1), zero-based in processing order',
+            'source_index_base': 0,
+            'reverse_order': depth.reverse_order,
+            'invalid': 'NaN',
+            'output_size_wh': [context.width, context.height],
+            'focus_map_size_wh': [depth.index.shape[1], depth.index.shape[0]],
+            'focus_map_offset_xy': origin,
+            'valid_rect_xywh': depth.valid_rect,
+        },
+    }
+
+
+def export_rendered_depth(path, context, *, colorized: bool, should_cancel=None) -> bool:
+    """Export the completed result's stored focus positions in output coordinates."""
+    import os
+    from core.registration import RegistrationCancelled
+    from utils.image_utils import imwrite_auto, imwrite_float_tiff
+
+    _cancel(should_cancel)
+    depth = context.rendered_depth
+    ext = os.path.splitext(os.fspath(path))[1].lower()
+    formats = ('.png',) if colorized else ('.tif', '.tiff')
+    if depth is None or ext not in formats:
+        return False
+
+    index = depth.index
+    if index.ndim != 2 or not index.size or index.dtype != np.float32:
+        return False
+    if depth.valid_mask is not None and depth.valid_mask.shape != index.shape:
+        return False
+    shape = context.height, context.width
+    origin = (0, 0)
+    if context.roi_mode == 'paste':
+        if not context.frames:
+            return False
+        frame = context.frames[0]
+        origin = frame.offset_x, frame.offset_y
+    elif index.shape != shape:
+        return False
+    x, y = origin
+    left, top, width, height = depth.valid_rect
+    if (min(x, y, left, top, width, height) < 0
+            or y + index.shape[0] > shape[0] or x + index.shape[1] > shape[1]
+            or top + height > index.shape[0] or left + width > index.shape[1]):
+        return False
+
+    pixels = _rendered_depth_pixels(depth, shape, origin, colorized=colorized,
+                                    should_cancel=should_cancel)
+    _cancel(should_cancel)
+    try:
+        if colorized:
+            return imwrite_auto(path, pixels, strip_exif=True, should_cancel=should_cancel)
+        return imwrite_float_tiff(path, pixels, _rendered_depth_metadata(context, depth, origin),
+                                 should_cancel=should_cancel)
+    except RegistrationCancelled as exc:
+        raise DepthMapCancelled() from exc
 
 
 def estimate_indices(index, count, valid_mask=None, should_cancel=None):

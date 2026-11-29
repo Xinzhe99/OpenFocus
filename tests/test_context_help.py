@@ -159,6 +159,31 @@ def test_hold_h_intercepts_click_in_dialog_and_skips_text_inputs(qapp, monkeypat
         owner.deleteLater()
 
 
+@pytest.mark.parametrize('theme', ['light', 'dark', 'gray'])
+def test_illustrated_help_from_child_dialog_matches_owning_window_theme(qapp, theme):
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QDialog
+    from utils.design_tokens import palette
+
+    owner = QWidget()
+    owner.ui_theme = theme
+    child = QDialog(owner)
+    target = QPushButton(child)
+    help_dialog = IllustratedHelpDialog('render_settings', target)
+    try:
+        document = help_dialog.text_browser.document()
+        colors = palette(theme)
+        heading = document.find(help_dialog.windowTitle())
+        assert heading.charFormat().foreground().color() == QColor(colors['text'])
+        tip = document.find(trans.t('ctx_help_footer_tip'))
+        assert tip.charFormat().foreground().color() == QColor(colors['textMuted'])
+        image = document.resource(QTextDocument.ResourceType.ImageResource.value,
+                                  QUrl('parameter-help.png'))
+        assert image == render_help_diagram('render_settings', theme)
+    finally:
+        owner.deleteLater()
+
+
 @pytest.mark.parametrize("theme", ["light", "dark", "gray"])
 @pytest.mark.parametrize(
     "kind",
@@ -221,13 +246,14 @@ def test_render_more_menu_mirrors_queue_and_compare_buttons(qapp):
     qapp.processEvents()
     try:
         more = parts.btn_render_more
-        assert more is not None and more.width() == 34 and more.height() == 34
+        assert more.isVisible()
         menu = more._popup_menu
         menu.aboutToShow.emit()
-        texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-        assert parts.btn_enqueue.full_text() in texts
-        assert parts.btn_render_queue.full_text() in texts
-        assert parts.btn_compare.full_text() in texts
+        assert [a.text() for a in menu.actions()] == [
+            parts.btn_enqueue.full_text(), parts.btn_render_queue.full_text(), '',
+            parts.btn_compare.full_text(),
+        ]
+        assert menu.actions()[2].isSeparator()
         more.set_badge_count(3)
         assert more._badge_count == 3
     finally:

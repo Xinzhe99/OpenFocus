@@ -154,6 +154,30 @@ def _check_unreduced_plan(_monkeypatch):
     assert tiling['count'] == 16
 
 
+def test_v4_uses_largest_aligned_tile_in_reported_cpu_memory_budget():
+    from core import resource_policy as policy
+    from fusion_methods.neural_runtime import estimate_linear_inference_bytes
+
+    height, width = 1012, 1337
+    snapshot = policy.ResourceSnapshot(available_ram=3_087_634_432, total_ram=16_844_877_824)
+    output_bytes = height * width * 3 + width * 128
+    block, plan = policy.plan_neural_tiles(
+        13, height, width, 3, 1024, 'CPU', estimate_linear_inference_bytes,
+        snapshot=snapshot, output_bytes=output_bytes, streamed_crops=True)
+    assert block == 448
+    next_required, _ = policy.neural_tile_bytes(
+        13, height, width, 3, block + 64, 'CPU', estimate_linear_inference_bytes,
+        output_bytes=output_bytes, streamed_crops=True)
+    assert plan.required_ram <= plan.ram_budget < next_required
+    overlap = _planned_tile_overlap(128, height, block)
+    _, _, coords = _ai_effective_tiling(13, block, height, width, overlap, 1)
+    assert len(coords) == 12
+    covered = np.zeros((height, width), dtype=bool)
+    for x0, y0, x1, y1 in coords:
+        covered[y0:y1, x0:x1] = True
+    assert covered.all()
+
+
 def test_reported_v3_memory_snapshots_keep_directml_at_a_smaller_tile():
     from core import resource_policy as policy
     from fusion_methods.neural_common import attention_inference_bytes
@@ -172,7 +196,10 @@ def test_reported_v3_memory_snapshots_keep_directml_at_a_smaller_tile():
     block, plan = policy.plan_neural_tiles(
         *args, snapshot=child, resident_output_bytes=20 * pixels,
         output_bytes=3 * pixels + 128 * 4056)
-    assert block == 256
+    assert block == 384
+    next_required, _ = policy.neural_tile_bytes(
+        *args[:4], block + 64, *args[5:], output_bytes=3 * pixels + 128 * 4056)
+    assert plan.required_ram <= plan.ram_budget < next_required
     assert plan.device_kind == 'DIRECTML'
     assert 0 < plan.required_vram <= plan.vram_budget
 

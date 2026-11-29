@@ -7,7 +7,8 @@ from PyQt6.QtWidgets import (
 
 from locales import trans
 from ui.context_help import register_help_target
-from utils.design_tokens import SPACE
+from utils import resource_path
+from utils.design_tokens import SPACE, palette
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH
 from utils.ui_utils import size_dialog_to_content
 
@@ -39,6 +40,8 @@ class RenderSettingsDialog(QDialog):
         self.setProperty("controlId", "render_settings_dialog")
         self._window = window
         self._sharpen = window.chk_sharpen_output
+        self._exposure_match = window.chk_exposure_match
+        self._exposure_rgb = window.chk_exposure_match_rgb
         sections = (
             ("render_section_workflow", window.chk_quick_preview, window.chk_reverse_order,
              window.chk_auto_defect_repair),
@@ -85,7 +88,15 @@ class RenderSettingsDialog(QDialog):
                     register_help_target(label, topic)
                 row.addWidget(option, 0, Qt.AlignmentFlag.AlignTop)
                 row.addWidget(label, 1)
-                group_layout.addLayout(row)
+                if option is self._exposure_rgb:
+                    # Keep this dependency separate from the checkbox's render lock.
+                    self._exposure_rgb_row = QWidget()
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.insertSpacing(0, SPACE['lg'])
+                    self._exposure_rgb_row.setLayout(row)
+                    group_layout.addWidget(self._exposure_rgb_row)
+                else:
+                    group_layout.addLayout(row)
                 option.show()
             if options[0] is self._sharpen:
                 sharpen_box = self._make_sharpen_controls()
@@ -99,6 +110,9 @@ class RenderSettingsDialog(QDialog):
         self._close_button.clicked.connect(self.accept)
         root.addWidget(self._close_button, 0, Qt.AlignmentFlag.AlignRight)
         self._close_button.setDefault(True)
+        self._exposure_match.installEventFilter(self)
+        self._exposure_match.toggled.connect(self.sync_exposure_options)
+        self.sync_exposure_options()
         self.retranslate()
         self._fit()
 
@@ -156,7 +170,31 @@ class RenderSettingsDialog(QDialog):
         with QSignalBlocker(self._strength_spin):
             self._strength_spin.setValue(strength)
 
+    def sync_exposure_options(self) -> None:
+        """Refresh the RGB row after changes to exposure or the fusion method."""
+        current_method = getattr(self._window, "current_fusion_method", None)
+        self._exposure_rgb_row.setEnabled(
+            self._exposure_match.isEnabled()
+            and self._exposure_match.isChecked()
+            and (not callable(current_method) or current_method() != "none")
+        )
+        # The shared indicator rule keeps its accent fill even when disabled.
+        theme = getattr(self._window, "ui_theme", "light")
+        colors = palette(theme)
+        mark = "check_gray.svg" if theme == "light" else "check_white.svg"
+        checkmark = resource_path("assets", mark).replace("\\", "/")
+        style = f"""
+            QCheckBox::indicator:disabled {{
+                background-color: {colors['controlDisabled']};
+                border-color: {colors['borderStrong']};
+            }}
+            QCheckBox::indicator:checked:disabled {{ image: url("{checkmark}"); }}
+        """
+        if self._exposure_rgb.styleSheet() != style:
+            self._exposure_rgb.setStyleSheet(style)
+
     def showEvent(self, event):  # noqa: N802 (Qt casing)
+        self.sync_exposure_options()
         self._sync_strength()
         super().showEvent(event)
 
@@ -179,6 +217,8 @@ class RenderSettingsDialog(QDialog):
     def eventFilter(self, watched, event):  # noqa: N802 (Qt casing)
         if watched is self._sharpen and event.type() == QEvent.Type.EnabledChange:
             self._sharpen_controls.setEnabled(self._sharpen.isEnabled())
+        if watched is self._exposure_match and event.type() == QEvent.Type.EnabledChange:
+            self.sync_exposure_options()
         return super().eventFilter(watched, event)
 
     def _show_sharpen_controls(self, enabled):

@@ -309,3 +309,39 @@ def test_close_waits_for_control_converter_thumbnail(qapp, tmp_path, monkeypatch
             assert worker.wait(5000)
         server.close()
         _destroy_main_window(qapp, window)
+
+
+def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_path, monkeypatch):
+    from threading import Event
+    from PyQt6.QtCore import QThread, QTimer
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+    from utils import recovery
+
+    started, release, cancelled = Event(), Event(), Event()
+
+    class Render(QThread):
+        def run(self):
+            started.set()
+            release.wait(5)
+
+        def cancel(self):
+            cancelled.set()
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    worker = Render(window)
+    window.render_manager.worker = worker
+    try:
+        assert wait_until(lambda: window._account_load_job is None)
+        recovery.init_lock()
+        worker.start()
+        assert started.wait(5)
+        window._force_quit = True
+        assert not window.close()
+        assert cancelled.is_set() and worker.isRunning() and window.isVisible()
+        QTimer.singleShot(0, release.set)
+        assert wait_until(lambda: not window.isVisible())
+        assert not worker.isRunning() and not Path(recovery.lock_path()).exists()
+    finally:
+        release.set()
+        assert worker.wait(5000)
+        _destroy_main_window(qapp, window)

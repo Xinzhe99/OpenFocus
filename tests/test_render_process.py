@@ -822,6 +822,40 @@ def test_spawned_tiled_fusion_publishes_frozen_tooltip_details(qapp, tmp_path, s
     assert trans.t('retouch_unexported') in tooltip
 
 
+@pytest.mark.parametrize('prepared_roi', [False, True])
+def test_spawned_fusion_keeps_defects_in_source_coordinates(qapp, scratch, prepared_roi):
+    from PyQt6.QtCore import QRectF
+    from core.render_process import RenderProcessWorker
+    from core.workers import ROIAlignmentWorker
+    from utils.sensor_cleanup import visualize_defect_map
+
+    frames = [np.full((64, 88, 3), value, np.uint8) for value in (96, 120)]
+    for frame in frames:
+        frame[12, 16] = 255
+        frame[61, 84] = 0
+    options = {}
+    if prepared_roi:
+        preparation = ROIAlignmentWorker(frames, alignment='none', auto_defect_repair=True)
+        aligned, errors = _start(preparation)
+        _wait(preparation, qapp)
+        assert not errors and len(aligned) == 1
+        frames = aligned[0][0]
+        options = {'roi_rect': QRectF(8, 8, 48, 40), 'roi_preprocessed': True,
+                   'roi_defect_repair': preparation.defect_repair}
+
+    worker = RenderProcessWorker(frames, algorithm='openfocus_b', auto_defect_repair=True,
+                                 thread_count=1, use_gpu=False, **options)
+    results, errors = _start(worker)
+    _wait(worker, qapp)
+    assert not errors and len(results) == 1
+    assert results[0][1].shape[:2] == ((40, 48) if prepared_roi else (64, 88))
+    report = worker.fusion_details.defect_repair
+    assert report.count == 2
+    image = visualize_defect_map(report)
+    assert image.shape == (64, 88)
+    np.testing.assert_array_equal(np.argwhere(image == 255), [[12, 16], [61, 84]])
+
+
 def test_legacy_tooltip_uses_saved_choice_without_guessing_tiling(monkeypatch):
     from types import SimpleNamespace
     from controllers.output_manager import OutputRecord, _fusion_tooltip_lines

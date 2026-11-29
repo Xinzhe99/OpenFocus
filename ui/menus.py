@@ -93,12 +93,11 @@ def refresh_ai_pack_action(window: QMainWindow) -> None:
 def update_development_actions(window: QMainWindow) -> None:
     """Retranslate unavailable tools and formatted menu labels after the standard sweep."""
     ui_objs = getattr(window, 'ui_objs', None) or {}
-    for key in ('mosaic_title', 'menu_dust_map'):
-        action = ui_objs.get(key)
-        if action is not None:
-            action.setText(f"{trans.t(key)} ({trans.t('development_label')})")
-            action.setEnabled(False)
-            action.setToolTip(trans.t('development_unavailable_hint'))
+    mosaic_action = ui_objs.get('mosaic_title')
+    if mosaic_action is not None:
+        mosaic_action.setText(f"{trans.t('mosaic_title')} ({trans.t('development_label')})")
+        mosaic_action.setEnabled(False)
+        mosaic_action.setToolTip(trans.t('development_unavailable_hint'))
     update_action = ui_objs.get('menu_check_updates')
     if update_action is not None:
         update_action.setText(format_check_updates_label())
@@ -152,11 +151,22 @@ def setup_menus(window: QMainWindow) -> None:
     file_menu.addAction(open_video_action)
     window.ui_objs['action_open_video'] = open_video_action
 
+    # Recent files submenu (items filled in by window.rebuild_recent_menu())
+    recent_menu = file_menu.addMenu(trans.t('menu_recent'))
+    window.ui_objs['menu_recent'] = recent_menu
+
+    file_menu.addSeparator()
+
     open_project_action = QAction(trans.t('menu_open_project'), window)
     open_project_action.setShortcut("Ctrl+Alt+O")
     open_project_action.triggered.connect(window.open_project_dialog)
     file_menu.addAction(open_project_action)
     window.ui_objs['menu_open_project'] = open_project_action
+
+    # Recent projects submenu (items filled in by rebuild_recent_projects_menu())
+    recent_proj_menu = file_menu.addMenu(trans.t('menu_recent_projects'))
+    recent_proj_menu.setProperty("trans_key", 'menu_recent_projects')
+    window.ui_objs['menu_recent_projects'] = recent_proj_menu
 
     save_project_action = QAction(trans.t('menu_save_project'), window)
     save_project_action.setShortcut("Ctrl+Alt+S")
@@ -169,6 +179,8 @@ def setup_menus(window: QMainWindow) -> None:
     file_menu.addAction(save_project_as_action)
     window.ui_objs['menu_save_project_as'] = save_project_as_action
 
+    file_menu.addSeparator()
+
     open_template_action = QAction(trans.t('menu_open_template'), window)
     open_template_action.triggered.connect(window.open_template_dialog)
     file_menu.addAction(open_template_action)
@@ -178,17 +190,6 @@ def setup_menus(window: QMainWindow) -> None:
     save_template_action.triggered.connect(window.save_template_dialog)
     file_menu.addAction(save_template_action)
     window.ui_objs['menu_save_template'] = save_template_action
-
-    file_menu.addSeparator()
-
-    # Recent files submenu (items filled in by window.rebuild_recent_menu())
-    recent_menu = file_menu.addMenu(trans.t('menu_recent'))
-    window.ui_objs['menu_recent'] = recent_menu
-
-    # Recent projects submenu (items filled in by rebuild_recent_projects_menu())
-    recent_proj_menu = file_menu.addMenu(trans.t('menu_recent_projects'))
-    recent_proj_menu.setProperty("trans_key", 'menu_recent_projects')
-    window.ui_objs['menu_recent_projects'] = recent_proj_menu
 
     file_menu.addSeparator()
 
@@ -218,6 +219,8 @@ def setup_menus(window: QMainWindow) -> None:
     )
     file_menu.addAction(export_contrast_action)
     window.ui_objs['action_export_contrast_map'] = export_contrast_action
+
+    file_menu.addSeparator()
 
     save_stack_menu = file_menu.addMenu(trans.t('menu_save_stack'))
     window.ui_objs['menu_save_stack'] = save_stack_menu
@@ -310,12 +313,6 @@ def setup_menus(window: QMainWindow) -> None:
     edit_menu.addAction(redo_action)
     window.ui_objs['action_redo'] = redo_action
 
-    reset_stack_action = QAction(trans.t('menu_reset_stack'), window)
-    reset_stack_action.setProperty('trans_key', 'menu_reset_stack')
-    reset_stack_action.triggered.connect(window.source_manager.reset_current_stack)
-    edit_menu.addAction(reset_stack_action)
-    window.ui_objs['action_reset_stack'] = reset_stack_action
-
     edit_menu.addSeparator()
 
     orientation_menu = edit_menu.addMenu(trans.t('menu_rotate_flip'))
@@ -354,6 +351,8 @@ def setup_menus(window: QMainWindow) -> None:
     edit_menu.addAction(window.resize_action)
     window.ui_objs['action_resize'] = window.resize_action
 
+    edit_menu.addSeparator()
+
     retouch_menu = edit_menu.addMenu(trans.t('menu_retouch'))
     window.ui_objs['menu_retouch'] = retouch_menu
 
@@ -371,9 +370,13 @@ def setup_menus(window: QMainWindow) -> None:
     retouch_menu.addAction(standalone_retouch)
     window.ui_objs['standalone_retouch_action'] = standalone_retouch
 
-    # Labels live under Tools: adding and removing are two halves of one
-    # feature, so they share one submenu instead of a loose action here and a
-    # separate "delete" menu elsewhere.
+    edit_menu.addSeparator()
+
+    reset_stack_action = QAction(trans.t('menu_reset_stack'), window)
+    reset_stack_action.setProperty('trans_key', 'menu_reset_stack')
+    reset_stack_action.triggered.connect(window.source_manager.reset_current_stack)
+    edit_menu.addAction(reset_stack_action)
+    window.ui_objs['action_reset_stack'] = reset_stack_action
 
     # --- Tools Menu ---
     batch_menu = menubar.addMenu(trans.t('menu_tools'))
@@ -403,6 +406,18 @@ def setup_menus(window: QMainWindow) -> None:
     batch_menu.addAction(render_queue_action)
     window.ui_objs['action_render_queue'] = render_queue_action
 
+    render_substacks_action = QAction(trans.t('action_render_substacks'), window)
+    render_substacks_action.setProperty('trans_key', 'action_render_substacks')
+    render_substacks_action.setToolTip(trans.t('action_render_substacks_hint'))
+    render_substacks_action.setEnabled(False)
+    render_substacks_action.triggered.connect(
+        lambda: getattr(window, 'show_render_substacks_dialog', lambda *_a, **_k: None)()
+    )
+    batch_menu.addAction(render_substacks_action)
+    window.ui_objs['action_render_substacks'] = render_substacks_action
+
+    batch_menu.addSeparator()
+
     compare_action = QAction(trans.t('action_method_compare'), window)
     compare_action.setToolTip(trans.t('action_method_compare_hint'))
     compare_action.triggered.connect(window.show_compare_dialog)
@@ -418,22 +433,13 @@ def setup_menus(window: QMainWindow) -> None:
     batch_menu.addAction(live_preview_action)
     window.ui_objs['action_live_preview'] = live_preview_action
 
-    render_substacks_action = QAction(trans.t('action_render_substacks'), window)
-    render_substacks_action.setProperty('trans_key', 'action_render_substacks')
-    render_substacks_action.setToolTip(trans.t('action_render_substacks_hint'))
-    render_substacks_action.setEnabled(False)
-    render_substacks_action.triggered.connect(
-        lambda: getattr(window, 'show_render_substacks_dialog', lambda *_a, **_k: None)()
-    )
-    batch_menu.addAction(render_substacks_action)
-    window.ui_objs['action_render_substacks'] = render_substacks_action
+    depth_action = QAction(trans.t('menu_depth_map'), window)
+    depth_action.triggered.connect(window.show_depth_map_dialog)
+    depth_action.setProperty("trans_key", 'menu_depth_map')
+    batch_menu.addAction(depth_action)
+    window.ui_objs['menu_depth_map'] = depth_action
 
-    mosaic_action = QAction(trans.t('mosaic_title'), window)
-    mosaic_action.setProperty('trans_key', 'mosaic_title')
-    batch_menu.addAction(mosaic_action)
-    window.ui_objs['mosaic_title'] = mosaic_action
-    batch_menu._locked_mosaic_hint = _UnavailableToolHint(batch_menu, mosaic_action)
-    batch_menu.installEventFilter(batch_menu._locked_mosaic_hint)
+    batch_menu.addSeparator()
 
     def open_converter():
         from dialogs.batch_converter import BatchConverterDialog
@@ -445,21 +451,13 @@ def setup_menus(window: QMainWindow) -> None:
     batch_menu.addAction(converter_action)
     window.ui_objs['converter_title'] = converter_action
 
-    # Rendering group | analysis group | annotation group
-    batch_menu.addSeparator()
+    mosaic_action = QAction(trans.t('mosaic_title'), window)
+    mosaic_action.setProperty('trans_key', 'mosaic_title')
+    batch_menu.addAction(mosaic_action)
+    window.ui_objs['mosaic_title'] = mosaic_action
+    batch_menu._locked_mosaic_hint = _UnavailableToolHint(batch_menu, mosaic_action)
+    batch_menu.installEventFilter(batch_menu._locked_mosaic_hint)
 
-    depth_action = QAction(trans.t('menu_depth_map'), window)
-    depth_action.triggered.connect(window.show_depth_map_dialog)
-    depth_action.setProperty("trans_key", 'menu_depth_map')
-    batch_menu.addAction(depth_action)
-    window.ui_objs['menu_depth_map'] = depth_action
-
-    dust_action = QAction(trans.t('menu_dust_map'), window)
-    dust_action.setProperty("trans_key", 'menu_dust_map')
-    batch_menu.addAction(dust_action)
-    window.ui_objs['menu_dust_map'] = dust_action
-    batch_menu._locked_dust_hint = _UnavailableToolHint(batch_menu, dust_action)
-    batch_menu.installEventFilter(batch_menu._locked_dust_hint)
     update_development_actions(window)
 
     batch_menu.addSeparator()
@@ -490,9 +488,9 @@ def setup_menus(window: QMainWindow) -> None:
 
     _scale_target_action('scalebar_remove_source', 'source')
     _scale_target_action('scalebar_remove_output', 'output')
+    scale_remove_menu.addSeparator()
     _scale_target_action('scalebar_remove_all', 'all')
 
-    batch_menu.addSeparator()
     label_menu = batch_menu.addMenu(trans.t('menu_labels'))
     label_menu.setProperty("trans_key", 'menu_labels')
     window.ui_objs['menu_labels'] = label_menu
@@ -533,6 +531,8 @@ def setup_menus(window: QMainWindow) -> None:
     remove_menu.addAction(window.del_input_label_action)
     window.ui_objs['action_del_input_label'] = window.del_input_label_action
 
+    remove_menu.addSeparator()
+
     window.del_all_labels_action = QAction(trans.t('action_del_all_labels'), window)
     window.del_all_labels_action.setProperty("trans_key", 'action_del_all_labels')
     window.del_all_labels_action.triggered.connect(
@@ -569,6 +569,7 @@ def setup_menus(window: QMainWindow) -> None:
     _watermark_target_action('watermark_remove_source', 'source')
     _watermark_target_action('watermark_remove_registered', 'registered')
     _watermark_target_action('watermark_remove_output', 'output')
+    watermark_remove_menu.addSeparator()
     _watermark_target_action('watermark_remove_all', 'all')
 
 
@@ -598,6 +599,19 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu.addAction(raw_develop_action)
     window.ui_objs["action_raw_develop"] = raw_develop_action
 
+    icc_preview_action = QAction(trans.t('action_ui_icc_preview'), window)
+    icc_preview_action.setCheckable(True)
+    icc_preview_action.setChecked(bool(getattr(window, 'enable_ui_icc_preview', True)))
+    icc_preview_action.setToolTip(trans.t('action_ui_icc_preview_hint'))
+    icc_preview_action.setProperty('trans_key', 'action_ui_icc_preview')
+    icc_preview_action.triggered.connect(
+        lambda checked: getattr(window, 'set_ui_icc_preview', lambda *_a: None)(checked)
+    )
+    settings_menu.addAction(icc_preview_action)
+    window.ui_objs['action_ui_icc_preview'] = icc_preview_action
+
+    settings_menu.addSeparator()
+
     # GPU stays reachable here as a quick toggle; it is the one switch users
     # flip often enough to deserve a click instead of two.
     gpu_action = QAction(trans.t('action_gpu_accel'), window)
@@ -619,16 +633,6 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu.addAction(gpu_action)
     window.ui_objs['action_gpu_accel'] = gpu_action
 
-    icc_preview_action = QAction(trans.t('action_ui_icc_preview'), window)
-    icc_preview_action.setCheckable(True)
-    icc_preview_action.setChecked(bool(getattr(window, 'enable_ui_icc_preview', True)))
-    icc_preview_action.setToolTip(trans.t('action_ui_icc_preview_hint'))
-    icc_preview_action.setProperty('trans_key', 'action_ui_icc_preview')
-    icc_preview_action.triggered.connect(
-        lambda checked: getattr(window, 'set_ui_icc_preview', lambda *_a: None)(checked)
-    )
-    settings_menu.addAction(icc_preview_action)
-    window.ui_objs['action_ui_icc_preview'] = icc_preview_action
     pack_action = QAction(trans.t('ai_pack_title'), window)
     pack_action.setCheckable(True)
     pack_action.setProperty('trans_key', 'ai_pack_title')
@@ -803,24 +807,7 @@ def setup_menus(window: QMainWindow) -> None:
     help_menu.aboutToShow.connect(
         lambda: getattr(window, '_refresh_account_action', lambda: None)())
 
-    feedback_action = QAction(trans.t('action_send_feedback'), window)
-    feedback_action.setToolTip(trans.t('action_send_feedback_hint'))
-    feedback_action.triggered.connect(window.show_feedback_dialog)
-    help_menu.addAction(feedback_action)
-    window.ui_objs['action_send_feedback'] = feedback_action
-
     help_menu.addSeparator()
-
-    contact_action = QAction(trans.t('action_contact'), window)
-    contact_action.triggered.connect(window.show_contact_info)
-    help_menu.addAction(contact_action)
-    window.ui_objs['action_contact'] = contact_action
-
-    support_action = QAction(trans.t('support_title'), window)
-    support_action.setProperty('trans_key', 'support_title')
-    support_action.triggered.connect(lambda: _show_support_dialog(window))
-    help_menu.addAction(support_action)
-    window.ui_objs['support_title'] = support_action
 
     guided_tour_action = QAction(trans.t('menu_guided_tour'), window)
     guided_tour_action.setProperty('trans_key', 'menu_guided_tour')
@@ -835,16 +822,31 @@ def setup_menus(window: QMainWindow) -> None:
     help_menu.addAction(manual_action)
     window.ui_objs['menu_github_manual'] = manual_action
 
+    help_menu.addSeparator()
+
+    feedback_action = QAction(trans.t('action_send_feedback'), window)
+    feedback_action.setToolTip(trans.t('action_send_feedback_hint'))
+    feedback_action.triggered.connect(window.show_feedback_dialog)
+    help_menu.addAction(feedback_action)
+    window.ui_objs['action_send_feedback'] = feedback_action
+
+    contact_action = QAction(trans.t('action_contact'), window)
+    contact_action.triggered.connect(window.show_contact_info)
+    help_menu.addAction(contact_action)
+    window.ui_objs['action_contact'] = contact_action
+
+    support_action = QAction(trans.t('support_title'), window)
+    support_action.setProperty('trans_key', 'support_title')
+    support_action.triggered.connect(lambda: _show_support_dialog(window))
+    help_menu.addAction(support_action)
+    window.ui_objs['support_title'] = support_action
+
+    help_menu.addSeparator()
+
     update_action = QAction(format_check_updates_label(), window)
     update_action.triggered.connect(window.check_for_updates)
     help_menu.addAction(update_action)
     window.ui_objs['menu_check_updates'] = update_action
-
-    about_action = QAction(trans.t('menu_about'), window)
-    about_action.setProperty('trans_key', 'menu_about')
-    about_action.triggered.connect(lambda: _show_about_dialog(window))
-    help_menu.addAction(about_action)
-    window.ui_objs['menu_about'] = about_action
 
     # Only visible once a build is downloaded and verified: "update now"
     # applies it instantly and restarts into the restored session.
@@ -854,6 +856,12 @@ def setup_menus(window: QMainWindow) -> None:
     install_action.setVisible(False)
     help_menu.addAction(install_action)
     window.ui_objs['action_install_update'] = install_action
+
+    about_action = QAction(trans.t('menu_about'), window)
+    about_action.setProperty('trans_key', 'menu_about')
+    about_action.triggered.connect(lambda: _show_about_dialog(window))
+    help_menu.addAction(about_action)
+    window.ui_objs['menu_about'] = about_action
 
     community_dev_menu = QMenu(trans.t('menu_community_dev'), menubar)
     community_dev_menu.setEnabled(False)

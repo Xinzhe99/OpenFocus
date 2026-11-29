@@ -1816,6 +1816,7 @@ class RenderManager:
             # simply aligns again.
             roi_frames = window.roi_aligned_images
             window.roi_aligned_images = []
+            window.roi_defect_repair = None
             # After an ROI render the review/export stack is that same ROI
             # stack; release it too, or it stays alive until this render ends.
             reviewed = getattr(window, 'registration_results', None) or []
@@ -2169,6 +2170,7 @@ class RenderManager:
             sensor_denoise=False if is_stack_outputs else bool(getattr(window, "sensor_denoise", False)),
             auto_defect_repair=auto_defect_repair,
             roi_preprocessed=use_roi_aligned_images,
+            roi_defect_repair=getattr(window, 'roi_defect_repair', None) if use_roi_aligned_images else None,
             source_paths=source_paths,
             load_scale_factor=getattr(window, "current_scale_factor", 1.0),
             disk_cache=disk_cache_request,

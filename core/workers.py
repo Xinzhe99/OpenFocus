@@ -422,6 +422,7 @@ class ROIAlignmentWorker(QThread):
         self.registration_parameters = desktop_registration_parameters(alignment, registration_parameters)
         self.exposure_match = bool(exposure_match)
         self.auto_defect_repair = bool(auto_defect_repair)
+        self.defect_repair = None
         self.reverse_registration = bool(reverse_registration)
         self.use_gpu = bool(use_gpu)
         self.alignment_roi = tuple(int(v) for v in alignment_roi) if alignment_roi is not None else None
@@ -460,7 +461,8 @@ class ROIAlignmentWorker(QThread):
         inputs = self.raw_images
         if self.auto_defect_repair:
             from utils.sensor_cleanup import repair_persistent_defects
-            inputs = repair_persistent_defects(inputs, lambda: self._cancelled)
+            inputs, self.defect_repair = repair_persistent_defects(
+                inputs, lambda: self._cancelled, return_report=True)
         if not alignment_steps(self.alignment):
             if self._cancelled:
                 raise RegistrationCancelled()
@@ -615,7 +617,7 @@ class RenderWorker(QThread):
                  disk_cache=None, resource_preference='balanced', preview=False,
                  sharpen_output=False, sharpen_strength=DEFAULT_SHARPEN_STRENGTH,
                  defect_mask_path='', sensor_denoise=False, auto_defect_repair=False,
-                 roi_preprocessed=False,
+                 roi_preprocessed=False, roi_defect_repair=None,
                  load_scale_factor=1.0, source_paths=None,
                  collect_alignment_report=False, prepared_cache=None,
                  retain_preparation=False, profile_performance=False,
@@ -663,6 +665,8 @@ class RenderWorker(QThread):
         self.sensor_denoise = bool(sensor_denoise)
         self.auto_defect_repair = bool(auto_defect_repair)
         self.roi_preprocessed = bool(roi_preprocessed)
+        self.roi_defect_repair = (roi_defect_repair
+                                  if self.roi_preprocessed and self.auto_defect_repair else None)
         self.load_scale_factor = float(load_scale_factor)
         self.source_paths = list(source_paths or [])
         self._cache_source_images = self.raw_images
@@ -832,6 +836,7 @@ class RenderWorker(QThread):
         profile = performance_profile.current()
         manual_cleanup = bool(self.defect_mask_path or self.sensor_denoise)
         cleanup = manual_cleanup or self.auto_defect_repair
+        defect_repair = self.roi_defect_repair
         if self.defect_mask_path and self.load_scale_factor != 1.0:
             raise ValueError('A sensor defect mask requires images loaded at 100% scale')
         if self.defect_mask_path:
@@ -887,7 +892,11 @@ class RenderWorker(QThread):
             if self.auto_defect_repair and not self.roi_preprocessed:
                 from utils.sensor_cleanup import repair_persistent_defects
                 with profile.stage('auto_defect_repair'):
-                    sources = repair_persistent_defects(sources, lambda: self.is_cancelled)
+                    if self.need_fusion and not self.preview:
+                        sources, defect_repair = repair_persistent_defects(
+                            sources, lambda: self.is_cancelled, return_report=True)
+                    else:
+                        sources = repair_persistent_defects(sources, lambda: self.is_cancelled)
             if self.preview:
                 from core.frame_storage import select_scratch
                 from core.source_frames import SourceFrame
@@ -1066,7 +1075,6 @@ class RenderWorker(QThread):
                         mask, failed = validity.complete()
                     alignment_time += validity_align_timer.elapsed
                     if isinstance(prepared, NativePreparedCache):
-                        from dataclasses import replace
                         self.prepared_cache = None if failed else replace(prepared, valid_mask=mask)
                 if failed:
                     logger.warning('could not retain aligned focus validity')
@@ -1135,6 +1143,8 @@ class RenderWorker(QThread):
         if self.is_cancelled:
             raise RegistrationCancelled()
         self.fusion_details = self._pending_fusion_details if fusion_result is not None else None
+        if self.fusion_details is not None and defect_repair is not None:
+            self.fusion_details = replace(self.fusion_details, defect_repair=defect_repair)
         self.finished_signal.emit(
             processed_images,
             fusion_result,

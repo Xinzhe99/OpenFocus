@@ -9,8 +9,8 @@ from PyQt6.QtWidgets import (
 )
 
 from constants import (
-    TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_OVERLAP_MAX, TILE_THRESHOLD_MAX,
-    TILE_THRESHOLD_MIN,
+    TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_OVERLAP_MAX,
+    TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
 )
 from core.algorithms import (FUSION_DEFAULT, get_fusion, get_registration, registration_parameter_specs,
                              resolve_registration_parameters)
@@ -388,12 +388,12 @@ class AdvancedSettingsDialog(QDialog):
         tiles.addRow(self.chk_tile)
         self.spin_block = StepperSpinBox(
             minimum=TILE_BLOCK_MIN, maximum=TILE_BLOCK_MAX, step=128,
-            decimals=0, value=int(getattr(w, 'tile_block_size', 1024)))
+            decimals=0, value=int(getattr(w, 'tile_block_size', TILE_BLOCK_SIZE)))
         register_help_target(self.spin_block, "tiles")
         tiles.addRow(trans.t('advanced_tile_block'), self.spin_block)
         self.spin_overlap = StepperSpinBox(
             minimum=0, maximum=TILE_OVERLAP_MAX, step=32, decimals=0,
-            value=int(getattr(w, 'tile_overlap', 256)))
+            value=int(getattr(w, 'tile_overlap', TILE_OVERLAP)))
         add_help_row(tiles, trans.t('advanced_tile_overlap'), self.spin_overlap,
                      'tiles', 'parameter_help_tiles')
         self.spin_block.valueChanged.connect(self._sync_overlap_limit)

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 import math
 
-from PyQt6.QtCore import QPointF, QRect, QSignalBlocker, QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRect, QSignalBlocker, QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -52,12 +52,8 @@ QLabel#panelCanvas, QLabel#panelCanvasHint, QWidget#livePreviewPage {{
     color: {t['canvasText']};
 }}
 QLabel#exposureReferenceBadge {{
-    background-color: {t['surface']};
-    color: {t['textMuted']};
-    border: 1px solid {t['border']};
-    border-radius: {RADIUS['sm']}px;
-    padding: 2px {SPACE['sm']}px;
     font-size: 9pt;
+    font-weight: {WEIGHT['bold']};
 }}
 QWidget#panelTitleBar {{
     background-color: {t['surface']};
@@ -534,6 +530,7 @@ class _ExposureReferenceBadge(QLabel):
         self._active = False
         self.setObjectName("exposureReferenceBadge")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         canvas.viewStateChanged.connect(self._anchor)
         self.hide()
 
@@ -542,18 +539,49 @@ class _ExposureReferenceBadge(QLabel):
         text = trans.t("source_exposure_reference_badge")
         if text != self.text():
             self.setText(text)
-        if active:
-            self.adjustSize()
+            self.setAccessibleName(text)
         self._anchor()
+
+    def changeEvent(self, event):  # noqa: N802 (Qt casing)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and self._active:
+            self._anchor()
 
     def _anchor(self):
         image = self.parentWidget().visible_image_rect() if self._active else QRect()
         if image.isEmpty():
             self.hide()
             return
-        margin = SPACE['sm']
-        self.move(max(margin, image.right() + 1 - self.width() - margin), image.top() + margin)
+        self.ensurePolished()
+        metrics = self.fontMetrics()
+        text_width = metrics.horizontalAdvance(self.text())
+        padding = 2 * SPACE['sm']
+        minimum_width = min(text_width, metrics.horizontalAdvance("…")) + padding
+        height = metrics.height() + 2 * SPACE['xs']
+        if image.width() < minimum_width or image.height() < height:
+            self.hide()
+            return
+        margin = min(SPACE['sm'], (image.width() - minimum_width) // 2,
+                     image.height() - height)
+        width = min(text_width + padding, image.width() - 2 * margin)
+        self.setGeometry(image.right() + 1 - margin - width,
+                         image.top() + margin, width, height)
         self.show()
+
+    def paintEvent(self, event):  # noqa: N802 (Qt casing)
+        brightness = self.parentWidget().displayed_image_brightness(self.geometry())
+        background = 255 if brightness >= 128 else 0
+        painter = QPainter(self)
+        # Match the zoom indicator's square, translucent scrim. The fill keeps
+        # the text readable even where a mixed patch differs from its average.
+        painter.fillRect(self.rect(), QColor(background, background, background, 160))
+        painter.setPen(Qt.GlobalColor.black if background else Qt.GlobalColor.white)
+        painter.setFont(self.font())
+        padding = SPACE['sm']
+        text_rect = self.rect().adjusted(padding, 0, -padding, 0)
+        caption = painter.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, text_rect.width())
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, caption)
 
 
 def create_source_panel() -> SourcePanel:

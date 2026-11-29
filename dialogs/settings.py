@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QRadioButton,
 )
+from constants import TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from ui.styles import PRIMARY_BLUE, help_button_style
 from locales import trans
 from ui.context_help import register_help_target
@@ -480,7 +481,7 @@ class TileSettingsDialog(QDialog):
         block_layout = QHBoxLayout()
         block_layout.addWidget(QLabel(trans.t("dialog_tile_block_size")))
         self.spin_block = StepperSpinBox(minimum=1, maximum=16384,
-                                         decimals=0, step=1, value=1024)
+                                         decimals=0, step=1, value=TILE_BLOCK_SIZE)
         # The -/+ pair needs room; 90 px was sized for a button-less spin.
         self.spin_block.setMinimumWidth(150)
         block_layout.addWidget(self.spin_block)
@@ -491,7 +492,7 @@ class TileSettingsDialog(QDialog):
         overlap_layout = QHBoxLayout()
         overlap_layout.addWidget(QLabel(trans.t("dialog_tile_overlap")))
         self.spin_overlap = StepperSpinBox(minimum=0, maximum=4096,
-                                           decimals=0, step=1, value=256)
+                                           decimals=0, step=1, value=TILE_OVERLAP)
         self.spin_overlap.setMinimumWidth(150)
         overlap_layout.addWidget(self.spin_overlap)
         overlap_layout.addStretch()
@@ -501,7 +502,7 @@ class TileSettingsDialog(QDialog):
         threshold_layout = QHBoxLayout()
         threshold_layout.addWidget(QLabel(trans.t("dialog_tile_threshold")))
         self.spin_threshold = StepperSpinBox(minimum=256, maximum=131072,
-                                             decimals=0, step=1, value=2048)
+                                             decimals=0, step=1, value=TILE_THRESHOLD)
         self.spin_threshold.setMinimumWidth(150)
         threshold_layout.addWidget(self.spin_threshold)
         threshold_layout.addStretch()
@@ -546,9 +547,9 @@ class TileSettingsDialog(QDialog):
             else:
                 self.rb_disabled.setChecked(True)
 
-            self.spin_block.setValue(getattr(self.parent_window, "tile_block_size", 1024))
-            self.spin_overlap.setValue(getattr(self.parent_window, "tile_overlap", 256))
-            self.spin_threshold.setValue(getattr(self.parent_window, "tile_threshold", 2048))
+            self.spin_block.setValue(getattr(self.parent_window, "tile_block_size", TILE_BLOCK_SIZE))
+            self.spin_overlap.setValue(getattr(self.parent_window, "tile_overlap", TILE_OVERLAP))
+            self.spin_threshold.setValue(getattr(self.parent_window, "tile_threshold", TILE_THRESHOLD))
         else:
             self.rb_enabled.setChecked(True)
 

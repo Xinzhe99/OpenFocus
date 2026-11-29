@@ -1631,18 +1631,6 @@ class SourceManager(QObject):
         menu.setToolTipsVisible(True)
         if self._review_action is not None:
             menu.addAction(self._review_action)
-        substack_action = menu.addAction(trans.t("action_render_substacks"))
-        substack_action.setToolTip(trans.t("action_render_substacks_hint"))
-        try:
-            active_count = len(window.included_indices())
-        except Exception:
-            active_count = len(getattr(window, "raw_images", ()) or ())
-        substack_action.setEnabled(active_count >= 4 and not self._render_blocks_load())
-        substack_action.triggered.connect(
-            lambda: getattr(window, "show_render_substacks_dialog", lambda *_a, **_k: None)()
-        )
-        menu.addSeparator()
-
         include_action = menu.addAction(trans.t("source_include_selected"))
         include_action.setEnabled(not rows.isdisjoint(excluded))
         include_action.triggered.connect(lambda: self._set_frame_participation(
@@ -1656,6 +1644,19 @@ class SourceManager(QObject):
             clicked_row = next(iter(rows))
         self._add_exposure_reference_actions(menu, clicked_row)
         menu.addSeparator()
+
+        substack_action = menu.addAction(trans.t("action_render_substacks"))
+        substack_action.setToolTip(trans.t("action_render_substacks_hint"))
+        try:
+            active_count = len(window.included_indices())
+        except Exception:
+            active_count = len(getattr(window, "raw_images", ()) or ())
+        substack_action.setEnabled(active_count >= 4 and not self._render_blocks_load())
+        substack_action.triggered.connect(
+            lambda: getattr(window, "show_render_substacks_dialog", lambda *_a, **_k: None)()
+        )
+        menu.addSeparator()
+
         menu.addAction(trans.t("action_delete"), self.delete_selected_source_images)
         return menu
 

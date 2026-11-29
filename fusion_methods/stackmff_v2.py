@@ -6,6 +6,7 @@ over the padded inference, then the nearest source frame is sampled.
 
 import numpy as np
 
+from constants import TILE_OVERLAP
 from fusion_methods import neural_common as common
 from utils.image_utils import apply_exposure_gain, fuse_output_dtype
 
@@ -257,7 +258,7 @@ def _infer_under_lease(frames, model_path, use_gpu, should_cancel=None,
 def stackmffv2_impl(input_source, img_resize, model_path, use_gpu,
                     should_cancel=None, progress_callback=None,
                     thread_count=None, resource_preference='balanced',
-                    execution_plan=None, tile_size=None, tile_overlap=0,
+                    execution_plan=None, tile_size=None, tile_overlap=TILE_OVERLAP,
                     exposure_gains=None, source_all_uint8=None, focus_callback=None,
                     tile_grid_callback=None, **kwargs):
     """Whole-stack fusion; the caller may already hold the heavy-job lease."""
@@ -292,7 +293,7 @@ def stackmffv2_impl(input_source, img_resize, model_path, use_gpu,
 def depth_positions(images, model_path, use_gpu, should_cancel=None,
                     execution_plan=None, thread_count=None,
                     resource_preference='balanced', tile_size=None,
-                    tile_overlap=0, progress_callback=None):
+                    tile_overlap=TILE_OVERLAP, progress_callback=None):
     """Sampled layer positions, with adaptive whole-stack spatial tiling."""
     with common.neural_lease(execution_plan, should_cancel):
         return _depth_positions_under_lease(
@@ -303,7 +304,7 @@ def depth_positions(images, model_path, use_gpu, should_cancel=None,
 def _depth_positions_under_lease(images, model_path, use_gpu, should_cancel=None,
                                  execution_plan=None, thread_count=None,
                                  resource_preference='balanced', tile_size=None,
-                                 tile_overlap=0, progress_callback=None):
+                                 tile_overlap=TILE_OVERLAP, progress_callback=None):
     from core.resource_policy import ResourceLimitError
     from fusion_methods.stackmff_v2_tiled import _Source, _tiled_depth_under_lease
     images = list(images)

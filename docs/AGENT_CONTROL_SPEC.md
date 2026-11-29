@@ -238,9 +238,9 @@ computed, a successful reply includes it as `storage`, so a client that passed
 through the export manager's normal writer (labels, scale bar, bit depth). For
 an aligned-stack output it writes the frame folder and returns
 `kind:"aligned"`; layered TIFF is not part of this command. For layered TIFF,
-right-click the desired output, list its context menu with `ui.menu`, and select
-the returned Save As action. Wait for the picker, discover `fileTypeCombo`
-with `ui.find` or `ui.tree`, select the returned localized layered TIFF filter
+right-click the desired output, open its Export submenu through `ui.menu`, and
+select Save As. Wait for the picker, discover `fileTypeCombo` with `ui.find` or
+`ui.tree`, select the returned localized layered TIFF filter
 with `ui.set`, then submit the path with `dialog.file`. Ordinary TIFF uses the
 same extension, so the filter matters. Check source provenance and watermark
 restrictions first. Picker acceptance does not mean export succeeded: wait for
@@ -360,7 +360,11 @@ access the **Open Logs Folder** button next to **Close**.
 | `ui.mouse` | `path`, `action`, `x?`, `y?`, `to_x?`, `to_y?`, `steps?`, `button?`, `modifiers?`, `delta?` | real mouse click/drag/wheel events |
 | `ui.key` | `path?`, `key`, `action?`, `modifiers?` | real key press/click/release |
 | `ui.type` | `path?`, `text`, `submit?` | types text; optional Enter |
-| `ui.menu` | `action?` or `index?` | list/trigger actions in the open context menu |
+| `ui.menu` | `action?` or `index?` | lists the open menu, opens a selected submenu, or triggers a selected leaf |
+
+The action list marks submenus with `submenu:true`. Selecting one returns
+`{opened, index}`. Call `ui.menu` again for its child actions. Selecting a
+leaf retains the usual scheduled-action behavior.
 
 `ui.mouse` defaults `steps` to 12 and requires 1–1024 inclusive for every
 action; invalid steps are rejected before resolving the widget.

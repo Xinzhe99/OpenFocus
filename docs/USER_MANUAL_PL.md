@@ -144,7 +144,7 @@ Prawy panel zawiera parametry i listy:
 
 - **Plik**: otwieranie folderu, wideo i projektu, zapisywanie projektu i szablonów przetwarzania, ostatnie pliki i projekty, zapisywanie wyniku i stosu, czyszczenie stosu, wyjście
 - **Edycja**: cofanie i ponawianie, obrót, odbicie, zmiana rozmiaru, retusz wyniku i retusz plików obrazów
-- **Narzędzia**: łączenie obrazów, przetwarzanie wsadowe, porównanie metod, mapa głębi, mapa pyłu, pasek skali, etykiety
+- **Narzędzia**: łączenie obrazów, przetwarzanie wsadowe, porównanie metod, mapa głębi, pasek skali, etykiety
 - **Ustawienia**: ustawienia zaawansowane (Ogólne, Fuzja, Rejestracja, Uruchamianie i aktualizacje), akceleracja GPU, motyw, język
 - **Pomoc**: Wyślij opinię (diagnostyka i logi), kontakt, przewodnik szybkiego startu, sprawdzanie aktualizacji i instalacja gotowej aktualizacji
 
@@ -667,7 +667,7 @@ Opcjonalne odszumianie matrycy jest niezależne od maski defektów i domyślnie 
 
 Przepisy wymagają, aby miejsce wyjściowe znajdowało się poza każdym folderem wejściowym, i odrzucają jawnie wybrane wejście jako wyjście. Wybierz osobne miejsce wyjściowe, aby chronić obrazy źródłowe i nie dołączyć wcześniejszego wyniku przy ponownym uruchomieniu. Ustawienia przetwarzania projektu można ponownie wykorzystać jako szablon lub przepis, nawet jeśli jego źródła zostały przeniesione: **Plik → Zapisz szablon przetwarzania…** zapisuje ustawienia bez ścieżek źródeł, **Plik → Zastosuj szablon przetwarzania…** stosuje je do wczytanego stosu, a `openfocus recipe create --project` zapisuje przepis headless, który nadal wymaga jawnych ścieżek `--input`. Szablony przenoszą flagę odszumiania matrycy, ale nie ścieżkę maski defektów; przepisy przechowują ścieżkę maski i jej odcisk. Otwarcie samego projektu nadal wymaga jego źródeł i zapisanego odniesienia pola płaskiego.
 
-Gdy odniesienie plikowe jest stosowane w **Narzędzia → Mapa pyłu (korekcja pola płaskiego)** w skali bazowej stosu, zapisany projekt przechowuje jego ścieżkę bezwzględną, hash zawartości i rozmiar pyłu, a przy otwarciu stosuje je raz do oryginalnych źródeł. Utrzymuj plik odniesienia niezmieniony i na miejscu: brakujące lub zmienione odniesienie uniemożliwia otwarcie projektu. Odniesienie wybrane ze stosu lub korekcja w innej skali roboczej/bazowej nadal wymaga wyeksportowania poprawionego stosu źródłowego przed zapisaniem projektu. Jeśli skala robocza zmieni się po korekcji, przywróć ją do skali korekcji przed zapisaniem albo wyeksportuj poprawiony stos.
+Starsze projekty z zapisaną korekcją pola płaskiego stosują ją ponownie do oryginalnych źródeł po otwarciu. Plik odniesienia musi pozostać niezmieniony w zapisanej lokalizacji.
 
 Po wybraniu **Pomoc → Wyślij opinię** otwiera się karta **Kanały kontaktu** z dostępem do centrum konta i serwisu GitHub. Na karcie **Diagnostyka** znajdziesz **Dziennik sesji** i **Informacje o środowisku**. Przycisk **Otwórz folder logów** znajduje się na dole obok przycisku Zamknij. Kopiuj kopiuje widoczny log sesji; ZIP opinii zawiera log sesji i pełny log aplikacji oraz informacje o środowisku. Przejrzyj pakiet przed wysłaniem. Otwarcie GitHub tylko otwiera tracker. Anulowanie eksportu pozostawia pliki bez zmian; przy błędzie poprzedni plik docelowy zostaje zachowany, a ścieżka błędu jest pokazywana.
 

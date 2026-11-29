@@ -21,7 +21,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QApplication, QColorDialog, QFileDialog,
                              QLineEdit, QMenu)
 
-from constants import app_display_version
+from constants import TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, app_display_version
 from core.control.color_dialogs import (install_non_native_color_dialogs,
                                         uninstall_non_native_color_dialogs)
 from core.control.protocol import (
@@ -787,9 +787,9 @@ class ControlServer(QObject):
                 "thread_count": int(getattr(window, "thread_count", 0)),
                 "use_gpu": bool(getattr(window, "use_gpu", False)),
                 "tile_enabled": bool(getattr(window, "tile_enabled", True)),
-                "tile_block_size": int(getattr(window, "tile_block_size", 1024)),
-                "tile_overlap": int(getattr(window, "tile_overlap", 256)),
-                "tile_threshold": int(getattr(window, "tile_threshold", 2048)),
+                "tile_block_size": int(getattr(window, "tile_block_size", TILE_BLOCK_SIZE)),
+                "tile_overlap": int(getattr(window, "tile_overlap", TILE_OVERLAP)),
+                "tile_threshold": int(getattr(window, "tile_threshold", TILE_THRESHOLD)),
                 "ai_batch_size": int(getattr(window, "ai_batch_size", 2)),
                 "resource_preference": getattr(window, "resource_preference", "balanced"),
                 "reg_downscale_width": int(getattr(window, "reg_downscale_width", 1024)),
@@ -1856,6 +1856,7 @@ class ControlServer(QObject):
                 "separator": bool(action.isSeparator()),
                 "checkable": bool(action.isCheckable()),
                 "checked": bool(action.isChecked()),
+                "submenu": action.menu() is not None,
                 "shortcut": action.shortcut().toString(),
             })
         if "action" not in args and "index" not in args:
@@ -1874,6 +1875,9 @@ class ControlServer(QObject):
             selected = menu.actions()[index]
         if not selected.isEnabled() or selected.isSeparator():
             raise ControlError("busy", "Menu action is not usable")
+        if selected.menu() is not None:
+            menu.setActiveAction(selected)
+            return {"opened": selected.text(), "index": menu.actions().index(selected)}
         from PyQt6 import sip
 
         def fire(action=selected):

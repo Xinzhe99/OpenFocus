@@ -139,6 +139,18 @@ class SensorDefectMask:
     _pixels: np.ndarray = field(repr=False)
 
 
+@dataclass(frozen=True, eq=False)
+class DefectRepairReport:
+    """Exact repaired sites in the input grid, before alignment or ROI cropping."""
+
+    width: int
+    height: int
+    count: int
+    # Sparse native indices fit in the result message without a scratch file.
+    site_indices: bytes = field(default=b'', repr=False)
+    packed_mask: np.ndarray | None = field(default=None, repr=False)
+
+
 def load_sensor_defect_mask(path, cancel_callback=None):
     """Decode and validate a binary mask once for reuse across a stack."""
     _check_cancel(cancel_callback)
@@ -251,7 +263,7 @@ def _find_persistent_defects(frames, should_cancel):
     if sites is not None:
         sites = _isolated_sites(sites, height, width, should_cancel)
         sites.flags.writeable = False
-        return sites if sites.size else None
+        return (sites, sites.size) if sites.size else None
     require_memory(candidates.nbytes)
     np.not_equal(candidates, 0, out=candidates)
     cv2.subtract(candidates, cv2.dilate(candidates, _NEIGHBORS), dst=candidates)
@@ -260,7 +272,7 @@ def _find_persistent_defects(frames, should_cancel):
     if not count:
         return None
     candidates.flags.writeable = False
-    return SensorDefectMask(width, height, count / (height * width), candidates)
+    return SensorDefectMask(width, height, count / (height * width), candidates), count
 
 
 def _outlier_bits(hot, cold, channels, color_channels):
@@ -368,11 +380,15 @@ def _repair_isolated_sites(image, *, sites, should_cancel):
     return result
 
 
-def repair_persistent_defects(frames, should_cancel=None):
-    """Repair recurring isolated defects in input coordinates before alignment."""
-    defects = _find_persistent_defects(frames, should_cancel)
-    if defects is None:
+def repair_persistent_defects(frames, should_cancel=None, *, return_report=False):
+    """Repair recurring defects, optionally returning the sites actually used."""
+    found = _find_persistent_defects(frames, should_cancel)
+    if found is None:
+        if return_report:
+            height, width = frames[0].shape[:2] if len(frames) else (0, 0)
+            return frames, DefectRepairReport(width, height, 0)
         return frames
+    defects, count = found
     from core.resource_policy import require_memory
     from core.source_frames import process_frame
 
@@ -384,8 +400,44 @@ def repair_persistent_defects(frames, should_cancel=None):
         workspace = min(defects.size, _DEFECT_BATCH) * 128
         repair = partial(_repair_isolated_sites, sites=defects, should_cancel=should_cancel)
     require_memory(max(frame.nbytes for frame in frames) + workspace)
-    return [process_frame(frame, repair, should_cancel=should_cancel,
-                          scratch_bytes=frame.nbytes + workspace) for frame in frames]
+    repaired = [process_frame(frame, repair, should_cancel=should_cancel,
+                              scratch_bytes=frame.nbytes + workspace) for frame in frames]
+    if not return_report:
+        return repaired
+    height, width = frames[0].shape[:2]
+    if isinstance(defects, SensorDefectMask):
+        require_memory((height * width + 7) // 8)
+        packed = np.packbits(defects._pixels)
+        packed.flags.writeable = False
+        return repaired, DefectRepairReport(width, height, int(count), packed_mask=packed)
+    return repaired, DefectRepairReport(width, height, int(count), site_indices=defects.tobytes())
+
+
+def visualize_defect_map(report: DefectRepairReport) -> np.ndarray:
+    """Return a grayscale map whose white centers identify exact repaired pixels."""
+    from core.resource_policy import require_memory
+
+    width, height = report.width, report.height
+    pixels = width * height
+    require_memory(pixels)
+    if report.packed_mask is None:
+        image = np.zeros((height, width), np.uint8)
+        sites = np.frombuffer(report.site_indices, dtype=np.intp)
+    else:
+        image = np.unpackbits(report.packed_mask, count=pixels).reshape(height, width)
+        if report.count > _SPARSE_DEFECT_LIMIT:
+            # The high density is already visible at overview scale.
+            image *= 255
+            return image
+        sites = np.flatnonzero(image)
+        image.fill(0)
+    radius = max(2, (max(width, height) + 799) // 800)
+    for site in sites:
+        y, x = divmod(int(site), width)
+        cv2.drawMarker(image, (x, y), 144, cv2.MARKER_CROSS,
+                       markerSize=2 * radius + 1, thickness=max(1, radius // 2))
+    image.ravel()[sites] = 255
+    return image
 
 
 def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,

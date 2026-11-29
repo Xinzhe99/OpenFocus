@@ -874,6 +874,103 @@ class ExportManager:
                 image_write_error_text(exc),
             )
 
+    def export_defect_map_dialog(self, record) -> None:
+        report = record.defect_repair_report
+        if report is None:
+            return
+
+        from utils.layered_tiff import source_paths
+        from utils.sensor_cleanup import visualize_defect_map
+        from utils.settings_store import image_save_default, remember_image_save
+
+        window = self.window
+        original_sources = source_paths(record.source_paths, getattr(record.context, 'source_paths', ()))
+        title = trans.t('action_export_defect_map')
+        default_name = self.filename_from_label(record.label) + '_defects.png'
+        png_filter = trans.t('defect_map_png_filter')
+        file_path, _ = FileDialog.getSaveFileName(
+            window, title, image_save_default(default_name), png_filter,
+        )
+        if not file_path:
+            return
+
+        root, ext = os.path.splitext(file_path)
+        if not ext:
+            file_path = root + '.png'
+        try:
+            self._safe_export_path(file_path, original_sources)
+            if ext and ext.lower() != '.png':
+                raise ValueError(f'{trans.t("msg_save_failed_info_write")} {ext} · {png_filter}')
+            remember_image_save(file_path)
+
+            def write_map():
+                return imwrite_auto(file_path, visualize_defect_map(report),
+                                    strip_exif=True, raise_on_error=True)
+
+            if not run_pixel_worker(window, title, write_map):
+                raise OSError(trans.t('msg_save_failed_info_write'))
+            from utils.output_share import notify_saved_path
+            notify_saved_path(window, file_path)
+        except Exception as exc:
+            show_error_box(window, trans.t('msg_save_failed_title'),
+                           trans.t('msg_save_failed_text'), image_write_error_text(exc))
+
+    def export_rendered_depth_dialog(self, record, *, colorized: bool) -> None:
+        from core.depth_map import DepthMapCancelled
+        from core.depth_products import export_rendered_depth
+        from core.resource_policy import heavy_job
+        from utils.frame_pixels import PixelProgress
+        from utils.layered_tiff import source_paths
+        from utils.settings_store import image_save_default, remember_image_save
+
+        context = record.context
+        if context is None or context.rendered_depth is None:
+            return
+        window = self.window
+        original_sources = source_paths(record.source_paths, context.source_paths)
+        title = trans.t('output_depth_color' if colorized else 'output_depth_values')
+        suffix = '.png' if colorized else '.tif'
+        filters = 'PNG (*.png)' if colorized else 'TIFF Float32 (*.tif *.tiff)'
+        default_name = self.filename_from_label(record.label) + ('_depth_color' if colorized else '_depth')
+        path, _ = FileDialog.getSaveFileName(window, title, image_save_default(default_name + suffix), filters)
+        if not path:
+            return
+
+        _, ext = os.path.splitext(path)
+        if not ext:
+            path += suffix
+        progress = PixelProgress()
+        try:
+            if ext and ext.lower() not in (('.png',) if colorized else ('.tif', '.tiff')):
+                raise ValueError(f'{trans.t("msg_save_failed_info_write")} {ext} · {filters}')
+            self._safe_export_path(path, original_sources)
+
+            def cancelled():
+                return progress.cancelled
+
+            def write_map():
+                from core.registration import RegistrationCancelled
+                try:
+                    with heavy_job(cancelled):
+                        return export_rendered_depth(path, context, colorized=colorized,
+                                                     should_cancel=cancelled)
+                except RegistrationCancelled:
+                    raise DepthMapCancelled() from None
+
+            if not run_pixel_worker(window, title, write_map, progress=progress, cancellable=True):
+                if progress.cancelled:
+                    return
+                raise OSError(trans.t('msg_save_failed_info_write'))
+            remember_image_save(path)
+            from utils.output_share import notify_saved_path
+            notify_saved_path(window, path)
+        except DepthMapCancelled:
+            return
+        except Exception as exc:
+            show_error_box(window, trans.t('msg_save_failed_title'),
+                           trans.t('msg_save_failed_text'), image_write_error_text(exc))
+
+
     def save_result(self) -> None:
         window = self.window
         output_list = getattr(window, 'output_list', None)
