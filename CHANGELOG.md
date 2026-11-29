@@ -86,6 +86,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   previews and renders.
 - Reject non-opaque grayscale TIFF alpha and retain 16-bit grayscale samples
   when the page is opaque, including separate planes and partial edge tiles.
+### Changed
+- Reuse verified camera-linear RAW calibration when reopening unchanged
+  source files during the same session. A new or changed file is calibrated
+  from its own sensor data.
 
 ## [2.1.0] - 2026-11-28
 

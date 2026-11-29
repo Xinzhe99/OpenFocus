@@ -32,6 +32,9 @@ PREVIEW_DECODE_BUDGET = 32 * 1024 * 1024
 # bytes. Leave space for scanlines, resize tables and preview pixels.
 _PREVIEW_WORKING_BYTES = 72 * 1024 * 1024
 _DEFAULT_PIL_THUMBNAIL = Image.Image.thumbnail
+_RAW_CALIBRATION_CACHE_LIMIT = 2048
+_raw_calibrations = OrderedDict()
+_raw_calibration_lock = threading.Lock()
 
 
 class _UnavailablePreview(np.ndarray):
@@ -365,7 +368,8 @@ def _windows_file_change_clock():
     return change_time
 
 
-def _direct_tiff_generation(stream):
+def _file_generation(stream):
+    """Identity and change time for caches that must detect file replacement."""
     fd = stream.fileno()
     stat = os.fstat(fd)
     # Windows's stat ctime is not consistently a metadata change time.
@@ -908,7 +912,7 @@ class SourceFrame:
             raise OSError(f'Source changed since it was opened; reopen the stack: {self.path}')
 
     def _validate_direct_tiff_stream(self, stream):
-        if _direct_tiff_generation(stream) != self._rgb_tiff_generation:
+        if _file_generation(stream) != self._rgb_tiff_generation:
             raise OSError(f'Source changed since it was opened; reopen the stack: {self.path}')
 
     @contextmanager
@@ -1327,7 +1331,7 @@ class NativePreparedCache:
                 return None
             source.validate_source()
             with open(source.path, 'rb') as stream:
-                generation = _direct_tiff_generation(stream)
+                generation = _file_generation(stream)
             if generation is None:
                 return None
             if generation[:2] != source.fingerprint:
@@ -2229,7 +2233,7 @@ def map_native_rgb_tiffs(frames, should_cancel=None):
                 and frame.orientation == 1 and not frame.raw_sensor_shape and frame.linear_metadata is None
                 and os.path.splitext(frame.path)[1].lower() in ('.tif', '.tiff')):
             with open(frame.path, 'rb') as stream:
-                generation = _direct_tiff_generation(stream)
+                generation = _file_generation(stream)
                 stamp = generation[:2] if generation is not None else _fingerprint(frame.path)
                 if stamp != frame.fingerprint:
                     raise OSError(f'Source changed since it was opened; reopen the stack: {frame.path}')
@@ -2243,7 +2247,7 @@ def map_native_rgb_tiffs(frames, should_cancel=None):
                                 and page.bitspersample == frame.dtype.itemsize * 8):
                             frame = replace(frame, _rgb_tiff_offset=page.dataoffsets[0],
                                             _rgb_tiff_generation=generation)
-                    if _direct_tiff_generation(stream) != generation:
+                    if _file_generation(stream) != generation:
                         raise OSError(f'Source changed while opening the TIFF: {frame.path}')
         result.append(frame)
     return result
@@ -2643,6 +2647,57 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel,
     return frames
 
 
+def _raw_file_generation(path):
+    try:
+        with open(path, 'rb') as stream:
+            return _file_generation(stream)
+    except OSError:
+        return None
+
+
+def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_cancel):
+    from utils.linear_dng import _camera_raw_calibration, _linear_dng_calibration, _validate_metadata
+
+    if tiff_source:
+        metadata = _linear_dng_calibration(path)
+        _validate_metadata(metadata)
+        return metadata
+
+    metadata = None
+    if generation is not None:
+        with _raw_calibration_lock:
+            entry = _raw_calibrations.get(path)
+            if entry is not None and entry[0] == generation:
+                metadata = entry[1]
+
+    if metadata is None:
+        import tifffile
+
+        try:
+            with tifffile.TiffFile(path) as tif:
+                is_dng = tif.is_dng
+        except (OSError, ValueError, tifffile.TiffFileError):
+            is_dng = False
+        if is_dng:
+            metadata = _linear_dng_calibration(path)
+            _validate_metadata(metadata)
+            return metadata
+        # The public LibRaw header getters cannot establish the unpacked
+        # camera matrix or white balance for a different file.
+        metadata = _camera_raw_calibration(path, raw)
+
+    _check_preview_cancel(should_cancel)
+    if generation is not None:
+        if _raw_file_generation(path) != generation:
+            raise OSError(f'Source changed while reading RAW calibration: {path}')
+        with _raw_calibration_lock:
+            _raw_calibrations[path] = generation, metadata
+            _raw_calibrations.move_to_end(path)
+            if len(_raw_calibrations) > _RAW_CALIBRATION_CACHE_LIMIT:
+                _raw_calibrations.popitem(last=False)
+    return metadata
+
+
 def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=None, should_cancel=None,
                 metadata_out=None, px_size_out=None):
     """Read headers and bounded previews; linear RAW calibration may unpack the sensor."""
@@ -2666,6 +2721,7 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
         raw_source = is_raw_source(path)
     if raw_source:
         import rawpy
+        generation = _raw_file_generation(path) if linear and not tiff_source else None
         with rawpy.RawPy() as raw:
             raw.open_file(path)
             _check_preview_cancel(should_cancel)
@@ -2681,26 +2737,8 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
             orientation = (1, 2, 4, 3, 5, 8, 6, 7)[sizes.flip] if sizes.flip in range(8) else 1
             if orientation in (5, 6, 7, 8):
                 width, height = height, width
-            metadata = None
-            if linear:
-                from utils.linear_dng import (LinearDNGMetadata, _camera_identity,
-                                              _linear_dng_calibration, _validate_metadata)
-                is_dng = tiff_source
-                if not is_dng:
-                    import tifffile
-                    try:
-                        with tifffile.TiffFile(path) as tif:
-                            is_dng = tif.is_dng
-                    except (OSError, ValueError, tifffile.TiffFileError):
-                        pass
-                if is_dng:
-                    metadata = _linear_dng_calibration(path)
-                else:
-                    matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
-                    wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
-                    make, model = _camera_identity(path, raw)
-                    metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(wb[1] / wb), make, model)
-                _validate_metadata(metadata)
+            metadata = (_scan_linear_raw_calibration(path, raw, generation, tiff_source, should_cancel)
+                        if linear else None)
             _check_preview_cancel(should_cancel)
             preview = None if header_only else _raw_preview(raw, orientation, path, should_cancel)
         _check_preview_cancel(should_cancel)
