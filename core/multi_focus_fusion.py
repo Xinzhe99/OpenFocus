@@ -912,7 +912,7 @@ class MultiFocusFusion:
             else:
                 device = 'CPU'
             needs_tiles = resolve_runner(spec.tile_decider)(
-                [first] * count, self.tile_threshold, height=height, width=width, device=device)
+                input_source, self.tile_threshold, height=height, width=width, device=device)
         else:
             needs_tiles = allow_spatial_tiles and max(height, width) > self.tile_threshold
         if self.algorithm == 'dtcwt':
@@ -2249,6 +2249,7 @@ class MultiFocusFusion:
         from fusion_methods.neural_runtime import (apply_inference_budget,
                                                    estimate_inference_bytes,
                                                    estimate_linear_inference_bytes,
+                                                   estimate_linear_device_bytes,
                                                    resolve_job_device)
         from fusion_methods.neural_common import ATTENTION_PAD_ALIGN
         profile = _profile()
@@ -2261,6 +2262,7 @@ class MultiFocusFusion:
         inference_estimator = (estimate_linear_inference_bytes
                                if self.algorithm == 'stackmffv4'
                                else estimate_inference_bytes)
+        device_estimator = estimate_linear_device_bytes if self.algorithm == 'stackmffv4' else None
 
         # Touch accumulator pages before reading the final child headroom.
         # Alignment, prepared frames and existing caches also belong to that
@@ -2296,6 +2298,7 @@ class MultiFocusFusion:
                 source_resolution_bytes=source_resolution, source_cache_bytes=source_cache,
                 output_bytes=remaining_output, resident_output_bytes=resident_output,
                 streamed_crops=streamed_crops,
+                estimate_device=device_estimator,
                 preference=self.resource_preference, user_threads=thread_count)
         minimum = min(requested_block, max(ATTENTION_PAD_ALIGN, min_tile_edge))
         retry_block = (max(minimum, (block_size * 3 // 4 // ATTENTION_PAD_ALIGN) * ATTENTION_PAD_ALIGN)

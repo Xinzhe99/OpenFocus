@@ -5,6 +5,8 @@ brightness options, frame reversal or output sharpening updated preferences
 without marking the project dirty, so closing the window could discard a
 state the user believed was saved.
 """
+from types import SimpleNamespace
+
 import pytest
 
 pytest.importorskip("PyQt6")
@@ -31,11 +33,16 @@ class _Combo:
 
 
 class _Check:
-    def __init__(self):
+    def __init__(self, on_toggle=None):
         self.checked = False
+        self.on_toggle = on_toggle
 
     def setChecked(self, checked):  # noqa: N802
-        self.checked = bool(checked)
+        checked = bool(checked)
+        if checked != self.checked:
+            self.checked = checked
+            if self.on_toggle is not None:
+                self.on_toggle(checked)
 
     def isChecked(self):  # noqa: N802
         return self.checked
@@ -79,17 +86,25 @@ class _Host:
         self.chk_base_correct = _Check()
         self.chk_reverse_order = _Check()
         self.chk_sharpen_output = _Check()
+        self.chk_exposure_match_rgb = _Check(self.set_exposure_match_rgb)
+        self.chk_auto_defect_repair = _Check(self.set_auto_defect_repair)
+        self.btn_preview_roi = _Check()
         self.defect_mask_path = ""
         self.sensor_denoise = False
         self.base_frame_correct = False
         self.exposure_match = False
+        self.exposure_match_rgb = False
+        self.auto_defect_repair = False
         self.stack_reverse_order = False
         self.sharpen_output = False
         self.sharpen_strength = 100
+        self.raw_images = []
         self.stack_images = []
         self.lbl_source_img = _Label()
         self.lbl_result_img = _Label()
         self.persistence = []
+        self.source_manager = main.SourceManager(self)
+        self.transform_manager = SimpleNamespace(reset_roi_selection=lambda: None)
 
     def setWindowTitle(self, text):  # noqa: N802 - Qt naming
         self.titles.append(text)
@@ -109,6 +124,11 @@ class _Host:
             method, self._fusion_parameters_by_method.get(method), depth=depth)
 
     registration_parameters_for = main.OpenFocus.registration_parameters_for
+    set_exposure_match_rgb = main.OpenFocus.set_exposure_match_rgb
+    set_auto_defect_repair = main.OpenFocus.set_auto_defect_repair
+
+    def _invalidate_aligned_preview(self, *, refresh):
+        pass
 
     def refresh_algorithm_parameters(self):
         pass
@@ -146,6 +166,8 @@ def test_each_project_setting_marks_the_project_dirty():
         lambda: host.set_fusion_method("dct"),
         lambda: host.set_fusion_parameters("dct", {"kernel_size": 9}),
         lambda: host.set_brightness_option("exposure_match", "dct", False),
+        lambda: host.chk_exposure_match_rgb.setChecked(True),
+        lambda: host.chk_auto_defect_repair.setChecked(True),
         lambda: host.set_reverse_order(True),
         lambda: host.set_sharpen_output(True),
         lambda: host.set_sharpen_strength(130),
@@ -167,27 +189,40 @@ def test_project_load_restore_scope_does_not_dirty():
         host.set_sharpen_output(True)
         host.set_sharpen_strength(130)
         host.set_brightness_option("exposure_match", "dct", True)
+        host.chk_exposure_match_rgb.setChecked(True)
+        host.chk_auto_defect_repair.setChecked(True)
         host.set_fusion_parameters("dct", {"kernel_size": 9})
     assert not host._project_dirty, "restoring a saved project must stay clean"
+    assert host.exposure_match_rgb and host.auto_defect_repair
 
 
 def test_apply_after_load_uses_the_restore_scope(monkeypatch):
     import utils.project_file as project_file
-    host = _host()
-    monkeypatch.setattr(project_file, "_apply_settings",
-                        lambda window, state: window.set_reverse_order(True))
-    project_file._apply_after_load(host, {})
+    host = _bind(_host(), "persist_settings")
+
+    def record_settings(window):
+        window.persistence.append((window.current_fusion_method(),
+                                   window.exposure_match_rgb, window.auto_defect_repair))
+
+    monkeypatch.setattr(main, "save_window_settings", record_settings)
+    project_file._apply_after_load(host, {"settings": {
+        "fusion_method": "dct", "exposure_match_rgb": True, "auto_defect_repair": True,
+    }})
     assert not host._project_dirty
-    assert host.persistence, "the restore must persist once after applying"
+    assert host.chk_exposure_match_rgb.isChecked() and host.chk_auto_defect_repair.isChecked()
+    assert host.persistence == [("dct", True, True)]
 
 
 def test_reset_to_default_marks_the_project_dirty(qapp):
     host = _host()
     host.sharpen_strength = 175
+    host.chk_exposure_match_rgb.setChecked(True)
+    host.chk_auto_defect_repair.setChecked(True)
     host._project_dirty = False
     host.reset_to_default()
     assert host._project_dirty, "Reset must leave the project marked unsaved"
     assert host.sharpen_strength == 100
+    assert not host.exposure_match_rgb and not host.auto_defect_repair
 
 
 def test_failed_project_open_preserves_dirty(qapp, monkeypatch):
@@ -276,6 +311,8 @@ def test_unchanged_settings_do_not_mark_dirty():
     host.set_reverse_order(False)
     host.set_sharpen_output(False)
     host.set_sharpen_strength(100)
+    host.set_exposure_match_rgb(False)
+    host.set_auto_defect_repair(False)
     assert not host._project_dirty, "writing the current values is not an edit"
 
 
@@ -289,10 +326,26 @@ def test_repeating_a_stored_brightness_choice_does_not_mark_dirty():
 
 def test_unchanged_parameter_undo_does_not_mark_dirty():
     host = _host()
+    host.chk_exposure_match_rgb.setChecked(True)
+    host.chk_auto_defect_repair.setChecked(True)
     saved = host._capture_parameter_state()
     host._project_dirty = False
     host._restore_stack_state({"parameters_only": True, "parameters": saved})
     assert not host._project_dirty, "undoing to the same parameter state is not an edit"
+    assert host.exposure_match_rgb and host.auto_defect_repair
+
+
+def test_changed_parameter_undo_restores_cleanup_options_and_marks_dirty():
+    host = _host()
+    saved = host._capture_parameter_state()
+    host.chk_exposure_match_rgb.setChecked(True)
+    host.chk_auto_defect_repair.setChecked(True)
+    host._project_dirty = False
+
+    host._restore_stack_state({"parameters_only": True, "parameters": saved})
+
+    assert not host.exposure_match_rgb and not host.auto_defect_repair
+    assert host._project_dirty
 
 
 def test_unchanged_template_application_does_not_mark_dirty(monkeypatch):

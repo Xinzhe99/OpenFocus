@@ -1268,10 +1268,13 @@ def test_failure_diagnostics_do_not_change_accelerator_fallback(monkeypatch, sna
     try:
         np.testing.assert_array_equal(neural_runtime.logits(planes, 'private-path', 'COREML', 1), planes)
         assert neural_runtime.actual_device() == 'CPU'
-        assert events == ([] if snapshot_fails else [('neural_session_failure', {
+        failure_details = [details for event, details in events if event == 'neural_session_failure']
+        assert failure_details == ([] if snapshot_fails else [{
             'shape': [2, 64, 64], 'private_commit_bytes': 42,
             'requested_provider': 'CoreMLExecutionProvider',
-            'provider': 'CoreMLExecutionProvider'})])
+            'provider': 'CoreMLExecutionProvider'}])
+        assert [details for event, details in events if event == 'neural_cpu_fallback'] == [{
+            'reasons': ('COREML (2, 64, 64): inference failed (RuntimeError)',)}]
     finally:
         neural_runtime.start_inference_job()
 

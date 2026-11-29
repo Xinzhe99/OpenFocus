@@ -513,7 +513,9 @@ def _finish_alignment(manager, window, stack):
     return processed
 
 
-def test_deleting_a_middle_frame_keeps_names_aligned_with_images(qapp):
+@pytest.mark.parametrize('reference, expected_reference', [(1, None), (3, 2)])
+def test_deleting_a_middle_frame_keeps_names_aligned_with_images(
+        qapp, reference, expected_reference):
     """_build_load_options aliased the name list into the frame list and reset
     scale_factor to 1.0, so one delete dropped two frames and desynced names
     from images."""
@@ -534,6 +536,10 @@ def test_deleting_a_middle_frame_keeps_names_aligned_with_images(qapp):
     assert [id(x) for x in w.raw_images] == [id(x) for x in w.base_images]
     assert w.image_source_paths == [os.path.join(folder, n) for n in names]
     assert w.image_source_exifs == [b"exif0", b"exif1", b"exif2", b"exif3"]
+    w.excluded_frames = {1, 2}
+    w.exposure_reference_index = reference
+    strokes = ((False, 0.1, 1.0, ((0.3, 0.4),)),)
+    w.fusion_masks = {1: strokes, 3: strokes}
 
     sm.delete_source_image(w.file_list.item(1))  # delete a middle frame
 
@@ -543,6 +549,10 @@ def test_deleting_a_middle_frame_keeps_names_aligned_with_images(qapp):
     assert w.image_source_paths == [os.path.join(folder, n)
                                     for n in ("f0.png", "f2.png", "f3.png")]
     assert w.image_source_exifs == [b"exif0", b"exif2", b"exif3"]
+    assert w.excluded_frames == {1}
+    assert w.exposure_reference_index == expected_reference
+    assert w.fusion_masks == {2: strokes}
+    assert w.transform_manager.reloaded[-1] == 1
     assert len(w.image_filenames) == len(w.raw_images) == len(w.base_images)
 
 
@@ -681,15 +691,20 @@ def test_alignment_dropped_when_a_frame_is_deleted_mid_render(qapp, monkeypatch)
     frames = [np.zeros((30, 40, 3), dtype=np.uint8) + i for i in range(3)]
     w = _render_window(frames)
     rm, saved = _patched_render_manager(monkeypatch, w)
-    rm.start_render()
-    handed = rm.worker.args[0]
+    assert rm.start_render() == 'started'
+    handed = tuple(rm.worker.args[0])
+    assert len(handed) == 3
 
     from controllers.source_manager import SourceManager
     SourceManager(w).delete_source_image(w.file_list.item(1))
     assert len(w.raw_images) == 2
+    assert w.image_filenames == ['f0.png', 'f2.png']
+    assert w.transform_manager.reloaded[-1] == 1
 
     _finish_alignment(rm, w, handed)  # the worker still returns 3 frames
 
+    assert rm.last_state == 'discarded'
+    assert w.status.messages[-1] == trans.t('msg_render_stack_changed')
     assert w.aligned_images == []
     assert w.is_images_aligned is False
     assert saved == []

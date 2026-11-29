@@ -189,6 +189,7 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     from fusion_methods.neural_common import attention_inference_bytes
     from fusion_methods.neural_runtime import (UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS,
                                                candidate_devices, estimate_inference_bytes,
+                                               estimate_linear_device_bytes,
                                                estimate_linear_inference_bytes, is_accelerator)
 
     count, height, width = estimate.frames, estimate.height, estimate.width
@@ -197,13 +198,15 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     accelerator = device if is_accelerator(device) else None
     linear_layers = (estimate.algorithm == 'stackmffv4')
     estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
+    device_estimator = estimate_linear_device_bytes if linear_layers else None
     whole, whole_vram = attention_inference_bytes(count, height, width, channels, device,
                                                   linear_layers=linear_layers)
     whole += source_bytes
     needs_tiles = (max(height, width) > threshold
                    or count * height * width * channels * itemsize > threshold**2 * 3
-                   or (estimate.algorithm == 'stackmffv2'
-                       and whole > policy.ram_ceiling(snapshot)))
+                   or (estimate.algorithm in ('stackmffv2', 'stackmffv4')
+                       and whole > policy.ram_ceiling(snapshot))
+                   or (linear_layers and whole_vram > policy.vram_budget(snapshot)))
     if not (tiled and needs_tiles):
         working = whole
         if device == 'TORCH_MPS' and snapshot.ram_known:
@@ -222,6 +225,10 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
                 not snapshot.vram_known or whole_vram > policy.vram_budget(snapshot)):
             # Whole-frame backends admit host buffers before logits chooses CPU.
             device = 'CPU'
+            if linear_layers:
+                working, _ = attention_inference_bytes(count, height, width, channels, device,
+                                                       linear_layers=True)
+                working += source_bytes
         return replace(estimate, fusion_ram=working, whole_ram=whole, accelerator=accelerator,
                        device=device if requested else None,
                        vram_required=whole_vram if accelerator in VRAM_GATED_KINDS else 0)
@@ -235,7 +242,7 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     try:
         block, plan = policy.plan_neural_tiles(
             count, height, width, tile_channels, block, device, estimator,
-            snapshot=snapshot, streamed_crops=streamed_crops)
+            snapshot=snapshot, streamed_crops=streamed_crops, estimate_device=device_estimator)
         device = plan.device_kind
         working = plan.required_ram
         required_vram = plan.required_vram
@@ -243,7 +250,7 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
         block, device = minimum, 'CPU'
         working, _ = policy.neural_tile_bytes(
             count, height, width, tile_channels, block, device, estimator,
-            streamed_crops=streamed_crops)
+            streamed_crops=streamed_crops, estimate_device=device_estimator)
     if estimate.algorithm == 'stackmffv2':
         from fusion_methods.stackmff_v2_tiled import tiled_output_bytes
         fixed = tiled_output_bytes(height, width, tile_channels, 1)
@@ -260,7 +267,7 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     if accelerator in VRAM_GATED_KINDS and device == 'CPU':
         _, required_vram = policy.neural_tile_bytes(
             count, height, width, tile_channels, minimum, accelerator, estimator,
-            streamed_crops=streamed_crops)
+            streamed_crops=streamed_crops, estimate_device=device_estimator)
     return replace(estimate, fusion_ram=working, whole_ram=whole, tile=block,
                    accelerator=accelerator, device=device if requested else None,
                    vram_required=required_vram)

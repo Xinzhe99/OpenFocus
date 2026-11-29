@@ -445,7 +445,8 @@ def attention_inference_bytes(frames, height, width, channels, device, result_co
                               *, linear_layers=False):
     """Host working set and new VRAM requirement for a whole inference."""
     from fusion_methods.neural_runtime import (UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS,
-                                               estimate_inference_bytes, native_startup_bytes)
+                                               estimate_inference_bytes, estimate_linear_device_bytes,
+                                               native_startup_bytes)
     hp = height + (-height) % ATTENTION_PAD_ALIGN
     wp = width + (-width) % ATTENTION_PAD_ALIGN
     inference = estimate_inference_bytes(frames, height, width, device, linear_layers=linear_layers)
@@ -453,7 +454,11 @@ def attention_inference_bytes(frames, height, width, channels, device, result_co
             + result_count * height * width * channels * 4 + inference)
     if device in UNIFIED_MEMORY_KINDS:
         host += native_startup_bytes(device)
-    vram = inference + frames * hp * wp * 4 * 6 if device in VRAM_GATED_KINDS else 0
+    vram = 0
+    if device in VRAM_GATED_KINDS:
+        vram_inference = (estimate_linear_device_bytes(frames, height, width, device)
+                          if linear_layers else inference)
+        vram = vram_inference + frames * hp * wp * 4 * 6
     return host, vram
 
 

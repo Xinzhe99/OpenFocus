@@ -160,6 +160,27 @@ def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs)
         frames, threshold, height=h, width=w)
 
 
+def stackmffv4_needs_tiles(frames, threshold, *, height=None, width=None, device='CPU'):
+    """Keep whole-frame inference only when its host and device budgets fit."""
+    if neural_needs_tiles(frames, threshold, height=height, width=width):
+        return True
+    from core.resource_policy import probe_resources, ram_ceiling, vram_budget
+    from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
+    from fusion_methods.neural_common import attention_inference_bytes
+
+    first = frames[0]
+    h, w = first.shape[:2]
+    if height is not None:
+        h = int(height)
+    if width is not None:
+        w = int(width)
+    channels = first.shape[2] if first.ndim == 3 else 1
+    host, vram = attention_inference_bytes(len(frames), h, w, channels, device, linear_layers=True)
+    host += max(map(frame_resolution_bytes, frames)) + source_cache_growth_bytes(frames)
+    snapshot = probe_resources(device)
+    return host > ram_ceiling(snapshot) or (vram > 0 and vram > vram_budget(snapshot))
+
+
 def registration_homography(registration, images, thread_count=4, should_cancel=None, **parameters):
     return registration._process_homography(
         images, thread_count=thread_count, should_cancel=should_cancel,

@@ -982,9 +982,10 @@ def test_registered_parameters_cross_dialogs_and_adoption(qapp, extra_algorithms
         assert batch.get_processing_settings()['registration_parameters'] == expected_openfocus
         assert compare._shared['registration_parameters'] == expected_openfocus
         captured = []
-        def capture_alignment(images, method, settings, should_cancel, *, reverse_registration=False):
+        def capture_alignment(images, method, settings, should_cancel, *,
+                              reverse_registration=False, return_report=False):
             captured.append((method, dict(settings['registration_parameters'])))
-            return images
+            return (images, None) if return_report else images
         with monkeypatch.context() as patch:
             patch.setattr('core.compare_worker.align_frames', capture_alignment)
             compare._preview_timer.stop()
@@ -1512,7 +1513,6 @@ def test_workspace_reuse_handles_empty_frames_dropdown_mismatch_and_mode_switchi
 
 def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(qapp, monkeypatch):
     import numpy as np
-    from core.compare_worker import AlignmentWorker
 
     host = _make_workspace_host(qapp, alignment='ecc', fusion_method='openfocus_a', experimental=True)
     saved_images = {}
@@ -1526,9 +1526,13 @@ def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(
 
     align_calls = []
     fuse_calls = []
-    monkeypatch.setattr('core.compare_worker.align_frames',
-                        lambda imgs, align, shared, cancel, reverse_registration=False: (
-                            align_calls.append(align) or list(imgs)))
+    def capture_alignment(images, alignment, shared, should_cancel, *,
+                          reverse_registration=False, return_report=False):
+        align_calls.append(alignment)
+        frames = list(images)
+        return (frames, None) if return_report else frames
+
+    monkeypatch.setattr('core.compare_worker.align_frames', capture_alignment)
     monkeypatch.setattr(PreviewWorker, '_fuse',
                         lambda worker, method: (
                             fuse_calls.append(method)

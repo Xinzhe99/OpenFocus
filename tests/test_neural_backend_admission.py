@@ -211,3 +211,50 @@ def test_deep_tile_plan_prefers_larger_native_cuda_fit(monkeypatch):
     vram = resource_policy.neural_tile_bytes(*args, 'TENSORRT', estimate)[1]
     block, plan = resource_policy.plan_neural_tiles(*args, device, estimate, snapshot=snapshot)
     assert (block, plan.device_kind) == (128, 'TENSORRT')
+
+
+def test_v4_cpu_tile_fits_measured_deep_stack_envelope():
+    snapshot = _snapshot(available_ram=14 * GiB, commit_headroom=12 * GiB)
+    block, plan = resource_policy.plan_neural_tiles(
+        52, 3908, 5216, 3, 1024, 'CPU', neural_runtime.estimate_linear_inference_bytes,
+        streamed_crops=True, snapshot=snapshot, user_threads=2)
+
+    assert 512 <= block <= 576
+    # The observed 1536px case approached 605 bytes per layer and padded pixel.
+    assert 605 * 52 * block**2 < plan.required_ram <= 12 * GiB
+    assert plan.native_threads == 2
+
+
+def test_v4_directml_shrinks_a_subthreshold_stack_before_cpu_fallback(monkeypatch):
+    from core.algorithm_adapters import stackmffv4_needs_tiles
+    from core.render_preflight import estimate_render_memory
+
+    frame = np.zeros((512, 512, 3), np.uint8)
+    frames = [frame] * 8
+    snapshot = _snapshot('DIRECTML', free_vram=2 * GiB, total_vram=8 * GiB)
+    monkeypatch.setattr(neural_runtime, 'cached_device', lambda: 'DIRECTML')
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *_: snapshot)
+    monkeypatch.setattr(resource_policy, 'vram_budget', lambda _: 2 * GiB)
+
+    assert stackmffv4_needs_tiles(frames, 2048, device='DIRECTML')
+    estimate = estimate_render_memory(frames, 'stackmffv4', {}, tile_block=1024, tile_threshold=2048)
+    assert estimate.device == 'DIRECTML'
+    assert estimate.tile == 448
+    assert estimate.vram_required > estimate.fusion_ram
+    assert estimate.vram_required <= 2 * GiB
+
+
+def test_v4_cpu_memory_drop_retries_before_onnx_session(monkeypatch):
+    shape = (1, 3, 128, 128)
+    source = np.zeros(shape, np.float32)
+    monkeypatch.setattr(resource_policy, 'probe_memory',
+                        lambda: _snapshot(commit_headroom=20 << 20))
+    monkeypatch.setattr(neural_runtime, '_run_ort', lambda *_: pytest.fail('admitted unsafe inference'))
+    with neural_runtime.inference_job():
+        with pytest.raises(resource_policy.ResourceLimitError, match='Insufficient memory'):
+            neural_runtime.logits(source, 'stackmff_v4_flash.onnx', 'CPU', 2)
+        plan = resource_policy.ExecutionPlan(ram_budget=GiB, device_kind='CPU')
+        neural_runtime.apply_inference_budget(plan, retry_block=64)
+        with pytest.raises(neural_runtime.NeuralTileMemoryError) as retry:
+            neural_runtime.logits(source, 'stackmff_v4_flash.onnx', 'CPU', 2)
+        assert retry.value.block_size == 64

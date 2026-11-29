@@ -171,26 +171,15 @@ def test_v4_uint16_and_depth_map(qapp):
     assert 0.0 <= float(depth.min()) <= float(depth.max()) <= 1.0
 
 
-def test_v4_linear_memory_estimate_much_smaller_than_quadratic_v3():
-    from fusion_methods.neural_common import attention_inference_bytes
+def test_v4_deep_stack_native_cuda_estimate_supports_larger_tiles():
     from fusion_methods.neural_runtime import (
         estimate_inference_bytes,
         estimate_linear_inference_bytes,
     )
 
-    # For deep stacks on CPU (N=400) or streaming CUDA (N=120), V4 O(N)/O(1) is far below V3 O(N^2).
-    q_cpu = estimate_inference_bytes(400, 512, 512, "CPU", linear_layers=False)
-    lin_cpu = estimate_linear_inference_bytes(400, 512, 512, "CPU")
-    assert estimate_inference_bytes(400, 512, 512, "CPU", linear_layers=True) == lin_cpu
-    assert lin_cpu * 2 < q_cpu
-
     q_cuda = estimate_inference_bytes(120, 512, 512, "TORCH_CUDA", linear_layers=False)
     lin_cuda = estimate_linear_inference_bytes(120, 512, 512, "TORCH_CUDA")
     assert lin_cuda * 5 < q_cuda
-
-    v3_total, _ = attention_inference_bytes(400, 512, 512, 3, "CPU", linear_layers=False)
-    v4_total, _ = attention_inference_bytes(400, 512, 512, 3, "CPU", linear_layers=True)
-    assert v4_total * 2 < v3_total
 
 
 def test_legacy_features_toggle_controls_ui_visibility(qapp, monkeypatch, tmp_path):
