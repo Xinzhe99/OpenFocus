@@ -12,6 +12,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Render Settings offers optional per-channel RGB balancing and automatic
   repair of persistent isolated hot and dead pixels before alignment.
 
+### Changed
+- Reduce preprocessing time and memory for RGB exposure balancing. Accumulate
+  channel means without converting full row strips to float32, and normalize
+  directly into the destination frame.
+- Check only surviving candidate neighborhoods once automatic defect detection
+  finds sparse sites. Share those coordinates across frames and repair them in
+  batches before alignment.
+
 ## [2.1.0] - 2026-11-29
 
 ### Added

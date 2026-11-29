@@ -36,6 +36,8 @@ double of_exposure_mean_cpp(
     int num_threads
 );
 
+void of_exposure_u16_rgb_sums_cpp(const ArrayView& image, double* sums);
+
 void of_apply_exposure_gain_cpp(
     const ArrayView& image,
     const ArrayView& output,

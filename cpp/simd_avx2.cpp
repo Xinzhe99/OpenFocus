@@ -4664,6 +4664,31 @@ int64_t select_a_with_bg_columns8(
 
 }  // namespace
 
+void sum_u16_normalized_rgb_row_avx2(const uint16_t* p, int64_t width, double* sums) {
+    constexpr float scale = 255.0f / 65535.0f;
+    const __m256 v_scale = _mm256_set1_ps(scale);
+    __m256d lo[3] = {_mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd()};
+    __m256d hi[3] = {_mm256_setzero_pd(), _mm256_setzero_pd(), _mm256_setzero_pd()};
+    int64_t x = 0;
+    for (; x + 8 <= width; x += 8) {
+        __m256i samples[3];
+        deinterleave_rgb8(p + 3 * x, samples[0], samples[1], samples[2]);
+        for (int c = 0; c < 3; ++c) {
+            const __m256 scaled = _mm256_mul_ps(_mm256_cvtepi32_ps(samples[c]), v_scale);
+            lo[c] = _mm256_add_pd(lo[c], _mm256_cvtps_pd(_mm256_castps256_ps128(scaled)));
+            hi[c] = _mm256_add_pd(hi[c], _mm256_cvtps_pd(_mm256_extractf128_ps(scaled, 1)));
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        sums[c] = hsum_pd4(_mm256_add_pd(lo[c], hi[c]));
+    }
+    for (; x < width; ++x) {
+        for (int c = 0; c < 3; ++c) {
+            sums[c] += static_cast<double>(static_cast<float>(p[3 * x + c]) * scale);
+        }
+    }
+}
+
 void depth_axis_iir_x_unguided_avx2(
     const uint16_t* src, int64_t src_sy,
     uint16_t* out, int64_t out_sy,
@@ -5073,6 +5098,7 @@ void quantize_f32_to_u8_row_avx2(const float*, uint8_t*, int64_t) {}
 uint64_t sum_u8_row_avx2(const uint8_t*, int64_t) { return 0; }
 uint64_t sum_u16_row_avx2(const uint16_t*, int64_t) { return 0; }
 bool sum_u16_normalized_row_avx2(const uint16_t*, int64_t, double*) { return false; }
+void sum_u16_normalized_rgb_row_avx2(const uint16_t*, int64_t, double*) {}
 void exposure_gain_u16_row_avx2(const uint16_t*, uint16_t*, int64_t, float, float) {}
 void exposure_gain_u8_row_avx2(const uint8_t*, uint8_t*, int64_t, float, float) {}
 void exposure_gain_f32_row_avx2(const float*, float*, int64_t, float, float) {}

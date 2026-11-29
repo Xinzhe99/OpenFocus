@@ -1785,20 +1785,32 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False, match_r
                     total = math.fsum(parts) if normalized else sum(parts)
                     return total / count
 
+    integer_rgb = per_channel and frame.dtype in (np.uint8, np.uint16) and not normalized
+    native_rgb_sums = None
+    if per_channel and normalized and frame.flags.aligned:
+        from core._native import load_native
+        native_rgb_sums = getattr(load_native(), 'of_exposure_u16_rgb_sums', None)
+        if native_rgb_sums is not None and type(frame) is not np.ndarray:
+            frame = frame.view(np.ndarray)
+
     totals = np.zeros(3, np.float64) if per_channel else None
     total = 0.0
     count = 0
     for y in range(0, frame.shape[0], 128):
         check()
         strip = frame[y:y + 128]
-        if strip.ndim == 3 and strip.shape[2] > 3:
-            strip = strip[:, :, :3]
-        strip = np.ascontiguousarray(strip, dtype=np.float32)
-        if normalized:
-            strip *= 255.0 / 65535.0
-        # Contiguous float32 input lets OpenCV accumulate into doubles without
-        # another layout copy or NumPy's buffered float64 casting workspace.
-        sums = cv2.sumElems(strip)
+        if native_rgb_sums is not None:
+            sums = native_rgb_sums(strip)
+        elif integer_rgb:
+            # OpenCV sums packed integer channels directly. Ignore alpha.
+            sums = cv2.sumElems(strip if channels <= 4 else strip[..., :3])
+        else:
+            if strip.ndim == 3 and channels > 3:
+                strip = strip[..., :3]
+            strip = np.ascontiguousarray(strip, dtype=np.float32)
+            if normalized:
+                strip *= 255.0 / 65535.0
+            sums = cv2.sumElems(strip)
         if per_channel:
             totals += sums[:3]
             count += strip.shape[0] * strip.shape[1]
@@ -1856,7 +1868,14 @@ def apply_exposure_gain(frame, gain, *, copy=True):
         # float32 domain and with the same clipping as the scalar path.
         out = frame.astype(np.float32, copy=copy)
         color = out[:, :, :3]
-        color *= np.asarray(gain, dtype=np.float32)
+        gains = np.asarray(gain, dtype=np.float32)
+        if (color.size >= 4096 and color.flags.c_contiguous and color.flags.writeable
+                and gains.shape == (3,) and np.isfinite(gains).all()):
+            # A packed BGR strip can use OpenCV's vectorized scalar multiply.
+            # Round the gains to float32 first, as in the broadcast path.
+            cv2.multiply(color, (*map(float, gains), 0.0), dst=color)
+        else:
+            color *= gains
         np.clip(color, 0.0, 65535.0 if dtype == np.uint16 else 255.0, out=color)
         return out.astype(dtype) if dtype in (np.uint8, np.uint16) else out
     gain_f = float(gain)

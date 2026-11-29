@@ -39,6 +39,32 @@ def test_repairs_persistent_sites_without_touching_transient_ones(dtype, scale):
         np.testing.assert_array_equal(frame, original)
 
 
+@pytest.mark.parametrize('limit', [0, 32768])
+@pytest.mark.parametrize('shape', [(1, 21), (17, 21)])
+def test_repairs_matching_polarity_at_edges_and_excludes_clusters(monkeypatch, limit, shape):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    gray = np.full(shape, 101, np.uint8)
+    color = np.full(shape + (4,), (20002, 21002, 20003, 12345), np.uint16)
+    # An isolated corner defect has fewer than eight valid neighbors.
+    gray[0, 0], color[0, 0, 1] = 251, 65535
+    gray[0, 3], color[0, 3, 1] = 251, 0  # Changed polarity.
+    gray[0, 7:9] = [251, 0]
+    color[0, 7:9, 1] = [65535, 0]  # Adjacent opposite-polarity sites.
+    color[0, 1, :3] = (20001, 21001, 20004)
+    color[0, 16, 3] = 65535  # Alpha cannot create a repair site.
+    frames = [gray, color]
+    corrected = repair_persistent_defects(frames)
+
+    for frame, descriptor in zip(frames, corrected):
+        expected = frame.copy()
+        neighboring = frame[:2, :2].reshape(-1, *frame.shape[2:])[1:]
+        expected[0, 0] = np.rint(np.median(neighboring, axis=0))
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
 def test_disabled_cleanup_leaves_input_untouched():
     image = np.arange(48, dtype=np.uint16).reshape(4, 4, 3)
     assert cleanup_sensor_image(image) is image

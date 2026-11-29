@@ -652,6 +652,19 @@ double of_exposure_mean_py(ConstAnyCpuArray image, bool normalize_uint16, int nu
     return openfocus::of_exposure_mean_cpp(iv, normalize_uint16, num_threads);
 }
 
+std::tuple<double, double, double> of_exposure_u16_rgb_sums_py(
+    nb::ndarray<const uint16_t, nb::ndim<3>, nb::device::cpu> image
+) {
+    const auto view = make_array_view(image);
+    if (view.shape[2] < 3) {
+        throw std::invalid_argument("Expected at least three color channels");
+    }
+    double sums[3] = {};
+    nb::gil_scoped_release release;
+    openfocus::of_exposure_u16_rgb_sums_cpp(view, sums);
+    return {sums[0], sums[1], sums[2]};
+}
+
 void of_apply_exposure_gain_py(ConstAnyCpuArray image, AnyCpuArray output, float gain,
                                int64_t start, int64_t stop, int num_threads) {
     const auto iv = make_array_view(image);
@@ -1077,6 +1090,7 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);
     m.def("of_exposure_mean", &of_exposure_mean_py,
           nb::arg("image"), nb::arg("normalize_uint16"), nb::arg("num_threads") = 4);
+    m.def("of_exposure_u16_rgb_sums", &of_exposure_u16_rgb_sums_py, nb::arg("image").noconvert());
     m.def("of_apply_exposure_gain", &of_apply_exposure_gain_py,
           nb::arg("image"), nb::arg("output"), nb::arg("gain"),
           nb::arg("start"), nb::arg("stop"), nb::arg("num_threads") = 1);

@@ -106,6 +106,9 @@ uint64_t sum_u16_row_avx2(const uint16_t* p, int64_t n);
 // returns false when the row must be summed in scalar order instead.
 bool sum_u16_normalized_row_avx2(const uint16_t* p, int64_t n, double* out);
 
+// Three sums of normalized uint16 samples in a packed RGB row.
+void sum_u16_normalized_rgb_row_avx2(const uint16_t* p, int64_t width, double* sums);
+
 void exposure_gain_u16_row_avx2(
     const uint16_t* sr, uint16_t* dr, int64_t elems, float gain, float limit);
 

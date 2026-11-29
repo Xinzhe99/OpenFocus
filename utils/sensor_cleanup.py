@@ -25,6 +25,10 @@ from utils.image_utils import read_image_exif
 
 _AUTO_DEFECT_SAMPLES = 8
 _DEFECT_TILE = 256
+_DEFECT_BATCH = 4096
+_SPARSE_DEFECT_LIMIT = 32768
+_NEIGHBOR_OFFSETS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1),
+                     (1, -1), (1, 0), (1, 1))
 _NEIGHBORS = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=np.uint8)
 
 
@@ -206,26 +210,52 @@ def _find_persistent_defects(frames, should_cancel):
     samples = [frames[i * (len(frames) - 1) // (sample_count - 1)] for i in range(sample_count)]
     color_channels = max(_sensor_channels(frame) for frame in samples)
     halo_pixels = min(height, _DEFECT_TILE + 2) * min(width, _DEFECT_TILE + 2)
-    require_memory(2 * height * width + 16 * halo_pixels
+    pixels = height * width
+    sparse_bytes = 24 * min(pixels, _SPARSE_DEFECT_LIMIT) + 128 * min(pixels, _DEFECT_BATCH)
+    require_memory(pixels + max(40 * halo_pixels, sparse_bytes)
                    + max(frame_resolution_bytes(frame) for frame in samples))
-    # Two bits per channel record persistent positive and negative outliers.
-    # The absolute floor is 32 levels out of 255 in either native bit depth.
-    candidates = np.full((height, width), (1 << (2 * color_channels)) - 1, np.uint8)
-    for frame in samples:
+    # Track bright and dark outliers separately in each color channel. Once
+    # sites are sparse, discard the bitmap and read only their neighborhoods.
+    candidates = np.empty((height, width), np.uint8)
+    sites = None
+    for index, frame in enumerate(samples):
         _check_cancel(should_cancel)
         channels = _sensor_channels(frame)
         threshold = 32 if frame.dtype == np.uint8 else 32 * 257
         with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as image:
             if image.ndim == 2:
                 image = image[..., None]
-            _intersect_defects(candidates, image, channels, color_channels, threshold, should_cancel)
-        if not candidates.any():
-            return None
+            if sites is not None:
+                _intersect_sites(sites, flags, image, channels, color_channels, threshold, should_cancel)
+            else:
+                _intersect_defects(candidates, image, channels, color_channels, threshold,
+                                   should_cancel, seed=index == 0)
+        del image
+        if sites is not None:
+            keep = flags != 0
+            sites, flags = sites[keep], flags[keep]
+            if not sites.size:
+                return None
+        else:
+            count = np.count_nonzero(candidates)
+            if not count:
+                return None
+            if count <= _SPARSE_DEFECT_LIMIT:
+                sites = np.flatnonzero(candidates)
+                flags = candidates.ravel()[sites]
+                del candidates
 
     # Repair isolated sites only. A cluster can be real texture and does not
     # offer an independent neighborhood for the existing median correction.
+    _check_cancel(should_cancel)
+    if sites is not None:
+        sites = _isolated_sites(sites, height, width, should_cancel)
+        sites.flags.writeable = False
+        return sites if sites.size else None
+    require_memory(candidates.nbytes)
     np.not_equal(candidates, 0, out=candidates)
     cv2.subtract(candidates, cv2.dilate(candidates, _NEIGHBORS), dst=candidates)
+    _check_cancel(should_cancel)
     count = int(np.count_nonzero(candidates))
     if not count:
         return None
@@ -233,40 +263,129 @@ def _find_persistent_defects(frames, should_cancel):
     return SensorDefectMask(width, height, count / (height * width), candidates)
 
 
-def _intersect_defects(candidates, image, channels, color_channels, threshold, should_cancel):
+def _outlier_bits(hot, cold, channels, color_channels):
+    flags = np.zeros(hot.shape[:-1], dtype=np.uint8)
+    for channel in range(channels):
+        flags |= np.left_shift(hot[..., channel], 2 * channel, dtype=np.uint8)
+        flags |= np.left_shift(cold[..., channel], 2 * channel + 1, dtype=np.uint8)
+    if channels == 1 and color_channels == 3:
+        flags *= 0b010101  # Grayscale provides the same evidence for all channels.
+    return flags
+
+
+def _intersect_defects(candidates, image, channels, color_channels, threshold, should_cancel, *, seed):
     height, width = candidates.shape
     for y in range(0, height, _DEFECT_TILE):
         for x in range(0, width, _DEFECT_TILE):
             _check_cancel(should_cancel)
             bottom, right = min(y + _DEFECT_TILE, height), min(x + _DEFECT_TILE, width)
             active = candidates[y:bottom, x:right]
-            if not active.any():
+            if not seed and not active.any():
                 continue
             top, left = max(0, y - 1), max(0, x - 1)
             rows = slice(y - top, bottom - top)
             cols = slice(x - left, right - left)
-            flags = np.zeros(active.shape, dtype=np.uint8)
-            for channel in range(channels):
-                tile = image[top:bottom + 1, left:right + 1, channel]
-                hot = cv2.subtract(tile, cv2.dilate(tile, _NEIGHBORS))[rows, cols] >= threshold
-                cold = cv2.subtract(cv2.erode(tile, _NEIGHBORS), tile)[rows, cols] >= threshold
-                flags |= hot.astype(np.uint8) << (2 * channel)
-                flags |= cold.astype(np.uint8) << (2 * channel + 1)
-            if channels == 1 and color_channels == 3:
-                flags *= 0b010101  # Grayscale provides the same evidence for all channels.
-            active &= flags
+            tile = image[top:bottom + 1, left:right + 1]
+            # Filter all channels together to avoid copying each color plane.
+            above = cv2.dilate(tile, _NEIGHBORS).reshape(tile.shape)
+            below = cv2.erode(tile, _NEIGHBORS).reshape(tile.shape)
+            cv2.subtract(tile, above, dst=above)
+            cv2.subtract(below, tile, dst=below)
+            flags = _outlier_bits(above[rows, cols] >= threshold, below[rows, cols] >= threshold,
+                                  channels, color_channels)
+            if seed:
+                active[:] = flags
+            else:
+                active &= flags
+
+
+def _neighbor_sites(rows, cols, height, width):
+    for dy, dx in _NEIGHBOR_OFFSETS:
+        y, x = rows + dy, cols + dx
+        valid = (y >= 0) & (y < height) & (x >= 0) & (x < width)
+        np.clip(y, 0, height - 1, out=y)
+        np.clip(x, 0, width - 1, out=x)
+        yield y, x, valid
+
+
+def _intersect_sites(sites, flags, image, channels, color_channels, threshold, should_cancel):
+    height, width = image.shape[:2]
+    for start in range(0, sites.size, _DEFECT_BATCH):
+        _check_cancel(should_cancel)
+        band = slice(start, start + _DEFECT_BATCH)
+        rows, cols = np.divmod(sites[band], width)
+        center = image[rows, cols, :channels]
+        maximum = np.zeros_like(center)
+        minimum = np.full_like(center, np.iinfo(image.dtype).max)
+        for y, x, valid in _neighbor_sites(rows, cols, height, width):
+            pixels = image[y, x, :channels]
+            np.maximum(maximum, pixels, out=maximum, where=valid[:, None])
+            np.minimum(minimum, pixels, out=minimum, where=valid[:, None])
+        hot = np.subtract(center, maximum, dtype=np.int32) >= threshold
+        cold = np.subtract(minimum, center, dtype=np.int32) >= threshold
+        flags[band] &= _outlier_bits(hot, cold, channels, color_channels)
+
+
+def _isolated_sites(sites, height, width, should_cancel):
+    isolated = np.ones(sites.size, dtype=bool)
+    for start in range(0, sites.size, _DEFECT_BATCH):
+        _check_cancel(should_cancel)
+        band = slice(start, start + _DEFECT_BATCH)
+        rows, cols = np.divmod(sites[band], width)
+        for y, x, valid in _neighbor_sites(rows, cols, height, width):
+            adjacent = y * width + x
+            pos = np.searchsorted(sites, adjacent)
+            np.minimum(pos, sites.size - 1, out=pos)
+            isolated[band] &= ~(valid & (sites[pos] == adjacent))
+    return sites[isolated]
+
+
+def _repair_isolated_sites(image, *, sites, should_cancel):
+    _check_cancel(should_cancel)
+    height, width = image.shape[:2]
+    channels = _sensor_channels(image)
+    result = image.copy()
+    source = image[..., None] if image.ndim == 2 else image
+    output = result[..., None] if image.ndim == 2 else result
+    ceiling = np.iinfo(image.dtype).max
+    for start in range(0, sites.size, _DEFECT_BATCH):
+        _check_cancel(should_cancel)
+        rows, cols = np.divmod(sites[start:start + _DEFECT_BATCH], width)
+        neighbors = np.empty((rows.size, len(_NEIGHBOR_OFFSETS), channels), dtype=image.dtype)
+        count = np.zeros(rows.size, dtype=np.intp)
+        for index, (y, x, valid) in enumerate(_neighbor_sites(rows, cols, height, width)):
+            pixels = source[y, x, :channels]
+            neighbors[:, index] = np.where(valid[:, None], pixels, ceiling)
+            count += valid
+        # Invalid neighbors sort to the end, so edges use only in-bounds
+        # samples. Adjacent defects were already excluded by detection.
+        neighbors.sort(axis=1)
+        indices = np.arange(rows.size, dtype=np.intp)
+        lower = neighbors[indices, (count - 1) // 2].astype(np.float32)
+        upper = neighbors[indices, count // 2]
+        output[rows, cols, :channels] = np.rint((lower + upper) * 0.5)
+    _check_cancel(should_cancel)
+    return result
 
 
 def repair_persistent_defects(frames, should_cancel=None):
-    """Apply one detected mask in input coordinates before any alignment."""
-    mask = _find_persistent_defects(frames, should_cancel)
-    if mask is None:
+    """Repair recurring isolated defects in input coordinates before alignment."""
+    defects = _find_persistent_defects(frames, should_cancel)
+    if defects is None:
         return frames
+    from core.resource_policy import require_memory
     from core.source_frames import process_frame
 
-    require_sensor_cleanup_stack(frames, mask, disk_backed=True)
-    repair = partial(cleanup_sensor_image, defect_mask_path=mask, cancel_callback=should_cancel)
-    return [process_frame(frame, repair, should_cancel=should_cancel) for frame in frames]
+    if isinstance(defects, SensorDefectMask):
+        workspace = _cleanup_temporary_bytes(frames[0], False)
+        repair = partial(cleanup_sensor_image, defect_mask_path=defects, cancel_callback=should_cancel)
+    else:
+        # One batch holds eight neighbors, coordinates and median scratch.
+        workspace = min(defects.size, _DEFECT_BATCH) * 128
+        repair = partial(_repair_isolated_sites, sites=defects, should_cancel=should_cancel)
+    require_memory(max(frame.nbytes for frame in frames) + workspace)
+    return [process_frame(frame, repair, should_cancel=should_cancel,
+                          scratch_bytes=frame.nbytes + workspace) for frame in frames]
 
 
 def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
