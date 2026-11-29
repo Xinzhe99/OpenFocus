@@ -205,6 +205,7 @@ class TestRecovery:
         from PyQt6.QtCore import QTimer, Qt
         from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QMessageBox, QProgressBar, QWidget
+        from ui.progress import is_waiting
 
         from locales import trans
         from ui.session_recovery import prompt_crash_recovery
@@ -260,7 +261,7 @@ class TestRecovery:
             if not observed:
                 progress = box.findChild(QProgressBar)
                 observed.append((box.text(), restore_btn.isEnabled(), fresh_btn.isEnabled(), returned.is_set(),
-                                 progress is not None and progress.isVisible() and progress.maximum() == 0))
+                                 progress is not None and progress.isVisible() and is_waiting(progress)))
                 if restore:
                     release.set()
             button = restore_btn if restore else fresh_btn
@@ -302,6 +303,7 @@ class TestRecovery:
                                                               monkeypatch, cancel):
         from pathlib import Path
         from threading import Event, current_thread
+        from ui.progress import is_waiting
         from time import monotonic
 
         from PyQt6.QtCore import QSettings, QTimer, Qt
@@ -373,7 +375,7 @@ class TestRecovery:
             assert len(replay_threads) == 1 and replay_threads[0] is not gui_thread
             assert qapp.activeModalWidget() is None and not window.raw_images
             progress = manager._load_progress_bar
-            assert progress.isVisible() and (progress.minimum(), progress.maximum()) == (0, 0)
+            assert progress.isVisible() and is_waiting(progress)
             button = manager._load_cancel_button
             assert button.isVisible() and button.isEnabled()
             if cancel:

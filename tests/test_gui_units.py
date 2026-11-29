@@ -1859,6 +1859,7 @@ def test_stack_load_progress_status_and_cancel(qapp, monkeypatch):
     from PyQt6.QtCore import QObject, Qt, pyqtSignal
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QLabel, QMainWindow
+    from ui.progress import is_waiting
     from controllers import source_manager
     from locales import trans
     from ui.status_bar import WorkspaceStatusBar
@@ -1893,7 +1894,7 @@ def test_stack_load_progress_status_and_cancel(qapp, monkeypatch):
     manager._start_load_worker(filepaths=['a', 'b', 'c'])
     worker = manager._load_worker
     bar = manager._load_progress_bar
-    assert (bar.minimum(), bar.maximum()) == (0, 0)
+    assert is_waiting(bar)
     worker.progress.emit(1, 3)
     assert (bar.maximum(), bar.value()) == (3, 1)
     assert manager._load_status_label.text() == f"{trans.t('msg_loading_stack')} (1/3)"
@@ -1902,7 +1903,7 @@ def test_stack_load_progress_status_and_cancel(qapp, monkeypatch):
             if '(1/3)' in label.text() and label.isVisible()] == [manager._load_status_label]
     status.showMessage('Background notice', 5000)
     worker.progress.emit(2, 0)
-    assert (bar.minimum(), bar.maximum()) == (0, 0)
+    assert is_waiting(bar)
     assert manager._load_status_label.text().endswith('(2)')
     assert manager._load_cancel_button.isVisible()
     QTest.mouseClick(manager._load_cancel_button, Qt.MouseButton.LeftButton)
@@ -1916,7 +1917,7 @@ def test_stack_load_progress_status_and_cancel(qapp, monkeypatch):
     assert status.currentMessage() == 'Background notice'
     manager._start_load_worker(video='clip.mp4')
     video_worker = manager._load_worker
-    assert (bar.minimum(), bar.maximum()) == (0, 0)
+    assert is_waiting(bar)
     assert manager._load_cancel_button.isEnabled()
     assert manager._load_status_label.text() == trans.t('msg_loading_stack')
     video_worker.progress.emit(1, 10)

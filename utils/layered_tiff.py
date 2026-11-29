@@ -15,6 +15,18 @@ MAX_WORKING_BYTES = 512 * 1024 * 1024
 MAX_FRAMES = 128
 MAX_PROFILE_BYTES = 16 * 1024 * 1024
 
+
+class LayeredExportTooLarge(ValueError):
+    """The layered export's working set exceeds its memory limit.
+
+    ``needed`` and ``limit`` are bytes, so the GUI can explain the refusal.
+    """
+
+    def __init__(self, needed, limit):
+        super().__init__('Layered export exceeds the available memory budget')
+        self.needed = int(needed)
+        self.limit = int(limit)
+
 def source_paths(*groups):
     """Freeze path collections without splitting a single path into characters."""
     result = []
@@ -105,7 +117,7 @@ def _preflight_structure(image, context, icc_profile, cancelled):
     budget = ram_budget(snapshot)
     limit = min(MAX_WORKING_BYTES, budget)
     if estimate > limit:
-        raise ValueError('Layered export exceeds the available memory budget')
+        raise LayeredExportTooLarge(estimate, limit)
     return estimate
 
 

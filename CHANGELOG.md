@@ -5,6 +5,79 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Show the embedded camera preview for Olympus/OM System ORF and Canon CR3
+  files in thumbnails, Retouch navigation, compare and other preview views.
+  The preview is located by reading a few bounds-checked header fields, so
+  the sensor is not decoded. Before, every ORF showed a placeholder until a
+  reduced sensor decode (about 0.6 s per 20 MP frame) ran.
+
+### Fixed
+- Keep a finished progress dialog from reappearing four seconds later during
+  an output drag, where it blocked all input and could not be closed.
+- Ignore results dragged from the output list and dropped back on the main
+  window instead of starting an import while the drag is still running.
+- Show work whose size is not known yet as a still, empty progress bar. Qt's
+  busy animation, used before by Auto background, stack loading, the render
+  status bar, exports and other waits, drew a block that scrolled and wrapped
+  around the bar and jumped about while a worker kept the window busy.
+- The Save dialog no longer keeps Layered TIFF as its default format after a
+  layered save fails or is cancelled: Layered TIFF becomes the default only when
+  a layered export succeeds, and plain TIFF is remembered otherwise.
+- When a stack is too large for layered TIFF export, the error now explains what
+  a layered TIFF holds, why it needs several times the image's size in memory,
+  the estimated and allowed amounts, and suggests plain TIFF or Layered PSD / PSB
+  instead of only reporting that the memory budget was exceeded.
+- Auto background no longer flickers when the mouse moves over its dialog in
+  the first seconds of a run. **Replace background** shrank the dialog to the
+  progress card while the worker was starting and keeping the window busy; a
+  window manager that keeps a floating window's size (Hyprland) then showed
+  stale frames of both layouts until the window caught up. The dialog now keeps
+  its size, with the progress card at the top.
+- Write the messages of twelve processing modules to the session log. They
+  used loggers outside the `openfocus` namespace, whose file handler does not
+  pass records on, so OpenFocus B's GPU fallback warnings and full-GPU-depth
+  decisions, the ECC GPU resize device, OpenCL Lanczos4 warp diagnostics,
+  source preview and temporary-directory warnings, background fill and RAW
+  develop diagnostics never reached the log or a report bundle. Closing the
+  session log now also restores the logger's propagation, so embedding and
+  test handlers receive these records again.
+- Show the current Japanese and Spanish translation of the comparison
+  "Stopping…" status. Their locale tables listed the key twice, and the older
+  wording won. Other keys listed twice in one locale table were removed as
+  well, and a test now rejects a key listed twice.
+- Render only the part of an ROI that lies on the image when the selection
+  starts left of or above it. The origin was clamped but the width and height
+  kept, so the render, the pasted region and the provenance covered pixels
+  outside the selection. A selection entirely outside the image now starts
+  no render and says so in the status bar.
+- Stop a leftover update-restore marker from restoring a later session. An
+  update with an empty workspace no longer leaves a marker, and a marker
+  whose snapshot is gone is removed at startup instead of waiting for the
+  next session's snapshot.
+- Restore the stack folder when undo crosses a stack load, so exports and
+  folder-based names use the restored stack's folder.
+- Keep the displayed frame after applying a flat field instead of jumping
+  to the first frame (or to the frame last restored by undo).
+- Reopen the load-scale dialog at a remembered 29%, 57% or 58% instead of
+  one percent lower.
+
+### Changed
+- Fuse each tile of a CPU tiled render once. When the image size made the
+  last tile origin repeat (for example 1600, 2400 or 4000 pixels at the
+  default 1024-pixel tile and 256-pixel overlap), that row or column of
+  tiles was fused twice and counted twice in the blend. Those renders now
+  fuse fewer tiles, and pixels in the overlap band can differ by about one
+  level. Neural renders and other image sizes are unchanged.
+- Apply a tile overlap of 1 pixel as no overlap. Adjacent tiles shared one
+  row or column where both feather weights were zero, which rendered black
+  seams on the CPU and neural tiled paths and shifted the depth range of
+  tiled StackMFF V2. Overlap 0 and every overlap of 2 or more are unchanged.
+- Finish tiled StackMFF V1 renders whose width or height is one pixel past
+  a multiple of a 64-pixel tile at overlap 0. The last tile was one pixel
+  wide and the second inference scale failed after all other tiles had run;
+  it now ends at the image edge with the full tile size.
+
 ## [2.1.0] - 2026-11-28
 
 ### Added

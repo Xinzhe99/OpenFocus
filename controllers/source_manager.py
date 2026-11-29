@@ -70,6 +70,19 @@ class LoadOptions:
     source_icc_profiles: list[bytes] | None = None
 
 
+def _is_output_list_drag(event) -> bool:
+    """True for a drag started from OpenFocus's own output list.
+
+    Those drags hand result files to other applications. Dropping one back on
+    the main window used to start an import, and the import dialogs opened
+    inside the drag's own nested event loop."""
+    source = getattr(event, 'source', None)
+    if not callable(source):
+        return False
+    from widgets.output_list import OutputListWidget
+    return isinstance(source(), OutputListWidget)
+
+
 class SourceManager(QObject):
     """Handles source list interactions and bookkeeping for the main window."""
 
@@ -888,6 +901,7 @@ class SourceManager(QObject):
 
     def _show_load_status(self) -> None:
         from PyQt6.QtWidgets import QPushButton, QLabel, QProgressBar
+        from ui.progress import show_waiting
         window = self.window
         button = getattr(self, "_load_cancel_button", None)
         if button is None:
@@ -895,15 +909,13 @@ class SourceManager(QObject):
             self._load_progress_bar = QProgressBar()
             self._load_progress_bar.setMaximumWidth(140)
             self._load_progress_bar.setFormat("%p%")
-            self._load_progress_bar.setRange(0, 0)
             window.statusBar().add_activity(self._load_status_label)
             window.statusBar().add_activity(self._load_progress_bar)
             button = QPushButton(trans.t("btn_cancel_generic"))
             button.clicked.connect(self.cancel_load)
             window.statusBar().add_activity(button)
             self._load_cancel_button = button
-        self._load_progress_bar.setRange(0, 0)
-        self._load_progress_bar.setValue(0)
+        show_waiting(self._load_progress_bar)
         button.setEnabled(True)
         button.show()
         self._load_status_label.setText(trans.t("msg_loading_stack"))
@@ -913,9 +925,9 @@ class SourceManager(QObject):
     def _show_restore_progress(self) -> None:
         worker = self.sender()
         if worker is not None and worker is getattr(self, '_load_worker', None) and not worker.is_cancelled:
+            from ui.progress import show_waiting
             self._load_status_label.setText(trans.t('update_restore_running'))
-            self._load_progress_bar.setRange(0, 0)
-            self._load_progress_bar.setValue(0)
+            show_waiting(self._load_progress_bar)
 
     def _on_load_progress(self, done: int, total: int) -> None:
         worker = self.sender()
@@ -929,7 +941,8 @@ class SourceManager(QObject):
             self._load_progress_bar.setValue(done)
             text = f"{text} ({done}/{total})"
         else:
-            self._load_progress_bar.setRange(0, 0)
+            from ui.progress import show_waiting
+            show_waiting(self._load_progress_bar)
             text = f"{text} ({done})"
         self._load_status_label.setText(text)
 
@@ -1129,6 +1142,8 @@ class SourceManager(QObject):
             self.load_video_stack(video_path)
 
     def can_accept_drag(self, event: QDragEnterEvent) -> bool:
+        if _is_output_list_drag(event):
+            return False
         if not event.mimeData().hasUrls():
             return False
 
@@ -1141,6 +1156,9 @@ class SourceManager(QObject):
         return True
 
     def handle_drop_event(self, event: QDropEvent) -> None:
+        if _is_output_list_drag(event):
+            event.ignore()
+            return
         urls = event.mimeData().urls()
         if not urls:
             return

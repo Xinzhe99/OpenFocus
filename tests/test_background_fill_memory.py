@@ -207,7 +207,7 @@ def test_gpu_focus_declined_after_admission_reduces_energies_on_cpu(deep_cpu_sce
         raise gpu.GpuError("Focus energy reduction exceeds the resource budget")
 
     monkeypatch.setattr(gpu, "reduce_focus", decline)
-    caplog.set_level(logging.INFO, logger=bf.__name__)
+    caplog.set_level(logging.INFO, logger=bf.log.name)
     # The device declines only after the full energy stack exists, so the
     # admitted RAM must hold it beside the gray stack.
     limit = bf.background_working_set_bytes(height, width, len(frames), use_gpu=True)

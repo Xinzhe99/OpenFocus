@@ -809,6 +809,35 @@ def _embedded_raw_jpegs(path, should_cancel=None):
             if encoded is not None:
                 yield encoded
             return
+    # ORF (TIFF layout, non-TIFF magic) and CR3 (ISO boxes) are not TIFF
+    # files to tifffile; their previews are located by bounded header reads.
+    from core import raw_container_previews as containers
+    try:
+        with open(path, 'rb') as stream:
+            signature = stream.read(12)
+            size = os.fstat(stream.fileno()).st_size
+            if signature[:4] in containers.ORF_MAGIC:
+                ranges = containers.orf_jpeg_ranges(stream, size, should_cancel)
+            elif signature[4:12] == b'ftypcrx ':
+                ranges = containers.cr3_jpeg_ranges(stream, size, should_cancel)
+            else:
+                ranges = None
+    except InterruptedError:
+        raise
+    except OSError:
+        return
+    if ranges is not None:
+        try:
+            for offset, length in ranges:
+                encoded = payload(offset, length)
+                if encoded is not None:
+                    yield encoded
+                    encoded = None
+        except InterruptedError:
+            raise
+        except OSError:
+            pass
+        return
     try:
         with tifffile.TiffFile(path) as tif:
             candidates = list(_raw_preview_pages(tif, should_cancel))

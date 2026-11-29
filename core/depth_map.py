@@ -348,9 +348,10 @@ def _neural_depth_tiles(images, tile_size):
     h, w = images[0].shape[:2]
     if ((max(h, w) + 63) // 64) * 64 <= ((tile_size + 63) // 64) * 64:
         return 0, [(0, 0, w, h)]
-    from core.multi_focus_fusion import _ai_effective_tiling
-    block, _batch, coords = _ai_effective_tiling(len(images), tile_size, h, w, 256, 1)
-    return min(256, block // 2), coords
+    from core.multi_focus_fusion import _ai_effective_tiling, _effective_tile_overlap
+    overlap = 256
+    block, _batch, coords = _ai_effective_tiling(len(images), tile_size, h, w, overlap, 1)
+    return _effective_tile_overlap(overlap, block), coords
 
 
 def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *, linear_layers=False):

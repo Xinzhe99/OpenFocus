@@ -253,9 +253,18 @@ class _PixelProgress(QProgressDialog):
         self.setLabelText(title)
         self._bar = QProgressBar(self)
         self.setBar(self._bar)
-        self.setRange(0, 0)
+        from ui.progress import show_waiting
+        show_waiting(self)
         self.setMinimumWidth(320)
         self.setMinimumDuration(2 ** 31 - 1)
+        # QProgressDialog starts a 4 s auto-show timer when it is built, and
+        # setMinimumDuration() only restarts it while the bar sits at its
+        # minimum; a fresh bar holds minimum - 1, so the original timer keeps
+        # running. run_pixel_worker() decides when to show the dialog. Without
+        # this, a dialog finished before its reveal delay could reappear 4 s
+        # later, modal and unclosable, when its deleteLater() is held back
+        # by a nested event loop (for example QDrag.exec() during a drag).
+        self.reset()
         self.setAutoClose(False)
         self.setAutoReset(False)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -299,8 +308,10 @@ class _PixelProgress(QProgressDialog):
             if self.maximum() != total:
                 self.setRange(0, total)
             self._bar.setValue(max(0, done))
-        elif self.maximum() != 0:
-            self.setRange(0, 0)
+        else:
+            from ui.progress import is_waiting, show_waiting
+            if not is_waiting(self):
+                show_waiting(self)
         if not self._cancelling:
             if message is None:
                 message = f"{self._base_title} ({done}/{total})" if total > 0 else self._base_title
