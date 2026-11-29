@@ -6,12 +6,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
-- Load camera-linear RAW stacks without decoding every sensor while reading
-  their calibration. Each frame's white balance is read from LibRaw's file
-  header, and the camera color matrix is decoded once per camera, then reused
-  for frames whose header calibration matches exactly. A 15-frame 20 MP ORF
-  stack's file scan drops from about 3.1 s to 0.6 s on 2 threads. Files whose
-  values cannot be read this way use the previous path.
+- Reuse verified camera-linear RAW calibration when reopening unchanged
+  source files during the same session. A new or changed file is calibrated
+  from its own sensor data.
 
 ## [2.1.0] - 2026-11-28
 

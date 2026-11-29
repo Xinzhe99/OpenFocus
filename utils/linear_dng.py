@@ -261,6 +261,19 @@ def _camera_identity(path, raw=None):
         pass
     return "OpenFocus", "Linear RAW"
 
+
+def _camera_raw_calibration(path, raw):
+    """Read the authoritative color calibration from an opened non-DNG RAW."""
+    matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
+    wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
+    if wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0):
+        raise ValueError("RAW has no valid camera white balance")
+    make, model = _camera_identity(path, raw)
+    metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(wb[1] / wb), make, model)
+    _validate_metadata(metadata)
+    return metadata
+
+
 _DNG_PROFILE_TYPES = {
     50707: 'B', 50708: 's', 50721: '2i', 50722: '2i', 50723: '2i', 50724: '2i',
     50725: '2i', 50726: '2i', 50727: '2I', 50728: '2I', 50730: '2i',
@@ -467,14 +480,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 raise ValueError("Unsupported DNG: expected LinearRaw or Bayer CFA pixels")
             metadata = dng_metadata
         else:
-            matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
-            wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
-            if wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0):
-                raise ValueError("RAW has no valid camera white balance")
-            neutral = wb[1] / wb
-            make, model = _camera_identity(opened_path, raw)
-            metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(neutral), make, model)
-            _validate_metadata(metadata)
+            metadata = _camera_raw_calibration(opened_path, raw)
         black = np.asarray(raw.black_level_per_channel, dtype=np.float64)
         if black.size < 3 or not np.isfinite(black).all() or np.any(black < 0):
             raise ValueError("Invalid RAW black level")
