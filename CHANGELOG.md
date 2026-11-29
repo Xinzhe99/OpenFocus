@@ -69,6 +69,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to the first frame (or to the frame last restored by undo).
 - Reopen the load-scale dialog at a remembered 29%, 57% or 58% instead of
   one percent lower.
+### Added
+- Show the embedded camera preview for Olympus/OM System ORF and Canon CR3
+  files in thumbnails, Retouch navigation, compare and other preview views.
+  The preview is located by reading a few bounds-checked header fields, so
+  the sensor is not decoded. Before, every ORF showed a placeholder until a
+  reduced sensor decode (about 0.6 s per 20 MP frame) ran.
 
 ## [2.1.0] - 2026-11-28
 
