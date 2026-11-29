@@ -12,7 +12,7 @@
       "contributions": [
         {
           "issue": 329,
-          "version": "next",
+          "version": "v2.1.0",
           "date": "2026-11-28",
           "kind": "bug",
           "en": "Fixed five test regressions on main introduced after #316, #318, #319, and #322.",
@@ -20,7 +20,7 @@
         },
         {
           "issue": 308,
-          "version": "next",
+          "version": "v2.1.0",
           "date": "2026-11-28",
           "kind": "infra",
           "en": "Upgraded CI build and test workflows from Python 3.10 to Python 3.12.",
@@ -28,7 +28,7 @@
         },
         {
           "issue": 287,
-          "version": "next",
+          "version": "v2.1.0",
           "date": "2026-11-26",
           "kind": "bug",
           "en": "Eliminated undefined-behavior negative left shifts in the C++ alignment kernel (cpp/openfocus_ab.cpp).",
@@ -36,7 +36,7 @@
         },
         {
           "issue": 286,
-          "version": "next",
+          "version": "v2.1.0",
           "date": "2026-11-26",
           "kind": "bug",
           "en": "Aligned AVX2 and scalar C++ kernel outputs when working buffers partially overlap.",
@@ -83,7 +83,7 @@
       "contributions": [
         {
           "issue": 294,
-          "version": "next",
+          "version": "v2.1.0",
           "date": "2026-11-26",
           "kind": "bug",
           "en": "Bundled certifi CA certificates across macOS desktop HTTPS clients so TLS verification succeeds out of the box.",
@@ -98,7 +98,7 @@
       "contributions": [
         {
           "issue": 246,
-          "version": "next",
+          "version": "v2.1.0",
           "date": "2026-11-25",
           "kind": "bug",
           "en": "Fixed macOS v2.0.0 desktop sign-in remaining stuck on the sign-in screen after a successful browser OAuth callback.",
