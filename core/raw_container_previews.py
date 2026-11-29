@@ -159,10 +159,9 @@ def _child(reader, start, end, kind):
 def cr3_jpeg_ranges(stream, size, should_cancel=None):
     """Preview ranges from a Canon CR3 box tree, reading box headers only.
 
-    The top-level preview uuid box holds a PRVW box (about 1620x1080): a
-    16-byte field block, a big-endian JPEG length at +20 and the JPEG at +24.
-    The moov metadata uuid box holds a small THMB box (about 160x120) whose
-    JPEG length sits at +16 and whose JPEG also starts at +24.
+    The top-level preview uuid box holds a PRVW box (about 1620x1080).
+    The moov metadata uuid box holds a THMB box (about 160x120). Both have
+    a 16-byte payload prefix before the JPEG data.
     """
     reader = _Reader(stream, size, should_cancel)
     ranges = []
@@ -193,12 +192,13 @@ def cr3_jpeg_ranges(stream, size, should_cancel=None):
 
 def _child_at(reader, position, end, kind):
     """The box starting exactly at ``position`` when it has type ``kind``."""
-    if position + 8 > end:
+    try:
+        box = next(_boxes(reader, position, end), None)
+    except _Malformed:
         return None
-    size, child = struct.unpack('>I4s', reader.read(position, 8))
-    if child != kind or size < 8 or position + size > end:
+    if box is None or box[0] != kind:
         return None
-    return position + 8, position + size
+    return box[1:]
 
 
 def _jpeg_after_fields(reader, payload, box_end, length_at):

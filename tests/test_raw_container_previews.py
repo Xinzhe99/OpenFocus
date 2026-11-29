@@ -76,12 +76,14 @@ def _orf(preview, thumbnail=None, *, bo='<', header='om', valid=1,
     return bytes(data)
 
 
-def _box(kind, payload):
+def _box(kind, payload, *, extended=False):
+    if extended:
+        return struct.pack('>I4sQ', 1, kind, 16 + len(payload)) + payload
     return struct.pack('>I', 8 + len(payload)) + kind + payload
 
 
 def _cr3(preview, thumbnail=None, *, prvw_uuid=containers.CR3_PREVIEW_UUID, jpeg_size_delta=0,
-         prvw_gap=b'\x00\x00\x00\x00\x00\x00\x00\x01'):
+         prvw_gap=b'\x00\x00\x00\x00\x00\x00\x00\x01', extended_prvw=False):
     ftyp = _box(b'ftyp', b'crx \x00\x00\x00\x01crx isom')
     moov_children = b''
     if thumbnail is not None:
@@ -89,7 +91,8 @@ def _cr3(preview, thumbnail=None, *, prvw_uuid=containers.CR3_PREVIEW_UUID, jpeg
                     + thumbnail)
         moov_children += _box(b'uuid', containers.CR3_METADATA_UUID + _box(b'CNCV', b'CanonCR3_001/00.09.00/00.00.00') + thmb)
     moov = _box(b'moov', moov_children + _box(b'trak', b''))
-    prvw = _box(b'PRVW', struct.pack('>IHHHHI', 0, 1, 1620, 1080, 1, len(preview) + jpeg_size_delta) + preview)
+    fields = struct.pack('>IHHHHI', 0, 1, 1620, 1080, 1, len(preview) + jpeg_size_delta)
+    prvw = _box(b'PRVW', fields + preview, extended=extended_prvw)
     preview_box = _box(b'uuid', prvw_uuid + prvw_gap + prvw)
     mdat = _box(b'mdat', b'\x00' * 64)
     return ftyp + moov + preview_box + mdat
@@ -252,15 +255,17 @@ def test_orf_ifd_entry_count_is_bounded(tmp_path):
 
 # CR3 ---------------------------------------------------------------------
 
-def test_cr3_prvw_comes_before_thmb(tmp_path):
+@pytest.mark.parametrize('extended_prvw', [False, True])
+def test_cr3_prvw_comes_before_thmb(tmp_path, extended_prvw):
     preview, thumbnail = _jpeg((30, 200, 40), (48, 32)), _jpeg((10, 10, 220), (16, 12))
-    path = _write(tmp_path, 'frame.cr3', _cr3(preview, thumbnail))
+    path = _write(tmp_path, 'frame.cr3', _cr3(preview, thumbnail, extended_prvw=extended_prvw))
     assert list(batch_converter._embedded_raw_jpegs(path)) == [preview, thumbnail]
 
 
-def test_cr3_prvw_directly_after_uuid(tmp_path):
+@pytest.mark.parametrize('extended_prvw', [False, True])
+def test_cr3_prvw_directly_after_uuid(tmp_path, extended_prvw):
     preview = _jpeg()
-    path = _write(tmp_path, 'frame.cr3', _cr3(preview, prvw_gap=b''))
+    path = _write(tmp_path, 'frame.cr3', _cr3(preview, prvw_gap=b'', extended_prvw=extended_prvw))
     assert list(batch_converter._embedded_raw_jpegs(path)) == [preview]
 
 
