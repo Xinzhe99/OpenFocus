@@ -53,14 +53,18 @@ class _Recorder(gpu.ExactPerspectiveGpu):
     def close(self):
         self.closed = True
 
-    def warp(self, image, matrix, dsize, should_cancel, *, bgr_rev=False, region=None, method=''):
+    def warp(self, image, matrix, dsize, should_cancel, *, bgr_rev=False, region=None, method='',
+             inverse_map=False):
         self.calls.append((image.shape, image.flags.c_contiguous, bgr_rev, region))
         if self.declines:
             self.declines -= 1
             return None
         self.gpu_warps += 1
         self._gpu_by_method[method] += 1
-        full = _reference(image[..., ::-1] if bgr_rev else image, matrix, dsize)
+        logical = image[..., ::-1] if bgr_rev else image
+        flags = cv2.INTER_LANCZOS4 | (cv2.WARP_INVERSE_MAP if inverse_map else 0)
+        full = cv2.warpPerspective(logical, matrix, dsize, flags=flags,
+                                   borderMode=cv2.BORDER_CONSTANT)
         if region is None:
             return full
         x, y, width, height = region
@@ -599,3 +603,103 @@ def test_gpu_warp_cancels_between_bands_and_keeps_the_scope_usable(warp_gpu, mon
     np.testing.assert_array_equal(backend.warp(image, _MATRICES[0], (400, 300), None),
                                   _reference(image, _MATRICES[0], (400, 300)))
     backend.close()
+
+
+def _openfocus_fusion(tile_enabled):
+    return _fusion('openfocus_b', use_gpu=True, tile_enabled=tile_enabled, tile_threshold=1)
+
+
+@pytest.mark.parametrize('tile_enabled', [False, True])
+def test_openfocus_alignment_warps_ask_the_shared_accelerator_and_stay_bit_exact(
+        tmp_path, monkeypatch, tile_enabled):
+    frames = _deferred_frames(tmp_path, 'openfocus')
+    built = []
+    monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', lambda: built.append(1))
+    reference = _openfocus_fusion(tile_enabled)
+    expected = reference.fuse(frames)
+    assert reference.ecc_warp_device is None
+
+    # Every declined answer keeps OpenCV's own warp and is reported as one.
+    declining = _Recorder(declines=_NEVER)
+    monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', lambda: declining)
+    cpu = _openfocus_fusion(tile_enabled)
+    np.testing.assert_array_equal(cpu.fuse(frames), expected)
+    assert declining.calls and declining.gpu_warps == 0
+    assert declining.cpu_warps == len(declining.calls)
+    assert cpu.ecc_warp_device is None
+
+    monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', _Recorder)
+    accelerated = _openfocus_fusion(tile_enabled)
+    np.testing.assert_array_equal(accelerated.fuse(frames), expected)
+    assert accelerated.ecc_warp_device == 'OpenCL: Test Device'
+    assert accelerated.registration_warp_devices == {'openfocus': 'OpenCL: Test Device'}
+
+
+@pytest.mark.parametrize('tile_enabled', [False, True])
+def test_gpu_openfocus_warps_keep_fusion_outputs_bit_exact(tmp_path, monkeypatch, warp_gpu,
+                                                           tile_enabled):
+    frames = _deferred_frames(tmp_path, 'openfocus')
+    from fusion_methods._openfocus_gpu import opencl_device_name
+
+    real = gpu.ExactPerspectiveGpu
+    monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', lambda: _Recorder(declines=_NEVER))
+    reference = _openfocus_fusion(tile_enabled)
+    expected = reference.fuse(frames)
+    assert reference.ecc_warp_device is None
+    monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', real)
+    accelerated = _openfocus_fusion(tile_enabled)
+    np.testing.assert_array_equal(accelerated.fuse(frames), expected)
+    device = opencl_device_name(warp_gpu[1])
+    assert accelerated.ecc_warp_device == device
+    assert accelerated.registration_warp_devices == {'openfocus': device}
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('channels,reverse', [(1, False), (3, False), (3, True)])
+def test_gpu_inverse_map_warp_matches_opencv_inverse_map(warp_gpu, dtype, channels, reverse):
+    rng = np.random.default_rng(17)
+    high = 256 if dtype == np.uint8 else 65536
+    shape = (517, 781) if channels == 1 else (517, 781, channels)
+    image = rng.integers(0, high, shape, dtype=dtype)
+    logical = image[..., ::-1] if reverse else image
+    backend = gpu.ExactPerspectiveGpu()
+    try:
+        for matrix in _MATRICES:
+            inverse, dsize = cv2.invert(matrix)[1], (777, 517)
+            expected = cv2.warpPerspective(logical, inverse, dsize,
+                                           flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP,
+                                           borderMode=cv2.BORDER_CONSTANT)
+            for region in (None, (0, 0, *dsize), (151, 97, 600, 400)):
+                actual = backend.warp(image, inverse, dsize, None, bgr_rev=reverse,
+                                      region=region, inverse_map=True)
+                x0, y0, width, height = region if region is not None else (0, 0, *dsize)
+                assert actual is not None
+                np.testing.assert_array_equal(actual, expected[y0:y0 + height, x0:x0 + width])
+        assert backend.gpu_warps > 0 and backend.cpu_warps == 0
+    finally:
+        backend.close()
+
+
+def test_inverse_map_entry_is_proved_on_its_first_use_only(warp_gpu, monkeypatch):
+    checks = []
+    real = gpu._self_check
+
+    def counted(cl, device, program, *, inverse_map=False):
+        checks.append(inverse_map)
+        return real(cl, device, program, inverse_map=inverse_map)
+
+    monkeypatch.setattr(gpu, '_self_check', counted)
+    monkeypatch.setattr(gpu, '_inverse_verified', None)
+    image, dsize = _textured_rgb(300, 400, dtype=np.uint8), (400, 300)
+    inverse = cv2.invert(_MATRICES[0])[1]
+    backend = gpu.ExactPerspectiveGpu()
+    try:
+        # Forward-matrix scopes, such as ECC, never pay for the other entry.
+        for _ in range(2):
+            backend.warp(image, _MATRICES[0], dsize, None)
+        assert checks == [False]
+        for _ in range(2):
+            backend.warp(image, inverse, dsize, None, inverse_map=True)
+        assert checks == [False, True]
+    finally:
+        backend.close()

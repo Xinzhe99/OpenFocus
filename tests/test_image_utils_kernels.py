@@ -399,3 +399,18 @@ def test_streamed_uncompressed_tiff_keeps_mapped_strip_alive(tmp_path, reversed_
     assert image_utils.imwrite_auto(path, image, exif=b"", stream_tiff=True)
     decoded = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
     np.testing.assert_array_equal(decoded, image)
+
+
+def test_worker_count_tolerates_a_module_another_thread_is_still_importing(monkeypatch):
+    import sys
+    from types import ModuleType
+    from utils import _image_kernels
+
+    monkeypatch.setattr(platform_utils, "cpu_limits", lambda: (4, 8, 0, True))
+    unscoped = _image_kernels.worker_count(2_000_000, 1024, 128, 4)
+    assert unscoped > 1
+    # sys.modules already lists the execution module while its first import is
+    # still running in another thread, before its context variable exists.
+    partial = ModuleType('fusion_methods._openfocus_execution')
+    monkeypatch.setitem(sys.modules, 'fusion_methods._openfocus_execution', partial)
+    assert _image_kernels.worker_count(2_000_000, 1024, 128, 4) == unscoped

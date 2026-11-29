@@ -540,3 +540,65 @@ def test_whole_cpu_fusion_reuses_existing_snapshots_without_new_writes(tmp_path,
         np.testing.assert_array_equal(scope.get(frames[1]), eager[1])
     counts = profile.report('completed')['cache']['by_kind']['source']
     assert counts['puts'] == 2 and counts['hits'] >= 2
+
+
+def _digest_counter():
+    computations = []
+    return computations, (lambda: computations.append(1) or 'digest')
+
+
+def test_scope_file_digest_is_remembered_only_while_the_file_generation_is_unchanged(
+        tmp_path, monkeypatch):
+    from core import source_frames
+
+    frame = _source(tmp_path)
+    generation = [('identity', 'change-time', 1)]
+    computations, compute = _digest_counter()
+    monkeypatch.setattr(source_frames, '_file_generation_at', lambda path: generation[0])
+    with cache_module.render_scope([frame]):
+        assert cache_module.file_digest(frame, compute) == 'digest'
+        assert cache_module.file_digest(frame, compute) == 'digest'
+        assert len(computations) == 1
+        # A rewrite, replacement or timestamp reset moves the generation.
+        generation[0] = ('identity', 'change-time', 2)
+        assert cache_module.file_digest(frame, compute) == 'digest'
+        assert len(computations) == 2
+    # A closed scope remembers nothing.
+    assert cache_module.file_digest(frame, compute) == 'digest'
+    assert len(computations) == 3
+
+
+def test_scope_file_digest_hashes_every_time_without_a_file_generation(tmp_path, monkeypatch):
+    from core import source_frames
+
+    frame = _source(tmp_path)
+    monkeypatch.setattr(source_frames, '_file_generation_at', lambda path: None)
+    computations, compute = _digest_counter()
+    with cache_module.render_scope([frame]):
+        for _ in range(3):
+            assert cache_module.file_digest(frame, compute) == 'digest'
+    assert len(computations) == 3
+
+
+def test_scope_file_digest_never_remembers_a_read_during_a_change(tmp_path, monkeypatch):
+    from core import source_frames
+
+    frame = _source(tmp_path)
+    # The file changes while its first digest is read, then stays as it is.
+    probes = iter([(1,), (2,), (2,), (2,), (2,)])
+    monkeypatch.setattr(source_frames, '_file_generation_at', lambda path: next(probes))
+    computations, compute = _digest_counter()
+    with cache_module.render_scope([frame]):
+        assert cache_module.file_digest(frame, compute) == 'digest'
+        assert cache_module.file_digest(frame, compute) == 'digest'
+        assert len(computations) == 2
+        assert cache_module.file_digest(frame, compute) == 'digest'
+        assert len(computations) == 2
+
+
+def test_file_digest_outside_a_scope_is_always_computed(tmp_path):
+    computations, compute = _digest_counter()
+    assert cache_module.current() is None
+    assert cache_module.file_digest(_source(tmp_path), compute) == 'digest'
+    assert cache_module.file_digest(_source(tmp_path, 'b.png'), compute) == 'digest'
+    assert len(computations) == 2

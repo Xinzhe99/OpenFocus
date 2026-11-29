@@ -36,6 +36,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Default fusion overlap to 128 pixels and retain the 1024-pixel requested tile.
   Under memory pressure neural fusion searches the model's aligned tile sizes
   for the largest tile that fits.
+- Warp the frames that OpenFocusAlign defers to fusion with the exact OpenCL
+  Lanczos4 path that ECC and Homography already share, instead of one CPU core
+  per frame. Outputs are unchanged pixel for pixel, and the render report names
+  the device that ran OpenFocusAlign's warps. Without an admitted OpenCL device,
+  a row-mode fusion job lends its idle workers to the warp, as it does for ECC.
+- Decode TIFF pages stored as many LZW, Deflate, ZSTD or PackBits strips in
+  parallel runs of strips instead of one pool task per strip. The decoded
+  samples are the same.
+- Hash each source file once per render when it validates aligned frames. The
+  digest is reused only while the file keeps its size, write time, identity and
+  change time, so a rewrite or replacement that preserves the timestamp is
+  still detected.
 
 ### Fixed
 - Match illustrated help text and diagrams to the owning window's theme.
@@ -45,6 +57,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   can use the freed GPU memory. Retry with smaller tiles if a GPU allocation
   fails. Show the actual fusion device and any CPU fallback reason in render
   and comparison results.
+- Stop a render from failing with `partially initialized module
+  'fusion_methods._openfocus_execution' has no attribute '_current'`. A worker
+  could size a band job while another thread was still importing that module
+  for the first time; it now proceeds as it does outside an execution job.
 
 ## [2.1.0] - 2026-11-29
 

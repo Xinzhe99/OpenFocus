@@ -108,6 +108,49 @@ the median TensorRT time for one 29-frame 512 × 512 tile was 234–240 ms acros
 the three models, including the round trip to the worker. FP32 engines can
 produce different final channel values, as the image comparison above shows.
 
+## OpenFocusAlign warps, source digests and TIFF strips (unreleased)
+
+OpenFocusAlign's deferred warps now use the exact OpenCL Lanczos4 warp that
+ECC and Homography share. The accelerator takes the transform's inverse map as
+OpenCV's `WARP_INVERSE_MAP` consumes it; the entry is proved against OpenCV on
+its first use in a process, as forward matrices are, and a declined warp keeps
+the OpenCV path. On the OpenCV path a row-mode fusion job lends its idle
+workers to the warp, as it does for ECC. Inside a render scope a source file is
+hashed once: the digest is reused only while the file keeps its size, write
+time, file identity and change time, and anything else hashes the file again.
+On Windows this relies on the NTFS change time; other volumes hash every time,
+as before. TIFF pages with four or more LZW, Adobe Deflate, ZSTD or PackBits
+strips decode runs of strips in parallel instead of one pool task per strip.
+
+Measured on 2026-11-29 on a Ryzen 9 7945HX with 16 GiB RAM and an RTX 4060
+Laptop GPU, Windows, from a source checkout without
+`core._openfocus_native` (Numba kernels). Each input is ten 3000 × 2000 frames.
+The table gives the median whole-process wall time of the CLI, including
+interpreter start, for main at `d299350a` and for this change, and the median
+of the per-pair quotient (this change ÷ main) of three pairs. The first run of
+each pair alternated, and other work shared the machine.
+
+| CLI run | Input | main (s) | This change (s) | Per-pair quotient |
+| --- | --- | ---: | ---: | ---: |
+| OpenFocus B, OpenFocusAlign | RGB16 LZW TIFF | 8.36 | 6.30 | 0.77 |
+| OpenFocus A, OpenFocusAlign | RGB16 LZW TIFF | 8.02 | 6.00 | 0.75 |
+| OpenFocus C, OpenFocusAlign | RGB16 LZW TIFF | 8.28 | 6.87 | 0.78 |
+| OpenFocus B, ECC | RGB16 LZW TIFF | 8.11 | 6.74 | 0.73 |
+| OpenFocus B, Homography + ECC | RGB16 LZW TIFF | 10.53 | 8.56 | 0.82 |
+| OpenFocus B, OpenFocusAlign, `--cpu` | RGB16 LZW TIFF | 7.89 | 6.74 | 0.88 |
+| OpenFocus A, OpenFocusAlign, `--cpu` | RGB16 LZW TIFF | 12.86 | 6.55 | 0.54 |
+| OpenFocus B, OpenFocusAlign | RGB8 JPEG | 4.96 | 5.26 | 0.96 |
+| OpenFocus B, ECC | RGB8 JPEG | 5.28 | 4.65 | 0.94 |
+
+Repetitions of the same run differed by up to 2.7 s, and the JPEG quotients
+ranged from 0.88 to 1.10, so JPEG renders are unchanged within that noise. One
+3000 × 2000 RGB16 frame takes 15.9 ms in an OpenCL warp dispatch against 332 ms
+in the single-threaded OpenCV warp it replaces, and a 43 MB LZW page of 2000
+one-row strips decodes in 76 ms instead of 131 ms through tifffile. Nineteen
+CLI renders of these inputs, whole-frame, tiled, with a depth map and on the
+CPU, were identical byte for byte to main. Peak memory and the frozen
+application's native kernels were not measured for this change.
+
 ## Diagnosing a slow render
 
 Local logs record the plan used by each render. Optional profiling measures

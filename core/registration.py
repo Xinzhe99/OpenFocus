@@ -919,7 +919,9 @@ def _perspective_source_file(frame, should_cancel, *, sha256=None):
     dtype_str = np.dtype(frame.dtype).str
     shape = tuple(frame.shape)
     if sha256 is None:
-        sha256 = _file_digest(path, should_cancel)
+        from core import frame_resolution_cache
+        sha256 = frame_resolution_cache.file_digest(
+            frame, lambda: _file_digest(path, should_cancel))
     source = SourceFingerprint(shape, dtype_str, sha256, path, page,
                                stamp, _source_context(frame), digest_kind='file')
     source.validate_file()

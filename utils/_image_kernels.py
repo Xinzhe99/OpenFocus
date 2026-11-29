@@ -511,8 +511,11 @@ def worker_count(elements: int, height: int, band: int = _BAND_ROWS,
     if bands <= 1 or elements < min_elements:
         return 1
     exec_mod = sys.modules.get('fusion_methods._openfocus_execution')
-    if exec_mod is not None:
-        job = exec_mod._current.get()
+    # Another thread may still be importing the module on first use. Its
+    # context variable then does not exist yet, and no job can be active.
+    current = getattr(exec_mod, '_current', None)
+    if current is not None:
+        job = current.get()
         if job is not None:
             if not job.row_mode:
                 return 1

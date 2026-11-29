@@ -203,3 +203,69 @@ def test_page_with_opaque_alpha_drops_it_as_before(tmp_path, libtiff_decodes):
     np.testing.assert_array_equal(decode_tiff_page(str(path)),
                                   cv2.cvtColor(_opencv_page(path), cv2.COLOR_BGRA2BGR))
     assert len(libtiff_decodes) == 1
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('channels', [1, 3])
+@pytest.mark.parametrize('compression', ['lzw', 'deflate', 'zstd', 'packbits'])
+@pytest.mark.parametrize('predictor', [1, 2])
+@pytest.mark.parametrize('rowsperstrip', [1, 7, 64])
+def test_parallel_strip_decode_matches_tifffile(tmp_path, dtype, channels, compression,
+                                                predictor, rowsperstrip):
+    samples = _samples((131, 97) if channels == 1 else (131, 97, 3), dtype, 5)
+    path = tmp_path / 'strips.tif'
+    tifffile.imwrite(path, samples, compression=compression, predictor=predictor,
+                     rowsperstrip=rowsperstrip,
+                     photometric='minisblack' if channels == 1 else 'rgb')
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        assert len(page.dataoffsets) >= 2
+        expected = page.asarray()
+        actual = image_loader._decode_strips_parallel(page, 4)
+    assert actual is not None and actual.dtype == expected.dtype
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_parallel_strip_decode_reads_the_stored_byte_order(tmp_path):
+    rgb = _samples((37, 23, 3), np.uint16, 6)
+    path = tmp_path / 'big-endian-lzw.tif'
+    with tifffile.TiffWriter(path, byteorder='>') as tif:
+        tif.write(rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        np.testing.assert_array_equal(image_loader._decode_strips_parallel(page, 4), page.asarray())
+
+
+def test_many_strip_lzw_page_decodes_in_parallel_without_libtiff(tmp_path, libtiff_decodes):
+    rgb = _samples((1101, 1003, 3), np.uint16, 11)
+    path = tmp_path / 'lzw.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+    decoded = decode_tiff_page(str(path), maxworkers=4)
+    np.testing.assert_array_equal(decoded, _opencv_page(path))
+    np.testing.assert_array_equal(decoded, rgb[..., ::-1])
+    assert decoded.flags.c_contiguous and decoded.flags.writeable
+    assert libtiff_decodes == []
+
+
+def test_damaged_strip_keeps_the_decoders_verdict(tmp_path, libtiff_decodes):
+    rgb = _samples((1101, 1003, 3), np.uint16, 12)
+    path = tmp_path / 'damaged.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        offset, count = int(page.dataoffsets[500]), int(page.databytecounts[500])
+    data = bytearray(path.read_bytes())
+    data[offset:offset + count] = b'\xff' * count
+    path.write_bytes(data)
+    with tifffile.TiffFile(path) as tif:
+        try:
+            reference = tif.pages[0].asarray()
+        except Exception:  # the codec's own verdict decides what is expected
+            reference = None
+    if reference is None:
+        with pytest.raises(ValueError, match='Could not decode TIFF page'):
+            decode_tiff_page(str(path))
+        assert len(libtiff_decodes) == 1
+    else:
+        np.testing.assert_array_equal(decode_tiff_page(str(path)), reference[..., ::-1])
+        assert libtiff_decodes == []

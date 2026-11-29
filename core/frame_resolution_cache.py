@@ -154,6 +154,16 @@ def get_source_digest(frame):
     return None if lookup is None else lookup(frame)
 
 
+def file_digest(frame, compute):
+    """Return ``compute()``, a file source's content digest, remembered once per render scope.
+
+    Outside a scope the file is hashed every time.
+    """
+    scope = current()
+    remembered = getattr(scope, 'file_digest', None)
+    return compute() if remembered is None else remembered(frame, compute)
+
+
 def _buffer_identity(image):
     """The memory and layout an array reads, or None for a non-array or empty one."""
     if not isinstance(image, np.ndarray) or image.size == 0:
@@ -465,6 +475,7 @@ class ScopedCache:
         self.read_only = False
         self._closed = False
         self._source_digests = {}
+        self._file_digests = {}
         self._lock = threading.RLock()
 
     @property
@@ -590,10 +601,40 @@ class ScopedCache:
         with self._lock:
             return self._source_digests.get(key)
 
+    def file_digest(self, frame, compute):
+        """Remember one content digest of an unmodified file source per render scope.
+
+        The digest is reused only while the file keeps the size, write time,
+        identity and change time recorded beside it. A rewrite, replacement or
+        timestamp reset moves that generation and hashes the file again, so a
+        change that preserves the stamp is still detected.
+        """
+        from core.source_frames import _file_generation_at
+
+        if self._closed:
+            return compute()
+        key = (frame.path, frame.page, frame.fingerprint)
+        generation = _file_generation_at(frame.path)
+        with self._lock:
+            remembered = self._file_digests.get(key)
+        if (generation is not None and remembered is not None
+                and remembered[0] == generation):
+            return remembered[1]
+        digest = compute()
+        frame.validate_source()
+        # Never trust a digest read while the file could have been changing.
+        if generation is None or _file_generation_at(frame.path) != generation:
+            return digest
+        with self._lock:
+            if not self._closed:
+                self._file_digests[key] = (generation, digest)
+        return digest
+
     def close(self):
         with self._lock:
             self._closed = True
             self._source_digests.clear()
+            self._file_digests.clear()
             cache = self._cache
         if cache is not None:
             cache.close()

@@ -259,7 +259,9 @@ def _build_source_fingerprint(frame, image, should_cancel, *, include_context=Tr
     dtype_str = image.dtype.str
     context = _source_context(frame) if include_context or use_file_digest else ''
     if use_file_digest:
-        digest = _file_digest(path, should_cancel)
+        from core import frame_resolution_cache
+        digest = frame_resolution_cache.file_digest(
+            frame, lambda: _file_digest(path, should_cancel))
         identity = SourceFingerprint(shape, dtype_str, digest, path, page, file_stamp,
                                      context, digest_kind='file')
     else:
@@ -289,8 +291,15 @@ class SourceFingerprint:
             if (stat.st_size, stat.st_mtime_ns) != self.file_stamp:
                 raise OSError(f'Source changed since alignment: {self.path}')
 
-    def _validate_file_digest(self, should_cancel):
-        if _file_digest(self.path, should_cancel) != self.sha256:
+    def _validate_file_digest(self, should_cancel, source=None):
+        from core import frame_resolution_cache
+
+        def compute():
+            return _file_digest(self.path, should_cancel)
+
+        digest = (compute() if source is None
+                  else frame_resolution_cache.file_digest(source, compute))
+        if digest != self.sha256:
             raise ValueError('Alignment source pixels changed')
         self.validate_file()
 
@@ -301,7 +310,7 @@ class SourceFingerprint:
                 or (self.context and _source_context(source) != self.context)):
             raise ValueError('Alignment source identity changed')
         source.validate_source()
-        self._validate_file_digest(should_cancel)
+        self._validate_file_digest(should_cancel, source)
 
     def validate_direct_source(self, source_frame, should_cancel=None):
         """Validate a direct-mapped RGB TIFF source via render-scope digest if cached."""
@@ -1872,10 +1881,28 @@ def _warp_cv_band(src, dst, m3, flags, start, stop):
     )
 
 
+def _warp_alignment_opencl(source, inverse, x, y, width, height, bgr_rev, should_cancel):
+    """Exact Lanczos4 region warp through the render's shared OpenCL accelerator.
+
+    ``inverse`` is the full-frame inverse map OpenCV would consume with
+    ``WARP_INVERSE_MAP``. Returns None without an accelerator or when the
+    device declines the warp; the caller then keeps its OpenCV path.
+    """
+    from core.registration import _deferred_ecc_gpu
+
+    backend = _deferred_ecc_gpu.get()
+    if backend is None:
+        return None, None
+    return backend.warp(
+        source, inverse, (source.shape[1], source.shape[0]), should_cancel,
+        bgr_rev=bgr_rev, region=(x, y, width, height), method='openfocus', inverse_map=True,
+    ), backend
+
+
 def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolation,
                               should_cancel, *, src_y0=0, bgr_rev=False):
     import cv2
-    from core.registration import interpolation_flag
+    from core.registration import _warp_thread_budget, interpolation_flag
 
     _check_cancel(should_cancel)
     if height <= 0 or width <= 0:
@@ -1887,24 +1914,38 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
     work_src = src[:, :, 0] if singleton else src
 
     m3 = transform.inverse_matrix.astype(np.float64, copy=True)
+    full_map = m3.copy() if x or y else m3
     if x or y:
         m3[0, 2] += m3[0, 0] * float(x) + m3[0, 1] * float(y)
         m3[1, 2] += m3[1, 0] * float(x) + m3[1, 1] * float(y)
     if src_y0:
         m3[1, 2] -= float(src_y0)
+        backend = None
+    elif singleton or interpolation != 'lanczos':
+        backend = None
+    else:
+        # The device evaluates the unshifted map over the requested rectangle.
+        accelerated, backend = _warp_alignment_opencl(
+            work_src, full_map, x, y, width, height, is_bgr_rev, should_cancel)
+        if accelerated is not None:
+            return accelerated
 
     out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
     output = np.empty(out_shape, dtype=work_src.dtype)
     flags = interpolation_flag(interpolation) | cv2.WARP_INVERSE_MAP
+    threads = _warp_thread_budget()
     if should_cancel is None or height <= 512:
         cv2.warpPerspective(
             work_src, m3, (width, height), dst=output,
             flags=flags, borderMode=cv2.BORDER_CONSTANT,
         )
     else:
+        # A row-mode fusion job lends its idle workers to the bands, as it
+        # does for ECC. Elsewhere producers stay one thread per frame.
         _run_row_bands(
             height, 512, should_cancel, _warp_cv_band, work_src, output, m3, flags,
-            parallel_pixels=0, workers=1,
+            parallel_pixels=0 if threads <= 1 else height * width,
+            workers=1 if threads <= 1 else threads,
         )
     warped = output[:, :, None] if singleton else output
     if is_bgr_rev and warped.ndim == 3 and warped.shape[2] == 3:
@@ -1918,6 +1959,8 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
         else:
             warped = np.ascontiguousarray(warped[..., ::-1])
     _check_cancel(should_cancel)
+    if backend is not None:
+        backend.note_cpu_warp('openfocus')
     return warped
 
 
