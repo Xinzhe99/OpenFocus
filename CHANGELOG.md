@@ -90,6 +90,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reuse verified camera-linear RAW calibration when reopening unchanged
   source files during the same session. A new or changed file is calibrated
   from its own sensor data.
+### Changed
+- Choose a desktop render's automatic temporary directory from everything the
+  render may store (source frames, its frame cache and staging) before any
+  stage starts. Before, the first small request (registration asks for a few
+  frames) chose the directory, and the frame cache, which uses the same
+  directory, was disabled when it did not fit there: a 110-frame Olympus ORF
+  render on Linux chose a 16 GB RAM-backed `/tmp` and decoded every frame four
+  times. On Linux, a RAM-backed temporary directory (tmpfs) is now used for a
+  job larger than a quarter of the computer's memory only after the disk
+  volumes. Automatic scratch on a disk goes to an `OpenFocus-scratch` folder at
+  the drive root, or to the per-user cache folder (`~/.cache/OpenFocus/scratch`
+  on Linux) when the root folder is unwritable or leads to another filesystem,
+  provided the cache folder is on the selected disk. If no volume fits the full
+  estimate, later stages can select a directory for their own needs.
+  The setting's empty choice is now labelled **Automatic**, and each render logs the
+  directory it chose (`render.scratch`).
 
 ## [2.1.0] - 2026-11-28
 
