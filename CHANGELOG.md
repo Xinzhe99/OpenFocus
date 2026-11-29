@@ -5,6 +5,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Use the default tile size when a project, or a value saved in the
+  preferences, sets a tile smaller than the 64-pixel minimum, and reject such
+  a template. A 0- or 1-pixel tile split each frame into millions of tiles,
+  and opening the project saved the value for later sessions.
+- Report a project file that is not valid UTF-8 as unreadable instead of
+  raising an unhandled error from File > Open.
+- Resolve a relative source folder in a project file against the project's
+  own folder instead of the current working directory.
+- Refuse to save a project over one of the stack's source images.
+
 ## [2.1.0] - 2026-11-28
 
 ### Added
