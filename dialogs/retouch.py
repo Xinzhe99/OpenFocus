@@ -316,6 +316,7 @@ def _release_dialog_buffers(dialog_ref):
         setattr(dialog, name, None)
     dialog._display_previews = {}
     dialog._display_preview_bytes = 0
+    dialog._project_saved_operations = None
 
 
 _DEPTH_LEGEND_PIXMAPS: dict[tuple[int, int], QPixmap] = {}
@@ -396,6 +397,13 @@ def _qimage_from_bgr(bgr8: np.ndarray, copy: bool = True) -> QImage:
         h, w = arr.shape[:2]
         image = QImage(arr.data, w, h, 3 * w, QImage.Format.Format_BGR888)
     return image.copy() if copy else image
+
+
+def _display_retouch_image(image, metadata, cancelled=None):
+    if metadata is not None:
+        from utils.linear_dng import develop_linear
+        image = develop_linear(image, metadata, should_cancel=cancelled)
+    return to_display_uint8(image)
 
 
 class _ViewState:
@@ -806,18 +814,17 @@ class _CheckpointWorker(QThread):
             self.cancelled = self.isInterruptionRequested()
 
 
-class _CheckpointDialog(QDialog):
-    """Keep the workspace modal while checkpoint I/O finishes or cancels."""
-    def __init__(self, doc, path, parent, operation="load"):
+class _RetouchProgressDialog(QDialog):
+    """Keep the parent alive until retouch I/O finishes or cancels."""
+    def __init__(self, title, message, worker, parent):
         super().__init__(parent)
-        self.setWindowTitle(trans.t("retouch_checkpoint_" + operation))
+        self.setWindowTitle(title)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(trans.t("retouch_checkpoint_" +
-                                        ("saving" if operation == "save" else "loading"))))
+        layout.addWidget(QLabel(message))
         self.cancel_button = QPushButton(trans.t("btn_cancel"))
         self.cancel_button.clicked.connect(self.reject)
         layout.addWidget(self.cancel_button)
-        self.worker = _CheckpointWorker(doc, operation, path)
+        self.worker = worker
         self.worker.finished.connect(self.accept)
 
     def start(self):
@@ -838,6 +845,72 @@ class _CheckpointDialog(QDialog):
             event.ignore()
         else:
             super().closeEvent(event)
+
+
+class _CheckpointDialog(_RetouchProgressDialog):
+    def __init__(self, doc, path, parent, operation="load"):
+        super().__init__(trans.t("retouch_checkpoint_" + operation),
+                         trans.t("retouch_checkpoint_saving" if operation == "save" else
+                                 "retouch_checkpoint_loading"),
+                         _CheckpointWorker(doc, operation, path), parent)
+
+
+class _RetouchProjectWorker(QThread):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+        self.result = None
+        self.error = None
+        self.cancelled = False
+
+    def run(self):
+        try:
+            self.result = self.action(cancelled=self.isInterruptionRequested)
+        except Exception as exc:
+            self.cancelled = self.isInterruptionRequested()
+            if not self.cancelled:
+                self.error = str(exc) or type(exc).__name__
+        finally:
+            self.action = None
+
+
+def _load_project_workspace(path, state, *, cancelled):
+    from utils.retouch_project import load_retouch_project
+    from core.frame_storage import frame_region
+    from core.resource_policy import require_memory
+
+    document, context, label = load_retouch_project(path, state, cancelled=cancelled)
+    # The initial Before and result views are the only full display buffers
+    # the workspace needs. In particular, avoid camera RAW development on Qt.
+    require_memory(document.width * document.height * 6)
+    displays = []
+    for image in (document.base, document.working):
+        if cancelled():
+            raise InterruptedError("Retouch project loading cancelled")
+        if context.linear_dng_metadata is None and image.dtype == np.uint8 and image.ndim == 3:
+            display = image
+        else:
+            with frame_region(image) as pixels:
+                display = _display_retouch_image(pixels, context.linear_dng_metadata, cancelled)
+                if display.ndim == 2:
+                    display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+        displays.append(display)
+    if cancelled():
+        raise InterruptedError("Retouch project loading cancelled")
+    return document, context, label, displays
+
+
+class RetouchProjectLoadDialog(_RetouchProgressDialog):
+    def __init__(self, path, state, parent):
+        self.cancel_requested = False
+        worker = _RetouchProjectWorker(partial(_load_project_workspace, path, state))
+        super().__init__(trans.t("retouch_project_open"), trans.t("retouch_project_loading"),
+                         worker, parent)
+
+    def reject(self):
+        self.cancel_requested = True
+        super().reject()
+
 
 class _ToneDialog(QDialog):
     """Preview a sampled current result, then commit one history entry."""
@@ -1738,7 +1811,7 @@ class RetouchDialog(QDialog):
     """The retouch workspace described by docs/RETOUCH_SPEC.md."""
 
     def __init__(self, window_main, *, record, apply_callback, parent=None,
-                 input_paths=()):
+                 input_paths=(), document=None, project_path=None, initial_displays=None):
         self.cursor_pos = None
         self.space_down = False
         self.preview_mode = None
@@ -1812,6 +1885,7 @@ class RetouchDialog(QDialog):
         self.record = record
         self.apply_callback = apply_callback
         self.input_paths = tuple(input_paths)
+        self._resumable_project_path = project_path
         # Retouching an already retouched output: Auto background works from
         # the stacked result and keeps the brushing on the subject.
         manager = getattr(window_main, "output_manager", None)
@@ -1825,7 +1899,9 @@ class RetouchDialog(QDialog):
                 document.stacked_image = resolve_frame(stacked.image)
             return document
 
-        self.doc = run_pixel_worker(self, trans.t("retouch_title"), prepare)
+        self.doc = (document if document is not None else
+                    run_pixel_worker(self, trans.t("retouch_title"), prepare))
+        self._project_saved_operations = self.doc._operations if project_path else None
         self.view = _ViewState()
         self.view.center = QPointF(self.doc.width / 2.0, self.doc.height / 2.0)
 
@@ -1842,6 +1918,7 @@ class RetouchDialog(QDialog):
                 ("btn_redo", "retouch_redo"),
                 ("btn_save_checkpoint", "retouch_save_checkpoint"),
                 ("btn_load_checkpoint", "retouch_load_checkpoint"),
+                ("btn_save_project", "retouch_save_project"),
                 ("btn_before", "retouch_before"),
                 ("btn_locate_frame", "retouch_locate_frame"),
                 ("btn_shortcuts", "retouch_shortcuts"),
@@ -1873,11 +1950,13 @@ class RetouchDialog(QDialog):
         self._install_filters()
         self._restore_geometry()
         self._populate_frames()
-        self._refresh_before_display()
-        self._refresh_result_display()
+        before, result = initial_displays if initial_displays is not None else (None, None)
+        self._refresh_before_display(before)
+        self._refresh_result_display(result)
         self._select_frame(self.doc.frame_index, initial=True)
         self._update_titles()
         self._update_brush_labels()
+        self._update_dirty_ui()
         self._update_controls()
         if self.doc.stacked_image is not None:
             self._set_notice(trans.t("retouch_from_retouched"))
@@ -1934,6 +2013,12 @@ class RetouchDialog(QDialog):
         self.btn_load_checkpoint = _RetouchIconButton(
             "load_checkpoint", trans.t("retouch_checkpoint_load"), parent=toolbar)
         self.btn_load_checkpoint.clicked.connect(self._load_checkpoint)
+        self.btn_save_project = QPushButton(trans.t("retouch_project_save"), toolbar)
+        self.btn_save_project.setObjectName("secondaryButton")
+        self.btn_save_project.setAutoDefault(False)
+        self.btn_save_project.setToolTip(trans.t("retouch_project_save_tip"))
+        self.btn_save_project.clicked.connect(self._save_resumable_project)
+        register_help_target(self.btn_save_project, "retouch_resumable_project")
         self.btn_before = _RetouchIconButton(
             "before", trans.t("retouch_before_short"), parent=toolbar)
         self.btn_before.pressed.connect(lambda: self._press_preview("before"))
@@ -1972,7 +2057,7 @@ class RetouchDialog(QDialog):
         for widget in (self.btn_undo, self.btn_redo):
             toolbar_layout.addWidget(widget)
         toolbar_layout.addWidget(_make_divider())
-        for widget in (self.btn_save_checkpoint, self.btn_load_checkpoint):
+        for widget in (self.btn_save_checkpoint, self.btn_load_checkpoint, self.btn_save_project):
             toolbar_layout.addWidget(widget)
         toolbar_layout.addWidget(_make_divider())
         for widget in (self.btn_before, self.btn_locate_frame):
@@ -2391,7 +2476,7 @@ class RetouchDialog(QDialog):
 
         self._stroke_lock_widgets = [
             self.btn_undo, self.btn_redo, self.btn_save_checkpoint,
-            self.btn_load_checkpoint, self.btn_before, self.btn_locate_frame,
+            self.btn_load_checkpoint, self.btn_save_project, self.btn_before, self.btn_locate_frame,
             self.btn_shortcuts,
             self.frame_list, self.frame_spin, self.frame_slider,
             self.btn_prev, self.btn_next,
@@ -2598,10 +2683,7 @@ class RetouchDialog(QDialog):
     def _display_image(self, image, metadata=...):
         if metadata is ...:
             metadata = getattr(self.record.context, 'linear_dng_metadata', None)
-        if metadata is not None:
-            from utils.linear_dng import develop_linear
-            image = develop_linear(image, metadata)
-        return to_display_uint8(image)
+        return _display_retouch_image(image, metadata)
 
     def _finish_source_request(self) -> None:
         if self._closing or self._source_ready or self._source_worker is not None:
@@ -2764,16 +2846,18 @@ class RetouchDialog(QDialog):
         if self.preview_mode == "source":
             self.result_canvas.update()
 
-    def _refresh_before_display(self) -> None:
-        display = self._display_image(self.doc.base)
-        if display.ndim == 2:
-            display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+    def _refresh_before_display(self, display=None) -> None:
+        if display is None:
+            display = self._display_image(self.doc.base)
+            if display.ndim == 2:
+                display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
         self._before_qimage = _qimage_from_bgr(display)
 
-    def _refresh_result_display(self) -> None:
-        display = self._tint_missing(self._display_image(self.doc.working))
-        if display.ndim == 2:
-            display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+    def _refresh_result_display(self, display=None) -> None:
+        if display is None:
+            display = self._tint_missing(self._display_image(self.doc.working))
+            if display.ndim == 2:
+                display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
         self._result_display = np.ascontiguousarray(display)
         self._result_qimage = _qimage_from_bgr(self._result_display, copy=False)
         self.result_canvas.update()
@@ -3668,6 +3752,53 @@ class RetouchDialog(QDialog):
         paths.extend(frame.name for frame in self.doc.frames if os.path.isabs(frame.name))
         return paths
 
+    def _save_resumable_project(self) -> None:
+        if self._action_blocked() or self._source_loading:
+            return
+        from controllers.export_manager import ExportManager
+        from utils.project_file import PROJECT_SUFFIX
+        from utils.retouch_project import save_retouch_project
+        from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
+
+        suggested = self._resumable_project_path
+        if suggested is None:
+            directory = (os.path.dirname(self.input_paths[0]) if self.input_paths else
+                         get_last_dialog_dir())
+            stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
+            suggested = os.path.join(directory or "", stem + "-retouch" + PROJECT_SUFFIX)
+        title = trans.t("retouch_project_save")
+        path, _ = FileDialog.getSaveFileName(
+            self, title, suggested, f"OpenFocus Project (*{PROJECT_SUFFIX})")
+        if not path:
+            return
+        if not path.casefold().endswith(PROJECT_SUFFIX):
+            path += PROJECT_SUFFIX
+        worker = _RetouchProjectWorker(partial(save_retouch_project, self.doc, self.record, path,
+                                               protected_paths=self._checkpoint_sources()))
+        dialog = _RetouchProgressDialog(title, trans.t("retouch_project_saving"), worker, self)
+        self._checkpoint_dialog = dialog
+        try:
+            dialog.start()
+            error, cancelled = worker.error, worker.cancelled
+        finally:
+            self._checkpoint_dialog = None
+            worker.deleteLater()
+            dialog.deleteLater()
+        if cancelled:
+            return
+        if error is not None:
+            QMessageBox.critical(self, trans.t("msg_error"),
+                                 trans.t("retouch_project_save_failed") + "\n\n" + error)
+            return
+        self._resumable_project_path = path
+        self._project_saved_operations = self.doc._operations
+        set_last_dialog_dir(path)
+        add_recent = getattr(self.window_main, "add_recent_project", None)
+        if callable(add_recent):
+            add_recent(path)
+        self._update_dirty_ui()
+        self._set_notice(trans.t("retouch_project_saved"))
+
     def _save_checkpoint(self) -> None:
         if self._action_blocked():
             return
@@ -3734,13 +3865,17 @@ class RetouchDialog(QDialog):
         self._update_controls()
         self._update_status()
 
+    def _has_unsaved_changes(self) -> bool:
+        if self._project_saved_operations is None:
+            return self.doc.is_dirty
+        return self.doc._operations is not self._project_saved_operations
+
     def _update_dirty_ui(self) -> None:
-        dirty = self.doc.is_dirty
-        self.lbl_unsaved.setText(
-            trans.t("retouch_state_unsaved") if dirty else "")
+        dirty = self._has_unsaved_changes()
+        self.lbl_unsaved.setText(trans.t("retouch_state_unsaved") if dirty else "")
         self.setWindowTitle(trans.t("retouch_title") + (" ●" if dirty else ""))
         self.btn_apply.setEnabled(self._can_apply())
-        self.btn_restore_all.setEnabled(dirty and not self.doc.stroke_active
+        self.btn_restore_all.setEnabled(self.doc.is_dirty and not self.doc.stroke_active
                                         and self.preview_mode is None)
         self.btn_undo.setEnabled(self.doc.can_undo
                                  and not self.doc.stroke_active
@@ -3758,6 +3893,7 @@ class RetouchDialog(QDialog):
         self.btn_redo.setEnabled(self.doc.can_redo and not blocked and not preview)
         self.btn_save_checkpoint.setEnabled(not sources_busy and not preview)
         self.btn_load_checkpoint.setEnabled(not sources_busy and not preview)
+        self.btn_save_project.setEnabled(not sources_busy and not preview)
         self.btn_tones.setEnabled(not blocked and not preview)
         self.btn_auto_bg.setEnabled(not sources_busy and not preview
                                     and self.doc.auto_background_supported())
@@ -4235,7 +4371,7 @@ class RetouchDialog(QDialog):
         if not (self._applied or self._allow_close):
             if self.doc.stroke_active:
                 self.end_stroke()
-            if self.doc.is_dirty:
+            if self._has_unsaved_changes():
                 event.ignore()
                 self._ask_to_close()
                 return

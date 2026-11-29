@@ -7,6 +7,7 @@ color schemes are interpolated from user color stops and persisted in QSettings.
 """
 import json
 import os
+from functools import partial
 
 import cv2
 import numpy as np
@@ -43,10 +44,14 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.algorithms import (FUSION_DEFAULT, alignment_steps, depth_algorithms, get_fusion, registration_parameter_specs,
     registration_algorithms, resolve_fusion_parameters, desktop_registration_parameters)
-from ui.algorithm_parameters import AlgorithmParameterPanel
-from ui.algorithm_combo import apply_method_availability, selected_item_enabled
+from core.depth_measurement import DepthCalibration, DepthProfile, measure_step, sample_profile
 from core.experimental import alignment_is_experimental, experimental_enabled
+from dialogs.depth_measurement import (DepthMeasurementCanvas, DepthMeasurementWorker,
+    DepthProfilePlot, write_measurement_csv)
 from locales import trans
+from locales.depth_measurement_i18n import measurement_text
+from ui.algorithm_combo import apply_method_availability, selected_item_enabled
+from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from widgets.flow_layout import FlowPanel
 from widgets.stepper import StepperSpinBox
@@ -1006,6 +1011,9 @@ class DepthMapDialog(QDialog):
         self._worker_outcome = None
         self._export_worker = None
         self._visual_worker = None
+        self._measurement_worker = None
+        self._measurement_result = None
+        self._measurement_message = ''
         self._visual_revision = 0
         self._export_after_surface = False
         self._visual_ready_revision = -1
@@ -1049,7 +1057,7 @@ class DepthMapDialog(QDialog):
         pv = QWidget()
         pvlay = QVBoxLayout(pv)
         pvlay.setContentsMargins(0, 0, 0, 0)
-        self.preview_lbl = QLabel(trans.t("depth_no_map_yet"))
+        self.preview_lbl = DepthMeasurementCanvas(trans.t("depth_no_map_yet"))
         self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_lbl.setMinimumSize(180, 130)
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -1062,7 +1070,34 @@ class DepthMapDialog(QDialog):
         map_page = QWidget()
         map_lay = QVBoxLayout(map_page)
         map_lay.setContentsMargins(0, 0, 0, 0)
+        measurement_bar = FlowPanel(h_spacing=6, v_spacing=4)
+        self.btn_measure_profile = QPushButton(measurement_text('profile'))
+        self.btn_measure_step = QPushButton(measurement_text('step'))
+        self.btn_measure_clear = QPushButton(measurement_text('clear'))
+        self.btn_measure_csv = QPushButton(measurement_text('export'))
+        for button, tip in (
+            (self.btn_measure_profile, 'profile_tip'), (self.btn_measure_step, 'step_tip'),
+            (self.btn_measure_clear, 'clear_tip'), (self.btn_measure_csv, 'export_tip'),
+        ):
+            button.setObjectName('secondaryButton')
+            button.setAutoDefault(False)
+            button.setToolTip(measurement_text(tip))
+            measurement_bar.add(button)
+        self.btn_measure_profile.clicked.connect(lambda: self._begin_measurement('profile'))
+        self.btn_measure_step.clicked.connect(lambda: self._begin_measurement('step'))
+        self.btn_measure_clear.clicked.connect(self._clear_measurement)
+        self.btn_measure_csv.clicked.connect(self._save_measurement_csv)
+        self.preview_lbl.selection_changed.connect(self._measure_selection)
+        map_lay.addWidget(measurement_bar)
         map_lay.addWidget(self.preview_lbl, 1)
+        self.measurement_plot = DepthProfilePlot()
+        map_lay.addWidget(self.measurement_plot)
+        self.measurement_status = QLabel()
+        self.measurement_status.setObjectName('mutedLabel')
+        self.measurement_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.measurement_status.setWordWrap(True)
+        self.measurement_status.hide()
+        map_lay.addWidget(self.measurement_status)
         self.tabs.addTab(map_page, trans.t("depth_tab_map"))
 
         surf_page = QWidget()
@@ -1343,6 +1378,16 @@ class DepthMapDialog(QDialog):
         phys_form.addRow(trans.t("depth_z_unit"), self.z_unit)
         phys_form.addRow(trans.t("depth_z_direction"), self.z_direction)
         phys_form.addRow(self.z_mapping)
+        self.measurement_x_spacing = StepperSpinBox(maximum=1e9, decimals=9, step=0.1)
+        self.measurement_y_spacing = StepperSpinBox(maximum=1e9, decimals=9, step=0.1)
+        for key, control in (('x_spacing', self.measurement_x_spacing),
+                             ('y_spacing', self.measurement_y_spacing)):
+            control.setSpecialValueText(measurement_text('source_spacing'))
+            control.setAccessibleName(measurement_text(key))
+            control.setToolTip(measurement_text('spacing_tip'))
+            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            phys_form.addRow(measurement_text(key), control)
+            control.valueChanged.connect(self._clear_measurement)
         self.btn_save_physical = QPushButton(trans.t("depth_save_physical"))
         self.btn_save_physical.setAccessibleName(trans.t("depth_save_physical"))
         self.btn_save_physical.clicked.connect(self._save_physical)
@@ -1365,6 +1410,10 @@ class DepthMapDialog(QDialog):
             signal = (getattr(control, "currentIndexChanged", None)
                       or getattr(control, "valueChanged", None) or control.toggled)
             signal.connect(self._refresh_preview)
+        for signal in (self.physical_chk.toggled, self.z_start.valueChanged,
+                       self.z_step.valueChanged, self.z_unit.currentIndexChanged,
+                       self.z_direction.currentIndexChanged, self.z_mapping.toggled):
+            signal.connect(self._clear_measurement)
         self.overlay_chk = QCheckBox(trans.t("depth_overlay"))
         self.overlay_chk.setToolTip(trans.t("depth_overlay_hint"))
         self.opacity_spin = StepperSpinBox(minimum=0.05, maximum=1.0, decimals=2, step=0.05, value=0.55)
@@ -1532,7 +1581,9 @@ class DepthMapDialog(QDialog):
                          "cancel_btn", "btn_save_color", "btn_save_raw",
                          "btn_save_3d", "btn_save_html_3d", "btn_export_html_3d",
                          "btn_save_indices", "btn_save_render", "fusion_parameter_panel",
-                         "registration_parameter_panel"):
+                         "registration_parameter_panel", "measurement_x_spacing",
+                         "measurement_y_spacing", "btn_measure_profile", "btn_measure_step",
+                         "btn_measure_clear", "btn_measure_csv"):
             _widget = getattr(self, _control, None)
             if _widget is not None:
                 _widget.setProperty("controlId", _control)
@@ -1567,6 +1618,9 @@ class DepthMapDialog(QDialog):
             "btn_export_html_3d", "btn_save_html_3d",
         ):
             register_help_target(getattr(self, name, None), "depth_export")
+        for name in ('btn_measure_profile', 'btn_measure_step', 'btn_measure_clear',
+                     'btn_measure_csv', 'measurement_x_spacing', 'measurement_y_spacing'):
+            register_help_target(getattr(self, name), 'widget_tip')
 
     @staticmethod
     def _settings_form():
@@ -1680,6 +1734,152 @@ class DepthMapDialog(QDialog):
         context = self._map_context if self._index01 is not None else self._source_context()
         return context.pixel_size_um if context is not None else self._current_pixel_size
 
+
+    def _measurement_calibration(self):
+        if (not self.physical_chk.isChecked() or not self.z_mapping.isChecked()
+                or self.z_step.value() <= 0 or len(self._map_indices) < 2
+                or len(self._map_indices) != len(self._map_frames)):
+            return None, 'needs_z'
+        source = self._pixel_size()
+        spacing = (self.measurement_x_spacing.value() or source,
+                   self.measurement_y_spacing.value() or source)
+        if any(value is None or not np.isfinite(value) or value <= 0 for value in spacing):
+            return None, 'needs_xy'
+        unit = self.z_unit.currentData()
+        try:
+            return DepthCalibration.from_capture_order(spacing, self._map_indices,
+                self.z_start.value() * unit, self.z_step.value() * unit,
+                self.z_direction.currentData()), ''
+        except ValueError:
+            return None, 'needs_z'
+
+    def _measurement_summary(self):
+        result = self._measurement_result
+        if result is None:
+            return ''
+        if isinstance(result, DepthProfile):
+            return measurement_text('profile_result').format(distance=result.distance_um[-1],
+                valid=result.valid_count, total=result.sample_count,
+                coverage=result.valid_count / result.sample_count)
+        step = (measurement_text('step_missing') if result.difference_um is None else
+                measurement_text('step_result').format(height=result.difference_um))
+        summaries = [step]
+        for name, region in (('A', result.a), ('B', result.b)):
+            mean = (measurement_text('region_missing') if region.mean_um is None else
+                    f'{region.mean_um:.6g} µm')
+            summaries.append(measurement_text('region_result').format(region=name, mean=mean,
+                valid=region.valid_count, total=region.sample_count,
+                coverage=region.valid_count / region.sample_count))
+        return '\n'.join(summaries)
+
+    def _update_measurement_controls(self):
+        ready = self._has_current_map() and not self.preview_lbl.image_rect().isEmpty()
+        calibration, unmet = self._measurement_calibration() if ready else (None, '')
+        idle = self._measurement_worker is None
+        for button in (self.btn_measure_profile, self.btn_measure_step):
+            button.setEnabled(calibration is not None and idle)
+        self.btn_measure_csv.setEnabled(ready and idle and self._measurement_result is not None)
+        self.btn_measure_clear.setEnabled(not self._closing and
+            (not idle or self.preview_lbl.has_selection() or self._measurement_result is not None))
+        message = self._measurement_message
+        if not message and unmet:
+            message = measurement_text(unmet).format(appearance=trans.t('watermark_section_appearance'),
+                physical=trans.t('depth_physical'))
+        status = '\n'.join(filter(None, (self._measurement_summary(), message)))
+        self.measurement_status.setText(status)
+        self.measurement_status.setVisible(bool(status) and not self._closing)
+
+    def _clear_measurement(self):
+        worker, self._measurement_worker = self._measurement_worker, None
+        self._disconnect_worker(worker)
+        _orphan_worker(worker)
+        self._measurement_result = None
+        self._measurement_message = ''
+        self.preview_lbl.clear_selection()
+        if not self.measurement_plot.isHidden():
+            self.measurement_plot.set_profile(None)
+            self._refresh_preview()
+        self._update_measurement_controls()
+
+    def _begin_measurement(self, mode):
+        if not self.btn_measure_profile.isEnabled():
+            return
+        self._clear_measurement()
+        self.preview_lbl.begin_selection(mode)
+        self._measurement_message = measurement_text('select_line' if mode == 'profile' else 'select_a')
+        self._update_measurement_controls()
+
+    def _measure_selection(self, mode, selection):
+        calibration, _ = self._measurement_calibration()
+        if not self._has_current_map() or calibration is None:
+            self._clear_measurement()
+            return
+        if mode == 'step' and len(selection) == 1:
+            self._measurement_message = measurement_text('select_b')
+            self._update_measurement_controls()
+            return
+        context = self._map_context
+        offset = self._domain_metadata()['offset']
+        if context is not None and context.roi_rect and context.roi_mode != 'paste':
+            offset = context.roi_rect[:2]
+        measure = sample_profile if mode == 'profile' else measure_step
+        self._start_measurement_job(partial(measure, self._index01, self._map_valid_mask,
+            calibration, *selection, offset=tuple(offset)))
+
+    def _start_measurement_job(self, job, *, exporting=False):
+        worker = DepthMeasurementWorker(job, self)
+        self._measurement_worker = worker
+        self._bind_worker(worker, ((worker.finished,
+            lambda: self._measurement_finished(worker, exporting)),))
+        self._measurement_message = measurement_text('saving' if exporting else 'processing')
+        self._update_measurement_controls()
+        try:
+            worker.start()
+        except Exception as exc:
+            worker.error = str(exc)
+            self._measurement_finished(worker, exporting)
+
+    def _measurement_finished(self, worker, exporting):
+        if worker is not self._measurement_worker:
+            return
+        self._measurement_worker = None
+        self._disconnect_worker(worker)
+        worker.deleteLater()
+        self._measurement_message = ''
+        if worker.error is not None:
+            self._measurement_message = measurement_text('csv_failed' if exporting else 'failed').format(
+                error=worker.error)
+        elif exporting and worker.result is not None:
+            remember_image_save(worker.result)
+            self._measurement_message = measurement_text('saved').format(path=worker.result)
+        elif not exporting and worker.result is not None:
+            self._measurement_result = worker.result
+            if isinstance(worker.result, DepthProfile):
+                self.measurement_plot.set_profile(worker.result)
+                self._refresh_preview()
+        self._update_measurement_controls()
+
+    def _save_measurement_csv(self):
+        result = self._measurement_result
+        if result is None or not self.btn_measure_csv.isEnabled():
+            return
+        name = 'depth_profile.csv' if isinstance(result, DepthProfile) else 'depth_step.csv'
+        path, _ = FileDialog.getSaveFileName(self, measurement_text('export'),
+            os.path.join(image_save_dir(), name), 'CSV (*.csv)')
+        if not path or self._measurement_result is not result or not self.btn_measure_csv.isEnabled():
+            return
+        if not path.lower().endswith('.csv'):
+            self._measurement_message = measurement_text('csv_extension')
+            self._update_measurement_controls()
+            return
+        try:
+            self._safe_export_paths((path,))
+        except (ValueError, OSError) as exc:
+            self._measurement_message = measurement_text('csv_failed').format(error=exc)
+            self._update_measurement_controls()
+            return
+        self._start_measurement_job(partial(write_measurement_csv, path, result,
+            self._export_source_paths()), exporting=True)
 
     def _save_contrast_map(self):
         exporter = getattr(self.window_main, "export_manager", None)
@@ -1843,6 +2043,8 @@ class DepthMapDialog(QDialog):
         if self._index01 is not None:
             self._stale = True
             self.status_lbl.setText(trans.t("depth_stale"))
+        self.preview_lbl.set_domain_shape(None)
+        self._clear_measurement()
         self._mesh_height = None
         self._mesh_texture = None
         self._surface_height = None
@@ -2003,6 +2205,7 @@ class DepthMapDialog(QDialog):
             (self._stale or self._map_request != self._request))
         self._update_overlay_availability()
         self._update_export_state()
+        self._update_measurement_controls()
 
     def _compute(self):
         if self._closing or self._worker is not None or self._export_worker is not None:
@@ -2426,6 +2629,7 @@ class DepthMapDialog(QDialog):
         rgb = cv2.cvtColor(result['preview'], cv2.COLOR_BGR2RGB)
         qimg = QImage(rgb.data, rgb.shape[1], rgb.shape[0], 3 * rgb.shape[1], QImage.Format.Format_RGB888)
         self.preview_lbl.setPixmap(QPixmap.fromImage(qimg))
+        self.preview_lbl.set_domain_shape(self._index01.shape)
         if self._map_only_view():
             log_action('depth_map.preview_ready', method=self._map_method,
                        context=self._map_source_id, shape=list(result['preview'].shape[:2]))
@@ -3010,6 +3214,7 @@ class DepthMapDialog(QDialog):
         _orphan_worker(visual)
         self._visual_cache = {}
         self._visual_outcome = None
+        self._clear_measurement()
         self._detach_export()
         self._detach_worker()
         self._save_prefs()

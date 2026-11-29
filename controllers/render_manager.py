@@ -1171,6 +1171,14 @@ class RenderManager:
 
         from core.substack_utils import prepare_output_images_for_stacking
         prepared_images, needs_alignment = prepare_output_images_for_stacking(raw_images)
+        from core.image_loader import common_profile_values
+        from utils.image_utils import srgb_icc_profile
+
+        frame_profiles = tuple(
+            srgb_icc_profile() if meta is not None and shared_linear_metadata is None
+            else getattr(rec, 'icc_profile', b'') or b''
+            for rec, meta in zip(valid_records, linear_metas)
+        )
 
         if needs_alignment:
             ws_align = window.current_alignment_method()
@@ -1202,7 +1210,8 @@ class RenderManager:
             "alignment": effective_alignment,
             "composite_label": label,
             "linear_dng_metadata": shared_linear_metadata,
-            "icc_profile": getattr(valid_records[0], "icc_profile", b"") or b"",
+            "icc_profile": common_profile_values(frame_profiles),
+            "frame_icc_profiles": frame_profiles,
             "from_substack_count": _from_substack_count,
         }
         window.statusBar().showMessage(
@@ -1988,6 +1997,15 @@ class RenderManager:
         # stack than the one the UI shows (quick preview and ROI mode hand the
         # worker downscaled / cropped copies instead of window.raw_images).
         from core.image_loader import stack_icc_profile
+        from core.fusion_color import plan_fusion_colors
+
+        profiles = getattr(window, 'image_icc_profiles', ()) or ()
+        frame_profiles = (stack_outputs.get('frame_icc_profiles', ()) if is_stack_outputs else
+                          tuple(profiles[i] if i < len(profiles) else b'' for i in included_idx))
+        linear_metadata = (stack_outputs['linear_dng_metadata'] if is_stack_outputs
+                           else getattr(window, 'linear_dng_metadata', None))
+        fusion_color = (plan_fusion_colors(stack_images, frame_profiles)
+                        if need_fusion and linear_metadata is None else None)
         custom_output_label = None
         if is_stack_outputs:
             custom_output_label = stack_outputs["composite_label"]
@@ -2040,12 +2058,10 @@ class RenderManager:
             "alignment_key": alignment_key,
             "disk_alignment_options": disk_alignment_options,
             "full_filenames": list(window.image_filenames),
-            "icc_profile": (stack_outputs["icc_profile"] if is_stack_outputs
+            "icc_profile": (fusion_color.output_profile if fusion_color is not None
+                            else stack_outputs["icc_profile"] if is_stack_outputs
                             else stack_icc_profile(window, included_idx)),
-            "linear_dng_metadata": (
-                deepcopy(stack_outputs["linear_dng_metadata"]) if is_stack_outputs
-                else deepcopy(getattr(window, "linear_dng_metadata", None))
-            ),
+            "linear_dng_metadata": deepcopy(linear_metadata),
             # Match the frames actually sent to the worker, not every loaded
             # file: EXIF/source provenance is indexed by processed_images.
             "source_paths": (() if is_stack_outputs else tuple(
@@ -2054,10 +2070,8 @@ class RenderManager:
                 if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
             )),
             "frame_exif": (() if is_stack_outputs else self._source_exif_snapshot(included_idx)),
-            "frame_icc_profiles": (() if is_stack_outputs else tuple(
-                (getattr(window, "image_icc_profiles", ()) or ())[i]
-                if i < len(getattr(window, "image_icc_profiles", ()) or ()) else b""
-                for i in included_idx)),
+            "frame_icc_profiles": frame_profiles,
+            "fusion_color": fusion_color,
             "parameters": self._processing_parameters(
                 method, queue_item=queue_item, included=() if is_stack_outputs else included_idx),
             "substack": is_substack,
@@ -2208,6 +2222,7 @@ class RenderManager:
             profile_performance=bool(getattr(window, "profile_performance", False)),
             alignment_roi=getattr(window, "alignment_roi", None),
             fusion_masks=fusion_masks,
+            fusion_color=fusion_color,
         )
         self.worker.storage_directory = storage_override
         self.worker.live_preview_requested = live_preview
@@ -2473,6 +2488,8 @@ class RenderManager:
                             fusion_details=getattr(self.worker, 'fusion_details', None),
                             registration_details=registration_details,
                             linear_dng_metadata=ctx.get("linear_dng_metadata"),
+                            icc_profile=ctx.get('icc_profile', b''),
+                            fusion_color=ctx.get('fusion_color'),
                             source_exif=((ctx.get("frame_exif") or (b"",))[0]),
                             frame_exif=ctx.get("frame_exif"),
                             frame_icc_profiles=ctx.get("frame_icc_profiles"),
@@ -2526,7 +2543,11 @@ class RenderManager:
                         window.btn_preview_roi.setChecked(False)
                         window.btn_preview_roi.blockSignals(False)
                 if preview:
-                    window.preview_result = {"kind": "fusion", "image": fusion_result}
+                    window.preview_result = {
+                        "kind": "fusion", "image": fusion_result,
+                        "icc_profile": (context or {}).get('icc_profile', b''),
+                        "linear_dng_metadata": (context or {}).get('linear_dng_metadata'),
+                    }
                     # The draft is on the canvas, not in the history. Clear
                     # the old row so Ctrl+S cannot mistake a previous formal
                     # result for the draft the user is looking at.
@@ -2620,7 +2641,13 @@ class RenderManager:
                         if metadata is not None:
                             from utils.linear_dng import develop_linear
                             display = develop_linear(display, metadata)
-                        pixmap = cv2_to_pixmap(display)
+                        from core.display_profiles import display_profile_for
+
+                        managed = getattr(window, 'enable_ui_icc_preview', True)
+                        profiles = (context or {}).get('frame_icc_profiles') or (b'',)
+                        pixmap = cv2_to_pixmap(display, icc_profile=profiles[0] if metadata is None else b'',
+                                               apply_icc=managed,
+                                               display_profile=display_profile_for(window) if managed else b'')
                         window.lbl_result_img.set_display_pixmap(pixmap)
                         window.preview_result = {"kind": "registration", "image": first}
                         display_committed = True
@@ -2919,6 +2946,7 @@ class RenderManager:
             pixel_size_um=ctx.get("pixel_size_um"), source_px_um=ctx.get("source_px_um"),
             source_scale_factor=ctx.get("source_scale_factor", 1.0),
             icc_profile=ctx.get("icc_profile", b""),
+            fusion_color=ctx.get('fusion_color'),
             source_exif=((ctx.get("frame_exif") or (b"",))[0]),
             frame_exif=ctx.get("frame_exif"), frame_icc_profiles=ctx.get("frame_icc_profiles"),
             rendered_depth=getattr(self.worker, 'rendered_depth', None),

@@ -1,25 +1,10 @@
 import cv2
 
-from PyQt6.QtCore import QEvent, QObject, QUrl
+from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QAction, QActionGroup, QDesktopServices
-from PyQt6.QtWidgets import QMainWindow, QMenu, QToolTip
+from PyQt6.QtWidgets import QMainWindow, QMenu
 from locales import trans
 from utils.design_tokens import PALETTES
-
-
-class _UnavailableToolHint(QObject):
-    def __init__(self, menu, action):
-        super().__init__(menu)
-        self.menu = menu
-        self.action = action
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.MouseButtonPress and not self.action.isEnabled():
-            point = event.position().toPoint()
-            if self.menu.actionAt(point) is self.action:
-                QToolTip.showText(event.globalPosition().toPoint(), self.action.toolTip(), self.menu)
-                return True
-        return super().eventFilter(watched, event)
 
 
 _COMMUNITY_MENU_KEYS = ('menu_account', 'menu_gallery')
@@ -91,16 +76,14 @@ def refresh_ai_pack_action(window: QMainWindow) -> None:
 
 
 def update_development_actions(window: QMainWindow) -> None:
-    """Retranslate unavailable tools and formatted menu labels after the standard sweep."""
+    """Retranslate formatted labels after the standard sweep."""
     ui_objs = getattr(window, 'ui_objs', None) or {}
-    mosaic_action = ui_objs.get('mosaic_title')
-    if mosaic_action is not None:
-        mosaic_action.setText(f"{trans.t('mosaic_title')} ({trans.t('development_label')})")
-        mosaic_action.setEnabled(False)
-        mosaic_action.setToolTip(trans.t('development_unavailable_hint'))
     update_action = ui_objs.get('menu_check_updates')
     if update_action is not None:
         update_action.setText(format_check_updates_label())
+    icc_preview_action = ui_objs.get('action_ui_icc_preview')
+    if icc_preview_action is not None:
+        icc_preview_action.setToolTip(trans.t('action_ui_icc_preview_hint'))
 
 
 def _show_support_dialog(window):
@@ -451,12 +434,15 @@ def setup_menus(window: QMainWindow) -> None:
     batch_menu.addAction(converter_action)
     window.ui_objs['converter_title'] = converter_action
 
+    def open_mosaic():
+        from dialogs.mosaic import open_mosaic_dialog
+        open_mosaic_dialog(window)
+
     mosaic_action = QAction(trans.t('mosaic_title'), window)
     mosaic_action.setProperty('trans_key', 'mosaic_title')
+    mosaic_action.triggered.connect(open_mosaic)
     batch_menu.addAction(mosaic_action)
     window.ui_objs['mosaic_title'] = mosaic_action
-    batch_menu._locked_mosaic_hint = _UnavailableToolHint(batch_menu, mosaic_action)
-    batch_menu.installEventFilter(batch_menu._locked_mosaic_hint)
 
     update_development_actions(window)
 

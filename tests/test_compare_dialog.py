@@ -1290,7 +1290,7 @@ def test_native_frame_switch_and_shutdown_wait_for_retirement(dialog, tmp_path, 
         failed = pyqtSignal(object, str)
         finished = pyqtSignal()
 
-        def __init__(self, frame, key, *, metadata=None):
+        def __init__(self, frame, key, *, metadata=None, icc_profile=b'', display_profile=b''):
             super().__init__()
             self.frame, self.key, self.cancelled = frame, key, False
 

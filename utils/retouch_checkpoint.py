@@ -20,6 +20,7 @@ MAX_POINTS = 250000
 MAX_OPERATIONS = 100000
 MAX_ARCHIVE_MEMBERS = 500000
 FINGERPRINT_CHUNK_BYTES = 64 * 1024
+PIXEL_BLOCK_BYTES = 8 * 1024 * 1024
 PAYLOAD_CHUNK_BYTES = 1024 * 1024
 
 
@@ -47,24 +48,41 @@ def _require_replay_memory(doc, operations, max_bytes, diagnostic_bytes=0):
     require_memory(scratch + _aligned_mask_bytes(doc) + diagnostic_bytes)
 
 
+def pixel_blocks(array, *, write=False):
+    """Borrow bounded row blocks, releasing mapped pages after each use."""
+    from core.frame_storage import frame_region
+
+    if not array.nbytes:
+        return
+    rows = max(1, PIXEL_BLOCK_BYTES // (array.nbytes // len(array)))
+    for start in range(0, len(array), rows):
+        # These blocks back transient scratch. Shared mappings make their
+        # writes visible without forcing each block to durable storage.
+        with frame_region(array, slice(start, start + rows), write=write) as block:
+            yield block
+
+
 def _fingerprint(array, cancelled=None):
     if array is None:
         return None
     digest = hashlib.sha256()
-    if array.ndim >= 2 and array.flags.c_contiguous and array.nbytes:
-        # A byte view avoids copies of RAM-backed and mapped frames alike.
-        data = memoryview(array).cast('B')
+    for block in pixel_blocks(array):
+        data = memoryview(np.ascontiguousarray(block)).cast('B')
         for start in range(0, len(data), FINGERPRINT_CHUNK_BYTES):
             _cancel_checkpoint(cancelled)
             digest.update(data[start:start + FINGERPRINT_CHUNK_BYTES])
-    else:
-        # Bound copies of non-contiguous ROIs to one row in C order.
-        for row in array:
-            if cancelled is not None and cancelled():
-                raise ValueError('Retouch replay cancelled')
-            digest.update(memoryview(np.ascontiguousarray(row)).cast('B'))
     return {"shape": list(array.shape), "dtype": array.dtype.str,
             "sha256": digest.hexdigest()}
+
+
+def _same_pixels(left, right, cancelled):
+    if left.shape != right.shape or left.dtype != right.dtype:
+        return False
+    for first, second in zip(pixel_blocks(left), pixel_blocks(right)):
+        _cancel_checkpoint(cancelled)
+        if not np.array_equal(first, second):
+            return False
+    return True
 
 
 def provenance(doc, cancelled=None):
@@ -72,20 +90,31 @@ def provenance(doc, cancelled=None):
     if mask_bytes:
         from core.resource_policy import require_memory
         require_memory(mask_bytes)
+    return _collect_provenance(doc, cancelled)
+
+
+def _collect_provenance(doc, cancelled, pixel_digests=None):
     frames = []
     for index, frame in enumerate(doc.frames):
         if cancelled is not None and cancelled():
             raise ValueError('Retouch replay cancelled')
         image = doc.source_pixels(index) if frame.image is not None else None
-        mask = doc.mask_for(index) if image is not None and frame.aligned else None
-        frames.append({"id": str(frame.frame_id), "image": _fingerprint(image, cancelled),
+        mask = doc.mask_for(index, cancelled=cancelled) if image is not None and frame.aligned else None
+        fingerprint = (_fingerprint(image, cancelled) if pixel_digests is None else
+                       pixel_digests['frames'][index])
+        frames.append({"id": str(frame.frame_id), "image": fingerprint,
                        "offset_x": int(frame.offset_x), "offset_y": int(frame.offset_y),
                        "aligned": bool(frame.aligned), "mask": _fingerprint(mask, cancelled)})
-    return {"base": _fingerprint(doc.base, cancelled), "frames": frames}
+    base = _fingerprint(doc.base, cancelled) if pixel_digests is None else pixel_digests['base']
+    return {"base": base, "frames": frames}
 
 
 def _check_provenance(doc, expected, cancelled=None):
     actual = provenance(doc, cancelled)
+    _validate_provenance(doc, expected, actual)
+
+
+def _validate_provenance(doc, expected, actual):
     if any(frame['image'] is None for frame in actual['frames']):
         raise ValueError('A processed source frame is missing')
     for frame in actual['frames']:
@@ -98,11 +127,32 @@ def _check_provenance(doc, expected, cancelled=None):
 
 
 def save_checkpoint(doc, path, cancelled=None):
+    return _save_checkpoint(doc, path, cancelled)
+
+
+def _verified_project_provenance(doc, pixel_digests, cancelled):
+    mask_bytes = _aligned_mask_bytes(doc)
+    if mask_bytes:
+        from core.resource_policy import require_memory
+        require_memory(mask_bytes)
+    actual = _collect_provenance(doc, cancelled, pixel_digests)
+    _validate_provenance(doc, doc._provenance if doc.checkpoint_ready else actual, actual)
+    doc._provenance = actual
+
+
+def _save_project_snapshot(doc, path, pixel_digests, cancelled):
+    """Save using checksums just read from the project's verified pixel inputs."""
+    _verified_project_provenance(doc, pixel_digests, cancelled)
+    _save_checkpoint(doc, path, cancelled, project_snapshot=True)
+
+
+def _save_checkpoint(doc, path, cancelled, *, project_snapshot=False):
     if doc.stroke_active:
         raise ValueError('Finish the current stroke before saving')
     if not doc.checkpoint_ready:
         raise ValueError('Checkpoint initialization is unavailable; start a new session')
-    _check_provenance(doc, doc._provenance, cancelled)
+    if not project_snapshot:
+        _check_provenance(doc, doc._provenance, cancelled)
     destination = os.path.abspath(os.fspath(path))
     from utils.path_identity import same_path
     sources = [frame.name for frame in doc.frames]
@@ -114,7 +164,7 @@ def save_checkpoint(doc, path, cancelled=None):
     record_bytes = (4096 + 96 * doc._point_count + 256 * len(doc._operations)
                     + 384 * len(doc._background_analyses)
                     + sum(512 + 6 * len(str(frame.frame_id)) for frame in doc.frames))
-    snapshot = (bool(doc._background_fills) or bool(doc._background_analyses)
+    snapshot = (project_snapshot or bool(doc._background_fills) or bool(doc._background_analyses)
                 or any(operation.get('type') == 'auto_background' for operation in doc._operations))
     if snapshot:
         payload_count = (1 + sum(len(entry) for entry in doc.history._undo + doc.history._redo)
@@ -149,8 +199,9 @@ def save_checkpoint(doc, path, cancelled=None):
             os.fsync(stream.fileno())
         if cancelled is not None and cancelled():
             raise ValueError('Retouch checkpoint saving cancelled')
-        verified = _replay_checkpoint(doc, temp, cancelled)
-        if not np.array_equal(verified.working, doc.working):
+        verified = (_load_snapshot(doc, temp, cancelled, verified_pixels=True) if project_snapshot else
+                    _replay_checkpoint(doc, temp, cancelled))
+        if not _same_pixels(verified.working, doc.working, cancelled):
             raise ValueError('Retouch replay does not match the current image; start a new session')
         for expected, actual in ((doc.history._undo, verified.history._undo),
                                  (doc.history._redo, verified.history._redo)):
@@ -160,18 +211,19 @@ def save_checkpoint(doc, path, cancelled=None):
                 if cancelled is not None and cancelled():
                     raise ValueError('Retouch checkpoint saving cancelled')
                 if left.keys() != right.keys() or any(
-                        not np.array_equal(left[key], right[key]) for key in left):
+                        not _same_pixels(left[key], right[key], cancelled) for key in left):
                     raise ValueError('Retouch replay history does not match; start a new session')
         if doc._background_fills.keys() != verified._background_fills.keys():
             raise ValueError('Retouch replay diagnostics do not match; start a new session')
         for state, expected_fill in doc._background_fills.items():
             actual_fill = verified._background_fills[state]
             if _fill_metadata(expected_fill) != _fill_metadata(actual_fill) or any(
-                    not np.array_equal(left[1], right[1]) for left, right in zip(
+                    not _same_pixels(left[1], right[1], cancelled) for left, right in zip(
                         expected_fill.missing.layers(), actual_fill.missing.layers())):
                 raise ValueError('Retouch replay diagnostics do not match; start a new session')
         del verified
-        _check_provenance(doc, doc._provenance, cancelled)
+        if not project_snapshot:
+            _check_provenance(doc, doc._provenance, cancelled)
         if cancelled is not None and cancelled():
             raise ValueError('Retouch checkpoint saving cancelled')
         apply_destination_mode(temp, destination)
@@ -440,8 +492,17 @@ def _replay_background(replay, operation, cancelled, expected_status):
         replay._background_analyses[replay._cursor] = dict(operation)
 
 
+def _load_project_snapshot(doc, path, pixel_digests, cancelled):
+    """Load a snapshot against pixels checked while populating the document."""
+    _verified_project_provenance(doc, pixel_digests, cancelled)
+    _install_checkpoint(doc, _load_snapshot(doc, path, cancelled, verified_pixels=True))
+
+
 def load_checkpoint(doc, path, cancelled=None):
-    replay = _replay_checkpoint(doc, path, cancelled)
+    _install_checkpoint(doc, _replay_checkpoint(doc, path, cancelled))
+
+
+def _install_checkpoint(doc, replay):
     doc.working = replay.working
     doc.history = replay.history
     doc.history.base = doc.base
@@ -487,11 +548,7 @@ def _write_payload(archive, name, array, cancelled):
         np.lib.format.write_array_header_1_0(output, {
             'descr': np.lib.format.dtype_to_descr(array.dtype),
             'fortran_order': False, 'shape': array.shape})
-        # Buffered iteration also bounds copies of non-contiguous map views.
-        iterator = np.nditer(array, flags=['external_loop', 'buffered', 'zerosize_ok'],
-                             op_flags=['readonly'], order='C',
-                             buffersize=max(1, PAYLOAD_CHUNK_BYTES // array.dtype.itemsize))
-        for block in iterator:
+        for block in pixel_blocks(array):
             _cancel_checkpoint(cancelled, saving=True)
             output.write(memoryview(np.ascontiguousarray(block)).cast('B'))
         return output.digest.hexdigest()
@@ -759,20 +816,21 @@ def _read_payload(archive, name, target, digest, cancelled):
     with archive.open(name) as stream:
         source = _DigestStream(stream)
         _payload_header(source, target.shape, target.dtype)
-        view = memoryview(target).cast('B')
-        position = 0
-        while position < len(view):
-            _cancel_checkpoint(cancelled)
-            block = source.read(min(PAYLOAD_CHUNK_BYTES, len(view) - position))
-            if not block:
-                raise ValueError('Truncated checkpoint payload')
-            view[position:position + len(block)] = block
-            position += len(block)
+        for target_block in pixel_blocks(target, write=True):
+            view = memoryview(target_block).cast('B')
+            position = 0
+            while position < len(view):
+                _cancel_checkpoint(cancelled)
+                block = source.read(min(PAYLOAD_CHUNK_BYTES, len(view) - position))
+                if not block:
+                    raise ValueError('Truncated checkpoint payload')
+                view[position:position + len(block)] = block
+                position += len(block)
         if source.read(1) or source.digest.hexdigest() != digest:
             raise ValueError('Checkpoint payload checksum does not match')
 
 
-def _load_snapshot(doc, path, cancelled):
+def _load_snapshot(doc, path, cancelled, *, verified_pixels=False):
     from core.background_fill import BackgroundFillResult, MissingData
     from core.resource_policy import require_memory
     from utils.retouch import RetouchDocument, TILE
@@ -784,7 +842,8 @@ def _load_snapshot(doc, path, cancelled):
             expected = {'base': record['base'], 'frames': record['frames']}
             if expected != doc._provenance:
                 raise ValueError('Base image, processed sources or source geometry do not match the checkpoint')
-            _check_provenance(doc, expected, cancelled)
+            if not verified_pixels:
+                _check_provenance(doc, expected, cancelled)
             operations = record['operations']
             points_count = _snapshot_operations(doc, operations)
             cursor = _integer(record['cursor'], 0, len(operations))
@@ -900,15 +959,23 @@ def _load_snapshot(doc, path, cancelled):
                     layers.append(data)
                 replay._background_fills[state] = BackgroundFillResult(
                     image=None, missing=MissingData(*layers), **metadata)
-            for key in replay.history._tile_keys(0, 0, doc.width, doc.height):
+            from core.frame_storage import frame_region
+            # Compare bounded horizontal bands when rebuilding the dirty tile set.
+            for top in range(0, doc.height, TILE):
                 _cancel_checkpoint(cancelled)
-                replay.history._refresh_dirty(key)
+                rows = slice(top, top + TILE)
+                with frame_region(doc.base, rows) as base, frame_region(replay.working, rows) as working:
+                    for tx, left in enumerate(range(0, doc.width, TILE)):
+                        columns = slice(left, left + TILE)
+                        if not np.array_equal(base[:, columns], working[:, columns]):
+                            replay.history._dirty.add((tx, top // TILE))
             replay._prune_background_fills()
             if replay._background_fills.keys() != fill_plan.keys():
                 raise ValueError('Snapshot contains unreachable diagnostics')
             replay.history._reserved_bytes = replay._background_map_bytes(replay.background_fill)
             replay.history.evicted = cursor > undo_count
-            _check_provenance(doc, expected, cancelled)
+            if not verified_pixels:
+                _check_provenance(doc, expected, cancelled)
             _cancel_checkpoint(cancelled)
             return replay
     except (KeyError, TypeError, OverflowError, UnicodeError, RecursionError) as exc:

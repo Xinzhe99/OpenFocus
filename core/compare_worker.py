@@ -134,11 +134,14 @@ class DisplayWorker(_CancellableWorker):
     ready = pyqtSignal(object, object, bool)
     failed = pyqtSignal(str)
 
-    def __init__(self, image, bounds, region, full, max_side, metadata, retained_bytes):
+    def __init__(self, image, bounds, region, full, max_side, metadata, retained_bytes,
+                 *, source_profile=b'', display_profile=b'', apply_icc=True):
         super().__init__()
         self.image, self.bounds, self.region = image, bounds, region
         self.full, self.max_side = full, max_side
         self.metadata, self.retained_bytes = metadata, retained_bytes
+        self.source_profile, self.display_profile = source_profile, display_profile
+        self.apply_icc = apply_icc
 
     def run(self):
         import cv2
@@ -177,6 +180,10 @@ class DisplayWorker(_CancellableWorker):
                     return
                 if size != (rw, rh):
                     pixels = cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
+                if self.apply_icc and (self.source_profile or self.display_profile):
+                    from core.color_management import convert_bgr_for_display
+
+                    pixels = convert_bgr_for_display(pixels, self.source_profile, self.display_profile)
                 if not self._should_cancel():
                     self.ready.emit(pixels, region, self.full)
             finally:
@@ -302,6 +309,10 @@ class PreviewWorker(_CancellableWorker):
                 crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
                 for frame in self.images]
             params['mask_regions'] = mask_regions(geometry, source_masks, self._should_cancel)
+        geometry = inputs
+        color = self.shared.get('fusion_color')
+        if color is not None:
+            inputs = color.apply(inputs)
         # Fusion owns normalization under its processing lease.
         fusion = MultiFocusFusion(**constructor)
         from core.fusion_diagnostics import log_effective_fusion
@@ -345,7 +356,7 @@ class PreviewWorker(_CancellableWorker):
 
                 params['focus_callback'] = capture
                 if self.aligned:
-                    validity = RenderAlignmentMask(inputs, None, self._should_cancel)
+                    validity = RenderAlignmentMask(geometry, None, self._should_cancel)
                     observer = observe_resolved_frames(validity.capture)
         with observer:
             result = fusion.fuse(input_source=inputs, img_resize=None,

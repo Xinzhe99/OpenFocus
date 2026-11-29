@@ -387,8 +387,16 @@ def _wipe_fit_pixels(frame):
 
 
 def _wipe_fit_pixmap(host, frame, metadata, *, labels=None, target='input', index=0,
-                     scale_cfg=None, watermark_cfg=None, output_id=None, annotations_baked=False):
+                     scale_cfg=None, watermark_cfg=None, output_id=None, annotations_baked=False,
+                     icc_profile=b''):
     image = _wipe_fit_pixels(frame)
+    display_profile = b''
+    if getattr(host, 'enable_ui_icc_preview', True):
+        from core.display_profiles import display_profile_for
+
+        display_profile = display_profile_for(host)
+    else:
+        icc_profile = b''
     if image is None:
         pixmap = QPixmap(1, 1)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -402,11 +410,15 @@ def _wipe_fit_pixmap(host, frame, metadata, *, labels=None, target='input', inde
                 target, image, index, output_id=output_id, source_shape=frame.shape,
                 scale_cfg=scale_cfg, watermark_cfg=watermark_cfg,
                 annotations_baked=annotations_baked)
-        pixmap = host._bgr_to_pixmap(image)
+        if icc_profile or display_profile:
+            pixmap = cv2_to_pixmap(image, icc_profile=icc_profile, display_profile=display_profile)
+        else:
+            pixmap = host._bgr_to_pixmap(image)
     native = None
     if image is None or image.shape[:2] != frame.shape[:2]:
         native = (frame, dict(metadata=metadata, labels=labels, target=target, index=index,
-                              scale_cfg=scale_cfg, watermark_cfg=watermark_cfg))
+                              scale_cfg=scale_cfg, watermark_cfg=watermark_cfg,
+                              icc_profile=icc_profile, display_profile=display_profile))
     return pixmap, native
 
 
@@ -756,6 +768,9 @@ class OpenFocus(QMainWindow):
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self._enable_dark_title_bar(dark=self.ui_theme != "light")
+        from core.display_profiles import watch_display_profile
+
+        watch_display_profile(self, self._screen_profile_changed)
         if self._right_splitter_restored is not None:
             self.right_panel_components.fit_configuration(restored=self._right_splitter_restored)
             self._right_splitter_restored = None
@@ -2619,6 +2634,9 @@ class OpenFocus(QMainWindow):
         if remember_directory:
             from utils.settings_store import set_last_dialog_dir
             set_last_dialog_dir(path)
+        if "retouch_session" in state:
+            self._open_resumable_retouch_project(path, state)
+            return
 
         def loaded():
             self.project_path = path
@@ -2627,6 +2645,45 @@ class OpenFocus(QMainWindow):
                 self._mark_project_dirty()
             self.add_recent_project(path)
         apply_project(self, state, on_loaded=loaded)
+
+    def _open_resumable_retouch_project(self, path, state) -> None:
+        if getattr(self, '_standalone_retouch_load_dialog', None) is not None:
+            return
+        from controllers.output_manager import OutputRecord
+        from dialogs.retouch import RetouchDialog, RetouchProjectLoadDialog
+
+        loader = RetouchProjectLoadDialog(path, state, self)
+        self._standalone_retouch_load_dialog = loader
+        try:
+            loader.start()
+            error = loader.worker.error
+            cancelled = loader.cancel_requested or loader.worker.cancelled
+            loaded = loader.worker.result
+            loader.worker.result = None
+        finally:
+            self._standalone_retouch_load_dialog = None
+            loader.worker.deleteLater()
+            loader.deleteLater()
+        if cancelled or getattr(self, '_shutting_down', False):
+            return
+        if error:
+            show_message_box(self, trans.t("msg_error"), trans.t("retouch_project_open_failed"),
+                             error, QMessageBox.Icon.Critical)
+            return
+        if loaded is None:
+            return
+        document, context, label, displays = loaded
+        record = OutputRecord.create(document.base, label, context=context)
+        try:
+            dialog = RetouchDialog(self, record=record, document=document, project_path=path,
+                                   initial_displays=displays, apply_callback=self._apply_retouch_output)
+        except Exception as exc:  # noqa: BLE001 - workspace initialization error
+            show_message_box(self, trans.t("msg_error"), trans.t("retouch_project_open_failed"),
+                             str(exc), QMessageBox.Icon.Critical)
+            return
+        del document, context, record, displays, loaded
+        self.add_recent_project(path)
+        dialog.exec()
 
     def save_project_dialog(self, save_as: bool = False) -> None:
         from utils.file_dialogs import FileDialog
@@ -3505,12 +3562,13 @@ class OpenFocus(QMainWindow):
                 if self.linear_dng_metadata is not None and not getattr(frame, 'preview_is_display', False):
                     from utils.linear_dng import develop_linear
                     image = develop_linear(image, self.linear_dng_metadata)
-                elif bool(getattr(self, 'enable_ui_icc_preview', True)):
-                    iccs = getattr(self, 'image_icc_profiles', ()) or ()
-                    profile = iccs[index] if 0 <= index < len(iccs) else b""
-                    if profile:
-                        from core.color_management import convert_bgr_to_srgb_preview
-                        image = convert_bgr_to_srgb_preview(image, profile, enabled=True)
+                if self.enable_ui_icc_preview:
+                    from core.color_management import convert_bgr_for_display
+                    from core.display_profiles import display_profile_for
+
+                    profiles = self.image_icc_profiles
+                    profile = profiles[index] if self.linear_dng_metadata is None and index < len(profiles) else b''
+                    image = convert_bgr_for_display(image, profile, display_profile_for(self))
                 made = self.image_loader.create_pixmaps([image], max_size=(1024, 1024))
                 self.stack_images[index] = made[0]
                 # 惰性生成但不设上限等于无界缓存：只保留当前帧±1，
@@ -3619,18 +3677,21 @@ class OpenFocus(QMainWindow):
         if not 0 <= index < len(self.raw_images) or id(self.raw_images[index]) != key[1]:
             return
         from core.source_previews import SourceRegionWorker
+        from core.display_profiles import display_profile_for
         from utils import scalebar, watermark
         frame = self.raw_images[index]
         lin_meta = getattr(frame, 'linear_metadata', None) or self.linear_dng_metadata
         worker_icc = b""
-        if lin_meta is None and bool(getattr(self, 'enable_ui_icc_preview', True)):
+        managed = bool(getattr(self, 'enable_ui_icc_preview', True))
+        if lin_meta is None and managed:
             iccs = getattr(self, 'image_icc_profiles', ()) or ()
             worker_icc = iccs[index] if 0 <= index < len(iccs) else b""
         worker = SourceRegionWorker(frame, key, labels=self.label_manager.snapshot(), index=index,
                                     scale_cfg=scalebar.export_cfg(self, target='source'),
                                     watermark_cfg=watermark.export_cfg(self, target='source'),
                                     metadata=lin_meta,
-                                    icc_profile=worker_icc)
+                                    icc_profile=worker_icc,
+                                    display_profile=display_profile_for(self) if managed else b'')
         workers[key] = worker
         def accept(decoded_key, region_request, image, rect):
             if (decoded_key != getattr(self, '_source_display_key', None)
@@ -3981,6 +4042,18 @@ class OpenFocus(QMainWindow):
         else:
             metadata = getattr(self, 'linear_dng_metadata', None)
         metadata = metadata or getattr(image, 'linear_metadata', None)
+        profile = b''
+        if metadata is None:
+            if target == 'input':
+                profiles = getattr(self, 'image_icc_profiles', ())
+                profile = profiles[index] if index < len(profiles) else b''
+            elif target == 'registered':
+                profiles = getattr(record, 'frame_icc_profiles', ())
+                profile = profiles[index] if index < len(profiles) else b''
+            else:
+                color_record = record or getattr(self, '_wipe_preview_record', None)
+                if color_record is not None and color_record.image is image:
+                    profile = color_record.icc_profile
         output_id = getattr(record, 'output_id', None)
         key = (target, index, baked, labeled, scale_key, label_revision, watermark_key, output_id, metadata)
         entry = cache.get(kind)
@@ -3997,7 +4070,7 @@ class OpenFocus(QMainWindow):
         pixmap, native = _wipe_fit_pixmap(self, image, metadata, labels=labels, target=target,
                                           index=index, scale_cfg=scale_cfg,
                                           watermark_cfg=watermark_cfg, output_id=output_id,
-                                          annotations_baked=baked)
+                                          annotations_baked=baked, icc_profile=profile)
         cache[kind] = (image, key, pixmap, native)
         return pixmap
 
@@ -4217,7 +4290,9 @@ class OpenFocus(QMainWindow):
         elif cached is not None and cached[0] is frame.image and cached[1] is metadata:
             left_pix, left_native = cached[2:]
         else:
-            left_pix, left_native = _wipe_fit_pixmap(self, frame.image, metadata)
+            profiles = getattr(context, 'frame_icc_profiles', ())
+            profile = profiles[left_idx] if metadata is None and left_idx < len(profiles) else b''
+            left_pix, left_native = _wipe_fit_pixmap(self, frame.image, metadata, icc_profile=profile)
             self._wipe_source_cache = (frame.image, metadata, left_pix, left_native)
         right_pix = self._wipe_pixmap("right", self._wipe_right_index(), right_image)
         entry = getattr(self, '_wipe_pix_cache', {}).get('right')
@@ -5083,6 +5158,13 @@ class OpenFocus(QMainWindow):
         if len(included) < 2:
             return None
         pixmaps = self.__dict__.setdefault('_aligned_preview_pixmaps', {})
+        apply_icc = getattr(self, 'enable_ui_icc_preview', True)
+        profiles = getattr(self, 'image_icc_profiles', ())
+        linear = getattr(self, 'linear_dng_metadata', None)
+        profile = profiles[index] if linear is None and 0 <= index < len(profiles) else b''
+        from core.display_profiles import display_profile_for
+
+        display_profile = display_profile_for(self) if apply_icc else b''
 
         if self._has_matching_cached_alignment(included) and index in included:
             alignment_key = self.render_manager._alignment_key(included)
@@ -5103,7 +5185,8 @@ class OpenFocus(QMainWindow):
             elif isinstance(frame, np.ndarray):
                 preview_img = display_image(_small(frame, PREVIEW_EDGE))
             if preview_img is not None:
-                pix = cv2_to_pixmap(preview_img)
+                pix = cv2_to_pixmap(preview_img, icc_profile=profile, apply_icc=apply_icc,
+                                    display_profile=display_profile)
                 pixmaps[pkey] = pix
                 return pix
 
@@ -5117,7 +5200,8 @@ class OpenFocus(QMainWindow):
                 cached_pix = pixmaps.get(pkey)
                 if cached_pix is not None:
                     return cached_pix
-                pix = cv2_to_pixmap(frames[pos])
+                pix = cv2_to_pixmap(frames[pos], icc_profile=profile, apply_icc=apply_icc,
+                                    display_profile=display_profile)
                 pixmaps[pkey] = pix
                 return pix
         return None
@@ -5977,11 +6061,19 @@ class OpenFocus(QMainWindow):
         self.persist_settings()
 
     def set_ui_icc_preview(self, enabled: bool) -> None:
-        """Toggle UI-level ICC-to-sRGB preview without modifying source or exported pixels."""
+        """Toggle color-managed desktop previews without changing image data."""
         self.enable_ui_icc_preview = bool(enabled)
         action = getattr(self, "ui_objs", {}).get("action_ui_icc_preview")
         if action is not None and action.isChecked() != self.enable_ui_icc_preview:
             action.setChecked(self.enable_ui_icc_preview)
+        self._refresh_color_previews()
+        self.persist_settings()
+
+    def _screen_profile_changed(self):
+        if self.enable_ui_icc_preview and not getattr(self, '_shutting_down', False):
+            self._refresh_color_previews()
+
+    def _refresh_color_previews(self):
         # Clear cached source pixmaps so the next paint reflects the new ICC preview setting.
         if getattr(self, "stack_images", None):
             self.stack_images = [None] * len(self.stack_images)
@@ -5989,12 +6081,12 @@ class OpenFocus(QMainWindow):
         if cache is not None:
             cache.clear()
         self._wipe_source_cache = None
+        self._aligned_preview_pixmaps = {}
         if hasattr(self, "refresh_annotation_views"):
             try:
                 self.refresh_annotation_views()
             except Exception:
                 pass
-        self.persist_settings()
 
     def set_restore_last_stack(self, enabled: bool) -> None:
         """Toggle auto-restoring the last opened stack on startup."""

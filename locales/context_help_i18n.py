@@ -222,6 +222,11 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
         "Undo/redo brush strokes, save or reload retouch checkpoints, hold Before to inspect original output, or press F9 to jump straight to the slice under the cursor.",
         "• F9 Locate Contributing Frame finds which source photo supplied the detail at the cursor.|• Checkpoints save intermediate retouch progress without flattening.",
     ),
+    "retouch_resumable_project": (
+        "Save Resumable Project",
+        "Save the original result, the exact source frames and the retouch history. Reopen the .ofproj file from File → Open Project to continue the session.",
+        "• Keep the project and its adjacent .sources folder together.|• Keep referenced source images available at their saved paths.",
+    ),
     "retouch_tools": (
         "Retouch Tools (Brushes & Stamp)",
         "Switch between painting pixels from any source frame, restoring original fusion pixels, dodging/burning exposure locally, or cloning texture.",
@@ -684,6 +689,11 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
         "修修补补历史、检查点与帧定位",
         "包含撤销/重做、保存与恢复修图检查点、按住对比修饰前原图，以及 F9 一键定位当前鼠标下像素来自哪张源帧。",
         "• 鼠标悬停在成品的瑕疵处按 F9（或点准星图标），底部切片条会自动跳转到贡献该区域的源帧。",
+    ),
+    "retouch_resumable_project": (
+        "保存可继续编辑的修图项目",
+        "保存原始融合结果、修图所用的源帧以及编辑历史。通过「文件 → 打开项目」打开 .ofproj 文件，即可继续修图。",
+        "• 请把项目文件与旁边的 .sources 文件夹放在一起。|• 项目引用的源图像需要保留在保存时的位置。",
     ),
     "retouch_tools": (
         "修图工具栏（四种核心画笔）",

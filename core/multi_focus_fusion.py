@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 import numpy as np
 from typing import Union, List, Tuple, Optional
-from utils import memory, resource_path
+from utils import memory
 from utils.image_utils import apply_exposure_gain, normalize_fuse_input
 from utils.logging_setup import log_action, log_debug
 from utils.performance_profile import current as _profile
@@ -1481,9 +1481,10 @@ class MultiFocusFusion:
                          **kwargs) -> np.ndarray:
         """StackMFF V4 (StreamFocusNet Flash) order-invariant fusion."""
         from fusion_methods.stackmffv4 import DEFAULT_WEIGHTS, _stackmffv4_impl
+        from utils.weights import weights_path
 
         if not model_path or model_path == DEFAULT_WEIGHTS:
-            model_path = resource_path('weights', os.path.basename(DEFAULT_WEIGHTS))
+            model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
 
         return _stackmffv4_impl(
             input_source,
@@ -1523,9 +1524,10 @@ class MultiFocusFusion:
             融合后的图像
         """
         from fusion_methods.stackmffv3 import _stackmffv3_impl
+        from utils.weights import weights_path
 
         if not model_path or model_path == 'weights/stackmff_v3_final.onnx':
-            model_path = resource_path('weights', 'stackmff_v3_final.onnx')
+            model_path = weights_path('stackmff_v3_final.onnx')
 
         return _stackmffv3_impl(
             input_source,

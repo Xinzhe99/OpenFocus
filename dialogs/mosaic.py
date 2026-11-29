@@ -6,7 +6,7 @@ import threading
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QEvent, QPointF, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QPainter, QPalette, QTransform
 from utils.file_dialogs import FileDialog, filter_suffix
 from PyQt6.QtWidgets import (
@@ -16,11 +16,13 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from core.microscope_scan import fuse_scan, read_scan_csv, write_microscope_tiff
 from core.mosaic import (auto_align, canvas_bounds, grid_transforms,
                          initial_transforms, make_frame, plan_mosaic, preview_mosaic, render_mosaic)
 from dialogs.mosaic_panels import MosaicSettingsPanel
 from dialogs.mosaic_control_points import MosaicControlPointsDialog
 from dialogs.mosaic_mask import MosaicMaskDialog
+from dialogs.mosaic_scan import MosaicScanPreview
 from core.registration import RegistrationCancelled
 from core.resource_policy import heavy_job, require_memory
 from locales import trans
@@ -272,7 +274,7 @@ class _MosaicList(QListWidget):
 
 
 class MosaicDialog(QDialog):
-    """Arrange already-fused images without altering the current source stack."""
+    """Arrange fused images and calibrated microscope views independently of the source stack."""
 
     def __init__(self, window_main, parent=None):
         super().__init__(parent or window_main)
@@ -306,6 +308,9 @@ class MosaicDialog(QDialog):
         self._mask_dialog = None
         self._mask_imported = None
         self._output_source_paths = []
+        self._scan_calibration = None
+        self._scan_source_paths = ()
+        self._scan_preview = None
         self._build_ui()
         self.setAcceptDrops(True)
         for target in (self.list, self.list.viewport(), self.canvas, self.canvas.viewport()):
@@ -342,6 +347,10 @@ class MosaicDialog(QDialog):
         self.add_folder = QPushButton(trans.t('action_open_folder'))
         self.add_folder.clicked.connect(self._add_folder)
         left.addWidget(self.add_folder)
+        self.add_scan = QPushButton(trans.t('microscope_scan'))
+        self.add_scan.setObjectName('mosaicImportMicroscopeScan')
+        self.add_scan.clicked.connect(self._add_scan)
+        left.addWidget(self.add_scan)
         grid = QFormLayout()
         grid.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.grid_rows, self.grid_cols = QSpinBox(), QSpinBox()
@@ -417,12 +426,18 @@ class MosaicDialog(QDialog):
         self._assistant_buttons = []
         for key, callback in (('mosaic_add_files', self._add_files),
                               ('action_open_folder', self._add_folder),
-                              ('mosaic_add_outputs', self._add_outputs)):
+                              ('mosaic_add_outputs', self._add_outputs),
+                              ('microscope_scan', self._add_scan)):
             button = QPushButton(trans.t(key))
             button.clicked.connect(callback)
             button.setAutoDefault(False)
             assistant_layout.addWidget(button)
             self._assistant_buttons.append((button, key))
+            if key == 'microscope_scan':
+                button.setObjectName('mosaicAssistantImportMicroscopeScan')
+        for button in (self.add_scan, self._assistant_buttons[-1][0]):
+            button.setToolTip(trans.t('ctx_help_mosaic_scan_body'))
+            register_help_target(button, 'mosaic_scan')
         assistant_layout.addWidget(self.auto)
         self.cp_button = QPushButton(trans.t('mosaic_control_points'))
         self.cp_button.clicked.connect(self._edit_control_points)
@@ -495,7 +510,7 @@ class MosaicDialog(QDialog):
         trans.languageChanged.connect(self._retranslate)
         for button in (self.add_files, self.add_folder, self.add_outputs, self.remove, self.grid_apply,
                        self.auto, self.fit, self.cancel, self.save, self.close_button,
-                       self.mask_button, self.cp_button, self.preview_button):
+                       self.mask_button, self.cp_button, self.preview_button, self.add_scan):
             button.setAutoDefault(False)
 
     def _source_row(self, form, key, widget):
@@ -509,15 +524,21 @@ class MosaicDialog(QDialog):
         busy = self.worker is not None
         selected = 0 <= self.list.currentRow() < len(self.frames)
         planar = self.settings.projection.currentData() is None
-        self.add_files.setEnabled(not busy)
-        self.add_outputs.setEnabled(not busy)
-        self.add_folder.setEnabled(not busy)
+        calibrated = self._scan_calibration is not None
+        normal_import = not busy and not calibrated
+        scan_import = not busy and not self.frames and self._scan_preview is None
+        self.add_files.setEnabled(normal_import)
+        self.add_outputs.setEnabled(normal_import)
+        self.add_folder.setEnabled(normal_import)
+        self.add_scan.setEnabled(scan_import)
         count = self.grid_rows.value() * self.grid_cols.value()
         self.grid_hint.setText(trans.t('mosaic_grid_hint').format(cells=count, count=len(self.frames)))
-        self.grid_apply.setEnabled(not busy and planar and bool(self.frames) and count == len(self.frames))
+        self.grid_hint.setVisible(not calibrated)
+        grid_enabled = normal_import and planar
+        self.grid_apply.setEnabled(grid_enabled and bool(self.frames) and count == len(self.frames))
         for control in (self.grid_rows, self.grid_cols, self.grid_order, self.grid_direction,
                         self.grid_corner, self.grid_overlap):
-            control.setEnabled(not busy and planar)
+            control.setEnabled(grid_enabled)
         self.remove.setEnabled(not busy and selected)
         self.x_spin.setEnabled(not busy and planar and selected)
         self.y_spin.setEnabled(not busy and planar and selected)
@@ -529,11 +550,13 @@ class MosaicDialog(QDialog):
         self.save.setEnabled(not busy and bool(self.frames))
         self.list.setEnabled(not busy)
         self.settings.setEnabled(not busy)
+        self.settings.projection.setEnabled(not calibrated)
+        self.settings.hdr_mode.setEnabled(not calibrated)
         self.mask_button.setEnabled(not busy and selected)
         self.cp_button.setEnabled(not busy and len(self.frames) >= 2)
         self.preview_button.setEnabled(not busy and bool(self.frames))
-        for button, _key in self._assistant_buttons:
-            button.setEnabled(not busy)
+        for button, key in self._assistant_buttons:
+            button.setEnabled(scan_import if key == 'microscope_scan' else normal_import)
         if self._cp_dialog is not None:
             self._cp_dialog.set_busy(busy)
         for item in self.items:
@@ -598,7 +621,7 @@ class MosaicDialog(QDialog):
                 if url.isLocalFile() and (path := url.toLocalFile())]
 
     def dragEnterEvent(self, event):
-        if self.worker is None and self._drop_paths(event):
+        if self.worker is None and self._scan_calibration is None and self._drop_paths(event):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -608,7 +631,7 @@ class MosaicDialog(QDialog):
 
     def dropEvent(self, event):
         paths = self._drop_paths(event)
-        if self.worker is not None or not paths:
+        if self.worker is not None or self._scan_calibration is not None or not paths:
             event.ignore()
             return
         event.setDropAction(Qt.DropAction.CopyAction)
@@ -630,7 +653,7 @@ class MosaicDialog(QDialog):
         return super().eventFilter(watched, event)
 
     def _add_folder(self):
-        if self.worker is not None:
+        if self.worker is not None or self._scan_calibration is not None:
             return
         path = FileDialog.getExistingDirectory(self, trans.t('action_open_folder'),
                                                get_last_dialog_dir())
@@ -639,7 +662,7 @@ class MosaicDialog(QDialog):
             self._import_paths([path])
 
     def _add_files(self):
-        if self.worker is not None:
+        if self.worker is not None or self._scan_calibration is not None:
             return
         paths, _ = FileDialog.getOpenFileNames(
             self, trans.t('mosaic_add_files'), get_last_dialog_dir(),
@@ -649,8 +672,57 @@ class MosaicDialog(QDialog):
         set_last_dialog_dir(paths[0])
         self._import_paths(paths)
 
+    def _add_scan(self):
+        if self.worker is not None or self.frames or self._scan_preview is not None:
+            return
+        path, _ = FileDialog.getOpenFileName(
+            self, trans.t('microscope_open_csv'), get_last_dialog_dir(),
+            trans.t('microscope_csv_filter'))
+        if not path:
+            return
+        set_last_dialog_dir(path)
+        manifests = []
+
+        def inspect(cancel, _progress):
+            return read_scan_csv(path, should_cancel=cancel)
+
+        def show_preview():
+            if not manifests or self._close_pending:
+                return
+            scan = manifests.pop()
+            self.status.clear()
+            preview = MosaicScanPreview(scan, self)
+            self._scan_preview = preview
+            preview.accepted.connect(lambda: self._start_scan(scan))
+
+            def dismissed(_code):
+                self._scan_preview = None
+                if self.worker is None and not self.frames:
+                    self.status.setText(trans.t('mosaic_empty'))
+                self._refresh_controls()
+
+            preview.finished.connect(dismissed)
+            preview.open()
+
+        self._run(inspect, trans.t('microscope_inspecting'), manifests.append, settled=show_preview)
+
+    def _start_scan(self, scan):
+        def process(cancel, progress):
+            return fuse_scan(scan, should_cancel=cancel, progress=progress)
+
+        def complete(result):
+            self._append_frames(result.frames, placements=result.transforms)
+            self.settings.projection.setCurrentIndex(0)
+            self.settings.hdr_mode.setCurrentIndex(self.settings.hdr_mode.findData('off'))
+            self._scan_calibration = result.calibration
+            self._scan_source_paths = scan.source_paths
+            self._update_size()
+            self.status.setText(trans.t('microscope_fused').format(count=len(result.frames)))
+
+        self._run(process, trans.t('microscope_fusing'), complete)
+
     def _import_paths(self, sources, skipped=0):
-        if self.worker is not None or not sources:
+        if self.worker is not None or self._scan_calibration is not None or not sources:
             return
         sources = tuple(sources)
         skipped_count = skipped
@@ -726,7 +798,7 @@ class MosaicDialog(QDialog):
         self._run(load, trans.t('msg_loading_stack'), complete)
 
     def _add_outputs(self):
-        if self.worker is not None:
+        if self.worker is not None or self._scan_calibration is not None:
             return
         manager = getattr(self.window_main, 'output_manager', None)
         output_list = getattr(self.window_main, 'output_list', None)
@@ -786,7 +858,7 @@ class MosaicDialog(QDialog):
 
         self._run(prepare, trans.t('msg_loading_stack'), complete)
 
-    def _append_frames(self, frames):
+    def _append_frames(self, frames, *, placements=None):
         if not frames:
             return
         old = self._current_transforms()
@@ -801,10 +873,10 @@ class MosaicDialog(QDialog):
                          if preview is not None else None)
         try:
             self.frames = [*previous_frames, *frames]
-            initial = initial_transforms(self.frames)
-            self.transforms = old + initial[len(old):]
+            initial = initial_transforms(self.frames)[len(old):] if placements is None else placements
+            self.transforms = [*old, *initial]
             self.preview_opacities = [*previous_opacities, *([1.0] * len(frames))]
-            self.connected = [False] * len(self.frames)
+            self.connected = [placements is not None] * len(self.frames)
             self.settings.set_frames(self.frames)
             self._rebuild(pixmaps)
         except Exception:
@@ -841,6 +913,9 @@ class MosaicDialog(QDialog):
         del self.transforms[index]
         del self.connected[index]
         del self.preview_opacities[index]
+        if not self.frames:
+            self._scan_calibration = None
+            self._scan_source_paths = ()
         self.control_points = tuple(replace(cp,
             frame_a=cp.frame_a - (cp.frame_a > index),
             frame_b=cp.frame_b - (cp.frame_b > index))
@@ -1014,13 +1089,25 @@ class MosaicDialog(QDialog):
             return
         try:
             left, top, right, bottom = canvas_bounds(self.frames, self._current_transforms())
-            self.size_label.setText(trans.t('mosaic_size').format(width=right-left, height=bottom-top))
+            calibration = self._scan_calibration
+            if calibration is not None and (missing := calibration.missing_bounds):
+                left, top = min(left, math.floor(missing[0])), min(top, math.floor(missing[1]))
+                right, bottom = max(right, math.ceil(missing[2])), max(bottom, math.ceil(missing[3]))
+            size = trans.t('mosaic_size').format(width=right-left, height=bottom-top)
+            if calibration is not None:
+                x, y = calibration.pixel_size_um
+                size += '\n' + trans.t('microscope_spacing').format(x=f'{x:.12g}', y=f'{y:.12g}')
+            self.size_label.setText(size)
         except (ValueError, OverflowError):
             self.size_label.setText(trans.t('mosaic_invalid'))
 
     def _fit(self):
         bounds = (self._preview_item.sceneBoundingRect()
                   if self._preview_item is not None else self.scene.itemsBoundingRect())
+        if self._preview_item is None and self._scan_calibration is not None:
+            if missing := self._scan_calibration.missing_bounds:
+                x0, y0, x1, y1 = missing
+                bounds = bounds.united(QRectF(x0 - .5, y0 - .5, x1 - x0, y1 - y0))
         if not bounds.isEmpty():
             self.scene.setSceneRect(bounds.adjusted(-20, -20, 20, 20))
             self.canvas.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -1040,11 +1127,12 @@ class MosaicDialog(QDialog):
             self._error(str(error))
             return
         points = tuple(points)
+        calibrated = self._scan_calibration is not None
 
         def align(cancel, progress):
             return auto_align(frames, transforms, cancel, progress,
                 control_points=points, cameras=cameras, optimize_fov=optimize_fov,
-                detect_features=detect_features)
+                detect_features=detect_features, overlap_only=calibrated)
 
         def complete(result):
             if revision != self._revision:
@@ -1078,6 +1166,8 @@ class MosaicDialog(QDialog):
         frames = tuple(self.frames)
         transforms = tuple(matrix.copy() for matrix in self._current_transforms())
         spec = self.settings.render_spec(frames)
+        if self._scan_calibration is not None:
+            spec = replace(spec, output=self._scan_calibration.output_spec(spec.output))
         return frames, transforms, spec, self._revision
 
     def _invalidate_plan(self, *, clear_alignment=True):
@@ -1130,10 +1220,12 @@ class MosaicDialog(QDialog):
         points = tuple(self.control_points[index] for index in self._selected_points
                        if 0 <= index < len(self.control_points))
         max_edge = 1024
+        calibrated = self._scan_calibration is not None
 
         def preview(cancel, progress):
             captured = plan if plan is not None else plan_mosaic(frames, transforms,
-                spec=spec, alignment=alignment, should_cancel=cancel, progress=progress)
+                spec=spec, alignment=alignment, should_cancel=cancel, progress=progress,
+                streamed_output=calibrated)
             image = preview_mosaic(captured, max_edge=max_edge, selected_points=points,
                 should_cancel=cancel, **options)
             return captured, image
@@ -1290,9 +1382,11 @@ class MosaicDialog(QDialog):
     def _save(self):
         if self.worker is not None or not self.frames:
             return
-        filters = trans.t('mosaic_save_filter')
+        calibration = self._scan_calibration
+        filters = trans.t('microscope_tiff_filter' if calibration is not None else 'mosaic_save_filter')
+        initial_filter = filters if calibration is not None else image_save_filter(filters)
         path, selected_filter = FileDialog.getSaveFileName(
-            self, trans.t('mosaic_save'), image_save_dir(), filters, image_save_filter(filters))
+            self, trans.t('mosaic_save'), image_save_dir(), filters, initial_filter)
         if not path:
             return
         if not os.path.splitext(path)[1]:
@@ -1301,11 +1395,15 @@ class MosaicDialog(QDialog):
             suffix = filter_suffix(selected_filter)
             path += '.' + suffix if suffix else '.tif'
         ext = os.path.splitext(path)[1].lower()
+        if calibration is not None and ext not in ('.tif', '.tiff'):
+            QMessageBox.warning(self, trans.t('mosaic_title'), trans.t('microscope_tiff_only'))
+            return
         if ext not in ('.tif', '.tiff', '.png'):
             QMessageBox.warning(self, trans.t('mosaic_title'), trans.t('mosaic_save_type'))
             return
         protected = tuple(frame.source_path for frame in self.frames if frame.source_path)
         protected += tuple(self._output_source_paths)
+        protected += self._scan_source_paths
         if any(same_path(source, path) for source in protected):
             QMessageBox.warning(self, trans.t('mosaic_title'), trans.t('mosaic_source_conflict'))
             return
@@ -1321,7 +1419,11 @@ class MosaicDialog(QDialog):
 
         def export(cancel, progress):
             captured = plan if plan is not None else plan_mosaic(frames, transforms,
-                spec=spec, alignment=alignment, should_cancel=cancel, progress=progress)
+                spec=spec, alignment=alignment, should_cancel=cancel, progress=progress,
+                streamed_output=calibration is not None)
+            if calibration is not None:
+                write_microscope_tiff(path, captured, calibration, should_cancel=cancel, progress=progress)
+                return _ExportResult(captured, path)
             image, _origin = render_mosaic(frames, transforms, plan=captured,
                 should_cancel=cancel, progress=progress)
             _check_cancel(cancel)
@@ -1344,6 +1446,10 @@ class MosaicDialog(QDialog):
             self.tabs.setTabText(index, trans.t(key))
         for button, key in self._assistant_buttons:
             button.setText(trans.t(key))
+            if key == 'microscope_scan':
+                button.setToolTip(trans.t('ctx_help_mosaic_scan_body'))
+        self.add_scan.setText(trans.t('microscope_scan'))
+        self.add_scan.setToolTip(trans.t('ctx_help_mosaic_scan_body'))
         for button, key in ((self.add_files, 'mosaic_add_files'), (self.add_folder, 'action_open_folder'),
                 (self.add_outputs, 'mosaic_add_outputs'), (self.remove, 'batch_btn_remove'),
                 (self.grid_apply, 'mosaic_apply_grid'), (self.auto, 'mosaic_auto'),
@@ -1372,6 +1478,7 @@ class MosaicDialog(QDialog):
             if index and not self.connected[index]:
                 label += '  ' + trans.t('mosaic_unmatched_mark')
             self.list.item(index).setText(label)
+        self._update_size()
         self._refresh_controls()
 
     def _cancel(self):
@@ -1394,3 +1501,9 @@ class MosaicDialog(QDialog):
             event.ignore()
         else:
             super().closeEvent(event)
+
+
+def open_mosaic_dialog(window):
+    dialog = MosaicDialog(window)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.open()
