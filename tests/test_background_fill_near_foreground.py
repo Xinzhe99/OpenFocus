@@ -223,3 +223,40 @@ def test_cli_depth_paths_follow_every_frame_reversal():
     assert _depth_order_paths(args, 3, True) == paths
     assert _depth_order_paths(args, 2, False) is None                 # frame count differs
     assert _depth_order_paths(SimpleNamespace(), 3, False) is None
+
+
+
+def _edge_gap_stack():
+    """Half-size gray frames: frame 0 (nearest) shows a textured band across
+    the bottom in front of the focus range, with smooth notches (a blurred
+    leaf) open to the bottom edge and to the subject; frame 1 (far) is
+    smooth everywhere.  Each notch is well under 1 % of the image and too
+    wide for the mask's closing to bridge."""
+    rng = np.random.default_rng(5)
+    h, w = 480, 640
+    tex = cv2.GaussianBlur(rng.standard_normal((h, w)).astype(np.float32), (0, 0), 2.0)
+    near = np.full((h, w), 0.4, np.float32)
+    band = np.zeros((h, w), bool)
+    band[300:] = True
+    near[band] += 0.3 * tex[band]
+    near[440:, 100:160] = 0.4                   # notch open to the bottom edge
+    near[300:340, 500:550] = 0.4                # notch open to the subject
+    sub_half = np.zeros((h, w), bool)
+    sub_half[80:300, 480:600] = True            # subject standing on the band
+    sub_half[150:200, 500:540] = False          # background the subject alone encloses
+    far = np.full((h, w), 0.4, np.float32)
+    G = np.stack([near, far]) + rng.normal(0, 0.003, (2, h, w)).astype(np.float32)
+    return G, sub_half
+
+
+def test_near_foreground_fills_small_gaps_at_the_border_and_subject():
+    G, sub_half = _edge_gap_stack()
+    open_gaps = bf.near_foreground(sub_half, G, 0, 1, max_gap=0)
+    assert not open_gaps[460:, 120:140].any()   # left open without the gap fill
+    assert not open_gaps[308:318, 515:532].any()
+    front = bf.near_foreground(sub_half, G, 0, 1)
+    assert front[440:, 100:160].all()           # bottom-edge notch kept as stacked
+    assert front[300:340, 500:550].all()        # notch beside the subject too
+    assert not front[:240, :400].any()          # open background is not
+    assert not front[150:200, 500:540].any()    # nor a hole in the subject
+    assert not (front & sub_half).any()

@@ -1064,7 +1064,7 @@ NEAR_FOREGROUND_CURVE_SHARE = 0.05
 
 
 def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.0,
-                    factor=4.0, min_area=1e-3, *, cancelled=None):
+                    factor=4.0, min_area=1e-3, max_gap=1e-2, *, cancelled=None):
     """Background regions in front of the stack's focus range.
 
     Moss or leaves between the lens and the subject are never sharp in any
@@ -1078,7 +1078,11 @@ def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.
     as strong or stronger at the far end.  The structure must also stand
     above the noise floor (`factor` times the image's 1st percentile) and
     form a sizeable connected area (`min_area` of the image): smooth bokeh
-    and the thin glow beside a defocused edge do not.
+    and the thin glow beside a defocused edge do not.  Gaps in that area
+    smaller than `max_gap` of the image are filled too, including gaps open
+    to the image border or to the subject: smooth patches of a blurred leaf
+    at the frame edge belong to the near foreground, and the background
+    frame would show there as blotches.
 
     Needs the true focus direction (`near_end`, `far_end` from the caller's
     metadata): from the pixels alone, content blurred in front of the focus
@@ -1113,7 +1117,18 @@ def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.
         return np.zeros(sub_half.shape, bool)
     front = np.isin(labels, keep).astype(np.uint8)
     del labels
-    return _fill_enclosed(front).astype(bool) & ~sub_half
+    front = _fill_enclosed(front).astype(bool) & ~sub_half
+    # _fill_enclosed leaves gaps that reach the border or the subject; fill
+    # the small ones that border this area, never the open background behind
+    # the subject or background the subject alone encloses.
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (~front & ~sub_half).astype(np.uint8), connectivity=4)
+    cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    touching = np.zeros(count, bool)
+    touching[labels[cv2.dilate(front.astype(np.uint8), cross) > 0]] = True
+    small = touching & (stats[:, cv2.CC_STAT_AREA] < max_gap * front.size)
+    small[0] = False                            # label 0: the mask and subject
+    return front | small[labels]
 
 
 def protect_focused_objects(sub_half, G, k_bg, fused_half, ratio=6.0, factor=4.0, keep_share=0.25,

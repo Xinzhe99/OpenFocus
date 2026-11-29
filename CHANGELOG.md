@@ -16,6 +16,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the background, no longer count toward choosing the soft frame. Retouch
   checkpoints record the direction used so a replay does not depend on the
   source files. Without focus metadata nothing changes.
+- Auto background keeps small smooth patches in that near foreground as
+  stacked when they reach the frame edge or the subject, such as a blurred
+  leaf at the bottom of the frame. Only fully enclosed patches were kept
+  before, so the background frame showed in the others as smoothed blotches.
+  Patches under 1 % of the image that border the near foreground are kept;
+  the open background behind the subject is replaced as before.
 
 ## [2.1.0] - 2026-11-28
 
