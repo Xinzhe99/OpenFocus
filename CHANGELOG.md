@@ -39,6 +39,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Prepare aligned source frames for Auto Background in parallel when the RAM
   budget covers the extra decodes. CLI and Retouch respect the render thread limit.
+- Measure background spill and edge occlusion with one set of distance labels
+  per analysis, preserving the original pixel order within each band.
 - Nest RGB balancing under exposure matching and disable it when matching is
   off. Both modes use the reference selected in the source stack. The source
   preview marks the reference with a rounded, translucent label and regular-weight text.

@@ -815,6 +815,31 @@ def edge_width_map(fz, est, sub, dist, lo=None, hi=None):
     return cv2.GaussianBlur(wmap, (0, 0), _sigma(6))
 
 
+class _DistanceBins:
+    """Group selected pixels by distance while retaining raster order within each bin."""
+
+    def __init__(self, distance, edges):
+        # A left insertion index i names the interval (edges[i-1], edges[i]].
+        self.labels = np.searchsorted(np.asarray(edges, distance.dtype), distance).astype(np.uint8).ravel()
+        self.count = len(edges) - 1
+
+    def select(self, selection):
+        pixels = np.flatnonzero(selection)
+        labels = self.labels[pixels]
+        sizes = np.bincount(labels, minlength=self.count + 2)
+        pixels = pixels[np.argsort(labels, kind="stable")]
+        # Omit the two groups outside the measured distance range.
+        return np.split(pixels, np.cumsum(sizes)[:-1])[1:-1]
+
+
+def _bin_means(image, groups):
+    # NumPy reduces each packed float32 vector in its original pixel order.
+    flat = image.ravel()
+    minimum = _area(200)
+    return np.array([float(flat[group].mean()) if group.size > minimum else np.nan
+                     for group in groups])
+
+
 def occlusion_width(G, sub_half, k_edge, *, cancelled=None):
     """How far (full-res px) the background stays darkened/tinted beside an
     edge in the frame where that edge is sharp: the edge blocks part of the
@@ -822,6 +847,7 @@ def occlusion_width(G, sub_half, k_edge, *, cancelled=None):
     depths; also returns the per-depth table."""
     d = cv2.distanceTransform((~sub_half).astype(np.uint8), cv2.DIST_L2, 5) * 2
     edges = [_px(e) for e in (0, 8, 16, 24, 32, 48, 64, 96, 128, 160, 320)]
+    bins = _DistanceBins(d, edges)
     widths, weights, table = [], [], {}
     for k in np.unique(k_edge[~sub_half]):
         if cancelled is not None and cancelled():
@@ -830,11 +856,7 @@ def occlusion_width(G, sub_half, k_edge, *, cancelled=None):
         if sel.sum() < _area(3000):
             continue
         lp = cv2.GaussianBlur(G[k], (0, 0), _sigma(2))
-        prof = []
-        for lo, hi in zip(edges[:-1], edges[1:]):
-            m = sel & (d > lo) & (d <= hi)
-            prof.append(float(lp[m].mean()) if m.sum() > _area(200) else np.nan)
-        prof = np.array(prof)
+        prof = _bin_means(lp, bins.select(sel))
         base = prof[-1]
         if not (np.isfinite(base) and np.isfinite(prof[0])):
             continue
@@ -1633,6 +1655,7 @@ def _spill_radius_results(G, sub_half, k_edge, k_fars, floor=None, map_targets=N
 
     far_images = {k: lowpass(k) for k in targets}
     edges = [_px(e) for e in (0, 16, 32, 48, 64, 96, 128, 192, 256, 384)]
+    bins = _DistanceBins(d, edges)
     ratios = {k: [] for k in targets}
     weights = {k: [] for k in targets}
     for frame in np.unique(k_edge[background]):
@@ -1647,16 +1670,13 @@ def _spill_radius_results(G, sub_half, k_edge, k_fars, floor=None, map_targets=N
         near = far_images.get(frame)
         if near is None:
             near = lowpass(frame)
-        tail = sel & (d > _px(256))
+        groups = bins.select(sel)
+        tail = sel & farzone
         tail_count = int(tail.sum())
         for k_far in active:
             dk = abs(k_far - frame)
             diff = np.abs(far_images[k_far] - near)
-            prof = []
-            for lo, hi in zip(edges[:-1], edges[1:]):
-                m = sel & (d > lo) & (d <= hi)
-                prof.append(float(diff[m].mean()) if m.sum() > _area(200) else np.nan)
-            prof = np.array(prof)
+            prof = _bin_means(diff, groups)
             if not np.isfinite(prof[0]):
                 continue
             base = min(float(np.median(diff[tail])) if tail_count > _area(500) else np.inf,
