@@ -70,6 +70,19 @@ class LoadOptions:
     source_icc_profiles: list[bytes] | None = None
 
 
+def _is_output_list_drag(event) -> bool:
+    """True for a drag started from OpenFocus's own output list.
+
+    Those drags hand result files to other applications. Dropping one back on
+    the main window used to start an import, and the import dialogs opened
+    inside the drag's own nested event loop."""
+    source = getattr(event, 'source', None)
+    if not callable(source):
+        return False
+    from widgets.output_list import OutputListWidget
+    return isinstance(source(), OutputListWidget)
+
+
 class SourceManager(QObject):
     """Handles source list interactions and bookkeeping for the main window."""
 
@@ -1129,6 +1142,8 @@ class SourceManager(QObject):
             self.load_video_stack(video_path)
 
     def can_accept_drag(self, event: QDragEnterEvent) -> bool:
+        if _is_output_list_drag(event):
+            return False
         if not event.mimeData().hasUrls():
             return False
 
@@ -1141,6 +1156,9 @@ class SourceManager(QObject):
         return True
 
     def handle_drop_event(self, event: QDropEvent) -> None:
+        if _is_output_list_drag(event):
+            event.ignore()
+            return
         urls = event.mimeData().urls()
         if not urls:
             return

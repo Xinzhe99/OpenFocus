@@ -444,3 +444,61 @@ def test_pixel_progress_cancel_disables_button_and_blocks_repeated_reject(qapp):
         dialog.finish()
         dialog.deleteLater()
         qapp.processEvents()
+
+
+def test_pixel_progress_has_no_pending_auto_show(qapp):
+    # QProgressDialog's built-in 4 s auto-show timer would re-show a dialog
+    # that finished before its reveal delay if a nested event loop (such as
+    # QDrag.exec()) holds back its deleteLater(). The modal dialog then blocks
+    # all input and cannot be closed.
+    from PyQt6.QtCore import QTimer
+
+    for cancellable in (False, True):
+        dialog = _PixelProgress(None, "Save", cancellable=cancellable)
+        try:
+            assert not any(timer.isActive() for timer in dialog.findChildren(QTimer))
+            dialog.finish()
+            assert not dialog.isVisible()
+        finally:
+            dialog.deleteLater()
+            qapp.processEvents()
+
+
+def _drag_event(source, urls):
+    from PyQt6.QtCore import QUrl
+
+    calls = []
+    event = SimpleNamespace(
+        source=lambda: source,
+        mimeData=lambda: SimpleNamespace(
+            hasUrls=lambda: bool(urls),
+            urls=lambda: [QUrl.fromLocalFile(path) for path in urls]),
+        acceptProposedAction=lambda: calls.append("accept"),
+        ignore=lambda: calls.append("ignore"))
+    return event, calls
+
+
+def test_main_window_ignores_drops_from_its_own_output_list(qapp, tmp_path, monkeypatch):
+    from controllers.source_manager import SourceManager
+    import core.app as app_module
+
+    result = tmp_path / "result.jpg"
+    result.write_bytes(b"")
+    output_list = OutputListWidget()
+    manager = SourceManager.__new__(SourceManager)
+    opened = []
+    monkeypatch.setattr(app_module, "dispatch_project_open",
+                        lambda window, paths: opened.append(paths) or False)
+    try:
+        event, calls = _drag_event(output_list, [str(result)])
+        assert not SourceManager.can_accept_drag(manager, event)
+        SourceManager.handle_drop_event(manager, event)
+        assert calls == ["ignore"]
+        assert opened == []
+
+        # Drags from other applications (no Qt source widget) still import.
+        event, _ = _drag_event(None, [str(result)])
+        assert SourceManager.can_accept_drag(manager, event)
+    finally:
+        output_list.deleteLater()
+        qapp.processEvents()
