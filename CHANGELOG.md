@@ -37,6 +37,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
+- Warp 16-bit RGB frames with Lanczos4 about twice as fast on x86-64 CPUs
+  with AVX2, as in OpenFocus B frame preparation. The native warp produces the
+  same bytes as OpenCV, checks that against OpenCV once per run, and leaves
+  every other case to OpenCV.
 - Nest RGB balancing under exposure matching and disable it when matching is
   off. Both modes use the reference selected in the source stack. The source
   preview marks the reference with a rounded, translucent label and regular-weight text.

@@ -11,6 +11,12 @@ bool use_avx2_fma();
 void set_force_scalar(bool force);
 std::string simd_info();
 
+// Lanczos4 warp: `n` interior 3-channel pixels of one block row, listed by `idx` (column
+// offsets into `out`, positions in `xy`, phases in `phase`). Same bytes as the scalar path.
+void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
+                                   const uint16_t* phase, const float* wtab, const int* idx, int n,
+                                   uint16_t* out);
+
 void pyr_down_vertical_row_f32_avx2(
     const float* p0, const float* p1, const float* p2, const float* p3,
     float* dst, int64_t elems, float d0, float d1);

@@ -789,6 +789,10 @@ def test_lent_warp_keeps_pixels_and_restores_thread_state(monkeypatch, dtype):
                                         (image.shape[1], image.shape[0]))
     expected = warp(image)
     settings = []
+    # The cv2 path's thread handling is what this covers; 16-bit RGB would otherwise
+    # take the native Lanczos4 kernel, which leaves cv2's thread count alone.
+    from core import _lanczos_warp
+    monkeypatch.setattr(_lanczos_warp, 'warp', lambda *args, **kwargs: None)
     monkeypatch.setattr(cv2, 'currentParallelFramework', lambda: 'TBB', raising=False)
     monkeypatch.setattr(cv2, 'getNumThreads', lambda: 1)
     monkeypatch.setattr(cv2, 'setNumThreads', settings.append)

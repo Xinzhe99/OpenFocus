@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "alignment_kernels.hpp"
+#include "lanczos_warp.hpp"
 #include "ecc_solver.hpp"
 #include "openfocus_ab.hpp"
 #include "openfocus_c.hpp"
@@ -753,6 +754,24 @@ void of_align_warp_int_rows_py(ConstAnyCpuArray image, AnyCpuArray out,
     openfocus::of_align_warp_int_rows_cpp(iv, ov, dx, dy, y_start, y_stop, bgr_rev);
 }
 
+void of_lanczos4_warp_u16_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
+                                  ConstAnyCpuArray minv, ConstAnyCpuArray wtab,
+                                  int64_t row_start, int64_t row_stop, bool allow_simd) {
+    if (minv.dtype() != nb::dtype<double>() || minv.size() != 9 || minv.ndim() != 1 || minv.stride(0) != 1) {
+        throw std::invalid_argument("lanczos4 warp: minv must be 9 contiguous float64 values");
+    }
+    if (wtab.dtype() != nb::dtype<float>() || wtab.ndim() != 2 || wtab.shape(0) != 1024 || wtab.shape(1) != 64
+            || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
+        throw std::invalid_argument("lanczos4 warp: wtab must be a contiguous 1024x64 float32 table");
+    }
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    const auto* m = static_cast<const double*>(minv.data());
+    const auto* w = static_cast<const float*>(wtab.data());
+    nb::gil_scoped_release release;
+    openfocus::of_lanczos4_warp_u16_rows_cpp(sv, dv, m, w, row_start, row_stop, allow_simd);
+}
+
 void of_align_warp_alignment_int_rows_py(
     ConstAnyCpuArray image, AnyCpuArray out,
     float tx, float ty, float cx, float cy,
@@ -1111,6 +1130,7 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_align_fast_downsize_u16_rows", &of_align_fast_downsize_u16_rows_py);
     m.def("of_align_warp_int_rows", &of_align_warp_int_rows_py);
     m.def("of_align_warp_alignment_int_rows", &of_align_warp_alignment_int_rows_py);
+    m.def("of_lanczos4_warp_u16_rows", &of_lanczos4_warp_u16_rows_py);
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);
