@@ -99,6 +99,47 @@ def test_cpp_exposure_mean_matches_fallback(monkeypatch, dtype, norm, shape, bgr
     assert mean_cancellable == pytest.approx(mean_fb, rel=1e-13)
 
 
+@pytest.mark.parametrize('layout', ['packed', 'reversed', 'strided', 'alpha'])
+def test_normalized_rgb_means_keep_independent_channel_gains(monkeypatch, layout):
+    from core import _native
+    from core.source_frames import match_exposure_frames, resolve_frame
+    from utils import image_utils
+
+    native = _native.load_native()
+    if not hasattr(native, 'of_exposure_u16_rgb_sums'):
+        pytest.skip('Native RGB statistics not built')
+
+    rng = np.random.default_rng(23)
+    shape = (261, 527, 4 if layout in ('strided', 'alpha') else 3)
+    image = rng.integers(0, 65536, size=shape, dtype=np.uint16)
+    if layout == 'reversed':
+        image = image[::-1, :, ::-1]
+    elif layout == 'strided':
+        image = image[:, ::2, :3]
+    reference = np.empty_like(image)
+    reference[..., :3] = (10031, 32771, 52301)
+    if layout == 'alpha':
+        reference[..., 3] = 0
+
+    def reduce_and_match():
+        mean = image_utils._exposure_mean(image, lambda: False, normalize_uint16=True, match_rgb=True)
+        matched = match_exposure_frames([image, reference], reference_index=1, match_rgb=True)
+        return mean, resolve_frame(matched[0])
+
+    native_mean, native_pixels = reduce_and_match()
+    try:
+        native.set_force_scalar(True)
+        scalar_mean, scalar_pixels = reduce_and_match()
+    finally:
+        native.set_force_scalar(False)
+    assert scalar_mean == native_mean
+    np.testing.assert_array_equal(scalar_pixels, native_pixels)
+    monkeypatch.setattr(_native, 'load_native', lambda: None)
+    fallback_mean, fallback_pixels = reduce_and_match()
+    assert native_mean == pytest.approx(fallback_mean, rel=1e-13)
+    np.testing.assert_array_equal(native_pixels, fallback_pixels)
+
+
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 def test_cpp_exposure_mean_cancels_between_strips(monkeypatch, dtype):
     from core import _native

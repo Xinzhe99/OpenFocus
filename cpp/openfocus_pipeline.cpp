@@ -367,6 +367,39 @@ double of_exposure_mean_cpp(
     });
 }
 
+void of_exposure_u16_rgb_sums_cpp(const ArrayView& image, double* sums) {
+    const auto* base = static_cast<const uint16_t*>(image.data);
+    const int64_t width = image.shape[1];
+    const int64_t pixel_stride = image.stride[1];
+    const int64_t channel_stride = image.stride[2];
+    const bool reverse = channel_stride == -1;
+    // Below 2^21 the scaled codes add exactly in double, in any order.
+    // Each channel has at most 255 * width per row.
+    const bool packed_avx = pixel_stride == 3 && (channel_stride == 1 || reverse)
+        && width >= 8 && width <= (1 << 21) / 255 && simd::use_avx2();
+    constexpr float scale = 255.0f / 65535.0f;
+    for (int64_t y = 0; y < image.shape[0]; ++y) {
+        const auto* row = base + y * image.stride[0];
+        double row_sums[3] = {};
+        if (packed_avx) {
+            simd::sum_u16_normalized_rgb_row_avx2(row - (reverse ? 2 : 0), width, row_sums);
+            if (reverse) {
+                std::swap(row_sums[0], row_sums[2]);
+            }
+        } else {
+            for (int64_t x = 0; x < width; ++x) {
+                const auto* pixel = row + x * pixel_stride;
+                for (int c = 0; c < 3; ++c) {
+                    row_sums[c] += static_cast<double>(static_cast<float>(pixel[c * channel_stride]) * scale);
+                }
+            }
+        }
+        for (int c = 0; c < 3; ++c) {
+            sums[c] += row_sums[c];
+        }
+    }
+}
+
 void of_apply_exposure_gain_cpp(
     const ArrayView& image,
     const ArrayView& output,

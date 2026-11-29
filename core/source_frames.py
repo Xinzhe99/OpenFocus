@@ -1719,11 +1719,15 @@ def _normalize_frame(image, *, should_cancel, gain=1.0):
     for y in range(0, image.shape[0], 128):
         if should_cancel is not None and should_cancel():
             raise RegistrationCancelled()
-        strip = image[y:y + 128].astype(np.float32)
+        pixels = image[y:y + 128]
+        strip = output[y:y + 128]
         if image.dtype == np.uint16:
-            strip *= 255.0 / 65535.0
-        # The strip is this pass's own copy, so the gain needs no second one.
-        output[y:y + 128] = apply_exposure_gain(strip, gain, copy=False)
+            np.multiply(pixels, np.float32(255.0 / 65535.0), out=strip, dtype=np.float32)
+        else:
+            np.copyto(strip, pixels, casting='unsafe')
+        adjusted = apply_exposure_gain(strip, gain, copy=False)
+        if adjusted is not strip:
+            strip[:] = adjusted
     return output
 
 

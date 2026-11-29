@@ -567,6 +567,7 @@ class MultiFocusFusion:
                                    *, normalize_uint16=False, reference_index=0):
         """Gains for a stack, reducing each frame in cancellable row strips."""
         from utils.image_utils import _exposure_gain_for_means, _exposure_mean
+        from core.frame_storage import frame_region
         from core.source_frames import resolve_frame
         from core.registration import RegistrationCancelled
 
@@ -574,9 +575,10 @@ class MultiFocusFusion:
         for frame in input_source:
             if should_cancel is not None and should_cancel():
                 raise RegistrationCancelled()
-            means.append(_exposure_mean(resolve_frame(frame, should_cancel=should_cancel),
-                                        should_cancel, normalize_uint16=normalize_uint16,
-                                        match_rgb=self.exposure_match_rgb))
+            with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as pixels:
+                means.append(_exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16,
+                                            match_rgb=self.exposure_match_rgb))
+            del pixels
         if not means:
             return []
         target = means[reference_index]
