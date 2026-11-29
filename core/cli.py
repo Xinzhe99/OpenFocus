@@ -400,14 +400,15 @@ def _list_folder_images(folder: str, loader) -> List[str]:
     )
 
 
-def _folder_stack_paths(folder: str, loader, args) -> List[str]:
+def _folder_stack_paths(folder: str, loader, args, paths=None) -> List[str]:
     """A folder's frames: by name, or near to far by EXIF focus steps.
 
     Calibration files selected from the same folder (dust map, defect mask)
     are not stack frames.  Remove them before reading EXIF, otherwise their
     missing focus metadata silently disables the ordering for every frame.
     """
-    paths = _list_folder_images(folder, loader)
+    if paths is None:
+        paths = _list_folder_images(folder, loader)
     for reference in (getattr(args, "dust_map", None),
                       getattr(args, "defect_mask_path", None)):
         paths = _filter_stack_paths(paths, reference)
@@ -612,7 +613,8 @@ def _load_native_stack(paths, args):
     return images, metadata
 
 
-def _save_native(path, fused, metadata, scale_cfg=None, watermark_cfg=None, should_cancel=None):
+def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg=None,
+                 should_cancel=None):
     from utils.linear_dng import develop_linear, write_linear_dng
 
     if os.path.splitext(path)[1].lower() == ".dng":
@@ -628,7 +630,7 @@ def _save_native(path, fused, metadata, scale_cfg=None, watermark_cfg=None, shou
                   "transforms and baseline exposure are not applied", file=sys.stderr)
         from utils.image_utils import srgb_icc_profile
         _save(path, develop_linear(fused, metadata), scale_cfg,
-              icc_profile=srgb_icc_profile(), watermark_cfg=watermark_cfg,
+              icc_profile=srgb_icc_profile(), exif=exif, watermark_cfg=watermark_cfg,
               should_cancel=should_cancel)
 
 
@@ -1231,7 +1233,7 @@ def _output_over_inputs(args, fused_out: str, paths):
 
 
 def _batch_inputs(args, folders, loader):
-    """Collect all batch sources without decoding or inspecting frame counts."""
+    """Snapshot batch sources before any result can enter a later folder."""
     import stat
 
     candidates = [getattr(args, "config", None)]
@@ -1239,14 +1241,16 @@ def _batch_inputs(args, folders, loader):
         info = os.stat(entry)
         if not stat.S_ISDIR(info.st_mode):
             candidates.append(entry)
+    folder_paths = {}
     for folder in folders:
         name = os.path.basename(folder.rstrip("/\\")) or "stack"
         folder_args, _override = _folder_run_args(args, folder, name)
-        candidates.extend(_list_folder_images(folder, loader))
+        folder_paths[folder] = _list_folder_images(folder, loader)
+        candidates.extend(folder_paths[folder])
         candidates.append(getattr(folder_args, "dust_map", None))
         candidates.append(getattr(folder_args, "defect_mask_path", None))
         candidates.append(getattr(folder_args, "config", None))
-    return candidates, _admitted_input_keys(candidates)
+    return folder_paths, candidates, _admitted_input_keys(candidates)
 
 
 def _folder_run_args(args, folder: str, name: str):
@@ -1305,12 +1309,12 @@ def _auto_background(args, fused):
 
 
 def _save_background_extras(args, fused_out, stacked, result, scale_cfg, icc_profile,
-                            watermark_cfg=None, should_cancel=None) -> List[str]:
+                            exif=None, watermark_cfg=None, should_cancel=None) -> List[str]:
     """Write --save-stacked / --missing-data-map files; returns their paths."""
     written = []
     if getattr(args, "save_stacked", None):
         path = _extra_out_path(args.save_stacked, fused_out, "_stacked")
-        _save(path, stacked, scale_cfg, icc_profile,
+        _save(path, stacked, scale_cfg, icc_profile, exif=exif,
               watermark_cfg=watermark_cfg, should_cancel=should_cancel)
         _say(f"Saved stacked result: {path}")
         written.append(path)
@@ -1381,8 +1385,9 @@ def _resolve_watermark_cfg(args):
     return watermark.normalize_config(payload)
 
 
-def _save(path: str, fused, scale_cfg=None, icc_profile=b"",
+def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
           watermark_cfg=None, should_cancel=None) -> None:
+    """Write a result; `exif` None embeds the single-stack source EXIF."""
     from utils.image_utils import imwrite_auto
     from core.registration import RegistrationCancelled
 
@@ -1405,7 +1410,8 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"",
         except watermark.WatermarkCancelled as exc:
             raise KeyboardInterrupt from exc
     try:
-        if not imwrite_auto(path, fused, icc_profile=icc_profile, should_cancel=should_cancel):
+        if not imwrite_auto(path, fused, exif=exif, icc_profile=icc_profile,
+                            should_cancel=should_cancel):
             raise RuntimeError(f"Failed to write output: {path}")
     except RegistrationCancelled as exc:
         raise KeyboardInterrupt from exc
@@ -1461,7 +1467,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     # until this holds; if the inputs cannot be listed, refuse the run rather
     # than write without the guarantee.
     try:
-        candidates, (input_keys, input_files) = _batch_inputs(args, folders, loader)
+        folder_paths, candidates, (input_keys, input_files) = _batch_inputs(args, folders, loader)
     except Exception as exc:  # noqa: BLE001 - refuse rather than write blind
         print(f"error: cannot list the batch inputs: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -1523,8 +1529,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
 
         if args.dry_run:
             try:
-                paths = _filter_stack_paths(_folder_stack_paths(folder, loader, folder_args), folder_args.dust_map)
-                paths = _filter_stack_paths(paths, getattr(folder_args, "defect_mask_path", None))
+                paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
                 _validate_sensor_sources(paths, folder_args)
                 from core.image_loader import count_frames
                 frames = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
@@ -1549,8 +1554,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
         scratch_scope = scratch_directory(separate=True)
         scratch_scope.__enter__()
         try:
-            paths = _filter_stack_paths(_folder_stack_paths(folder, loader, folder_args), folder_args.dust_map)
-            paths = _filter_stack_paths(paths, getattr(folder_args, "defect_mask_path", None))
+            paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
             _validate_sensor_sources(paths, folder_args)
             if not folder_args.group_size:
                 _warn_low_storage(folder_args, paths, folder=folder)
@@ -1576,11 +1580,15 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                 fused = _fuse_stack(images, folder_args)
                 images = None
             background = stacked = None
+            # Each folder's result carries its own first frame's EXIF.
+            from core.image_loader import _read_exif_bytes
+            source_exif = _read_exif_bytes(paths[0]) if paths else b""
             watermark_cfg = _resolve_watermark_cfg(folder_args)
             folder_cancel = getattr(folder_args, "_should_cancel", None)
             if args.native_raw:
                 _save_native(out_path, fused, metadata, _resolve_scale_cfg(folder_args, paths),
-                             watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
+                             exif=source_exif, watermark_cfg=watermark_cfg,
+                             should_cancel=folder_cancel)
             else:
                 from core.image_loader import common_icc_profile
                 scale_cfg = _resolve_scale_cfg(folder_args, paths)
@@ -1589,12 +1597,13 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     stacked = fused
                     background = _auto_background(folder_args, fused)
                     fused = background.image
-                _save(out_path, fused, scale_cfg, icc_profile,
+                _save(out_path, fused, scale_cfg, icc_profile, exif=source_exif,
                       watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
             _say(f"Saved: {out_path}")
             if background is not None:
                 _save_background_extras(folder_args, out_path, stacked, background,
-                                        scale_cfg, icc_profile, watermark_cfg=watermark_cfg,
+                                        scale_cfg, icc_profile, exif=source_exif,
+                                        watermark_cfg=watermark_cfg,
                                         should_cancel=folder_cancel)
                 background = stacked = None
             if folder_args.depth_map:

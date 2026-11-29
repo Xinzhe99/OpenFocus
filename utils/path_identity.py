@@ -40,3 +40,24 @@ def same_path(first, second):
         return os.path.samefile(first, second)
     except OSError:
         return False
+
+
+class PathIdentitySet:
+    """Index canonical paths and existing file identities for membership checks."""
+
+    def __init__(self, paths=()):
+        self._keys = set()
+        self._files = set()
+        for path in paths:
+            self.add(path)
+
+    def add(self, path):
+        if path:
+            self._keys.add(path_key(path))
+            identity = file_identity(path)
+            if identity is not None:
+                self._files.add(identity)
+
+    def __contains__(self, path):
+        return bool(path and self._keys and (
+            path_key(path) in self._keys or (self._files and file_identity(path) in self._files)))

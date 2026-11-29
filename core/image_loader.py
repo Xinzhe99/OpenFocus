@@ -1644,6 +1644,20 @@ class ImageStackLoader:
         self.linear_dng_metadata = metadata
         return True, f"Loaded {len(images)} image(s)", images, [os.path.basename(p) for p in paths]
 
+    def folder_image_files(self, folder_path: str, exclude_paths=()) -> List[Tuple[str, str]]:
+        """(name, path) of the frames `load_from_folder` reads, in listing order."""
+        from utils.path_identity import PathIdentitySet
+
+        excluded = (exclude_paths if isinstance(exclude_paths, PathIdentitySet)
+                    else PathIdentitySet(exclude_paths))
+        image_files = []
+        with os.scandir(folder_path) as entries:
+            for entry in entries:
+                ext = os.path.splitext(entry.name)[1].lower()
+                if ext in self.SUPPORTED_FORMATS and not entry.is_dir() and entry.path not in excluded:
+                    image_files.append((entry.name, entry.path))
+        return self._drop_derived_aligned_copies(image_files)
+
     def load_from_folder(self, folder_path: str, scale_factor: float = 1.0, *,
                          thread_count: int = 0,
                          resource_preference: str = "balanced", exclude_paths=(),
@@ -1653,15 +1667,7 @@ class ImageStackLoader:
         if not os.path.isdir(folder_path):
             return False, "Selected path is not a valid directory", [], []
 
-        from utils.path_identity import same_path
-        image_files = []
-        for filename in os.listdir(folder_path):
-            ext = os.path.splitext(filename)[1].lower()
-            if ext in self.SUPPORTED_FORMATS and not any(
-                    same_path(os.path.join(folder_path, filename), excluded) for excluded in exclude_paths):
-                full_path = os.path.join(folder_path, filename)
-                image_files.append((filename, full_path))
-        image_files = self._drop_derived_aligned_copies(image_files)
+        image_files = self.folder_image_files(folder_path, exclude_paths)
 
         if not image_files:
             return False, "No supported image files found in the folder", [], []
@@ -1996,7 +2002,7 @@ class ImageStackLoader:
                                     resource_preference: str = "balanced", exclude_paths=()):
         """Decode through the normal loader, preserving all container pages.
 
-        Each entry retains its real source path and a separate export/page name.
+        Each entry retains its real source path, export name and page EXIF.
         """
         ok, message, images, filenames = self.load_from_folder(
             folder_path, scale_factor, thread_count=thread_count,
@@ -2004,8 +2010,9 @@ class ImageStackLoader:
         if not ok:
             return ok, message, [], []
         timestamps = {path: self.get_image_timestamp(path) for path in dict.fromkeys(self.image_paths)}
-        data = [(path, image, timestamps[path], filename)
-                for path, image, filename in zip(self.image_paths, images, filenames)]
+        data = [(path, image, timestamps[path], filename, exif)
+                for path, image, filename, exif in zip(self.image_paths, images, filenames,
+                                                       self.source_exifs)]
         if sort_by == 'timestamp':
             data.sort(key=lambda item: (item[2] is None, item[2] or 0, natural_sort_key(item[3])))
         else:

@@ -128,6 +128,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   previous file, so a power loss cannot leave an empty or partial file in its
   place. The crash-recovery snapshot is not synced, to keep the window
   responsive after loads and renders.
+### Fixed
+- Refuse a batch whose fused result already exists among its input frames,
+  for example after an earlier run with "Same folder" output, instead of
+  fusing the earlier result into the new one as an extra frame. A result one
+  folder of a run writes into another source folder is no longer loaded as a
+  frame of that folder.
+- Preserve each aligned frame's own EXIF, including pages of a split TIFF
+  stack. The desktop Strip EXIF setting applies to fused and aligned exports.
+- Keep the first frame's EXIF in CLI batch results (`--output-dir`), as
+  single-stack output already does.
 
 ## [2.1.0] - 2026-11-28
 
