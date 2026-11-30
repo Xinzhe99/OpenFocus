@@ -1717,6 +1717,9 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
     batch_prepares = prepare_bytes + solve_bytes > task_bytes
     prepare_until = min(window, count) if batch_prepares else count
     scratch = capture_scratch()
+    # A prepare task may resolve a frame an earlier stage warped lazily; that
+    # warp looks for the accelerator on the worker, as the owner's would.
+    ecc_gpu = _deferred_ecc_gpu.get()
 
     def staged(stage, function, *args):
         # The pool's work item keeps this task alive until after its future
@@ -1814,7 +1817,7 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
 
                     prepared[index] = pool.submit(
                         run_with_scratch, scratch,
-                        staged('registration.prepare', prepare_one))
+                        staged('registration.prepare', carry_warp_accelerator(prepare_one)))
                     work_left -= prepare_bytes
                     retained.add(index)
                     next_prepare += 1
@@ -2390,7 +2393,12 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         return result
 
     from contextlib import closing, nullcontext
-    with closing(area_gpu) if area_gpu is not None else nullcontext():
+    # A frame an earlier stage warped lazily resolves through the exact warp
+    # accelerator while ECC downsamples it, on the worker that prepares it.
+    lazy_warps = accelerate_ecc and any(
+        isinstance(getattr(frame, 'processor', None), PerspectiveWarp) for frame in images)
+    with closing(area_gpu) if area_gpu is not None else nullcontext(), \
+            deferred_ecc_warp_accelerator(lazy_warps) as estimate_warp:
         if max_workers == 1:
             pair_transforms = []
             profile = _profile()
@@ -2431,6 +2439,9 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         if area_gpu is not None:
             log_action('registration_ecc_resize', device=area_gpu.device_name or 'CPU',
                        gpu_resizes=area_gpu.frames_resized, frames=len(images))
+    if estimate_warp is not None and estimate_warp.gpu_warps:
+        log_action('registration_estimate_warp', method='ecc', device=estimate_warp.device_name,
+                   gpu_warps=estimate_warp.gpu_warps, cpu_warps=estimate_warp.cpu_warps)
 
     trajectory_failed = False
     for idx, (warp_matrix, cc) in enumerate(pair_transforms, start=1):

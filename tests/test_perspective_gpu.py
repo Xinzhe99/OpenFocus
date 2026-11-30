@@ -17,6 +17,7 @@ from core.registration import (
     RegistrationCancelled,
     _deferred_ecc_gpu,
     _perspective_source,
+    _prepare_and_estimate_pairs,
     deferred_ecc_warp_accelerator,
 )
 from core.source_frames import resolve_frame
@@ -506,6 +507,60 @@ def test_registration_reports_the_device_that_ran_its_eager_warps(tmp_path, monk
     assert accelerated.dispatch[-1].warp == 'OpenCL: Test Device'
     for frame, reference in zip(actual, expected):
         np.testing.assert_array_equal(frame, reference)
+
+
+def test_pair_preparation_carries_the_warp_accelerator_to_its_workers():
+    def prepare(value):
+        return value, None, None, _deferred_ecc_gpu.get()
+
+    def estimate(index, previous, current):
+        return index
+
+    token = _deferred_ecc_gpu.set('accelerator')
+    try:
+        results, identities = _prepare_and_estimate_pairs(list(range(5)), prepare, estimate, 3)
+    finally:
+        _deferred_ecc_gpu.reset(token)
+    assert results == [1, 2, 3, 4] and identities == ['accelerator'] * 5
+    results, identities = _prepare_and_estimate_pairs(list(range(5)), prepare, estimate, 3)
+    assert results == [1, 2, 3, 4] and identities == [None] * 5
+
+
+def test_ecc_estimation_accelerates_the_frames_an_earlier_stage_warped_lazily(tmp_path, monkeypatch):
+    import threading
+    stack = _stack(tmp_path)
+    first = tifffile.imread(os.path.join(stack, '01.tif'))
+    move = cv2.getRotationMatrix2D((160, 120), -0.3, 0.998)
+    move[0, 2] -= 1.75
+    tifffile.imwrite(os.path.join(stack, '02.tif'),
+                     cv2.warpAffine(first, move, (320, 240), flags=cv2.INTER_LINEAR,
+                                    borderMode=cv2.BORDER_REFLECT101), compression=None)
+    expected = ImageRegistration(method='both', downscale_width=320).process(
+        stack, output_path=None, thread_count=2)
+    built, threads = [], []
+
+    class Recorder(_Recorder):
+        def __init__(self):
+            super().__init__()
+            built.append(self)
+
+        def warp(self, *args, **kwargs):
+            threads.append(threading.current_thread())
+            return super().warp(*args, **kwargs)
+
+    monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', Recorder)
+    engine = ImageRegistration(method='both', downscale_width=320, accelerate_ecc=True,
+                               defer_warps=True)
+    frames = engine.process(stack, output_path=None, thread_count=2)
+    # Both stages keep their own warps deferred. The estimation alone lends
+    # the accelerator, to the two frames Homography warped lazily, on the
+    # workers that prepare them.
+    assert [step.warp for step in engine.dispatch] == ['CPU', 'CPU']
+    assert len(built) == 1 and built[0].closed
+    assert built[0].gpu_warps == 2 and built[0]._gpu_by_method == {'homography': 2}
+    assert len(threads) == 2 and all(thread is not threading.current_thread() for thread in threads)
+    for frame, reference in zip(frames, expected):
+        np.testing.assert_array_equal(resolve_frame(frame), resolve_frame(reference))
 
 
 @pytest.mark.parametrize('method', ['ecc', 'homography'])

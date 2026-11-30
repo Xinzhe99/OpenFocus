@@ -95,6 +95,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Build the OpenCL programs of OpenFocus B and the deferred Lanczos4 warp
   while the idle render child warms up, so the first render does not wait
   for them.
+- Resolve the frames Homography defers through the exact OpenCL Lanczos4 warp
+  while ECC estimates its transforms on them, instead of warping every frame
+  on the CPU between the two steps. Outputs are unchanged pixel for pixel.
 
 ### Fixed
 - Honor the selected registration downscale width on large stacks. ECC fusion

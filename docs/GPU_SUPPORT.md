@@ -39,8 +39,10 @@ on a small sample before it is used. Unsupported frames, unavailable
 devices and failed GPU operations use the CPU. When the free-VRAM reading is
 temporarily unavailable, later frames can retry GPU admission. Turn off **GPU
 Acceleration** in the desktop or pass `--cpu` to use the CPU for both
-stages. The log events `registration_ecc_resize`, `registration_warp` and
-`deferred_ecc_warp` record the work completed on the accelerator.
+stages. When ECC follows Homography, the frames Homography deferred resolve
+through the same warp while ECC downsamples them. The log events
+`registration_ecc_resize`, `registration_estimate_warp`, `registration_warp`
+and `deferred_ecc_warp` record the work completed on the accelerator.
 The desktop reports warp devices separately when the two steps of a combined
 registration ran on different devices.
 Unified-memory devices budget the host output and transfer staging together
