@@ -355,6 +355,46 @@ def test_cached_transform_tooltip_and_log_show_nonzero_alignment_time(
     assert finished_events[-1]["fusion_seconds"] == pytest.approx(52.72, abs=0.01)
 
 
+def test_session_reuses_scale_relaxed_ecc_with_diagnostics_for_fusion_only(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QApplication, QLabel
+    from controllers.output_manager import OutputManager
+    from tests.test_gui_units import _patched_render_manager, _render_window
+    from utils import recovery
+
+    monkeypatch.setattr(recovery, 'write_snapshot', lambda _window: None)
+    monkeypatch.setattr(QApplication, 'alert', lambda *_args: None)
+    frames = [np.full((48, 64, 3), level, np.uint8) for level in (60, 140)]
+    window = _render_window(frames)
+    window.output_label = QLabel()
+    window.fusion_results = []
+    window.output_manager = OutputManager(window)
+    window.output_manager.display_specific_fusion_result = lambda _image: True
+    window.export_manager = SimpleNamespace(generate_default_filename=lambda **_kwargs: 'result.png')
+    window.set_alignment_method('ecc')
+    window.set_fusion_method('openfocus_b')
+    manager, _ = _patched_render_manager(monkeypatch, window)
+
+    recovery_entry = dict(method='ecc', status='aligned', scale_limit_relaxed=True, frame_index=1)
+    assert manager.start_render() == 'started'
+    manager.worker.alignment_report = [recovery_entry]
+    manager.on_render_finished(frames, frames[0].copy(), True, 1.0, .1, 'CPU')
+    assert manager.last_state == 'done'
+
+    assert manager.start_render() == 'started'
+    assert manager._render_context['aligned']
+    assert manager.worker.args[1] is window.aligned_images
+    manager.worker.alignment_reused = True
+    manager.on_render_finished(frames, frames[0].copy(), True, 0.0, .1, 'CPU')
+    assert manager.last_result['alignment_reuse'] == 'session'
+    assert manager.alignment_diagnostics[0] == [recovery_entry]
+
+    window.set_fusion_method('none')
+    assert manager.start_render() == 'started'
+    assert not manager._render_context['aligned']
+    assert manager.worker.kwargs['alignment'] == 'ecc'
+    manager.on_render_error('CANCELLED: test finished')
+
+
 def test_pipelined_deferred_alignment_preserves_overlapped_fusion_time():
     """Overlapped background producer warps must not erase consumer fusion time."""
     from concurrent.futures import ThreadPoolExecutor, wait as wait_futures

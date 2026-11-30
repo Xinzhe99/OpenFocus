@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import errno
 import math
 import os
 import tempfile
@@ -26,6 +27,10 @@ from typing import Callable, Optional, Tuple
 
 import cv2
 import numpy as np
+
+from utils.export_paths import publish_noreplace
+from utils.file_modes import apply_default_mode, apply_destination_mode
+from utils.layered_tiff import protect_sources, source_paths
 
 
 RENDER_MODES: Tuple[str, ...] = (
@@ -983,7 +988,7 @@ def _open_video_writer(base_path: str, fps: int, size: Tuple[int, int]):
             size,
         )
         if writer.isOpened():
-            final_path = root + cand_ext
+            final_path = base_path if cand_ext == ext_low else root + cand_ext
             return writer, temp_path, final_path
         writer.release()
         try:
@@ -1011,6 +1016,7 @@ def export_turntable_video(
     progress_callback: Optional[Callable[[int, int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
     max_workers: Optional[int] = None,
+    protected_sources=(),
 ) -> str:
     """Render and export a 3D turntable rotation animation as ``.mp4``/``.avi`` or ``.gif``.
 
@@ -1018,8 +1024,8 @@ def export_turntable_video(
     colors once, then renders frames in parallel across CPU cores while writing
     output frames in exact deterministic order.
 
-    Returns the actual file path written (which may use ``.avi`` if ``.mp4``
-    codecs are unavailable on the host).
+    Returns the actual file path written. A codec or GIF extension fallback
+    may create another path only if it is unoccupied and is not a source.
     """
     if height_field is None:
         raise ValueError("Height field is required for 3D turntable export.")
@@ -1030,11 +1036,32 @@ def export_turntable_video(
 
     target = os.path.abspath(str(path))
     parent = os.path.dirname(target)
+    sources = source_paths(protected_sources)
+    protect_sources((target,), sources)
     if parent:
         os.makedirs(parent, exist_ok=True)
 
     ext = os.path.splitext(target)[1].lower()
     is_gif = opts.output_format == "gif" or ext == ".gif"
+
+    def check_destination(destination):
+        protect_sources((destination,), sources)
+        if destination != target and os.path.lexists(destination):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination)
+
+    def publish(staging, destination):
+        check_destination(destination)
+        if destination == target:
+            apply_destination_mode(staging, destination)
+            protect_sources((destination,), sources)
+            os.replace(staging, destination)
+            return True
+        apply_default_mode(staging, destination)
+        return publish_noreplace(staging, destination)
+
+    if is_gif:
+        gif_path = target if ext == ".gif" else os.path.splitext(target)[0] + ".gif"
+        check_destination(gif_path)
 
     # Precompute geometry, normals, and shaded colors ONCE before fanning out threads.
     prepared = prepare_heightfield(
@@ -1120,8 +1147,6 @@ def export_turntable_video(
         if should_cancel is not None and should_cancel():
             raise Stereo3DExportCancelled("cancelled")
 
-        if ext != ".gif":
-            target = os.path.splitext(target)[0] + ".gif"
         duration_ms = max(20, int(round(1000.0 / float(opts.fps))))
         fd, temp_path = tempfile.mkstemp(suffix=".gif", dir=parent or None)
         os.close(fd)
@@ -1137,11 +1162,9 @@ def export_turntable_video(
             )
             if should_cancel is not None and should_cancel():
                 raise Stereo3DExportCancelled("cancelled")
-            from utils.file_modes import apply_destination_mode
-            apply_destination_mode(temp_path, target)
-            os.replace(temp_path, target)
-            temp_path = None
-            return target
+            if publish(temp_path, gif_path):
+                temp_path = None
+            return gif_path
         finally:
             if temp_path and os.path.exists(temp_path):
                 try:
@@ -1156,6 +1179,7 @@ def export_turntable_video(
 
     writer, temp_path, final_path = _open_video_writer(target, opts.fps, (opts.width, opts.height))
     try:
+        check_destination(final_path)
         if workers <= 1:
             for idx in range(frame_count):
                 if should_cancel is not None and should_cancel():
@@ -1193,10 +1217,8 @@ def export_turntable_video(
             raise Stereo3DExportCancelled("cancelled")
         if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
             raise RuntimeError("Video writer produced an empty file.")
-        from utils.file_modes import apply_destination_mode
-        apply_destination_mode(temp_path, final_path)
-        os.replace(temp_path, final_path)
-        temp_path = None
+        if publish(temp_path, final_path):
+            temp_path = None
         return final_path
     finally:
         if writer is not None:

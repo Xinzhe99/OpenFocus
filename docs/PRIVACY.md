@@ -15,8 +15,15 @@ are independent of account sign-in and diagnostic reporting.
   standard HTTP headers and network information such as the IP address.
 - **Update download** — a supported desktop build may automatically download a
   newer release from `openfocus.top` while idle; installation requires the user
-  to choose to restart and update. Builds without self-update open the website
-  download page instead.
+  to choose to restart and update. For builds that cannot update in place, the
+  app can download a Windows or macOS installer and check its size and SHA-256
+  before asking the user to run it, or open the website download page.
+- **Sponsor placement** — when the desktop status bar first appears and every
+  five minutes while it is visible, OpenFocus requests the public sponsor
+  placement from `account.openfocus.top/v1/sponsor-placement`. Changing the
+  interface language while the status bar is visible also refreshes it. The
+  request sends the interface language and standard network information such as
+  the IP address. It carries no cookies, account credentials or installation ID.
 - **Sponsor acknowledgments** — opening **Support Us** requests the public list
   from `account.openfocus.top` without account credentials or an installation
   ID. Only display names approved for public acknowledgment are published.
@@ -106,6 +113,13 @@ are independent of account sign-in and diagnostic reporting.
 The headless CLI makes no usage reports. Network requests include standard HTTP
 headers and network information such as the IP address. Cloudflare may retain
 its own request logs independently of the analytics database.
+
+Desktop requests made by the Python network clients use the system proxy
+settings or `HTTP_PROXY` and `HTTPS_PROXY`, with `ALL_PROXY` as a fallback and
+`NO_PROXY` for exceptions. These clients require HTTP proxies. If a request
+would use a SOCKS proxy, it fails without connecting directly. The status-bar
+sponsor request uses Qt networking, and browser sign-in and links use your
+browser's network settings.
 
 ## Analytics retention
 

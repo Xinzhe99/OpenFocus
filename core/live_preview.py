@@ -14,7 +14,6 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import gc
-from io import BytesIO
 import math
 import os
 import threading
@@ -23,7 +22,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image
 
 __all__ = [
     "PREVIEW_SIZES",
@@ -48,10 +46,10 @@ LIVE_PREVIEW_METHODS: tuple[str, ...] = (
     "openfocus_c",
 )
 
-_MAX_IO_WORKERS = 24
+_MAX_IO_WORKERS = 8
 _MAX_COMPUTE_WORKERS = 8
 _ALIGN_EST_EDGE = 240
-_DEFAULT_MAX_CACHE_BYTES = 155 * 1024 * 1024  # 155 MB soft cap for proxy + method caches
+_DEFAULT_MAX_CACHE_BYTES = 155 * 1024 * 1024  # proxy and retained fusion caches
 
 # Optional lightweight Numba C-loop accelerators (nogil=True, dispatched on our own
 # ThreadPoolExecutor so there is zero OpenMP/TBB thread contention with Qt/OpenCV).
@@ -380,226 +378,6 @@ def _resize_to_edge(image: np.ndarray, target_edge: int) -> np.ndarray:
     return np.ascontiguousarray(cv2.resize(image, (dst_w, dst_h), interpolation=cv2.INTER_AREA))
 
 
-def _apply_exif_orientation(image: np.ndarray, orientation: int) -> np.ndarray:
-    if orientation <= 1 or orientation > 8:
-        return image
-    from core.image_loader import _EXIF_TRANSFORMS
-
-    fn = _EXIF_TRANSFORMS.get(int(orientation))
-    return np.ascontiguousarray(fn(image)) if fn is not None else image
-
-
-def _apply_source_transforms(image: np.ndarray, transforms: Sequence[dict[str, Any]], target_edge: int) -> np.ndarray:
-    if not transforms:
-        return image
-    out = image
-    for op in transforms:
-        kind = op.get("operation")
-        if kind == "rotate":
-            out = cv2.rotate(out, op["code"])
-        elif kind == "flip":
-            out = cv2.flip(out, op["code"])
-        elif kind == "resize":
-            w = int(op["width"])
-            h = int(op["height"])
-            scale = min(1.0, target_edge / float(max(w, h, 1)))
-            out = cv2.resize(
-                out,
-                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
-                interpolation=cv2.INTER_AREA,
-            )
-    return np.ascontiguousarray(out)
-
-
-def _choose_dct_denominator(width: int, height: int, target_edge: int) -> int:
-    long_edge = max(width, height)
-    for denom in (8, 4, 2):
-        if (long_edge + denom - 1) // denom >= target_edge:
-            return denom
-    return 1
-
-
-def _decode_jpeg_bytes_reduced(data: bytes, target_edge: int) -> tuple[np.ndarray, tuple[int, int], int]:
-    """Decode JPEG bytes with DCT reduction, returning (bgr_u8, (orig_h, orig_w), exif_orient)."""
-    with Image.open(BytesIO(data)) as pil_img:
-        orig_w, orig_h = pil_img.size
-        cmyk = pil_img.mode == "CMYK"
-        try:
-            exif_orient = int(pil_img.getexif().get(274, 1) or 1)
-        except Exception:
-            exif_orient = 1
-
-    denom = _choose_dct_denominator(orig_w, orig_h, target_edge)
-    decoded: np.ndarray | None = None
-    if not cmyk:
-        try:
-            import imagecodecs
-
-            scale = (1, denom) if denom > 1 else None
-            kwargs: dict[str, Any] = {"outcolorspace": "BGR"}
-            if scale is not None:
-                kwargs["scale"] = scale
-            decoded = imagecodecs.jpeg8_decode(data, **kwargs)
-            decoded = _apply_exif_orientation(decoded, exif_orient)
-        except Exception:
-            decoded = None
-
-    if decoded is None:
-        flag_map = {
-            8: cv2.IMREAD_REDUCED_COLOR_8,
-            4: cv2.IMREAD_REDUCED_COLOR_4,
-            2: cv2.IMREAD_REDUCED_COLOR_2,
-            1: cv2.IMREAD_COLOR,
-        }
-        buf = np.frombuffer(data, dtype=np.uint8)
-        decoded = cv2.imdecode(buf, flag_map.get(denom, cv2.IMREAD_COLOR))
-
-    if decoded is None:
-        with Image.open(BytesIO(data)) as pil_img:
-            pil_img.draft("RGB", (target_edge, target_edge))
-            pil_img.thumbnail((target_edge, target_edge), Image.Resampling.BILINEAR)
-            rgb = np.asarray(pil_img.convert("RGB"))
-            decoded = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-            decoded = _apply_exif_orientation(decoded, exif_orient)
-
-    if exif_orient in (5, 6, 7, 8):
-        oriented_shape = (orig_w, orig_h)
-    else:
-        oriented_shape = (orig_h, orig_w)
-    return _resize_to_edge(_to_bgr_u8(decoded), target_edge), oriented_shape, exif_orient
-
-
-def _flip_to_exif_orientation(flip: int) -> int:
-    """Convert LibRaw ``sizes.flip`` value to EXIF orientation code."""
-    return {0: 1, 3: 3, 5: 8, 6: 6}.get(int(flip), 1)
-
-
-def _decode_raw_proxy(path: str, target_edge: int) -> tuple[np.ndarray, tuple[int, int]]:
-    """Extract fast embedded RAW thumbnail (never full-demosaicing when avoidable)."""
-    import rawpy
-
-    with rawpy.RawPy() as raw:
-        raw.open_file(path)
-        raw_h = int(raw.sizes.iheight or raw.sizes.height)
-        raw_w = int(raw.sizes.iwidth or raw.sizes.width)
-        flip = int(getattr(raw.sizes, "flip", 0) or 0)
-        full_shape = (raw_h, raw_w)
-        try:
-            thumb = raw.extract_thumb()
-        except Exception:
-            thumb = None
-
-        if thumb is not None and thumb.format == rawpy.ThumbFormat.JPEG and thumb.data:
-            img, _thumb_shape, thumb_orient = _decode_jpeg_bytes_reduced(thumb.data, target_edge)
-            # If the thumbnail did not carry its own EXIF rotation but the RAW
-            # sensor declares a 90/270 rotation matching a different aspect ratio,
-            # orient it to match the full developed frame.
-            if thumb_orient == 1 and flip in (3, 5, 6):
-                want_portrait = raw_h > raw_w
-                got_portrait = img.shape[0] > img.shape[1]
-                if (flip in (5, 6) and want_portrait != got_portrait) or flip == 3:
-                    img = _apply_exif_orientation(img, _flip_to_exif_orientation(flip))
-            return img, full_shape
-
-        if thumb is not None and thumb.format == rawpy.ThumbFormat.BITMAP:
-            arr = np.asarray(thumb.data)
-            if arr.ndim == 3 and arr.shape[2] >= 3:
-                bgr = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR)
-            else:
-                bgr = _to_bgr_u8(arr)
-            if flip in (3, 5, 6):
-                want_portrait = raw_h > raw_w
-                got_portrait = bgr.shape[0] > bgr.shape[1]
-                if (flip in (5, 6) and want_portrait != got_portrait) or flip == 3:
-                    bgr = _apply_exif_orientation(bgr, _flip_to_exif_orientation(flip))
-            return _resize_to_edge(_to_bgr_u8(bgr), target_edge), full_shape
-
-        # Last-resort fallback: half-size fast demosaic when a RAW file has no thumbnail.
-        rgb = raw.postprocess(
-            half_size=True,
-            use_camera_wb=True,
-            output_bps=8,
-            no_auto_bright=False,
-        )
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        return _resize_to_edge(_to_bgr_u8(bgr), target_edge), full_shape
-
-
-def _decode_tiff_proxy(path: str, target_edge: int, page_index: int = 0) -> tuple[np.ndarray, tuple[int, int]]:
-    """Load a reduced pyramid level or downscaled TIFF page cleanly."""
-    try:
-        import tifffile
-
-        with tifffile.TiffFile(path) as tif:
-            pages = tif.pages
-            base_page = pages[page_index] if 0 <= page_index < len(pages) else pages[0]
-            full_shape = (int(base_page.imagelength), int(base_page.imagewidth))
-            # Check sub-IFDs for a reduced pyramid level >= target_edge.
-            best_page = base_page
-            subifds = getattr(base_page, "subifds", None) or ()
-            candidates = [
-                sub
-                for sub in subifds
-                if max(int(sub.imagelength), int(sub.imagewidth)) >= target_edge
-            ]
-            if candidates:
-                best_page = min(candidates, key=lambda p: int(p.imagelength) * int(p.imagewidth))
-            arr = best_page.asarray()
-            if arr.ndim == 3 and arr.shape[2] >= 3:
-                arr = arr[:, :, :3][:, :, ::-1]  # RGB -> BGR
-            return _resize_to_edge(_to_bgr_u8(arr), target_edge), full_shape
-    except Exception:
-        pass
-
-    with open(path, "rb") as fh:
-        data = fh.read()
-    arr = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if arr is None:
-        with Image.open(BytesIO(data)) as pil_img:
-            full_shape = (pil_img.size[1], pil_img.size[0])
-            pil_img.thumbnail((target_edge, target_edge), Image.Resampling.BILINEAR)
-            arr = cv2.cvtColor(np.asarray(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
-            return _resize_to_edge(_to_bgr_u8(arr), target_edge), full_shape
-    return _resize_to_edge(_to_bgr_u8(arr), target_edge), (arr.shape[0], arr.shape[1])
-
-
-def _decode_path_proxy(
-    path: str,
-    target_edge: int,
-    *,
-    page_index: int = 0,
-    orientation: int | None = None,
-) -> tuple[np.ndarray, tuple[int, int]]:
-    """Fast proxy loader from a file path (Unicode-safe on Windows)."""
-    ext = os.path.splitext(path)[1].lower()
-    if ext in (".jpg", ".jpeg", ".jpe"):
-        with open(path, "rb") as fh:
-            data = fh.read()
-        img, full_shape, _ = _decode_jpeg_bytes_reduced(data, target_edge)
-        return img, full_shape
-
-    from core.image_loader import is_raw_source
-
-    if is_raw_source(path):
-        return _decode_raw_proxy(path, target_edge)
-
-    if ext in (".tif", ".tiff"):
-        return _decode_tiff_proxy(path, target_edge, page_index=page_index)
-
-    with open(path, "rb") as fh:
-        data = fh.read()
-    arr = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if arr is None:
-        with Image.open(BytesIO(data)) as pil_img:
-            full_shape = (pil_img.size[1], pil_img.size[0])
-            pil_img.thumbnail((target_edge, target_edge), Image.Resampling.BILINEAR)
-            arr = cv2.cvtColor(np.asarray(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
-            if orientation and orientation != 1:
-                arr = _apply_exif_orientation(arr, orientation)
-            return _resize_to_edge(_to_bgr_u8(arr), target_edge), full_shape
-    return _resize_to_edge(_to_bgr_u8(arr), target_edge), (arr.shape[0], arr.shape[1])
-
-
 def _unwrap_source_descriptor(frame: Any) -> Any:
     """Peel ProcessedFrame wrappers to find an underlying SourceFrame if present."""
     from core.source_frames import ProcessedFrame, SourceFrame
@@ -616,55 +394,48 @@ def _load_single_proxy(
     *,
     cancel_check: Callable[[], bool] | None = None,
     unwrap_processed: bool = False,
+    decode_lock: Any = None,
 ) -> tuple[np.ndarray, tuple[int, int]]:
     """Acquire a compact uint8 BGR proxy and full-resolution (H, W) shape for one source."""
     _check_cancel(cancel_check)
-    from core.source_frames import PreviewPixels, ProcessedFrame, SourceFrame, resolve_frame
+    from contextlib import nullcontext
+    from core.source_frames import (PreviewPixels, ProcessedFrame, SourceFrame, ensure_display_preview,
+                                    resolve_frame, scan_source, source_tiff_workers,
+                                    without_source_cache_growth)
 
     if unwrap_processed and isinstance(item, ProcessedFrame):
         item = _unwrap_source_descriptor(item)
 
-    if isinstance(item, (str, os.PathLike)):
-        return _decode_path_proxy(os.fspath(item), target_edge)
+    def compact(image):
+        # Downscale native 16-bit pixels before converting them, avoiding a
+        # full-size uint8 copy in addition to the decoded original.
+        if image.dtype in (np.uint8, np.uint16):
+            return _to_bgr_u8(_resize_to_edge(image, target_edge))
+        return _resize_to_edge(_to_bgr_u8(image), target_edge)
 
     if isinstance(item, np.ndarray):
-        full_shape = (int(item.shape[0]), int(item.shape[1]))
-        return _resize_to_edge(_to_bgr_u8(item), target_edge), full_shape
+        return compact(item), item.shape[:2]
 
-    if isinstance(item, SourceFrame):
-        full_shape = (int(item.shape[0]), int(item.shape[1]))
-        # Reuse existing preview whenever it is available and already >= target_edge
-        # (or already at native source resolution).
-        if item.preview is not None and item.preview_is_available:
-            preview = item.preview.get() if isinstance(item.preview, PreviewPixels) else item.preview
-            if preview is not None and preview.size > 0:
-                ph, pw = preview.shape[:2]
-                if max(ph, pw) >= min(target_edge, max(full_shape)):
-                    arr = preview
-                    if item.linear_metadata is not None and not item.preview_is_display:
-                        from utils.linear_dng import develop_linear
+    if isinstance(item, SourceFrame) and item.preview is not None and item.preview_is_available:
+        preview = item.preview.get() if isinstance(item.preview, PreviewPixels) else item.preview
+        if item.linear_metadata is not None and not item.preview_is_display:
+            from utils.linear_dng import develop_linear
 
-                        arr = develop_linear(arr, item.linear_metadata)
-                    return _resize_to_edge(_to_bgr_u8(arr), target_edge), full_shape
+            preview = develop_linear(preview, item.linear_metadata)
+        return compact(preview), item.shape[:2]
 
-        img, _ = _decode_path_proxy(
-            item.path,
-            target_edge,
-            page_index=item.page,
-            orientation=item.orientation,
-        )
-        if item.transforms:
-            img = _apply_source_transforms(img, item.transforms, target_edge)
-        return _resize_to_edge(img, target_edge), full_shape
-
-    # Fallback for RetainedFrame, PreparedFrame, or opaque ProcessedFrame.
-    resolved = resolve_frame(item, should_cancel=cancel_check)
-    full_shape = (int(resolved.shape[0]), int(resolved.shape[1]))
-    return _resize_to_edge(_to_bgr_u8(resolved), target_edge), full_shape
-
-
-# Public/internal alias used by dialog on-demand unaligned proxy lookup.
-_load_proxy_frame = _load_single_proxy
+    # Native decoding (including a missing preview) runs one frame at a time.
+    with decode_lock if decode_lock is not None else nullcontext():
+        _check_cancel(cancel_check)
+        if isinstance(item, (str, os.PathLike)):
+            item = scan_source(item, page_index=0, should_cancel=cancel_check)[0]
+        if isinstance(item, SourceFrame):
+            preview = ensure_display_preview(item, should_cancel=cancel_check)
+            if item.preview_is_available:
+                return compact(preview), item.shape[:2]
+        with without_source_cache_growth(), source_tiff_workers(1):
+            resolved = resolve_frame(item, should_cancel=cancel_check)
+        return compact(resolved), resolved.shape[:2]
 
 
 def _as_matrix_3x3(mat: Any) -> np.ndarray:
@@ -925,7 +696,7 @@ def _estimate_adjacent_pair(
 
 
 def _estimate_proxy_alignment(
-    proxy_bgr: list[np.ndarray],
+    proxy_bgr: np.ndarray,
     align_method: str,
     *,
     workers: int,
@@ -948,7 +719,7 @@ def _estimate_proxy_alignment(
     def _prep_est(img: np.ndarray) -> np.ndarray:
         _check_cancel(cancel_check)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        if est_scale < 1.0:
+        if gray.shape != (est_h, est_w):
             gray = cv2.resize(gray, (est_w, est_h), interpolation=cv2.INTER_AREA)
         f32 = gray.astype(np.float32) * np.float32(1.0 / 255.0)
         return cv2.GaussianBlur(f32, (0, 0), 1.0)
@@ -1435,14 +1206,28 @@ class LivePreviewSession:
         self._c_weight_levels: list[np.ndarray] | None = None  # [0..L-1] uint8 [N, H_l, W_l]
         self._c_level_shapes: list[tuple[int, int]] | None = None
 
+        from core.registration import RegistrationCancelled
+        from core.resource_policy import frame_ram_budget, heavy_job, probe_memory
+
         try:
-            self._prepare(
-                sources=sources,
-                cached_transforms=cached_transforms,
-                aligned_frames=aligned_frames,
-                cancel_check=cancel_check,
-                progress_cb=progress_cb,
-            )
+            _check_cancel(cancel_check)
+
+            with heavy_job(cancel_check):
+                snapshot = probe_memory()
+                self._max_cache_bytes = min(self._max_cache_bytes, frame_ram_budget(snapshot))
+                self._prepare(
+                    sources=sources,
+                    cached_transforms=cached_transforms,
+                    aligned_frames=aligned_frames,
+                    cancel_check=cancel_check,
+                    progress_cb=progress_cb,
+                    snapshot=snapshot,
+                )
+        except (RegistrationCancelled, InterruptedError) as exc:
+            self.close()
+            if cancel_check is not None and cancel_check():
+                raise LivePreviewCancelled("Live preview operation cancelled") from exc
+            raise
         except BaseException:
             self.close()
             raise
@@ -1513,7 +1298,8 @@ class LivePreviewSession:
                         seen.add(aid)
                         total += int(arr.nbytes)
 
-            for arr in (self._proxy_bgr, self._draft_bgr, self._b_gray_half, self._b_detail_half):
+            for arr in (self._proxy_bgr, self._draft_bgr, self._pix_indices,
+                        self._b_gray_half, self._b_detail_half):
                 _add(arr)
             if self._a_burt_levels is not None:
                 for a in self._a_burt_levels:
@@ -1526,12 +1312,11 @@ class LivePreviewSession:
             if self._c_weight_levels is not None:
                 for a in self._c_weight_levels:
                     _add(a)
-            for entry in self._b_detail_top2_cache.values():
-                for arr in entry:
-                    _add(arr)
-            for entry in self._b_activity_cache.values():
-                for arr in entry:
-                    _add(arr)
+            for cache in (self._b_detail_top2_cache, self._b_activity_cache,
+                          self._b_draft_activity_cache):
+                for entry in cache.values():
+                    for arr in entry:
+                        _add(arr)
             for arr in self._b_smooth_cache.values():
                 _add(arr)
             return total
@@ -1582,6 +1367,13 @@ class LivePreviewSession:
         if evicted:
             gc.collect()
 
+    def _trim_render_caches(self, method: str) -> None:
+        self._enforce_memory_budget(method, 0)
+        for cache in (self._a_bg_mean_cache, self._b_smooth_cache, self._b_activity_cache,
+                      self._b_draft_activity_cache, self._b_detail_top2_cache):
+            while cache and self.approx_memory_bytes > self._max_cache_bytes:
+                cache.popitem(last=False)
+
     def _ensure_draft_bgr(self, cancel_check: Callable[[], bool] | None) -> np.ndarray:
         """Return compact 0.5x aligned uint8 BGR stack (reuses OpenFocus C L1 when warm)."""
         if self._draft_bgr is not None:
@@ -1619,13 +1411,12 @@ class LivePreviewSession:
 
     def get_source_frame(self, index: int) -> np.ndarray:
         """Return aligned uint8 BGR proxy slice at ``index`` in < 1 ms."""
-        with self._lock:
-            self._ensure_open()
-            assert self._proxy_bgr is not None
-            n = self._proxy_bgr.shape[0]
-            if index < 0 or index >= n:
-                raise IndexError(f"Source frame index {index} out of range [0, {n - 1}]")
-            return self._proxy_bgr[index]
+        proxy = self._proxy_bgr
+        if proxy is None:
+            raise RuntimeError("LivePreviewSession has been closed")
+        if not 0 <= index < len(proxy):
+            raise IndexError(f"Source frame index {index} out of range [0, {len(proxy) - 1}]")
+        return proxy[index]
 
     def get_source_frame_rgb(self, index: int) -> np.ndarray:
         """Return aligned uint8 RGB proxy slice at ``index``."""
@@ -1680,6 +1471,7 @@ class LivePreviewSession:
         aligned_frames: Sequence[Any] | None,
         cancel_check: Callable[[], bool] | None,
         progress_cb: Callable[[int, int, str], None] | None,
+        snapshot,
     ) -> None:
         n = len(sources)
         _check_cancel(cancel_check)
@@ -1701,41 +1493,61 @@ class LivePreviewSession:
         load_items = aligned_frames if use_already_aligned_pixels else sources
         unwrap_processed = (cached_transforms is not None or extracted is not None)
 
-        # 1. Parallel compact proxy acquisition (never full-decode when avoidable).
-        loaded: list[np.ndarray | None] = [None] * n
-        full_shapes: list[tuple[int, int] | None] = [None] * n
+        from core.resource_policy import require_memory
+        from core.source_frames import scan_source
 
-        def _load_one(idx: int) -> tuple[int, np.ndarray, tuple[int, int]]:
-            img, shape_hw = _load_single_proxy(
-                load_items[idx],
-                self._target_edge,
-                cancel_check=cancel_check,
-                unwrap_processed=unwrap_processed,
-            )
-            return idx, img, shape_hw
+        first = load_items[0]
+        if isinstance(first, (str, os.PathLike)):
+            first = scan_source(first, header_only=True, page_index=0, should_cancel=cancel_check)[0]
+        if unwrap_processed:
+            first = _unwrap_source_descriptor(first)
+        height, width = first.shape[:2]
+        max_edge = max(height, width)
+        edge = min(self._target_edge, max_edge)
+        # Two color stacks during warping or color + float32 gray during
+        # alignment, plus pixel offsets and the largest retained method cache.
+        bytes_per_pixel = 7 * n + 4
+        pixels = self._max_cache_bytes // bytes_per_pixel
+        scale = min(edge / max_edge, math.sqrt(pixels / (height * width)))
+        edge = min(edge, max(1, int(max_edge * scale)))
+        min_edge = min(32, self._target_edge, max_edge)
+        edge = max(edge, min_edge)
+        while True:
+            base_h = max(1, round(height * edge / max_edge))
+            base_w = max(1, round(width * edge / max_edge))
+            working_bytes = base_h * base_w * bytes_per_pixel
+            if working_bytes <= self._max_cache_bytes or edge == min_edge:
+                break
+            edge -= 1
+        require_memory(working_bytes, snapshot=snapshot, user_limit=self._max_cache_bytes)
 
-        done = 0
+        # Fill the final-sized proxy stack directly instead of retaining every
+        # decoded proxy and then stacking all of them into a second buffer.
+        decode_lock = threading.Lock()
+        first_proxy, self._source_shape = _load_single_proxy(first, edge, cancel_check=cancel_check)
+        if progress_cb is not None:
+            progress_cb(1, n, "load")
+        base_h, base_w = first_proxy.shape[:2]
+        require_memory(base_h * base_w * bytes_per_pixel, snapshot=snapshot,
+                       user_limit=self._max_cache_bytes)
+        proxy_stack = np.empty((n, base_h, base_w, 3), dtype=np.uint8)
+        proxy_stack[0] = first_proxy
+        del first_proxy
+
+        def _load_one(idx: int) -> None:
+            img, _ = _load_single_proxy(
+                load_items[idx], edge, cancel_check=cancel_check, unwrap_processed=unwrap_processed,
+                decode_lock=decode_lock)
+            if img.shape[:2] == (base_h, base_w):
+                proxy_stack[idx] = img
+            else:
+                cv2.resize(img, (base_w, base_h), dst=proxy_stack[idx], interpolation=cv2.INTER_AREA)
+
         with ThreadPoolExecutor(max_workers=self._io_workers, thread_name_prefix="live-load") as io_pool:
-            for idx, img, shape_hw in io_pool.map(_load_one, range(n)):
-                loaded[idx] = img
-                full_shapes[idx] = shape_hw
-                done += 1
+            for done, _ in enumerate(io_pool.map(_load_one, range(1, n)), start=2):
                 if progress_cb is not None and (done == n or done % 2 == 0 or n <= 16):
                     progress_cb(done, n, "load")
-
         _check_cancel(cancel_check)
-        assert loaded[0] is not None and full_shapes[0] is not None
-        self._source_shape = full_shapes[0]
-        base_h, base_w = loaded[0].shape[:2]
-
-        # Enforce uniform proxy dimensions across the stack.
-        proxy_list: list[np.ndarray] = []
-        for img in loaded:
-            assert img is not None
-            if img.shape[:2] != (base_h, base_w):
-                img = np.ascontiguousarray(cv2.resize(img, (base_w, base_h), interpolation=cv2.INTER_AREA))
-            proxy_list.append(img)
-        del loaded
 
         # 2. One-time proxy alignment (reuse cached transforms or align at proxy resolution).
         normalized_cached = _normalize_cached_transforms(
@@ -1746,50 +1558,46 @@ class LivePreviewSession:
 
         if use_already_aligned_pixels:
             self._used_cached_alignment = True
-            aligned_stack = np.stack(proxy_list, axis=0)
-            del proxy_list
+            aligned_stack = proxy_stack
         elif normalized_cached is not None:
             self._used_cached_alignment = True
             aligned_stack = self._apply_cached_transforms(
-                proxy_list,
+                proxy_stack,
                 normalized_cached,
                 cancel_check=cancel_check,
                 progress_cb=progress_cb,
             )
-            del proxy_list
         elif self._align_method == "none":
             self._used_cached_alignment = False
-            aligned_stack = np.stack(proxy_list, axis=0)
-            del proxy_list
+            aligned_stack = proxy_stack
         else:
             self._used_cached_alignment = False
             matrices = _estimate_proxy_alignment(
-                proxy_list,
+                proxy_stack,
                 self._align_method,
                 workers=self._compute_workers,
                 cancel_check=cancel_check,
                 progress_cb=progress_cb,
             )
             aligned_stack = self._warp_proxy_stack(
-                proxy_list,
+                proxy_stack,
                 matrices,
                 dst_size=None,
                 pre_cropped=False,
                 cancel_check=cancel_check,
                 progress_cb=progress_cb,
             )
-            del proxy_list
 
+        del proxy_stack
         _check_cancel(cancel_check)
-        self._proxy_bgr = np.ascontiguousarray(aligned_stack, dtype=np.uint8)
-        del aligned_stack
+        self._proxy_bgr = aligned_stack
 
         _n_f, h_f, w_f, _ = self._proxy_bgr.shape
         self._pix_indices = np.arange(h_f * w_f, dtype=np.int32)
 
     def _apply_cached_transforms(
         self,
-        proxy_list: list[np.ndarray],
+        proxy_list: np.ndarray,
         cached: _NormalizedTransforms,
         *,
         cancel_check: Callable[[], bool] | None,
@@ -1837,7 +1645,7 @@ class LivePreviewSession:
 
     def _warp_proxy_stack(
         self,
-        proxy_list: list[np.ndarray],
+        proxy_list: np.ndarray,
         matrices: Sequence[np.ndarray],
         *,
         dst_size: tuple[int, int] | None,
@@ -1863,6 +1671,11 @@ class LivePreviewSession:
             else:
                 final_mats = list(matrices)
 
+        from core.resource_policy import require_memory
+
+        out_pixels = out_h * out_w
+        required = max((7 * n + 4) * out_pixels, proxy_list.nbytes + n * out_pixels * 3)
+        require_memory(required, user_limit=self._max_cache_bytes)
         out = np.empty((n, out_h, out_w, 3), dtype=np.uint8)
         eye3 = np.eye(3, dtype=np.float64)
 
@@ -1965,6 +1778,7 @@ class LivePreviewSession:
             else:
                 raise ValueError(f"Unsupported live preview method: {req.method!r}")
 
+            self._trim_render_caches(req.method)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return LivePreviewResult(
                 image_bgr=img_bgr,

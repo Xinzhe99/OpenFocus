@@ -117,7 +117,6 @@ class RenderQueueItem:
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
     elapsed_seconds: float = 0.0
-    result_index: Optional[int] = None
     result_name: str = ""
     error_message: str = ""
     result_output_id: str = ""
@@ -125,6 +124,7 @@ class RenderQueueItem:
     progress_text: str = ""
     frame_count: int = 0
     source_content_revision: Optional[int] = None
+    source_frame_ids: tuple[int, ...] = ()
 
     def snapshot_copy(self) -> "RenderQueueItem":
         """Normalize mutable fields so later UI edits cannot mutate this job."""
@@ -158,7 +158,6 @@ class RenderQueueItem:
             started_at=None,
             finished_at=None,
             elapsed_seconds=0.0,
-            result_index=None,
             result_name="",
             error_message="",
             result_output_id="",
@@ -166,6 +165,7 @@ class RenderQueueItem:
             progress_text="",
             frame_count=frame_count,
             source_content_revision=self.source_content_revision,
+            source_frame_ids=tuple(self.source_frame_ids),
         )
 
 
@@ -368,12 +368,11 @@ class RenderQueueManager(QObject):
         self,
         job_id: str,
         *,
-        result_index: Optional[int] = None,
         result_name: str = "",
         result_output_id: str = "",
     ) -> None:
         item = self._find(job_id)
-        if item is None:
+        if item is None or item.status != STATUS_RUNNING:
             return
         now = time.time()
         item.status = STATUS_COMPLETED
@@ -381,7 +380,6 @@ class RenderQueueManager(QObject):
         item.finished_at = now
         if item.started_at is not None:
             item.elapsed_seconds = max(0.0, now - item.started_at)
-        item.result_index = result_index
         item.result_name = str(result_name or "")
         item.result_output_id = str(result_output_id or "")
         item.error_message = ""
@@ -393,7 +391,7 @@ class RenderQueueManager(QObject):
 
     def notify_job_failed(self, job_id: str, error_message: str) -> None:
         item = self._find(job_id)
-        if item is None:
+        if item is None or item.status != STATUS_RUNNING:
             return
         now = time.time()
         item.status = STATUS_FAILED
@@ -409,7 +407,7 @@ class RenderQueueManager(QObject):
 
     def notify_job_cancelled(self, job_id: str) -> None:
         item = self._find(job_id)
-        if item is None:
+        if item is None or item.status != STATUS_RUNNING:
             return
         now = time.time()
         item.status = STATUS_CANCELLED
@@ -482,6 +480,8 @@ class RenderQueueManager(QObject):
                 ran_any = True
                 self.job_started.emit(item.job_id)
                 self.queue_changed.emit()
+                if self._active_job_id != item.job_id:
+                    continue
                 try:
                     outcome = self._runner(item)
                 except Exception as exc:
@@ -489,7 +489,7 @@ class RenderQueueManager(QObject):
                         self.notify_job_failed(item.job_id, str(exc))
                     continue
 
-                if outcome == "busy":
+                if outcome in ("busy", "loading"):
                     # Pipeline became busy right before launch: keep job queued.
                     if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:
                         item.status = STATUS_QUEUED
@@ -497,11 +497,14 @@ class RenderQueueManager(QObject):
                         self._active_job_id = None
                         self.queue_changed.emit()
                     break
-                if outcome in (None, True, "started", "preflight", "loading"):
+                if outcome in (None, True, "started", "preflight"):
                     # Async runner is active, OR sync runner already called
                     # notify_job_completed/failed/cancelled during _runner(item).
                     if self._active_job_id is not None:
                         break
+                    continue
+                if outcome == "cancelled":
+                    self.notify_job_cancelled(item.job_id)
                     continue
                 # Any other string/False return represents an immediate start failure.
                 if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:

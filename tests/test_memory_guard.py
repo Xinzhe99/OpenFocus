@@ -300,6 +300,22 @@ def test_graduated_methods_run_full_frame_on_45mp_within_budget_and_tile_when_co
         assert decide(frames, mff._DEFAULT_TILE_THRESHOLD, height=5464, width=8192)
 
 
+@pytest.mark.parametrize('method', ['guided_filter', 'gfgfgf', 'dct'])
+def test_default_spatial_fusion_shrinks_tiles_to_the_budget(monkeypatch, method):
+    from core import multi_focus_fusion as mff, resource_policy
+
+    frames = [np.full((192, 256, 3), 80, np.uint8)] * 2
+    monkeypatch.setattr(mff, 'memory_budget_bytes', lambda: 500_000)
+    options = dict(algorithm=method, use_gpu=False, exposure_match=False, tile_block_size=192)
+    automatic = mff.MultiFocusFusion(**options)
+    np.testing.assert_array_equal(automatic.fuse(frames, thread_count=1), frames[0])
+    block, _, count = automatic._tile_grid
+    assert 64 <= block < 192
+    assert count > 1
+    with pytest.raises(resource_policy.ResourceLimitError):
+        mff.MultiFocusFusion(**options, tile_enabled=False).fuse(frames, thread_count=1)
+
+
 def test_neural_tile_decision_accounts_for_resized_stack_footprint():
     from core.algorithm_adapters import neural_needs_tiles
     frames = [np.zeros((32, 32, 3), np.uint8) for _ in range(5)]

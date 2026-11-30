@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import numpy as np
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QEvent,
     QPoint,
@@ -84,9 +85,14 @@ _METHOD_SHORT_NAMES: dict[str, str] = {
     "openfocus_c": "OpenFocus - C",
 }
 
-# Keep any worker thread alive at module scope if native code takes longer than
-# our shutdown timeout, preventing Qt from aborting on QThread destruction.
+# A closed dialog may still have a worker returning from a native decode.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
+
+
+def _release_orphan_preview_worker(worker: QThread) -> None:
+    if worker in _ORPHAN_PREVIEW_WORKERS:
+        _ORPHAN_PREVIEW_WORKERS.remove(worker)
+        worker.deleteLater()
 
 
 def _qcolor_with_alpha(hex_or_css: str, alpha: int) -> QColor:
@@ -993,6 +999,7 @@ class _LivePreviewWorker(QThread):
     prepareReady = pyqtSignal(int, int, int)     # (gen, width, height)
     frameReady = pyqtSignal(int, object, object, float, int, int, str, bool)
     # (request_id, bgr_image, depth_histogram, elapsed_ms, width, height, method, is_draft)
+    sourceReady = pyqtSignal(int, int, object)  # (generation, source index, unaligned frame)
     failed = pyqtSignal(str)
 
     def __init__(
@@ -1008,6 +1015,7 @@ class _LivePreviewWorker(QThread):
         self._cancel_prepare = threading.Event()
         self._cancel_render = threading.Event()
         self._pending_prepare: Optional[tuple[int, str]] = None
+        self._pending_source = None
         self._pending_render: Optional[tuple[int, str, dict, Optional[tuple[int, int]], bool]] = None
         self._session_lock = threading.Lock()
         self._session: Any = None
@@ -1018,6 +1026,8 @@ class _LivePreviewWorker(QThread):
         with self._cond:
             self._active_gen = gen
             self._pending_prepare = (gen, size_key)
+            self._pending_source = None
+            self._pending_render = None
             self._cancel_prepare.set()
             self._cancel_render.set()
             self._cond.notify_all()
@@ -1042,6 +1052,11 @@ class _LivePreviewWorker(QThread):
             )
             self._cond.notify_all()
 
+    def request_source(self, generation: int, index: int, frame: Any, edge: int) -> None:
+        with self._cond:
+            self._pending_source = (generation, index, frame, edge)
+            self._cond.notify_all()
+
     def get_source_frame(self, index: int, *, aligned: bool = True) -> Optional[np.ndarray]:
         with self._session_lock:
             session = self._session
@@ -1058,6 +1073,7 @@ class _LivePreviewWorker(QThread):
             self._stop_flag = True
             self._pending_prepare = None
             self._pending_render = None
+            self._pending_source = None
             self._cancel_prepare.set()
             self._cancel_render.set()
             self._cond.notify_all()
@@ -1089,16 +1105,21 @@ class _LivePreviewWorker(QThread):
                     while (
                         not self._stop_flag
                         and self._pending_prepare is None
+                        and self._pending_source is None
                         and self._pending_render is None
                     ):
                         self._cond.wait()
                     if self._stop_flag:
                         break
                     prep = self._pending_prepare
+                    source_req = None
                     if prep is not None:
                         self._pending_prepare = None
                         self._cancel_prepare.clear()
                         self._cancel_render.clear()
+                    elif self._pending_source is not None:
+                        source_req = self._pending_source
+                        self._pending_source = None
                     else:
                         render_req = self._pending_render
                         self._pending_render = None
@@ -1107,6 +1128,8 @@ class _LivePreviewWorker(QThread):
                 if prep is not None:
                     gen, size_key = prep
                     self._run_prepare(gen, size_key)
+                elif source_req is not None:
+                    self._run_source(*source_req)
                 else:
                     self._run_render(*render_req)
         finally:
@@ -1160,6 +1183,22 @@ class _LivePreviewWorker(QThread):
                 msg = str(exc)
                 if "cancel" not in msg.lower():
                     self.failed.emit(msg)
+
+    def _run_source(self, generation: int, index: int, frame: Any, edge: int) -> None:
+        from core.live_preview import _load_single_proxy
+        from core.resource_policy import heavy_job
+
+        def cancelled():
+            return (self._stop_flag or self._active_gen != generation
+                    or self._pending_source is not None)
+
+        try:
+            with heavy_job(cancelled):
+                proxy, _ = _load_single_proxy(frame, edge, cancel_check=cancelled)
+        except Exception:
+            proxy = None
+        if not cancelled():
+            self.sourceReady.emit(generation, index, proxy)
 
     def _run_render(
         self,
@@ -1339,7 +1378,7 @@ class LivePreviewDialog(QDialog):
         self._registration_params = dict(registration_params or {})
         self._cached_transforms = list(cached_transforms) if cached_transforms is not None else None
         self._aligned_frames = list(aligned_frames) if aligned_frames is not None else None
-        self._unaligned_cache: tuple[Optional[tuple[str, int]], Optional[np.ndarray]] = (None, None)
+        self._unaligned_cache: tuple[Optional[tuple[int, int]], Optional[np.ndarray]] = (None, None)
         self._theme = theme or getattr(window_main, "ui_theme", None) or CURRENT_THEME
         self._custom_session_factory = session_factory
 
@@ -1403,8 +1442,10 @@ class LivePreviewDialog(QDialog):
         # Persistent single worker thread.
         self._worker = _LivePreviewWorker(self._create_session, parent=self)
         self._worker.prepareProgress.connect(self._on_prepare_progress)
+        self._worker.finished.connect(lambda w=self._worker: _release_orphan_preview_worker(w))
         self._worker.prepareReady.connect(self._on_prepare_ready)
         self._worker.frameReady.connect(self._on_frame_ready)
+        self._worker.sourceReady.connect(self._on_unaligned_source_ready)
         self._worker.failed.connect(self._on_worker_failed)
         self._worker.start()
 
@@ -1981,6 +2022,7 @@ class LivePreviewDialog(QDialog):
         self._preview_size = size_key
         self._session_ready = False
         self._prepare_gen += 1
+        self._unaligned_cache = (None, None)
         self.progress_bar.setRange(0, max(1, self._frame_count))
         self.progress_bar.setValue(0)
         self.lbl_loading.setText(
@@ -2125,20 +2167,25 @@ class LivePreviewDialog(QDialog):
             self._submit_render(draft=False)
 
     def _unaligned_source_frame(self, index: int) -> Optional[np.ndarray]:
-        """Decode/downscale one unaligned proxy frame on demand without extra stack RAM."""
-        if not 0 <= index < len(self._images):
-            return None
-        cache_key = (self._preview_size, index)
-        if self._unaligned_cache[0] == cache_key and self._unaligned_cache[1] is not None:
-            return self._unaligned_cache[1]
-        try:
-            from core.live_preview import PREVIEW_SIZES, _load_single_proxy
-            target_edge = PREVIEW_SIZES.get(self._preview_size, 720)
-            frame, _shape = _load_single_proxy(self._images[index], target_edge)
-            self._unaligned_cache = (cache_key, frame)
-            return frame
-        except Exception:
-            return None
+        """Request one unaligned proxy without blocking source browsing."""
+        cache_key = (self._prepare_gen, index)
+        if self._unaligned_cache[0] != cache_key:
+            self._unaligned_cache = (cache_key, None)
+            edge = max(self._proxy_logical_size)
+            self._worker.request_source(self._prepare_gen, index, self._images[index], edge)
+        return self._unaligned_cache[1]
+
+    def _on_unaligned_source_ready(self, generation: int, index: int, frame) -> None:
+        cache_key = (generation, index)
+        if self._closing or not self._session_ready or self._unaligned_cache[0] != cache_key:
+            return
+        self._unaligned_cache = (cache_key, frame)
+        if frame is None or self._show_aligned_source or index != self._browse_index:
+            return
+        if self._split_compare and not self._peeking_source:
+            self._refresh_split_source_pixmap()
+        elif self._view_mode == 'source' or self._peeking_source:
+            self._show_source_slice(index, temporary_peek=self._peeking_source)
 
     def _get_source_pixmap(self, index: int) -> Optional[QPixmap]:
         if not self._session_ready or self._frame_count == 0:
@@ -2420,14 +2467,14 @@ class LivePreviewDialog(QDialog):
         if hasattr(self, "_refine_timer"):
             self._refine_timer.stop()
         worker = getattr(self, "_worker", None)
-        if worker is not None:
-            stopped = worker.stop_and_close(timeout_ms=2500)
+        if worker is not None and not sip.isdeleted(worker):
+            stopped = worker.stop_and_close(timeout_ms=0)
             if not stopped and worker.isRunning():
-                worker.setParent(None)
-                _ORPHAN_PREVIEW_WORKERS.add(worker)
-                worker.finished.connect(
-                    lambda w=worker: (_ORPHAN_PREVIEW_WORKERS.discard(w), w.deleteLater())
-                )
+                if worker not in _ORPHAN_PREVIEW_WORKERS:
+                    worker.setParent(None)
+                    _ORPHAN_PREVIEW_WORKERS.add(worker)
+                    if not worker.isRunning():
+                        _release_orphan_preview_worker(worker)
                 return True
         self._fused_pixmap = None
         self._images = []

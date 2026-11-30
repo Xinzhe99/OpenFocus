@@ -28,7 +28,7 @@ O OpenFocus é um aplicativo desktop profissional de fusão de imagens multifoco
 ### Principais recursos
 
 - **Fusão de imagens multifoco**: combina várias imagens com pontos de foco diferentes em uma única imagem totalmente focada
-- **Dez algoritmos de fusão**. OpenFocus A/B/C, filtro guiado, DCT, DTCWT e GFG-FGF são estáveis. StackMFF V1/V2/V3 são experimentais. Também há um modo somente alinhamento.
+- **Onze algoritmos de fusão**. OpenFocus A/B/C, filtro guiado, DCT, DTCWT e GFG-FGF são estáveis. StackMFF V4 é experimental e V1–V3 são legados. Também há um modo somente alinhamento.
 - **Registro de imagens**: alinha sequências desalinhadas com OpenFocus (rápido), ECC, homografia ou a cadeia homografia → ECC
 - **Fundo automático**: substituir um fundo empilhado irregular por um fotograma real e ver onde nenhum fotograma captou a cena com nitidez
 - **Visualização de comparação cortina**: verifica o alinhamento e compara resultados com um divisor A/B
@@ -389,7 +389,9 @@ As configurações adicionais ficam em **Configurações → Configurações ava
 
 ## 8. Métodos de fusão de imagens
 
-Um novo perfil no aplicativo desktop usa **OpenFocus B** com registro **ECC**. Os métodos de fusão estáveis são OpenFocus A, B e C, filtro guiado, GFG-FGF, DCT e DTCWT. Para usar os métodos experimentais (StackMFF V1/V2/V3) no aplicativo desktop, marque **Ativar recursos experimentais** em **Configurações → Configurações avançadas → Geral** e confirme. Na CLI, adicione `--experimental` a cada comando que use um método de fusão experimental.
+Um novo perfil no aplicativo desktop usa **OpenFocus B** com registro **ECC**. Em **Configurações → Configurações avançadas → Geral**, selecione **Ativar recursos experimentais** para StackMFF V4 e **Ativar recursos legados** para StackMFF V1/V2/V3. Na CLI, use `--experimental` para V4 e `--legacy` para V1–V3.
+
+StackMFF V4 usa inferência em fluxo e oferece mistura ponderada, seleção de um quadro por pixel e mapas de profundidade.
 
 ### Filtro guiado
 
@@ -709,9 +711,9 @@ O planejador considera núcleos físicos, afinidade e cotas de CPU, e executa um
 
 ### Aceleração por GPU
 
-Para StackMFF V1/V2/V3, instale o pacote compatível em **Configurações → Componentes de aceleração de IA**. O OpenFocus oferece TensorRT e PyTorch CUDA no Windows com NVIDIA, PyTorch CUDA no Linux com NVIDIA e PyTorch MPS no Apple Silicon. Conforme o dispositivo, pode usar DirectML, CoreML ou a CPU. Consulte os [requisitos da GPU](GPU_SUPPORT.md).
+Para StackMFF V1–V4, instale o pacote compatível em **Configurações → Componentes de aceleração de IA**. O OpenFocus oferece TensorRT e PyTorch CUDA no Windows com NVIDIA, PyTorch CUDA no Linux com NVIDIA e PyTorch MPS no Apple Silicon. Conforme o dispositivo, pode usar DirectML, CoreML ou a CPU. Consulte os [requisitos da GPU](GPU_SUPPORT.md).
 
-OpenFocus B pode acelerar o processamento de profundidade e a mesclagem de fontes em uma GPU OpenCL compatível; conforme a memória disponível, pode usar etapas GPU limitadas ou voltar à CPU. Com a aceleração por GPU ativada, OpenFocus A, OpenFocus C, Filtro guiado, GFG-FGF, DCT e DTCWT podem executar a fusão da imagem inteira em uma GPU OpenCL compatível; se faltar memória ou houver problemas com o dispositivo ou driver, voltam à CPU. A exportação do mapa de profundidade de C e o alinhamento usam CPU. Consulte [suporte a GPU](GPU_SUPPORT.md).
+OpenFocus B pode acelerar o processamento de profundidade e a mesclagem de fontes em uma GPU OpenCL compatível; conforme a memória disponível, pode usar etapas GPU limitadas ou voltar à CPU. Com a aceleração por GPU ativada, OpenFocus A, OpenFocus C, Filtro guiado, GFG-FGF, DCT e DTCWT podem executar a fusão da imagem inteira em uma GPU OpenCL compatível; se faltar memória ou houver problemas com o dispositivo ou driver, voltam à CPU. O OpenFocus C também pode calcular a profundidade em meia resolução em uma GPU OpenCL compatível. Consulte [suporte a GPU](GPU_SUPPORT.md).
 
 - Alterne em **Configurações → Aceleração por GPU**
 - Desmarcar força os métodos de fusão compatíveis na CPU — útil quando drivers de GPU dão problema
@@ -851,7 +853,7 @@ openfocus describe                      # JSON: métodos, parâmetros, capacidad
 openfocus gui [--control] [--socket NAME] [paths…]   # inicia o aplicativo desktop
 openfocus ctl <command> [flags]          # controla uma janela em execução (ver AGENT_CONTROL_SPEC.md)
 openfocus recipe create FILE --input … --output … [processing flags]
-openfocus recipe run FILE [--dry-run] [--experimental]
+openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]
 openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
@@ -867,7 +869,7 @@ python main.py --input ./stack_folder --output ./result/fused.png
 python main.py -i ./stack_folder -o ./result/fused.png -m dtcwt -a ecc -t 8
 
 # StackMFF V3 forçado na CPU com um tamanho de bloco personalizado
-python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --experimental
+python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --legacy
 
 # Lista explícita de arquivos; arquivos de vídeo também são aceitos como entrada
 python main.py -i img1.jpg img2.jpg img3.jpg -o fused.png -m gfgfgf
@@ -891,8 +893,12 @@ Por exemplo, adicione `--align openfocus --alignment-report alignment.json` a um
 | `--output-dir, -d` | Modo lote: funde cada pasta de entrada gravando `<pasta>.png` por pilha |
 | `--resume` | Ignora a pasta somente quando todos os resultados solicitados são arquivos comuns não vazios; não verifica conteúdo ou parâmetros |
 | `--config FILE` | Modo lote: substituições JSON por pasta, p. ex. `{"stackA": {"method": "dct"}}` |
-| `--method, -m` | Métodos estáveis (`openfocus_a`, `openfocus_b` por padrão, `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`) e experimentais (`stackmff`, `stackmffv2`, `stackmffv3`) |
-| `--experimental` | Permite usar métodos de fusão experimentais nesta execução, inclusive se forem escolhidos com `--config` |
+| `--method, -m` | Estáveis (`openfocus_a`, `openfocus_b`(padrão), `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`). Experimental (`stackmffv4`). Legados (`stackmff`, `stackmffv2`, `stackmffv3`). |
+| `--experimental` | Ativa os métodos experimentais. |
+| `--legacy` | Ativa os métodos legados. |
+| `--native-raw`, `--native-batch-format` | Fusão RAW no espaço linear da câmera e formato opcional de saída em lote. |
+| `--temp-dir DIR` | Pasta existente com permissão de escrita para dados temporários. |
+| `--watermark TEXT`, `--watermark-*` | Marca-d’água de texto visível e opções de estilo. |
 | `--param KEY=JSON_VALUE` | Define qualquer parâmetro de fusão; repetível e prevalece sobre opções legadas |
 | `--align, -a` | `none` (padrão), `homography`, `ecc`, `both`, `openfocus` |
 | `--align-param KEY=JSON_VALUE` | Define qualquer parâmetro de registro; repetível |
@@ -944,7 +950,7 @@ openfocus recipe run line.json
 openfocus recipe run line.json --dry-run
 ```
 
-Se a receita usar um método de fusão experimental, adicione `--experimental` a cada execução, inclusive em um teste com `--dry-run`. A receita armazena o método escolhido.
+Use `--experimental` nas receitas com StackMFF V4 e `--legacy` nas receitas com V1/V2/V3, inclusive com `--dry-run`.
 
 `recipe create --project project.ofproj --input ./stack --output ./out/fused.tif` captura as configurações de processamento de um projeto com entradas escolhidas explicitamente; as origens do projeto podem ter sido movidas. Receitas rejeitam controles transitórios como `--dry-run`, `--resume`, `--json` e `--config`, e exigem que a saída fique fora de todas as pastas de entrada (e seja diferente de uma entrada selecionada explicitamente). Uma máscara de defeitos é armazenada por caminho relativo com uma impressão digital SHA-256, então uma máscara ausente ou alterada faz a execução falhar. Edições de origem do projeto (rotação, inversão, campo plano) não podem ser capturadas; exporte primeiro a pilha corrigida.
 

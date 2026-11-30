@@ -52,6 +52,14 @@ class UpdateOffer:
     delta: Optional[DeltaOffer] = None
 
 
+@dataclass(frozen=True)
+class InstallerOffer:
+    tag: str
+    url: str
+    digest: str
+    size: int
+
+
 def platform_asset_kinds() -> Tuple[str, str]:
     from utils.release_delta import platform_key
     # The Windows x64 package also runs under Windows-on-ARM emulation.
@@ -161,10 +169,9 @@ def _mirror_asset(release: dict, kind: str) -> Optional[dict]:
     size = asset.get("size")
     if asset.get("name") != name or type(size) is not int or size <= 0:
         return None
-    digest = str(asset.get("digest") or "")
-    # Never downgrade self-update integrity when an old or incomplete mirror
-    # manifest lacks the SHA-256 supplied by the release workflow.
-    if (kind in _PACKAGE_KINDS.values() or digest) and not SHA256_DIGEST_RE.fullmatch(digest):
+    digest = asset.get("digest")
+    # Both the portable package and the installer need a published SHA-256.
+    if not isinstance(digest, str) or not SHA256_DIGEST_RE.fullmatch(digest):
         return None
     return {"name": name, "url": f"{RELEASE_DOWNLOAD_URL}/{actual_tag}/{kind}",
             "size": size, "digest": digest}
@@ -362,7 +369,8 @@ class DownloadCancelled(Exception):
 
 def download_to_file(url: str, dest_path: str,
                      on_progress: Callable[[int, int], None] = None,
-                     should_cancel: Callable[[], bool] = None) -> bool:
+                     should_cancel: Callable[[], bool] = None, *,
+                     expected_size: int = 0, expected_digest: str = "") -> bool:
     """Stream a download to dest_path on the CALLING thread (blocking).
 
     Intended to run inside a QThread. on_progress(received, total) fires
@@ -373,6 +381,8 @@ def download_to_file(url: str, dest_path: str,
     pin a thread for the whole ~350 MB just because the user quit or hit
     cancel). A cancelled download removes its .part file and raises
     DownloadCancelled, so a half file can never be promoted.
+    If release metadata is supplied, size and digest are checked before the
+    partial file is promoted to its destination.
     """
     import os
     part_path = dest_path + ".part"
@@ -382,6 +392,10 @@ def download_to_file(url: str, dest_path: str,
             raw_len = (resp.headers.get("Content-Length") or "").strip().lstrip("0")
             valid_length = len(raw_len) <= 19 and raw_len.isascii() and raw_len.isdecimal()
             total = int(raw_len) if valid_length else 0
+            if expected_size:
+                if total and total != expected_size:
+                    raise ValueError("Installer size does not match release metadata")
+                total = expected_size
             done = 0
             with open(part_path, "wb") as f:
                 while True:
@@ -390,8 +404,10 @@ def download_to_file(url: str, dest_path: str,
                     chunk = resp.read(256 * 1024)
                     if not chunk:
                         break
-                    f.write(chunk)
                     done += len(chunk)
+                    if expected_size and done > expected_size:
+                        raise ValueError("Installer size does not match release metadata")
+                    f.write(chunk)
                     if on_progress is not None:
                         try:
                             on_progress(done, total)
@@ -399,9 +415,18 @@ def download_to_file(url: str, dest_path: str,
                             pass
         # 无 Content-Length 的响应 total=0，跳过校验；否则字节数必须吻合，
         # 代理/杀软截断会"干净地"提前 EOF，晋升半截 zip 只会在解压时白费
+        if expected_size and done != expected_size:
+            raise ValueError("Installer size does not match release metadata")
         if total and done != total:
             raise RuntimeError(
                 f"download truncated: {done} of {total} bytes")
+        if expected_digest:
+            try:
+                verified = verify_file_digest(part_path, expected_digest, should_cancel)
+            except DownloadCancelled as exc:
+                raise DownloadCancelled("download cancelled") from exc
+            if verified is not True:
+                raise ValueError("Installer SHA-256 does not match release metadata")
         if should_cancel is not None and should_cancel():
             raise DownloadCancelled("download cancelled")
         os.replace(part_path, dest_path)
@@ -450,6 +475,16 @@ def verify_file_digest(path: str, digest: str,
     return h.hexdigest() == expected
 
 
+def download_verified_installer(url: str, dest_path: str, *, digest: str, size: int,
+                                on_progress=None, should_cancel=None) -> None:
+    """Publish the installer only after both release integrity checks pass."""
+    if (type(size) is not int or size <= 0 or not isinstance(digest, str)
+            or not SHA256_DIGEST_RE.fullmatch(digest)):
+        raise ValueError("Installer verification metadata is missing or invalid")
+    download_to_file(url, dest_path, on_progress, should_cancel,
+                     expected_size=size, expected_digest=digest)
+
+
 def download_async(url: str, dest_path: str,
                    on_progress: Callable[[int, int], None],
                    on_done: Callable[[bool, str], None]) -> None:
@@ -484,7 +519,7 @@ def check_async(current_version: str, on_result: Callable[..., None], quiet: boo
 
     For an update the callback also receives the mirror package and installer
     URLs, the package SHA-256 digest, and language-neutral release-note entries.
-    With with_offer=True it receives an additional immutable download offer.
+    With with_offer=True it also receives the immutable package and installer offers.
     """
 
     def worker():
@@ -502,7 +537,8 @@ def check_async(current_version: str, on_result: Callable[..., None], quiet: boo
                 if with_offer:
                     offer = UpdateOffer(tag, zip_url, zip_digest, portable_zip.get("size", 0),
                                         portable_zip.get("delta")) if portable_zip else None
-                    on_result(*args, offer)
+                    installer = InstallerOffer(tag, setup_url, asset["digest"], asset["size"]) if asset else None
+                    on_result(*args, offer, installer)
                 else:
                     on_result(*args)
             elif not quiet:

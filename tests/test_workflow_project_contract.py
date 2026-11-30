@@ -475,7 +475,8 @@ def test_worker_reference_survives_result_until_thread_finishes(qapp):
     assert not manager._retiring_workers
 
 
-def test_sensor_cleanup_project_roundtrip_and_changed_mask_rejected(tmp_path):
+@pytest.mark.parametrize("denoise", [False, True])
+def test_sensor_cleanup_project_roundtrip_and_changed_mask_rejected(tmp_path, denoise):
     paths = _make_stack(str(tmp_path / 'source'), 2)
     mask_path = tmp_path / 'defects.png'
     mask = np.zeros((8, 8), np.uint8)
@@ -483,7 +484,7 @@ def test_sensor_cleanup_project_roundtrip_and_changed_mask_rejected(tmp_path):
     assert cv2.imwrite(str(mask_path), mask)
     window = _window(paths, str(tmp_path / 'source'))
     window.defect_mask_path = str(mask_path)
-    window.sensor_denoise = True
+    window.sensor_denoise = denoise
     project = str(tmp_path / 'session.ofproj')
     ok, error = project_file.save_project(window, project)
     assert ok, error
@@ -492,7 +493,7 @@ def test_sensor_cleanup_project_roundtrip_and_changed_mask_rejected(tmp_path):
     restored = _window(paths, str(tmp_path / 'source'))
     project_file._apply_after_load(restored, state)
     assert restored.defect_mask_path == str(mask_path)
-    assert restored.sensor_denoise is True
+    assert restored.sensor_denoise is denoise
 
     mask[2, 3] = 0
     mask[3, 4] = 255
@@ -500,6 +501,20 @@ def test_sensor_cleanup_project_roundtrip_and_changed_mask_rejected(tmp_path):
     ok, error, _ = project_file.validate_project(project)
     assert not ok
     assert 'sensor defect mask has changed' in error
+
+
+def test_project_checks_mask_size_before_decoding(tmp_path, monkeypatch):
+    paths = _make_stack(str(tmp_path / 'source'), 1)
+    mask = tmp_path / 'defects.png'
+    assert cv2.imwrite(str(mask), np.zeros((8, 8), np.uint8))
+    window = _window(paths, str(tmp_path / 'source'))
+    window.defect_mask_path = str(mask)
+    project = str(tmp_path / 'session.ofproj')
+    assert project_file.save_project(window, project)[0]
+
+    monkeypatch.setattr(project_file, '_PROJECT_MASK_LIMIT', mask.stat().st_size - 1)
+    ok, error, _ = project_file.validate_project(project)
+    assert not ok and 'byte limit' in error
 
 
 def test_sensor_controls_inspect_mask_and_reject_source_frame(qapp, tmp_path):

@@ -317,6 +317,12 @@ input contract until their implementation and consumer tests establish bounded
 descriptor handling. GUI, CLI, comparison and batch routing consume this field;
 do not add another algorithm-id list to those consumers.
 
+For a depth runner that can consume source descriptors with the same lifetime
+guarantees, set `DepthSpec.streaming_sources=True`. If the fusion runner also
+publishes positions through `focus_callback(positions, scale)`, set
+`DepthSpec.render_attached=True` so render consumers can keep those positions.
+Set `FusionAlgorithm.opencl=True` only for a method with an OpenCL backend.
+
 Set `resize_interpolation` to `"linear"` (the default) or `"area"` to match the
 backend's source resizing. Shared tile preparation and base-frame correction
 consume this descriptor field, including for newly registered methods and
@@ -383,6 +389,8 @@ after all steps succeed. Composite methods instead omit `runner` and declare an
 ordered `steps=("homography", "feature_example")` tuple. `none` is an empty tuple;
 `both` expands to `("homography", "ecc")`. Keep every atomic id and parameter in
 cache/provenance identity; do not convert the sequence back to positional flags.
+Registration methods are experimental by default. Set `experimental=False`
+on the descriptor when the method is available without that desktop opt-in.
 
 ## Translations, persistence and packaging
 

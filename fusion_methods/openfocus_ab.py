@@ -30,16 +30,21 @@ def _collect_directory_sources(directory, should_cancel=None):
     return frames, paths
 
 
+def _require_fusion_frames(frames):
+    if frames is None or len(frames) < 2:
+        from locales import trans
+        raise ValueError(trans.get('msg_render_need_images_text'))
+
+
 def _collect_images(input_source, *, normalize=True, should_cancel=None) -> List[np.ndarray]:
     """Load frames; public callers retain the historical 0–255 normalization."""
     _check_cancel(should_cancel)
     if isinstance(input_source, (list, tuple)):
         frames = [f for f in input_source if f is not None]
+        _require_fusion_frames(frames)
         if normalize:
             from core.source_frames import materialize_frames
             frames = materialize_frames(frames, should_cancel)
-        if len(frames) < 2:
-            raise ValueError("OpenFocus A/B fusion needs at least 2 frames")
         # Same 0-255 domain as the directory loader: a uint16 list used to
         # stay in 0-65535 and saturate on the final np.clip(..., 0, 255).
         if not normalize:
@@ -50,8 +55,7 @@ def _collect_images(input_source, *, normalize=True, should_cancel=None) -> List
     if isinstance(input_source, str) and os.path.isdir(input_source):
         if not normalize:
             frames, _ = _collect_directory_sources(input_source, should_cancel)
-            if len(frames) < 2:
-                raise ValueError(f'OpenFocus A/B fusion needs at least 2 images in {input_source}')
+            _require_fusion_frames(frames)
             return frames
         from core.image_loader import admit_image_decode, decode_image
 
@@ -59,9 +63,7 @@ def _collect_images(input_source, *, normalize=True, should_cancel=None) -> List
         files = [f for f in sorted(os.listdir(input_source),
                                     key=natural_sort_key)
                  if f.lower().endswith(exts)]
-        if len(files) < 2:
-            raise ValueError(
-                f"OpenFocus A/B fusion needs at least 2 images in {input_source}")
+        _require_fusion_frames(files)
         frames = []
         for name in files:
             _check_cancel(should_cancel)

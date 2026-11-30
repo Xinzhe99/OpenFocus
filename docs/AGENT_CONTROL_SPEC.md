@@ -117,7 +117,7 @@ load, stack decode) return immediately; poll `app.state`/`render.state`/
 | `app.quit` | `force?` | `{quitting:true, force}`; `force:true` discards prompts/work |
 
 `app.info.methods` mirrors the registry (id, label, category, neural,
-order_sensitive, depth_map, weights, parameters, experimental, available,
+order_sensitive, depth_map, weights, parameters, experimental, legacy, available,
 unavailable_reason). `capabilities` reports torch,
 gpu, heic, raw, dtcwt and pyqt without importing the optional packages. `gpu`
 is `null` until a background device probe or OS hardware query has completed.
@@ -281,8 +281,8 @@ blank path is invalid.
 
 Names: `settings`, `batch`, `compare`, `depth`, `feedback`, `scalebar`,
 `watermark`, `converter`, `retouch`, `welcome`, `method_help`, `registration_help`,
-`environment`, `contact`. (`dust` and `mosaic` are disabled in development and
-return `invalid_argument`.)
+`environment`, `contact`, `mosaic` (Stitch Images). The `dust` dialog is disabled
+in development and returns `invalid_argument`.
 
 `dialog.list` is not limited to these named dialogs: it includes **every
 visible Qt top-level window**, including file pickers, message boxes,
@@ -455,10 +455,16 @@ openfocus ctl <command> [flags] [--json|--pretty] [--launch] [--timeout N]
 openfocus ctl raw '<json request>'
 openfocus ctl render.start --wait
 openfocus ctl ui.tree --pretty
+openfocus ctl stack.include --indices '[0,2]' --include false
+openfocus ctl dialog.open --name batch --folders '["/data/stack-a","/data/stack-b"]'
 openfocus ctl ui.find --object-name combo_fusion
 openfocus ctl ui.click --path 'main/…/QPushButton[0]'
 openfocus ctl ui.trigger --key action_open_folder
 ```
+
+Pass a JSON array for list arguments such as `indices`, `files`, `folders` or
+`modifiers`. To supply the entire argument object, use
+`openfocus ctl stack.include --args-json '{"indices":[0,2],"include":false}'`.
 
 `--json-progress` keeps stdout pure NDJSON; human progress and engine prints
 are redirected to stderr, and events are written to the stream saved at CLI

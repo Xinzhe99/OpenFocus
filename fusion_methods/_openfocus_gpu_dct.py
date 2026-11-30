@@ -19,8 +19,8 @@ import numpy as np
 from scipy.ndimage import median_filter
 
 from core.frame_storage import async_upload_view
-from fusion_methods.dct import _ensure_color_image
-from fusion_methods.openfocus_ab import _check_cancel
+from fusion_methods.dct import _DCT_OPENCL_MIN_EDGE, _ensure_color_image
+from fusion_methods.openfocus_ab import _check_cancel, _require_fusion_frames
 from utils.image_utils import fuse_output_dtype
 
 _DCT_K = r'''
@@ -635,8 +635,7 @@ class GpuDct:
             _release_buffers, _wait_event,
         )
 
-        if not frames or len(frames) < 2:
-            raise ValueError('需要至少 2 张图像进行融合。')
+        _require_fusion_frames(frames)
 
         block_size = max(2, int(block_size))
         ksize = int(kernel_size)
@@ -644,8 +643,8 @@ class GpuDct:
             ksize += 1
 
         orig_h, orig_w = int(frames[0].shape[0]), int(frames[0].shape[1])
-        if orig_h < 8 or orig_w < 8:
-            raise ValueError('图像尺寸过小')
+        if min(orig_h, orig_w) < _DCT_OPENCL_MIN_EDGE:
+            raise GpuError(f'DCT GPU needs image dimensions of at least {_DCT_OPENCL_MIN_EDGE} pixels')
 
         pad_h = ((orig_h + block_size - 1) // block_size) * block_size
         pad_w = ((orig_w + block_size - 1) // block_size) * block_size

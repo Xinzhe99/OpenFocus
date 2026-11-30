@@ -991,8 +991,12 @@ def test_hub_balance_follows_publish_and_voucher_redeem(integrated_window, monke
     hub.reject()
 
 
-def test_close_waits_for_gallery_publish_receipt(integrated_window, monkeypatch):
+@pytest.mark.parametrize('force', [False, True])
+def test_close_waits_for_gallery_publish_receipt(integrated_window, monkeypatch, force):
     from threading import Event
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication
+    from locales import trans
     from utils.gallery_client import HttpResponse
 
     window, _server, _settings, root = integrated_window
@@ -1028,15 +1032,43 @@ def test_close_waits_for_gallery_publish_receipt(integrated_window, monkeypatch)
     hub.add_publish_files([str(path)])
     hub.work_published.connect(receipts.append)
     hub.publish_btn.click()
+    decisions = []
+
+    def confirm(_key):
+        decisions.append(window._project_edit_revision)
+        return len(decisions) == 1
+
+    def accept_work_prompt():
+        box = QApplication.activeModalWidget()
+        assert box.text() == trans.t('msg_quit_during_render')
+        next(button for button in box.buttons() if button.text() == trans.t('btn_quit_anyway')).click()
 
     try:
         _wait_until(entered.is_set)
-        window._force_quit = True
+        assert window._has_work_in_flight()
+        window._force_quit = force
+        if not force:
+            window._mark_project_dirty()
+            monkeypatch.setattr(window, '_confirm_discard_project_changes', confirm)
+            QTimer.singleShot(0, accept_work_prompt)
         assert not window.close()
         assert window.isVisible() and hub.isVisible()
+        assert not window.isEnabled() and not hub.isEnabled()
+        assert not getattr(window.render_manager, '_closing', False)
+        if not force:
+            # An already queued workspace change arrives while the upload drains.
+            window._mark_project_dirty()
         assert not receipts
         release.set()
-        _wait_until(lambda: not window.isVisible())
+        if force:
+            _wait_until(lambda: not window.isVisible())
+        else:
+            _wait_until(lambda: len(decisions) == 2)
+            assert decisions[1] == decisions[0] + 1
+            assert window.isVisible() and window.isEnabled() and hub.isEnabled()
+            assert window._project_dirty and not window._shutting_down
+            assert not getattr(window.render_manager, '_closing', False)
+            assert not window.render_queue.is_paused()
         assert [receipt["work"]["id"] for receipt in receipts] == ["published-work"]
         assert authorization == ["Bearer tok_alpha"]
     finally:

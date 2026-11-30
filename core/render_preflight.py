@@ -155,8 +155,8 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
     supported = spec.external_tiling_supported and algorithm not in (
         'openfocus_a', 'openfocus_b', 'openfocus_c')
     from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
-    allowed = supported and (spec.external_tiling_default or algorithm == 'dtcwt'
-                             or threshold != _DEFAULT_TILE_THRESHOLD)
+    threshold_tiles = spec.external_tiling_default or threshold != _DEFAULT_TILE_THRESHOLD
+    allowed = supported and (threshold_tiles or spec.tile_on_memory_pressure)
     tiled = tile_enabled is not False and allowed
     estimate = replace(estimate, tiling_supported=supported)
     if spec.neural:
@@ -169,13 +169,16 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
         fixed_full, worker_full = size(height, width, values, count)
         if openfocus_native_family:
             worker_full = min(worker_full, policy.frame_ram_budget(snapshot))
-        full = fixed_full + worker_full
-        use_tiles = tiled and (full > policy.ram_ceiling(snapshot) if algorithm == 'dtcwt'
-                               else max(height, width) > threshold)
-        working = sum(size(block, block, values, count)) if use_tiles else full
-        if spec.streaming_sources:
-            working += source_bytes
-            full += source_bytes
+        source = source_bytes if spec.streaming_sources else 0
+        full = fixed_full + worker_full + source
+        ceiling = policy.ram_ceiling(snapshot)
+        needs_tiles = (spec.tile_on_memory_pressure and full > ceiling
+                       or algorithm != 'dtcwt' and threshold_tiles and max(height, width) > threshold)
+        use_tiles = tiled and needs_tiles
+        if use_tiles and spec.tile_on_memory_pressure:
+            from core.algorithm_adapters import fit_spatial_tile
+            block = fit_spatial_tile(size, values, count, block, max(0, ceiling - source))
+        working = sum(size(block, block, values, count)) + source if use_tiles else full
     else:
         use_tiles = tiled and max(height, width) > threshold
         workload = policy.Workload(algorithm=algorithm, frames=count, height=height, width=width,
@@ -206,9 +209,8 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     whole += source_bytes
     needs_tiles = (max(height, width) > threshold
                    or count * height * width * channels * itemsize > threshold**2 * 3
-                   or (estimate.algorithm in ('stackmffv2', 'stackmffv4')
-                       and whole > policy.ram_ceiling(snapshot))
-                   or (linear_layers and whole_vram > policy.vram_budget(snapshot)))
+                   or whole > policy.ram_ceiling(snapshot)
+                   or (estimate.algorithm != 'stackmffv2' and whole_vram > policy.vram_budget(snapshot)))
     if not (tiled and needs_tiles):
         working = whole
         if device == 'TORCH_MPS' and snapshot.ram_known:

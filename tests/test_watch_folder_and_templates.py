@@ -532,6 +532,178 @@ def test_watch_folder_engine_stabilization_detection_dedup_and_cleanup(qapp, tmp
         engine.shutdown()
 
 
+@pytest.mark.parametrize('cancel_exception', ['registration', 'publish'])
+def test_watch_cancelled_loose_files_are_retryable_after_reopening(qapp, tmp_path, cancel_exception):
+    import json
+    from threading import Event
+
+    from core.registration import RegistrationCancelled
+    from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
+
+    watch = tmp_path / 'incoming'
+    first = watch / 'first'
+    first.mkdir(parents=True)
+    for index in range(2):
+        _write_exif_jpeg(first / f'{index}.jpg')
+        _write_exif_jpeg(watch / f'{index}.jpg')
+    output = tmp_path / 'results'
+    ledger = output / '.openfocus_watch_ledger.json'
+    config = WatchFolderConfig(str(watch), str(output), settle_seconds=1,
+                               poll_interval_ms=60_000, ledger_path=str(ledger))
+    entered = Event()
+    release = Event()
+
+    def render(candidate, config, cancelled):
+        if candidate.is_root_batch:
+            entered.set()
+            assert release.wait(2) and cancelled()
+            if cancel_exception == 'registration':
+                raise RegistrationCancelled()
+            raise InterruptedError('Export cancelled')
+        result = Path(config.output_dir) / 'first.png'
+        result.write_bytes(b'finished')
+        return str(result)
+
+    engine = FolderMonitorEngine(render_fn=render, clock=lambda: 0.0)
+    failed = []
+    engine.stack_failed.connect(lambda *args: failed.append(args))
+    try:
+        engine.start(config)
+        candidates = engine.scan_once(now=2.0)
+        assert [candidate.is_root_batch for candidate in candidates] == [False, True]
+        for _ in range(100):
+            qapp.processEvents()
+            if entered.wait(.01):
+                break
+        assert entered.is_set()
+        engine.stop()
+        release.set()
+        engine.shutdown()
+        qapp.processEvents()
+        assert not failed
+        saved = json.loads(ledger.read_text(encoding='utf-8'))
+        assert set(saved['stacks']) == {'dir:first'}
+        assert saved['root_files'] == []
+    finally:
+        release.set()
+        engine.shutdown()
+
+    reopened = FolderMonitorEngine(render_fn=lambda *_: str(output / 'retried.png'),
+                                  clock=lambda: 0.0)
+    try:
+        reopened.start(config)
+        retried = reopened.scan_once(now=2.0)
+        assert len(retried) == 1 and retried[0].file_paths == candidates[1].file_paths
+    finally:
+        reopened.shutdown()
+
+
+def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QWidget
+
+    from core import multi_focus_fusion, registration
+    from core.watch_folder import FolderMonitorEngine, StackCandidate, _default_render_stack
+    from dialogs.watch_folder import WatchFolderDialog
+    from utils import output_sharpen, sensor_cleanup
+
+    host = QWidget()
+    parameters = {'kernel_size': 25}
+    registration_parameters = {'interpolation': 'linear'}
+    host.fusion_parameters_for = lambda method: parameters if method == 'dct' else {}
+    host.registration_parameters_for = lambda method: registration_parameters if method == 'ecc' else {}
+    host.brightness_option_for = lambda option, method: method == 'dct'
+    host.exposure_match_rgb = True
+    host.stack_reverse_order = True
+    host.reg_downscale_width = 512
+    host.tile_block_size = 256
+    host.tile_overlap = 16
+    host.tile_threshold = 320
+    host.ai_batch_size = 3
+    host.sharpen_output = True
+    host.sharpen_strength = 30
+    host.defect_mask_path = str(tmp_path / 'mask.png')
+    host.sensor_denoise = True
+    host.auto_defect_repair = True
+    host.use_gpu = False
+    watch = tmp_path / 'watch'
+    watch.mkdir()
+    paths = tuple(str(_write_exif_jpeg(watch / f'{i}.jpg')) for i in range(2))
+    engine = FolderMonitorEngine()
+    dialog = WatchFolderDialog(host, engine=engine)
+    dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('dct'))
+    dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('ecc'))
+    dialog.format_combo.setCurrentText('PNG')
+    dialog.watch_dir_edit.setText(str(watch))
+    dialog.output_dir_edit.setText(str(tmp_path / 'results'))
+    config = dialog.build_config()
+    engine.start(config)
+    parameters['kernel_size'] = 17
+    registration_parameters['interpolation'] = 'cubic'
+    config.fusion_parameters['kernel_size'] = 17
+
+    seen = {}
+
+    def repair(images, _cancel):
+        seen['repair'] = True
+        return images
+
+    def validate(paths, **kwargs):
+        seen['sources'] = tuple(paths)
+
+    def clean(frame, *, defect_mask_path, sensor_denoise, **kwargs):
+        seen['cleanup'] = defect_mask_path, sensor_denoise
+        return frame
+
+    class Registration:
+        def __init__(self, **kwargs):
+            seen['registration'] = kwargs
+
+        def process(self, images, **kwargs):
+            return images
+
+    class Fusion:
+        def __init__(self, **kwargs):
+            seen['fusion'] = kwargs
+
+        def fuse(self, frames, **kwargs):
+            from core.source_frames import resolve_frame
+
+            return resolve_frame(frames[0])
+
+    def sharpen(image, _cancel, *, strength, **kwargs):
+        seen['strength'] = strength
+        return image
+
+    monkeypatch.setattr(sensor_cleanup, 'repair_persistent_defects', repair)
+    monkeypatch.setattr(sensor_cleanup, 'validate_sensor_source_orientation', validate)
+    monkeypatch.setattr(sensor_cleanup, 'load_sensor_defect_mask', lambda *a, **kw: 'loaded mask')
+    monkeypatch.setattr(sensor_cleanup, 'require_sensor_cleanup_stack', lambda *a, **kw: None)
+    monkeypatch.setattr(sensor_cleanup, 'cleanup_sensor_image', clean)
+    monkeypatch.setattr(output_sharpen, 'sharpen_output', sharpen)
+    monkeypatch.setattr(registration, 'ImageRegistration', Registration)
+    monkeypatch.setattr(multi_focus_fusion, 'MultiFocusFusion', Fusion)
+    try:
+        candidate = StackCandidate('test', 'test', str(watch), paths, 'signature')
+        result = _default_render_stack(candidate, engine.config, lambda: False)
+        assert Path(result).is_file()
+        assert seen['repair'] and seen['sources'] == paths
+        assert seen['cleanup'] == ('loaded mask', True)
+        assert seen['strength'] == 30
+        assert seen['registration']['parameters'] == {'interpolation': 'linear'}
+        assert seen['registration']['downscale_width'] == 512
+        assert seen['registration']['brightness_reference'] == 'last'
+        assert seen['fusion'] == {
+            'algorithm': 'dct', 'use_gpu': False, 'resource_preference': 'balanced',
+            'fusion_parameters': {'kernel_size': 25}, 'base_frame': 'last', 'sort_mode': 'desc',
+            'exposure_match': True, 'exposure_match_rgb': True, 'tile_enabled': True,
+            'tile_block_size': 256, 'tile_overlap': 16, 'tile_threshold': 320, 'ai_batch_size': 3,
+        }
+    finally:
+        engine.shutdown()
+        dialog.close()
+        host.close()
+
+
 def test_watch_folder_dialog_themes_and_menu_wiring(qapp, tmp_path):
     from PyQt6.QtWidgets import QMainWindow
     from core.watch_folder import FolderMonitorEngine

@@ -17,7 +17,6 @@ from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runne
 from core.frame_storage import create_frame, store_frame, scratch_directory
 
 _U8_NORM_LUT = np.arange(256, dtype=np.float32) / np.float32(255.0)
-_STREAMING_DEPTH_METHODS = frozenset(('openfocus_b', 'openfocus_c', 'dct', 'gfgfgf', 'dtcwt'))
 
 
 class DepthMapCancelled(Exception):
@@ -239,24 +238,15 @@ def _measure_gfgfgf(images, progress, should_cancel, kernel_size=7,
 
     if kernel_size % 2 == 0:
         kernel_size += 1
-    n = len(images)
-    max_workers = _worker_count(thread_count, n)
-    if max_workers > 1:
-        gfg_fgf.gfg_focus_map(np.zeros((8, 8), dtype=np.float32), kernel_size)
-    promote_f32 = any(image.dtype == np.uint16 for image in images)
-    # 与融合同一聚焦图与并列决策（Sobel 小区域度量），深度图才与融合一致
-    decision = gfg_fgf.GfgDecision()
-
-    def worker_fn(idx):
-        g = _resolve_depth_gray(images[idx], promote_f32, should_cancel, scale_01=True)
-        return gfg_fgf.gfg_focus_map(g, kernel_size)
-
-    def consume_fn(idx, afm):
-        decision.update(idx, afm)
-
-    _ordered_frame_map(n, max_workers, worker_fn, consume_fn, progress, should_cancel)
-    _tick(None, n, n, should_cancel)
-    return decision.idx
+    # Reuse the CPU fusion decision, including its guide channel, fast IA
+    # path and Sobel tie-break. Stop before decision refinement and blending.
+    from core.registration import RegistrationCancelled
+    try:
+        return gfg_fgf.gfgfgf_impl(
+            images, kernel_size=kernel_size, thread_count=thread_count,
+            should_cancel=should_cancel, progress_callback=progress, _focus_only=True)
+    except RegistrationCancelled as exc:
+        raise DepthMapCancelled() from exc
 
 
 # --------------------------------------------------------------------------
@@ -558,7 +548,7 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
         inference = inference_job()
     try:
         with heavy_job(should_cancel), inference, scratch_directory():
-            if method not in _STREAMING_DEPTH_METHODS:
+            if not spec.depth.streaming_sources:
                 from core.source_frames import materialize_frames
                 images = materialize_frames(images, should_cancel,
                                             thread_count=thread_count,
@@ -601,7 +591,7 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
             _tick(None, 0, n, should_cancel)
             # Streaming depth methods normalize one grayscale frame/tile at a time,
             # avoiding O(N) full-resolution float32 conversion stacks for 16-bit inputs.
-            if method not in _STREAMING_DEPTH_METHODS and method not in ('stackmffv2', 'stackmffv3', 'stackmffv4'):
+            if not spec.depth.streaming_sources and not spec.neural:
                 if any(image.dtype == np.uint16 for image in images):
                     normalized = []
                     for image in images:

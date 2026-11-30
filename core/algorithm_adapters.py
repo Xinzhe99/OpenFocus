@@ -11,7 +11,8 @@ def roi_guided(parameters, width, height):
 
 
 def roi_dct(parameters, width, height):
-    return max(96, 8 * (parameters['kernel_size'] + 1)), 8
+    block = parameters.get('block_size', 8)
+    return max(96, block * (parameters['kernel_size'] + 1)), block
 
 
 def roi_dtcwt(parameters, width, height):
@@ -86,9 +87,9 @@ def gfg_resources(height, width, parameters, frames):
 
 
 def dct_resources(height, width, parameters, frames):
-    # Coarse block variance/index maps plus active frame strip and output buffers
-    # (~8*N fixed, ~8*N per worker; Peak RSS ~1.0-1.2 GiB at 45 MP).
-    padded = (height + 8) * (width + 8)
+    # Coarse block variance/index maps plus active frame strip and output buffers.
+    block = parameters.get('block_size', 8)
+    padded = (height + block) * (width + block)
     return padded * 8, padded * 8
 
 
@@ -112,18 +113,33 @@ def openfocus_b_needs_tiles(frames, threshold, **kwargs):
     return _openfocus_needs_tiles(frames, threshold, **kwargs)
 
 
-def _spatial_needs_tiles(algorithm, frames, threshold, *, height=None, width=None, **_kwargs):
-    from core.multi_focus_fusion import (_DEFAULT_TILE_THRESHOLD,
-                                         estimate_peak_bytes,
-                                         memory_budget_bytes)
+def _spatial_needs_tiles(algorithm, frames, threshold, *, height=None, width=None,
+                         parameters=None, memory_overhead=0, size_trigger=True, **_kwargs):
+    from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
+    from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD, memory_budget_bytes
+
     if not frames:
         return False
     h, w = frames[0].shape[:2]
     h = int(height) if height is not None else h
     w = int(width) if width is not None else w
-    if threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold:
+    if size_trigger and threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold:
         return True
-    return estimate_peak_bytes(algorithm, frames, height=h, width=w) > memory_budget_bytes()
+    values = resolve_fusion_parameters(algorithm) if parameters is None else parameters
+    estimate = resolve_runner(get_fusion(algorithm).resource_estimator)
+    return sum(estimate(h, w, values, len(frames))) + memory_overhead > memory_budget_bytes()
+
+
+def fit_spatial_tile(estimator, values, count, block, budget):
+    """Largest square tile that fits one worker, down to the minimum planned edge."""
+    lower = min(block, 64)
+    while lower < block:
+        edge = (lower + block + 1) // 2
+        if sum(estimator(edge, edge, values, count)) <= budget:
+            lower = edge
+        else:
+            block = edge - 1
+    return lower
 
 
 def guided_needs_tiles(frames, threshold, **kwargs):
@@ -143,12 +159,9 @@ def dtcwt_resources(height, width, parameters, frames):
     return estimate_working_set(height, width, parameters['N'], frames)
 
 
-def dtcwt_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs):
-    from core.multi_focus_fusion import estimate_peak_bytes, memory_budget_bytes
+def dtcwt_needs_tiles(frames, threshold, **kwargs):
     # Prefer whole transforms to avoid introducing tile-boundary wavelets.
-    if not frames:
-        return False
-    return estimate_peak_bytes('dtcwt', frames, height=height, width=width) > memory_budget_bytes()
+    return _spatial_needs_tiles('dtcwt', frames, threshold, size_trigger=False, **kwargs)
 
 
 def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs):
@@ -160,7 +173,8 @@ def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs)
         frames, threshold, height=h, width=w)
 
 
-def stackmffv4_needs_tiles(frames, threshold, *, height=None, width=None, device='CPU'):
+def attention_needs_tiles(frames, threshold, *, height=None, width=None, device='CPU',
+                          linear_layers=False):
     """Keep whole-frame inference only when its host and device budgets fit."""
     if neural_needs_tiles(frames, threshold, height=height, width=width):
         return True
@@ -175,10 +189,15 @@ def stackmffv4_needs_tiles(frames, threshold, *, height=None, width=None, device
     if width is not None:
         w = int(width)
     channels = first.shape[2] if first.ndim == 3 else 1
-    host, vram = attention_inference_bytes(len(frames), h, w, channels, device, linear_layers=True)
+    host, vram = attention_inference_bytes(len(frames), h, w, channels, device,
+                                          linear_layers=linear_layers)
     host += max(map(frame_resolution_bytes, frames)) + source_cache_growth_bytes(frames)
     snapshot = probe_resources(device)
     return host > ram_ceiling(snapshot) or (vram > 0 and vram > vram_budget(snapshot))
+
+
+def stackmffv4_needs_tiles(frames, threshold, **kwargs):
+    return attention_needs_tiles(frames, threshold, linear_layers=True, **kwargs)
 
 
 def registration_homography(registration, images, thread_count=4, should_cancel=None, **parameters):

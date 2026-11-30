@@ -818,3 +818,113 @@ def test_html_animation_defaults_to_app_language_and_embeds_12_lang_switcher(qap
         js_path.write_text(match.group(1), encoding="utf-8")
         proc = subprocess.run([node_exe, "--check", str(js_path)], capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize('collision', ['source', 'existing', 'race', 'free'])
+def test_turntable_video_container_fallback_never_replaces_derived_target(tmp_path, monkeypatch, collision):
+    from pathlib import Path
+    from core import stereo_3d_export as stereo
+
+    requested, derived = tmp_path / 'clip.mp4', tmp_path / 'clip.avi'
+    if collision in ('source', 'existing'):
+        derived.write_bytes(b'existing clip')
+
+    class VideoWriter:
+        def __init__(self, path, *_):
+            self.path = Path(path)
+
+        def isOpened(self):
+            return self.path.suffix == '.avi'
+
+        def write(self, _):
+            self.path.write_bytes(b'encoded clip')
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(stereo.cv2, 'VideoWriter', VideoWriter)
+    if collision == 'race':
+        monkeypatch.setattr(stereo, 'apply_default_mode', lambda *_: derived.write_bytes(b'existing clip'))
+    height, texture = _synthetic_surface(12, 16)
+    opts = TurntableOptions(width=128, height=128, frame_count=4)
+
+    def export():
+        return export_turntable_video(requested, height, texture, options=opts, max_workers=1,
+                                      protected_sources=(derived,) if collision == 'source' else ())
+
+    if collision == 'free':
+        assert export() == str(derived)
+        assert derived.read_bytes() == b'encoded clip'
+    else:
+        with pytest.raises(ValueError if collision == 'source' else FileExistsError):
+            export()
+        assert derived.read_bytes() == b'existing clip'
+    assert set(tmp_path.iterdir()) == {derived}
+
+
+def test_turntable_gif_suffix_change_preserves_existing_artifact(tmp_path, monkeypatch):
+    from core import stereo_3d_export as stereo
+
+    requested, derived = tmp_path / 'clip.mp4', tmp_path / 'clip.gif'
+    derived.write_bytes(b'existing GIF')
+    monkeypatch.setattr(stereo, 'prepare_heightfield', lambda *_a, **_k: pytest.fail('rendered before path check'))
+    with pytest.raises(FileExistsError):
+        export_turntable_video(requested, np.zeros((2, 2), np.float32),
+                               options=TurntableOptions(output_format='gif'))
+    assert derived.read_bytes() == b'existing GIF'
+    assert set(tmp_path.iterdir()) == {derived}
+
+
+def test_html_original_size_admits_before_encoding_and_preserves_existing_file(tmp_path, monkeypatch):
+    from core import html_animation_export as exporter, resource_policy
+
+    target = tmp_path / 'stack.html'
+    target.write_bytes(b'existing viewer')
+    frame = np.broadcast_to(np.uint16(0), (4320, 7680, 3))
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: resource_policy.ResourceSnapshot(
+        available_ram=256 * 1024 ** 2, total_ram=1024 ** 3))
+    monkeypatch.setattr(exporter, 'encode_frame_data_uri', lambda *_a, **_k: pytest.fail('encoded before admission'))
+    with pytest.raises(resource_policy.ResourceLimitError):
+        export_html_animation(target, [frame] * 12, options=HtmlAnimationOptions(max_width=0))
+    assert target.read_bytes() == b'existing viewer'
+    assert set(tmp_path.iterdir()) == {target}
+
+
+def test_html_export_streams_to_staging_with_budgeted_workers(tmp_path, monkeypatch):
+    import json
+    from core import html_animation_export as exporter, resource_policy
+
+    frames = tuple(np.full((64, 96, 3), i, np.uint8) for i in range(10))
+    options = HtmlAnimationOptions(max_width=0, include_fused_frame=True)
+    target = tmp_path / 'stack.html'
+    per_frame = exporter._frame_encoding_bytes(frames[0], options, False)
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda needed, *_: per_frame * 2)
+    workers = []
+    pool = exporter.ThreadPoolExecutor
+
+    def executor(max_workers):
+        workers.append(max_workers)
+        return pool(max_workers)
+
+    monkeypatch.setattr(exporter, 'ThreadPoolExecutor', executor)
+    uri = 'data:image/webp;base64,' + 'A' * 32768
+    monkeypatch.setattr(exporter, 'encode_frame_data_uri', lambda frame, **_: (uri, 96, 64))
+    written_bytes = []
+
+    def progress(done, total):
+        assert not target.exists()
+        (staging,) = tmp_path.iterdir()
+        assert total == len(frames) + 1
+        written_bytes.append(staging.stat().st_size)
+        assert written_bytes[-1] >= done * len(uri)
+
+    labels = ['</script>'] + [str(i) for i in range(1, len(frames))]
+    export_html_animation(target, frames, labels=labels, options=options, fused_image=frames[0],
+                          max_workers=16, progress_callback=progress)
+    assert workers == [2]
+    assert len(written_bytes) == len(frames) + 1
+    html_text = target.read_text('utf-8')
+    payload = json.loads(re.search(r'var DATA = (\{.*?\});', html_text).group(1))
+    assert [entry['label'] for entry in payload['frames']] == labels
+    assert payload['fused']['src'] == uri
+    assert html_text.count('</script>') == 1

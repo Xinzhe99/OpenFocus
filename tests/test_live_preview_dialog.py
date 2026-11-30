@@ -588,8 +588,7 @@ def test_apply_and_render_closes_and_releases_memory(qapp):
         assert host._applied_methods[-1] == "openfocus_c"
         assert host._applied_params[-1][1]["smoothing"] == 7.0
         assert host._render_started == [True]
-        assert session.closed is True
-        assert not dlg._worker.isRunning()
+        assert _wait_until(qapp, lambda: session.closed)
         assert not dlg.isVisible()
     finally:
         dlg.deleteLater()
@@ -635,7 +634,7 @@ def test_enqueue_hook_visible_when_host_supports_queue(qapp):
         qapp.processEvents()
 
 
-def test_close_button_releases_session_memory_immediately(qapp):
+def test_close_button_releases_session_memory(qapp):
     from dialogs.live_preview import LivePreviewDialog
 
     frames = _make_synthetic_stack(4)
@@ -652,9 +651,40 @@ def test_close_button_releases_session_memory_immediately(qapp):
         assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None)
         dlg.btn_close.click()
         qapp.processEvents()
-        assert session.closed is True
-        assert not dlg._worker.isRunning()
+        assert _wait_until(qapp, lambda: session.closed)
     finally:
+        dlg.deleteLater()
+        qapp.processEvents()
+
+
+def test_unaligned_source_decode_runs_off_gui_thread(qapp, monkeypatch):
+    from core import live_preview
+    from dialogs.live_preview import LivePreviewDialog
+
+    class AlignedOnlySession(_MockLiveSession):
+        def get_source_frame(self, index):
+            return self.frames[index]
+
+    frames = _make_synthetic_stack(4)
+    session = AlignedOnlySession(frames)
+    decode_threads = []
+    gui_thread = threading.get_ident()
+
+    def load(frame, edge, **_kwargs):
+        decode_threads.append(threading.get_ident())
+        return frame, frame.shape[:2]
+
+    monkeypatch.setattr(live_preview, '_load_single_proxy', load)
+    dlg = LivePreviewDialog(None, images=frames, session_factory=lambda _size: session)
+    try:
+        dlg.show()
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None)
+        dlg.chk_show_aligned.setChecked(False)
+        dlg.stack_slider.setValue(1)
+        assert _wait_until(qapp, lambda: dlg._unaligned_cache[1] is frames[1])
+        assert decode_threads and all(worker != gui_thread for worker in decode_threads)
+    finally:
+        dlg.close()
         dlg.deleteLater()
         qapp.processEvents()
 
@@ -950,7 +980,7 @@ def test_keyboard_shortcuts_abc_arrows_and_esc(qapp):
         )
         qapp.processEvents()
         assert not dlg.isVisible()
-        assert session.closed is True
+        assert _wait_until(qapp, lambda: session.closed)
     finally:
         dlg.deleteLater()
         qapp.processEvents()

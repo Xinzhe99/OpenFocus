@@ -329,35 +329,33 @@ class PreviewWorker(_CancellableWorker):
         observer = nullcontext()
         validity = None
         depth = None
-        if not self.roi_only:
-            from core.workers import _RENDER_DEPTH_METHODS
+        depth_spec = fusion.descriptor.depth
+        if not self.roi_only and depth_spec is not None and depth_spec.render_attached:
+            from core.render_context import RenderAlignmentMask, store_rendered_focus
+            from core.source_frames import observe_resolved_frames
 
-            if method in _RENDER_DEPTH_METHODS:
-                from core.render_context import RenderAlignmentMask, store_rendered_focus
-                from core.source_frames import observe_resolved_frames
+            def capture(positions, scale):
+                nonlocal depth
+                try:
+                    stored = store_rendered_focus(positions, scale, (ch, cw),
+                                                  should_cancel=self._should_cancel)
+                except (OSError, MemoryError):
+                    get_logger(__name__).warning('could not retain rendered focus positions', exc_info=True)
+                    return
+                if stored is not None:
+                    index, valid_rect = stored
+                    index.flags.writeable = False
+                    depth = {
+                        'index': index, 'valid_rect': valid_rect, 'frame_count': len(inputs),
+                        'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
+                        'parameters': dict(constructor['fusion_parameters']),
+                        'method': method, 'roi_rect': None,
+                    }
 
-                def capture(positions, scale):
-                    nonlocal depth
-                    try:
-                        stored = store_rendered_focus(positions, scale, (ch, cw),
-                                                      should_cancel=self._should_cancel)
-                    except (OSError, MemoryError):
-                        get_logger(__name__).warning('could not retain rendered focus positions', exc_info=True)
-                        return
-                    if stored is not None:
-                        index, valid_rect = stored
-                        index.flags.writeable = False
-                        depth = {
-                            'index': index, 'valid_rect': valid_rect, 'frame_count': len(inputs),
-                            'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
-                            'parameters': dict(constructor['fusion_parameters']),
-                            'method': method, 'roi_rect': None,
-                        }
-
-                params['focus_callback'] = capture
-                if self.aligned:
-                    validity = RenderAlignmentMask(geometry, None, self._should_cancel)
-                    observer = observe_resolved_frames(validity.capture)
+            params['focus_callback'] = capture
+            if self.aligned:
+                validity = RenderAlignmentMask(geometry, None, self._should_cancel)
+                observer = observe_resolved_frames(validity.capture)
         with observer:
             result = fusion.fuse(input_source=inputs, img_resize=None,
                                  should_cancel=self._should_cancel,

@@ -91,6 +91,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for them.
 
 ### Fixed
+- Honor the selected registration downscale width on large stacks. ECC fusion
+  stops when a frame is rejected under the strict policy.
+- Keep queued renders bound to their original sources and show the exact
+  result for each completed job. Resume dispatch when earlier work releases
+  the renderer.
+- Apply the desktop processing settings to Watch Folder Monitor and leave
+  cancelled captures eligible to retry. Reject CLI batch destinations that
+  would be scanned back into the input stack.
+- Preserve annotations in layered PSD/PSB composites and per-page metadata in
+  multi-page TIFF. Protect existing files during turntable format fallback.
+- Verify the installer download against the published size and SHA-256 before
+  launching it. Bound reads of file references supplied by projects.
+- Use render-attached focus positions for eligible CLI depth exports. Keep
+  HTML animation export memory bounded as more frames are added.
 - Show the backend-managed Discord QR code in Contact Us and the GitHub READMEs. Opening the dialog fetches the current image from the same source as the website.
 - Replace the application style sheet in place when a window applies its
   appearance. Clearing it first rebuilt Qt's style sheet machinery for every new

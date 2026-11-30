@@ -584,18 +584,18 @@ class TestUpdateManagerState:
         assert started == []
         assert manager._idle_timer.isActive()
 
-    def test_download_dialog_has_a_working_cancel_button(self, qapp, monkeypatch):
+    def test_download_dialog_has_a_working_cancel_button(self, qapp, monkeypatch, tmp_path):
         import threading
         import time
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QMainWindow, QPushButton
         from locales import trans
-        from main import OpenFocus
+        from main import OpenFocus, update_manager_for
 
         started = threading.Event()
 
-        def download(_url, _dest, *, on_progress, should_cancel):
+        def download(_url, _dest, on_progress, should_cancel, **metadata):
             started.set()
             on_progress(0, 100)
             while not should_cancel():
@@ -604,6 +604,11 @@ class TestUpdateManagerState:
 
         monkeypatch.setattr(updater, "download_to_file", download)
         window = QMainWindow()
+        monkeypatch.setattr('tempfile.tempdir', str(tmp_path))
+        manager = update_manager_for(window)
+        manager._installer = updater.InstallerOffer(
+            'v9.9', 'https://example.test/setup.exe', 'sha256:' + 'a' * 64, 100)
+        manager.tag = 'v9.9'
         OpenFocus._download_and_launch_update(window, "https://example.test/setup.exe", "v9.9")
         worker = window._update_download_worker
         try:
@@ -622,6 +627,58 @@ class TestUpdateManagerState:
             worker.wait(5000)
             window.close()
             window.deleteLater()
+
+    @pytest.mark.parametrize('case', ['verified', 'wrong-size', 'wrong-digest', 'missing'])
+    def test_only_verified_installer_reaches_launcher(self, qapp, monkeypatch, tmp_path, case):
+        import hashlib
+        import io
+        from pathlib import Path
+        from PyQt6.QtWidgets import QMainWindow, QMessageBox
+        import main
+
+        data = b'test installer bytes'
+
+        class Reply(io.BytesIO):
+            headers = {}
+
+        tag = 'v9.9'
+        url = f'{updater.RELEASE_DOWNLOAD_URL}/{tag}/windows-setup'
+        size = len(data) + (case == 'wrong-size')
+        digest = 'sha256:' + hashlib.sha256(data if case != 'wrong-digest' else b'other').hexdigest()
+        launched, confirmations, warnings, links, requests = [], [], [], [], []
+        monkeypatch.setattr('tempfile.tempdir', str(tmp_path))
+        monkeypatch.setattr(updater, 'open_url', lambda *a, **k: requests.append(1) or Reply(data))
+        monkeypatch.setattr(QMessageBox, 'question', lambda *a: confirmations.append(1) or QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(main.QDesktopServices, 'openUrl', lambda url: links.append(url.toString()))
+        monkeypatch.setattr(main, 'show_warning_box', lambda _parent, _title, text: warnings.append(text))
+        monkeypatch.setattr('os.startfile', lambda path: launched.append(Path(path)), raising=False)
+        monkeypatch.setattr('subprocess.Popen', lambda args: launched.append(Path(args[-1])))
+        window = QMainWindow()
+        manager = main.update_manager_for(window)
+        manager.tag = tag
+        if case != 'missing':
+            manager._installer = updater.InstallerOffer(tag, url, digest, size)
+
+        try:
+            main.OpenFocus._download_and_launch_update(window, url, tag)
+            if case == 'missing':
+                assert links == [updater.RELEASES_PAGE_URL] and not requests
+            else:
+                assert window._update_download_worker.wait(5000)
+                qapp.processEvents()
+            if case == 'verified':
+                assert len(launched) == 1 and confirmations == [1] and not warnings
+                assert launched[0].suffix in ('.exe', '.dmg') and launched[0].read_bytes() == data
+            else:
+                assert not launched and not confirmations and not list(tmp_path.iterdir())
+                if case == 'wrong-size':
+                    assert len(warnings) == 1 and 'size' in warnings[0]
+                elif case == 'wrong-digest':
+                    assert len(warnings) == 1 and 'SHA-256' in warnings[0]
+        finally:
+            window.close()
+            window.deleteLater()
+            qapp.processEvents()
 
 
 

@@ -158,6 +158,33 @@ def test_dct_tiles_follow_the_global_block_grid():
     np.testing.assert_allclose(tiled, whole, rtol=0, atol=1.0)
 
 
+@pytest.mark.parametrize('block_size,tile_block', [(12, 35), (16, 35), (16, 12)])
+def test_dct_honors_custom_block_size_in_whole_and_tiled_dispatch(block_size, tile_block):
+    from core.fusion_masks import MaskRegion
+
+    h, w = 72, 96
+    yy, xx = np.indices((h, w))
+    sharp = np.where((xx + yy) % 2, 220, 30).astype(np.uint8)
+    take_first = (xx // block_size) % 2 == 0
+    frames = [np.repeat(np.where(mask, sharp, 125)[..., None], 3, axis=2)
+              for mask in (take_first, ~take_first)]
+    options = dict(algorithm='dct', use_gpu=False, exposure_match=False)
+    params = dict(block_size=block_size, kernel_size=1, thread_count=1)
+    whole = MultiFocusFusion(**options, tile_enabled=False).fuse(frames, **params)
+    tiled_fusion = MultiFocusFusion(**options, tile_threshold=16, tile_block_size=tile_block, tile_overlap=12)
+    tiled = tiled_fusion.fuse(frames, **params)
+    expected = np.repeat(sharp[..., None], 3, axis=2)
+    np.testing.assert_array_equal(whole, expected)
+    np.testing.assert_array_equal(tiled, expected)
+
+    rect = (6, 7, w - 11, h - 15)
+    x, y, rw, rh = rect
+    region = MaskRegion(rect, (2,), np.ones((rh, rw), bool))
+    third = 255 - expected
+    masked = tiled_fusion.fuse([*frames, third], mask_regions=(region,), **params)
+    np.testing.assert_array_equal(masked[y:y + rh, x:x + rw], expected[y:y + rh, x:x + rw])
+
+
 @pytest.mark.parametrize('shape,block,overlap', [((300, 400), 300, 150),
                                                 ((65, 129), 64, 16)])
 def test_dct_tiles_cover_non_grid_sized_edges(shape, block, overlap):
@@ -503,6 +530,25 @@ def test_dtcwt_is_not_tiled_only_because_of_size(monkeypatch, two_focus_stack):
     assert calls == []
 
 
+@pytest.mark.parametrize('width', [29, 37])
+@pytest.mark.parametrize('entry', ['direct', 'whole', 'tiled'])
+def test_dtcwt_rejects_mixed_working_dimensions_before_transform(width, entry, monkeypatch):
+    pytest.importorskip('dtcwt')
+    from core import multi_focus_fusion as mff
+    from fusion_methods import dtcwt
+
+    frames = [np.zeros((32, w, 3), np.uint8) for w in (33, width)]
+    monkeypatch.setattr(dtcwt, '_use_native_cpu', lambda *_: pytest.fail('mismatched input reached transform'))
+    if entry == 'tiled':
+        monkeypatch.setattr(mff, 'memory_budget_bytes', lambda: 100 * 1024)
+    with pytest.raises(ValueError, match='matching spatial shapes'):
+        if entry == 'direct':
+            dtcwt._dtcwt_impl(frames, None, 1, False, thread_count=1)
+        else:
+            MultiFocusFusion('dtcwt', use_gpu=False, tile_enabled=entry == 'tiled',
+                             exposure_match=False).fuse(frames, thread_count=1, N=1)
+
+
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 @pytest.mark.parametrize('base_frame', ['none', 'first'])
 def test_guided_tiled_exposure_matches_whole_frame_preprocessing(dtype, base_frame):
@@ -583,21 +629,71 @@ def test_neural_directory_resize_resolves_one_frame_at_a_time(tmp_path, backend)
         np.testing.assert_array_equal(frame, reference)
 
 
-def test_dct_strip_reconstruction_keeps_mixed_source_assignment_casting():
+@pytest.mark.parametrize('reverse', [False, True])
+def test_dct_strip_reconstruction_keeps_mixed_source_precision(reverse):
     from fusion_methods.dct import dct_focus_stack_fusion
+    from utils.image_utils import quantize_fuse_output
 
-    # Every 8x8 block chooses the second (sharp) frame. A mixed direct backend
-    # call historically assigns its normalized float pixels into uint8 output;
-    # strip copying must preserve NumPy's assignment conversion, including the
-    # bottom/right block padding.
-    # Two real columns remain in the last block, so padding retains contrast.
     yy, xx = np.indices((257, 194))
     pixels = np.where((yy + xx) % 2, 223, 27).astype(np.uint16) * 257 + 5
     sharp = np.repeat(pixels[:, :, None], 3, axis=2)
     blank = np.zeros(sharp.shape, np.uint8)
-    actual = dct_focus_stack_fusion([blank, sharp], kernel_size=1)
-    expected = (sharp.astype(np.float32) * (255.0 / 65535.0)).astype(np.uint8)
-    np.testing.assert_array_equal(actual, expected)
+    frames = [sharp, blank] if reverse else [blank, sharp]
+    actual = dct_focus_stack_fusion(frames, kernel_size=1, thread_count=1)
+    assert actual.dtype == np.float32
+    np.testing.assert_array_equal(quantize_fuse_output(actual, True), sharp)
+
+
+def _direct_classical_backend(method):
+    if method == 'dct':
+        from fusion_methods.dct import dct_focus_stack_fusion
+        return dct_focus_stack_fusion
+    if method == 'dtcwt':
+        pytest.importorskip('dtcwt')
+        from fusion_methods.dtcwt import _dtcwt_impl
+        return lambda frames, **kwargs: _dtcwt_impl(frames, None, 1, False, **kwargs)
+    if method == 'guided_filter':
+        from fusion_methods.gff import gff_impl
+        return lambda frames, **kwargs: gff_impl(frames, None, **kwargs)
+    if method == 'gfgfgf':
+        from fusion_methods.gfg_fgf import gfgfgf_impl
+        return gfgfgf_impl
+    if method == 'openfocus_a':
+        from fusion_methods.openfocus_a import openfocus_a_impl
+        return openfocus_a_impl
+    from fusion_methods.openfocus_bc import openfocus_b_impl, openfocus_c_impl
+    return {'openfocus_b': openfocus_b_impl, 'openfocus_c': openfocus_c_impl}[method]
+
+
+@pytest.mark.parametrize('method', ['guided_filter', 'gfgfgf', 'dtcwt'])
+@pytest.mark.parametrize('directory', [False, True])
+def test_direct_mixed_bit_depth_is_independent_of_first_frame(method, directory, tmp_path):
+    backend = _direct_classical_backend(method)
+    rng = np.random.default_rng(41)
+    frames = [np.full((24, 32, 3), 125, np.uint8),
+              rng.integers(6000, 55000, (24, 32, 3), np.uint16)]
+    for order, pair in enumerate((frames, frames[::-1])):
+        source = pair
+        if directory:
+            folder = tmp_path / str(order)
+            folder.mkdir()
+            for index, frame in enumerate(pair):
+                assert cv2.imwrite(str(folder / f'{index}.png'), frame)
+            source = str(folder)
+        actual = backend(source, thread_count=1)
+        assert actual.dtype == np.float32
+        assert np.any(actual != np.rint(actual))
+
+
+@pytest.mark.parametrize('method', ['openfocus_a', 'openfocus_b', 'openfocus_c',
+                                    'guided_filter', 'gfgfgf', 'dct', 'dtcwt'])
+def test_direct_stable_fusion_validates_minimum_stack(method):
+    from locales import trans
+
+    backend = _direct_classical_backend(method)
+    with pytest.raises(ValueError) as rejected:
+        backend([np.zeros((16, 16, 3), np.uint8)], thread_count=1)
+    assert str(rejected.value) == trans.get('msg_render_need_images_text')
 
 
 @pytest.mark.parametrize('grayscale', [False, True])

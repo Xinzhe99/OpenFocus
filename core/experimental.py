@@ -1,10 +1,14 @@
 """Desktop access rules for features still under development."""
 
-_STABLE_ALIGNMENT = frozenset(('none', 'ecc'))
-
 
 def alignment_is_experimental(method):
-    return method is not None and method not in _STABLE_ALIGNMENT
+    if method is None:
+        return False
+    from core.algorithms import get_registration
+    try:
+        return get_registration(method).experimental
+    except ValueError:
+        return True
 
 
 def experimental_enabled(window):

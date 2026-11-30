@@ -97,6 +97,28 @@ def test_missing_or_low_vram_never_creates_context(memory, monkeypatch):
     assert gpu._buffers is None
 
 
+def test_area_gpu_retries_vram_admission_after_missing_read(monkeypatch):
+    from fusion_methods import _openfocus_gpu
+
+    clock = [10.0]
+    readings = iter([None, None, (2 << 30, 4 << 30)])
+    monkeypatch.setattr(area.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(area, '_MIN_SOURCE_BYTES', 0)
+    monkeypatch.setattr(_openfocus_gpu, '_free_vram', lambda device: next(readings))
+    gpu = area.ExactAreaGpu()
+    gpu._cl = object()
+    gpu._device = SimpleNamespace(max_mem_alloc_size=1 << 30)
+    gpu._round_mode = lambda: 0
+    image = np.zeros((182, 182), np.uint16)
+
+    assert gpu.resize(image, (64, 64)) is None
+    clock[0] += 1
+    assert gpu.resize(image, (64, 64)) is None
+    clock[0] += 2
+    assert gpu.resize(image, (64, 64)) is None
+    assert next(readings) == (2 << 30, 4 << 30)
+
+
 def test_opencl_failure_falls_back_once_per_job(monkeypatch):
     gpu = area.ExactAreaGpu()
     calls = []

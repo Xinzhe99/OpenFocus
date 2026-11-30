@@ -692,6 +692,11 @@ class ControlServer(QObject):
             if handler is None:
                 raise ControlError("not_found", f"Unknown command: {command}",
                                    f"Known commands: {', '.join(_COMMANDS)}")
+            if getattr(self.window, '_shutting_down', False) and command not in (
+                'ping', 'app.info', 'app.state', 'stack.frames', 'render.state',
+                'output.list', 'batch.state', 'dialog.list', 'ui.actions', 'ui.find', 'ui.tree',
+            ):
+                raise ControlError('busy', trans.t('msg_quit_stopping'))
             from utils.file_dialogs import control_picker_context
             with control_picker_context():
                 result = handler(args)
@@ -732,6 +737,7 @@ class ControlServer(QObject):
                 "label": fusion_label(spec),
                 "category": spec.category,
                 "experimental": spec.experimental,
+                "legacy": spec.legacy,
                 "available": not reason,
                 "unavailable_reason": reason or None,
                 "neural": spec.neural,
@@ -1419,6 +1425,8 @@ class ControlServer(QObject):
         dialog.destroyed.connect(forget)
         if name == "batch":
             dialog.accepted.connect(lambda d=dialog: self._start_batch(d))
+        if name in ('settings', 'batch', 'feedback', 'scalebar', 'watermark', 'converter', 'mosaic'):
+            dialog.finished.connect(dialog.deleteLater)
         self._dialogs[name] = dialog
         dialog.show()
         dialog.raise_()
@@ -1450,7 +1458,6 @@ class ControlServer(QObject):
             dialog = AdvancedSettingsDialog(window)
         elif name == "batch":
             from dialogs.batch import BatchProcessingDialog
-            dialog = BatchProcessingDialog(window)
             folders = args.get("folders")
             if folders is not None:
                 if (not isinstance(folders, list)
@@ -1458,12 +1465,13 @@ class ControlServer(QObject):
                                    for folder in folders)):
                     raise ControlError("invalid_argument",
                                        "folders must be a list of paths")
-                dialog.add_folders_to_list(folders)
             output_dir = args.get("output_dir")
+            if output_dir is not None and (not isinstance(output_dir, str) or not output_dir):
+                raise ControlError("invalid_argument", "output_dir must be a path")
+            dialog = BatchProcessingDialog(window)
+            if folders is not None:
+                dialog.add_folders_to_list(folders)
             if output_dir is not None:
-                if not isinstance(output_dir, str) or not output_dir:
-                    raise ControlError("invalid_argument",
-                                       "output_dir must be a path")
                 dialog.rb_custom_folder.setChecked(True)
                 dialog.custom_folder_path.setText(output_dir)
         elif name == "compare":
@@ -1484,12 +1492,13 @@ class ControlServer(QObject):
         elif name == "watermark":
             from dialogs.watermark import WatermarkDialog
             dialog = WatermarkDialog(window)
-            dialog.finished.connect(dialog.deleteLater)
         elif name == "converter":
             from dialogs.batch_converter import BatchConverterDialog
             dialog = BatchConverterDialog(window)
-            dialog.finished.connect(dialog.deleteLater)
-        elif name in ('dust', 'mosaic'):
+        elif name == 'mosaic':
+            from dialogs.mosaic import MosaicDialog
+            dialog = MosaicDialog(window)
+        elif name == 'dust':
             raise ControlError('invalid_argument', trans.t('development_unavailable_hint'))
         elif name == "retouch":
             dialog = self._retouch_dialog()
@@ -1761,6 +1770,8 @@ class ControlServer(QObject):
         # Let the response reach the socket before a modal exec() starts; a
         # 0 ms timer runs before the buffered write is flushed.
         def fire():
+            if sip.isdeleted(self.window) or getattr(self.window, '_shutting_down', False):
+                return
             if native_picker_active() or isinstance(QApplication.activeModalWidget(), QFileDialog):
                 QTimer.singleShot(100, fire)
                 return
@@ -1879,7 +1890,8 @@ class ControlServer(QObject):
         from PyQt6 import sip
 
         def fire(action=selected):
-            if not sip.isdeleted(action):
+            if (not sip.isdeleted(action) and not sip.isdeleted(self.window)
+                    and not getattr(self.window, '_shutting_down', False)):
                 from utils.file_dialogs import control_picker_context
                 with control_picker_context():
                     action.trigger()

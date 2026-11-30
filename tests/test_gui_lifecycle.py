@@ -345,3 +345,48 @@ def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_pat
         release.set()
         assert worker.wait(5000)
         _destroy_main_window(qapp, window)
+
+
+@pytest.mark.parametrize('worker_name', ['psd_worker', 'html_anim_worker'])
+def test_control_force_quit_cancels_export_before_marking_clean(qapp, tmp_path, monkeypatch, worker_name):
+    from threading import Event
+    from PyQt6.QtCore import QThread
+    from core.control.server import ControlServer
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, call, wait_until
+    from utils import recovery
+
+    started, release, cancelled = Event(), Event(), Event()
+
+    class Export(QThread):
+        def run(self):
+            started.set()
+            release.wait(5)
+
+        def cancel(self):
+            cancelled.set()
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    server = ControlServer(window, socket_name=f'openfocus-export-close-{id(window)}')
+    worker = Export()
+    setattr(window.export_manager, worker_name, worker)
+    try:
+        assert wait_until(lambda: window._account_load_job is None)
+        recovery.init_lock()
+        worker.start()
+        assert started.wait(2)
+        assert window._has_work_in_flight()
+        assert call(server, 'app.quit', force=True)['ok']
+        assert wait_until(cancelled.is_set)
+        assert window.isVisible() and not window.isEnabled()
+        assert worker.isRunning() and Path(recovery.lock_path()).exists()
+        reply = call(server, 'option.set', name='reverse_order', value=True)
+        assert reply['error']['code'] == 'busy'
+        assert not window.stack_reverse_order
+        release.set()
+        assert wait_until(lambda: not window.isVisible())
+        assert not worker.isRunning() and not Path(recovery.lock_path()).exists()
+    finally:
+        release.set()
+        assert worker.wait(5000)
+        server.close()
+        _destroy_main_window(qapp, window)

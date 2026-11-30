@@ -171,7 +171,7 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
     display = develop_linear(image, metadata)
     check_cancel()
     annotated = labels.prepare_bgr_image('output', display, 0, output_id=record.output_id)
-    annotated = scalebar.burn(annotated, state['scale'])
+    annotated = scalebar.burn(annotated, state['scale'], strict=True)
     if state.get('watermark'):
         from utils import watermark
         annotated = watermark.burn(annotated, state['watermark'])
@@ -846,7 +846,7 @@ class OutputManager:
     def update_output_list_for_fusion(self, label: str, *, context=None,
                                       linear_dng_metadata=None, source_paths=(),
                                       fusion_details=None, registration_details=None,
-                                      source_output_names=(), source_output_ids=()) -> None:
+                                      source_output_names=(), source_output_ids=()) -> Optional[OutputRecord]:
         window = self.window
 
         image = None
@@ -868,6 +868,7 @@ class OutputManager:
             if source_output_ids:
                 record.source_output_ids = tuple(str(oid) for oid in source_output_ids)
         self._insert_output(image, label, record)
+        return record
 
     def add_batch_outputs(self, paths, watermark_baked: bool = False) -> int:
         """Append finished batch files to the output list.
@@ -1285,7 +1286,7 @@ class OutputManager:
             raise ValueError(trans.t('transparent_desktop_unsupported').format(path=path))
         if not record.annotations_baked:
             image = labels.prepare_bgr_image('output', image, 0, output_id=record.output_id)
-            image = scalebar.burn(image, cfg)
+            image = scalebar.burn(image, cfg, strict=True)
         wm_cfg = state.get('watermark')
         if wm_cfg:
             from utils import watermark
@@ -1495,7 +1496,7 @@ class OutputManager:
             image = labels.prepare_bgr_image(
                 "output", image, 0, output_id=record.output_id)
             image = scalebar.burn(
-                image, scalebar.export_cfg(self.window, record=record))
+                image, scalebar.export_cfg(self.window, record=record), strict=True)
         if wm_cfg is not None:
             image = watermark.burn(image, wm_cfg)
         if alpha is not None:
@@ -1995,7 +1996,7 @@ class OutputManager:
             if selected_filter == layered_filter:
                 window.export_manager.export_layered_tiff(record, original, file_path)
                 return
-            if selected_filter == psd_filter or os.path.splitext(file_path)[1].lower() == '.psd':
+            if selected_filter == psd_filter or os.path.splitext(file_path)[1].lower() in ('.psd', '.psb'):
                 window.export_manager.export_layered_psd(record, original, file_path)
                 return
             file_path = window.export_manager.normalize_export_path(file_path, selected_filter=selected_filter)
@@ -2449,7 +2450,7 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
                           source_frames=None, source_indices=None, source_revision=0,
                           linear_dng_metadata=None, alignment_options=None,
                           source_exif=b"", frame_exif=(), frame_icc_profiles=(),
-                          registration_details=None) -> None:
+                          registration_details=None) -> Optional[OutputRecord]:
     """List an aligned stack once; write its folder only on explicit export."""
     if not frames:
         return
@@ -2485,5 +2486,6 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
     window.output_list.set_aligned_stack_icon(item)
     window.output_manager._queue_stack_thumbnail(record, frames[0])
     window.aligned_stack_dir = None
+    return record
 
 

@@ -248,8 +248,10 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
     )
     if execution_plan is not None:
         # The owner holds the lease; a pool thread must not re-acquire it.
+        _check_cancelled(should_cancel)
+        images = _load_images(input_source, img_resize, should_cancel)
         return _dtcwt_impl_planned(
-            input_source, img_resize, N, thread_count, should_cancel,
+            images, N, thread_count, should_cancel,
             execution_plan, use_gpu=use_gpu, progress_callback=progress,
             device_callback=device_callback)
 
@@ -257,20 +259,17 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
 
     with policy.heavy_job(should_cancel):
         _check_cancelled(should_cancel)
-        input_source = _load_images(input_source, img_resize, should_cancel)
-        img_resize = None
-        if not input_source:
-            raise ValueError('Fusion requires a non-empty image stack')
+        images = _load_images(input_source, img_resize, should_cancel)
         if use_gpu and dtcwt is not None:
-            result = _try_gpu(input_source, N, should_cancel, progress, device_callback)
+            result = _try_gpu(images, N, should_cancel, progress, device_callback)
             if result is not None:
                 return result
-        height, width = input_source[0].shape[:2]
-        frames = len(input_source)
+        height, width = images[0].shape[:2]
+        frames = len(images)
         fixed, per_worker = estimate_working_set(height, width, N, frames)
         from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
-        fixed += source_cache_growth_bytes(input_source)
-        per_worker += max(frame_resolution_bytes(frame) for frame in input_source)
+        fixed += source_cache_growth_bytes(images)
+        per_worker += max(frame_resolution_bytes(frame) for frame in images)
         plan = policy.plan_execution(
             policy.Workload(
                 algorithm="dtcwt", frames=frames, height=height, width=width,
@@ -282,7 +281,7 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
             print(f"Info: resource plan: {reason}")
         _check_cancelled(should_cancel)
         return _dtcwt_impl_planned(
-            input_source, img_resize, N, thread_count, should_cancel, plan,
+            images, N, thread_count, should_cancel, plan,
             use_gpu=False, progress_callback=progress, device_callback=device_callback)
 
 
@@ -297,8 +296,6 @@ def _try_gpu(images, nlevels, should_cancel, progress, device_callback):
     from fusion_methods._openfocus_gpu import GpuError, log_fallback
     from fusion_methods._openfocus_gpu_dtcwt import GpuDtcwt
 
-    if len(images) < 2:
-        raise ValueError('At least two images are required for fusion.')
     _check_cancelled(should_cancel)
     try:
         gpu = GpuDtcwt()
@@ -863,10 +860,8 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel,
     return fused_img
 
 
-def _dtcwt_impl_planned(input_source, img_resize, N, thread_count,
-                        should_cancel, execution_plan,
-                        use_gpu=False, progress_callback=None,
-                        device_callback=None):
+def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
+                        use_gpu=False, progress_callback=None, device_callback=None):
     if dtcwt is None or maximum_filter is None or convolve is None:
         raise RuntimeError(
             "DTCWT fusion requires dtcwt, scipy and six. On Python 3.13+ "
@@ -879,18 +874,9 @@ def _dtcwt_impl_planned(input_source, img_resize, N, thread_count,
             from core.registration import RegistrationCancelled
             raise RegistrationCancelled()
 
-    progress = (
-        progress_callback
-        if isinstance(progress_callback, _MonotonicProgress)
-        else (_MonotonicProgress(progress_callback) if progress_callback is not None else None)
-    )
+    progress = progress_callback
 
     _check_cancel()
-    # 1. Load and preprocess one frame at a time.
-    images = _load_images(input_source, img_resize, should_cancel=should_cancel)
-
-    if len(images) < 2:
-        raise ValueError("At least two images are required for fusion.")
 
     if use_gpu:
         result = _try_gpu(images, N, should_cancel, progress, device_callback)
@@ -1118,10 +1104,19 @@ def _dtcwt_impl_planned(input_source, img_resize, N, thread_count,
     return fused_img
 
 
+def _check_spatial_shapes(images):
+    shape = images[0].shape[:2]
+    if min(shape) < 1:
+        raise ValueError('Empty image dimensions')
+    if any(image.shape[:2] != shape for image in images):
+        raise ValueError('DTCWT requires frames with matching spatial shapes')
+
+
 def _load_images(input_source: Union[str, List[np.ndarray]], img_resize: Optional[Tuple[int, int]],
                  should_cancel=None) -> List[np.ndarray]:
     """Helper to load images from a path or list."""
     from core.source_frames import process_frame
+    from fusion_methods.openfocus_ab import _require_fusion_frames
     images = []
     if isinstance(input_source, str):
 
@@ -1136,10 +1131,12 @@ def _load_images(input_source: Union[str, List[np.ndarray]], img_resize: Optiona
                 from core.registration import RegistrationCancelled
                 raise RegistrationCancelled()
             images.append(img)
+    _require_fusion_frames(images)
 
     if img_resize:
         images = [process_frame(img, lambda image: cv2.resize(image, img_resize),
                                 shape=(img_resize[1], img_resize[0]) + (img.shape[2:]
                                     if img.ndim != 3 or img.shape[2] != 1 else ()),
                                 should_cancel=should_cancel) for img in images]
+    _check_spatial_shapes(images)
     return images

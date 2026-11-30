@@ -41,3 +41,6 @@ jobs:
               path = Path(name)
               compile(path.read_bytes(), name, 'exec')
           PY
+
+      - name: Verify user manuals
+        run: python tools/verify_manuals.py

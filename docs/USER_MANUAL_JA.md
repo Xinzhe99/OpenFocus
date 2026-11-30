@@ -31,7 +31,7 @@ OpenFocus は、研究者、エンジニア、画像処理の専門家のため�
 ### 主な機能
 
 - **多焦点画像融合**：ピント位置の異なる複数の画像を 1 枚の全焦点画像に合成します
-- **融合アルゴリズム**：安定版の OpenFocus A/B/C、ガイドフィルタ、DCT、DTCWT、GFG-FGF と、実験的な StackMFF V1/V2/V3（深層学習）に加え、位置合わせ専用モードがあります
+- **11 種類の融合手法**. 安定版の OpenFocus A/B/C、ガイドフィルタ、DCT、DTCWT、GFG-FGF、実験的な StackMFF V4、レガシーの V1/V2/V3 を収録しています。位置合わせ専用モードもあります。
 - **画像の位置合わせ**：OpenFocus（高速）、ECC、ホモグラフィから 1 つを選び、ずれ・回転・拡大縮小・遠近の変化を補正します
 - **自動背景**：スタックで乱れた背景を実際の1フレームに置き換え、どのフレームにもきれいに写っていない場所を表示
 - **ワイプ比較ビュー**：A/B の仕切り表示で位置合わせを点検し、結果を比較できます
@@ -660,9 +660,9 @@ RAW 入力は sRGB に現像され、カメラのプロファイルは継承し�
 ## 8. 画像融合手法
 
 安定版の融合手法は **OpenFocus A、B、C、ガイドフィルタ、GFG-FGF、DCT、DTCWT** です。デスクトップ版の新規プロファイルでは、
-**OpenFocus B** と **ECC** 位置合わせが既定です。実験的な融合手法（StackMFF V1/V2/V3）や実験的な位置合わせ手法を
-デスクトップ版で使うには、**設定 → 詳細設定 → 一般** で **実験的機能を有効にする** をオンにします。
-CLI で実験的な融合手法を使うには、実行するたびに `--experimental` を指定します。
+**OpenFocus B** と **ECC** 位置合わせが既定です。**設定 → 詳細設定 → 一般** で StackMFF V4 と実験的な位置合わせには **実験的機能を有効にする**、StackMFF V1/V2/V3 には **レガシー機能を有効にする** を選びます。CLI では V4 に `--experimental`、V1–V3 に `--legacy` を使います。
+
+StackMFF V4 はストリーミング推論を使い、重み付き合成、ピクセルごとのフレーム選択、深度マップに対応します。
 
 ### ガイドフィルタ
 
@@ -1079,8 +1079,8 @@ Esc、ダイアログを閉じる操作はドラフトを破棄します。別�
 
 ### GPU アクセラレーションの切り替え
 
-StackMFF V1/V2/V3 用の対応パックを **設定 → AI 高速化コンポーネント** からインストールできます。NVIDIA 搭載の Windows では TensorRT と PyTorch CUDA、Linux では PyTorch CUDA、Apple Silicon Mac では PyTorch MPS を利用できます。端末に応じて DirectML、CoreML、または CPU が使われます。詳細は [GPU の要件](GPU_SUPPORT.md) を参照してください。
-OpenFocus B は対応する OpenCL GPU で深度処理とソースの統合を加速できます。メモリ予算に応じて制限された GPU 処理や CPU へのフォールバックを行います。GPU アクセラレーションを有効にすると、OpenFocus A、OpenFocus C、ガイドフィルタ、GFG-FGF、DCT、DTCWT は対応する OpenCL GPU で画像全体の融合を実行できます。メモリ不足やデバイスまたはドライバの問題がある場合は CPU にフォールバックします。C の深度マップの書き出しと位置合わせは CPU を使用します。詳細は [GPU サポート](GPU_SUPPORT.md) を参照してください。
+StackMFF V1–V4 用の対応パックを **設定 → AI 高速化コンポーネント** からインストールできます。NVIDIA 搭載の Windows では TensorRT と PyTorch CUDA、Linux では PyTorch CUDA、Apple Silicon Mac では PyTorch MPS を利用できます。端末に応じて DirectML、CoreML、または CPU が使われます。詳細は [GPU の要件](GPU_SUPPORT.md) を参照してください。
+OpenFocus B は対応する OpenCL GPU で深度処理とソースの統合を加速できます。メモリ予算に応じて制限された GPU 処理や CPU へのフォールバックを行います。GPU アクセラレーションを有効にすると、OpenFocus A、OpenFocus C、ガイドフィルタ、GFG-FGF、DCT、DTCWT は対応する OpenCL GPU で画像全体の融合を実行できます。メモリ不足やデバイスまたはドライバの問題がある場合は CPU にフォールバックします。OpenFocus C の半解像度の深度処理でも対応する OpenCL GPU を使用できます。詳細は [GPU サポート](GPU_SUPPORT.md) を参照してください。
 
 - **設定 → GPU アクセラレーション** で切り替えます
 - チェックを外すと対応する融合手法が CPU で実行されます。GPU ドライバが不調なときに便利です
@@ -1378,7 +1378,7 @@ openfocus describe                      # JSON：手法、パラメータ、機�
 openfocus gui [--control] [--socket NAME] [パス…]   # デスクトップアプリを起動
 openfocus ctl <command> [flags]          # 実行中のウィンドウを操作（AGENT_CONTROL_SPEC.md）
 openfocus recipe create FILE --input … --output … [処理オプション]
-openfocus recipe run FILE [--dry-run] [--experimental]  # 保存済みヘッドレスレシピを再生
+openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]  # 保存済みヘッドレスレシピを再生
 openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
@@ -1401,7 +1401,7 @@ python main.py --input ./stack_folder --output ./result/fused.png
 python main.py -i ./stack_folder -o ./result/fused.png -m dtcwt -a ecc -t 8
 
 # StackMFF V3 を CPU に強制し、タイルサイズを指定
-python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --experimental
+python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --legacy
 
 # ファイルを明示的に列挙。動画ファイルも入力として受け付けます
 python main.py -i img1.jpg img2.jpg img3.jpg -o fused.png -m gfgfgf
@@ -1439,8 +1439,7 @@ openfocus recipe run workflow.json --dry-run
 openfocus recipe run workflow.json
 ```
 
-レシピには選択した融合手法が保存されます。実験的な融合手法を選んだレシピは、
-`--dry-run` での確認も含め、`openfocus recipe run` を実行するたびに `--experimental` を指定してください。
+レシピで StackMFF V4 を使う場合は `--experimental`、V1/V2/V3 を使う場合は `--legacy` を指定します。`--dry-run` でも同じ指定が必要です。
 
 レシピ JSON のバージョン 1 は `version`、`input` 配列、`output` または `output_dir`、
 `options` オブジェクトを含みます。パスはレシピファイルからの相対パスで、移動するときは
@@ -1500,8 +1499,12 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `--input, -i` | 画像フォルダ、動画ファイル、1 つ以上の画像ファイル、またはマルチページ TIFF |
 | `--output, -o` | 単一スタックの出力画像パス（拡張子が形式を決定）。`--output-dir` がない場合は必須 |
 | `--output-dir, -d` | バッチモード：各入力フォルダを処理し、スタックごとに `<folder>.png` を書き出す |
-| `--method, -m` | 安定版は `openfocus_a`、`openfocus_b`（既定）、`openfocus_c`、`guided_filter`、`dct`、`dtcwt`、`gfgfgf`。実験的な手法は `stackmff`、`stackmffv2`、`stackmffv3` |
-| `--experimental` | この CLI 実行で実験的な融合手法の使用を許可 |
+| `--method, -m` | 安定版 (`openfocus_a`, `openfocus_b`（既定）, `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`). 実験的 (`stackmffv4`). レガシー (`stackmff`, `stackmffv2`, `stackmffv3`). |
+| `--experimental` | 実験的な融合手法を有効にします。 |
+| `--legacy` | レガシー融合手法を有効にします。 |
+| `--native-raw`, `--native-batch-format` | カメラの線形色空間で RAW を融合し、バッチ出力形式を指定できます。 |
+| `--temp-dir DIR` | 一時データを保存する既存の書き込み可能なフォルダー。 |
+| `--watermark TEXT`, `--watermark-*` | 可視テキスト透かしとスタイルの指定。 |
 | `--param KEY=JSON_VALUE` | 融合パラメータ。複数回指定でき、旧式の専用フラグより優先 |
 | `--align, -a` | `none`（既定）、`homography`、`ecc`、`openfocus`、`both` |
 | `--align-param KEY=JSON_VALUE` | 位置合わせパラメータ。例：`failure_policy="fail"`、`reference_frame=3` |
@@ -1610,7 +1613,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 
 #### AI が利用できません
 
-- 詳細設定で実験的機能を有効にして確定してください。デスクトップの AI はオプトイン前は無効です。ランタイムとモデルは別の条件です。
+- 詳細設定で StackMFF V4 の実験的機能、または V1–V3 のレガシー機能を有効にします。ランタイムとモデルは別の条件です。
 - ONNX Runtime と付属モデルを確認してください。
 - **ヘルプ → フィードバックを送信 → 診断情報 → 環境情報** で確認します
 

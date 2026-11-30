@@ -28,7 +28,7 @@ OpenFocus is een professionele desktoptoepassing voor multifocus-beeldfusie, bed
 ### Belangrijkste functies
 
 - **Multifocus-beeldfusie**: meerdere afbeeldingen met verschillende scherpstelpunten combineren tot één volledig scherp beeld
-- **Beeldfusie** met de stabiele methoden OpenFocus A, B en C, Guided Filter, DCT, DTCWT en GFG-FGF, de experimentele methoden StackMFF V1/V2/V3, en een modus met alleen uitlijning
+- **Elf fusiemethoden**. OpenFocus A/B/C, Guided Filter, DCT, DTCWT en GFG-FGF zijn stabiel. StackMFF V4 is experimenteel en V1–V3 zijn verouderde methoden. Er is ook een modus met alleen uitlijning.
 - **Beeldregistratie**: verschoven beeldreeksen uitlijnen met ECC, homografie, homografie met daaropvolgende ECC-verfijning of de snelle OpenFocus-uitlijning
 - **Automatische achtergrond**: een onrustige gestapelde achtergrond vervangen door één echt frame, en zien waar geen frame de scène scherp zag
 - **Bronvaste retouche**: pixels schilderen vanuit de frames die het resultaat echt hebben gemaakt, met bron- en herstelpenseel, belichtingspenseel en ongedaan maken per streek
@@ -424,7 +424,9 @@ Meer instellingen via **Instellingen → Geavanceerde instellingen… → Regist
 
 ## 8. Fusiemethoden
 
-**OpenFocus A, B en C, Guided Filter, GFG-FGF, DCT en DTCWT** zijn de stabiele fusiemethoden. Een nieuw desktopprofiel start met **OpenFocus B** en **ECC**. Voor de experimentele fusiemethoden (StackMFF V1/V2/V3) en experimentele registratiemethoden kies je **Instellingen → Geavanceerde instellingen → Algemeen** en vink je **Experimentele functies inschakelen** aan. Voeg op de CLI bij elke uitvoering met een experimentele fusiemethode `--experimental` toe.
+Een nieuw desktopprofiel start met **OpenFocus B** en **ECC**. Kies in **Instellingen → Geavanceerde instellingen → Algemeen** voor StackMFF V4 en experimentele registratie **Experimentele functies inschakelen** en voor StackMFF V1/V2/V3 **Verouderde functies inschakelen**. Gebruik in de CLI `--experimental` voor V4 en `--legacy` voor V1–V3.
+
+StackMFF V4 gebruikt streaming-inferentie en ondersteunt gewogen menging, selectie van een bronframe per pixel en dieptekaarten.
 
 ### Guided Filter
 
@@ -751,9 +753,9 @@ De planner houdt rekening met fysieke cores, CPU-affiniteit en quota en voert é
 
 ### GPU-versnelling
 
-Voor StackMFF V1/V2/V3 installeer je het geschikte pakket via **Instellingen → AI-versnellingsonderdelen**. OpenFocus biedt TensorRT en PyTorch CUDA op Windows met NVIDIA, PyTorch CUDA op Linux met NVIDIA en PyTorch MPS op Apple Silicon. Afhankelijk van het apparaat kan OpenFocus terugvallen op DirectML, CoreML of de CPU. Zie de [GPU-vereisten](GPU_SUPPORT.md).
+Voor StackMFF V1–V4 installeer je het geschikte pakket via **Instellingen → AI-versnellingsonderdelen**. OpenFocus biedt TensorRT en PyTorch CUDA op Windows met NVIDIA, PyTorch CUDA op Linux met NVIDIA en PyTorch MPS op Apple Silicon. Afhankelijk van het apparaat kan OpenFocus terugvallen op DirectML, CoreML of de CPU. Zie de [GPU-vereisten](GPU_SUPPORT.md).
 
-OpenFocus B kan diepteverwerking en bronfusie versnellen op een geschikte OpenCL-GPU; afhankelijk van het geheugenbudget zijn begrensde GPU-stappen of terugval op de CPU mogelijk. Als GPU-versnelling is ingeschakeld, kunnen OpenFocus A, OpenFocus C, Geleide filter, GFG-FGF, DCT en DTCWT fusie van het volledige beeld op een geschikte OpenCL-GPU uitvoeren; bij onvoldoende geheugen of problemen met het apparaat of stuurprogramma vallen ze terug op de CPU. De export van C's dieptekaart en uitlijning gebruiken de CPU. Zie [GPU-ondersteuning](GPU_SUPPORT.md).
+OpenFocus B kan diepteverwerking en bronfusie versnellen op een geschikte OpenCL-GPU; afhankelijk van het geheugenbudget zijn begrensde GPU-stappen of terugval op de CPU mogelijk. Als GPU-versnelling is ingeschakeld, kunnen OpenFocus A, OpenFocus C, Geleide filter, GFG-FGF, DCT en DTCWT fusie van het volledige beeld op een geschikte OpenCL-GPU uitvoeren; bij onvoldoende geheugen of problemen met het apparaat of stuurprogramma vallen ze terug op de CPU. OpenFocus C kan diepte op halve resolutie ook op een geschikte OpenCL-GPU berekenen. Zie [GPU-ondersteuning](GPU_SUPPORT.md).
 
 - Schakel via **Instellingen → GPU-versnelling**
 - Uitschakelen dwingt ondersteunde fusiemethoden naar de CPU — nuttig bij problemen met GPU-stuurprogramma's
@@ -894,7 +896,7 @@ openfocus describe                      # JSON: methoden, parameters, mogelijkhe
 openfocus gui [--control] [--socket NAAM] [paden…]   # desktopapp starten
 openfocus ctl <command> [flags]          # een draaiend venster besturen (zie AGENT_CONTROL_SPEC.md)
 openfocus recipe create FILE --input … --output … [verwerkingsopties]
-openfocus recipe run FILE [--dry-run] [--experimental]  # een opgeslagen headless recept afspelen
+openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]  # een opgeslagen headless recept afspelen
 openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
@@ -910,7 +912,7 @@ python main.py --input ./stack_folder --output ./result/fused.png
 python main.py -i ./stack_folder -o ./result/fused.png -m dtcwt -a ecc -t 8
 
 # StackMFF V3 geforceerd op CPU, met aangepaste tegelgrootte
-python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --experimental
+python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --legacy
 
 # Expliciete bestandslijst; videobestanden worden ook als invoer geaccepteerd
 python main.py -i img1.jpg img2.jpg img3.jpg -o fused.png -m gfgfgf
@@ -931,8 +933,12 @@ Voeg voor één rendering bijvoorbeeld `--align openfocus --alignment-report ali
 | `--input, -i` | Beeldmap of -mappen, videobestand, een of meer beeldbestanden of een meerbladige TIFF |
 | `--output, -o` | Pad van het uitvoerbeeld (de extensie bepaalt het formaat) |
 | `--output-dir, -d` | Batchmodus: elke invoermap fuseren en per stapel `<map>.png` schrijven |
-| `--method, -m` | Stabiele methoden zijn `openfocus_a`, `openfocus_b` (standaard), `openfocus_c`, `guided_filter`, `dct`, `dtcwt` en `gfgfgf`. Experimentele methoden zijn `stackmff`, `stackmffv2` en `stackmffv3` |
-| `--experimental` | Experimentele fusiemethoden toestaan voor deze CLI-uitvoering |
+| `--method, -m` | Stabiel (`openfocus_a`, `openfocus_b`(standaard), `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`). Experimenteel (`stackmffv4`). Verouderd (`stackmff`, `stackmffv2`, `stackmffv3`). |
+| `--experimental` | Schakelt experimentele fusiemethoden in. |
+| `--legacy` | Schakelt verouderde fusiemethoden in. |
+| `--native-raw`, `--native-batch-format` | Cameralineaire RAW-fusie en optionele indeling voor batchuitvoer. |
+| `--temp-dir DIR` | Bestaande, beschrijfbare map voor tijdelijke gegevens. |
+| `--watermark TEXT`, `--watermark-*` | Zichtbaar tekstwatermerk en stijlinstellingen. |
 | `--align, -a` | `none` (standaard), `homography`, `ecc`, `both`, `openfocus` |
 | `--param KEY=JSON_VALUE` | Fusieparameter; herhaal voor meerdere sleutels; overschrijft oudere flags |
 | `--align-param KEY=JSON_VALUE` | Registratieparameter; herhaal voor meerdere sleutels |
@@ -986,7 +992,7 @@ openfocus recipe run workflow.json --dry-run
 openfocus recipe run workflow.json
 ```
 
-Het recept bewaart de gekozen fusiemethode. Geef `--experimental` mee aan elke `openfocus recipe run` die een experimentele fusiemethode gebruikt, ook bij een proefrun met `--dry-run`.
+Gebruik `--experimental` voor recepten met StackMFF V4 en `--legacy` voor V1/V2/V3, ook bij `--dry-run`.
 
 Het JSON-formaat van versie 1 bevat `version`, een `input`-array, ofwel `output` of `output_dir`, en een `options`-object. Paden zijn relatief ten opzichte van het receptbestand; verplaats het recept samen met zijn invoerbestanden. Bij het maken worden de CLI-instellingen en opgeloste algoritmeparameters vastgelegd. Onbekende velden, ongeldige waarden en niet-ondersteunde versies worden geweigerd. Een proefrun controleert de invoer zonder resultaatbestanden te schrijven. Bestaande projectbestanden blijven ongewijzigd.
 

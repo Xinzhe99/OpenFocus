@@ -82,6 +82,21 @@ def test_command_create_and_batch_dry_run(tmp_path):
     assert not (tmp_path / "results").exists()
 
 
+def test_legacy_recipe_requires_a_runtime_opt_in(tmp_path, capsys):
+    stack = tmp_path / 'stack'
+    _stack(stack)
+    recipe = tmp_path / 'recipe.json'
+    output = tmp_path / 'result.png'
+    assert run_cli(['recipe', 'create', str(recipe), '-i', str(stack), '-o', str(output),
+                    '-m', 'stackmffv3', '--legacy']) == 0
+    assert 'legacy' not in load_recipe(recipe)['options']
+    assert run_cli(['recipe', 'run', str(recipe), '--dry-run']) == 2
+    assert '--legacy' in capsys.readouterr().err
+    assert run_cli(['recipe', 'run', str(recipe), '--dry-run', '--legacy']) == 0
+    assert run_recipe(recipe, dry_run=True, experimental=True) == 0
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("change", [
     {"version": 3}, {"version": True}, {"extra": 1}, {"input": []},
     {"input": ["/absolute"]}, {"output": "out.unknown"},

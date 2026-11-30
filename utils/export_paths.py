@@ -26,6 +26,25 @@ def _rename_noreplace(source, destination):
         raise OSError(code, os.strerror(code), destination)
 
 
+def publish_noreplace(staging, destination):
+    """Publish a staged file at one name without replacing an existing entry.
+
+    Return True when publication moved the staging file, False when it linked it.
+    """
+    if os.name == 'nt':
+        os.rename(staging, destination)
+        return True
+    try:
+        os.link(staging, destination)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP,
+                             errno.ENOSYS, errno.EXDEV):
+            raise
+        _rename_noreplace(staging, destination)
+        return True
+    return False
+
+
 def publish_unique(path, writer, *, start=2, should_cancel=None, preserve_writer_permissions=False):
     """Encode once, then atomically publish to the first unoccupied name.
 
@@ -52,18 +71,8 @@ def publish_unique(path, writer, *, start=2, should_cancel=None, preserve_writer
             if should_cancel and should_cancel():
                 raise InterruptedError('Export cancelled')
             try:
-                if os.name == 'nt':
-                    os.rename(staging, candidate)
+                if publish_noreplace(staging, candidate):
                     staging = None
-                else:
-                    try:
-                        os.link(staging, candidate)
-                    except OSError as exc:
-                        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP,
-                                             errno.ENOSYS, errno.EXDEV):
-                            raise
-                        _rename_noreplace(staging, candidate)
-                        staging = None
                 published = True
                 return candidate
             except FileExistsError:

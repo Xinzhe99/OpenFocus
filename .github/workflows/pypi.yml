@@ -113,7 +113,6 @@ jobs:
               'core/models/stackmff_v2/network.py',
               'core/models/stackmff_v3/network.py',
               'core/models/stackmff_v4/network.py',
-              'core/models/stackmff_v4/streaming.py',
               'fusion_methods/stackmffv3.py',
               'fusion_methods/stackmffv4.py',
               *[f'locales/{p.name}' for p in pathlib.Path('locales').glob('*.py')],

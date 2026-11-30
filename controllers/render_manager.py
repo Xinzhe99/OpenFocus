@@ -21,6 +21,7 @@ from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_lock_reason
 
 
 _STORAGE_UNSET = object()
+_ECC_SCALE_RECOVERY = 'ecc-scale-recovery'
 _RENDER_STAGE_KEYS = {
     'waiting': 'render_stage_waiting', 'prepare': 'render_stage_prepare',
     'align': 'render_stage_align', 'fuse': 'render_stage_fuse',
@@ -177,6 +178,7 @@ class RenderManager:
         self._render_after_load: Optional[dict] = None
         self._pending_storage = None
         self._active_queue_job: Optional[Any] = None
+        self._queue_idle_scheduled = False
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.clear_prepared_cache)
@@ -250,6 +252,7 @@ class RenderManager:
         completion = pending['completion']
         if completion is not None:
             completion('cancelled')
+        self._notify_queue_idle()
         return True
 
     def cancel_pending_start(self):
@@ -276,6 +279,7 @@ class RenderManager:
             self.last_state = "cancelled"
             self._hide_progress_bar()
             self.refresh_action_labels()
+        self._notify_queue_idle()
 
     def _finish_storage_preflight(self, request, assessment):
         request['probe'].deleteLater()
@@ -314,6 +318,8 @@ class RenderManager:
         completion = request['completion']
         if completion is not None:
             completion(status)
+        if status != 'started':
+            self._notify_queue_idle()
 
     def _capture_performance_report(self) -> None:
         """Keep the finished worker's report, including a partial one."""
@@ -534,6 +540,7 @@ class RenderManager:
             frames, algorithm=None if fusion == 'none' else fusion,
             alignment=window.current_alignment_method(), need_fusion=fusion != 'none',
             exposure_match=exposure,
+            transfer_request=True,
             cleanup=bool(getattr(window, 'defect_mask_path', '')
                          or getattr(window, 'sensor_denoise', False)
                          or getattr(window, 'auto_defect_repair', False)))
@@ -767,13 +774,16 @@ class RenderManager:
         return worker is not None and (getattr(self, '_render_active', False) or worker.isRunning())
 
     def is_pipeline_busy(self) -> bool:
-        """True when a render, storage preflight, compare run, or context worker owns the pipeline."""
+        """Whether work or shutdown prevents another render from starting."""
         return bool(
-            getattr(self, "_render_pending", False)
+            getattr(self, "_closing", False)
+            or getattr(self.window, "_shutting_down", False)
+            or getattr(self, "_render_pending", False)
             or self._pending_storage is not None
             or self._compare_mode
             or getattr(self, "_substack_mode", False)
             or self._render_after_load is not None
+            or getattr(getattr(self.window, "source_manager", None), "_load_worker", None) is not None
             or getattr(self, "context_worker", None) is not None
             or self._render_worker_active()
         )
@@ -786,40 +796,52 @@ class RenderManager:
             confirmed=True,
             queue_item=item,
         )
-        return status
+        return trans.t('msg_render_stack_changed') if status == 'stack_changed' else status
 
     def cancel_queued_render(self, item=None) -> None:
-        """Cancel the currently running queued render job if active."""
-        if item is not None and self._active_queue_job is not item:
-            if (self._active_queue_job is None
-                    or getattr(self._active_queue_job, "job_id", None) != getattr(item, "job_id", None)):
-                return
-        context_worker = getattr(self, "context_worker", None)
-        if context_worker is not None and not getattr(context_worker, "is_cancelled", False):
-            context_worker.cancel()
-            self.refresh_action_labels()
-            self._show_progress_bar(trans.t('depth_cancelling'))
-            return
-        if self._render_worker_active() and not getattr(self.worker, "is_cancelled", False):
-            self._cancel_worker()
-            self.dismiss_live_preview()
-            self.refresh_action_labels()
-            self._show_progress_bar(trans.t('depth_cancelling'))
-            return
-        # No active worker to acknowledge cancellation: notify the queue directly.
+        """Request cancellation from the owning worker or finish a prelaunch job."""
         active = self._active_queue_job
-        if active is not None:
-            self._active_queue_job = None
+        if active is None or (item is not None and active.job_id != item.job_id):
             queue = getattr(self.window, "render_queue", None)
-            if queue is not None:
-                queue.notify_job_cancelled(active.job_id)
+            if queue is not None and item is not None:
+                queue.notify_job_cancelled(item.job_id)
+            return
+        context_worker = getattr(self, "context_worker", None)
+        if context_worker is not None:
+            if not getattr(context_worker, "is_cancelled", False):
+                context_worker.cancel()
+                self.refresh_action_labels()
+                self._show_progress_bar(trans.t('depth_cancelling'))
+            return
+        if self._render_worker_active():
+            if not getattr(self.worker, "is_cancelled", False):
+                self._cancel_worker()
+                self.dismiss_live_preview()
+                self.refresh_action_labels()
+                self._show_progress_bar(trans.t('depth_cancelling'))
+            return
+        self._active_queue_job = None
+        queue = getattr(self.window, "render_queue", None)
+        if queue is not None:
+            queue.notify_job_cancelled(active.job_id)
 
     def _notify_queue_idle(self) -> None:
-        if self._compare_mode or getattr(self, "_substack_mode", False) or self._active_queue_job is not None:
-            return
         queue = getattr(self.window, "render_queue", None)
-        if queue is not None and hasattr(queue, "notify_pipeline_idle"):
-            queue.notify_pipeline_idle()
+        if queue is None or self._queue_idle_scheduled or not queue.pending_count():
+            return
+        self._queue_idle_scheduled = True
+
+        def drain():
+            self._queue_idle_scheduled = False
+            from PyQt6 import sip
+
+            if isinstance(queue, QObject) and sip.isdeleted(queue):
+                return
+            if not self.is_pipeline_busy():
+                queue.notify_pipeline_idle()
+
+        # Let source/reset and render-start callbacks finish clearing state first.
+        QTimer.singleShot(0, drain)
 
     def _render_is_cancelling(self) -> bool:
         return bool(getattr(self, '_compare_cancelling', False)
@@ -899,6 +921,7 @@ class RenderManager:
             self._compare_queue = []
             self._compare_current = None
             self._restore_ui_controls()
+            self._notify_queue_idle()
 
     _RENDER_SETTING_NAMES = (
         "chk_exposure_match", "chk_base_correct",
@@ -1300,6 +1323,7 @@ class RenderManager:
                 # to be unlocked here instead of by the cancel callback.
                 self._restore_ui_controls()
                 window.statusBar().showMessage(trans.t('msg_render_cancelled'), 4000)
+                self._notify_queue_idle()
             return
 
         if (getattr(self, "_render_pending", False) or self._render_after_load is not None
@@ -1338,7 +1362,10 @@ class RenderManager:
         self._start_next_compare()
 
     def _start_next_compare(self) -> None:
-        if not self._compare_mode or not self._compare_queue:
+        if not self._compare_mode:
+            return
+        if not self._compare_queue:
+            self._finish_compare_run()
             return
         if self._stack_changed_since(self._compare_context):
             self._abort_compare_run()
@@ -1353,7 +1380,9 @@ class RenderManager:
                 n=self._compare_total,
                 method=self.algo_display_name(method)),
             5000)
-        self.start_render(force_algorithm=method)
+        status = self.start_render(force_algorithm=method)
+        if status not in ('started', 'loading', 'preflight'):
+            self._abort_compare_run()
 
     def start_render(self, force_algorithm: str | None = None, *,
                      interactive: bool = True, confirmed: bool = False, preview: bool = False,
@@ -1409,6 +1438,7 @@ class RenderManager:
             raise
         finally:
             self._render_pending = False
+            self._notify_queue_idle()
         return self._start_status
 
     def _start_render_inner(self, force_algorithm: str | None = None, *,
@@ -1501,6 +1531,12 @@ class RenderManager:
         source_ref = window.raw_images
         source_revision = getattr(window, "source_revision", 0)
         source_content_revision = getattr(window, "source_content_revision", 0)
+        if queue_item is not None and (
+                (queue_item.source_content_revision is not None
+                 and queue_item.source_content_revision != source_content_revision)
+                or (queue_item.source_frame_ids and queue_item.source_frame_ids != tuple(map(id, source_ref)))):
+            self._start_status = 'stack_changed'
+            return
         compare_token = self._compare_token
         substack_token = self._substack_token
         full_included_idx = None
@@ -1599,6 +1635,9 @@ class RenderManager:
         requested_steps = alignment_steps(alignment_method)
         fusion_masks = self._fusion_masks_for(included_idx, queue_item) if need_fusion and not is_stack_outputs else {}
         collect_report = bool(getattr(window, 'collect_alignment_report', False) and requested_steps and not is_stack_outputs)
+        preview_requested = (bool((queue_item.options or {}).get("preview", False))
+                             if queue_item is not None else preview)
+        cached_scale_recovery = ()
         cached_defect_repair = None
         if is_stack_outputs:
             alignment_key = None
@@ -1620,10 +1659,15 @@ class RenderManager:
                 )
         else:
             alignment_key = self._alignment_key(included_idx, method, queue_item=queue_item)
+            cached_key = getattr(window, "alignment_request_key", None)
+            if (need_fusion and 'ecc' in requested_steps and not collect_report and not preview_requested
+                    and not getattr(window, 'roi_mode_active', False)
+                    and cached_key == (*alignment_key, _ECC_SCALE_RECOVERY)):
+                cached_scale_recovery = getattr(window, 'alignment_scale_recovery', ())
             reusable = bool(window.is_images_aligned
                             and getattr(window, "aligned_images", None)
                             and len(window.aligned_images) == len(stack_images)
-                            and getattr(window, "alignment_request_key", None) == alignment_key
+                            and (cached_key == alignment_key or cached_scale_recovery)
                             and not manual_cleanup)
             if reusable and auto_defect_repair:
                 cached_defect_repair = getattr(window, 'alignment_defect_repair', None)
@@ -1633,8 +1677,6 @@ class RenderManager:
 
             aligned = reusable_aligned_slice if is_substack else window.aligned_images
             reusable = all(has_alignment_geometry(aligned[index]) for index in fusion_masks)
-        preview_requested = (bool((queue_item.options or {}).get("preview", False))
-                             if queue_item is not None else preview)
         publish_cached_alignment = (
             not need_fusion and requested_steps and reusable and not collect_report
             and not is_substack and not is_stack_outputs
@@ -2039,6 +2081,7 @@ class RenderManager:
                 getattr(getattr(window, 'roi_registration_details', None), 'dispatch', ())
                 if use_roi_aligned_images else
                 getattr(window, 'alignment_registration_dispatch', ()) if reusable else ()),
+            "cached_scale_recovery": cached_scale_recovery if reusable else (),
             "cached_defect_repair": cached_defect_repair if reusable and not collect_report else None,
             "filenames": list(stack_filenames),
             "included": list(included_idx),
@@ -2447,7 +2490,8 @@ class RenderManager:
 
 
         self.alignment_diagnostics = (
-            list(getattr(self.worker, 'alignment_report', None) or []),
+            list(getattr(self.worker, 'alignment_report', None)
+                 or (ctx.get('cached_scale_recovery') if reuse == 'session' else ()) or ()),
             list((context or {}).get('filenames', [])),
             list((context or {}).get('included', [])),
         )
@@ -2456,6 +2500,7 @@ class RenderManager:
         previous_preview_record = getattr(window, "_wipe_preview_record", None)
         display_committed = False
         result_info = None
+        output_record = None
         try:
             window._wipe_preview_record = None
             # Draft ownership changes only after the replacement pixels are displayed.
@@ -2568,7 +2613,7 @@ class RenderManager:
                     method = (context or {}).get("algorithm")
                     custom_label = (context or {}).get("output_label")
                     label = custom_label or window.export_manager.generate_default_filename(fusion_method=method)
-                    window.output_manager.update_output_list_for_fusion(
+                    output_record = window.output_manager.update_output_list_for_fusion(
                         label,
                         context=new_context,
                         fusion_details=getattr(self.worker, 'fusion_details', None),
@@ -2677,7 +2722,7 @@ class RenderManager:
                         # unreachable. Publish them as a folder entry that can
                         # be re-saved.
                         if not preview:
-                            self._publish_aligned_stack(window, processed_images)
+                            output_record = self._publish_aligned_stack(window, processed_images)
 
                         print("Registration completed successfully!")
                 else:
@@ -2691,8 +2736,9 @@ class RenderManager:
             # — makes the next render fuse frames that never came from the
             # images it shows.
             source_stack = context["source"] if context else None
-            adjusted = any(entry.get('status') == 'fallback' or entry.get('scale_limit_relaxed')
-                           for entry in self.alignment_diagnostics[0])
+            report = self.alignment_diagnostics[0]
+            fallback = any(entry.get('status') == 'fallback' for entry in report)
+            scale_recovery = tuple(entry for entry in report if entry.get('scale_limit_relaxed'))
             alignment_matches_ui = (
                 context is not None
                 and not context["preview"]
@@ -2701,14 +2747,19 @@ class RenderManager:
                 and not context.get("stack_outputs")
                 and window.raw_images is context.get("source_ref")
                 and not stack_changed
-                and not adjusted
+                and not fallback
+                and (not scale_recovery or fusion_result is not None)
                 and len(processed_images) == len(context["included"])
             )
             if registration_performed and alignment_matches_ui:
                 window.aligned_images = processed_images
                 window.is_images_aligned = True
                 window.last_alignment_options = context["alignment_identity"]
-                window.alignment_request_key = context["alignment_key"]
+                # A fusion-only relaxation must not satisfy alignment-only,
+                # ROI, preview, or substack consumers of the ordinary key.
+                cache_key = context["alignment_key"]
+                window.alignment_request_key = (*cache_key, _ECC_SCALE_RECOVERY) if scale_recovery else cache_key
+                window.alignment_scale_recovery = scale_recovery
                 window.alignment_registration_dispatch = getattr(registration_details, 'dispatch', ())
                 window.alignment_defect_repair = getattr(
                     self.worker, 'defect_repair', ctx.get('cached_defect_repair'))
@@ -2872,24 +2923,10 @@ class RenderManager:
                 queue = getattr(window, "render_queue", None)
                 if queue is not None:
                     if self.last_state == 'done':
-                        result_index = None
-                        result_name = ""
-                        result_output_id = ""
-                        if not preview and getattr(window, "output_list", None) is not None and window.output_list.count() > 0:
-                            result_index = 0
-                            first_item = window.output_list.item(0)
-                            if first_item is not None:
-                                result_name = first_item.text()
-                            record_for_row = getattr(getattr(window, "output_manager", None), "record_for_row", None)
-                            record = record_for_row(0) if callable(record_for_row) else None
-                            if record is not None:
-                                result_name = getattr(record, "label", "") or result_name
-                                result_output_id = getattr(record, "output_id", "") or ""
                         queue.notify_job_completed(
                             finished_queue_job.job_id,
-                            result_index=result_index,
-                            result_name=result_name,
-                            result_output_id=result_output_id,
+                            result_name=output_record.label if output_record is not None else '',
+                            result_output_id=output_record.output_id if output_record is not None else '',
                         )
                     else:
                         queue.notify_job_failed(
@@ -2975,27 +3012,26 @@ class RenderManager:
         self._retiring_context_workers.discard(worker)
         worker.deleteLater()
 
-    def _publish_aligned_stack(self, window, frames) -> None:
+    def _publish_aligned_stack(self, window, frames):
         """Stage an align-only result as a folder the output list can show."""
         try:
             from controllers.output_manager import publish_aligned_stack
 
             ctx = self._render_context or {}
             frame_exif = tuple(ctx.get("frame_exif") or ())
-            publish_aligned_stack(window, frames,
-                                  filenames=ctx.get("filenames"),
-                                  icc_profile=ctx.get("icc_profile", b""),
-                                  linear_dng_metadata=ctx.get("linear_dng_metadata"),
-                                  source_exif=(frame_exif[0] if frame_exif else b""),
-                                  frame_exif=frame_exif,
-                                  frame_icc_profiles=ctx.get("frame_icc_profiles"),
-                                  registration_details=ctx.get('registration_details'),
-                                  source_frames=ctx.get("comparison_source"),
-                                  source_indices=(self._render_context or {}).get("included"),
-                                  alignment_options=(self._render_context or {}).get("alignment_options"),
-                                  source_revision=(self._render_context or {}).get("source_revision", 0))
+            record = publish_aligned_stack(
+                window, frames, filenames=ctx.get("filenames"),
+                icc_profile=ctx.get("icc_profile", b""),
+                linear_dng_metadata=ctx.get("linear_dng_metadata"),
+                source_exif=(frame_exif[0] if frame_exif else b""),
+                frame_exif=frame_exif, frame_icc_profiles=ctx.get("frame_icc_profiles"),
+                registration_details=ctx.get('registration_details'),
+                source_frames=ctx.get("comparison_source"), source_indices=ctx.get("included"),
+                alignment_options=ctx.get("alignment_options"),
+                source_revision=ctx.get("source_revision", 0))
             if getattr(window, "wipe_active", False):
                 window.refresh_wipe_controls()
+            return record
         except Exception as exc:  # never fail a render over the listing
             import logging
             logging.getLogger("openfocus").warning(

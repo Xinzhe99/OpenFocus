@@ -3,6 +3,7 @@ import ctypes
 import math
 import os
 import sys
+import time
 from threading import Lock
 
 import cv2
@@ -178,6 +179,7 @@ class ExactAreaGpu:
         self._disabled = False
         self._cl = None
         self._shape = None
+        self._vram_retry_at = 0.0
         self._buffers = self._ys = None
         self._context = None
         self._queue = None
@@ -228,8 +230,11 @@ class ExactAreaGpu:
         if unified:
             budget = int(self._device.global_mem_size) // 4
         else:
+            if time.monotonic() < self._vram_retry_at:
+                return False
             memory = _free_vram(self._device)
             if memory is None:
+                self._vram_retry_at = time.monotonic() + 2.0
                 return False
             budget = policy.vram_budget(policy.ResourceSnapshot(free_vram=memory[0], total_vram=memory[1]))
         # Charge the output and one stripe of host transfer staging. Device
@@ -296,7 +301,6 @@ class ExactAreaGpu:
                     return None
                 if self._shape != (image.shape, image.dtype, width, height):
                     if not self._workspace(image, width, height, channels, block):
-                        self._disabled = True
                         self.fell_back = True
                         return None
                 shape = (height, width) if channels == 1 else (height, width, channels)

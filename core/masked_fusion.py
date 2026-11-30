@@ -56,7 +56,7 @@ def _single_source(frame, result, should_cancel):
 
 def compose_masked_fusion(fusion, result, sources, regions, parameters, *,
                           reverse, gains, focus, focus_callback, progress_callback,
-                          should_cancel, ecc_warp, thread_count, model_path):
+                          should_cancel, ecc_warp, thread_count, model_path, algorithm_block_size=None):
     """Reuse prepared sources and the method's own ROI context for every subset."""
     from core.multi_focus_fusion import MultiFocusFusion
     from core.render_context import store_rendered_focus
@@ -64,8 +64,10 @@ def compose_masked_fusion(fusion, result, sources, regions, parameters, *,
     height, width = result.shape[:2]
     count = len(sources)
     spec = fusion.descriptor
+    roi_parameters = (parameters if algorithm_block_size is None else
+                      {**parameters, 'block_size': algorithm_block_size})
     halo, grid = ((max(width, height), 1) if spec.roi is None
-                  else resolve_runner(spec.roi)(parameters, width, height))
+                  else resolve_runner(spec.roi)(roi_parameters, width, height))
     if fusion.base_frame != 'none':
         halo += 4 * fusion.BASE_CORRECTION_SIGMA
     halo = int(halo)
@@ -136,6 +138,8 @@ def compose_masked_fusion(fusion, result, sources, regions, parameters, *,
                 patch_focus[:] = [positions, scale]
 
             options = {'thread_count': thread_count}
+            if algorithm_block_size is not None:
+                options['block_size'] = algorithm_block_size
             if model_path is not None:
                 options['model_path'] = model_path
             if depth is not None:

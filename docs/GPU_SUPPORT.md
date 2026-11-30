@@ -1,6 +1,6 @@
 # GPU support
 
-OpenFocus B can use OpenCL for depth resampling, filtering, activity and selection, guided smoothing and ordered source merging. Full GPU depth processing requires sufficient host and verified device memory. Otherwise bounded GPU activity and merging can still run. Standalone depth export can also use full GPU depth when admitted, or bounded GPU activity. B's other processing remains on the CPU. OpenFocus A, OpenFocus C, Guided Filter, GFG-FGF, DCT and DTCWT can use an OpenCL GPU for full-image fusion when GPU acceleration is enabled. OpenFocus C, GFG-FGF, DCT and DTCWT export depth maps on the CPU. OpenCL acceleration requires a GPU with a working driver and compiler. Unavailable or insufficient resources and device failures fall back to the CPU.
+OpenFocus B can use OpenCL for depth resampling, filtering, activity and selection, guided smoothing and ordered source merging. Full GPU depth processing requires sufficient host and verified device memory. Otherwise bounded GPU activity and merging can still run. Standalone depth export can also use full GPU depth when admitted, or bounded GPU activity. B's other processing remains on the CPU. OpenFocus A, OpenFocus C, Guided Filter, GFG-FGF, DCT and DTCWT can use an OpenCL GPU for full-image fusion when GPU acceleration is enabled. OpenFocus C can also use OpenCL for half-resolution depth processing. GFG-FGF, DCT and DTCWT export depth maps on the CPU. OpenCL acceleration requires a GPU with a working driver and compiler. Unavailable or insufficient resources and device failures fall back to the CPU.
 
 OpenFocus A, Guided Filter, GFG-FGF, DCT and DTCWT stream one source frame at a time to the GPU. Their host memory checks cover decoding, deferred alignment, upload and output readback under the render process's RAM limit. During upload they can reuse existing cached frames while keeping newly decoded frames only for the current transfer.
 
@@ -36,7 +36,8 @@ deferred frames of any fusion method, as whole images or tiles, including
 direct-mapped RGB TIFF sources. The warp reproduces OpenCV Lanczos4 pixel
 for pixel with a device workspace under 64 MiB, and the device proves this
 on a small sample before it is used. Unsupported frames, unavailable
-devices and failed GPU operations use the CPU. Turn off **GPU
+devices and failed GPU operations use the CPU. When the free-VRAM reading is
+temporarily unavailable, later frames can retry GPU admission. Turn off **GPU
 Acceleration** in the desktop or pass `--cpu` to use the CPU for both
 stages. The log events `registration_ecc_resize`, `registration_warp` and
 `deferred_ecc_warp` record the work completed on the accelerator.

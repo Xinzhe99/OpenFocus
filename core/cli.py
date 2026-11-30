@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
             "examples:\n"
             "  openfocus --input ./stack --output ./result/fused.png\n"
             "  openfocus --input ./stack --output ./result/fused.png --method openfocus_c --align ecc --threads 8\n"
-            "  openfocus --input ./stackA ./stackB --output-dir ./results --experimental -m stackmffv3\n"
+            "  openfocus --input ./stackA ./stackB --output-dir ./results --legacy -m stackmffv3\n"
             "  openfocus --input img1.jpg img2.jpg img3.jpg --output fused.png --method openfocus_a\n"
             "  openfocus --input ./stack --output fused.tif --align ecc --auto-background\n"
             "\nTransparent input: PNG frames must share one rectangular, constant-opacity\n"
@@ -119,7 +119,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"Fusion method (default: {FUSION_DEFAULT}); use `openfocus describe` "
                              "for available methods and their parameters")
     parser.add_argument("--experimental", action="store_true",
-                        help="Allow experimental fusion methods when their dependencies are installed")
+                        help="Allow experimental fusion methods (also accepts legacy methods for compatibility)")
+    parser.add_argument("--legacy", action="store_true",
+                        help="Allow superseded legacy fusion methods when their dependencies are installed")
     parser.add_argument("--align", "-a", default="none",
                         choices=[spec.id for spec in registration_algorithms()],
                         help="Registration applied before fusion (default: none); openfocus = "
@@ -394,7 +396,12 @@ def _resolve_algorithm_arguments(args):
 
 def _require_fusion_opt_in(args):
     spec = get_fusion(args.method)
-    if spec.experimental and not args.experimental:
+    experimental = getattr(args, "experimental", False)
+    if spec.legacy:
+        if not (getattr(args, "legacy", False) or experimental):
+            raise ValueError(f"{spec.display_name} ({spec.id}) is a legacy method. "
+                             "Pass --legacy to use it.")
+    elif spec.experimental and not experimental:
         raise ValueError(f"{spec.display_name} ({spec.id}) is experimental. "
                          "Pass --experimental to use it or choose OpenFocus A, B, or C.")
 
@@ -928,6 +935,17 @@ def _fuse_stack_admitted_body(images, args):
     t0 = time.monotonic()
     fuse_kwargs = dict(input_source=images, img_resize=None, thread_count=args.threads,
                        should_cancel=should_cancel)
+    args._rendered_depth = None
+    if getattr(args, "depth_map", None) and spec.depth is not None and spec.depth.render_attached:
+        from core.render_context import store_rendered_focus
+
+        def capture_focus(positions, scale):
+            depth = store_rendered_focus(positions, scale, images[0].shape[:2],
+                                         should_cancel=should_cancel)
+            if depth is not None:
+                args._rendered_depth = depth[0]
+
+        fuse_kwargs["focus_callback"] = capture_focus
     model_weights = _method_weights(spec)
     if model_weights:
         fuse_kwargs["model_path"] = model_weights
@@ -952,10 +970,10 @@ def _fuse_stack_admitted_body(images, args):
     fused = quantize_fuse_output(fused, is_16bit)
     from core.transparency import restore_transparent_canvas
     fused = restore_transparent_canvas(fused, transparent)
-    # 保留配准后的源帧供 --depth-map 使用；深度计算负责位深规范化。帧序必须与
-    # 融合内部一致：--sort desc 会在 fuse() 内反转帧序，深度图若仍按原序
-    # 计算，0/N-1 标签就指向相反的一端。
-    if not getattr(args, "_grouped", False):
+    # Background reconstruction and standalone depth runners need the
+    # prepared frames in the same order that fusion used.
+    if (not getattr(args, "_grouped", False)
+            and (args._rendered_depth is None or getattr(args, "auto_background", None))):
         depth_frames = list(images)
         flipped = False
         if spec.sort_frames:
@@ -1124,10 +1142,7 @@ def _write_alignment_report(path, payload):
 
 
 def _save_depth(args, fused_out: str) -> None:
-    frames = getattr(args, "_depth_frames", None)
-    if not frames:
-        raise RuntimeError("--depth-map: no fused frames available")
-    from core.depth_map import compute_focus_index
+    from core.registration import RegistrationCancelled
     from utils.colormap import colorize
     from utils.image_utils import imwrite_auto
 
@@ -1135,21 +1150,31 @@ def _save_depth(args, fused_out: str) -> None:
     out_dir = os.path.dirname(os.path.abspath(path))
     os.makedirs(out_dir, exist_ok=True)
     t0 = time.time()
-    spec = get_fusion(args.method)
-    if spec.depth is None:
-        raise RuntimeError(f"--depth-map is not available for method '{args.method}'")
-    depth_keys = {parameter.key for parameter in spec.depth.parameters}
-    parameters = {key: value for key, value in args._fusion_parameters.items() if key in depth_keys}
-    if "kernel_size" in depth_keys and getattr(args, "kernel", None) is not None:
-        default = next(parameter.default for parameter in spec.depth.parameters if parameter.key == "kernel_size")
-        parameters.setdefault("kernel_size", _normalize_kernel(args.kernel, default))
-    idx = compute_focus_index(
-        frames, args.method, parameters=parameters,
-        model_path=_method_weights(spec),
-        thread_count=getattr(args, "threads", 0),
-        resource_preference=getattr(args, "resource_preference", "balanced"),
-        use_gpu=not args.cpu)
-    if not imwrite_auto(path, colorize(idx, args.depth_colormap)):
+    should_cancel = getattr(args, "_should_cancel", None)
+    if should_cancel is not None and should_cancel():
+        raise RegistrationCancelled()
+    idx = getattr(args, "_rendered_depth", None)
+    if idx is None:
+        from core.depth_map import compute_focus_index
+
+        frames = getattr(args, "_depth_frames", None)
+        if not frames:
+            raise RuntimeError("--depth-map: no fused frames available")
+        spec = get_fusion(args.method)
+        if spec.depth is None:
+            raise RuntimeError(f"--depth-map is not available for method '{args.method}'")
+        depth_keys = {parameter.key for parameter in spec.depth.parameters}
+        parameters = {key: value for key, value in args._fusion_parameters.items() if key in depth_keys}
+        if "kernel_size" in depth_keys and getattr(args, "kernel", None) is not None:
+            default = next(p.default for p in spec.depth.parameters if p.key == "kernel_size")
+            parameters.setdefault("kernel_size", _normalize_kernel(args.kernel, default))
+        idx = compute_focus_index(
+            frames, args.method, parameters=parameters,
+            model_path=_method_weights(spec), should_cancel=should_cancel,
+            thread_count=getattr(args, "threads", 0),
+            resource_preference=getattr(args, "resource_preference", "balanced"),
+            use_gpu=not args.cpu)
+    if not imwrite_auto(path, colorize(idx, args.depth_colormap), should_cancel=should_cancel):
         raise RuntimeError(f"Failed to write depth map: {path}")
     _say(f"Depth map ({args.depth_colormap}) saved: {path} "
           f"[{time.time() - t0:.1f}s]")
@@ -1489,7 +1514,7 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
     os.makedirs(out_dir, exist_ok=True)
     if scale_cfg:
         from utils import scalebar
-        fused = scalebar.burn(fused, scale_cfg)
+        fused = scalebar.burn(fused, scale_cfg, strict=True)
     if watermark_cfg is not None:
         from utils import watermark
         try:
@@ -1562,6 +1587,12 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     if overlap is not None:
         flag, path = overlap
         print(f"error: {flag} would overwrite an input image: {path}", file=sys.stderr)
+    output_key = path_key(args.output_dir)
+    output_is_source = any(path_key(folder) == output_key for folder in folders)
+    if output_is_source:
+        print("error: --output-dir is also an input folder. Batch results there are discovered "
+              "as source frames. Choose a separate folder.", file=sys.stderr)
+    if overlap is not None or output_is_source:
         return EXIT_USAGE
     if _allow_summary is not None:
         _allow_summary(planned, candidates, input_keys, input_files)
@@ -1707,6 +1738,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
             # background; release them before the next folder loads.
             for holder in {id(args): args, id(folder_args): folder_args}.values():
                 holder._depth_frames = None
+                holder._rendered_depth = None
                 holder._fusion_color_plan = None
                 holder._output_icc_profile = b''
             scratch_scope.__exit__(None, None, None)
@@ -1898,6 +1930,8 @@ def _run_recipe_command(argv: List[str]) -> int:
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--experimental", action="store_true",
                      help="Allow the experimental fusion method saved in the recipe")
+    run.add_argument("--legacy", action="store_true",
+                     help="Allow the legacy fusion method saved in the recipe")
     if argv and argv[0] == "create":
         args, processing = parser.parse_known_args(argv)
         try:
@@ -1911,7 +1945,8 @@ def _run_recipe_command(argv: List[str]) -> int:
             return EXIT_USAGE
     args = parser.parse_args(argv)
     try:
-        return run_recipe(args.file, dry_run=args.dry_run, experimental=args.experimental)
+        return run_recipe(args.file, dry_run=args.dry_run, experimental=args.experimental,
+                          legacy=args.legacy)
     except (ValueError, OSError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -2585,6 +2620,7 @@ def describe_payload() -> dict:
         "cli": {
             "default_method": FUSION_DEFAULT,
             "experimental_opt_in": "--experimental",
+            "legacy_opt_in": "--legacy",
             "batch": ["--output-dir", "--resume", "--config"],
             "machine": ["--json", "--json-progress", "--alignment-report", "--dry-run"],
             "review": ["--suggest-duplicates"],
@@ -2685,6 +2721,7 @@ _CTL_INT = {"index", "depth", "steps", "x", "y", "to_x", "to_y", "delta",
             "roi_base_index"}
 _CTL_FLOAT = {"scale"}
 _CTL_JSON = {"value"}
+_CTL_ARRAY = {"indices", "folders", "files", "modifiers"}
 
 
 def _coerce_json(raw: str):
@@ -2758,6 +2795,14 @@ def _parse_ctl_args(tokens: List[str]) -> dict:
             args[name] = float(raw)
         elif name in _CTL_JSON:
             args[name] = _coerce_json(raw)
+        elif name in _CTL_ARRAY:
+            try:
+                value = json.loads(raw)
+            except ValueError as exc:
+                raise ValueError(f"{token} requires a JSON array") from exc
+            if not isinstance(value, list):
+                raise ValueError(f"{token} requires a JSON array")
+            args[name] = value
         elif name == "file":
             files.append(raw)
         else:
@@ -2781,8 +2826,8 @@ def _run_ctl(argv: List[str]) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     if not tokens:
-        print("usage: openfocus ctl <command> [--key value ...] [--pretty] "
-              "[--launch] [--wait] [--timeout N]", file=sys.stderr)
+        print("usage: openfocus ctl <command> [--key value ...] [--args-json OBJECT] "
+              "[--pretty] [--launch] [--wait] [--timeout N]", file=sys.stderr)
         return EXIT_USAGE
     command, rest = tokens[0], tokens[1:]
     try:

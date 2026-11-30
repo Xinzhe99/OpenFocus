@@ -344,6 +344,29 @@ def test_preflight_counts_only_unmapped_retained_pixels(tmp_path, monkeypatch):
     assert unmapped[1] - mapped[1] == retained.nbytes
 
 
+def test_desktop_preflight_includes_unmapped_request_transfer(tmp_path, monkeypatch):
+    from core import frame_transport
+    from core.storage_preflight import render_storage_estimate
+
+    monkeypatch.setattr(frame_transport, '_SHM_MIN_BYTES', 16)
+    monkeypatch.setattr(frame_transport, '_SHM_MAX_BYTES', 128)
+    frames = [np.zeros((4, 8, 3), np.uint8) for _ in range(3)]
+    tiny = np.zeros((1, 2, 3), np.uint8)
+    mapped = np.memmap(tmp_path / 'mapped.bin', mode='w+', shape=frames[0].shape, dtype=np.uint8)
+    frames = [*frames, frames[0], tiny, mapped]
+    required, possible = frame_transport.estimate_request_spill(frames)
+    assert possible == 3 * 96 + 6
+    assert required == possible - 128
+    options = dict(algorithm='openfocus_b', alignment='ecc', exposure_match=False)
+    baseline = render_storage_estimate(frames, **options)
+    estimate = render_storage_estimate(frames, transfer_request=True, **options)
+    assert estimate[:2] == (baseline[0] + required, baseline[1] + possible)
+
+    monkeypatch.setattr(frame_storage, '_space', _fake_space({str(tmp_path): 4 * GIB + baseline[1]}))
+    assert frame_storage.assess_scratch(*baseline, directory=str(tmp_path))['status'] == 'ok'
+    assert frame_storage.assess_scratch(*estimate, directory=str(tmp_path))['status'] == 'advisory'
+
+
 # ---- GUI and control channel -------------------------------------------------
 
 @pytest.fixture

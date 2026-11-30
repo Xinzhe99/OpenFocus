@@ -547,7 +547,7 @@ class ExactPerspectiveGpu:
         while True:
             if not cached:
                 memory = _free_vram(self._device)
-                self._vram_cache = (now, memory) if memory is not None else None
+                self._vram_cache = (time.monotonic(), memory)
             if memory is None:
                 return None
             snapshot = policy.ResourceSnapshot(free_vram=memory[0], total_vram=memory[1])
@@ -574,7 +574,6 @@ class ExactPerspectiveGpu:
                                 weights8.size + weights16.size + _REPAIR_BYTES,
                                 allocate_output=destination is None)
         if plan is None:
-            self._disabled = True
             return None
         bands, src_bytes, dst_bytes, staged = plan
         if not getattr(self._device, 'host_unified_memory', False):

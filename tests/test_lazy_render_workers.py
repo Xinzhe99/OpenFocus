@@ -75,22 +75,23 @@ def test_desktop_ecc_recovers_from_scale_limits_and_keeps_frames(scale, quality,
         thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
     worker.run()
-    assert errors == []
-    (aligned, result, *_), = results
-    assert len(aligned) == 2 and result.shape == base.shape
     entry, = worker.alignment_report
     assert entry['frame_index'] == 1
     if relaxed:
+        assert errors == []
+        (aligned, result, *_), = results
+        assert len(aligned) == 2 and result.shape == base.shape
         assert entry['status'] == 'aligned' and entry['scale_limit_relaxed']
         expected = cv2.warpPerspective(changed, np.linalg.inv(warp), (width, height),
                                        flags=cv2.INTER_LANCZOS4)
+        np.testing.assert_array_equal(source_frames.resolve_frame(aligned[1]), expected)
     else:
-        assert entry['status'] == 'fallback' and entry['reason'] == 'scale change outside limits'
-        expected = changed
-    np.testing.assert_array_equal(source_frames.resolve_frame(aligned[1]), expected)
+        assert not results and len(errors) == 1
+        assert 'frame 2' in errors[0] and 'scale change outside limits' in errors[0]
+        assert entry['status'] == 'failed' and entry['reason'] == 'scale change outside limits'
 
 
-def test_desktop_ecc_can_fuse_after_nonconvergence(monkeypatch):
+def test_desktop_ecc_stops_fusion_after_nonconvergence(monkeypatch):
     images = [np.full((40, 56, 3), value, np.uint8) for value in (40, 220)]
 
     def fail(*_args):
@@ -98,14 +99,39 @@ def test_desktop_ecc_can_fuse_after_nonconvergence(monkeypatch):
 
     monkeypatch.setattr(cv2, 'findTransformECC', fail)
     worker = workers.RenderWorker(images, algorithm='guided_filter', alignment='ecc',
-        registration_parameters={'auto_crop': False}, thread_count=1, use_gpu=False)
+        registration_parameters={'auto_crop': False, 'failure_policy': 'fail'},
+        thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
+    stages = []
+    worker.stage_signal.connect(stages.append)
     worker.run()
-    assert errors == []
-    (aligned, result, *_), = results
-    assert len(aligned) == 2 and result.shape == images[0].shape
+    assert not results and len(errors) == 1
+    assert 'frame 2' in errors[0] and 'ECC failed to converge' in errors[0]
+    assert worker.alignment_report[0]['status'] == 'failed'
     assert worker.alignment_report[0]['reason'] == 'ECC failed to converge'
-    np.testing.assert_array_equal(source_frames.resolve_frame(aligned[1]), images[1])
+    assert 'fuse' not in stages
+
+
+def test_worker_exports_report_scale_bar_that_will_not_fit(tmp_path):
+    from locales import trans
+
+    image = np.zeros((16, 16, 3), np.uint16)
+    config = {'px_um': .5, 'position': 'bottom-right', 'color': 'white'}
+    message = trans.t('scalebar_too_small')
+    still = tmp_path / 'aligned.png'
+    batch = workers.BatchWorker([], 'same', str(tmp_path), {})
+    assert not batch._save_image(str(still), image, 'png', scale_cfg=config)
+    assert batch._task_failures == [{'path': str(still), 'error': message}]
+    assert not still.exists()
+
+    destination = tmp_path / 'existing.gif'
+    destination.write_bytes(b'previous')
+    gif = workers.GifSaverWorker([image], str(destination), .25, None, 'raw', scale_cfg=config)
+    outcomes = []
+    gif.finished_signal.connect(lambda *args: outcomes.append(args))
+    gif.run()
+    assert outcomes == [(False, message)]
+    assert destination.read_bytes() == b'previous'
 
 
 @pytest.mark.parametrize('collect_report', [False, True])

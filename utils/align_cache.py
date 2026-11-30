@@ -26,6 +26,7 @@ import numpy as np
 from utils.image_utils import imwrite_auto
 
 CACHE_FORMAT_VERSION = 6  # Aligned-reference transforms no longer double-count motion.
+_PERSPECTIVE_ESTIMATOR_VERSION = 2  # Estimates use the requested working width.
 DEFAULT_CACHE_BYTES = 2 * 1024 ** 3
 _cache_lock = threading.Lock()
 _SIGNATURE_NAME = re.compile(r'[0-9a-f]{32}')
@@ -146,8 +147,11 @@ def _signature(folder: str, filenames: List[str], align_options: Tuple[str, ...]
             sources.append((path, info.st_size, info.st_mtime_ns))
         except OSError:
             sources.append((path,))
-    request = (CACHE_FORMAT_VERSION, alignment_steps(align_options), downscale_width,
+    steps = alignment_steps(align_options)
+    request = (CACHE_FORMAT_VERSION, steps, downscale_width,
                scale_factor, frame_shape, identity or {}, sources)
+    if 'homography' in steps or 'ecc' in steps:
+        request += (_PERSPECTIVE_ESTIMATOR_VERSION,)
     return _request_hash(request)
 
 
@@ -484,6 +488,8 @@ def _plan_signature(folder, filenames, sources, identity):
             descriptions[-1]['decode'] = 'raw-half-size'
     request = {'version': PLAN_CACHE_VERSION, 'backend': _plan_backend(identity),
                'sources': descriptions, 'identity': identity or {}}
+    if request['backend'] == 'opencv-perspective-v1':
+        request['estimator_version'] = _PERSPECTIVE_ESTIMATOR_VERSION
     return _request_hash(request)
 
 

@@ -19,6 +19,24 @@ _SHM_MIN_BYTES = 256 * 1024
 _SHM_MAX_BYTES = 512 * 1024 * 1024
 
 
+def estimate_request_spill(frames):
+    """Return unavoidable and potential scratch bytes for unmapped source arrays."""
+    seen = set()
+    total = shareable = 0
+    for frame in frames:
+        if not isinstance(frame, np.ndarray) or id(frame) in seen:
+            continue
+        seen.add(id(frame))
+        if storage.describe_frame(frame) is not None:
+            continue
+        size = frame.nbytes
+        total += size
+        if _SHM_MIN_BYTES <= size <= _SHM_MAX_BYTES and not frame.dtype.hasobject:
+            shareable += size
+    # RAM or platform shared-memory availability can send every array to disk.
+    return total - min(shareable, _SHM_MAX_BYTES), total
+
+
 def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_memory=None):
     """Copy an unmapped array into a POSIX/Windows SharedMemory block when RAM permits.
 

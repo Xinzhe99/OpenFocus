@@ -12,6 +12,7 @@ stay in the source's native intensity range, including 16-bit low-order bits.
 """
 from dataclasses import dataclass, field
 from functools import partial
+from io import BytesIO
 import os
 import warnings
 
@@ -85,11 +86,11 @@ def validate_sensor_source_orientation(paths, cancel_callback=None):
     _check_cancel(cancel_callback)
 
 
-def _mask_decode_bytes(path):
+def _mask_decode_bytes(path, encoded=None):
     """Estimate encoded data and worst-case decoder buffers from the header."""
     try:
-        encoded_bytes = os.path.getsize(path)
-        with Image.open(path) as header:
+        encoded_bytes = os.path.getsize(path) if encoded is None else len(encoded)
+        with Image.open(path if encoded is None else BytesIO(encoded)) as header:
             width, height = header.size
         if width <= 0 or height <= 0:
             raise ValueError("Invalid mask dimensions")
@@ -151,16 +152,19 @@ class DefectRepairReport:
     packed_mask: np.ndarray | None = field(default=None, repr=False)
 
 
-def load_sensor_defect_mask(path, cancel_callback=None):
+def load_sensor_defect_mask(path, cancel_callback=None, *, encoded=None):
     """Decode and validate a binary mask once for reuse across a stack."""
     _check_cancel(cancel_callback)
     from core.resource_policy import require_memory
-    require_memory(_mask_decode_bytes(path))
+    require_memory(_mask_decode_bytes(path, encoded))
     _check_cancel(cancel_callback)
-    try:
-        encoded = np.fromfile(path, dtype=np.uint8)
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Cannot read sensor defect mask: {path}") from exc
+    if encoded is None:
+        try:
+            encoded = np.fromfile(path, dtype=np.uint8)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Cannot read sensor defect mask: {path}") from exc
+    else:
+        encoded = np.frombuffer(encoded, dtype=np.uint8)
     _check_cancel(cancel_callback)
     mask = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED) if encoded.size else None
     del encoded

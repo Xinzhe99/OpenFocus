@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from core.registration import ImageRegistration, RegistrationCancelled, deferred_alignment_timer
 from core.render_context import RegistrationDetails
-from core.multi_focus_fusion import MultiFocusFusion, OPENCL_FUSION_ALGORITHMS
+from core.multi_focus_fusion import MultiFocusFusion
 from core.fusion_diagnostics import log_effective_fusion
 from core.frame_storage import is_mapped_frame, store_frame, scratch_directory, estimate_fusion_space
 from core.source_frames import materialize_frames, processing_preview, resolve_frame
@@ -44,8 +44,6 @@ def _render_error_category(exc):
     return 'other'
 
 logger = get_logger(__name__)
-
-_RENDER_DEPTH_METHODS = frozenset(('openfocus_b', 'openfocus_c', 'stackmffv2', 'stackmffv3', 'stackmffv4'))
 
 
 def _crop_transparent_for_gui(images, should_cancel=None):
@@ -1055,16 +1053,16 @@ class RenderWorker(QThread):
                 raise RegistrationCancelled()
             aligned_depth = registration_performed or (roi_rect_int is not None and self.is_images_aligned)
             self.stage_signal.emit("fuse")
-            full_frame_roi = roi_rect_int is not None and get_fusion(self.algorithm).roi is None
+            spec = get_fusion(self.algorithm)
+            render_depth = not self.preview and spec.depth is not None and spec.depth.render_attached
+            full_frame_roi = roi_rect_int is not None and spec.roi is None
             fusion_images = (processed_images if full_frame_roi or cropped_images is None
                              else cropped_images)
             log_action('render.fusion_region', roi_rect=roi_rect_int, full_frame_roi=full_frame_roi,
                        roi_base_index=(max(0, min(self.roi_base_index, len(processed_images) - 1))
                                        if self.roi_mode == 'paste' and processed_images else None),
                        alignment_reused=self.alignment_reused, alignment_computed=self.alignment_computed)
-            focus_region = ({'depth_crop': roi_rect_int}
-                            if full_frame_roi and not self.preview and self.algorithm in _RENDER_DEPTH_METHODS
-                            else {})
+            focus_region = {'depth_crop': roi_rect_int} if full_frame_roi and render_depth else {}
             validity = None
             from core.source_frames import NativePreparedCache
             previous_preparation = self.prepared_cache
@@ -1073,7 +1071,7 @@ class RenderWorker(QThread):
                 # The cache describes the earlier alignment, not new warps.
                 previous_preparation = self.prepared_cache = None
             observer = nullcontext()
-            if self.algorithm in _RENDER_DEPTH_METHODS and not self.preview and aligned_depth:
+            if render_depth and aligned_depth:
                 from core.render_context import RenderAlignmentMask
                 from core.source_frames import observe_resolved_frames
                 validity = RenderAlignmentMask(fusion_images, roi_rect_int if full_frame_roi else None,
@@ -1456,6 +1454,7 @@ class RenderWorker(QThread):
         self._deferred_alignment_time = 0.0
         started = time.monotonic()
         from core.transparency import restore_transparent_canvas
+        spec = get_fusion(self.algorithm)
         self.rendered_depth = None
         domain_shape = images[0].shape[:2]
         with deferred_alignment_timer() as align_timer:
@@ -1496,7 +1495,7 @@ class RenderWorker(QThread):
             with profile.stage('prepare_input'):
                 images, is_16bit = prepare_fusion_input(images, should_cancel)
             callbacks = {}
-            if not self.preview and self.algorithm in _RENDER_DEPTH_METHODS:
+            if not self.preview and spec.depth is not None and spec.depth.render_attached:
                 from core.render_context import store_rendered_focus
 
                 def capture(positions, scale):
@@ -1557,7 +1556,7 @@ class RenderWorker(QThread):
             with profile.stage('sharpen'):
                 result = sharpen_output(result, should_cancel, strength=self.sharpen_strength,
                                         thread_count=self.thread_count)
-        device = fusion.get_info()['device'] if (get_fusion(self.algorithm).neural or self.algorithm in OPENCL_FUSION_ALGORITHMS) else 'CPU'
+        device = fusion.get_info()['device'] if spec.neural or spec.opencl else 'CPU'
         with profile.stage('finalize_output'):
             quantized = quantize_fuse_output(result, is_16bit)
             if transparent is not None:
@@ -1926,7 +1925,7 @@ class BatchWorker(QThread):
                     raise RegistrationCancelled()
                 if scale_cfg:
                     from utils import scalebar
-                    image = scalebar.burn(image, scale_cfg)
+                    image = scalebar.burn(image, scale_cfg, strict=True)
                 if watermark_cfg:
                     from utils import watermark
                     try:
@@ -2813,7 +2812,7 @@ class GifSaverWorker(QThread):
                             image = self.label_manager.prepare_bgr_image(self.target_type, image, index)
                         if self.scale_cfg:
                             from utils import scalebar
-                            image = scalebar.burn(image, self.scale_cfg)
+                            image = scalebar.burn(image, self.scale_cfg, strict=True)
                         if self.watermark_cfg:
                             from utils import watermark
                             try:

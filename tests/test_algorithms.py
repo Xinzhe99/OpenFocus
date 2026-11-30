@@ -22,6 +22,9 @@ class Extension:
             interpolation = getattr(cv2, 'INTER_' + fusion.descriptor.resize_interpolation.upper())
             images = [cv2.resize(image, img_resize, interpolation=interpolation) for image in images]
         weight = fraction if direction == 'forward' else 1 - fraction
+        if runtime.get('focus_callback') is not None:
+            scale = len(images) - 1
+            runtime['focus_callback'](np.full(images[0].shape[:2], weight * scale, np.float32), scale)
         return images[0].astype(np.float32) * (1 - weight) + images[-1].astype(np.float32) * weight
 
     @staticmethod
@@ -110,6 +113,34 @@ def test_depth_runner_consumes_independent_parameter_schema(extension):
     np.testing.assert_allclose(compute_focus_index(frames, 'extension', {'fraction': .4}), .4)
     np.testing.assert_allclose(compute_focus_index(frames, 'extension', {'fraction': .4, 'direction': 'reverse'}), .6)
     assert extension in algorithms.depth_algorithms()
+
+
+@pytest.mark.parametrize('tiled', [False, True])
+def test_extension_descriptor_enables_render_attached_depth(extension, tiled):
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.render_context import store_rendered_focus
+
+    spec = replace(extension, id='attached_extension', depth=replace(extension.depth, render_attached=True))
+    algorithms.register_fusion(spec)
+    frames = [np.full((24, 32, 3), value, np.uint8) for value in (20, 100, 140)]
+    fusion = MultiFocusFusion(spec.id, tile_enabled=tiled, tile_threshold=8, tile_block_size=16,
+                              tile_overlap=4, exposure_match=False, use_gpu=False)
+    retained = []
+    fusion.fuse(frames, thread_count=1, focus_callback=lambda positions, scale: retained.append(
+        store_rendered_focus(positions, scale, frames[0].shape[:2])))
+    assert len(retained) == 1
+    positions, rect = retained[0]
+    assert rect == (0, 0, 32, 24)
+    np.testing.assert_allclose(positions, .25)
+
+
+def test_extension_descriptor_sets_registration_stability(extension):
+    from core.experimental import alignment_is_experimental
+
+    spec = replace(algorithms.get_registration('shift'), id='stable_shift', experimental=False)
+    algorithms.register_registration(spec)
+    assert not alignment_is_experimental(spec.id)
+    assert alignment_is_experimental('shift')
 
 
 def test_composite_registration_executes_all_ordered_steps_and_parameters(extension):

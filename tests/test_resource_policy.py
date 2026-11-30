@@ -868,6 +868,47 @@ def test_render_estimate_uses_raw_metadata_and_predicts_v2_cpu_fallback(monkeypa
     assert policy.ram_ceiling(estimate.snapshot) == 12 * GiB
 
 
+@pytest.mark.parametrize('algorithm', ['stackmff', 'stackmffv3'])
+@pytest.mark.parametrize('limited_device', ['CPU', 'DIRECTML'])
+def test_render_estimate_tiles_v1_v3_under_memory_pressure(monkeypatch, algorithm, limited_device):
+    import numpy as np
+    from core.render_preflight import estimate_render_memory
+    from fusion_methods import neural_runtime
+
+    pressure = _snapshot(commit_headroom=100 * 1024 ** 2 if limited_device == 'CPU' else None,
+                         free_vram=0, total_vram=8 * GiB, device_kind=limited_device)
+    monkeypatch.setattr(policy, 'probe_resources', lambda _kind: pressure)
+    monkeypatch.setattr(neural_runtime, 'cached_device', lambda: limited_device)
+    monkeypatch.setattr(neural_runtime, '_AVAILABLE_PROVIDERS', ('DmlExecutionProvider',))
+    frames = [np.zeros((512, 512), dtype=np.uint8)] * 3
+    options = dict(tile_block=128, tile_threshold=1024)
+
+    whole = estimate_render_memory(frames, algorithm, {}, tile_enabled=False, **options)
+    tiled = estimate_render_memory(frames, algorithm, {}, **options)
+
+    assert whole.tile == 0
+    assert 0 < tiled.tile <= 128
+    assert tiled.fusion_ram < tiled.whole_ram and not tiled.ram_short
+    assert tiled.device == 'CPU'
+    assert tiled.gpu_fallback == (limited_device == 'DIRECTML')
+
+
+@pytest.mark.parametrize('algorithm', ['guided_filter', 'gfgfgf', 'dct', 'dtcwt'])
+def test_render_estimate_fits_classical_tiles_under_memory_pressure(monkeypatch, algorithm):
+    import numpy as np
+    from core.render_preflight import estimate_render_memory
+
+    snapshot = _snapshot(commit_headroom=2 * 1024 ** 2)
+    monkeypatch.setattr(policy, 'probe_resources', lambda _kind: snapshot)
+    frames = [np.zeros((768, 768, 3), dtype=np.uint8)] * 3
+    whole = estimate_render_memory(frames, algorithm, {}, tile_enabled=False, tile_block=384)
+    tiled = estimate_render_memory(frames, algorithm, {}, tile_block=384)
+
+    assert whole.tile == 0 and whole.ram_short
+    assert 64 <= tiled.tile < 384 and not tiled.ram_short
+    assert tiled.fusion_ram < tiled.whole_ram
+
+
 def test_render_estimate_tracks_preview_and_roi_working_geometry(monkeypatch):
     import numpy as np
     from core.render_preflight import estimate_render_memory

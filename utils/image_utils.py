@@ -278,8 +278,22 @@ def to_display_uint8(img: np.ndarray) -> np.ndarray:
         # convertScaleAbs turns a 1-D array into a column (N,1); reshape keeps
         # the caller's shape for every rank.
         return cv2.convertScaleAbs(img, alpha=1.0 / 257.0).reshape(img.shape)
-    if img.dtype != np.uint8 and img.dtype.kind == "f":
-        return (np.clip(img, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+    if img.dtype.kind == "f":
+        if not img.ndim:
+            return (np.clip(img, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+        out = np.empty_like(img, dtype=np.uint8, subok=False)
+        if img.size:
+            block = min(img.size, (256 * 1024) // img.dtype.itemsize)
+            scratch = np.empty(block, dtype=img.dtype.newbyteorder('='))
+            with np.nditer((img, out), flags=['external_loop', 'buffered'],
+                           op_flags=[['readonly'], ['writeonly']], buffersize=block) as bands:
+                for source, target in bands:
+                    values = scratch[:source.size]
+                    np.clip(source, 0.0, 1.0, out=values)
+                    np.multiply(values, 255.0, out=values)
+                    np.rint(values, out=values)
+                    np.copyto(target, values, casting='unsafe')
+        return out
     if img.dtype == np.uint8:
         return img
     return img.astype(np.uint8)
@@ -1068,7 +1082,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
     return next_pointer
 
 
-def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel):
+def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_metadata):
     """Bound the complete classic file using metadata only, before decoding pages."""
     from math import prod
     from core.resource_policy import require_memory
@@ -1077,6 +1091,8 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel):
     options = dict(zip(params[::2], params[1::2]))
     compression = options.get(cv2.IMWRITE_TIFF_COMPRESSION, 1)
     metadata_bytes = len(profile) + (len(exif.tobytes()) if exif is not None else 0)
+    if page_metadata is not None:
+        metadata_bytes = max((len(raw) + len(icc) for raw, icc in page_metadata), default=0)
     largest_table = 0
     for shape, dtype in page_specs:
         _check_write_cancelled(should_cancel)
@@ -1092,6 +1108,9 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel):
         _check_write_cancelled(should_cancel)
         rows = _write_row_count(shape, dtype)
         strips = (shape[0] + rows - 1) // rows
+        if page_metadata is not None:
+            raw, profile = page_metadata[index]
+            exif = export_exif(raw)
         header, _ = _tiff_header(shape, dtype, exif, profile if len(shape) == 3 else b'', rows,
                                  compression=compression,
                                  predictor=2 if compression != 1 else 1, options=options)
@@ -1107,7 +1126,8 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel):
 
 
 def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile=b'',
-                         params=None, allow_transparency=False, page_specs=None, raise_on_error=False):
+                         params=None, allow_transparency=False, page_specs=None,
+                         raise_on_error=False, page_metadata=None):
     """Atomically write pages, using classic TIFF when a complete bound fits."""
     import struct
     import tempfile
@@ -1119,9 +1139,13 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
         page_specs = tuple((tuple(shape), np.dtype(dtype)) for shape, dtype in page_specs)
         if not page_specs:
             return False
+    if page_metadata is not None:
+        page_metadata = tuple(page_metadata)
+        if page_specs is not None and len(page_metadata) != len(page_specs):
+            raise ValueError('TIFF page metadata count differs from the declared layout')
     params = get_imwrite_params('.tif') if params is None else params
     _check_write_cancelled(should_cancel)
-    bigtiff = _tiff_uses_bigtiff(page_specs, exif, icc_profile, params, should_cancel)
+    bigtiff = _tiff_uses_bigtiff(page_specs, exif, icc_profile, params, should_cancel, page_metadata)
     fd, temporary = tempfile.mkstemp(suffix='.tif', dir=os.path.dirname(os.path.abspath(path)))
     reading_page = False
     try:
@@ -1148,6 +1172,13 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
                     if (pixels.shape[0] > shape[0] or pixels.shape[1] > shape[1]
                             or samples > max_samples or pixels.dtype.itemsize > dtype.itemsize):
                         raise ValueError('TIFF page exceeds its declared layout bound')
+                if page_metadata is None:
+                    page_exif, page_profile = exif, icc_profile
+                else:
+                    if page_index >= len(page_metadata):
+                        raise ValueError('More TIFF pages than the supplied metadata')
+                    raw_exif, page_profile = page_metadata[page_index]
+                    page_exif = export_exif(raw_exif)
                 page_index += 1
                 if not allow_transparency and pixels.ndim == 3 and pixels.shape[2] == 4:
                     from core.image_loader import _has_transparency
@@ -1160,13 +1191,15 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
                     handle.seek(previous)
                     handle.write(struct.pack('<Q' if bigtiff else '<I', position))
                     handle.seek(position)
-                profile = icc_profile if pixels.ndim == 3 else b''
-                previous = _write_tiff_page(handle, pixels, exif, profile, params, should_cancel, bigtiff)
+                profile = page_profile if pixels.ndim == 3 else b''
+                previous = _write_tiff_page(handle, pixels, page_exif, profile, params, should_cancel, bigtiff)
                 del pixels
             if previous is None:
                 return False
             if page_specs is not None and page_index != len(page_specs):
                 raise ValueError('Fewer TIFF pages than the declared layout')
+            if page_metadata is not None and page_index != len(page_metadata):
+                raise ValueError('Fewer TIFF pages than the supplied metadata')
         _check_write_cancelled(should_cancel)
         apply_destination_mode(temporary, path)
         os.replace(temporary, path)
@@ -1471,6 +1504,7 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
                  linear_dng_metadata=None, should_cancel=None,
                  linear_dng_px_size_um=None, *, stream_tiff=False,
                  pages: Optional[Iterable[np.ndarray]] = None, page_specs=None,
+                 page_metadata: Optional[Iterable[tuple[bytes, bytes]]] = None,
                  raise_on_error=False, strip_exif: bool = False) -> bool:
     """Atomically save pixels; large TIFF/PNG/baseline JPEG select bounded codecs.
 
@@ -1478,6 +1512,8 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
     or optional ``page_specs`` (shape/dtype pairs bounding each output page) keep
     small stacks classic; unknown streams select BigTIFF upfront. ``stream_tiff``
     forces the bounded writer for a small TIFF; metadata also uses that writer.
+    ``page_metadata`` supplies one (source EXIF bytes, RGB ICC profile) pair per
+    page and takes precedence over the common metadata arguments.
     ``raise_on_error`` propagates codec and filesystem exceptions to callers
     that report the reason for an individual export failure.
     ``strip_exif=True`` omits all EXIF metadata across every supported format.
@@ -1491,12 +1527,18 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
         raise ValueError('Streaming export requires TIFF')
     embed = b"" if strip_exif else (SOURCE_EXIF if exif is None else exif)
     jpeg_exts = ('.jpg', '.jpeg', '.jpe', '.jfif')
-    meta = None if strip_exif else (export_exif(embed) if ext in ('.png', '.tif', '.tiff') + jpeg_exts else None)
+    meta = (export_exif(embed) if not strip_exif and page_metadata is None
+            and ext in ('.png', '.tif', '.tiff') + jpeg_exts else None)
     if pages is not None:
         if image is not None or ext not in ('.tif', '.tiff'):
             raise ValueError('TIFF pages require a TIFF destination and no single image')
+        if strip_exif and page_metadata is not None:
+            page_metadata = ((b'', profile) for _, profile in page_metadata)
         return _write_streamed_tiff(path, pages, should_cancel, meta, icc_profile, params,
-                                    page_specs=page_specs, raise_on_error=raise_on_error)
+                                    page_specs=page_specs, raise_on_error=raise_on_error,
+                                    page_metadata=page_metadata)
+    if page_metadata is not None:
+        raise ValueError('TIFF page metadata requires a page iterator')
     if not isinstance(image, np.ndarray):
         raise ValueError('A single image must be a NumPy array')
     if ext == '.dng':
@@ -1657,10 +1699,10 @@ def prepare_fusion_input(images, should_cancel=None):
 def fuse_output_dtype(images) -> type:
     """Return dtype a back-end should produce for this stack.
 
-    8-bit stacks keep returning uint8; float stacks (from normalize_fuse_input)
-    must return float32 in 0-255 so quantize_fuse_output can restore 16 bits.
+    Any frame needing more than eight bits keeps the backend result in
+    float32 in 0–255 so quantize_fuse_output can restore 16-bit precision.
     """
-    if len(images) > 0 and images[0].dtype != np.uint8:
+    if any(image.dtype != np.uint8 for image in images):
         return np.float32
     return np.uint8
 

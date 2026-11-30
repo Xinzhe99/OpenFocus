@@ -43,14 +43,15 @@ def _ref_idx(i, n):
 @njit(nogil=True, fastmath=False)
 def _extract_luma_u8_3_rows(src, dst, h, w, lut_r, lut_g, lut_b, y_start, y_stop):
     c0 = dst.shape[1]
+    width = min(w, c0)
     for y in range(y_start, y_stop):
         sy = y if y < h else h - 1
         s_row = src[sy]
         d_row = dst[y]
-        for x in range(w):
+        for x in range(width):
             d_row[x] = np.float32(lut_r[s_row[x, 2]] + lut_g[s_row[x, 1]]) + lut_b[s_row[x, 0]]
-        if c0 > w:
-            d_row[w] = d_row[w - 1]
+        for x in range(width, c0):
+            d_row[x] = d_row[width - 1]
 
 
 @njit(nogil=True, fastmath=False)
@@ -61,14 +62,15 @@ def _extract_luma_u8_3(src, dst, h, w, lut_r, lut_g, lut_b):
 @njit(nogil=True, fastmath=False)
 def _extract_luma_u8_2_rows(src, dst, h, w, lut_gray, y_start, y_stop):
     c0 = dst.shape[1]
+    width = min(w, c0)
     for y in range(y_start, y_stop):
         sy = y if y < h else h - 1
         s_row = src[sy]
         d_row = dst[y]
-        for x in range(w):
+        for x in range(width):
             d_row[x] = lut_gray[s_row[x]]
-        if c0 > w:
-            d_row[w] = d_row[w - 1]
+        for x in range(width, c0):
+            d_row[x] = d_row[width - 1]
 
 
 @njit(nogil=True, fastmath=False)
@@ -147,14 +149,15 @@ def _extract_luma_f32_2(src, dst, h, w):
 @njit(nogil=True, fastmath=False)
 def _extract_chan_u8_3_rows(src, dst, h, w, ch, lut_u8, y_start, y_stop):
     c0 = dst.shape[1]
+    width = min(w, c0)
     for y in range(y_start, y_stop):
         sy = y if y < h else h - 1
         s_row = src[sy]
         d_row = dst[y]
-        for x in range(w):
+        for x in range(width):
             d_row[x] = lut_u8[s_row[x, ch]]
-        if c0 > w:
-            d_row[w] = d_row[w - 1]
+        for x in range(width, c0):
+            d_row[x] = d_row[width - 1]
 
 
 @njit(nogil=True, fastmath=False)
@@ -165,14 +168,15 @@ def _extract_chan_u8_3(src, dst, h, w, ch, lut_u8):
 @njit(nogil=True, fastmath=False)
 def _extract_chan_u8_2_rows(src, dst, h, w, lut_u8, y_start, y_stop):
     c0 = dst.shape[1]
+    width = min(w, c0)
     for y in range(y_start, y_stop):
         sy = y if y < h else h - 1
         s_row = src[sy]
         d_row = dst[y]
-        for x in range(w):
+        for x in range(width):
             d_row[x] = lut_u8[s_row[x]]
-        if c0 > w:
-            d_row[w] = d_row[w - 1]
+        for x in range(width, c0):
+            d_row[x] = d_row[width - 1]
 
 
 @njit(nogil=True, fastmath=False)

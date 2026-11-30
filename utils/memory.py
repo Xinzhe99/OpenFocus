@@ -27,14 +27,14 @@ class InsufficientMemoryError(MemoryError):
     """
 
 
-def _windows_memory_status():
-    """Return one Win32 physical and commit-memory reading."""
+if sys.platform == "win32":
     import ctypes
+    from ctypes import wintypes
 
-    class MEMORYSTATUSEX(ctypes.Structure):
+    class _MEMORYSTATUSEX(ctypes.Structure):
         _fields_ = [
-            ("dwLength", ctypes.c_ulong),
-            ("dwMemoryLoad", ctypes.c_ulong),
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
             ("ullTotalPhys", ctypes.c_ulonglong),
             ("ullAvailPhys", ctypes.c_ulonglong),
             ("ullTotalPageFile", ctypes.c_ulonglong),
@@ -44,9 +44,64 @@ def _windows_memory_status():
             ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
         ]
 
-    stat = MEMORYSTATUSEX()
-    stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+    class _JobBasicLimits(ctypes.Structure):
+        _fields_ = [("process_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong),
+                    ("flags", wintypes.DWORD), ("minimum_working_set", ctypes.c_size_t),
+                    ("maximum_working_set", ctypes.c_size_t), ("active_limit", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
+                    ("scheduling", wintypes.DWORD)]
+
+    class _JobIoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "read_operations", "write_operations", "other_operations",
+            "read_bytes", "write_bytes", "other_bytes")]
+
+    class _JobExtendedLimits(ctypes.Structure):
+        _fields_ = [("basic", _JobBasicLimits), ("io", _JobIoCounters),
+                    ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                    ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t)]
+
+    class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    class _PROCESS_MEMORY_COUNTERS_EX(_PROCESS_MEMORY_COUNTERS):
+        _fields_ = [("PrivateUsage", ctypes.c_size_t)]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    _global_memory_status = _kernel32.GlobalMemoryStatusEx
+    _global_memory_status.argtypes = (ctypes.POINTER(_MEMORYSTATUSEX),)
+    _global_memory_status.restype = wintypes.BOOL
+    _query_job = _kernel32.QueryInformationJobObject
+    _query_job.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    _query_job.restype = wintypes.BOOL
+    _get_process_counters = _psapi.GetProcessMemoryInfo
+    _get_process_counters.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS),
+                                     wintypes.DWORD)
+    _get_process_counters.restype = wintypes.BOOL
+    # The pointer-sized pseudo-handle is valid in every thread of this process.
+    _kernel32.GetCurrentProcess.argtypes = ()
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _process_handle = _kernel32.GetCurrentProcess()
+
+
+def _windows_memory_status():
+    """Return one Win32 physical and commit-memory reading."""
+    stat = _MEMORYSTATUSEX()
+    stat.dwLength = ctypes.sizeof(stat)
+    if not _global_memory_status(ctypes.byref(stat)):
         raise OSError("GlobalMemoryStatusEx failed")
     return stat
 
@@ -59,40 +114,10 @@ def _windows_memory():
 
 def _windows_job_process_limit():
     """Return the immediate job's process commit limit, if exposed."""
-    import ctypes
-    from ctypes import wintypes
-
-    class BasicLimits(ctypes.Structure):
-        _fields_ = [("process_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong),
-                    ("flags", wintypes.DWORD), ("minimum_working_set", ctypes.c_size_t),
-                    ("maximum_working_set", ctypes.c_size_t), ("active_limit", wintypes.DWORD),
-                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
-                    ("scheduling", wintypes.DWORD)]
-
-    class IoCounters(ctypes.Structure):
-        _fields_ = [(name, ctypes.c_ulonglong) for name in (
-            "read_operations", "write_operations", "other_operations",
-            "read_bytes", "write_bytes", "other_bytes")]
-
-    class ExtendedLimits(ctypes.Structure):
-        _fields_ = [("basic", BasicLimits), ("io", IoCounters),
-                    ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
-                    ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t)]
-
-    try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.QueryInformationJobObject.argtypes = [
-            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD)]
-        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
-        limits = ExtendedLimits()
-        if not kernel32.QueryInformationJobObject(None, 9, ctypes.byref(limits),
-                                                  ctypes.sizeof(limits), None):
-            return None
-        if limits.basic.flags & 0x100:  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
-            return int(limits.process_memory)
-    except (OSError, AttributeError):
-        return None
+    limits = _JobExtendedLimits()
+    if (_query_job(None, 9, ctypes.byref(limits), ctypes.sizeof(limits), None)
+            and limits.basic.flags & 0x100):  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        return int(limits.process_memory)
     return None
 
 
@@ -245,46 +270,11 @@ def total_memory_bytes() -> int:
 
 def _process_counters(extended=False):
     """Win32 process memory counters for this process, or None."""
-    import ctypes
-    from ctypes import wintypes
-
-    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-        _fields_ = [
-            ("cb", wintypes.DWORD),
-            ("PageFaultCount", wintypes.DWORD),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-        ]
-    counter_type = PROCESS_MEMORY_COUNTERS
-    if extended:
-        class PROCESS_MEMORY_COUNTERS_EX(PROCESS_MEMORY_COUNTERS):
-            _fields_ = [("PrivateUsage", ctypes.c_size_t)]
-        counter_type = PROCESS_MEMORY_COUNTERS_EX
-
-    counters = counter_type()
-    counters.cb = ctypes.sizeof(counter_type)
-    # GetCurrentProcess must be typed: its pseudo-handle is -1, and without an
-    # explicit restype ctypes truncates it to a 32-bit int, the call fails and
-    # every memory reading silently came back as 0.
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi = ctypes.WinDLL("psapi", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    # argtypes are required as well: without them ctypes passes the 64-bit
-    # pseudo-handle as a 32-bit int and the call fails silently.
-    psapi.GetProcessMemoryInfo.argtypes = [
-        wintypes.HANDLE, ctypes.POINTER(counter_type),
-        wintypes.DWORD]
-    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-    handle = kernel32.GetCurrentProcess()
-    ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters),
-                                    counters.cb)
-    return counters if ok else None
+    counters = _PROCESS_MEMORY_COUNTERS_EX() if extended else _PROCESS_MEMORY_COUNTERS()
+    counters.cb = ctypes.sizeof(counters)
+    if _get_process_counters(_process_handle, ctypes.byref(counters), counters.cb):
+        return counters
+    return None
 
 
 def failure_memory_snapshot():

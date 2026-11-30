@@ -296,7 +296,7 @@ def save_recipe(path, recipe):
     atomic_json_write(path, recipe)
 
 
-def run_recipe(path, *, dry_run=False, experimental=False):
+def run_recipe(path, *, dry_run=False, experimental=False, legacy=False):
     """Execute a saved recipe using the CLI pipeline; return its exit code.
 
     A dry run checks the input stack and writes no result files.
@@ -306,6 +306,8 @@ def run_recipe(path, *, dry_run=False, experimental=False):
     argv = validate_recipe(recipe, path)
     if experimental:
         argv.append("--experimental")
+    if legacy:
+        argv.append("--legacy")
     options = recipe.get("options", {})
     if options.get("defect_mask_path"):
         mask = _relative(options["defect_mask_path"], os.path.dirname(os.path.abspath(os.fspath(path))))

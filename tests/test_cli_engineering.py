@@ -77,6 +77,96 @@ def test_cli_imagej_without_units_requires_explicit_scale_for_bar(tmp_path, caps
     assert not np.array_equal(cv2.imread(str(plain)), cv2.imread(str(annotated)))
 
 
+def test_cli_rejects_scale_bar_that_cannot_fit(tmp_path):
+    from core.cli import _save
+    from locales import trans
+
+    output = tmp_path / 'result.png'
+    pixels = np.zeros((16, 16, 3), np.uint16)
+    scale = {'px_um': .5, 'position': 'bottom-right', 'color': 'white'}
+    with pytest.raises(ValueError) as error:
+        _save(str(output), pixels, scale_cfg=scale)
+    assert str(error.value) == trans.t('scalebar_too_small')
+    assert not output.exists()
+
+
+def test_batch_will_not_write_results_into_its_discovered_sources(tmp_path, capsys):
+    first, second, _ = _make_stacks(tmp_path)
+    before = set(os.listdir(first))
+    summary = tmp_path / 'summary.json'
+    assert run_cli(['-i', first, second, '-d', first, '--json', str(summary)]) == 2
+    assert 'discovered as source frames' in capsys.readouterr().err
+    assert set(os.listdir(first)) == before
+    assert not summary.exists()
+
+    prior_result = os.path.join(first, 'stackA.png')
+    assert cv2.imwrite(prior_result, np.zeros((24, 24, 3), np.uint8))
+    assert run_cli(['-i', first, second, '-d', first, '--resume']) == 2
+    err = capsys.readouterr().err
+    assert 'overwrite an input image' in err and 'discovered as source frames' in err
+
+    nested = os.path.join(first, 'results')
+    assert run_cli(['-i', first, second, '-d', nested, '--dry-run']) == 0
+    assert not os.path.exists(nested)
+
+
+@pytest.mark.parametrize('batch', [False, True])
+def test_openfocus_b_cli_uses_depth_from_the_render(tmp_path, monkeypatch, batch):
+    from core import depth_map
+
+    folder = tmp_path / 'stack'
+    folder.mkdir()
+    rng = np.random.default_rng(12)
+    for index in range(4):
+        frame = np.full((80, 96, 3), 110, np.uint8)
+        frame[:, index * 24:(index + 1) * 24] = rng.integers(0, 256, (80, 24, 3), dtype=np.uint8)
+        assert cv2.imwrite(str(folder / f'{index}.png'), frame)
+
+    def fail_if_recomputed(*args, **kwargs):
+        pytest.fail('depth export decoded the source stack again')
+
+    monkeypatch.setattr(depth_map, 'compute_focus_index', fail_if_recomputed)
+    output = tmp_path / 'out' if batch else tmp_path / 'stack.png'
+    destination = '-d' if batch else '-o'
+    assert run_cli(['-i', str(folder), destination, str(output), '--cpu', '--threads', '2',
+                    '--sort', 'desc', '--depth-map', '--depth-colormap', 'gray']) == 0
+    parent = output if batch else output.parent
+    depth = cv2.imread(str(parent / 'stack_depth.png'), cv2.IMREAD_GRAYSCALE)
+    assert depth is not None and depth.shape == (80, 96)
+    assert depth[:, :20].mean() > depth[:, -20:].mean() + 100
+
+
+def test_ctl_sends_array_flags_and_preserves_existing_argument_forms(monkeypatch, capsys):
+    from core.control import client
+
+    requests = []
+
+    def send(command, args, *, timeout):
+        requests.append((command, args))
+        return {'ok': True, 'result': {}}
+
+    monkeypatch.setattr(client, 'request', send)
+    assert run_cli(['ctl', 'stack.include', '--indices', '[0,2]', '--include']) == 0
+    assert run_cli(['ctl', 'dialog.open', '--name', 'batch', '--folders', '["C:/a"]']) == 0
+    assert run_cli(['ctl', 'stack.load', '--files', '["a.png","b.png"]']) == 0
+    assert run_cli(['ctl', 'stack.load', '--file', 'a.png', '--file', 'b.png']) == 0
+    assert run_cli(['ctl', 'ui.click', '--modifiers', '["shift"]']) == 0
+    assert run_cli(['ctl', 'stack.include', '--args-json', '{"indices":[1]}']) == 0
+    assert requests == [
+        ('stack.include', {'indices': [0, 2], 'include': True}),
+        ('dialog.open', {'name': 'batch', 'folders': ['C:/a']}),
+        ('stack.load', {'files': ['a.png', 'b.png']}),
+        ('stack.load', {'files': ['a.png', 'b.png']}),
+        ('ui.click', {'modifiers': ['shift']}),
+        ('stack.include', {'indices': [1]}),
+    ]
+    assert run_cli(['ctl', 'stack.include', '--indices', '"0,2"']) == 2
+    assert '--indices requires a JSON array' in capsys.readouterr().err
+    assert len(requests) == 6
+    assert run_cli(['ctl']) == 2
+    assert '--args-json' in capsys.readouterr().err
+
+
 def test_dry_run_writes_nothing(tmp_path):
     fa, fb, out = _make_stacks(tmp_path)
     rc = _run_cli(["-i", fa, fb, "-d", str(out), "--dry-run"])

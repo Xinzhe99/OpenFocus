@@ -10,22 +10,25 @@ background worker thread.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
 import tempfile
 import time
-from typing import Callable, Optional, Sequence
+from types import MappingProxyType
+from typing import AbstractSet, Callable, Mapping, Optional, Sequence
 
-from PyQt6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 
+from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from core.algorithms import FUSION_DEFAULT, alignment_steps, get_fusion, get_registration
 from core.capture_review import CaptureFile, CaptureGroup, CaptureMonitor, compile_step_pattern
 from core.filename_template import apply_output_naming, build_template_context
 from core.image_loader import ImageStackLoader
 from utils.export_paths import derived_aligned_source, publish_unique
 from utils.logging_setup import get_logger
+from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.platform_utils import configure_native_worker_stack
 from utils.sorting import natural_sort_key
 
@@ -56,6 +59,23 @@ class WatchFolderConfig:
     resource_preference: str = "balanced"
     use_gpu: bool = True
     capture_step_pattern: str = ""
+    fusion_parameters: Mapping[str, object] = field(default_factory=dict)
+    registration_parameters: Mapping[str, object] = field(default_factory=dict)
+    reg_downscale_width: Optional[int] = REG_DOWNSCALE_WIDTH
+    base_frame: str = "none"
+    sort_mode: str = "asc"
+    exposure_match: bool = True
+    exposure_match_rgb: bool = False
+    tile_enabled: bool = True
+    tile_block_size: int = TILE_BLOCK_SIZE
+    tile_overlap: int = TILE_OVERLAP
+    tile_threshold: int = TILE_THRESHOLD
+    ai_batch_size: int = AI_BATCH_SIZE
+    sharpen_output: bool = False
+    sharpen_strength: int = DEFAULT_SHARPEN_STRENGTH
+    defect_mask_path: str = ""
+    sensor_denoise: bool = False
+    auto_defect_repair: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,7 +109,7 @@ def _supported_extensions() -> frozenset[str]:
 def _list_stack_files(
     directory: str,
     *,
-    excluded_paths: frozenset[str] = frozenset(),
+    excluded_paths: AbstractSet[str] = frozenset(),
     retained_paths: frozenset[str] = frozenset(),
 ) -> tuple[list[CaptureFile], bool, list[CaptureFile], list[CaptureFile]]:
     """Return incoming and claimed entries, plus the names of unfinished files.
@@ -164,8 +184,13 @@ def _default_render_stack(
     from core.frame_storage import scratch_directory
     from core.multi_focus_fusion import MultiFocusFusion
     from core.registration import ImageRegistration, RegistrationCancelled
-    from core.source_frames import resolve_frame
+    from core.source_frames import process_frame, resolve_frame
+    from core.storage_preflight import defers_warps
+    from core.workers import _ordered_openfocus_registration, _registration_process
     from utils.image_utils import get_imwrite_params, imwrite_auto, prepare_fusion_input, quantize_fuse_output
+    from utils.sensor_cleanup import (cleanup_sensor_image, load_sensor_defect_mask,
+                                      repair_persistent_defects, require_sensor_cleanup_stack,
+                                      validate_sensor_source_orientation)
 
     if should_cancel():
         raise RegistrationCancelled()
@@ -197,32 +222,67 @@ def _default_render_stack(
         if len(images) < 2 and config.fusion_method != "none":
             raise ValueError(f"Fusion requires at least 2 frames ({candidate.name})")
 
-        steps = alignment_steps(config.alignment_method)
+        if config.defect_mask_path:
+            validate_sensor_source_orientation(candidate.file_paths, cancel_callback=should_cancel)
+        if config.auto_defect_repair:
+            images = repair_persistent_defects(images, should_cancel)
+
         processed = list(images)
+        if config.defect_mask_path or config.sensor_denoise:
+            require_sensor_cleanup_stack(processed, config.defect_mask_path, config.sensor_denoise,
+                                         disk_backed=True)
+            mask = (load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel)
+                    if config.defect_mask_path else None)
+
+            def cleanup(image):
+                return cleanup_sensor_image(image, defect_mask_path=mask,
+                                            sensor_denoise=config.sensor_denoise,
+                                            cancel_callback=should_cancel)
+
+            processed = [process_frame(frame, cleanup, should_cancel=should_cancel)
+                         for frame in processed]
+
+        steps = alignment_steps(config.alignment_method)
+        need_fusion = bool(config.fusion_method and config.fusion_method != "none")
         if steps:
+            reverse_registration = _ordered_openfocus_registration(
+                steps, config.fusion_method, config.sort_mode)
             reg = ImageRegistration(
                 method=config.alignment_method,
-                use_gpu=config.use_gpu,
-                defer_warps=(
-                    config.fusion_method == "none"
-                    or get_fusion(config.fusion_method).streaming_sources
-                ),
+                parameters=config.registration_parameters,
+                downscale_width=config.reg_downscale_width,
+                brightness_reference="last" if config.exposure_match else "first",
+                accelerate_ecc=config.use_gpu,
+                defer_warps=defers_warps(steps, False, need_fusion, config.fusion_method),
+                recover_ecc=need_fusion and "ecc" in steps,
             )
-            processed = reg.process(
-                processed,
-                thread_count=config.thread_count,
-                resource_preference=config.resource_preference,
-                should_cancel=should_cancel,
+            if reverse_registration:
+                processed.reverse()
+            processed = _registration_process(
+                reg, processed, reverse_registration, thread_count=config.thread_count,
+                resource_preference=config.resource_preference, should_cancel=should_cancel,
             )
+            if reverse_registration:
+                processed = list(reversed(processed))
 
         if should_cancel():
             raise RegistrationCancelled()
 
-        if config.fusion_method and config.fusion_method != "none":
+        if need_fusion:
             fusion = MultiFocusFusion(
                 algorithm=config.fusion_method,
                 use_gpu=config.use_gpu,
                 resource_preference=config.resource_preference,
+                fusion_parameters=config.fusion_parameters,
+                base_frame=config.base_frame,
+                sort_mode=config.sort_mode,
+                exposure_match=config.exposure_match,
+                exposure_match_rgb=config.exposure_match_rgb,
+                tile_enabled=config.tile_enabled,
+                tile_block_size=config.tile_block_size,
+                tile_overlap=config.tile_overlap,
+                tile_threshold=config.tile_threshold,
+                ai_batch_size=config.ai_batch_size,
             )
             fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
             fused = fusion.fuse(
@@ -230,6 +290,10 @@ def _default_render_stack(
                 thread_count=config.thread_count,
                 should_cancel=should_cancel,
             )
+            if config.sharpen_output:
+                from utils.output_sharpen import sharpen_output
+                fused = sharpen_output(fused, should_cancel, strength=config.sharpen_strength,
+                                       thread_count=config.thread_count)
             result_img = quantize_fuse_output(fused, is_16bit)
         else:
             result_img = resolve_frame(processed[0])
@@ -310,6 +374,8 @@ class _WatchRenderWorker(QThread):
         self._cancelled = True
 
     def run(self) -> None:
+        from core.registration import RegistrationCancelled
+
         started = time.monotonic()
         try:
             output_path = self._render_fn(
@@ -319,8 +385,11 @@ class _WatchRenderWorker(QThread):
                 self.failed.emit(self.candidate, "CANCELLED")
                 return
             self.completed.emit(self.candidate, str(output_path), time.monotonic() - started)
+        except (RegistrationCancelled, InterruptedError):
+            self.failed.emit(self.candidate, "CANCELLED")
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(self.candidate, str(exc) or type(exc).__name__)
+            error = "CANCELLED" if self._cancelled else str(exc) or type(exc).__name__
+            self.failed.emit(self.candidate, error)
 
 
 class FolderMonitorEngine(QObject):
@@ -365,6 +434,7 @@ class FolderMonitorEngine(QObject):
         # Dedup ledgers
         self._processed_stacks: dict[str, str] = {}
         self._processed_root_files: set[str] = set()
+        self._claimed_root_files: set[str] = set()
         self._in_flight_ids: set[str] = set()
         self._queue: deque[StackCandidate] = deque()
         self._active_worker: Optional[_WatchRenderWorker] = None
@@ -414,6 +484,7 @@ class FolderMonitorEngine(QObject):
     def _load_ledger(self, ledger_path: Optional[str]) -> None:
         self._processed_stacks.clear()
         self._processed_root_files.clear()
+        self._root_batch_index = 0
         if not ledger_path or not os.path.isfile(ledger_path):
             return
         try:
@@ -495,26 +566,24 @@ class FolderMonitorEngine(QObject):
         if self._running:
             self.stop()
 
-        self._config = WatchFolderConfig(
+        self._config = replace(
+            config,
             watch_dir=watch_dir,
             output_dir=output_dir,
-            fusion_method=config.fusion_method,
-            alignment_method=config.alignment_method,
-            output_format=config.output_format,
             settle_seconds=max(0.0, float(config.settle_seconds)),
             poll_interval_ms=max(100, int(config.poll_interval_ms)),
             min_frames=max(1, int(config.min_frames)),
             filename_template=config.filename_template or "",
             output_name_prefix=config.output_name_prefix or "",
             play_sound=bool(config.play_sound),
-            ledger_path=config.ledger_path,
             thread_count=int(config.thread_count),
-            resource_preference=config.resource_preference,
             use_gpu=bool(config.use_gpu),
-            capture_step_pattern=config.capture_step_pattern,
+            fusion_parameters=MappingProxyType(dict(config.fusion_parameters)),
+            registration_parameters=MappingProxyType(dict(config.registration_parameters)),
         )
         self._pending_stability.clear()
         self._in_flight_ids.clear()
+        self._claimed_root_files.clear()
         self._queue.clear()
         self._processed_count = 0
         self._capture.reset(step_pattern)
@@ -563,6 +632,7 @@ class FolderMonitorEngine(QObject):
         self._pending_stability.clear()
         self._queue.clear()
         self._in_flight_ids.clear()
+        self._claimed_root_files.clear()
         self._capture.reset()
         self._capture_root_paths = frozenset()
 
@@ -662,7 +732,7 @@ class FolderMonitorEngine(QObject):
         # 2. Inspect loose incoming images directly inside watch_dir.
         root_entries, root_writing, previous_root, pending_root = _list_stack_files(
             cfg.watch_dir,
-            excluded_paths=frozenset(self._processed_root_files),
+            excluded_paths=self._processed_root_files | self._claimed_root_files,
             retained_paths=self._capture_root_paths,
         )
         root_id = "root:incoming"
@@ -694,7 +764,7 @@ class FolderMonitorEngine(QObject):
                     self._capture_root_paths = frozenset(
                         os.path.normcase(os.path.realpath(item[1])) for item in root_entries
                     )
-                    self._processed_root_files.update(self._capture_root_paths)
+                    self._claimed_root_files.update(self._capture_root_paths)
                     self._pending_stability.pop(root_id, None)
                     self._enqueue_candidate(candidate)
                     enqueued.append(candidate)
@@ -735,7 +805,8 @@ class FolderMonitorEngine(QObject):
         )
 
     def _drain_queue(self) -> None:
-        if not self._running or self._paused or self._active_worker is not None:
+        if (not self._running or self._paused or self._active_worker is not None
+                or self._retiring_workers):
             return
         if not self._queue or self._config is None:
             if self._running and not self._paused:
@@ -746,7 +817,7 @@ class FolderMonitorEngine(QObject):
         worker = _WatchRenderWorker(candidate, self._config, self._render_fn, parent=self)
         worker.completed.connect(self._on_worker_completed)
         worker.failed.connect(self._on_worker_failed)
-        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        worker.finished.connect(self._on_worker_finished)
         self._active_worker = worker
         worker.start()
 
@@ -755,10 +826,8 @@ class FolderMonitorEngine(QObject):
     ) -> None:
         if self.sender() is not self._active_worker:
             return
-        self._in_flight_ids.discard(candidate.stack_id)
-        self._processed_stacks[candidate.stack_id] = candidate.signature
+        self._record_worker_outcome(candidate)
         self._processed_count += 1
-        self._save_ledger()
         self.stack_completed.emit(candidate.name, output_path, float(elapsed))
         self.log_message.emit(
             "success",
@@ -771,22 +840,34 @@ class FolderMonitorEngine(QObject):
     def _on_worker_failed(self, candidate: StackCandidate, error_message: str) -> None:
         if self.sender() is not self._active_worker:
             return
-        self._in_flight_ids.discard(candidate.stack_id)
         if error_message == "CANCELLED":
+            self._in_flight_ids.discard(candidate.stack_id)
             if candidate.is_root_batch:
-                for p in candidate.file_paths:
-                    self._processed_root_files.discard(os.path.normcase(os.path.realpath(p)))
+                self._claimed_root_files.difference_update(
+                    os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths)
             return
-        # Mark signature as seen so a broken folder does not spin infinitely.
-        self._processed_stacks[candidate.stack_id] = candidate.signature
-        self._save_ledger()
+        # Mark real failures as seen so a broken folder does not spin infinitely.
+        self._record_worker_outcome(candidate)
         self.stack_failed.emit(candidate.name, error_message)
         self.log_message.emit(
             "error",
             f"Failed '{candidate.name}': {error_message}",
         )
 
-    def _on_worker_finished(self, worker: _WatchRenderWorker) -> None:
+    def _record_worker_outcome(self, candidate: StackCandidate) -> None:
+        self._in_flight_ids.discard(candidate.stack_id)
+        self._processed_stacks[candidate.stack_id] = candidate.signature
+        if candidate.is_root_batch:
+            paths = {os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths}
+            self._claimed_root_files.difference_update(paths)
+            self._processed_root_files.update(paths)
+        self._save_ledger()
+
+    @pyqtSlot()
+    def _on_worker_finished(self) -> None:
+        worker = self.sender()
+        if not isinstance(worker, _WatchRenderWorker):
+            return
         self._retiring_workers.discard(worker)
         if self._active_worker is worker:
             self._active_worker = None

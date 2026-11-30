@@ -98,13 +98,24 @@ def test_source_decode_reclaims_cache_when_headroom_is_low(tmp_path, monkeypatch
     cache = sources.FrameCache(1024 * 1024)
     cache.put('old', np.zeros((30, 40, 3), np.uint8))
     monkeypatch.setattr(sources, 'SOURCE_CACHE', cache)
-    def admit(_required):
+    snapshots = []
+
+    def probe():
+        snapshot = resource_policy.ResourceSnapshot()
+        snapshots.append((snapshot, cache.bytes))
+        return snapshot
+
+    def admit(_required, *, snapshot):
+        assert snapshot is snapshots[-1][0]
         if cache.bytes:
             raise resource_policy.ResourceLimitError('low memory')
+
+    monkeypatch.setattr(resource_policy, 'probe_memory', probe)
     monkeypatch.setattr(resource_policy, 'require_memory', admit)
 
     assert sources.resolve_frame(frame).shape == frame.shape
     assert cache.get('old') is None
+    assert [retained for _, retained in snapshots] == [30 * 40 * 3, 0]
 
 
 @pytest.mark.parametrize('outcome', ['resume', 'cancel', 'exhausted'])
@@ -120,7 +131,7 @@ def test_source_decode_drains_concurrent_work_before_rejecting(tmp_path, monkeyp
     started, release, finished, rejected, cancelled = (Event() for _ in range(5))
     decoded = []
 
-    def admit(_required):
+    def admit(_required, *, snapshot):
         if started.is_set() and (not finished.is_set() or outcome == 'exhausted'):
             rejected.set()
             raise resource_policy.ResourceLimitError('low memory')

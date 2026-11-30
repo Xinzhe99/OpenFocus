@@ -905,6 +905,7 @@ def export_layered_psd(
     cancelled=None,
     progress: Optional[ProgressCallback] = None,
     protected_sources: Iterable[str] = (),
+    prepare_result: Optional[Callable[[np.ndarray], np.ndarray]] = None,
 ) -> str:
     """Write a layered Adobe PSD v1 file atomically via low-RAM disk streaming.
 
@@ -913,6 +914,8 @@ def export_layered_psd(
       - Below it: individual aligned source layers with soft-feathered
         effective contribution masks derived from the depth/index map (or local
         contribution estimate when no depth map is present).
+    ``prepare_result`` can render export annotations only on the merged result
+    and composite. Source layers and mask estimation use the original pixels.
     """
     destination = os.path.abspath(os.fspath(path))
     ext = os.path.splitext(destination)[1].lower()
@@ -932,8 +935,6 @@ def export_layered_psd(
     )
     protect_sources((destination,), sources_to_protect)
     _check_cancelled(cancelled)
-
-    res_rgb, res_alpha = _to_rgb_uint8(result)
 
     # Collect lightweight layer descriptors without eagerly materializing all pixels.
     n_sources = 0
@@ -1011,6 +1012,9 @@ def export_layered_psd(
         )
         if not uses_fallback_masks:
             _emit_progress(progress, 1, total_steps, "masks", "")
+
+    _check_cancelled(cancelled)
+    res_rgb, res_alpha = _to_rgb_uint8(prepare_result(result) if prepare_result else result)
 
     sigma = max(0.0, float(feather_sigma))
 

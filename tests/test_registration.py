@@ -135,6 +135,26 @@ def test_registration_recovers_known_shift(method):
             f"{method}: alignment worsened frame {i} "
             f"(raw {raw_gap:.1f} -> aligned {aligned_gap:.1f})")
 
+@pytest.mark.parametrize('method', ['homography', 'ecc'])
+@pytest.mark.parametrize('working_width', [384, 1536])
+def test_large_stack_honors_registration_width(method, working_width, monkeypatch):
+    frames, _ = _shifted_stack(dx=6, dy=2, size=(288, 2304))
+    resize = cv2.resize
+    widths = []
+
+    def record_resize(image, *args, **kwargs):
+        result = resize(image, *args, **kwargs)
+        if image.shape == frames[0].shape:
+            widths.append(result.shape[1])
+        return result
+
+    monkeypatch.setattr(cv2, 'resize', record_resize)
+    reg = ImageRegistration(method, downscale_width=working_width, defer_warps=True,
+                            accelerate_ecc=False)
+    assert len(reg.process(frames, thread_count=1)) == len(frames)
+    assert widths == [working_width] * len(frames)
+
+
 
 def test_registration_output_is_cropped_to_common_region():
     frames, _ = _shifted_stack()

@@ -221,6 +221,21 @@ def test_save_as_copies_owned_sidecars_from_multiple_projects(tmp_path):
     assert [Path(path).read_bytes() for path in saved] == [Path(path).read_bytes() for path in sources]
 
 
+def test_foreign_sidecar_owner_respects_manifest_size_limit(tmp_path, monkeypatch):
+    import json
+
+    owner = tmp_path / 'original.ofproj'
+    original = tmp_path / 'original.ofproj.sources' / 'generation' / 'frame.tif'
+    original.parent.mkdir(parents=True)
+    original.touch()
+    owner.write_text(json.dumps({'openfocus_project': 4, 'owned_sidecars': ['generation/frame.tif']}),
+                     encoding='utf-8')
+    destination = str(tmp_path / 'new.ofproj')
+    assert project_file._foreign_sidecar(original, destination, {})
+    monkeypatch.setattr(project_file, '_PROJECT_JSON_LIMIT', owner.stat().st_size - 1)
+    assert not project_file._foreign_sidecar(original, destination, {})
+
+
 def test_recovery_cleanup_keeps_unowned_files(tmp_path, monkeypatch):
     from utils import frame_pixels
     monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())

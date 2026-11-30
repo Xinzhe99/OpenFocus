@@ -304,6 +304,25 @@ def test_to_display_uint8_exhaustive_u16_and_layouts():
         np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64, np.longdouble, '>f4'])
+def test_to_display_uint8_float_quantization_matches_original(dtype):
+    rng = np.random.default_rng(444)
+    image = rng.uniform(-0.1, 1.1, (257, 263, 3)).astype(dtype)
+    ties = ((np.arange(255) + 0.5) / 255).astype(dtype)
+    image[0, :255, 0] = ties
+    image[0, :255, 1] = np.nextafter(ties, np.zeros_like(ties))
+    image[0, :255, 2] = np.nextafter(ties, np.ones_like(ties))
+    image[1, 0] = [np.nan, -np.inf, np.inf]
+    image.flags.writeable = False
+
+    layouts = (image, image[::-2, 1::2, ::-1], image[..., 1], np.asfortranarray(image),
+               image[:0], np.array(ties[0], dtype=dtype))
+    with np.errstate(invalid='ignore'):
+        for pixels in layouts:
+            expected = (np.clip(pixels, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+            np.testing.assert_array_equal(image_utils.to_display_uint8(pixels), expected)
+
+
 def test_serial_execution_scope_and_parallel_workers(monkeypatch):
     from utils import _image_kernels
 

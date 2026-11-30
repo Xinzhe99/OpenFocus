@@ -487,6 +487,80 @@ def test_multipage_format_selection_uses_complete_known_bound(
             assert saved.getexif().get_ifd(0x8769)[0x9286] == b'ASCII\0\0\0' + b'A' * 4096
 
 
+@pytest.mark.parametrize('target', ['input', 'registered', 'historical'])
+@pytest.mark.parametrize('strip_exif', [False, True])
+def test_desktop_multipage_tiff_keeps_each_page_metadata(qapp, tmp_path, monkeypatch, target, strip_exif):
+    from controllers import export_manager
+    from controllers.output_manager import OutputRecord
+    from tests.test_batch_export_contract import host
+    from tests.test_pro_exports_icc_labels import _make_channel_swapped_icc_profile
+
+    window = host(qapp)
+    monkeypatch.setattr(window.export_manager, 'generate_default_filename', lambda: 'stack')
+    frames = tuple(np.full((9, 11, 3), (i * 1000 + 1, i * 2000 + 2, i * 3000 + 3), np.uint16)
+                   for i in range(3))
+    exifs = []
+    for i in range(3):
+        exif = Image.Exif()
+        exif.load(_metadata())
+        exif[271] = f'Camera {i}'
+        exifs.append(exif.tobytes())
+    profiles = (image_utils.srgb_icc_profile(), b'', _make_channel_swapped_icc_profile())
+    window.raw_images = frames
+    window.image_source_exifs = exifs
+    window.image_icc_profiles = profiles
+    window.strip_exif_on_export = strip_exif
+    indices = (0, 1, 2) if target == 'input' else (2, 0)
+    if target != 'input':
+        window.registration_results = tuple(frames[i] for i in indices)
+        window.registered_source_indices = indices
+    if target == 'historical':
+        record = OutputRecord.create(None, 'historical', kind='aligned')
+        record.frame_exif = tuple(exifs[i] for i in indices)
+        record.frame_icc_profiles = tuple(profiles[i] for i in indices)
+        window.image_source_exifs = tuple(reversed(exifs))
+        window.image_icc_profiles = tuple(reversed(profiles))
+        monkeypatch.setattr(window.export_manager, '_registered_record', lambda: record)
+    path = tmp_path / 'stack.tif'
+    errors = []
+    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', lambda *a: (str(path), ''))
+    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a: None)
+    monkeypatch.setattr(export_manager, 'show_error_box', lambda *a: errors.append(a))
+    window.export_manager.save_stack_as_multipage_tiff('input' if target == 'input' else 'registered')
+    assert not errors
+    with tifffile.TiffFile(path) as saved:
+        assert not saved.is_bigtiff and len(saved.pages) == len(indices)
+        for page, i in zip(saved.pages, indices):
+            np.testing.assert_array_equal(page.asarray(), frames[i][..., ::-1])
+            assert (page.tags[34675].value if 34675 in page.tags else b'') == profiles[i]
+            if strip_exif:
+                assert all(tag not in page.tags for tag in (271, 34665, 34853))
+            else:
+                assert page.tags[271].value == f'Camera {i}'
+                assert page.tags[274].value == 1
+                assert page.tags[34665].value['LensModel'] == 'Macro lens'
+                assert page.tags[34853].value['GPSLongitudeRef'] == 'W'
+    with Image.open(path) as saved:
+        for index, i in enumerate(indices):
+            saved.seek(index)
+            assert saved.getexif().get(271) == (None if strip_exif else f'Camera {i}')
+    window.close()
+
+
+def test_multipage_metadata_sizes_choose_bigtiff_before_streaming(tmp_path, monkeypatch, bounded):
+    monkeypatch.setattr(image_utils, '_CLASSIC_TIFF_LIMIT', 2000)
+    pixels = np.full((5, 7, 3), 10001, np.uint16)
+    profile = image_utils.srgb_icc_profile()
+    path = tmp_path / 'stack.tif'
+    assert image_utils.imwrite_auto(path, pages=[pixels, pixels],
+                                     page_metadata=[(_metadata(), profile), (_metadata(), profile)])
+    with tifffile.TiffFile(path) as saved:
+        assert saved.is_bigtiff and len(saved.pages) == 2
+        for page in saved.pages:
+            assert page.tags[34675].value == profile
+            assert page.tags[34665].value['LensModel'] == 'Macro lens'
+
+
 def test_incorrect_page_bound_fails_without_replacing_destination(tmp_path, bounded):
     path = tmp_path / 'existing.tif'
     path.write_bytes(b'previous complete export')

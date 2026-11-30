@@ -167,6 +167,18 @@ def test_beta_assets_require_alias_names_and_valid_digests(monkeypatch):
     assert updater.find_installer_asset(manifest) is None
 
 
+@pytest.mark.parametrize('kind', ['windows-setup', 'macos-dmg'])
+def test_installer_requires_manifest_integrity(monkeypatch, kind):
+    from utils import updater
+
+    monkeypatch.setattr(updater, 'platform_asset_kinds', lambda: ('', kind))
+    release = _release([kind])
+    asset = release['assets'][kind]
+    assert updater.find_installer_asset(release)['digest'] == asset['digest']
+    del asset['digest']
+    assert updater.find_installer_asset(release) is None
+
+
 def test_beta_release_notes_are_ordered_and_distinct_from_stable():
     from utils.updater import release_note_entries
     releases = [
@@ -312,6 +324,21 @@ def test_update_check_uses_notes_from_the_same_manifest(monkeypatch):
     assert seen[0][0] == "update"
     assert "Improved output" in updater.format_release_notes("9.0", "v9.9", seen[0][6])
     assert calls == [updater.RELEASES_API_URL + "?channel=stable"]
+
+
+def test_update_check_preserves_installer_only_offer(monkeypatch):
+    from utils import updater
+
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    manifest = _release(['windows-setup'])
+    monkeypatch.setattr(updater, '_api_get', lambda *args: manifest)
+    seen = []
+    check_async('9.0', lambda *args: seen.append(args), with_offer=True)
+    _wait_for(seen)
+    result = seen[0]
+    assert result[0] == 'update' and result[7] is None
+    entry = manifest['assets']['windows-setup']
+    assert result[8] == updater.InstallerOffer('v9.9', result[4], entry['digest'], entry['size'])
 
 
 class TestCheckAsyncContract:

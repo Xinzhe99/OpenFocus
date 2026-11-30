@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -2337,14 +2337,144 @@ def test_stack_include_uses_the_checkbox_path(server, control_window):
     control_window.image_filenames = []
 
 
-@pytest.mark.parametrize('name', ['dust', 'mosaic'])
-def test_development_tools_stay_unavailable_through_control(server, control_window, name):
+def test_dust_stays_unavailable_through_control(server, control_window):
     from locales import trans
 
     control_window.experimental_features = True
-    response = call(server, 'dialog.open', name=name)
+    response = call(server, 'dialog.open', name='dust')
     assert response['error']['code'] == 'invalid_argument'
     assert response['error']['message'] == trans.t('development_unavailable_hint')
+
+
+@pytest.mark.parametrize('name', ['settings', 'batch', 'feedback', 'scalebar', 'mosaic'])
+def test_managed_dialog_reject_deletes_the_dialog(server, name):
+    from PyQt6 import sip
+    from PyQt6.QtCore import QCoreApplication, QEvent
+
+    assert call(server, 'dialog.open', name=name)['result']['opened']
+    dialog = server._dialogs[name]
+    assert dialog.isVisible() and not dialog.isModal()
+    assert call(server, 'dialog.reject', title=dialog.windowTitle())['result']['rejected']
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert name not in server._dialogs
+    assert sip.isdeleted(dialog)
+
+
+def _load_control_test_stack(server, directory, name, count=2):
+    rng = np.random.default_rng(19)
+    paths = [directory / f'{name}-{index}.png' for index in range(count)]
+    for path in paths:
+        assert imwrite_auto(str(path), rng.integers(0, 255, (48, 64, 3), dtype=np.uint8))
+    started = call(server, 'stack.load', files=[str(path) for path in paths])['result']
+    assert wait_until(lambda: call(server, 'stack.frames')['result']['load']['finished'])
+    state = call(server, 'stack.frames')['result']
+    assert state['load']['id'] == started['load_id'] and state['load']['error'] is None
+    assert state['names'] == [path.name for path in paths]
+
+
+def test_stack_load_disables_depth_and_compare_for_replaced_sources(server, tmp_path, monkeypatch):
+    from dialogs.depthmap import FileDialog
+    from locales import trans
+
+    def unexpected_save(*args, **kwargs):
+        pytest.fail('A stale depth dialog opened an export picker')
+
+    _load_control_test_stack(server, tmp_path, 'before')
+    assert call(server, 'dialog.open', name='depth')['ok']
+    depth = server._dialogs['depth']
+    assert depth.compute_btn.isEnabled()
+    depth.compute_btn.click()
+    assert wait_until(depth.btn_save_indices.isEnabled)
+
+    assert call(server, 'dialog.open', name='compare')['ok']
+    compare = server._dialogs['compare']
+    compare.mode_combo.setCurrentIndex(compare.mode_combo.findData(False))
+    compare.run_comparison()
+    compare._select_method(compare._selected_methods()[0])
+    assert wait_until(compare.btn_adopt_output.isEnabled)
+
+    _load_control_test_stack(server, tmp_path, 'after')
+    assert not depth.compute_btn.isEnabled()
+    assert not depth.btn_save_indices.isEnabled()
+    assert not compare.btn_adopt_output.isEnabled()
+    assert not compare.btn_adopt_params.isEnabled()
+    monkeypatch.setattr(FileDialog, 'getSaveFileName', unexpected_save)
+    depth._compute()
+    depth._export_product(False)
+    compare._adopt_output()
+    assert depth._worker is None and depth._export_worker is None
+    assert server.window.output_list.count() == 0
+    message = trans.t('msg_dialog_stack_changed')
+    assert depth.status_lbl.text() == compare.status_label.text() == message
+
+
+def test_substacks_menu_and_source_checkbox_follow_loaded_frames(server, qapp, tmp_path, monkeypatch):
+    from locales import trans
+
+    window = server.window
+    action = window.ui_objs['action_render_substacks']
+    assert not action.isEnabled()
+    _load_control_test_stack(server, tmp_path, 'stack', count=4)
+    assert action.isEnabled()
+
+    opened = []
+    monkeypatch.setattr(window, 'show_render_substacks_dialog', lambda: opened.append(True))
+    assert call(server, 'ui.trigger', key='action_render_substacks')['ok']
+    assert wait_until(lambda: opened == [True])
+
+    qapp.setActiveWindow(window)
+    window.file_list.setFocus()
+    window.file_list.setCurrentRow(0)
+    monkeypatch.setattr(window.lbl_source_img, 'underMouse', lambda: True)
+    QTest.keyPress(window.file_list, Qt.Key.Key_Space)
+    try:
+        assert not window.lbl_source_img._space_pressed
+        assert window.file_list.item(0).checkState() == Qt.CheckState.Unchecked
+        assert not action.isEnabled()
+        assert call(server, 'ui.trigger', key='action_render_substacks')['error']['code'] == 'busy'
+        menu = window.source_manager._build_source_context_menu({0})
+        try:
+            substack = next(item for item in menu.actions()
+                            if item.text() == trans.t('action_render_substacks'))
+            assert not substack.isEnabled()
+        finally:
+            menu.deleteLater()
+    finally:
+        QTest.keyRelease(window.file_list, Qt.Key.Key_Space)
+    QTest.keyClick(window.file_list, Qt.Key.Key_Space)
+    assert action.isEnabled()
+
+
+@pytest.mark.parametrize('launcher, name', [
+    ('show_scale_bar_dialog', 'ScaleBarDialog'),
+    ('show_watermark_dialog', 'WatermarkDialog'),
+    ('show_advanced_settings_dialog', 'AdvancedSettingsDialog'),
+    ('show_raw_develop_dialog', 'RawDevelopDialog'),
+    ('show_batch_processing_dialog', 'BatchProcessingDialog'),
+    ('show_feedback_dialog', 'FeedbackDialog'),
+    ('converter_title', 'BatchConverterDialog'),
+])
+def test_modal_dialog_releases_parented_instance(control_window, launcher, name):
+    from PyQt6 import sip
+    from PyQt6.QtCore import QCoreApplication, QEvent, QTimer
+    from PyQt6.QtWidgets import QApplication
+
+    instances = []
+
+    def reject():
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            instances.append(dialog)
+            dialog.reject()
+
+    opener = (control_window.ui_objs[launcher].trigger if launcher == 'converter_title'
+              else getattr(control_window, launcher))
+    for _ in range(2):
+        QTimer.singleShot(0, reject)
+        opener()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert [type(dialog).__name__ for dialog in instances] == [name, name]
+    assert all(sip.isdeleted(dialog) for dialog in instances)
 
 
 def test_dialog_open_reuses_the_managed_instance(server):

@@ -562,6 +562,23 @@ def test_depth_guided_render_promotes_mixed_bit_depth(reverse):
     np.testing.assert_array_equal(result, expected)
 
 
+def test_depth_guided_render_gathers_strided_bgra_and_invalid_pixels():
+    from core.depth_products import render_indices
+
+    rng = np.random.default_rng(42)
+    height, width = 133, 23
+    frames = [rng.integers(0, 256, (height, 2 * width, 4), dtype=np.uint8)[:, ::2],
+              *(rng.integers(0, 65536, (height, width, 4), dtype=np.uint16)
+                for _ in range(7))]
+    indices = rng.integers(0, len(frames) + 1, (height, 2 * width), dtype=np.uint16)[:, ::2]
+    expected = np.zeros((height, width, 4), dtype=np.uint16)
+    for number, frame in enumerate(frames, 1):
+        mask = indices == number
+        expected[mask] = frame[mask] if frame.dtype == np.uint16 else frame[mask].astype(np.uint16) * 257
+
+    np.testing.assert_array_equal(render_indices(indices, frames), expected)
+
+
 def test_depth_guided_render_rejects_out_of_range_index():
     from core.depth_products import render_indices
 
@@ -589,6 +606,34 @@ def test_openfocus_b_merger_emits_its_normalized_depth():
     assert valid_rect == (0, 0, 75, 64)
     expected = compute_focus_index(frames[::-1], 'openfocus_b', parameters, thread_count=1)
     np.testing.assert_allclose(positions, expected, atol=1e-7, rtol=0)
+
+
+@pytest.mark.parametrize('masked', [False, True])
+def test_openfocus_b_tiled_fusion_publishes_the_whole_depth_once(masked):
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.fusion_masks import MaskRegion
+
+    frames = _synthetic_thirds(48, 72)
+    options = dict(algorithm='openfocus_b', use_gpu=False, exposure_match=False,
+                   sort_mode='desc', fusion_parameters={'radius': 4, 'smoothing': 3, 'feather': 2})
+    region = MaskRegion((6, 7, 11, 13), (1, 2), np.ones((13, 11), bool))
+    results = []
+    for tiled in (False, True):
+        retained = []
+        fusion = MultiFocusFusion(**options, tile_enabled=tiled, tile_threshold=16,
+                                 tile_block_size=32, tile_overlap=8)
+        fused = fusion.fuse(frames, thread_count=1, mask_regions=(region,) if masked else (),
+                            focus_callback=lambda positions, scale: retained.append((positions, scale)))
+        assert len(retained) == 1
+        assert (fusion._tile_grid is not None) is tiled
+        results.append((fused, retained[0]))
+
+    (whole, (whole_depth, whole_scale)), (tiled, (tiled_depth, tiled_scale)) = results
+    assert whole_scale == tiled_scale == (1 if masked else 65534)
+    if masked:
+        np.testing.assert_array_equal(tiled_depth[7:20, 6:17], 1)
+    np.testing.assert_array_equal(tiled_depth, whole_depth)
+    np.testing.assert_array_equal(tiled, whole)
 
 
 @pytest.mark.parametrize('use_gpu', [False, True])
@@ -709,21 +754,48 @@ def test_dct_low_contrast_depth_matches_padded_block_variance():
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_gfg_depth_preserves_mixed_bit_depth_grayscale_order():
+def test_gfg_depth_uses_fusions_dominant_channel_with_mixed_bit_depth():
     from fusion_methods.gfg_fgf import GfgDecision, gfg_focus_map
-    from utils.image_utils import normalize_fuse_input
 
     rng = np.random.default_rng(116)
-    image = rng.integers(100, 220, (132, 104, 3), dtype=np.uint8)
-    frames = [image.astype(np.uint16) * np.uint16(257), image]
+    image = np.zeros((132, 104, 3), np.uint8)
+    image[..., 0] = rng.integers(160, 220, image.shape[:2], dtype=np.uint8)
+    other = image.copy()
+    other[..., 1] = rng.integers(0, 255, image.shape[:2], dtype=np.uint8)
+    frames = [image.astype(np.uint16) * np.uint16(257), other]
     decision = GfgDecision()
-    for index, source in enumerate(normalize_fuse_input(frames)[0]):
-        gray = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY) / np.float32(255)
-        decision.update(index, gfg_focus_map(gray, 7))
+    for index, source in enumerate((image, other)):
+        decision.update(index, gfg_focus_map(source[..., 0] / np.float32(255), 7))
 
     actual = compute_focus_index(frames, "gfgfgf", kernel_size=7, thread_count=2)
 
     np.testing.assert_array_equal(actual, decision.idx)
+
+
+def test_gfg_depth_reuses_fusions_downsampled_focus_decision(monkeypatch):
+    from fusion_methods import gfg_fgf
+
+    kernels = gfg_fgf._load_kernels()
+    if kernels is None:
+        pytest.skip('GFG fused kernels unavailable')
+    monkeypatch.setattr(gfg_fgf, '_ROW_PARALLEL_PIXELS', 1)
+    monkeypatch.setattr(gfg_fgf, '_HAS_XIMGPROC', False)
+    original = kernels.fgf_upsample4_sobel_decision_rows
+    decisions = []
+
+    def capture(*args):
+        original(*args)
+        decisions.append(args[5])
+
+    monkeypatch.setattr(kernels, 'fgf_upsample4_sobel_decision_rows', capture)
+    frames = _synthetic_thirds(64, 96)
+    gfg_fgf.gfgfgf_impl(frames, thread_count=2)
+    assert decisions
+    expected = decisions[-1] / np.float32(len(frames) - 1)
+    decisions.clear()
+    actual = compute_focus_index(frames, 'gfgfgf', thread_count=2)
+    assert decisions
+    np.testing.assert_array_equal(actual, expected)
 
 
 def test_dtcwt_depth_preserves_near_tied_wavelet_energy():
