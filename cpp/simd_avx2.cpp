@@ -5077,6 +5077,103 @@ int select_a_with_bg_packed_row_avx2(
         is1, is2, os1, os2, bg_row, st_row, scale, first, state);
 }
 
+
+namespace {
+
+inline void lanczos_transpose8(__m256& r0, __m256& r1, __m256& r2, __m256& r3,
+                               __m256& r4, __m256& r5, __m256& r6, __m256& r7) {
+    const __m256 t0 = _mm256_unpacklo_ps(r0, r1), t1 = _mm256_unpackhi_ps(r0, r1);
+    const __m256 t2 = _mm256_unpacklo_ps(r2, r3), t3 = _mm256_unpackhi_ps(r2, r3);
+    const __m256 t4 = _mm256_unpacklo_ps(r4, r5), t5 = _mm256_unpackhi_ps(r4, r5);
+    const __m256 t6 = _mm256_unpacklo_ps(r6, r7), t7 = _mm256_unpackhi_ps(r6, r7);
+    const __m256 u0 = _mm256_shuffle_ps(t0, t2, 0x44), u1 = _mm256_shuffle_ps(t0, t2, 0xEE);
+    const __m256 u2 = _mm256_shuffle_ps(t1, t3, 0x44), u3 = _mm256_shuffle_ps(t1, t3, 0xEE);
+    const __m256 u4 = _mm256_shuffle_ps(t4, t6, 0x44), u5 = _mm256_shuffle_ps(t4, t6, 0xEE);
+    const __m256 u6 = _mm256_shuffle_ps(t5, t7, 0x44), u7 = _mm256_shuffle_ps(t5, t7, 0xEE);
+    r0 = _mm256_permute2f128_ps(u0, u4, 0x20); r1 = _mm256_permute2f128_ps(u1, u5, 0x20);
+    r2 = _mm256_permute2f128_ps(u2, u6, 0x20); r3 = _mm256_permute2f128_ps(u3, u7, 0x20);
+    r4 = _mm256_permute2f128_ps(u0, u4, 0x31); r5 = _mm256_permute2f128_ps(u1, u5, 0x31);
+    r6 = _mm256_permute2f128_ps(u2, u6, 0x31); r7 = _mm256_permute2f128_ps(u3, u7, 0x31);
+}
+
+inline __m256 lanczos_u16x8(const uint16_t* p) {
+    return _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
+}
+
+// Eight packed 3-channel pixels (24 values) to one float vector per channel. Each
+// channel's values sit at distinct positions mod 8 across the three loads, so two
+// blends collect them and one permute puts them in pixel order.
+inline void lanczos_load_c3x8(const uint16_t* p, __m256& c0, __m256& c1, __m256& c2) {
+    const __m256 v0 = lanczos_u16x8(p), v1 = lanczos_u16x8(p + 8), v2 = lanczos_u16x8(p + 16);
+    c0 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x92), v2, 0x24),
+                                  _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5));
+    c1 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x24), v2, 0x49),
+                                  _mm256_setr_epi32(1, 4, 7, 2, 5, 0, 3, 6));
+    c2 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x49), v2, 0x92),
+                                  _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7));
+}
+
+// Row sums of one channel (lanes = rows). p[r] holds row r's eight products; after the
+// transpose, adding vectors 0..7 in order sums every row left to right.
+inline __m256 lanczos_row_sums(__m256* p) {
+    lanczos_transpose8(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    __m256 a = _mm256_add_ps(p[0], p[1]);
+    for (int c = 2; c < 8; ++c) a = _mm256_add_ps(a, p[c]);
+    return a;
+}
+
+// The total `0 + row 0 + row 1 + ... + row 7` for up to eight pixels (lanes = pixels),
+// rounded to nearest even and saturated to uint16, as a cast from float in OpenCV.
+inline __m256i lanczos_finish8(__m256* q) {
+    lanczos_transpose8(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+    __m256 sum = _mm256_add_ps(_mm256_setzero_ps(), q[0]);
+    for (int r = 1; r < 8; ++r) sum = _mm256_add_ps(sum, q[r]);
+    const __m256i v = _mm256_cvtps_epi32(sum);
+    return _mm256_min_epi32(_mm256_max_epi32(v, _mm256_setzero_si256()), _mm256_set1_epi32(65535));
+}
+
+}  // namespace
+
+void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
+                                   const uint16_t* phase, const float* wtab, const int* idx, int n,
+                                   uint16_t* out) {
+    for (int i0 = 0; i0 < n; i0 += 8) {
+        const int m = std::min(8, n - i0);
+        __m256 q0[8], q1[8], q2[8];
+        for (int j = 0; j < 8; ++j) {
+            if (j >= m) {
+                q0[j] = q1[j] = q2[j] = _mm256_setzero_ps();
+                continue;
+            }
+            const int x1 = idx[i0 + j];
+            const uint16_t* s = src + (xy[2 * x1 + 1] - 3) * sstep + (xy[2 * x1] - 3) * 3;
+            const float* w = wtab + static_cast<size_t>(phase[x1]) * 64;
+            __m256 p0[8], p1[8], p2[8];
+            for (int r = 0; r < 8; ++r) {
+                const __m256 wr = _mm256_loadu_ps(w + r * 8);
+                __m256 c0, c1, c2;
+                lanczos_load_c3x8(s + r * sstep, c0, c1, c2);
+                p0[r] = _mm256_mul_ps(c0, wr);
+                p1[r] = _mm256_mul_ps(c1, wr);
+                p2[r] = _mm256_mul_ps(c2, wr);
+            }
+            q0[j] = lanczos_row_sums(p0);
+            q1[j] = lanczos_row_sums(p1);
+            q2[j] = lanczos_row_sums(p2);
+        }
+        alignas(32) int32_t v0[8], v1[8], v2[8];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8(q0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v1), lanczos_finish8(q1));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v2), lanczos_finish8(q2));
+        for (int j = 0; j < m; ++j) {
+            uint16_t* d = out + static_cast<int64_t>(idx[i0 + j]) * 3;
+            d[0] = static_cast<uint16_t>(v0[j]);
+            d[1] = static_cast<uint16_t>(v1[j]);
+            d[2] = static_cast<uint16_t>(v2[j]);
+        }
+    }
+}
+
 #else
 
 void pyr_down_vertical_row_f32_avx2(const float*, const float*, const float*, const float*, float*, int64_t, float, float) {}
@@ -5140,6 +5237,7 @@ void tile_accumulate_3c_row_avx2(const void*, int, const float*, float*, float*,
 void ecc_prepare_level_row_avx2(const float*, const float*, const float*, int, int, double, double, double, double, double, int, bool, bool, float*, float*, float*, double&, double*, double*, double*) {}
 void ecc_ic_pass_all_in_row_p6_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
 void ecc_ic_pass_all_in_row_p8_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
+void lanczos4_interior_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*) {}
 
 #endif
 
