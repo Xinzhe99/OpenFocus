@@ -3,6 +3,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -166,6 +167,42 @@ def test_built_contributors_pages_render_external_reporters_without_maintainer(b
     assert "https://openfocus.top/zh/contributors/" in sitemap
     assert "/contributors/\n" in headers
     assert "/zh/contributors/\n" in headers
+
+
+def test_built_localized_pages_link_equivalent_pages_and_manuals(built_site):
+    locales = {
+        "en": "en", "zh": "zh-CN", "de": "de", "es": "es", "fr": "fr", "it": "it",
+        "ja": "ja", "ko": "ko", "nl": "nl", "pl": "pl", "pt": "pt", "ru": "ru",
+    }
+    paths = {code: "/" if code == "en" else f"/{code}/" for code in locales}
+    origin = "https://openfocus.top"
+    sitemap = ET.parse(built_site / "sitemap.xml")
+    locations = [node.text for node in sitemap.findall(".//{*}loc")]
+    assert sorted(locations) == sorted(
+        f"{origin}{path}{suffix}" for path in paths.values() for suffix in ("", "contributors/")
+    )
+
+    headers = (built_site / "_headers").read_text(encoding="utf-8")
+    for code, lang in locales.items():
+        base = paths[code]
+        for suffix in ("", "contributors/"):
+            route = f"{base}{suffix}"
+            page = (built_site / route.lstrip("/") / "index.html").read_text(encoding="utf-8")
+            assert f'<html lang="{lang}">' in page
+            assert f'<link rel="canonical" href="{origin}{route}">' in page
+            assert f'href="https://github.com/Xinzhe99/OpenFocus/blob/main/docs/USER_MANUAL_{code.upper()}.md"' in page
+            assert f"{route}\n  Cache-Control: public, max-age=0, must-revalidate\n" in headers
+            for target, target_lang in locales.items():
+                target_route = f"{paths[target]}{suffix}"
+                assert f'<link rel="alternate" hreflang="{target_lang}" href="{origin}{target_route}">' in page
+                assert f'href="{target_route}?lang={target}" hreflang="{target_lang}"' in page
+            assert f'<link rel="alternate" hreflang="x-default" href="{origin}/{suffix}">' in page
+            if suffix and code not in ("en", "zh"):
+                assert '<span class="contrib-text" lang="en">' in page
+
+        error_page = (built_site / base.lstrip("/") / "404.html").read_text(encoding="utf-8")
+        assert f'<html lang="{lang}">' in error_page
+        assert f'<a class="btn" href="{base}">' in error_page
 
 
 def test_contributors_loader_rejects_excluded_author(tmp_path, monkeypatch):

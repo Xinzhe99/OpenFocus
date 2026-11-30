@@ -1,0 +1,208 @@
+{
+  "skip": "Naar de inhoud",
+  "title": "OpenFocus — focus stacking, pixel voor pixel",
+  "desc": "OpenFocus lijnt een focusstack uit en voegt de opnamen samen tot één overal scherp beeld. Voor elke pixel kiest het de scherpste bronopname. Met tien fusiealgoritmen, waaronder het neurale StackMFF V3, 16-bits verwerking van begin tot eind, dieptekaarten, retouche en een CLI zonder grafische interface.",
+  "nav": {
+    "features": "Functies",
+    "workflow": "Werkwijze",
+    "benchmark": "Benchmark",
+    "cli": "CLI",
+    "contributors": "Bijdragers",
+    "docs": "Documentatie",
+    "account": "Inloggen",
+    "download": "Downloaden",
+    "theme": "Thema",
+    "language": "Taal",
+    "menu": "Menu"
+  },
+  "hero": {
+    "title": "Voor elke pixel<br>de scherpste opname.",
+    "lede": "In een focusstack is elke opname maar deels scherp. OpenFocus lijnt de opnamen uit, bepaalt voor elke pixel welke opname het scherpst is en voegt alles samen tot één beeld. Voor macrofotografie, microscopie en industriële inspectie.",
+    "chips": [
+      "10 fusiemethoden",
+      "5 uitlijnmodi",
+      "16-bits van begin tot eind",
+      "12 interfacetalen",
+      "App onder Apache 2.0 · StackMFF-modelvoorwaarden verschillen per release"
+    ],
+    "cta_windows": "Downloaden voor Windows",
+    "cta_macos": "Downloaden voor macOS",
+    "cta_linux": "Linux-desktop",
+    "cta_github": "Bekijk op GitHub",
+    "desktop_label": "Stabiele desktopversies om te downloaden:",
+    "meta": "Windows 10/11 · macOS met Apple Silicon · Linux x86-64 (desktop en CLI)",
+    "shot_alt": "Het OpenFocus-venster met een stack van negen opnamen, een vergelijkingsschuif en een schaalbalk van 50 mm op het samengevoegde beeld."
+  },
+  "why": {
+    "eyebrow": "Waarom OpenFocus",
+    "title": "Focus stacking zonder giswerk.",
+    "sub": "Tien fusiealgoritmen, uitlijning afgestemd op je opnameopstelling en een werkruimte waarin je het resultaat op elk zoomniveau kunt bekijken.",
+    "features": [
+      {
+        "title": "Beeldfusie met AI en klassieke methoden",
+        "body": "StackMFF V3 is het geavanceerdste AI-fusiemodel dat OpenFocus momenteel biedt. Het schat voor elke pixel welke bronopname het meest geschikt is. Naast V2 en V1 kun je ook Guided Filter, DCT, DTCWT, GFG-FGF en OpenFocus A/B/C gebruiken."
+      },
+      {
+        "title": "Uitlijning afgestemd op je opstelling",
+        "body": "Kies uit geen uitlijning, SIFT-homografie, ECC, homografie verfijnd met ECC of een zoekopdracht binnen een begrensd bereik naar de beste gelijkvormigheidstransformatie voor verschuiving, rotatie en schaal."
+      },
+      {
+        "title": "16-bits van begin tot eind",
+        "body": "Laad, fuseer en exporteer zonder terug te vallen op 8 bits. De waarde in µm/px kan uit TIFF-metagegevens komen. Z-stacks in TIFF-bestanden met meerdere pagina’s blijven intact."
+      },
+      {
+        "title": "Vergelijk en kies",
+        "body": "Bereken het resultaat van elke methode één keer en bekijk steeds dezelfde uitsnede. Neem het beste resultaat over of kopieer de parameters ervan naar het hoofdvenster."
+      },
+      {
+        "title": "Retoucheren vanuit de bronopname",
+        "body": "Schilder details terug vanuit de opname waarin ze scherp zijn. Zoomen en verschuiven gebeurt synchroon. Gebruik een zacht penseel of herstelpenseel en maak hele penseelstreken ongedaan."
+      },
+      {
+        "title": "Zonder grafische interface als dat nodig is",
+        "body": "Dezelfde verwerkingsketen is beschikbaar als <code>openfocus</code>, met batchmodus, <code>--dry-run</code>, <code>--resume</code> en JSON-uitvoer voor scripts."
+      }
+    ]
+  },
+  "workflow": {
+    "eyebrow": "Werkwijze",
+    "title": "Laden. Uitlijnen. Samenvoegen. Retoucheren.",
+    "sub": "De stackbrowser en de scherptecurve laten je al vóór het samenvoegen zien in welke opname elk detail scherp is.",
+    "bullets": [
+      {
+        "b": "Vergelijken met een schuif",
+        "t": "Versleep op elk zoomniveau de scheidslijn tussen een bronopname en het resultaat."
+      },
+      {
+        "b": "Methoden vergelijken",
+        "t": "Voeg het volledige beeld één keer per methode samen en vergelijk daarna hetzelfde detail naast elkaar."
+      },
+      {
+        "b": "Dieptekaart en 3D",
+        "t": "Zeven methoden die diepte berekenen, kleurkaarten, handmatige kalibratie van de Z-as in fysieke eenheden en export naar OBJ met textuur."
+      },
+      {
+        "b": "Schaalbalken en labels",
+        "t": "Kalibreer schaalbalken met metagegevens of voer zelf een waarde in. Voeg labels toe aan resultaten."
+      }
+    ],
+    "img_alt": "Resultaten van de fusiemethoden naast elkaar, met telkens dezelfde uitsnede."
+  },
+  "detail": {
+    "eyebrow": "Retouche",
+    "title": "Corrigeer die ene procent waar het samenvoegen misging.",
+    "sub": "De retouchewerkruimte gebruikt precies de opnamen waaruit het resultaat is opgebouwd. Zo kun je elke penseelstreek herleiden tot de bronopname. Dieptekaarten komen uit dezelfde stack.",
+    "bullets": [
+      {
+        "b": "Penseel met vaste bronopname",
+        "t": "Kies de opname en schilder. Je ziet de wijziging direct in het resultaat."
+      },
+      {
+        "b": "Herstellen en ongedaan maken",
+        "t": "Een zacht penseel, een herstelpenseel, hele penseelstreken ongedaan maken en bescherming voor pixels die buiten de export vallen."
+      },
+      {
+        "b": "Diepte en oppervlak",
+        "t": "Zeven methoden die diepte berekenen, kleurkaarten die in onderzoek worden gebruikt en een OBJ met textuur van het oppervlak."
+      }
+    ],
+    "img_alt": "De retouchewerkruimte met een bronopname naast het samengevoegde beeld."
+  },
+  "bench": {
+    "eyebrow": "Benchmark",
+    "title": "Getoetst aan een bekende referentie.",
+    "sub": "Een synthetische stack van 16 opnamen met ruis σ = 3, gegenereerd op basis van een bekende dieptekaart. Hogere PSNR- en SSIM-waarden en een lager percentage spookbeelden zijn beter.",
+    "img_alt": "Benchmarkgrafiek: StackMFF V3 voert de lijst met fusiemethoden aan met 37,13 dB PSNR, 0,9910 SSIM en 0,97% spookbeeldvorming.",
+    "link": "Reproduceren met tools/synthetic_benchmark.py"
+  },
+  "cli": {
+    "eyebrow": "Zonder grafische interface",
+    "title": "Dezelfde verwerkingsketen in de terminal.",
+    "sub": "Het aparte PyPI-pakket bevat alleen de CLI zonder grafische interface. Installeer het op Windows, macOS of Linux. Eén wheel bevat het model, de gewichten en de decoders voor HEIC en RAW-bestanden van camera’s.",
+    "copy": "Kopiëren",
+    "copied": "Gekopieerd",
+    "note": "<code>--dry-run</code>, <code>--resume</code>, <code>--json</code> en alle parameters voor fusie en uitlijning zijn beschikbaar.",
+    "link": "Commando-overzicht"
+  },
+  "download": {
+    "eyebrow": "Downloaden",
+    "title": "OpenFocus installeren",
+    "sub": "Windows-versies zijn niet ondertekend en kunnen een SmartScreen-waarschuwing geven. Controleer je download aan de hand van de SHA-256-hash in het releasemanifest. De eerste keer opstarten kan 30–60 seconden duren. Voer op macOS xattr -cr uit of geef de app toestemming via Systeeminstellingen → Privacy en beveiliging → Open toch.",
+    "action": "Downloaden",
+    "linux_title": "Linux-desktop (x86-64)",
+    "linux_intro": "Vereist glibc 2.35 of nieuwer en een grafische X11- of Wayland-sessie. Het PyPI-pakket biedt een aparte CLI zonder grafische interface.",
+    "linux_unknown": "De beschikbaarheid van de desktopdownload kon niet worden gecontroleerd. Controleer je verbinding, schakel JavaScript in en laad de pagina opnieuw.",
+    "linux_unavailable": "Voor de huidige stabiele release is er geen Linux-desktoparchief.",
+    "linux_available": "Voor de huidige stabiele release is een Linux-desktoparchief beschikbaar.",
+    "linux_action": "Linux-desktop (x86-64) downloaden",
+    "linux_extract": "Open na het downloaden een terminal in de downloadmap en voer deze commando’s uit om de app uit te pakken en te starten.",
+    "linux_menu": "Voer het optionele installatieprogramma uit vanuit de uitgepakte map om voor je gebruiker een item aan het toepassingsmenu toe te voegen.",
+    "script_label": "Installatie via de terminal · macOS-desktop / Linux-CLI zonder grafische interface via PyPI (geen Linux-desktopapp)",
+    "ps_label": "PowerShell · Windows",
+    "copy": "Kopiëren",
+    "copied": "Gekopieerd",
+    "all": "Releaseopmerkingen en controlesommen voor de stabiele versie",
+    "channel_notice": "Op deze site vind je stabiele desktopversies. Je kunt bèta-updates inschakelen in de desktopapp. De CLI op PyPI heeft eigen releases.",
+    "note": "Stabiele desktopversies om te downloaden",
+    "formats": {
+      "installer": "Installatieprogramma",
+      "zip": "Draagbare ZIP",
+      "disk_image": "Schijfkopie",
+      "cli": "CLI zonder grafische interface · pip install openfocus"
+    }
+  },
+  "community": {
+    "title": "Community",
+    "group_title": "WeChat-groep",
+    "group_intro": "Scan de code in WeChat om mee te praten.",
+    "qr_alt": "QR-code voor de OpenFocus-groep op WeChat",
+    "official_title": "Officieel WeChat-account",
+    "official_intro": "Scan de code in WeChat om nieuws over OpenFocus te volgen.",
+    "official_qr_alt": "QR-code voor het officiële OpenFocus-account op WeChat",
+    "discord_intro": "Scan de code om mee te praten en je werk te delen.",
+    "discord_qr_alt": "QR-code om lid te worden van de OpenFocus-community op Discord",
+    "discord_qr_unavailable": "De Discord-QR-code is tijdelijk niet beschikbaar."
+  },
+  "privacy": {
+    "title": "Privacy",
+    "accounts": "Voor het gebruik van de desktopapp heb je een account nodig. Log op elk apparaat eenmaal online in. Met een lokaal opgeslagen sessie kun je offline werken totdat je uitlogt of de sessie wordt verwijderd. De accountdienst bewaart je e-mailadres, weergavenaam, identificatiecodes bij gekoppelde inlogproviders, sessies en apparaatlabels, toestemmingskeuzes en de dienstgegevens die nodig zijn om je account te beheren. Deze gegevens staan los van de gebruiksstatistieken van de desktopapp. De bewaartermijn van 90 dagen voor statistieken geldt hier niet voor.",
+    "reports": "Optionele diagnoserapporten kunnen gegevens over software en apparaat, aantallen en afmetingen van afbeeldingen, verwerkingsinstellingen, handelingen in de interface en opgeschoonde foutinformatie bevatten. Ze bevatten geen beeldpixels, afbeeldings- of projectbestanden, bestandsnamen, paden of accountgegevens voor aanmelding. Je kunt handmatige rapporten bekijken voordat je ze verstuurt. Na het inloggen in de desktopapp staat automatische foutrapportage standaard aan, tenzij je die eerder hebt uitgezet. Je kunt dit wijzigen in Geavanceerde instellingen. Rapporten kunnen anoniem of gekoppeld aan je account worden verzonden.",
+    "controls": "Op de accountpagina kun je sessies intrekken of je account verwijderen. Bij verwijdering verdwijnen je contactprofiel, gekoppelde inlogidentiteiten en sessies. Sommige account-, toestemmings- en administratieve gegevens kunnen bewaard blijven. E-mails over het product zijn optioneel. Bij het aanmaken van je account kies je of je ze wilt ontvangen. Afmelden kan via de afmeldlink in deze e-mails. Inloglinks en dienstmeldingen staan hier los van.",
+    "manage": "Je account beheren",
+    "cookies": "De website onthoudt je taal in een cookie en je thema in de lokale browseropslag. Het accountgedeelte gebruikt ook cookies voor inlogsessies, beveiliging van verzoeken, lopende inlogpogingen en taalvoorkeuren.",
+    "providers": "Cloudflare host de website en de accountdienst. Kies je een externe inlogprovider, dan verwerkt die provider je aanmelding. Resend bezorgt account- en notificatiemails. Deze diensten kunnen gegevens over verzoeken of bezorging afzonderlijk verwerken. Neem voor verzoeken over persoonsgegevens contact op via support@openfocus.top.",
+    "downloads": "Als websitestatistieken zijn ingeschakeld, houdt de website dagtotalen bij voor weergaven van de startpagina en telt ze gestarte desktopdownloads per platform van het pakket. Optionele gedetailleerde downloadstatistieken groeperen starts ook op versie, bestandstype, route en bron. Nieuwe pogingen, scanners en onvolledige downloads kunnen meetellen als starts.",
+    "usage": "De desktopapp verstuurt standaard gebruiksstatistieken zolang er geen voorkeur is ingesteld. Heb je dit eerder uitdrukkelijk uitgezet, dan blijft die keuze behouden. Om het aantal actieve installaties te schatten, sturen gebruiksrapporten alleen een willekeurige installatie-ID, de appversie en het besturingssysteem. Ze bevatten geen afbeeldingen, paden, hardwaregegevens of logboeken. Zet de rapportage uit via Instellingen → Geavanceerde instellingen → Gebruiksstatistieken delen en kies daarna OK om toekomstige rapporten te stoppen en de lokale ID te verwijderen. Met Annuleren vervallen je wijzigingen. Een verzoek dat al onderweg is, kan nog worden voltooid.",
+    "retention": "Gebruiksgegevens worden maximaal 90 kalenderdagen (UTC) bewaard. Storingen kunnen de verwijdering vertragen. Totalen van startpaginaweergaven en downloads blijven bewaard totdat een beheerder ze verwijdert. De statistiekendatabase slaat geen IP-adressen, useragents of hardware-ID’s op. Cloudflare kan aparte verzoeklogboeken bijhouden met onder meer netwerkgegevens."
+  },
+  "contributors_page": {
+    "title": "Bijdragers — OpenFocus",
+    "desc": "Bijdragers uit de community die bugs meldden, uitzonderingsgevallen deelden en OpenFocus-releases mede vormgaven, met links per versie.",
+    "eyebrow": "Community",
+    "heading": "Bijdragers",
+    "lede": "OpenFocus krijgt vorm door mensen die bugs melden, lastige focusstacks delen en vragen om functies die ze missen. Bij elke wijziging hieronder zie je in welke versie die is doorgevoerd.",
+    "stats_fmt": "{people} bijdragers uit de community · {changes} wijzigingen op hun initiatief · exclusief issues van projectbeheerders",
+    "cta_report": "Meld een probleem of stel een functie voor",
+    "col_who": "Wie",
+    "col_changes": "Wijzigingen op hun initiatief, nieuwste eerst",
+    "next_version": "Volgende versie (main)",
+    "more_fmt": "nog {n}",
+    "how_title": "Hoe deze lijst tot stand komt",
+    "how_body": "De lijst wordt automatisch gesynchroniseerd met gesloten openbare GitHub-issues die door leden van de community zijn geopend. Issues van projectbeheerders en bots worden uitgesloten. Elk item linkt naar de OpenFocus-release waarin de correctie of functie is verschenen. Items onder ‘Volgende versie (main)’ worden bij publicatie automatisch aan de releasetag gekoppeld.",
+    "optout_title": "Wil je uit de lijst of anders worden vermeld?",
+    "optout_body": "Wil je uit de lijst of wil je dat we je anders vermelden, reageer dan op het gekoppelde GitHub-issue of mail naar support@openfocus.top. We passen de vermelding zo snel mogelijk aan."
+  },
+  "footer": {
+    "tagline": "Voor elke pixel de scherpste opname.",
+    "license": "© 2026 OpenFocus Contributors · De OpenFocus-app valt onder Apache License 2.0. Voor modellen uit de StackMFF-reeks gelden de voorwaarden van hun specifieke releases. De meegeleverde momentopname van StackMFF V3 v2.0 blijft onder de MIT-licentie vallen. Voor de wrappers en gewichten van de opnieuw getrainde V1/V2-modellen geldt StackMFF V3 License 1.0. Voor verdere verspreiding van deze onderdelen, opname ervan in projecten die buiten je organisatie beschikbaar worden gemaakt en commercieel gebruik is voorafgaande schriftelijke toestemming van de licentiegever vereist.",
+    "license_details": "Kennisgevingen van derden en volledige licentievoorwaarden",
+    "changelog": "Wijzigingslog",
+    "terms": "Gebruiksvoorwaarden",
+    "cite": "Citeren"
+  },
+  "notfound": {
+    "title": "Deze pagina valt buiten beeld.",
+    "body": "De link is mogelijk gewijzigd. Vanaf de startpagina vind je de weg weer terug.",
+    "home": "Terug naar OpenFocus"
+  }
+}

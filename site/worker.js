@@ -1,18 +1,20 @@
 /**
  * OpenFocus site worker.
  *
- * - "/" negotiates English/Chinese from an explicit `lang` query, the
- *   language-menu cookie, or Accept-Language, preserving query parameters.
+ * - The homepage and contributors routes support all website languages via
+ *   an explicit `lang` query, locale path, cookie or Accept-Language.
  * - "/api/latest" returns the latest GitHub release, cached at the edge.
  * - "/download/latest/<kind>" streams the matching R2 object with byte-range
  *   support, or redirects to the GitHub asset when the mirror has no object.
  * - "/api/updates" and versioned full and delta downloads use R2 only.
- * - The two WeChat QR paths proxy the current PNGs from the account service.
+ * - The community QR paths proxy the current PNGs from the account service.
  *
  * With `run_worker_first: true` in wrangler.jsonc every request reaches this
  * worker, so `www` canonicalisation also applies to static paths. Everything
  * that is not handled below is passed to the static asset binding unchanged.
  */
+
+import languages from "./languages.json" with { type: "json" };
 
 const REPO = "Xinzhe99/OpenFocus";
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -51,14 +53,20 @@ const QR_ROUTES = new Map([
 const QR_MAX_BYTES = 512 * 1024;
 const QR_MAX_DIMENSION = 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
-const LOCALIZED_ROUTES = new Map([
-  ["/", { en: "/", zh: "/zh/", lang: null, home: true }],
-  ["/zh/", { en: "/", zh: "/zh/", lang: "zh", home: true }],
-  ["/contributors", { en: "/contributors/", zh: "/zh/contributors/", lang: null, canonicalize: true, home: false }],
-  ["/contributors/", { en: "/contributors/", zh: "/zh/contributors/", lang: null, canonicalize: false, home: false }],
-  ["/zh/contributors", { en: "/contributors/", zh: "/zh/contributors/", lang: "zh", canonicalize: true, home: false }],
-  ["/zh/contributors/", { en: "/contributors/", zh: "/zh/contributors/", lang: "zh", canonicalize: false, home: false }],
-]);
+
+function localizedPath(code, suffix) {
+  return code === "en" ? `/${suffix}` : `/${code}/${suffix}`;
+}
+
+const LOCALIZED_ROUTES = new Map();
+for (const code of Object.keys(languages)) {
+  for (const suffix of ["", "contributors/"]) {
+    const pathname = localizedPath(code, suffix);
+    const route = { lang: code === "en" ? null : code, suffix };
+    LOCALIZED_ROUTES.set(pathname, route);
+    if (pathname !== "/") LOCALIZED_ROUTES.set(pathname.slice(0, -1), route);
+  }
+}
 // /download/latest/* is a mutable URL even though the R2 object it resolves to
 // is versioned, so no downstream cache may pin the response.
 const OBJECT_CACHE = NO_STORE;
@@ -173,8 +181,9 @@ async function proxyQr(id, method) {
 
 function preferredLanguage(request) {
   const cookie = request.headers.get("Cookie") || "";
-  const chosen = cookie.match(/(?:^|;\s*)lang=(en|zh)(?:;|$)/);
-  if (chosen) return chosen[1];
+  for (const [, code] of cookie.matchAll(/(?:^|;\s*)lang=([^;]*)/g)) {
+    if (Object.hasOwn(languages, code)) return code;
+  }
 
   const header = request.headers.get("Accept-Language") || "";
   const tags = header
@@ -186,13 +195,12 @@ function preferredLanguage(request) {
         const match = param.trim().match(/^q=([0-9.]+)$/);
         if (match) q = Number(match[1]);
       }
-      return { tag: tag.toLowerCase(), q };
+      return { code: tag.trim().toLowerCase().split("-", 1)[0], q };
     })
-    .filter((entry) => entry.tag && entry.q > 0)
+    .filter((entry) => Object.hasOwn(languages, entry.code) && entry.q > 0)
     .sort((a, b) => b.q - a.q);
 
-  const supported = tags.find((entry) => /^(en|zh)(?:-|$)/.test(entry.tag));
-  return supported?.tag === "zh" || supported?.tag.startsWith("zh-") ? "zh" : "en";
+  return tags[0]?.code || "en";
 }
 
 function githubAssetUrl(value) {
@@ -1114,12 +1122,13 @@ export default {
 
     let languageHeaders = null;
     const route = LOCALIZED_ROUTES.get(url.pathname);
-    const homepage = Boolean(route?.home);
+    const homepage = route?.suffix === "";
     if (route && (method === "GET" || method === "HEAD")) {
       const query = url.searchParams.get("lang");
-      const explicit = query === "en" || query === "zh";
+      const explicit = Object.hasOwn(languages, query);
       const lang = explicit ? query : route.lang || preferredLanguage(request);
-      if (route.lang !== "zh" || explicit || route.canonicalize) {
+      const pathname = localizedPath(lang, route.suffix);
+      if (!route.lang || explicit || url.pathname !== pathname) {
         languageHeaders = new Headers({
           Vary: "Accept-Language, Cookie",
           "Cache-Control": NO_STORE,
@@ -1128,7 +1137,6 @@ export default {
           languageHeaders.set("Set-Cookie", `lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`);
         }
       }
-      const pathname = lang === "zh" ? route.zh : route.en;
       if (url.pathname !== pathname) {
         languageHeaders.set("Location", pathname + url.search);
         return new Response(null, { status: 302, headers: languageHeaders });

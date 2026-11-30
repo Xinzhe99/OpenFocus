@@ -1,0 +1,208 @@
+{
+  "skip": "Skip to content",
+  "title": "OpenFocus — focus stacking, pixel by pixel",
+  "desc": "OpenFocus aligns a focus stack and fuses it into one all-in-focus image, choosing each pixel from its sharpest source frame: ten fusion algorithms including neural StackMFF V3, 16-bit end to end, depth maps, retouch and a headless CLI.",
+  "nav": {
+    "features": "Features",
+    "workflow": "Workflow",
+    "benchmark": "Benchmark",
+    "cli": "CLI",
+    "contributors": "Contributors",
+    "docs": "Docs",
+    "account": "Sign in",
+    "download": "Download",
+    "theme": "Theme",
+    "language": "Language",
+    "menu": "Menu"
+  },
+  "hero": {
+    "title": "Every pixel,<br>its sharpest frame.",
+    "lede": "A focus stack is a pile of near-misses. OpenFocus aligns the frames, decides which one is sharpest at every pixel, and blends them into a single image — for macro, microscopy and industrial inspection.",
+    "chips": [
+      "10 fusion methods",
+      "5 alignment modes",
+      "16-bit end to end",
+      "12 UI languages",
+      "Apache 2.0 application · StackMFF model terms vary by release"
+    ],
+    "cta_windows": "Download for Windows",
+    "cta_macos": "Download for macOS",
+    "cta_linux": "Linux desktop",
+    "cta_github": "View on GitHub",
+    "desktop_label": "Stable desktop downloads:",
+    "meta": "Windows 10/11 · macOS Apple Silicon · Linux x86-64 desktop & CLI",
+    "shot_alt": "The OpenFocus window: a nine-frame stack, a wipe comparison and a 50 mm scale bar on the fused result."
+  },
+  "why": {
+    "eyebrow": "Why OpenFocus",
+    "title": "Focus stacking, without the guesswork.",
+    "sub": "Ten fusion algorithms, a registration step that fits your rig, and a workspace that shows you the result at every zoom.",
+    "features": [
+      {
+        "title": "AI fusion and classical methods",
+        "body": "StackMFF V3 is OpenFocus's current state-of-the-art AI fusion model, estimating the best source frame for each pixel. V2 and V1 join Guided Filter, DCT, DTCWT, GFG-FGF and OpenFocus A/B/C."
+      },
+      {
+        "title": "Alignment that matches the rig",
+        "body": "No alignment, SIFT homography, ECC, homography refined by ECC, or a bounded similarity search for translation, rotation and scale."
+      },
+      {
+        "title": "16-bit, end to end",
+        "body": "Load, fuse and export without dropping to 8-bit. µm/px can come from TIFF metadata, and multi-page TIFF Z-stacks stay intact."
+      },
+      {
+        "title": "Compare, then commit",
+        "body": "Render every method once and inspect them at a shared crop. Adopt the winner, or copy its parameters back to the main window."
+      },
+      {
+        "title": "Retouch from the source",
+        "body": "Paint detail back from the frame that actually had it: shared zoom and pan, soft and restore brushes, whole-stroke undo."
+      },
+      {
+        "title": "Headless when you need it",
+        "body": "The same pipeline as <code>openfocus</code>, with batch mode, <code>--dry-run</code>, <code>--resume</code> and JSON output for scripting."
+      }
+    ]
+  },
+  "workflow": {
+    "eyebrow": "Workflow",
+    "title": "Load. Align. Fuse. Retouch.",
+    "sub": "The stack browser and sharpness curve tell you which frame owns which detail before you render.",
+    "bullets": [
+      {
+        "b": "Wipe compare",
+        "t": "Drag the divider between a source frame and the result at any zoom."
+      },
+      {
+        "b": "Method comparison",
+        "t": "Fuse the full image once per method, then compare the same detail side by side."
+      },
+      {
+        "b": "Depth map & 3D",
+        "t": "Seven depth-capable methods, colour maps, manual physical Z calibration and textured OBJ export."
+      },
+      {
+        "b": "Scale bars and labels",
+        "t": "Calibrate scale bars from metadata or enter a value, and add labels to results."
+      }
+    ],
+    "img_alt": "Side-by-side comparison of the fusion methods at the same crop."
+  },
+  "detail": {
+    "eyebrow": "Retouch",
+    "title": "Fix the one percent the blend got wrong.",
+    "sub": "The retouch workspace is locked to the frames that produced the result, so every stroke is traceable. Depth maps come from the same stack.",
+    "bullets": [
+      {
+        "b": "Source-locked brush",
+        "t": "Pick the frame, paint, and the result updates in place."
+      },
+      {
+        "b": "Restore and undo",
+        "t": "Soft brush, restore brush, whole-stroke undo, and a guard for pixels that will not be exported."
+      },
+      {
+        "b": "Depth and surface",
+        "t": "Seven depth-capable methods, research colour maps, and a textured OBJ of the surface."
+      }
+    ],
+    "img_alt": "The retouch workspace with a source frame beside the fused result."
+  },
+  "bench": {
+    "eyebrow": "Benchmark",
+    "title": "Measured against ground truth.",
+    "sub": "A 16-frame synthetic stack with noise σ = 3, rendered through a known depth map. Higher PSNR/SSIM and a lower ghost ratio are better.",
+    "img_alt": "Benchmark chart: StackMFF V3 leads the fusion methods with 37.13 dB PSNR, 0.9910 SSIM and 0.97% ghosting.",
+    "link": "Reproduce with tools/synthetic_benchmark.py"
+  },
+  "cli": {
+    "eyebrow": "Headless",
+    "title": "The same pipeline, without the window.",
+    "sub": "The separate PyPI package provides a headless CLI, not the desktop app. Install it on Windows, macOS or Linux; the model, its weights, HEIC and camera-RAW decoding are all in one wheel.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "note": "<code>--dry-run</code>, <code>--resume</code>, <code>--json</code> and every fusion and registration parameter are available.",
+    "link": "Command reference"
+  },
+  "download": {
+    "eyebrow": "Download",
+    "title": "Install OpenFocus",
+    "sub": "Windows builds are unsigned and may trigger a SmartScreen warning. Verify your download using the SHA-256 hash in the release manifest. The first start can take 30–60 seconds. On macOS, run xattr -cr, or allow the app in System Settings → Privacy & Security → Open Anyway.",
+    "action": "Download",
+    "linux_title": "Linux x86-64 desktop",
+    "linux_intro": "Requires glibc 2.35 or newer and a graphical X11 or Wayland session. The PyPI package provides a separate headless CLI.",
+    "linux_unknown": "Desktop download availability could not be checked. Check your connection, enable JavaScript and reload.",
+    "linux_unavailable": "The current stable release has no Linux desktop archive.",
+    "linux_available": "A Linux desktop archive is available for the current stable release.",
+    "linux_action": "Download Linux x86-64 desktop",
+    "linux_extract": "After downloading, open a terminal in the download directory and run these commands to extract and launch the app.",
+    "linux_menu": "To add an application-menu entry for your user, run the optional installer from the extracted directory.",
+    "script_label": "Terminal install · macOS desktop / Linux headless CLI from PyPI (not the Linux desktop app)",
+    "ps_label": "PowerShell · Windows",
+    "copy": "Copy",
+    "copied": "Copied",
+    "all": "Stable release notes and checksums",
+    "channel_notice": "This site serves stable desktop releases. You can opt in to beta updates in the desktop app. The PyPI CLI has its own releases.",
+    "note": "Stable desktop downloads",
+    "formats": {
+      "installer": "Installer",
+      "zip": "Portable ZIP",
+      "disk_image": "Disk image",
+      "cli": "Headless CLI · pip install openfocus"
+    }
+  },
+  "community": {
+    "title": "Community",
+    "group_title": "WeChat group",
+    "group_intro": "Scan in WeChat to join the discussion.",
+    "qr_alt": "QR code for the OpenFocus WeChat group",
+    "official_title": "WeChat Official Account",
+    "official_intro": "Scan in WeChat to follow OpenFocus updates.",
+    "official_qr_alt": "QR code for the OpenFocus WeChat Official Account",
+    "discord_intro": "Scan to join the discussion and share your work.",
+    "discord_qr_alt": "QR code to join the OpenFocus Discord community",
+    "discord_qr_unavailable": "The Discord QR code is temporarily unavailable."
+  },
+  "privacy": {
+    "title": "Privacy",
+    "accounts": "Desktop use requires an account. Sign in online once on each device; a saved local session permits offline use until sign-out or removal. The account service stores your email address, display name, linked sign-in provider identifiers, sessions and device labels, consent choices and the service records needed to operate your account. These records are separate from desktop usage statistics and are not covered by the 90-day statistics retention period.",
+    "reports": "Optional diagnostic reports can include software and device details, image counts and dimensions, processing settings, interface actions and sanitized error information. They exclude image pixels, image and project files, file names, paths and account credentials. You can review manual reports before sending them; after desktop sign-in, automatic error reporting is enabled by default unless you previously disabled it. You can change it in Advanced Settings. Reports may be sent anonymously or linked to your account.",
+    "controls": "You can revoke sessions or delete your account from the account page. Deletion removes your contact profile, linked sign-in identities and sessions; some account, consent and administrative records may remain. Product email is optional: choose whether to opt in during account setup, and use the unsubscribe link in those emails to opt out. Sign-in links and service notices are separate.",
+    "manage": "Manage your account",
+    "cookies": "The website remembers your language in a cookie and your theme in local storage. The account area also uses cookies for sign-in sessions, request protection, pending sign-in and language preferences.",
+    "providers": "Cloudflare hosts the website and account service. If you choose a third-party sign-in provider, that provider processes your sign-in. Resend delivers account and notification emails. These services may process request or delivery information separately. For personal-data requests, contact support@openfocus.top.",
+    "downloads": "When website statistics are enabled, the website keeps daily totals of homepage views and groups desktop download starts by package platform. Optional detailed download statistics also group starts by version, asset type, route and source. Retries, scanners and incomplete downloads can count as starts.",
+    "usage": "Desktop usage reporting is enabled by default when no preference exists; a previous explicit opt-out is preserved. Usage reports send only a random installation ID, application version and operating system to estimate active installations. They do not include images, paths, hardware details or logs. Turn reporting off in Settings → Advanced Settings → Share usage statistics, then choose OK, to stop future reports and delete the local ID. Cancel discards changes. A request already in flight may still complete.",
+    "retention": "Usage records are kept for up to 90 UTC calendar days; operational failures can delay deletion. Homepage and download totals remain until an operator deletes them. The statistics database does not store IP addresses, user agents or hardware identifiers. Cloudflare may keep separate request logs, including network information."
+  },
+  "contributors_page": {
+    "title": "Contributors — OpenFocus",
+    "desc": "Community contributors who reported bugs, shared edge cases, and inspired OpenFocus releases, linked version by version.",
+    "eyebrow": "Community",
+    "heading": "Contributors",
+    "lede": "OpenFocus is shaped by the people who tell us what broke, share tricky focus stacks, and ask for what is missing. Every change below traces back to the version where it landed.",
+    "stats_fmt": "{people} community contributors · {changes} inspired changes · excluding maintainer issues",
+    "cta_report": "Report an issue or suggest a feature",
+    "col_who": "Who",
+    "col_changes": "Inspired changes, newest first",
+    "next_version": "Next (main)",
+    "more_fmt": "{n} more",
+    "how_title": "How this list is built",
+    "how_body": "Automatically synchronized from closed public GitHub issues opened by community members (excluding maintainer-filed and bot issues). Each item links to the OpenFocus release where the fix or feature shipped, and Next (main) entries promote to the release tag automatically when shipped.",
+    "optout_title": "Want to be removed or credited differently?",
+    "optout_body": "If you would prefer not to be listed or want a different attribution, comment on the linked GitHub issue or email support@openfocus.top and we will update it promptly."
+  },
+  "footer": {
+    "tagline": "Every pixel, its sharpest frame.",
+    "license": "© 2026 OpenFocus Contributors · The OpenFocus application uses Apache License 2.0. StackMFF series models follow the terms of their specific releases. The bundled StackMFF V3 v2.0 snapshot remains MIT-licensed. The retrained V1/V2 wrappers and weights use StackMFF V3 License 1.0. Redistributing these components, incorporating them into projects made available outside your organisation, or using them commercially requires prior written permission from the licensor.",
+    "license_details": "Third-party notices and full license terms",
+    "changelog": "Changelog",
+    "terms": "Terms of Service",
+    "cite": "Cite"
+  },
+  "notfound": {
+    "title": "That page is out of focus.",
+    "body": "The link may have moved. The home page is a good place to refocus.",
+    "home": "Back to OpenFocus"
+  }
+}

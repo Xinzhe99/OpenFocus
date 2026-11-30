@@ -1,0 +1,208 @@
+{
+  "skip": "Przejdź do treści",
+  "title": "OpenFocus — składanie ostrości, piksel po pikselu",
+  "desc": "OpenFocus wyrównuje zdjęcia z serii i składa je w jeden ostry obraz, wybierając dla każdego piksela najostrzejsze ujęcie. Oferuje dziesięć algorytmów składania, w tym model neuronowy StackMFF V3, przetwarzanie 16-bitowe na każdym etapie, mapy głębi, retusz i CLI bez interfejsu graficznego.",
+  "nav": {
+    "features": "Funkcje",
+    "workflow": "Etapy pracy",
+    "benchmark": "Test porównawczy",
+    "cli": "CLI",
+    "contributors": "Współtwórcy",
+    "docs": "Dokumentacja",
+    "account": "Zaloguj się",
+    "download": "Pobierz",
+    "theme": "Motyw",
+    "language": "Język",
+    "menu": "Menu"
+  },
+  "hero": {
+    "title": "Każdy piksel<br>z najostrzejszego ujęcia.",
+    "lede": "W serii zdjęć z różnymi płaszczyznami ostrości każde ujęcie pokazuje ostro tylko część sceny. OpenFocus wyrównuje zdjęcia, wybiera najostrzejsze ujęcie dla każdego piksela i składa z nich jeden obraz. Przydaje się w makrofotografii, mikroskopii i inspekcji przemysłowej.",
+    "chips": [
+      "10 metod składania",
+      "5 trybów wyrównywania",
+      "16 bitów na każdym etapie",
+      "12 języków interfejsu",
+      "Aplikacja na licencji Apache 2.0 · Warunki licencji modeli StackMFF zależą od wydania"
+    ],
+    "cta_windows": "Pobierz na Windows",
+    "cta_macos": "Pobierz na macOS",
+    "cta_linux": "Aplikacja na Linuxa",
+    "cta_github": "Zobacz na GitHubie",
+    "desktop_label": "Stabilne wersje aplikacji do pobrania:",
+    "meta": "Windows 10/11 · macOS na Apple Silicon · Linux x86-64: aplikacja i CLI",
+    "shot_alt": "Okno OpenFocus z serią dziewięciu ujęć, suwakiem porównania i podziałką 50 mm na obrazie wynikowym."
+  },
+  "why": {
+    "eyebrow": "Dlaczego OpenFocus",
+    "title": "Składanie ostrości bez zgadywania.",
+    "sub": "Dziesięć algorytmów składania, wyrównywanie dopasowane do stanowiska i podgląd wyniku w dowolnym powiększeniu.",
+    "features": [
+      {
+        "title": "Składanie z AI i metody klasyczne",
+        "body": "StackMFF V3 to obecnie najbardziej zaawansowany model AI OpenFocus do składania ostrości. Wskazuje najlepsze ujęcie źródłowe dla każdego piksela. Dostępne są też V2 i V1, Guided Filter, DCT, DTCWT, GFG-FGF oraz OpenFocus A/B/C."
+      },
+      {
+        "title": "Wyrównywanie dopasowane do stanowiska",
+        "body": "Do wyboru są: brak wyrównywania, homografia SIFT, ECC, homografia doprecyzowana metodą ECC lub wyszukiwanie transformacji podobieństwa w ograniczonym zakresie przesunięcia, obrotu i skali."
+      },
+      {
+        "title": "16 bitów na każdym etapie",
+        "body": "Wczytuj, składaj i eksportuj obrazy bez redukcji do 8 bitów. Skalę w µm/px można odczytać z metadanych TIFF, a wielostronicowe stosy Z w formacie TIFF pozostają w całości."
+      },
+      {
+        "title": "Porównaj i wybierz",
+        "body": "Wygeneruj obraz raz każdą metodą i przyjrzyj się temu samemu wycinkowi. Zastosuj najlepszą metodę lub skopiuj jej parametry do okna głównego."
+      },
+      {
+        "title": "Retusz z ujęcia źródłowego",
+        "body": "Przywracaj pędzlem szczegóły z ujęcia, na którym są ostre. Powiększenie i przesuwanie widoku są zsynchronizowane. Do dyspozycji masz miękki pędzel, pędzel przywracający i cofanie całych pociągnięć."
+      },
+      {
+        "title": "Praca bez interfejsu graficznego",
+        "body": "Ten sam proces przetwarzania jest dostępny przez <code>openfocus</code>. Tryb wsadowy, opcje <code>--dry-run</code> i <code>--resume</code> oraz wyjście JSON ułatwiają automatyzację."
+      }
+    ]
+  },
+  "workflow": {
+    "eyebrow": "Etapy pracy",
+    "title": "Wczytaj. Wyrównaj. Złóż. Wyretuszuj.",
+    "sub": "Przeglądarka stosu i wykres ostrości pomagają sprawdzić przed złożeniem obrazu, na którym ujęciu widać dany szczegół najostrzej.",
+    "bullets": [
+      {
+        "b": "Suwak porównania",
+        "t": "Przesuwaj granicę między ujęciem źródłowym a wynikiem przy dowolnym powiększeniu."
+      },
+      {
+        "b": "Porównanie metod",
+        "t": "Złóż cały obraz raz każdą metodą, a następnie porównaj ten sam szczegół na zestawionych obok siebie wynikach."
+      },
+      {
+        "b": "Mapa głębi i 3D",
+        "t": "Siedem metod wyznaczania głębi, mapy kolorów, ręczna kalibracja fizycznej osi Z i eksport OBJ z teksturą."
+      },
+      {
+        "b": "Podziałki i etykiety",
+        "t": "Kalibruj podziałki na podstawie metadanych lub wpisz wartość ręcznie. Dodawaj też etykiety do wyników."
+      }
+    ],
+    "img_alt": "Zestawione obok siebie wyniki różnych metod składania dla tego samego wycinka obrazu."
+  },
+  "detail": {
+    "eyebrow": "Retusz",
+    "title": "Popraw ten jeden procent, z którym nie poradziło sobie składanie.",
+    "sub": "Obszar roboczy retuszu korzysta wyłącznie z ujęć użytych do uzyskania wyniku, więc każde pociągnięcie można powiązać ze źródłem. Mapy głębi powstają z tego samego stosu.",
+    "bullets": [
+      {
+        "b": "Pędzel z wybranym źródłem",
+        "t": "Wybierz ujęcie i maluj pędzlem. Wynik zmienia się od razu."
+      },
+      {
+        "b": "Przywracanie i cofanie",
+        "t": "Miękki pędzel, pędzel przywracający, cofanie całych pociągnięć i zabezpieczenie pikseli pomijanych przy eksporcie."
+      },
+      {
+        "b": "Głębia i powierzchnia",
+        "t": "Siedem metod wyznaczania głębi, mapy kolorów do zastosowań badawczych i model powierzchni OBJ z teksturą."
+      }
+    ],
+    "img_alt": "Obszar roboczy retuszu z ujęciem źródłowym obok złożonego obrazu."
+  },
+  "bench": {
+    "eyebrow": "Test porównawczy",
+    "title": "Pomiar względem obrazu referencyjnego.",
+    "sub": "Syntetyczny stos 16 ujęć z szumem σ = 3 wygenerowano na podstawie znanej mapy głębi. Wyższe PSNR i SSIM oraz niższy udział artefaktów typu „duchy” oznaczają lepszy wynik.",
+    "img_alt": "Wykres porównawczy: StackMFF V3 uzyskuje najlepszy wynik wśród metod składania — PSNR 37,13 dB, SSIM 0,9910 i 0,97% artefaktów typu „duchy”.",
+    "link": "Powtórz test za pomocą tools/synthetic_benchmark.py"
+  },
+  "cli": {
+    "eyebrow": "Bez interfejsu graficznego",
+    "title": "To samo przetwarzanie z poziomu terminala.",
+    "sub": "Osobny pakiet PyPI zawiera CLI bez interfejsu graficznego. Można go zainstalować w systemach Windows, macOS i Linux. Model, jego wagi oraz dekodery HEIC i plików RAW z aparatów mieszczą się w jednym pakiecie wheel.",
+    "copy": "Kopiuj",
+    "copied": "Skopiowano",
+    "note": "Dostępne są opcje <code>--dry-run</code>, <code>--resume</code> i <code>--json</code> oraz wszystkie parametry składania i wyrównywania.",
+    "link": "Opis poleceń"
+  },
+  "download": {
+    "eyebrow": "Pobierz",
+    "title": "Zainstaluj OpenFocus",
+    "sub": "Wersje dla Windows nie są podpisane i mogą wywołać ostrzeżenie SmartScreen. Sprawdź pobrany plik za pomocą sumy kontrolnej SHA-256 podanej w manifeście wydania. Pierwsze uruchomienie może potrwać 30–60 sekund. W systemie macOS uruchom xattr -cr lub zezwól na otwarcie aplikacji w sekcji Ustawienia systemowe → Prywatność i ochrona → Otwórz mimo to.",
+    "action": "Pobierz",
+    "linux_title": "Aplikacja na Linuxa x86-64",
+    "linux_intro": "Wymaga glibc 2.35 lub nowszej wersji oraz sesji graficznej X11 lub Wayland. Pakiet PyPI udostępnia osobne CLI bez interfejsu graficznego.",
+    "linux_unknown": "Nie udało się sprawdzić dostępności aplikacji. Sprawdź połączenie, włącz JavaScript i odśwież stronę.",
+    "linux_unavailable": "Bieżące stabilne wydanie nie zawiera archiwum aplikacji na Linuxa.",
+    "linux_available": "Archiwum aplikacji na Linuxa jest dostępne w bieżącym stabilnym wydaniu.",
+    "linux_action": "Pobierz aplikację na Linuxa x86-64",
+    "linux_extract": "Po pobraniu otwórz terminal w katalogu pobierania i wykonaj poniższe polecenia, aby rozpakować i uruchomić aplikację.",
+    "linux_menu": "Aby dodać pozycję do menu aplikacji dla swojego użytkownika, uruchom opcjonalny instalator z rozpakowanego katalogu.",
+    "script_label": "Instalacja w terminalu · aplikacja na macOS / tylko CLI z PyPI na Linuxa",
+    "ps_label": "PowerShell · Windows",
+    "copy": "Kopiuj",
+    "copied": "Skopiowano",
+    "all": "Informacje o stabilnych wydaniach i sumy kontrolne",
+    "channel_notice": "Na tej stronie dostępne są stabilne wydania aplikacji. Aktualizacje beta można włączyć w aplikacji. CLI z PyPI ma osobny cykl wydań.",
+    "note": "Stabilne wersje aplikacji do pobrania",
+    "formats": {
+      "installer": "Instalator",
+      "zip": "ZIP bez instalacji",
+      "disk_image": "Obraz dysku",
+      "cli": "CLI bez interfejsu graficznego · pip install openfocus"
+    }
+  },
+  "community": {
+    "title": "Społeczność",
+    "group_title": "Grupa na WeChat",
+    "group_intro": "Zeskanuj kod w WeChat, aby dołączyć do dyskusji.",
+    "qr_alt": "Kod QR grupy OpenFocus na WeChat",
+    "official_title": "Oficjalne konto na WeChat",
+    "official_intro": "Zeskanuj kod w WeChat, aby śledzić aktualności OpenFocus.",
+    "official_qr_alt": "Kod QR oficjalnego konta OpenFocus na WeChat",
+    "discord_intro": "Zeskanuj kod, aby dołączyć do dyskusji i dzielić się swoimi pracami.",
+    "discord_qr_alt": "Kod QR umożliwiający dołączenie do społeczności OpenFocus na Discordzie",
+    "discord_qr_unavailable": "Kod QR Discorda jest chwilowo niedostępny."
+  },
+  "privacy": {
+    "title": "Prywatność",
+    "accounts": "Korzystanie z aplikacji komputerowej wymaga konta. Na każdym urządzeniu zaloguj się raz przez internet. Zapisana lokalnie sesja pozwala pracować bez połączenia do chwili wylogowania lub usunięcia sesji. Usługa kont przechowuje adres e-mail, nazwę wyświetlaną, identyfikatory u powiązanych dostawców logowania, sesje i etykiety urządzeń, ustawienia zgód oraz dane potrzebne do obsługi konta. Dane te są przechowywane oddzielnie od statystyk użycia aplikacji i nie podlegają 90-dniowemu okresowi przechowywania statystyk.",
+    "reports": "Opcjonalne raporty diagnostyczne mogą zawierać informacje o oprogramowaniu i urządzeniu, liczbę i wymiary obrazów, ustawienia przetwarzania, działania w interfejsie oraz oczyszczone informacje o błędach. Nie zawierają pikseli obrazów, plików obrazów ani projektów, nazw plików, ścieżek ani danych logowania. Przed wysłaniem raportu ręcznego możesz sprawdzić jego treść. Po zalogowaniu w aplikacji automatyczne raportowanie błędów jest domyślnie włączone, chyba że zostało wcześniej wyłączone. Można to zmienić w ustawieniach zaawansowanych. Raporty mogą być wysyłane anonimowo lub z powiązaniem z kontem.",
+    "controls": "Na stronie konta możesz unieważnić sesje lub usunąć konto. Usunięcie konta powoduje usunięcie profilu kontaktowego, powiązanych tożsamości używanych do logowania oraz sesji. Niektóre dane dotyczące konta, zgód i administracji mogą pozostać. Wiadomości e-mail o produkcie są opcjonalne. Podczas zakładania konta możesz wyrazić zgodę na ich otrzymywanie, a później zrezygnować za pomocą linku w tych wiadomościach. Linki do logowania i powiadomienia związane z obsługą konta są wysyłane niezależnie.",
+    "manage": "Zarządzaj kontem",
+    "cookies": "Witryna zapamiętuje język w pliku cookie, a motyw w pamięci lokalnej przeglądarki. W obszarze konta pliki cookie służą też do obsługi sesji logowania, zabezpieczania żądań, obsługi rozpoczętego logowania i zapamiętywania preferencji językowych.",
+    "providers": "Cloudflare zapewnia hosting witryny i usługi kont. Jeśli wybierzesz zewnętrznego dostawcę logowania, obsłuży on Twoje logowanie. Resend dostarcza wiadomości e-mail związane z kontem i powiadomienia. Usługi te mogą oddzielnie przetwarzać informacje o żądaniach lub dostarczaniu wiadomości. W sprawach dotyczących danych osobowych napisz na support@openfocus.top.",
+    "downloads": "Gdy statystyki witryny są włączone, zapisywane są dzienne sumy odsłon strony głównej, a rozpoczęte pobrania aplikacji są grupowane według platformy pakietu. Opcjonalne statystyki szczegółowe grupują też rozpoczęte pobrania według wersji, typu pliku do pobrania, ścieżki żądania i źródła. Ponowienia, skanery i nieukończone pobrania mogą zostać zliczone jako rozpoczęte pobrania.",
+    "usage": "Raportowanie użycia aplikacji jest domyślnie włączone, jeśli nie ustawiono preferencji. Wcześniejszy wyraźny wybór wyłączenia zostaje zachowany. Aby oszacować liczbę aktywnych instalacji, raporty wysyłają wyłącznie losowy identyfikator instalacji, wersję aplikacji i system operacyjny. Nie zawierają obrazów, ścieżek, informacji o sprzęcie ani dzienników. Aby zatrzymać wysyłanie kolejnych raportów i usunąć lokalny identyfikator, wyłącz opcję Ustawienia → Ustawienia zaawansowane → Udostępniaj statystyki użycia, a następnie wybierz OK. Anulowanie odrzuca zmiany. Żądanie, którego wysyłanie już się rozpoczęło, może zostać zrealizowane.",
+    "retention": "Dane o użyciu są przechowywane przez maksymalnie 90 dni kalendarzowych według UTC. Awarie operacyjne mogą opóźnić ich usunięcie. Sumy odsłon strony głównej i pobrań są przechowywane do czasu ich usunięcia przez operatora. Baza statystyk nie przechowuje adresów IP, identyfikatorów klienta (User-Agent) ani identyfikatorów sprzętowych. Cloudflare może przechowywać oddzielne dzienniki żądań, w tym informacje sieciowe."
+  },
+  "contributors_page": {
+    "title": "Współtwórcy — OpenFocus",
+    "desc": "Osoby ze społeczności, które zgłaszały błędy, dzieliły się nietypowymi przypadkami i inspirowały zmiany w OpenFocus, z odsyłaczami do poszczególnych wydań.",
+    "eyebrow": "Społeczność",
+    "heading": "Współtwórcy",
+    "lede": "OpenFocus rozwija się dzięki osobom, które zgłaszają błędy, udostępniają trudne serie zdjęć do składania i mówią, jakich funkcji im brakuje. Przy każdej zmianie podajemy wersję, w której się ukazała.",
+    "stats_fmt": "Osoby ze społeczności: {people} · Zmiany z ich inicjatywy: {changes} · Bez zgłoszeń opiekunów projektu",
+    "cta_report": "Zgłoś problem lub zaproponuj funkcję",
+    "col_who": "Osoba",
+    "col_changes": "Zmiany z inicjatywy społeczności, od najnowszych",
+    "next_version": "Następne wydanie (main)",
+    "more_fmt": "Pozostałe pozycje: {n}",
+    "how_title": "Jak powstaje ta lista",
+    "how_body": "Lista jest automatycznie synchronizowana z zamkniętymi publicznymi zgłoszeniami, które członkowie społeczności otworzyli na GitHubie. Pomija zgłoszenia opiekunów projektu i botów. Każdy wpis prowadzi do wydania OpenFocus, w którym pojawiła się poprawka lub funkcja. Z chwilą publikacji wpisy z sekcji Następne wydanie (main) automatycznie trafiają pod tag nowego wydania.",
+    "optout_title": "Chcesz zniknąć z listy lub zmienić podpis?",
+    "optout_body": "Jeśli wolisz zniknąć z listy lub chcesz zmienić sposób podpisania, dodaj komentarz do powiązanego zgłoszenia na GitHubie lub napisz na support@openfocus.top. Zaktualizujemy wpis możliwie szybko."
+  },
+  "footer": {
+    "tagline": "Każdy piksel z najostrzejszego ujęcia.",
+    "license": "© 2026 Współtwórcy OpenFocus · Aplikacja OpenFocus jest udostępniana na licencji Apache License 2.0. Modele z serii StackMFF podlegają warunkom poszczególnych wydań. Dołączona wersja StackMFF V3 v2.0 pozostaje na licencji MIT. Kod opakowujący i wagi ponownie wytrenowanych modeli V1/V2 podlegają licencji StackMFF V3 License 1.0. Dalsza dystrybucja tych komponentów, włączanie ich do projektów udostępnianych poza Twoją organizacją oraz ich wykorzystanie komercyjne wymagają uprzedniej pisemnej zgody licencjodawcy.",
+    "license_details": "Informacje o komponentach innych firm i pełne warunki licencji",
+    "changelog": "Historia zmian",
+    "terms": "Warunki korzystania",
+    "cite": "Cytowanie"
+  },
+  "notfound": {
+    "title": "Ta strona wypadła z ostrości.",
+    "body": "Adres mógł się zmienić. Wróć na stronę główną, żeby odzyskać ostrość.",
+    "home": "Wróć do OpenFocus"
+  }
+}
