@@ -21,6 +21,9 @@ def worker_command(tmp_path):
 print(json.dumps({'ready':True,'backends':['TORCH_CUDA','TORCH_MPS'],'device':'test device'}), flush=True)
 for line in sys.stdin:
     r = json.loads(line)
+    if r.get('op') == 'trim_cuda_cache':
+        print(json.dumps({'ok': True}), flush=True)
+        continue
     assert all(os.path.isabs(r[k]) for k in ('model', 'cache'))
     if 'exit.onnx' in r['model']:
         sys.exit(3)
@@ -246,6 +249,94 @@ def test_cuda_reuses_admitted_worker_for_full_and_reduced_tiles(monkeypatch, tmp
     assert worker_events[-1] == 'close'
     assert 'GPU memory budget' in runtime._memory_refusal(model, full.shape[1:], device, 1)
     runtime.start_inference_job()
+
+
+@pytest.fixture
+def reusable_cuda(monkeypatch, tmp_path, worker_command):
+    from core import inference_pack
+    from utils.weights import weights_path
+
+    pack = [('TORCH_CUDA',), tuple(worker_command), 'test GPU']
+    snapshot = resource_policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
+        device_kind='TORCH_CUDA', free_vram=5 << 30, total_vram=8 << 30)
+    monkeypatch.setattr(runtime, '_PACK', tuple(pack))
+    monkeypatch.setattr(runtime, 'refresh_accelerator_pack', lambda: setattr(runtime, '_PACK', tuple(pack)))
+    monkeypatch.setattr(runtime, '_vram_snapshot', lambda _: snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
+    monkeypatch.setattr(inference_pack, 'pack_root', lambda: tmp_path)
+    try:
+        yield weights_path('stackmff_v4_flash.onnx'), pack
+    finally:
+        runtime.release_idle_v4_cuda_worker()
+        runtime.start_inference_job()
+
+
+def test_v4_cuda_reuses_prewarmed_process_for_new_stacks(reusable_cuda):
+    model, pack = reusable_cuda
+
+    def render(layers, seed):
+        planes = np.random.default_rng(seed).random((1, layers, 64, 64), dtype=np.float32)
+        with runtime.reuse_v4_cuda_worker(lambda: False, 1024), runtime.inference_job():
+            output = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+            np.testing.assert_array_equal(output, planes + 2)
+        return runtime._IDLE_V4_CUDA[0].process
+
+    runtime.prewarm_v4_cuda_worker(lambda: False)
+    warm_process = runtime._IDLE_V4_CUDA[0].process
+    assert render(3, 11).pid == warm_process.pid
+    assert render(7, 23).pid == warm_process.pid
+    pack[1] += ('--replacement',)
+    assert render(5, 37).pid != warm_process.pid
+    assert warm_process.poll() == 0
+
+
+def test_v4_cancellation_reaps_borrowed_process(reusable_cuda):
+    model, _ = reusable_cuda
+    cancelled = Event()
+    runtime.prewarm_v4_cuda_worker(cancelled.is_set)
+    old_process = runtime._IDLE_V4_CUDA[0].process
+    planes = np.zeros((1, 3, 64, 64), np.float32)
+    with pytest.raises(RegistrationCancelled):
+        with runtime.reuse_v4_cuda_worker(cancelled.is_set, 1024), runtime.inference_job():
+            runtime.logits(planes, model, 'TORCH_CUDA', 1)
+            cancelled.set()
+    assert old_process.poll() is not None
+    assert not runtime.has_idle_v4_cuda_worker()
+    cancelled.clear()
+    with runtime.reuse_v4_cuda_worker(cancelled.is_set, 1024), runtime.inference_job():
+        np.testing.assert_array_equal(runtime.logits(planes, model, 'TORCH_CUDA', 1), planes + 2)
+    assert runtime._IDLE_V4_CUDA[0].process.pid != old_process.pid
+
+
+def test_v4_retries_after_releasing_borrowed_cuda_on_host_oom(reusable_cuda, monkeypatch):
+    from core.multi_focus_fusion import MultiFocusFusion
+
+    model, _ = reusable_cuda
+    monkeypatch.setattr(resource_policy, 'probe_resources',
+                        lambda _kind=None: runtime._vram_snapshot('TORCH_CUDA'))
+    frames = list(np.random.default_rng(42).integers(0, 256, (3, 64, 96, 3), dtype=np.uint8))
+    fuser = MultiFocusFusion(algorithm='stackmffv4', use_gpu=True, exposure_match=False,
+                             tile_block_size=64, tile_threshold=64, tile_overlap=16)
+    expected = fuser.fuse(frames, model_path=model, thread_count=1)
+    runtime.prewarm_v4_cuda_worker(lambda: False)
+    old_process = runtime._IDLE_V4_CUDA[0].process
+    original_softmax = runtime._run_softmax_inplace
+    inference_pids = []
+
+    def softmax(*args):
+        inference_pids.append(runtime._WORKER.process.pid)
+        if len(inference_pids) == 1:
+            raise MemoryError('Host allocation failed after CUDA inference')
+        return original_softmax(*args)
+
+    monkeypatch.setattr(runtime, '_run_softmax_inplace', softmax)
+    with runtime.reuse_v4_cuda_worker(lambda: False, 64):
+        result = fuser.fuse(frames, model_path=model, thread_count=1)
+    np.testing.assert_array_equal(result, expected)
+    replacement = runtime._IDLE_V4_CUDA[0].process
+    assert old_process.poll() is not None
+    assert inference_pids == [old_process.pid, replacement.pid, replacement.pid]
+    assert replacement.pid != old_process.pid
 
 
 def test_mps_job_reports_execution_and_tries_ort_before_cpu(worker_command, monkeypatch, tmp_path):

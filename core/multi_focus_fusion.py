@@ -712,10 +712,22 @@ class MultiFocusFusion:
             self.registration_warp_devices = {}
             self.deferred_alignment_seconds = 0.0
             try:
-                # Every method resolves deferred frames here, in whole images or tiles.
-                with deferred_alignment_timer() as align_timer, deferred_ecc_warp_accelerator(self.use_gpu) as warp:
-                    result = self._fuse_under_lease(
-                        input_source, img_resize, should_cancel, progress_callback, ecc_warp=warp, **kwargs)
+                for attempt in range(2):
+                    try:
+                        with (deferred_alignment_timer() as align_timer,
+                              deferred_ecc_warp_accelerator(self.use_gpu) as warp):
+                            result = self._fuse_under_lease(
+                                input_source, img_resize, should_cancel, progress_callback,
+                                ecc_warp=warp, **kwargs)
+                    except MemoryError:
+                        if (attempt or self.algorithm != 'stackmffv4'
+                                or not neural_runtime.reclaim_reused_v4_cuda_worker()):
+                            raise
+                    else:
+                        break
+                    # Replan after the failed attempt's arrays and CUDA process are gone.
+                    log_debug('v4_retry_after_releasing_cuda_worker')
+                    neural_runtime.start_inference_job()
             except RegistrationCancelled:
                 operation.cancel()
                 raise

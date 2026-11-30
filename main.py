@@ -1008,6 +1008,7 @@ class OpenFocus(QMainWindow):
                 lambda *_: self._mark_project_setting_changed())
         self.combo_align.currentIndexChanged.connect(self._remember_alignment_choice)
         self.combo_fusion.currentIndexChanged.connect(self._maybe_probe_device_kind)
+        self.combo_fusion.currentIndexChanged.connect(self.source_manager.schedule_v4_prewarm)
         self.combo_align.activated.connect(self._remember_alignment_choice)
 
         # Brightness options are remembered independently for each method.
