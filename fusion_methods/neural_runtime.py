@@ -172,6 +172,16 @@ def reclaim_reused_v4_cuda_worker():
     return True
 
 
+def _v4_cuda_has_commit_headroom(snapshot, device_bytes):
+    from core.resource_policy import RESERVE_BYTES
+
+    # Windows can charge CUDA allocations against system commit. Keep room for
+    # the next tile's device workspace and host work before retaining a process.
+    headroom = snapshot.commit_headroom
+    return (headroom is None
+            or headroom >= device_bytes + native_startup_bytes('TORCH_CUDA') + RESERVE_BYTES)
+
+
 def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
     from core.resource_policy import ram_ceiling, vram_budget
 
@@ -184,7 +194,8 @@ def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
     snapshot = _vram_snapshot('TORCH_CUDA')
     required = estimate_linear_device_bytes(2, block_size, block_size, 'TORCH_CUDA')
     fits = (snapshot is not None and vram_budget(snapshot) >= required
-            and ram_ceiling(snapshot) >= native_startup_bytes('TORCH_CUDA'))
+            and ram_ceiling(snapshot) >= native_startup_bytes('TORCH_CUDA')
+            and _v4_cuda_has_commit_headroom(snapshot, required))
     if _IDLE_V4_CUDA is not None:
         worker, pack = _IDLE_V4_CUDA
         if not fits or pack != _PACK or worker.process.poll() is not None:
@@ -243,6 +254,7 @@ def _checkout_v4_cuda_worker():
 
 
 def _park_v4_cuda_worker():
+    from core.resource_policy import probe_memory
     from fusion_methods.inference_client import WorkerLost
 
     global _IDLE_V4_CUDA, _WORKER
@@ -251,6 +263,10 @@ def _park_v4_cuda_worker():
     except (OSError, WorkerLost):
         _LOG.debug('Could not retain the StackMFF V4 CUDA worker', exc_info=True)
     else:
+        _, shape = _WORKER_CUDA_TILE
+        device_bytes = estimate_linear_device_bytes(*shape, 'TORCH_CUDA')
+        if not _v4_cuda_has_commit_headroom(probe_memory(), device_bytes):
+            return
         _IDLE_V4_CUDA = _WORKER, _JOB_PACK
         _WORKER = None
 

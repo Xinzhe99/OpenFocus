@@ -3,6 +3,7 @@ import gc
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
@@ -288,6 +289,28 @@ def test_v4_cuda_reuses_prewarmed_process_for_new_stacks(reusable_cuda):
     pack[1] += ('--replacement',)
     assert render(5, 37).pid != warm_process.pid
     assert warm_process.poll() == 0
+
+
+@pytest.mark.parametrize('pressure_at', ['before_render', 'after_inference'])
+def test_v4_releases_warm_process_under_windows_commit_pressure(
+        reusable_cuda, monkeypatch, pressure_at):
+    model, _ = reusable_cuda
+    runtime.prewarm_v4_cuda_worker(lambda: False)
+    old_process = runtime._IDLE_V4_CUDA[0].process
+    snapshot = resource_policy.probe_memory()
+    low_commit = replace(snapshot, commit_headroom=1 << 30)
+    current = snapshot if pressure_at == 'after_inference' else low_commit
+    monkeypatch.setattr(runtime, '_vram_snapshot', lambda _: current)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: current)
+    planes = np.zeros((1, 3, 64, 64), np.float32)
+
+    with runtime.reuse_v4_cuda_worker(lambda: False, 1024), runtime.inference_job():
+        np.testing.assert_array_equal(runtime.logits(planes, model, 'TORCH_CUDA', 1), planes + 2)
+        reused = runtime._WORKER.process.pid == old_process.pid
+        assert reused == (pressure_at == 'after_inference')
+        current = low_commit
+    assert old_process.poll() is not None
+    assert not runtime.has_idle_v4_cuda_worker()
 
 
 def test_v4_cancellation_reaps_borrowed_process(reusable_cuda):

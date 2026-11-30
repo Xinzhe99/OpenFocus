@@ -91,8 +91,9 @@ The managed worker skips TensorRT startup for jobs that start on PyTorch CUDA.
 On the desktop, OpenFocus starts the V4 CUDA worker in the background when a
 stack is ready and V4 is selected. A completed render releases temporary CUDA
 allocations and keeps the model and runtime available for the next render.
-The idle worker exits after two minutes or when the renderer needs to free its
-resources. Each render still checks current memory and uses the normal tile grid.
+The idle worker exits after two minutes or when resources run low. On Windows,
+this includes system commit headroom shared by the application and the GPU
+driver. Each render checks current memory and uses the normal tile grid.
 Decoding, registration, colour reconstruction and export have separate costs.
 
 An integrated GPU is a GPU and can accelerate AI fusion when its driver and a supported ONNX Runtime execution provider can execute the bundled model. OpenFocus does not require a discrete GPU, dedicated VRAM or a particular adapter name. DirectML tries the enumerated hardware adapters, including integrated Intel/AMD adapters, preferring adapters with more dedicated memory without excluding shared-memory devices. Apple silicon also has an integrated GPU; CoreML may choose CPU, GPU or Neural Engine compute units. A CoreML profile proves use of the CoreML provider, not which compute unit it used.
