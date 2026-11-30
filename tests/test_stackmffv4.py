@@ -77,16 +77,22 @@ def test_v4_pytorch_module_matches_expected_shape():
     assert y.shape == (1, 3, 64, 64)
 
 
-def test_v4_released_checkpoint_streams_an_uneven_final_chunk():
+@pytest.mark.parametrize('layers', [2, 5])
+def test_v4_released_checkpoint_can_reuse_the_input_buffer(layers):
     torch = pytest.importorskip('torch')
     from core.inference_worker import _load_torch_model
     from core.models.stackmff_v4.network import load_checkpoint
 
-    x = torch.from_numpy(np.random.default_rng(217).random((1, 5, 64, 64), dtype=np.float32))
+    x = torch.from_numpy(np.random.default_rng(217).random((1, layers, 64, 64), dtype=np.float32))
     predict = _load_torch_model(V4_ONNX_SHA256, 'cpu', bounded_workspace=True)
     with torch.inference_mode():
         reference = load_checkpoint(str(V4_PTH), torch.device('cpu')).forward_logits(x)
-        torch.testing.assert_close(predict(x), reference, rtol=1e-4, atol=2e-5)
+        logits = predict(x)
+        shared = x.clone()
+        actual = predict(shared, out=shared)
+        assert actual is shared
+        torch.testing.assert_close(logits, reference, rtol=1e-4, atol=2e-5)
+        torch.testing.assert_close(actual, logits, rtol=0, atol=0)
 
 
 def test_tensorrt_specialization_preserves_v4_prototype_softmax():
