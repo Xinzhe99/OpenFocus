@@ -32,6 +32,12 @@ MATRICES = {
 }
 
 
+WARP_FLAGS = (
+    pytest.param(cv2.INTER_LANCZOS4, id='forward'),
+    pytest.param(cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP, id='inverse'),
+)
+
+
 def _reference(src, M, dsize, flags):
     return cv2.warpPerspective(src, M, dsize, flags=flags, borderMode=cv2.BORDER_CONSTANT)
 
@@ -93,15 +99,19 @@ def test_gate_passes_and_the_native_path_runs(monkeypatch):
 
 @native
 @pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
-def test_perspective_warp_uses_it_with_cv2s_result(monkeypatch):
+@pytest.mark.parametrize('flags', WARP_FLAGS)
+@pytest.mark.parametrize('M', [
+    pytest.param(MATRICES['near'], id='ordinary'),
+    pytest.param(np.array(((1., 0., 0.), (0., 1., 0.), (0.25, 0., -1.))), id='exact-zero-denominator'),
+])
+def test_perspective_warp_uses_it_with_cv2s_result(monkeypatch, M, flags):
     from core.registration import PerspectiveWarp
     used = []
     original = lw.warp
     monkeypatch.setattr(lw, 'warp', lambda *a, **k: used.append(original(*a, **k)) or used[-1])
     src = np.random.default_rng(6).integers(0, 65536, (300, 320, 3), dtype=np.uint16)
-    M = MATRICES['near']
-    warped = PerspectiveWarp._run_cv_warp(None, src, M, (320, 300), cv2.INTER_LANCZOS4, 2)
-    np.testing.assert_array_equal(warped, _reference(src, M, (320, 300), cv2.INTER_LANCZOS4))
+    warped = PerspectiveWarp._run_cv_warp(None, src, M, (320, 300), flags, 2)
+    np.testing.assert_array_equal(warped, _reference(src, M, (320, 300), flags))
     assert used and used[-1] is not None
 
 
@@ -113,6 +123,67 @@ def test_destination_is_filled():
     out = lw.warp(src, MATRICES['rotation'], (205, 190), cv2.INTER_LANCZOS4, destination=dst)
     assert out is dst
     np.testing.assert_array_equal(dst, _reference(src, MATRICES['rotation'], (205, 190), cv2.INTER_LANCZOS4))
+
+
+@native
+@pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
+@pytest.mark.parametrize('flags', WARP_FLAGS)
+@pytest.mark.parametrize('layout', ['singleton-row', 'source-row-padding',
+                                   'unaligned-source', 'unaligned-destination'])
+def test_perspective_warp_falls_back_for_destination_layouts(layout, flags):
+    from core.registration import PerspectiveWarp
+
+    assert lw.self_check()
+    storage = np.random.default_rng(19).integers(0, 65536, (40, 128, 3), dtype=np.uint16)
+    src = storage[:, :80]
+    if layout == 'singleton-row':
+        dst = np.empty((72, 3), np.uint16)[None, ...]
+        assert dst.strides[0] == 0
+    elif layout == 'source-row-padding':
+        dst = storage[0, 80:116].reshape(3, 12, 3)
+        assert not np.shares_memory(src, dst)
+        assert np.may_share_memory(src, dst)
+    else:
+        dst = np.empty((18, 32, 3), np.uint16)
+        image = src if layout == 'unaligned-source' else dst
+        unaligned = np.ndarray(image.shape, np.uint16, buffer=bytearray(image.nbytes + 1), offset=1)
+        assert not unaligned.flags.aligned
+        if layout == 'unaligned-source':
+            unaligned[:] = src
+            src = unaligned
+        else:
+            dst = unaligned
+    assert dst.flags.c_contiguous
+    h, w = dst.shape[:2]
+    dsize = (w, h)
+    M = MATRICES['rotation']
+    expected = _reference(src, M, dsize, flags)
+    assert lw.warp(src, M, dsize, flags, destination=dst) is None
+    warped = PerspectiveWarp._run_cv_warp(None, src, M, dsize, flags, 1, destination=dst)
+    assert warped is dst
+    np.testing.assert_array_equal(dst, expected)
+
+
+@native
+@pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
+@pytest.mark.parametrize('flags', WARP_FLAGS)
+@pytest.mark.parametrize('M', [
+    pytest.param(np.array(((1e-308, 0., 0.), (0., 1., 0.), (-1., 0., 1.))), id='linear-form-overflow'),
+    pytest.param(np.diag((1e-305, 1., 1.)), id='scaled-coordinate-overflow'),
+    pytest.param(np.diag((1., 1., 1e308)), id='reciprocal-overflow'),
+])
+def test_perspective_warp_falls_back_for_coordinate_overflow(M, flags):
+    from core.registration import PerspectiveWarp
+
+    assert lw.self_check()
+    if flags & cv2.WARP_INVERSE_MAP:
+        ok, M = cv2.invert(M, flags=cv2.DECOMP_LU)
+        assert ok and np.isfinite(M).all()
+    src = np.full((8, 32766, 3), 65535, np.uint16)
+    dsize = (128, 8)
+    assert lw.warp(src, M, dsize, flags) is None
+    warped = PerspectiveWarp._run_cv_warp(None, src, M, dsize, flags, 1)
+    np.testing.assert_array_equal(warped, _reference(src, M, dsize, flags))
 
 
 @native
