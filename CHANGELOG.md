@@ -37,10 +37,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
-- Warp 16-bit RGB frames with Lanczos4 about twice as fast on x86-64 CPUs
-  with AVX2, as in OpenFocus B frame preparation. The native warp produces the
-  same bytes as OpenCV, checks that against OpenCV once per run, and leaves
-  every other case to OpenCV.
 - Nest RGB balancing under exposure matching and disable it when matching is
   off. Both modes use the reference selected in the source stack. The source
   preview marks the reference with a rounded, translucent label and regular-weight text.
@@ -64,6 +60,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   per frame. Outputs are unchanged pixel for pixel, and the render report names
   the device that ran OpenFocusAlign's warps. Without an admitted OpenCL device,
   a row-mode fusion job lends its idle workers to the warp, as it does for ECC.
+- Warp 16-bit RGB frames with Lanczos4 about twice as fast on x86-64 CPUs
+  with AVX2, as in OpenFocus B frame preparation. The native warp produces the
+  same bytes as OpenCV, checks that against OpenCV once per run, and leaves
+  every other case to OpenCV.
 - Decode TIFF pages stored as many LZW, Deflate, ZSTD or PackBits strips in
   parallel runs of strips instead of one pool task per strip. Strips stored
   back to back are read one run at a time inside those tasks, and in the host
