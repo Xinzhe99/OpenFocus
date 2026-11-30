@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "Processamento: entrada inteira ({width} × {height} px)",
     "output_fusion_tiled": "Processamento: por blocos (entrada {width} × {height} px)",
     "output_fusion_grid": "Bloco: {block} × {block} px · Sobreposição configurada: {overlap} px · Passagens: {count}",
+    "output_fusion_tile_request": "Limite de bloco configurado: {block} px · Sobreposição solicitada: {overlap} px",
     "output_fusion_parameters": "Parâmetros: {}",
     "output_fusion_exposure": "Correspondência de exposição",
     "output_fusion_base": "Correção de luminosidade",

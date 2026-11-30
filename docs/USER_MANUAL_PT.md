@@ -666,7 +666,7 @@ O processamento em blocos vem ativado. A mensagem abaixo dos campos descreve com
 Acesso: **Configurações → Configurações avançadas → Fusão**:
 
 - **Tamanho do bloco**: tamanho de cada bloco de processamento (1024 px por padrão)
-- **Sobreposição de blocos**: sobreposição entre blocos para uma mistura sem emendas (256 px por padrão)
+- **Sobreposição de blocos**: sobreposição entre blocos para uma mistura sem emendas (128 px por padrão)
 - **Limite de blocos**: tamanho de imagem acima do qual os blocos são usados (2048 px por padrão)
 
 Limites em pixels

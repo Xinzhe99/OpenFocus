@@ -1399,6 +1399,7 @@ EN = {
     "output_fusion_whole": "Processing: whole input ({width} × {height} px)",
     "output_fusion_tiled": "Processing: spatial tiles ({width} × {height} px input)",
     "output_fusion_grid": "Block: {block} × {block} px · Grid overlap setting: {overlap} px · Tile passes: {count}",
+    "output_fusion_tile_request": "Configured block limit: {block} px · Configured overlap: {overlap} px",
     "output_fusion_parameters": "Parameters: {}",
     "output_fusion_exposure": "Exposure matching",
     "output_fusion_base": "Brightness correction",

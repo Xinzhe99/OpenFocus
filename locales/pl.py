@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "Przetwarzanie: cały obszar wejściowy ({width} × {height} px)",
     "output_fusion_tiled": "Przetwarzanie: kafelkami (wejście {width} × {height} px)",
     "output_fusion_grid": "Blok: {block} × {block} px · Ustawiona zakładka: {overlap} px · Przebiegi kafelkowe: {count}",
+    "output_fusion_tile_request": "Ustawiony limit bloku: {block} px · Żądana zakładka: {overlap} px",
     "output_fusion_parameters": "Parametry: {}",
     "output_fusion_exposure": "Wyrównanie ekspozycji",
     "output_fusion_base": "Korekta jasności",

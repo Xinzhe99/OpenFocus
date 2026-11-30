@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "Traitement : entrée entière ({width} × {height} px)",
     "output_fusion_tiled": "Traitement : par tuiles (entrée de {width} × {height} px)",
     "output_fusion_grid": "Bloc : {block} × {block} px · Recouvrement réglé : {overlap} px · Passes : {count}",
+    "output_fusion_tile_request": "Taille maximale du bloc réglée : {block} px · Recouvrement demandé : {overlap} px",
     "output_fusion_parameters": "Paramètres : {}",
     "output_fusion_exposure": "Harmonisation de l’exposition",
     "output_fusion_base": "Correction de luminosité",

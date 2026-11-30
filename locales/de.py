@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "Verarbeitung: gesamte Eingabe ({width} × {height} px)",
     "output_fusion_tiled": "Verarbeitung: räumliche Kacheln (Eingabe {width} × {height} px)",
     "output_fusion_grid": "Block: {block} × {block} px · Eingestellte Rasterüberlappung: {overlap} px · Kacheldurchläufe: {count}",
+    "output_fusion_tile_request": "Eingestellte maximale Blockgröße: {block} px · Eingestellte Überlappung: {overlap} px",
     "output_fusion_parameters": "Parameter: {}",
     "output_fusion_exposure": "Belichtungsabgleich",
     "output_fusion_base": "Helligkeitskorrektur",

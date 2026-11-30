@@ -1143,8 +1143,8 @@ a release acceptance requirement, not a result implied by the unit suite.
 - Leave thread selection automatic or choose a resource mode for the workload;
   allow enough RAM and temporary disk space for the input and output.
 - **High-resolution input** uses the configured tiling policy (default block
-  1024 px, overlap 256 px). Insufficient resources reduce concurrency or reject
-  the job; manually choosing a different tile grid can change output pixels.
+  limit 1024 px, requested overlap 128 px). The active algorithm and available
+  memory can reduce the tile size. Changing the grid can change output pixels.
 - For new comparisons, use the same version, input, parameters and backend,
   and compare completed outputs. Treat unavailable hardware, failures and
   cancelled runs as unmeasured rather than as throughput results.

@@ -680,7 +680,7 @@ Przetwarzanie kafelkowe jest domyślnie włączone. Komunikat pod polami opisuje
 Otwierane przez **Ustawienia → Ustawienia zaawansowane → Fuzja**:
 
 - **Rozmiar kafelka (px)**: rozmiar każdego przetwarzanego kafelka (domyślnie 1024 px)
-- **Nakładka kafelków (px)**: nakładka między kafelkami dla bezszwowego mieszania (domyślnie 256 px, nie więcej niż połowa kafelka)
+- **Nakładka kafelków (px)**: nakładka między kafelkami dla bezszwowego mieszania (domyślnie 128 px, nie więcej niż połowa kafelka)
 - **Kafelkuj powyżej (px)**: rozmiar obrazu, powyżej którego włączane są kafelki (domyślnie 2048 px)
 
 Zakresy w pikselach

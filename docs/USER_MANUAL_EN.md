@@ -1590,7 +1590,7 @@ Tiled fusion is on by default. The status below the controls describes how the s
 Access via **Settings → Advanced Settings → Fusion**:
 
 - **Tile Block Size**: Size of each processing tile (default: 1024px)
-- **Tile Overlap**: Overlap between tiles for seamless blending (default: 256px)
+- **Tile Overlap**: Requested overlap between tiles for seamless blending (default: 128 px)
 - **Tile Threshold**: Image size above which tiles are used (default: 2048px)
 
 Limits in pixels
@@ -1916,10 +1916,11 @@ each page's own valid RGB profile independently.
 
 ## 13. Exporting Results
 
-Hover over an output to see its processing details. New fusion results report
-whether their input was processed as a whole or in tiles, plus the actual block
-size, configured grid overlap and number of tile passes. The tooltip shows the
-method settings used for that result.
+Hover over an output to see whether fusion processed the whole image or used
+tiles. For tiled fusion, the details show the block size, the overlap used to
+plan the grid and the number of tiles. Aligned tile starts and image edges can
+change how many pixels two adjacent tiles share. If the planner adjusts the
+block size or overlap, the details also show both original settings.
 
 ### Saving a Single Result
 
