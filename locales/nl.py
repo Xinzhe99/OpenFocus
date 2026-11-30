@@ -1346,6 +1346,7 @@ PACK = {
     "info_fusion_time": "Fusietijd: {:.2f}s",
     "info_proc_unit": "Verwerkingseenheid: {}",
     "info_fusion_device": "Apparaat voor fusie: {}",
+    "info_inference_backend": "Inferentiebackend: {}",
     "output_registration_device": "Apparaat voor uitlijning: {}",
     "output_registration_original_device": "Oorspronkelijk apparaat voor uitlijning: {}",
     "output_registration_device_unknown": "onbekend",

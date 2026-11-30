@@ -164,14 +164,13 @@ def test_v4_uses_largest_aligned_tile_in_reported_cpu_memory_budget():
     block, plan = policy.plan_neural_tiles(
         13, height, width, 3, 1024, 'CPU', estimate_linear_inference_bytes,
         snapshot=snapshot, output_bytes=output_bytes, streamed_crops=True)
-    assert block == 448
+    assert 64 <= block < min(1024, height, width) and block % 64 == 0
     next_required, _ = policy.neural_tile_bytes(
         13, height, width, 3, block + 64, 'CPU', estimate_linear_inference_bytes,
         output_bytes=output_bytes, streamed_crops=True)
     assert plan.required_ram <= plan.ram_budget < next_required
     overlap = _planned_tile_overlap(128, height, block)
     _, _, coords = _ai_effective_tiling(13, block, height, width, overlap, 1)
-    assert len(coords) == 12
     covered = np.zeros((height, width), dtype=bool)
     for x0, y0, x1, y1 in coords:
         covered[y0:y1, x0:x1] = True

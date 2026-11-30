@@ -15,7 +15,6 @@ from fusion_methods.stackmffv3 import (
     _blend_tile,
     _cancel,
     _read_stack,
-    _resolve_device,
     _stage_gray,
     _validate_tiles,
     normalize_mode,
@@ -46,7 +45,9 @@ def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
                        resource_preference='balanced', execution_plan=None,
                        result_count=1, fixed_bytes=0):
     """Admit model loading and O(N) inference workspace for StackMFF V4."""
-    device = _resolve_device(use_gpu)
+    from fusion_methods.neural_runtime import resolve_job_device
+
+    device = resolve_job_device(use_gpu, linear_layers=True, model_path=model_path)
     return common.plan_attention_inference(
         'stackmffv4', frames, model_path, device,
         thread_count=thread_count, resource_preference=resource_preference,

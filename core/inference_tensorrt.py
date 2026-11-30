@@ -110,24 +110,32 @@ def resolve_weights(graph, digest, directory):
 def _stable_attention(model):
     """TensorRT 10.4's fused attention loses precision on the shipped high logits.
 
-    Spell out the equivalent max-subtracted softmax on these known opset-17
-    graphs. Their attention scores can exceed 2,000 before normalization.
+    Spell out the equivalent max-subtracted softmax. The released graphs'
+    attention scores can exceed 2,000 before normalization.
     """
     from onnx import TensorProto, helper
-    axis = 'openfocus_softmax_axis'
-    model.graph.initializer.append(helper.make_tensor(axis, TensorProto.INT64, [1], [-1]))
+    opset = next(item.version for item in model.opset_import if item.domain == '')
+    axes = {}
     nodes = []
     for node in model.graph.node:
         if node.op_type != 'Softmax':
             nodes.append(node)
             continue
         x, y = node.input[0], node.output[0]
+        axis = next((int(attr.i) for attr in node.attribute if attr.name == 'axis'), -1)
+        if axis not in axes:
+            axes[axis] = f'openfocus_softmax_axis_{axis}'
+            model.graph.initializer.append(helper.make_tensor(axes[axis], TensorProto.INT64, [1], [axis]))
         peak, shifted, exp, total = (y + suffix for suffix in ('/peak', '/shifted', '/exp', '/total'))
+        if opset >= 18:
+            reduce_max = helper.make_node('ReduceMax', [x, axes[axis]], [peak], keepdims=1)
+        else:
+            reduce_max = helper.make_node('ReduceMax', [x], [peak], axes=[axis], keepdims=1)
         nodes.extend((
-            helper.make_node('ReduceMax', [x], [peak], axes=[-1], keepdims=1),
+            reduce_max,
             helper.make_node('Sub', [x, peak], [shifted]),
             helper.make_node('Exp', [shifted], [exp]),
-            helper.make_node('ReduceSum', [exp, axis], [total], keepdims=1),
+            helper.make_node('ReduceSum', [exp, axes[axis]], [total], keepdims=1),
             helper.make_node('Div', [exp, total], [y]),
         ))
     del model.graph.node[:]
@@ -197,7 +205,7 @@ class TensorRT:
             if (driver.cuCtxGetDevice(ctypes.byref(device)) or
                     driver.cuDeviceGetUuid(ctypes.byref(uuid), device)):
                 raise OSError('CUDA device identity unavailable')
-            self.signature = (3, trt.__version__, onnx.__version__, torch.version.cuda,
+            self.signature = (4, trt.__version__, onnx.__version__, torch.version.cuda,
                               _driver_version(), bytes(uuid).hex(), props.name,
                               props.major, props.minor, 'fp32-no-tf32')
         except (OSError, AttributeError, KeyError) as exc:

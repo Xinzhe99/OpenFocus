@@ -1377,6 +1377,7 @@ EN = {
     "info_fusion_time": "Fusion Time: {:.2f}s",
     "info_proc_unit": "Processing Unit: {}",
     "info_fusion_device": "Fusion Device: {}",
+    "info_inference_backend": "Inference backend: {}",
     "output_registration_device": "Registration Device: {}",
     "output_registration_original_device": "Original Registration Device: {}",
     "output_registration_device_unknown": "unavailable",

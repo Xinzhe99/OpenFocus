@@ -844,22 +844,25 @@ def plan_execution(workload: Workload, snapshot: Optional[ResourceSnapshot] = No
 def neural_tile_bytes(frames, height, width, channels, block, kind,
                       estimate_inference, source_bytes=0, *, output_bytes=None,
                       streamed_crops=False, estimate_device=None):
-    """Host and device working sets for one complete-stack spatial tile."""
+    """Host and device working sets for one complete-stack spatial tile.
+
+    An explicit device estimator includes the backend's entire device working set.
+    """
     padded = ((block + 63) // 64) * 64
     tile_pixels = padded * padded
     from fusion_methods.neural_runtime import native_startup_bytes
     if output_bytes is None:
         output_bytes = height * width * ((channels + 1) * 4 + channels * 4)
-    # Packed crops and their scratch stay on the host. Streamed inference
-    # reuses that workspace for one frame and only stages luma on the device.
+    # Packed crops and their scratch stay on the host. Streamed source crops
+    # reuse that workspace for one frame.
     crops = block * block * channels * (12 if streamed_crops else frames * 8)
     staging = frames * tile_pixels * 4 * (6 if streamed_crops else 2 * channels + 3)
     reduction = tile_pixels * (channels * 4 * 3 + 8)
     inference = estimate_inference(frames, block, block, kind)
-    accelerator_workspace = (estimate_device(frames, block, block, kind)
-                             if estimate_device is not None else inference)
+    device = (estimate_device(frames, block, block, kind) if estimate_device is not None
+              else inference + staging + reduction)
     host = output_bytes + source_bytes + crops + inference + staging + reduction + native_startup_bytes(kind)
-    return host, accelerator_workspace + staging + reduction
+    return host, device
 
 
 def plan_neural_tiles(frames: int, height: int, width: int, channels: int,

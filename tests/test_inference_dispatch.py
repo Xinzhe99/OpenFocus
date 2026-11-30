@@ -187,7 +187,8 @@ def test_native_admission_charges_tensorrt_workspace_and_plan_limit(monkeypatch)
         shape = (29, 512, 512)
         # Leave only 256 MiB of budget for the builder above the dense estimate.
         base = runtime.estimate_inference_bytes(*shape, 'CUDA') + 6 * 4 * np.prod(shape)
-        plan = resource_policy.ExecutionPlan(ram_budget=8 * gib, vram_budget=base + 256 * 1024**2)
+        plan = resource_policy.ExecutionPlan(ram_budget=8 * gib, device_kind='TENSORRT',
+                                              vram_budget=base + 256 * 1024**2)
         runtime.apply_inference_budget(plan)
         assert runtime._memory_refusal('model', shape, 'TENSORRT', 1)
         assert runtime._memory_refusal('model', shape, 'TORCH_CUDA', 1) is None
@@ -289,7 +290,7 @@ def test_mps_job_reports_execution_and_tries_ort_before_cpu(worker_command, monk
     runtime.start_inference_job()
 
 
-@pytest.mark.parametrize('graph', ['stackmff_final', 'stackmff_v2_final', 'stackmff_v3_final'])
+@pytest.mark.parametrize('graph', ['stackmff_final', 'stackmff_v2_final', 'stackmff_v3_final', 'stackmff_v4_flash'])
 def test_native_worker_runs_deep_released_checkpoints(tmp_path, graph):
     from core.inference_worker import ROOT
 

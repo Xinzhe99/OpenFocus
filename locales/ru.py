@@ -1346,6 +1346,7 @@ PACK = {
     "info_fusion_time": "Время объединения: {:.2f} с",
     "info_proc_unit": "Вычислительный блок: {}",
     "info_fusion_device": "Устройство для объединения: {}",
+    "info_inference_backend": "Механизм инференса: {}",
     "output_registration_device": "Устройство для выравнивания: {}",
     "output_registration_original_device": "Устройство исходного выравнивания: {}",
     "output_registration_device_unknown": "неизвестно",

@@ -1346,6 +1346,7 @@ PACK = {
     "info_fusion_time": "합성 시간: {:.2f}초",
     "info_proc_unit": "처리 장치: {}",
     "info_fusion_device": "합성 장치: {}",
+    "info_inference_backend": "추론 백엔드: {}",
     "output_registration_device": "정렬 장치: {}",
     "output_registration_original_device": "기존 정렬에 사용한 장치: {}",
     "output_registration_device_unknown": "알 수 없음",

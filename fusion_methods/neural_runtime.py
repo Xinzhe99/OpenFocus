@@ -3,6 +3,7 @@ import atexit
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import lru_cache
 import json
 import hashlib
 import os
@@ -16,7 +17,9 @@ import traceback
 import cv2
 import numpy as np
 
-from core.models.attention_workspace import released_attention_workspace_bytes
+from core.models.attention_workspace import (V4_ONNX_SHA256, V4_ONNX_SIZE,
+                                             released_attention_workspace_bytes,
+                                             v4_torch_workspace_bytes)
 
 from utils.logging_setup import get_logger, log_action
 from utils.performance_profile import current as _profile
@@ -27,7 +30,8 @@ _PROVIDER = {'CPU': 'CPUExecutionProvider', 'DIRECTML': 'DmlExecutionProvider',
              'CUDA': 'CUDAExecutionProvider', 'ROCM': 'ROCMExecutionProvider',
              'OPENVINO': 'OpenVINOExecutionProvider', 'COREML': 'CoreMLExecutionProvider'}
 _ORT_ORDER = ('CUDA', 'ROCM', 'DIRECTML', 'OPENVINO', 'COREML')
-_NATIVE_ORDER = ('TENSORRT', 'TORCH_CUDA', 'TORCH_MPS')
+_NVIDIA_NATIVE = ('TENSORRT', 'TORCH_CUDA')
+_NATIVE_ORDER = (*_NVIDIA_NATIVE, 'TORCH_MPS')
 _NATIVE_TORCH = ('TORCH_CUDA', 'TORCH_MPS')
 # A refresh publishes one immutable installation snapshot. A live job holds
 # its own reference, so an installer cannot switch its interpreter mid-job.
@@ -408,7 +412,20 @@ def _provider(kind, index=0):
     return _PROVIDER[kind]
 
 def _is_v4_checkpoint(path) -> bool:
-    return os.path.basename(str(path or '')).lower().startswith('stackmff_v4')
+    try:
+        info = os.stat(path)
+        if info.st_size != V4_ONNX_SIZE:
+            return False
+        identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        return _matches_v4_digest(os.path.abspath(path), identity)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+@lru_cache(maxsize=16)
+def _matches_v4_digest(path, _identity):
+    with open(path, 'rb') as graph:
+        return hashlib.sha256(graph.read(V4_ONNX_SIZE + 1)).hexdigest() == V4_ONNX_SHA256
 
 
 def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
@@ -423,12 +440,12 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
             # once. The largest recorded peak was about 605 bytes per padded
             # pixel and input layer, excluding the already allocated input.
             return n * pixels * 640 + (4 << 20)
-        if kind in _NATIVE_TORCH:
-            stream_n = min(n, 8)
-            attention = (pixels // 16) * 48 * 4 * (stream_n + 6)
-            return (int(stream_n * pixels * 3 * 4 * 8)
-                    + attention
-                    + n * pixels * 4 + 4 * 1024 * 1024)
+        if kind == 'TORCH_CUDA':
+            # The shared input and independent logits are host arrays.
+            return n * pixels * 8 + (4 << 20)
+        if kind == 'TORCH_MPS':
+            return (v4_torch_workspace_bytes(n, hp, wp, mixed_precision=False)
+                    + n * pixels * 8)
         attention = (pixels // 16) * 48 * 4 * (n + 6)
         return (int(n * pixels * 3 * 4 * (feature_base + 4))
                 + attention
@@ -453,13 +470,17 @@ def estimate_linear_inference_bytes(n, h, w, kind):
 
 
 def estimate_linear_device_bytes(n, h, w, kind):
-    """Device allocations for a V4 inference, separate from host staging."""
+    """Estimate the full device working set of a V4 inference."""
+    hp, wp = h + (-h) % 64, w + (-w) % 64
+    if kind == 'TORCH_CUDA':
+        return v4_torch_workspace_bytes(n, hp, wp, mixed_precision=True)
     if kind == 'DIRECTML':
-        hp, wp = h + (-h) % 64, w + (-w) % 64
-        # DirectML retains provider-owned activations and its compiled graph.
-        # Allow for that memory without debiting it from available host RAM.
-        return hp * wp * n * 1152 + (64 << 20)
-    return estimate_linear_inference_bytes(n, h, w, kind)
+        # Compiled provider buffers, full-stack activations and transfers.
+        return hp * wp * n * (1152 + 24) + (64 << 20)
+    if kind == 'TENSORRT':
+        from core.inference_tensorrt import workspace_bytes
+        return hp * wp * n * 640 + (64 << 20) + workspace_bytes(n, hp, wp)
+    return estimate_linear_inference_bytes(n, h, w, kind) + hp * wp * n * 24
 
 
 def _session_key(path, shape, device, threads):
@@ -651,7 +672,8 @@ def apply_inference_budget(plan, *, retry_block=None):
     global _JOB_RAM_LIMIT, _JOB_VRAM_LIMIT, _JOB_RETRY_BLOCK
     _JOB_RETRY_BLOCK = retry_block
     _JOB_RAM_LIMIT = plan.ram_budget
-    _JOB_VRAM_LIMIT = plan.vram_budget or None
+    kind = 'TORCH_CUDA' if plan.device_kind in _NVIDIA_NATIVE else plan.device_kind
+    _JOB_VRAM_LIMIT = (kind, plan.vram_budget) if plan.vram_budget else None
     if plan.device_fallback:
         if plan.device_fallback not in _FALLBACK_REASONS:
             _FALLBACK_REASONS.append(plan.device_fallback)
@@ -679,8 +701,21 @@ def candidate_devices(device, *, probe_ort=True):
     yield 'CPU'
 
 
-def resolve_job_device(use_gpu):
+def prefer_v4_device(kind, model_path=None):
+    """Prefer streamed CUDA for the verified V4 graph with the managed pack."""
+    pack = _JOB_PACK if _JOB_PACK is not None else _PACK
+    if kind != 'TENSORRT' or not pack or 'TORCH_CUDA' not in pack[0]:
+        return kind
+    if model_path is None:
+        from utils.weights import weights_path
+        model_path = weights_path('stackmff_v4_flash.onnx')
+    return 'TORCH_CUDA' if _is_v4_checkpoint(model_path) else kind
+
+
+def resolve_job_device(use_gpu, *, linear_layers=False, model_path=None):
     device = resolve_device(use_gpu)
+    if linear_layers:
+        device = prefer_v4_device(device, model_path)
     if device == 'CPU' and use_gpu:
         # A provider declined the bundled probe graph, but a custom graph may
         # be supported. Try it with real placement verification in logits().
@@ -703,12 +738,15 @@ def _worker_covers_cuda_tile(path, shape):
 
 def _memory_refusal(path, shape, device, threads, *, reclaim=True):
     linear_layers = _is_v4_checkpoint(path)
-    if device == 'TORCH_MPS':
+    n, hp, wp = shape
+    streamed_cuda = linear_layers and device == 'TORCH_CUDA'
+    if device == 'TORCH_MPS' or streamed_cuda:
         from core.resource_policy import probe_memory, ram_ceiling
-        n, hp, wp = shape
-        # The staged planes already exist. Admit the extra mmap plus the GPU
-        # working set in RAM. A live reading already reflects a started worker.
-        required = estimate_inference_bytes(*shape, device, linear_layers=linear_layers) + n * hp * wp * 4
+        # The staged planes already exist. Admit worker memory in addition
+        # to those planes. A live reading reflects any already started worker.
+        required = estimate_inference_bytes(*shape, device, linear_layers=linear_layers)
+        if not streamed_cuda:
+            required += n * hp * wp * 4
         startup = native_startup_bytes(device)
         if _JOB_RAM_LIMIT is not None and required + startup > _JOB_RAM_LIMIT:
             return f'Host memory plan budget {_JOB_RAM_LIMIT} bytes, requires {required + startup}'
@@ -720,7 +758,8 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
         budget = ram_ceiling(snapshot)
         if required > budget:
             return f'Host memory budget {budget} bytes, requires {required}'
-        return None
+        if not streamed_cuda:
+            return None
     from core.resource_policy import vram_budget
     if device not in VRAM_GATED_KINDS:
         return None
@@ -732,11 +771,13 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
         if session is not None and session.actual_device == device:
             return None
         del session
-    n, hp, wp = shape
-    estimator = estimate_linear_device_bytes if linear_layers else estimate_inference_bytes
-    required = estimator(*shape, device) + n * hp * wp * 4 * 6
-    if _JOB_VRAM_LIMIT is not None and required > _JOB_VRAM_LIMIT:
-        return f'GPU memory plan budget {_JOB_VRAM_LIMIT} bytes, requires {required}'
+    required = (estimate_linear_device_bytes(*shape, device) if linear_layers else
+                estimate_inference_bytes(*shape, device) + n * hp * wp * 24)
+    pool = 'TORCH_CUDA' if device in _NVIDIA_NATIVE else device
+    limit = (_JOB_VRAM_LIMIT[1] if _JOB_VRAM_LIMIT is not None and _JOB_VRAM_LIMIT[0] == pool
+             else None)
+    if limit is not None and required > limit:
+        return f'GPU memory plan budget {limit} bytes, requires {required}'
     if device == 'TORCH_CUDA' and _worker_covers_cuda_tile(path, shape):
         # The worker's caching allocator retains its working set. A driver
         # probe counts that reusable space as unavailable. The worker still
@@ -751,8 +792,8 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
     if _vram_unknown(snapshot):
         return 'free GPU memory could not be read'
     budget = vram_budget(snapshot)
-    if _JOB_VRAM_LIMIT is not None:
-        budget = min(budget, _JOB_VRAM_LIMIT)
+    if limit is not None:
+        budget = min(budget, limit)
     if required > budget:
         return f'GPU memory budget {budget} bytes, requires {required}'
     return None
@@ -792,12 +833,17 @@ def _run_native(planes, path, device, should_cancel, profile):
         raise FileNotFoundError(path)
     try:
         with profile.stage('session.acquire'):
+            if _WORKER is not None and device == 'TENSORRT' and device not in _WORKER.backends:
+                finish_inference_job()
             if _WORKER is None:
                 if device in VRAM_GATED_KINDS:
                     # Leave physical/commit headroom for importing CUDA libraries.
                     from core.resource_policy import require_memory
                     require_memory(native_startup_bytes(device) + planes.nbytes, None, _JOB_RAM_LIMIT)
-                _WORKER = Worker(_JOB_PACK[1], should_cancel)
+                command = _JOB_PACK[1]
+                if device == 'TORCH_CUDA' and 'TENSORRT' in _JOB_PACK[0]:
+                    command = (*command, '--torch-cuda')
+                _WORKER = Worker(command, should_cancel)
                 # Worker startup reduces whichever memory pool admits the model.
                 refusal = _memory_refusal(path, planes.shape[1:], device, 1, reclaim=False)
                 if refusal:

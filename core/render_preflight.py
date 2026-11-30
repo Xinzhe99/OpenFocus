@@ -116,8 +116,10 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
         return None
     requested = None
     if spec is not None and spec.neural:
-        from fusion_methods.neural_runtime import cached_device
+        from fusion_methods.neural_runtime import cached_device, prefer_v4_device
         requested = cached_device() if use_gpu else 'CPU'
+        if algorithm == 'stackmffv4':
+            requested = prefer_v4_device(requested)
     kind = requested or 'CPU'
     snapshot = policy.probe_resources(kind)
     # Windows per-process commit limits belong to the child doing the work.

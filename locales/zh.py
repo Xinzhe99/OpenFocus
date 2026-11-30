@@ -1365,6 +1365,7 @@ ZH = {
     "info_fusion_time": "融合耗时: {:.2f}s",
     "info_proc_unit": "处理单元: {}",
     "info_fusion_device": "融合设备: {}",
+    "info_inference_backend": "推理后端：{}",
     "output_registration_device": "配准设备: {}",
     "output_registration_original_device": "原始配准设备: {}",
     "output_registration_device_unknown": "未知",

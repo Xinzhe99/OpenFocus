@@ -354,7 +354,8 @@ def _neural_depth_tiles(images, tile_size):
     return _effective_tile_overlap(TILE_OVERLAP, block), coords
 
 
-def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *, linear_layers=False):
+def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *,
+                      linear_layers=False, model_path=None):
     from dataclasses import replace
     from core.resource_policy import plan_neural_tiles
     from fusion_methods.neural_runtime import (
@@ -367,8 +368,9 @@ def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *, lin
     requested = max(h, w) if len(images) * h * w <= _NEURAL_WHOLE_FRAME_PIXELS else TILE_BLOCK_SIZE
     estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
     device_estimator = estimate_linear_device_bytes if linear_layers else None
+    device = resolve_job_device(use_gpu, linear_layers=linear_layers, model_path=model_path)
     tile_size, plan = plan_neural_tiles(
-        len(images), h, w, channels, requested, resolve_job_device(use_gpu),
+        len(images), h, w, channels, requested, device,
         estimator, itemsize=max(image.dtype.itemsize for image in images),
         estimate_device=device_estimator,
         preference=resource_preference, user_threads=thread_count)
@@ -384,7 +386,7 @@ def _plan_stackmffv4_depth(images, model_path, use_gpu, thread_count,
     if model_path is None:
         model_path = resource_path("weights", os.path.basename(DEFAULT_WEIGHTS))
     return _plan_depth_tiles(images, use_gpu, thread_count, resource_preference,
-                             linear_layers=True), model_path
+                             linear_layers=True, model_path=model_path), model_path
 
 
 def _plan_neural_depth(images, model_path, use_gpu, thread_count,

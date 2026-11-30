@@ -1346,6 +1346,7 @@ PACK = {
     "info_fusion_time": "Tempo de fusão: {:.2f}s",
     "info_proc_unit": "Unidade de processamento: {}",
     "info_fusion_device": "Dispositivo de fusão: {}",
+    "info_inference_backend": "Motor de inferência: {}",
     "output_registration_device": "Dispositivo de alinhamento: {}",
     "output_registration_original_device": "Dispositivo de alinhamento original: {}",
     "output_registration_device_unknown": "indisponível",
