@@ -141,9 +141,8 @@ def test_registration_preview_develops_native_raw(qapp, monkeypatch):
         (1024 / 1853, 1.0, 1024 / 1667), 'Canon', 'Canon EOS R6')
     window.set_fusion_method('none')
     window.set_alignment_method('ecc')
-    window.chk_quick_preview.setChecked(True)
     manager, _ = _patched_render_manager(monkeypatch, window)
-    assert manager.start_render(interactive=False) == 'started'
+    assert manager.start_render(interactive=False, preview=True) == 'started'
     manager.on_render_finished([frame, frame.copy()], None, True, 0.1, 0, 'CPU')
     color = window.lbl_result_img.pixmaps[-1].toImage().pixelColor(0, 0)
     expected = to_display_uint8(develop_linear(frame, window.linear_dng_metadata))[0, 0, ::-1]
@@ -325,12 +324,11 @@ def test_preview_reuses_only_matching_alignment_pixels(qapp, monkeypatch):
     from tests.test_gui_units import _render_window, _patched_render_manager
     window = _render_window([np.zeros((20, 30, 3), np.uint8) for _ in range(2)])
     window.set_alignment_method("ecc")
-    window.chk_quick_preview.setChecked(True)
     manager, _ = _patched_render_manager(monkeypatch, window)
     window.is_images_aligned = True
     window.aligned_images = [np.full((20, 30, 3), 77, np.uint8) for _ in range(2)]
     window.alignment_request_key = manager._alignment_key([0, 1])
-    manager.start_render()
+    manager.start_render(preview=True)
     assert int(manager.worker.args[0][0][0, 0, 0]) == 77
     assert manager.worker.kwargs["alignment"] == "none"
 
@@ -338,9 +336,8 @@ def test_preview_reuses_only_matching_alignment_pixels(qapp, monkeypatch):
 def test_preview_completion_is_discarded_after_source_revision_change(qapp, monkeypatch):
     from tests.test_gui_units import _render_window, _patched_render_manager
     window = _render_window([np.zeros((20, 30, 3), np.uint8) for _ in range(2)])
-    window.chk_quick_preview.setChecked(True)
     manager, _ = _patched_render_manager(monkeypatch, window)
-    manager.start_render()
+    manager.start_render(preview=True)
     handed = manager.worker.args[0]
     window.source_revision = 1
     manager.on_render_finished(handed, np.ones((20, 30, 3), np.uint8), False, 0, 1, "CPU")

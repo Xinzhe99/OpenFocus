@@ -43,8 +43,7 @@ class RenderSettingsDialog(QDialog):
         self._exposure_match = window.chk_exposure_match
         self._exposure_rgb = window.chk_exposure_match_rgb
         sections = (
-            ("render_section_workflow", window.chk_quick_preview, window.chk_reverse_order,
-             window.chk_auto_defect_repair),
+            ("render_section_workflow", window.chk_reverse_order, window.chk_auto_defect_repair),
             ("render_section_brightness", window.chk_exposure_match,
              window.chk_exposure_match_rgb, window.chk_base_correct),
             ("render_section_output", self._sharpen),
@@ -62,7 +61,6 @@ class RenderSettingsDialog(QDialog):
         options_layout.setSpacing(SPACE['md'])
         options_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         _option_topics = {
-            window.chk_quick_preview: "opt_quick_preview",
             window.chk_reverse_order: "opt_reverse_order",
             window.chk_auto_defect_repair: "opt_auto_defect_repair",
             window.chk_exposure_match: "opt_exposure_match",

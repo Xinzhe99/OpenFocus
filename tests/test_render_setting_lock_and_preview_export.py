@@ -45,7 +45,6 @@ class _Items:
 
 class _Window:
     def __init__(self, item=None):
-        self.chk_quick_preview = _Widget()
         self.chk_exposure_match = _Widget()
         self.chk_base_correct = _Widget()
         self.chk_reverse_order = _Widget()

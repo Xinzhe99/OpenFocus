@@ -204,8 +204,7 @@ class RenderManager:
                     'thread_count', 'resource_preference', 'current_scale_factor',
                     'align_cache_enabled', 'collect_alignment_report', 'roi_mode_active',
                     'alignment_roi', 'current_folder_path', 'tile_enabled', 'profile_performance')),
-                bool(window.chk_quick_preview.isChecked()), frame_storage._storage_directory,
-                self._compare_token)
+                frame_storage._storage_directory, self._compare_token)
 
     def _begin_storage_preflight(self, frames, force_algorithm, interactive, confirmed, roi_choice,
                                  cpu_confirmed):
@@ -513,9 +512,7 @@ class RenderManager:
         (logged), so a render never prompts on a guess.
         """
         window = self.window
-        preview = getattr(window, 'chk_quick_preview', None)
-        if (force_algorithm is not None or getattr(window, 'roi_mode_active', False)
-                or (preview is not None and preview.isChecked())):
+        if force_algorithm is not None or getattr(window, 'roi_mode_active', False):
             return None
         try:
             from core.frame_storage import assess_scratch
@@ -904,7 +901,7 @@ class RenderManager:
             self._restore_ui_controls()
 
     _RENDER_SETTING_NAMES = (
-        "chk_quick_preview", "chk_exposure_match", "chk_base_correct",
+        "chk_exposure_match", "chk_base_correct",
         "chk_exposure_match_rgb", "chk_auto_defect_repair",
         "chk_reverse_order", "chk_sharpen_output", "btn_render_settings",
     )
@@ -1359,7 +1356,7 @@ class RenderManager:
         self.start_render(force_algorithm=method)
 
     def start_render(self, force_algorithm: str | None = None, *,
-                     interactive: bool = True, confirmed: bool = False,
+                     interactive: bool = True, confirmed: bool = False, preview: bool = False,
                      roi_choice: dict | None = None, _storage_assessment=_STORAGE_UNSET,
                      _cpu_confirmed: bool = False, _substack_range=None,
                      _stack_outputs: dict | None = None, queue_item=None):
@@ -1394,7 +1391,7 @@ class RenderManager:
             if stop_warmup is not None:
                 stop_warmup()
             self._start_render_inner(force_algorithm, interactive=interactive,
-                                     confirmed=confirmed, roi_choice=roi_choice,
+                                     confirmed=confirmed, preview=preview, roi_choice=roi_choice,
                                      storage_assessment=_storage_assessment, cpu_confirmed=_cpu_confirmed,
                                      substack_range=_substack_range, stack_outputs=_stack_outputs,
                                      queue_item=queue_item)
@@ -1415,7 +1412,7 @@ class RenderManager:
         return self._start_status
 
     def _start_render_inner(self, force_algorithm: str | None = None, *,
-                            interactive: bool = True, confirmed: bool = False,
+                            interactive: bool = True, confirmed: bool = False, preview: bool = False,
                             roi_choice: dict | None = None, storage_assessment=_STORAGE_UNSET,
                             cpu_confirmed: bool = False, substack_range=None,
                             stack_outputs: dict | None = None, queue_item=None) -> None:
@@ -1486,6 +1483,7 @@ class RenderManager:
             if interactive:
                 self._render_after_load = {
                     "force_algorithm": force_algorithm,
+                    "preview": preview,
                     "compare": bool(self._compare_mode),
                     "compare_token": self._compare_token,
                     "load_worker": source._load_worker,
@@ -1635,9 +1633,8 @@ class RenderManager:
 
             aligned = reusable_aligned_slice if is_substack else window.aligned_images
             reusable = all(has_alignment_geometry(aligned[index]) for index in fusion_masks)
-        preview = getattr(window, 'chk_quick_preview', None)
-        queue_preview = bool((queue_item.options or {}).get("preview", False)) if queue_item is not None else False
-        preview_requested = queue_preview if queue_item is not None else (preview is not None and preview.isChecked())
+        preview_requested = (bool((queue_item.options or {}).get("preview", False))
+                             if queue_item is not None else preview)
         publish_cached_alignment = (
             not need_fusion and requested_steps and reusable and not collect_report
             and not is_substack and not is_stack_outputs
@@ -1648,11 +1645,10 @@ class RenderManager:
         storage_override = None
         from core.frame_storage import automatic_preflight_may_block
         assessment = None
-        if not publish_cached_alignment and not is_substack and not is_stack_outputs:
+        if not (publish_cached_alignment or is_substack or is_stack_outputs or preview_requested):
             if (storage_assessment is _STORAGE_UNSET and force_algorithm is None
                     and queue_item is None
                     and not getattr(window, 'roi_mode_active', False)
-                    and not preview_requested
                     and automatic_preflight_may_block()):
                 self._begin_storage_preflight(stack_images, force_algorithm, interactive, confirmed, roi_choice,
                                               cpu_confirmed)
@@ -1819,14 +1815,7 @@ class RenderManager:
                         self._abort_compare_run()
                         return
         
-        preview_downscale = getattr(window, 'chk_quick_preview', None)
-        # Compare-all is a *producing* operation: the whole point is to fill the
-        # output history with one result per method so they can be compared.
-        # Honouring the quick-preview checkbox there rendered eight throwaway
-        # drafts, so the run completed with nothing added to the history - the
-        # user saw a fusion run and no output, with only the last draft left on
-        # the canvas. A draft per method is also unusable for comparison: each
-        # is downscaled and none survives.
+        # Comparison, substack and ROI runs produce outputs for later use.
         compare = bool(getattr(self, '_compare_mode', False))
         self._preview_mode = bool(
             preview_requested

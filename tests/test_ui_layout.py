@@ -14,8 +14,7 @@ from tests.test_control_channel import control_window as control_window
 
 
 def _labels_that_must_fit():
-    return ("chk_quick_preview", "chk_reverse_order",
-            "chk_exposure_match", "chk_base_correct")
+    return ("chk_reverse_order", "chk_exposure_match", "chk_base_correct")
 
 
 
@@ -76,8 +75,7 @@ def test_option_labels_have_a_translation(lang):
     full suite, so switching language from a test is not reliable."""
     from locales import trans as _t
     table = _t.translations[lang]
-    for key in ("chk_quick_preview", "chk_reverse_order",
-                "chk_exposure_match", "chk_base_correct"):
+    for key in _labels_that_must_fit():
         text = table.get(key)
         assert text and text != key, f"{lang}: {key} is untranslated"
 

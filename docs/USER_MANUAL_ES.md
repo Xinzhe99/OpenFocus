@@ -54,7 +54,7 @@ OpenFocus es una aplicación de escritorio profesional de fusión de imágenes m
 
 Las pilas de PNG transparentes se pueden fusionar en la aplicación de escritorio, en el procesamiento por lotes de escritorio o en la interfaz de línea de comandos, sin fusión agrupada. Todos los fotogramas deben ser PNG de 8 o 16 bits, de las mismas dimensiones y profundidad de bits, con la misma máscara alfa. La máscara debe ser cero fuera de un único rectángulo no vacío y tener una opacidad constante distinta de cero en todo el rectángulo. Se permite una opacidad constante parcialmente transparente. El rectángulo visible se fusiona de forma independiente, por lo que los colores ocultos no pueden influir en la medición de enfoque ni en los límites de los mosaicos. La salida PNG conserva el tamaño original del lienzo y la opacidad; los colores ocultos de la salida son cero. Las vistas de origen y resultado del escritorio muestran la transparencia sobre un tablero de ajedrez.
 
-Carga a tamaño completo, elige «sin alineación», desactiva la vista previa rápida y el ROI, y renderiza y guarda como PNG. El modo por lotes exige un método de fusión y salida PNG sin guardar una pila alineada. No se admiten alineación, redimensionado o reducción, corrección de campo plano, mapas de profundidad, comparación de métodos, retoque ni barras de escala con datos transparentes, y las etiquetas no se pueden incrustar en una exportación. Se rechaza un método de fusión que cambie las dimensiones del rectángulo. No se admiten máscaras variables o con bordes suavizados, máscaras distintas entre fotogramas, TIFF transparente de entrada ni salidas que no sean PNG, incluidos GIF y TIFF multipágina. La CLI también rechaza la limpieza del sensor y los mapas de profundidad para entradas transparentes.
+Carga a tamaño completo, elige «sin alineación», desactiva el ROI, y renderiza y guarda como PNG. El modo por lotes exige un método de fusión y salida PNG sin guardar una pila alineada. No se admiten alineación, redimensionado o reducción, corrección de campo plano, mapas de profundidad, comparación de métodos, retoque ni barras de escala con datos transparentes, y las etiquetas no se pueden incrustar en una exportación. Se rechaza un método de fusión que cambie las dimensiones del rectángulo. No se admiten máscaras variables o con bordes suavizados, máscaras distintas entre fotogramas, TIFF transparente de entrada ni salidas que no sean PNG, incluidos GIF y TIFF multipágina. La CLI también rechaza la limpieza del sensor y los mapas de profundidad para entradas transparentes.
 
 Por ejemplo, el equivalente en la CLI es `python main.py --input ./png-stack --output ./result.png --method guided_filter --align none`.
 
@@ -95,7 +95,7 @@ El primer arranque abre el diálogo de bienvenida, donde puedes elegir el tema y
 2. Configura los ajustes de fusión en el panel derecho
 3. El registro empieza en **ECC**; elige **Sin alineación** si los fotogramas ya están alineados
 4. Ajusta el tamaño de núcleo si hace falta
-5. *(opcional)* Abre **Ajustes de renderizado** y marca **Vista previa rápida** para probar primero los parámetros sobre un borrador reducido
+5. *(opcional)* Abre **Vista previa en vivo** en la barra de acciones para ajustar OpenFocus A/B/C con una vista previa reducida en color
 6. Pulsa **Iniciar renderizado** para empezar el procesamiento
 7. Exporta los resultados
 
@@ -122,7 +122,7 @@ El panel derecho reúne todas las opciones de configuración, organizadas de arr
 
 1. **Ajustes de fusión**: selecciona el algoritmo de fusión y sus parámetros
 2. **Ajustes de registro**: activa o desactiva los métodos de alineación
-3. **Botones de acción** para iniciar o restablecer el renderizado, abrir los ajustes o renderizar con todos los métodos disponibles. El diálogo de ajustes reúne la vista previa rápida, el orden de los fotogramas, el igualado de exposición, la eliminación de deriva de brillo y la nitidez de salida
+3. **Botones de acción** para iniciar o restablecer el renderizado, abrir los ajustes o renderizar con todos los métodos disponibles. El diálogo de ajustes reúne el orden de los fotogramas, el igualado de exposición, la eliminación de deriva de brillo y la nitidez de salida
 4. **Lista de imágenes de origen**: muestra todas las imágenes cargadas con sus nombres de archivo
 5. **Lista de salida**: muestra los resultados generados
 
@@ -504,9 +504,9 @@ Pulsa **F11** o el botón **Pantalla completa (F11)** para usar toda la pantalla
 
 Arrastra con el botón izquierdo sobre la imagen de origen para mover el cuadrado blanco de inspección; al soltar, permanece en su sitio. Los paneles derechos muestran exactamente esa región de la misma pila alineada. Usa la rueda para cambiar la ampliación de la región, arrastra con el botón derecho para desplazar el origen, **Ctrl+rueda** para ampliar el origen y **F** para ajustar. Cambiar de fotograma de origen o redimensionar la ventana conserva la selección. Cancelar detiene el trabajo pendiente; cerrar espera a que la operación nativa actual termine de forma segura.
 
-### Vista previa rápida (renderizado de borrador)
+### Vista previa en vivo
 
-Ajustar parámetros en pilas grandes es lento a resolución completa. Abre **Ajustes de renderizado** y marca **Vista previa rápida**; OpenFocus renderizará primero un borrador a la mitad del tamaño lineal (nunca por debajo de 320 px en el lado largo), normalmente varias veces más rápido, incluido el registro. El mensaje de finalización (y la información emergente del resultado más reciente) indica **Calidad: vista previa**, y el borrador **no** se añade al historial de salida. Desmarca la casilla y vuelve a renderizar para obtener el resultado a resolución completa. El modo de vista previa no se aplica a los renderizados ROI y nunca contamina la caché de alineación a resolución completa.
+Carga al menos dos imágenes y selecciona **Vista previa en vivo** en la barra de acciones. En la ventana de vista previa, elige OpenFocus A, B o C y ajusta sus parámetros o el intervalo de fotogramas de la subpila. Selecciona **Aplicar parámetros** para trasladar los ajustes al espacio de trabajo y usa **Iniciar renderizado** para generar un resultado a resolución completa que puedas guardar.
 
 ---
 
@@ -1070,7 +1070,7 @@ Códigos de salida: `0` éxito, `1` error de procesamiento, `2` error de uso. Ej
 #### Procesamiento lento
 
 - Usa el modo de recursos Máximo para un lote desatendido, o el filtro guiado / GFG-FGF en lugar de un método de IA
-- Reduce la resolución de las imágenes o usa **Vista previa rápida** mientras ajustas
+- Reduce la resolución de las imágenes o usa **Vista previa en vivo** para ajustar OpenFocus A/B/C
 
 #### Aviso de SmartScreen de Windows en el primer arranque
 

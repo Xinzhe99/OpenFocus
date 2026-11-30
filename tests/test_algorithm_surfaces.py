@@ -34,7 +34,7 @@ def algorithm_host(qapp, extension, monkeypatch):
     for name in ("combo_fusion", "combo_align", "fusion_parameter_panel",
                  "registration_parameter_panel", "chk_base_correct",
                  "chk_exposure_match", "chk_exposure_match_rgb", "chk_auto_defect_repair",
-                 "chk_reverse_order", "chk_quick_preview", "chk_sharpen_output"):
+                 "chk_reverse_order", "chk_sharpen_output"):
         setattr(host, name, getattr(parts, name))
     host.raw_images = [np.full((48, 64, 3), value, np.uint8) for value in (20, 100)]
     host.image_filenames = ["near.png", "far.png"]
@@ -115,7 +115,7 @@ def test_fresh_panel_defaults_and_recommended_labels(qapp):
         assert trans.t("recommended") in parts.combo_fusion.currentText()
         assert trans.t("recommended") in parts.combo_align.currentText()
         assert parts.chk_exposure_match.isChecked()
-        for control in (parts.chk_quick_preview, parts.chk_reverse_order,
+        for control in (parts.chk_reverse_order,
                         parts.chk_base_correct, parts.chk_sharpen_output):
             assert not control.isChecked()
         parts.combo_fusion.setCurrentIndex(parts.combo_fusion.findData("dct"))
@@ -319,7 +319,6 @@ def test_exposure_defaults_on_preserves_choice_and_reset(algorithm_host):
     host.set_fusion_method("openfocus_a")
     assert not host.chk_exposure_match.isChecked()
     assert host.chk_base_correct.isChecked()
-    host.chk_quick_preview.setChecked(True)
     host.chk_reverse_order.setChecked(True)
     host.chk_sharpen_output.setChecked(True)
     host.lbl_source_img = SimpleNamespace(reset_view=lambda: None)
@@ -329,7 +328,7 @@ def test_exposure_defaults_on_preserves_choice_and_reset(algorithm_host):
     assert host.current_alignment_method() == "ecc"
     assert host.chk_exposure_match.isChecked()
     assert not any(option.isChecked() for option in (
-        host.chk_quick_preview, host.chk_reverse_order,
+        host.chk_reverse_order,
         host.chk_base_correct, host.chk_sharpen_output))
     assert host._brightness_by_method == {}
     for method in ["none", *(spec.id for spec in fusion_algorithms())]:

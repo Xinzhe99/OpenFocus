@@ -55,7 +55,7 @@ OpenFocus is een professionele desktoptoepassing voor multifocus-beeldfusie, bed
 
 Transparante PNG-stapels kunnen in de desktopapp, in batchverwerking en op de opdrachtregel zonder groepsfusie worden verwerkt. Elk frame moet een 8- of 16-bit PNG met dezelfde afmetingen en bitdiepte en hetzelfde alfamasker zijn. Het masker moet buiten precies één niet-lege rechthoek nul zijn en binnen die rechthoek één constante, niet-nul dekkingsgraad hebben; gedeeltelijk transparante constante dekking is toegestaan. Alleen de zichtbare rechthoek wordt gefuseerd, zodat verborgen kleuren geen invloed hebben op de scherptemeting of tegelgrenzen. De PNG-uitvoer behoudt de oorspronkelijke canvasgrootte en dekking; verborgen uitvoerkleuren zijn nul. Bron- en resultaatweergaven tonen transparantie tegen een schaakbordpatroon.
 
-Laad op volledige grootte, kies geen uitlijning, schakel Snel voorbeeld en ROI uit, render en sla op als PNG. Batchverwerking vereist een fusiemethode en PNG-uitvoer zonder een uitgelijnde stapel op te slaan. Uitlijning, formaatwijziging of verkleining, flat-fieldcorrectie, dieptekaarten, methodenvergelijking, retoucheren en schaalbalken zijn niet beschikbaar voor transparante gegevens; labels kunnen niet in een export worden ingebrand. Een fusiemethode die de afmetingen van de rechthoek wijzigt, wordt geweigerd. Afwijkende of zachte maskers, verschillende maskers per frame, transparante TIFF-invoer en niet-PNG-uitvoer, inclusief GIF en meerbladige TIFF, zijn niet mogelijk. De CLI weigert bovendien sensorreiniging en dieptekaarten voor transparante invoer.
+Laad op volledige grootte, kies geen uitlijning, schakel ROI uit, render en sla op als PNG. Batchverwerking vereist een fusiemethode en PNG-uitvoer zonder een uitgelijnde stapel op te slaan. Uitlijning, formaatwijziging of verkleining, flat-fieldcorrectie, dieptekaarten, methodenvergelijking, retoucheren en schaalbalken zijn niet beschikbaar voor transparante gegevens; labels kunnen niet in een export worden ingebrand. Een fusiemethode die de afmetingen van de rechthoek wijzigt, wordt geweigerd. Afwijkende of zachte maskers, verschillende maskers per frame, transparante TIFF-invoer en niet-PNG-uitvoer, inclusief GIF en meerbladige TIFF, zijn niet mogelijk. De CLI weigert bovendien sensorreiniging en dieptekaarten voor transparante invoer.
 
 Het CLI-equivalent is bijvoorbeeld `python main.py --input ./png-stack --output ./result.png --method guided_filter --align none`.
 
@@ -124,7 +124,7 @@ De eerste start opent het welkomstvenster, waar je het thema kiest en de meegele
 2. Stel de fusie-instellingen in op het rechterpaneel. **OpenFocus B** is de standaardmethode.
 3. De registratie start met **ECC**; kies **Geen uitlijning** als de frames al zijn uitgelijnd
 4. Pas de kernelgrootte of methodespecifieke parameters aan als dat nodig is
-5. *(optioneel)* Open **Renderinstellingen** en vink **Snel voorbeeld** aan om de parameters eerst op een verkleind concept te testen
+5. *(optioneel)* Open **Live voorbeeld** in de actiebalk om OpenFocus A/B/C af te stellen op een verkleind kleurvoorbeeld
 6. Klik op **▶ Renderen** om de verwerking te starten
 7. Exporteer je resultaten
 
@@ -151,7 +151,7 @@ Het rechterpaneel bevat alle configuratieopties, verticaal gegroepeerd:
 
 1. **Fusie-instellingen**: fusiemethode en bijbehorende parameters kiezen
 2. **Registratie-instellingen**: uitlijningsmethode en bijbehorende parameters kiezen
-3. **Renderinstellingen**: de dialoog bevat snel voorbeeld, framevolgorde, belichtingsafstemming, verwijdering van helderheidsdrift en uitvoerverscherping
+3. **Renderinstellingen**: de dialoog bevat framevolgorde, belichtingsafstemming, verwijdering van helderheidsdrift en uitvoerverscherping
 4. **Actieknoppen**: renderen starten, herstellen, renderinstellingen openen en alle methoden renderen
 5. **Lijst met bronframes**: alle geladen afbeeldingen met bestandsnamen en selectievakjes
 6. **Uitvoerlijst**: de gegenereerde resultaten
@@ -539,9 +539,9 @@ Druk op **F11** of de knop **Volledig scherm (F11)** om het hele scherm te gebru
 
 Sleep de bronafbeelding met de linkermuisknop om het witte inspectievierkant te verplaatsen; bij loslaten blijft het staan. De rechterpanelen tonen precies dat gebied uit dezelfde uitgelijnde stapel. Gebruik het muiswiel om de vergroting van het gebied te wijzigen, rechterslepen om de bron te pannen, **Ctrl+wiel** om de bron te zoomen en **F** om in te passen. Wisselen van bronframe of formaatwijziging van het venster behoudt de selectie. **Annuleren** stopt verder werk; sluiten wacht tot de huidige native bewerking veilig terugkeert.
 
-### Snel voorbeeld (conceptrender)
+### Live voorbeeld
 
-Parameters afstellen op grote stapels is traag op volledige resolutie. Open **Renderinstellingen** en vink **Snel voorbeeld** aan: OpenFocus rendert dan eerst een verkleind concept (de helft van de lineaire afmeting, minimaal 320 px aan de langste zijde) — meestal meerdere keren sneller, inclusief registratie. De voltooiingsmelding (en de tooltip van het nieuwste resultaat) meldt **Kwaliteit: voorbeeld**; het concept wordt **niet** aan de uitvoergeschiedenis toegevoegd. Vink het vakje uit en render opnieuw voor het resultaat op volledige resolutie. De voorbeeldmodus geldt niet voor ROI-renders en vervuilt nooit de uitlijningscache op volledige resolutie.
+Laad minstens twee beelden en kies **Live voorbeeld** in de actiebalk. Kies in het voorbeeldvenster OpenFocus A, B of C en pas de parameters of het framebereik van de substapel aan. Kies **Parameters toepassen** om de instellingen over te nemen in de werkruimte. Kies daarna **Renderen** om een resultaat op volledige resolutie te maken dat je kunt opslaan.
 
 ---
 
@@ -1115,7 +1115,7 @@ Exitcodes: `0` succes, `1` verwerkingsfout, `2` gebruiksfout. `python main.py --
 #### Trage verwerking
 
 - Gebruik voor een onbeheerde batch de modus **Maximaal**, of Guided Filter / GFG-FGF in plaats van een AI-methode
-- Verlaag de beeldresolutie of gebruik **Snel voorbeeld** tijdens het afstellen
+- Verlaag de beeldresolutie of gebruik **Live voorbeeld** om OpenFocus A/B/C af te stellen
 
 #### Windows SmartScreen-waarschuwing bij de eerste start
 

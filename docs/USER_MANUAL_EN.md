@@ -89,7 +89,7 @@ colors cannot influence focus measurement or tile boundaries. PNG output
 retains the original canvas size and opacity; hidden output colors are zero.
 Desktop source and result views show transparency against a checkerboard.
 
-Load at full size, choose no alignment, turn off Quick Preview and ROI, then
+Load at full size, choose no alignment, turn off ROI, then
 render and save as PNG. Batch requires a fusion method and PNG output without
 saving an aligned stack. Alignment, resizing or downsampling, flat-field
 correction, depth maps, method comparison, retouching and scale bars are
@@ -180,7 +180,7 @@ again to retry. The previous desktop sign-in attempt is canceled.
 3. Registration starts on **ECC**; choose **No alignment** if the frames are
    already aligned
 4. Open **Parameters** for the selected method if you need to adjust its settings
-5. *(optional)* Open **Render settings** and check **Quick preview** to test parameters on a downscaled draft first
+5. *(optional)* Open **Live Preview** in the action bar to tune OpenFocus A/B/C on a reduced color preview
 6. Click "Start Render" to begin processing
 7. Export your results
 
@@ -207,7 +207,7 @@ The right panel contains all configuration options organized vertically:
 
 1. **Fusion Settings**: Choose a fusion method and open **Parameters** to adjust its settings.
 2. **Registration Settings**: Choose an alignment method and open **Parameters** when available. Parameter editors start collapsed, leaving more space for the source and output lists.
-3. **Action Buttons**: Start Render, plus reset, **Render settings**, and render all methods. The render settings dialog contains quick preview, frame order, exposure matching, brightness drift removal, and output sharpening
+3. **Action Buttons**: Start Render, plus reset, **Render settings**, and render all methods. The render settings dialog contains frame order, exposure matching, brightness drift removal, and output sharpening
    These options are unchecked for new desktop settings and after reset. Saved choices are preserved.
 4. **Source Images List**: Shows all loaded images with filenames
 5. **Output List**: Shows generated results
@@ -1071,8 +1071,7 @@ short of space. If their capacity differs, the result may remain unknown until
 the run starts. On macOS, automatic volume discovery runs in the background
 before rendering, keeping the interface responsive. A chosen directory is
 also checked before rendering. Caches may be disabled and processing can still fail if storage
-fills. Quick previews,
-ROI renders and **Compare all** do not ask. On the command line, warnings go to
+fills. Automated preview drafts, ROI renders and **Compare all** do not ask. On the command line, warnings go to
 standard error and do not stop the run; batch warnings identify each folder.
 Grouped fusion skips this advisory estimate but separately checks its estimated
 temporary TIFF space against free space after the system reserve. Insufficient
@@ -1214,16 +1213,9 @@ output while the live map is visible returns to that output for the rest of
 the render. The completed image appears in output history and can be exported.
 
 
-### Quick Preview (Draft Render)
+### Live Preview
 
-Tuning parameters on large stacks is slow at full resolution. Open **Render settings**
-and check **Quick preview**; OpenFocus first renders a draft
-at half the linear size (never below 320 px on the long edge) — typically
-several times faster, including registration. The completion message (and the
-newest result's tooltip) reports **Quality: Preview**, and the draft is **not**
-added to the output history. Uncheck the box and render again to produce the
-full-resolution result. Preview mode does not apply to ROI renders and never
-pollutes the full-resolution alignment cache.
+Load at least two images, then choose **Live Preview** in the action bar. In the preview window, choose OpenFocus A, B, or C and adjust its parameters or the range of frames in the substack. Select **Apply Parameters** to transfer those choices to the workspace, then use **Start Render** to create a full-resolution result you can save.
 
 ---
 
@@ -2369,7 +2361,7 @@ On macOS, use `Command` in place of `Ctrl` for these source list shortcuts.
 
 - Use Maximum resource mode for an unattended batch, or Guided Filter /
   GFG-FGF instead of an AI method
-- Reduce image resolution or use **Quick preview** while tuning
+- Reduce image resolution or use **Live Preview** while tuning OpenFocus A/B/C
 - For a single, non-grouped CLI render, add `--profile-performance FILE` to see which stage takes the most time.
 
 #### Windows SmartScreen Warning on First Launch

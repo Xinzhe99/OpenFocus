@@ -54,7 +54,7 @@ OpenFocus è un'applicazione desktop professionale per la fusione di immagini mu
 
 Gli stack PNG trasparenti possono essere fusi nell'app desktop, nell'elaborazione batch desktop o nell'interfaccia a riga di comando, senza fusione raggruppata. Ogni fotogramma deve essere un PNG a 8 o 16 bit con le stesse dimensioni e la stessa profondità di bit, con la stessa maschera alfa. La maschera deve essere zero fuori da un unico rettangolo non vuoto e avere un'opacità costante diversa da zero in tutto il rettangolo. È consentita un'opacità costante parzialmente trasparente. Il rettangolo visibile viene fuso in modo indipendente, quindi i colori nascosti non possono influire sulla misura di nitidezza né sui confini dei tasselli. L'output PNG conserva le dimensioni originali della tela e l'opacità; i colori nascosti dell'output sono zero. Le viste sorgente e risultato del desktop mostrano la trasparenza su una scacchiera.
 
-Carica a dimensione piena, scegli nessun allineamento, disattiva l'anteprima rapida e la ROI, quindi renderizza e salva come PNG. La modalità batch richiede un metodo di fusione e un output PNG senza salvare uno stack allineato. Allineamento, ridimensionamento o riduzione, correzione di campo piatto, mappe di profondità, confronto metodi, ritocco e barre di scala non sono supportati per i dati trasparenti, e le etichette non possono essere incise in un'esportazione. Un metodo di fusione che cambia le dimensioni del rettangolo viene rifiutato. Maschere variabili o con bordi sfumati, maschere diverse tra fotogrammi, input TIFF trasparente e output non PNG, inclusi GIF e TIFF multipagina, non sono supportati. La CLI rifiuta anche la pulizia del sensore e le mappe di profondità per input trasparenti.
+Carica a dimensione piena, scegli nessun allineamento, disattiva la ROI, quindi renderizza e salva come PNG. La modalità batch richiede un metodo di fusione e un output PNG senza salvare uno stack allineato. Allineamento, ridimensionamento o riduzione, correzione di campo piatto, mappe di profondità, confronto metodi, ritocco e barre di scala non sono supportati per i dati trasparenti, e le etichette non possono essere incise in un'esportazione. Un metodo di fusione che cambia le dimensioni del rettangolo viene rifiutato. Maschere variabili o con bordi sfumati, maschere diverse tra fotogrammi, input TIFF trasparente e output non PNG, inclusi GIF e TIFF multipagina, non sono supportati. La CLI rifiuta anche la pulizia del sensore e le mappe di profondità per input trasparenti.
 
 Ad esempio, l'equivalente CLI è `python main.py --input ./png-stack --output ./result.png --method guided_filter --align none`.
 
@@ -95,7 +95,7 @@ Il primo avvio apre la finestra di benvenuto, dove puoi scegliere il tema e cari
 2. Configura le impostazioni di fusione nel pannello destro
 3. La registrazione parte su **ECC**; scegli **Nessun allineamento** se i fotogrammi sono già allineati
 4. Regola la dimensione del kernel se necessario
-5. *(facoltativo)* Apri **Impostazioni di rendering** e seleziona **Anteprima rapida** per provare prima i parametri su una bozza ridotta
+5. *(facoltativo)* Apri **Anteprima live** nella barra delle azioni per regolare OpenFocus A/B/C su un’anteprima a colori ridotta
 6. Fai clic su **Avvia render** per iniziare l'elaborazione
 7. Esporta i risultati
 
@@ -122,7 +122,7 @@ Il pannello destro raccoglie tutte le opzioni di configurazione, dall'alto verso
 
 1. **Impostazioni di fusione**: selezione dell'algoritmo e dei relativi parametri
 2. **Impostazioni di registrazione**: attivazione o disattivazione dei metodi di allineamento
-3. I **pulsanti di azione** servono ad avviare il rendering, ripristinare le impostazioni, aprire le impostazioni di rendering o eseguire il rendering con tutti i metodi disponibili. La finestra delle impostazioni raccoglie anteprima rapida, ordine dei fotogrammi, abbinamento dell'esposizione, rimozione della deriva di luminosità e nitidezza dell'output
+3. I **pulsanti di azione** servono ad avviare il rendering, ripristinare le impostazioni, aprire le impostazioni di rendering o eseguire il rendering con tutti i metodi disponibili. La finestra delle impostazioni raccoglie ordine dei fotogrammi, abbinamento dell'esposizione, rimozione della deriva di luminosità e nitidezza dell'output
 4. **Elenco immagini sorgente**: tutte le immagini caricate con i nomi dei file
 5. **Elenco output**: i risultati generati
 
@@ -504,9 +504,9 @@ Premi **F11** o il pulsante **Schermo intero (F11)** per usare tutto lo schermo;
 
 Trascina l'immagine sorgente con il tasto sinistro per spostare il quadrato bianco di ispezione; rilasciando il pulsante resta in posizione. I riquadri di destra mostrano esattamente quella regione dello stesso stack allineato. Usa la rotella per cambiare l'ingrandimento della regione, trascina con il tasto destro per spostare la sorgente, **Ctrl+rotella** per zoomare la sorgente e **F** per adattare. Cambiare fotogramma sorgente o ridimensionare la finestra conserva la selezione. Annulla ferma il lavoro in corso; chiudere attende che l'operazione nativa corrente termini in sicurezza.
 
-### Anteprima rapida (render di bozza)
+### Anteprima live
 
-Regolare i parametri su stack grandi è lento a risoluzione piena. Apri **Impostazioni di rendering** e seleziona **Anteprima rapida**: OpenFocus produce prima una bozza a metà della dimensione lineare (mai sotto 320 px sul lato lungo), in genere diverse volte più veloce, registrazione inclusa. Il messaggio di completamento (e il tooltip del risultato più recente) indica **Qualità: anteprima**, e la bozza **non** viene aggiunta alla cronologia output. Deseleziona la casella e renderizza di nuovo per ottenere il risultato a risoluzione piena. La modalità anteprima non si applica ai rendering ROI e non inquina mai la cache di allineamento a risoluzione piena.
+Carica almeno due immagini e seleziona **Anteprima live** nella barra delle azioni. Nella finestra di anteprima, scegli OpenFocus A, B o C e regola i parametri o l’intervallo dei fotogrammi del sottogruppo. Seleziona **Applica parametri** per trasferire le impostazioni all’area di lavoro, quindi scegli **Avvia render** per ottenere un risultato a piena risoluzione da salvare.
 
 ---
 
@@ -1070,7 +1070,7 @@ Codici di uscita: `0` successo, `1` errore di elaborazione, `2` errore d'uso. `p
 #### Elaborazione lenta
 
 - Usa la modalità risorse Massima per un batch non presidiato, oppure filtro guidato / GFG-FGF invece di un metodo IA
-- Riduci la risoluzione delle immagini o usa **Anteprima rapida** durante la regolazione
+- Riduci la risoluzione delle immagini o usa **Anteprima live** per regolare OpenFocus A/B/C
 
 #### Avviso di Windows SmartScreen al primo avvio
 
