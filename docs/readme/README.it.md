@@ -269,7 +269,9 @@ Consulta il [manuale della CLI](../USER_MANUAL_IT.md#14-interfaccia-a-riga-di-co
 <a id="community"></a>
 ## Community e supporto
 
-Domande, idee o suggerimenti? Unisciti alla nostra [comunità Discord](https://discord.gg/Jamr2SR5). Rispondiamo appena possibile; usiamo l'ora di Pechino (UTC+8), quindi il fuso orario può influire sui tempi di risposta.
+Domande, idee o suggerimenti? Scansiona il codice QR per unirti alla nostra community su Discord. Rispondiamo appena possibile da Pechino (UTC+8).
+
+<a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="Codice QR della community OpenFocus su Discord" width="260"></a>
 
 - **Documentazione** — [Manuale](../USER_MANUAL_IT.md) (dodici lingue) · [Registro modifiche](../../CHANGELOG.md) · [Prestazioni](../PERFORMANCE.md) · [Metodi di fusione](../FUSION_METHODS.md)
 - **Citazione** — [CITATION.cff](../../CITATION.cff); ogni versione è archiviata su Zenodo ([DOI](https://doi.org/10.5281/zenodo.23050823))

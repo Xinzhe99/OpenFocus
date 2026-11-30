@@ -286,7 +286,7 @@ openfocus -i ./stack_folder -o ./result/fused.tif --auto-background auto --save-
 <a id="community"></a>
 ## 社区与支持
 
-有问题、建议或反馈？欢迎加入 [Discord 社区](https://discord.gg/Jamr2SR5)。我们会尽快回复；我们使用北京时间（UTC+8），回复时间可能受时差影响。
+有问题、建议或反馈？欢迎扫码加入 Discord 社区。我们位于北京（UTC+8），会尽快回复。
 
 - **文档** — [用户手册](../USER_MANUAL_ZH.md)（十二种语言） · [更新日志](../../CHANGELOG.md) · [性能](../../docs/PERFORMANCE.md) · [融合算法](../../docs/FUSION_METHODS.md)
 - **官网** — [openfocus.top](https://openfocus.top/)，提供下载、安装脚本与镜像
@@ -294,16 +294,18 @@ openfocus -i ./stack_folder -o ./result/fused.tif --auto-background auto --save-
 - **反馈** — 通过 [issue](https://github.com/Xinzhe99/OpenFocus/issues) 报告缺陷、提出想法或算法改进
 - **致谢** — 各融合/配准算法遵循其原始研究许可；StackMFF V3 位于 [Xinzhe99/StackMFF-V3](https://github.com/Xinzhe99/StackMFF-V3)
 
-**微信社区：** 扫码加入 OpenFocus 交流群，或关注微信公众号。
+扫码加入 OpenFocus 微信交流群或 Discord 社区，或关注微信公众号。
 
 <table>
   <tr>
     <th align="center">微信交流群</th>
     <th align="center">微信公众号</th>
+    <th align="center">Discord</th>
   </tr>
   <tr>
     <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-group" alt="OpenFocus 微信交流群二维码" width="260"></td>
     <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-official-account" alt="OpenFocus 微信公众号二维码" width="260"></td>
+    <td align="center" valign="top"><a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="加入 OpenFocus Discord 社区的二维码" width="260"></a></td>
   </tr>
 </table>
 

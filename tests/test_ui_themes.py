@@ -137,6 +137,7 @@ def test_contact_links_are_accessible_and_follow_the_theme(qapp, theme_environme
                     trans.t('contact_github'): github_url,
                     'Discord': discord_url,
                     trans.t('contact_discord_join'): discord_url,
+                    f'{QR_BASE_URL}/discord': f'{QR_BASE_URL}/discord',
                     f'{QR_BASE_URL}/wechat-group': f'{QR_BASE_URL}/wechat-group',
                     f'{QR_BASE_URL}/wechat-official-account': f'{QR_BASE_URL}/wechat-official-account',
                 }
@@ -241,7 +242,6 @@ def test_contact_refreshes_and_omits_missing_or_unsafe_details(qapp, theme_envir
         )).encode('utf-8')
         request_contact()
         assert wait_until(lambda: trans.t('contact_email') in visible_text())
-        assert trans.t('contact_discord_unpublished') in visible_text()
         assert trans.t('contact_community_links') not in visible_text()
         assert trans.t('contact_institution') not in visible_text()
         assert 'First institution' not in visible_text()
@@ -256,7 +256,6 @@ def test_contact_refreshes_and_omits_missing_or_unsafe_details(qapp, theme_envir
         reply['body'] = b'{"emails": [], "institution": "", "github_url": "", "discord_url": ""}'
         request_contact()
         assert wait_until(lambda: trans.t('contact_details_empty') in visible_text())
-        assert trans.t('contact_discord_unpublished') in visible_text()
         assert trans.t('contact_email') not in visible_text()
         assert trans.t('contact_institution') not in visible_text()
         dialog.close()
@@ -264,7 +263,6 @@ def test_contact_refreshes_and_omits_missing_or_unsafe_details(qapp, theme_envir
         reply['body'] = b'{"institution":"' + b'x' * (32 * 1024) + b'"}'
         request_contact()
         assert wait_until(lambda: trans.t('contact_details_unavailable') in visible_text())
-        assert trans.t('contact_discord_unavailable') in visible_text()
         assert paths == [b'/v1/contact-info?lang=en'] + [b'/v1/contact-info?lang=zh'] * 3
     finally:
         dialog.close()
@@ -283,9 +281,7 @@ def _image_pixels(image):
     return rows[:, :rgb.width() * 3].reshape(rgb.height(), rgb.width(), 3).copy()
 
 
-def test_discord_qr_decodes_the_current_published_invite(qapp, theme_environment, contact_replies):
-    import json
-
+def test_discord_qr_refreshes_from_the_published_image(qapp, theme_environment, contact_replies):
     import cv2
     import numpy as np
     from PyQt6.QtWidgets import QLabel
@@ -293,45 +289,39 @@ def test_discord_qr_decodes_the_current_published_invite(qapp, theme_environment
     from locales import trans
     from tests.test_control_channel import wait_until
 
-    reply, paths = contact_replies
+    reply, _ = contact_replies
+    url = b'/v1/qr/discord'
+    reply['body'] = b'invalid contact info'
     trans.set_language('en')
     dialog = ContactInfoDialog()
-    qr = dialog.findChild(QLabel, 'discord-invite')
+    qr = dialog.findChild(QLabel, 'discord')
     card = qr.parentWidget()
     status = card.findChild(QLabel, 'communityMuted')
 
-    def open_with_invite(invite):
-        reply['body'] = json.dumps({'discord_url': invite}).encode('utf-8')
+    def reopen():
         dialog.show()
         assert qr.isHidden() and qr.pixmap().isNull()
-        assert status.isVisible() and status.text() == trans.t('contact_discord_loading')
-        assert not any(link.isVisible() for link in card.findChildren(QLabel, 'communityLink'))
+        assert status.isVisible() and status.text() == trans.t('community_qr_loading')
 
     try:
         for invite in ('https://discord.gg/OpenFocus1', 'https://discord.gg/Next?x=1&y=2'):
-            open_with_invite(invite)
+            modules = cv2.QRCodeEncoder_create().encode(invite)
+            source = np.repeat(np.repeat(modules, 10, axis=0), 10, axis=1)
+            reply['pngs'][url] = cv2.imencode('.png', source)[1].tobytes()
+            reopen()
             assert wait_until(qr.isVisible)
             assert not status.isVisible()
-            links = [link for link in card.findChildren(QLabel, 'communityLink') if link.isVisible()]
-            assert len(links) == 1 and links[0].property('communityUrl') == invite
 
             # Decode Qt's painted widget at its actual device pixel ratio.
             image = qr.grab().toImage()
             pixels = _image_pixels(image)
             assert cv2.QRCodeDetector().detectAndDecode(pixels)[0] == invite
-            badge_y, badge_x = np.nonzero(np.all(pixels == [88, 101, 242], axis=2))
-            assert badge_x.size and badge_y.size
-            assert abs(badge_x.min() + badge_x.max() + 1 - image.width()) <= 2
-            assert abs(badge_y.min() + badge_y.max() + 1 - image.height()) <= 2
-            badge = pixels[badge_y.min():badge_y.max() + 1, badge_x.min():badge_x.max() + 1]
-            assert np.any(np.all(badge == 255, axis=2))
             dialog.close()
 
-        open_with_invite('')
-        assert wait_until(lambda: status.text() == trans.t('contact_discord_unpublished'))
+        del reply['pngs'][url]
+        reopen()
+        assert wait_until(lambda: status.text() == trans.t('community_qr_unpublished'))
         assert qr.isHidden() and qr.pixmap().isNull()
-        assert not any(link.isVisible() for link in card.findChildren(QLabel, 'communityLink'))
-        assert paths == [b'/v1/contact-info?lang=en'] * 3
     finally:
         dialog.close()
         dialog.deleteLater()
@@ -359,6 +349,7 @@ def test_community_qr_same_geometry_in_dialog_capture(qapp, theme_environment, c
     reply['body'] = json.dumps({'discord_url': invite}).encode('utf-8')
     mark = (40, 90, 180)
     codes = {
+        'discord': (invite, 4, (18, 30, 55, 7), False),
         'wechat-group': ('GROUP1', 1, (5, 79, 68, 4), True),
         'wechat-official-account': ('https://example.org/official', 6, (61, 3, 7, 38), False),
         'alipay': ('https://example.org/alipay', 5, (12, 45, 35, 11), False),
@@ -384,7 +375,7 @@ def test_community_qr_same_geometry_in_dialog_capture(qapp, theme_environment, c
         reply['pngs'][f'/v1/qr/{slot}'.encode()] = stream.getvalue()
 
     for dialog_type, slots, box in (
-        (ContactInfoDialog, ('discord-invite', 'wechat-group', 'wechat-official-account'), 152),
+        (ContactInfoDialog, ('discord', 'wechat-group', 'wechat-official-account'), 152),
         (SupportUsDialog, ('alipay', 'paypal'), 228),
     ):
         dialog = dialog_type()
@@ -419,14 +410,13 @@ def test_community_qr_same_geometry_in_dialog_capture(qapp, theme_environment, c
                 assert abs(xs.min() + xs.max() + 1 - (side - 2)) <= 2
                 assert abs(ys.min() + ys.max() + 1 - (side - 2)) <= 2
                 # Account for the one-pixel trim at the native capture boundary.
-                version = 1 if slot == 'discord-invite' else codes[slot][1]
+                version = codes[slot][1]
                 modules = 17 + 4 * version
                 quiet = min(xs.min(), ys.min(), side - 3 - xs.max(), side - 3 - ys.max())
                 assert quiet + 1 >= 4 * width / modules
-                payload = invite if slot == 'discord-invite' else codes[slot][0]
+                payload = codes[slot][0]
                 assert cv2.QRCodeDetector().detectAndDecode(pixels[1:-1, 1:-1])[0] == payload
-                if slot != 'discord-invite':
-                    assert np.any(np.all(pixels == mark, axis=2))
+                assert np.any(np.all(pixels == mark, axis=2))
             if dialog_type is ContactInfoDialog:
                 dialog.resize(820, dialog.height())
                 viewport = dialog.findChild(QScrollArea).viewport()

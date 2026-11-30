@@ -26,7 +26,8 @@ class SupportUsDialog(QDialog):
         self._codes.setSpacing(body.spacing())
         for title, slot in ((trans.t('support_alipay'), 'alipay'), ('PayPal', 'paypal')):
             card, column = community_card()
-            add_published_qr(self, column, requests, title, slot, 228)
+            load_qr = add_published_qr(self, column, requests, title, slot, 228)
+            load_qr()
             self._codes.addWidget(card, 1)
         body.addLayout(self._codes)
 

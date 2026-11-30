@@ -316,7 +316,7 @@ See the [CLI manual](./docs/USER_MANUAL_EN.md#14-command-line-interface).
 <a id="community"></a>
 ## Community & Support
 
-Questions, ideas or feedback? Join our [Discord community](https://discord.gg/Jamr2SR5). We reply as soon as we can; we're based in Beijing (UTC+8), so time differences may affect response times.
+Questions, ideas or feedback? Scan the Discord QR code to join our community. We reply as soon as we can from Beijing (UTC+8).
 
 - **Docs** — [User Manual](./docs/USER_MANUAL_EN.md) (twelve languages) · [Changelog](./CHANGELOG.md) · [Performance](./docs/PERFORMANCE.md) · [Fusion methods](./docs/FUSION_METHODS.md)
 - [Privacy policy](./docs/PRIVACY.md)
@@ -324,16 +324,18 @@ Questions, ideas or feedback? Join our [Discord community](https://discord.gg/Ja
 - **Feedback** — open an [issue](https://github.com/Xinzhe99/OpenFocus/issues) for bugs, ideas and algorithm work
 - **Credits** — each fusion/registration algorithm keeps its original research licence; StackMFF V3 lives at [Xinzhe99/StackMFF-V3](https://github.com/Xinzhe99/StackMFF-V3)
 
-**WeChat:** Scan to join the OpenFocus group or follow our official account.
+Scan a QR code to join the OpenFocus Discord or WeChat group, or follow our official WeChat account.
 
 <table>
   <tr>
     <th align="center">WeChat group</th>
     <th align="center">Official account</th>
+    <th align="center">Discord</th>
   </tr>
   <tr>
     <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-group" alt="QR code for the OpenFocus WeChat group" width="260"></td>
     <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-official-account" alt="QR code for the OpenFocus WeChat official account" width="260"></td>
+    <td align="center" valign="top"><a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="QR code to join the OpenFocus Discord community" width="260"></a></td>
   </tr>
 </table>
 

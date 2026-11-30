@@ -273,7 +273,9 @@ openfocus -i ./stack_folder -o ./result/fused.png
 <a id="community"></a>
 ## Сообщество и поддержка
 
-Вопросы, идеи или отзывы? Присоединяйтесь к нашему [сообществу Discord](https://discord.gg/Jamr2SR5). Мы отвечаем как можно скорее; мы работаем по пекинскому времени (UTC+8), поэтому разница во времени может повлиять на скорость ответа.
+Есть вопросы, идеи или отзывы? Отсканируйте QR-код, чтобы присоединиться к нашему сообществу в Discord. Мы отвечаем как можно скорее по пекинскому времени (UTC+8).
+
+<a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="QR-код сообщества OpenFocus в Discord" width="260"></a>
 
 - **Документация** — [руководство пользователя](../USER_MANUAL_RU.md) (двенадцать языков) · [история изменений](../../CHANGELOG.md) · [производительность](../PERFORMANCE.md) · [методы объединения](../FUSION_METHODS.md)
 - **Цитирование** — [CITATION.cff](../../CITATION.cff); каждый выпуск архивируется на Zenodo ([DOI](https://doi.org/10.5281/zenodo.23050823))

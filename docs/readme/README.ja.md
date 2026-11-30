@@ -269,7 +269,9 @@ openfocus -i ./stack_folder -o ./result/fused.png
 <a id="community"></a>
 ## コミュニティとサポート
 
-質問やご意見は [Discord コミュニティ](https://discord.gg/Jamr2SR5)へ。できるだけ早く返信しますが、北京時間（UTC+8）を使っているため、時差によって返信が遅れる場合があります。
+質問やご意見は、QR コードを読み取って Discord コミュニティへお寄せください。北京時間（UTC+8）で、できるだけ早く返信します。
+
+<a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="OpenFocus の Discord コミュニティに参加する QR コード" width="260"></a>
 
 - **ドキュメント** — [ユーザーマニュアル](../USER_MANUAL_JA.md)（12 言語） · [変更履歴](../../CHANGELOG.md) · [パフォーマンス](../../docs/PERFORMANCE.md) · [融合手法](../../docs/FUSION_METHODS.md)
 - **公式サイト** — [openfocus.top](https://openfocus.top/)（ダウンロード、インストールスクリプト、ミラー）

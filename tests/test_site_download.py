@@ -18,7 +18,6 @@ class Elements(HTMLParser):
 
 
 def test_localized_pages_keep_linux_download_safe_without_javascript():
-    from constants import DISCORD_INVITE_URL
     from tools import build_site
 
     template = (build_site.SITE / 'template.html').read_text(encoding='utf-8')
@@ -47,7 +46,8 @@ def test_localized_pages_keep_linux_download_safe_without_javascript():
             assert qr['alt'] == locale['community'][alt]
             assert (qr['width'], qr['height']) == ('512', '512')
             assert any(tag == 'a' and attrs.get('href') == path for tag, attrs in elements.items)
-        assert DISCORD_INVITE_URL not in page
+        assert not any(tag == 'a' and attrs.get('href', '').startswith(
+            ('https://discord.gg/', 'https://discord.com/invite/')) for tag, attrs in elements.items)
         assert any(tag == 'a' and attrs.get('href') == build_site.RELEASE['page'] for tag, attrs in elements.items)
         assert locale['footer']['license_details'] in page
 

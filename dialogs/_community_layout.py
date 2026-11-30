@@ -147,8 +147,8 @@ class _QrLabel(QLabel):
         self.setFixedSize(size, size)
         self.hide()
 
-    def set_code(self, image, *, source=None, overlay=None):
-        self._code = image, source if source is not None else image.rect(), overlay
+    def set_code(self, image, source):
+        self._code = image, source
         self._render_code()
         self.show()
 
@@ -162,7 +162,7 @@ class _QrLabel(QLabel):
         super().paintEvent(event)
 
     def _render_code(self):
-        image, source, overlay = self._code
+        image, source = self._code
         self._ratio = self.devicePixelRatioF()
         side = round(self.width() * self._ratio)
         # Reserve at least four modules of white space even for a 21-module QR.
@@ -173,17 +173,9 @@ class _QrLabel(QLabel):
         pixmap.fill(Qt.GlobalColor.white)
         painter = QPainter(pixmap)
         painter.drawImage(target, image, source)
-        if overlay is not None:
-            overlay(painter, target)
         painter.end()
         pixmap.setDevicePixelRatio(self._ratio)
         self.setPixmap(pixmap)
-
-
-def community_qr(column, title, slot, size):
-    qr = _QrLabel(title, slot, size)
-    column.addWidget(qr, alignment=Qt.AlignmentFlag.AlignHCenter)
-    return qr
 
 
 def _qr_region(image):
@@ -205,14 +197,15 @@ def _qr_region(image):
 
 
 def add_published_qr(dialog, column, requests, title, slot, size):
-    """Display the currently published PNG in the shared QR geometry."""
+    """Add a QR card and return a callback to fetch its current PNG."""
     heading = community_label(title, 'section')
     heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
     column.addWidget(heading)
 
-    qr = community_qr(column, title, slot, size)
+    qr = _QrLabel(title, slot, size)
+    column.addWidget(qr, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-    status = community_label(trans.t('community_qr_loading'), 'muted')
+    status = community_label('', 'muted')
     status.setAlignment(Qt.AlignmentFlag.AlignCenter)
     column.addWidget(status)
     url = f'{downloads.QR_BASE_URL}/{slot}'
@@ -220,7 +213,11 @@ def add_published_qr(dialog, column, requests, title, slot, size):
     link.setAlignment(Qt.AlignmentFlag.AlignCenter)
     column.addWidget(link)
 
-    def display(code, data):
+    sequence = 0
+
+    def display(request, code, data):
+        if request != sequence:
+            return
         if data:
             encoded = QByteArray(data)
             buffer = QBuffer(encoded)
@@ -233,9 +230,20 @@ def add_published_qr(dialog, column, requests, title, slot, size):
                 if not image.isNull():
                     region = _qr_region(image)
                     if not region.isEmpty():
-                        qr.set_code(image, source=region)
+                        qr.set_code(image, region)
                         status.hide()
                         return
         status.setText(trans.t('community_qr_unpublished' if code == 404 else 'community_qr_unavailable'))
 
-    requests.get(url, 'image/png', downloads.QR_MAX_BYTES, display)
+    def load():
+        nonlocal sequence
+        sequence += 1
+        request = sequence
+        qr.clear()
+        qr.hide()
+        status.setText(trans.t('community_qr_loading'))
+        status.show()
+        requests.get(url, 'image/png', downloads.QR_MAX_BYTES,
+                     lambda code, data: display(request, code, data))
+
+    return load
