@@ -142,6 +142,7 @@ class HalfScaleCrossPlane(nn.Module):
             [e2_chunk, e2_chunk - max_feat.unsqueeze(1), e2_chunk - mean_feat.unsqueeze(1)], dim=2
         ).flatten(0, 1)
         out = e2_chunk.flatten(0, 1) + self.gamma * self.fuse_proj(cat)
+        del cat
         return self.refine(out).unflatten(0, (B, b))
 
 
@@ -270,27 +271,27 @@ class StreamingCrossPlane(nn.Module):
             max_feat, mean_feat, ref_feat, proto_k, proto_v = (t.to(f_chunk.dtype) for t in summary)
             std_feat = None
 
-        diff_max = f_chunk - max_feat.unsqueeze(1)
-        diff_mean = f_chunk - mean_feat.unsqueeze(1)
-        diff_ref = f_chunk - ref_feat.unsqueeze(1)
-
-        fn = self.out_norm(f_chunk.flatten(0, 1))
-        q = self.layer_q(fn).reshape(B, b, self.num_heads, self.head_dim, h4, w4)
+        q = self.layer_q(self.out_norm(f_chunk.flatten(0, 1))).reshape(
+            B, b, self.num_heads, self.head_dim, h4, w4)
         pk = proto_k.reshape(B, self.num_prototypes, self.num_heads, self.head_dim, h4, w4)
         pv = proto_v.reshape(B, self.num_prototypes, self.num_heads, self.head_dim, h4, w4)
 
         with torch.autocast(device_type=f_chunk.device.type, enabled=False):
-            attn_logits = torch.einsum('bnadyx,bkadyx->bnakyx', q.float(), pk.float()) * (self.head_dim ** -0.5)
-            attn = attn_logits.softmax(dim=3)
+            attn = (torch.einsum('bnadyx,bkadyx->bnakyx', q.float(), pk.float())
+                    * (self.head_dim ** -0.5)).softmax(dim=3)
         proto_out = torch.einsum('bnakyx,bkadyx->bnadyx', attn.to(f_chunk.dtype), pv).reshape(B, b, C, h4, w4)
+        del attn, q
 
-        feats = [f_chunk, diff_max, diff_mean, diff_ref]
+        feats = [f_chunk, f_chunk - max_feat.unsqueeze(1), f_chunk - mean_feat.unsqueeze(1),
+                 f_chunk - ref_feat.unsqueeze(1)]
         if std_feat is not None:
             feats.append(std_feat.unsqueeze(1).expand(-1, b, -1, -1, -1))
         feats.append(proto_out)
         cat_feat = torch.cat(feats, dim=2).flatten(0, 1)
+        del feats, proto_out
         f_flat = f_chunk.flatten(0, 1)
         f_updated = f_flat + self.gamma * self.fuse_proj(cat_feat)
+        del cat_feat
         if self.multiscale_refine:
             s8 = self.ms_down8(f_updated)
             s16 = self.ms_down16(s8)
@@ -466,8 +467,13 @@ class StreamFocusNet(nn.Module):
         return (probs * x.float()).sum(dim=1, keepdim=True), probs.argmax(dim=1)
 
     @torch.inference_mode()
-    def stream_logits(self, x: torch.Tensor, chunk_size: int = 8) -> torch.Tensor:
-        """Score a stack by chunks, returning FP32 logits on the input device."""
+    def stream_logits(self, x: torch.Tensor, chunk_size: int = 8, *,
+                      out: torch.Tensor | None = None) -> torch.Tensor:
+        """Score a stack into a matching FP32 tensor on the input device.
+
+        The summary passes read the entire input before scoring. A caller may
+        pass ``out=x`` for FP32 input so each scored chunk can reuse its storage.
+        """
         B, N, H, W = x.shape
         parameter = self.enc1[0].weight
         device = parameter.device
@@ -498,7 +504,8 @@ class StreamFocusNet(nn.Module):
                 del half_state
             del state
 
-        logits_out = torch.empty((B, N, H, W), device=x.device, dtype=torch.float32)
+        if out is None:
+            out = torch.empty((B, N, H, W), device=x.device, dtype=torch.float32)
         for s in range(0, N, chunk_size):
             xc = x[:, s:s + chunk_size].to(device=device, dtype=dtype)
             if self.skip_mode == 'competed':
@@ -508,9 +515,9 @@ class StreamFocusNet(nn.Module):
                 e1_arg, e2, f4 = self.encode_chunk(xc)
             for r_idx, layer_blk in enumerate(self.cross_layers):
                 f4 = layer_blk.apply_chunk(f4, summaries[r_idx])
-            logits_out[:, s:s + chunk_size].copy_(self.decode_chunk(f4, e2, e1_arg, half_summary))
+            out[:, s:s + chunk_size].copy_(self.decode_chunk(f4, e2, e1_arg, half_summary))
             del xc, f4, e1_arg, e2
-        return logits_out
+        return out
 
     @torch.inference_mode()
     def stream_fuse(

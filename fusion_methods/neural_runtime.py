@@ -577,7 +577,7 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
             # pixel and input layer, excluding the already allocated input.
             return n * pixels * 640 + (4 << 20)
         if kind == 'TORCH_CUDA':
-            # The shared input and independent logits are host arrays.
+            # Budget the shared stack buffer and room for host transfer scratch.
             return n * pixels * 8 + (4 << 20)
         if kind == 'TORCH_MPS':
             return (v4_torch_workspace_bytes(n, hp, wp, mixed_precision=False)

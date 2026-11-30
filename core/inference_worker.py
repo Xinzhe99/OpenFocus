@@ -66,11 +66,13 @@ def _load_torch_model(digest, device, *, bounded_workspace=False):
         dtype = torch.float16 if mixed_precision else torch.float32
         model = model.to(device=device, dtype=dtype).eval()
 
-        def _predict_v4(x):
+        def _predict_v4(x, *, out=None):
             with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=mixed_precision):
                 if x.shape[1] > V4_TORCH_CHUNK_SIZE:
-                    return model.stream_logits(x, chunk_size=V4_TORCH_CHUNK_SIZE)
+                    return model.stream_logits(x, chunk_size=V4_TORCH_CHUNK_SIZE, out=out)
                 logits = model.forward_logits(x.to(device=device, dtype=dtype))
+                if out is not None:
+                    return out.copy_(logits)
                 return logits.to(device=x.device, dtype=torch.float32)
 
         _predict_v4.host_io = mixed_precision
@@ -235,17 +237,24 @@ class InferenceWorker:
         # numpy.ndarray (unlike frombuffer) doesn't hold an exported memoryview.
         # The mmap remains open until the synchronous D2H copy has completed.
         shared = self.torch.from_numpy(self.numpy.ndarray(shape, self.numpy.float32, buffer=region))
-        x = shared if getattr(predict, 'host_io', False) else shared.to(self.torch_device)
-        y = predict(x)
+        if getattr(predict, 'host_io', False):
+            # The client keeps its original input. This private mapping can be
+            # overwritten because the client reads it only after a successful reply.
+            x = shared
+            y = predict(x, out=shared)
+        else:
+            x = shared.to(self.torch_device)
+            y = predict(x)
         self._validate_logits(y, x.device, shape)
-        shared.copy_(y, non_blocking=False)
+        if y is not shared:
+            shared.copy_(y, non_blocking=False)
 
     def _validate_logits(self, y, device, shape):
         if y.device != device or y.dtype != self.torch.float32 or tuple(y.shape) != shape:
             raise ValueError(f'Expected float32 logits on {device} with the input shape; '
                              f'got {y.dtype} on {y.device} with shape {tuple(y.shape)}')
         # The reductions propagate NaN and cover both signs of infinity without
-        # allocating a tensor-sized mask. Leave the shared input intact on failure.
+        # allocating a tensor-sized mask.
         low, high = self.torch.aminmax(y)
         if not (math.isfinite(low.item()) and math.isfinite(high.item())):
             raise ValueError('GPU inference returned non-finite logits')
