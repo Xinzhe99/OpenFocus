@@ -230,11 +230,12 @@ class FusionDetails:
     input_size: Tuple[int, int]  # width, height before model padding or output cropping
     parameters: tuple
     options: tuple
-    tile_grid: Optional[Tuple[int, int, int]] = None  # block size, configured overlap, passes
+    tile_grid: Optional[Tuple[int, int, int]] = None  # planned block, grid overlap, passes
     defect_repair: Optional[DefectRepairReport] = None
     device: Optional[str] = None
     cpu_fallback: bool = False
     fallback_reasons: Tuple[str, ...] = ()
+    tile_request: Optional[Tuple[int, int]] = None  # configured block limit and overlap
 
 
 @dataclass(frozen=True)

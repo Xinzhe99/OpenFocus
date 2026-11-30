@@ -1387,6 +1387,7 @@ ZH = {
     "output_fusion_whole": "处理方式：整幅融合输入（{width} × {height} 像素）",
     "output_fusion_tiled": "处理方式：空间分块（输入 {width} × {height} 像素）",
     "output_fusion_grid": "块大小：{block} × {block} 像素 · 网格重叠设定：{overlap} 像素 · 处理块次：{count}",
+    "output_fusion_tile_request": "设定块大小上限：{block} 像素 · 设定重叠：{overlap} 像素",
     "output_fusion_parameters": "参数：{}",
     "output_fusion_exposure": "曝光匹配",
     "output_fusion_base": "亮度校正",

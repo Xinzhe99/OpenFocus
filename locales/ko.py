@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "처리 방식: 전체 입력 ({width} × {height} px)",
     "output_fusion_tiled": "처리 방식: 공간 타일 (입력 {width} × {height} px)",
     "output_fusion_grid": "블록: {block} × {block} px · 그리드 겹침 설정: {overlap} px · 타일 처리 횟수: {count}",
+    "output_fusion_tile_request": "설정한 블록 크기 상한: {block} px · 설정한 겹침: {overlap} px",
     "output_fusion_parameters": "매개변수: {}",
     "output_fusion_exposure": "노출 맞춤",
     "output_fusion_base": "밝기 보정",

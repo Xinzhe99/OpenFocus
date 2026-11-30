@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "Verwerking: volledige invoer ({width} × {height} px)",
     "output_fusion_tiled": "Verwerking: in tegels (invoer {width} × {height} px)",
     "output_fusion_grid": "Blok: {block} × {block} px · Ingestelde overlap: {overlap} px · Tegelbewerkingen: {count}",
+    "output_fusion_tile_request": "Ingestelde maximale blokgrootte: {block} px · Aangevraagde overlap: {overlap} px",
     "output_fusion_parameters": "Parameters: {}",
     "output_fusion_exposure": "Belichtingsafstemming",
     "output_fusion_base": "Helderheidscorrectie",

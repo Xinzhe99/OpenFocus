@@ -667,7 +667,7 @@ L’elaborazione a tasselli è attiva per impostazione predefinita. Il messaggio
 Accesso: **Impostazioni → Impostazioni avanzate → Fusione**:
 
 - **Dimensione blocco tassello**: dimensione di ogni tassello di elaborazione (1024 px predefiniti)
-- **Sovrapposizione tasselli**: sovrapposizione tra tasselli per una miscelazione senza cuciture (256 px predefiniti)
+- **Sovrapposizione tasselli**: sovrapposizione tra tasselli per una miscelazione senza cuciture (128 px predefiniti)
 - **Soglia tasselli**: dimensione immagine oltre la quale si usano i tasselli (2048 px predefiniti)
 
 Limiti in pixel

@@ -669,7 +669,7 @@ Le tuilage est activé par défaut. Le message sous les champs décrit le traite
 Accès : **Paramètres → Paramètres avancés → Fusion** :
 
 - **Taille de bloc de tuile** : taille de chaque tuile de traitement (1024 px par défaut)
-- **Chevauchement des tuiles** : chevauchement entre tuiles pour un mélange sans couture (256 px par défaut)
+- **Chevauchement des tuiles** : chevauchement entre tuiles pour un mélange sans couture (128 px par défaut)
 - **Seuil de tuilage** : taille d'image au-delà de laquelle les tuiles sont utilisées (2048 px par défaut)
 
 Limites en pixels

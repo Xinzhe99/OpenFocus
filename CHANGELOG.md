@@ -103,6 +103,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Size StackMFF V4 tiles using separate CPU inference RAM and Windows DirectML
   device memory estimates. Tile even below the size threshold when the current
   budget requires it, and replan smaller tiles if CPU memory drops during a run.
+- Show the configured block limit and overlap alongside the grid actually used
+  when the fusion planner adjusts the tile dimensions.
 - Stop a render from failing with `partially initialized module
   'fusion_methods._openfocus_execution' has no attribute '_current'`. A worker
   could size a band job while another thread was still importing that module

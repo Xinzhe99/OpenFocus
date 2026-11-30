@@ -667,7 +667,7 @@ El procesamiento por mosaicos está activado por defecto. El estado bajo los cam
 Accede en **Ajustes → Ajustes avanzados → Fusión**:
 
 - **Tamaño de bloque de mosaico**: tamaño de cada bloque de procesamiento (1024 px por defecto)
-- **Solape de mosaico**: solape entre mosaicos para una mezcla sin costuras (256 px por defecto)
+- **Solape de mosaico**: solape entre mosaicos para una mezcla sin costuras (128 px por defecto)
 - **Umbral de mosaico**: tamaño de imagen a partir del cual se usan mosaicos (2048 px por defecto)
 
 Límites en píxeles

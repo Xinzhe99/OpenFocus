@@ -706,7 +706,7 @@ Die Kachelverarbeitung ist standardmäßig aktiv. Der Status unter den Feldern b
 Zugriff über **Einstellungen → Erweiterte Einstellungen… → Fusion**:
 
 - **Kachelgröße (px)**: Größe jeder Verarbeitungskachel (Standard: 1024 px)
-- **Kachelüberlappung (px)**: Überlappung zwischen Kacheln für nahtloses Zusammensetzen (Standard: 256 px)
+- **Kachelüberlappung (px)**: Überlappung zwischen Kacheln für nahtloses Zusammensetzen (Standard: 128 px)
 - **Kacheln ab (px)**: Bildgröße, ab der Kacheln verwendet werden (Standard: 2048 px)
 
 Grenzen in Pixeln

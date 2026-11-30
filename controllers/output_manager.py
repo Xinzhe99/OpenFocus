@@ -304,6 +304,10 @@ def _fusion_tooltip_lines(record):
             block, overlap, count = details.tile_grid
             lines.append(trans.t('output_fusion_tiled').format(width=width, height=height))
             lines.append(trans.t('output_fusion_grid').format(block=block, overlap=overlap, count=count))
+            request = details.tile_request
+            if request is not None and request != (block, overlap):
+                lines.append(trans.t('output_fusion_tile_request').format(
+                    block=request[0], overlap=request[1]))
         method = details.algorithm
         params, options = dict(details.parameters), dict(details.options)
     else:

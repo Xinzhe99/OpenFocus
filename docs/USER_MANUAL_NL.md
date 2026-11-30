@@ -706,7 +706,7 @@ Tegelverwerking staat standaard aan. De status onder de velden beschrijft hoe de
 Toegang via **Instellingen → Geavanceerde instellingen… → Fusie**:
 
 - **Tegelgrootte (px)**: grootte van elke verwerkingstegel (standaard: 1024 px)
-- **Tegeloverlap (px)**: overlap tussen tegels voor naadloze samenvoeging (standaard: 256 px)
+- **Tegeloverlap (px)**: overlap tussen tegels voor naadloze samenvoeging (standaard: 128 px)
 - **Tegels boven (px)**: beeldgrootte waarboven tegels worden gebruikt (standaard: 2048 px)
 
 Grenzen in pixels

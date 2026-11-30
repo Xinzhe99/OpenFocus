@@ -1365,6 +1365,7 @@ PACK = {
     "output_fusion_whole": "Обработка: вся входная область ({width} × {height} пкс)",
     "output_fusion_tiled": "Обработка: по блокам (вход {width} × {height} пкс)",
     "output_fusion_grid": "Блок: {block} × {block} пкс · Заданное перекрытие: {overlap} пкс · Проходы: {count}",
+    "output_fusion_tile_request": "Заданный предел блока: {block} пкс · Запрошенное перекрытие: {overlap} пкс",
     "output_fusion_parameters": "Параметры: {}",
     "output_fusion_exposure": "Согласование экспозиции",
     "output_fusion_base": "Коррекция яркости",
