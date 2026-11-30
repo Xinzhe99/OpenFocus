@@ -10,6 +10,68 @@ LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "
 
 # Summaries of the shipped CHANGELOG section, not installation boilerplate.
 RELEASE_NOTES = {
+    "2.1.1": {
+        "en": """- Choose an exposure reference from your source frames, balance exposure per RGB channel, repair persistent hot and dead pixels, and paint per-frame fusion exclusion masks.
+- Fuse Z stacks from OME-TIFF series, channels, and time points. Stitch calibrated microscope scans into TIFF or BigTIFF and keep physical spacing and origin.
+- Export depth as color PNG or 32-bit float TIFF, measure calibrated line profiles and step heights, and save retouch projects with their undo and redo history.
+- Review possible duplicate frames, large shifts, and missing numbered focus steps in Watch Folder Monitor. Use monitor color profiles in desktop previews and send developed images from darktable through the CLI.
+- Faster TIFF decoding and OpenCL alignment warps reduce preparation time. The desktop reuses a warmed StackMFF V4 CUDA worker on supported systems. The website and manuals are available in all 12 desktop languages.""",
+        "zh": """- 从源图中选择曝光参考，按 RGB 通道平衡曝光，自动修复持续出现的热像素和坏点，并为单帧绘制融合排除蒙版。
+- 按系列、通道和时间点融合 OME-TIFF 的 Z 堆栈。将经过校准的显微扫描拼接为 TIFF 或 BigTIFF，保留物理间距和原点。
+- 将深度导出为彩色 PNG 或 32 位浮点 TIFF，测量经校准的线剖面和台阶高度，并保存带撤销和重做历史的修饰工程。
+- 在监控文件夹中查看疑似重复帧、较大位移和编号缺失的焦点步。桌面预览使用显示器色彩配置，CLI 支持处理从 darktable 导出的显影图像。
+- TIFF 解码和 OpenCL 配准变换提速。支持 CUDA 的桌面环境可复用已预热的 StackMFF V4 工作进程。官网和手册覆盖桌面版的全部 12 种语言。""",
+        "ja": """- ソースフレームから露出の基準を選び、RGB チャンネルごとに露出を調整できます。常時現れるホットピクセルやデッドピクセルを補正し、フレームごとに合成除外マスクを描画できます。
+- OME-TIFF のシリーズ、チャンネル、時点ごとに Z スタックを合成できます。校正済みの顕微鏡スキャンを、物理間隔と原点を保持した TIFF または BigTIFF に結合できます。
+- 深度をカラー PNG または 32 ビット浮動小数点 TIFF に書き出し、校正済みの線プロファイルや段差を測定できます。レタッチプロジェクトには取り消しとやり直しの履歴も保存されます。
+- フォルダー監視で、重複の疑いがあるフレーム、大きなずれ、連番の欠落を確認できます。デスクトップのプレビューにモニターのカラープロファイルを使用し、darktable で現像した画像を CLI で処理できます。
+- TIFF のデコードと OpenCL による位置合わせの変換が高速になりました。対応環境では起動済みの StackMFF V4 CUDA ワーカーを再利用します。ウェブサイトとマニュアルはデスクトップ版の全 12 言語に対応します。""",
+        "es": """- Elige un fotograma de referencia, equilibra la exposición por canal RGB, corrige píxeles calientes y muertos persistentes y pinta máscaras de exclusión de fusión por fotograma.
+- Fusiona pilas Z de OME-TIFF por serie, canal e instante. Une escaneos de microscopio calibrados en archivos TIFF o BigTIFF conservando el espaciado físico y el origen.
+- Exporta profundidad como PNG en color o TIFF de coma flotante de 32 bits, mide perfiles de línea y alturas de escalón calibrados y guarda proyectos de retoque con su historial de deshacer y rehacer.
+- Revisa posibles duplicados, desplazamientos grandes y saltos de numeración de enfoque en la vigilancia de carpetas. Las vistas previas usan el perfil del monitor y la CLI procesa imágenes reveladas en darktable.
+- Se aceleran la decodificación TIFF y las transformaciones de alineación con OpenCL. En equipos compatibles, la aplicación reutiliza el proceso CUDA de StackMFF V4 ya inicializado. El sitio web y los manuales están disponibles en los 12 idiomas de la aplicación.""",
+        "de": """- Wählen Sie ein Quellbild als Belichtungsreferenz, gleichen Sie RGB-Kanäle einzeln ab, korrigieren Sie dauerhaft helle und ausgefallene Pixel und zeichnen Sie Ausschlussmasken pro Bild.
+- Fusionieren Sie Z-Stapel aus OME-TIFF nach Serie, Kanal und Zeitpunkt. Setzen Sie kalibrierte Mikroskopscans als TIFF oder BigTIFF mit physischem Abstand und Ursprung zusammen.
+- Exportieren Sie Tiefendaten als Farb-PNG oder 32-Bit-Gleitkomma-TIFF, messen Sie kalibrierte Linienprofile und Stufenhöhen und speichern Sie Retuscheprojekte mit dem Verlauf für Rückgängig und Wiederholen.
+- Prüfen Sie in der Ordnerüberwachung mögliche Duplikate, große Verschiebungen und Lücken in nummerierten Fokusschritten. Vorschauen verwenden das Monitorprofil und die CLI verarbeitet in darktable entwickelte Bilder.
+- TIFF-Dekodierung und OpenCL-Transformationen für die Ausrichtung sind schneller. Auf unterstützten Systemen verwendet die Desktop-App den bereits initialisierten StackMFF-V4-CUDA-Prozess erneut. Website und Handbücher stehen in allen 12 Desktop-Sprachen bereit.""",
+        "fr": """- Choisissez une image de référence, équilibrez l’exposition par canal RVB, corrigez les pixels chauds et morts persistants et peignez des masques d’exclusion de fusion par image.
+- Fusionnez les piles Z OME-TIFF par série, canal et instant. Assemblez les acquisitions microscopiques calibrées en TIFF ou BigTIFF en conservant l’espacement physique et l’origine.
+- Exportez la profondeur en PNG couleur ou en TIFF flottant 32 bits, mesurez des profils linéaires et des hauteurs de marche calibrés et enregistrez les projets de retouche avec leur historique d’annulation et de rétablissement.
+- Repérez les doublons possibles, les grands décalages et les pas de mise au point numérotés manquants dans le moniteur de dossiers. Les aperçus utilisent le profil de l’écran et la CLI traite les images développées dans darktable.
+- Le décodage TIFF et les transformations d’alignement OpenCL sont plus rapides. Sur les systèmes compatibles, l’application réutilise le processus CUDA de StackMFF V4 déjà initialisé. Le site et les manuels couvrent les 12 langues de l’application.""",
+        "ru": """- Выбирайте исходный кадр для сопоставления экспозиции, балансируйте каналы RGB, исправляйте устойчивые горячие и битые пиксели и рисуйте маски исключения для отдельных кадров.
+- Объединяйте Z-стеки OME-TIFF по сериям, каналам и моментам съёмки. Сшивайте калиброванные микроскопические сканы в TIFF или BigTIFF с сохранением физических интервалов и начала координат.
+- Экспортируйте глубину в цветной PNG или 32-битный TIFF с плавающей точкой, измеряйте калиброванные линейные профили и высоты ступеней и сохраняйте проекты ретуши с историей отмены и повтора.
+- Проверяйте возможные дубликаты, большие смещения и пропущенные номера шагов фокусировки в отслеживаемых папках. Предпросмотр учитывает профиль монитора, а CLI обрабатывает изображения, проявленные в darktable.
+- Ускорены декодирование TIFF и преобразования выравнивания на OpenCL. На поддерживаемых системах приложение повторно использует запущенный процесс StackMFF V4 CUDA. Сайт и руководства доступны на всех 12 языках приложения.""",
+        "ko": """- 원본 프레임에서 노출 기준을 선택하고 RGB 채널별로 노출을 맞추며, 지속적으로 나타나는 핫 픽셀과 데드 픽셀을 보정하고 프레임별 융합 제외 마스크를 칠할 수 있습니다.
+- OME-TIFF의 시리즈, 채널, 시간대별 Z 스택을 융합할 수 있습니다. 보정된 현미경 스캔을 물리적 간격과 원점을 유지한 TIFF 또는 BigTIFF로 이어 붙일 수 있습니다.
+- 깊이를 컬러 PNG 또는 32비트 부동소수점 TIFF로 내보내고 보정된 선 프로파일과 단차 높이를 측정할 수 있습니다. 리터치 프로젝트에 실행 취소 및 다시 실행 기록도 저장됩니다.
+- 폴더 감시에서 중복 의심 프레임, 큰 위치 차이, 누락된 초점 단계 번호를 확인할 수 있습니다. 미리보기에 모니터 색상 프로필을 적용하고, darktable에서 현상한 이미지를 CLI로 처리할 수 있습니다.
+- TIFF 디코딩과 OpenCL 정합 변환이 빨라졌습니다. 지원 환경에서는 초기화된 StackMFF V4 CUDA 작업 프로세스를 재사용합니다. 웹사이트와 설명서는 데스크톱의 12개 언어를 모두 지원합니다.""",
+        "pt": """- Escolha um quadro de referência, equilibre a exposição por canal RGB, corrija pixels quentes e mortos persistentes e pinte máscaras de exclusão de fusão por quadro.
+- Combine pilhas Z do OME-TIFF por série, canal e instante. Monte digitalizações calibradas de microscópio em TIFF ou BigTIFF, preservando o espaçamento físico e a origem.
+- Exporte profundidade como PNG colorido ou TIFF de ponto flutuante de 32 bits, meça perfis de linha e alturas de degrau calibrados e salve projetos de retoque com histórico de desfazer e refazer.
+- Revise possíveis duplicatas, deslocamentos grandes e números de etapas de foco ausentes nas pastas monitoradas. As prévias usam o perfil do monitor e a CLI processa imagens reveladas no darktable.
+- A decodificação TIFF e as transformações de alinhamento com OpenCL estão mais rápidas. Em sistemas compatíveis, o aplicativo reutiliza o processo CUDA do StackMFF V4 já inicializado. O site e os manuais estão disponíveis nos 12 idiomas do aplicativo.""",
+        "it": """- Scegli un fotogramma di riferimento, bilancia l’esposizione per canale RGB, correggi pixel caldi e morti persistenti e dipingi maschere di esclusione dalla fusione per singoli fotogrammi.
+- Fondi pile Z OME-TIFF per serie, canale e istante. Unisci scansioni al microscopio calibrate in TIFF o BigTIFF conservando la spaziatura fisica e l’origine.
+- Esporta la profondità come PNG a colori o TIFF a virgola mobile a 32 bit, misura profili lineari e altezze di gradino calibrati e salva i progetti di ritocco con la cronologia di annullamento e ripristino.
+- Verifica possibili duplicati, spostamenti ampi e salti nella numerazione dei passi di messa a fuoco nelle cartelle monitorate. Le anteprime usano il profilo del monitor e la CLI elabora le immagini sviluppate in darktable.
+- La decodifica TIFF e le trasformazioni di allineamento OpenCL sono più rapide. Sui sistemi supportati l’app riutilizza il processo CUDA di StackMFF V4 già inizializzato. Il sito e i manuali sono disponibili in tutte le 12 lingue dell’app.""",
+        "nl": """- Kies een bronbeeld als belichtingsreferentie, balanceer belichting per RGB-kanaal, herstel aanhoudende hete en dode pixels en schilder per beeld een masker om gebieden van fusie uit te sluiten.
+- Fuseer OME-TIFF Z-stapels per serie, kanaal en tijdstip. Voeg gekalibreerde microscoopscans samen tot TIFF of BigTIFF met behoud van fysieke afstanden en oorsprong.
+- Exporteer diepte als kleuren-PNG of 32-bits floatingpoint-TIFF, meet gekalibreerde lijnprofielen en staphoogtes en sla retoucheerprojecten op met hun geschiedenis voor ongedaan maken en opnieuw uitvoeren.
+- Bekijk mogelijke duplicaten, grote verschuivingen en ontbrekende focusstapnummers in bewaakte mappen. Voorbeelden gebruiken het monitorprofiel en de CLI verwerkt beelden die met darktable zijn ontwikkeld.
+- TIFF-decodering en OpenCL-transformaties voor uitlijning zijn sneller. Op ondersteunde systemen hergebruikt de app het opgewarmde StackMFF V4 CUDA-proces. Website en handleidingen zijn in alle 12 desktoptalen beschikbaar.""",
+        "pl": """- Wybierz klatkę odniesienia dla ekspozycji, wyrównuj ekspozycję w poszczególnych kanałach RGB, koryguj stale występujące gorące i martwe piksele oraz maluj maski wykluczające dla poszczególnych klatek.
+- Scalaj stosy Z OME-TIFF według serii, kanału i chwili rejestracji. Łącz skalibrowane skany mikroskopowe w TIFF lub BigTIFF z zachowaniem fizycznych odstępów i początku układu współrzędnych.
+- Eksportuj głębię jako kolorowy PNG lub 32-bitowy zmiennoprzecinkowy TIFF, mierz skalibrowane profile liniowe i wysokości stopni oraz zapisuj projekty retuszu z historią cofania i ponawiania operacji.
+- Sprawdzaj możliwe duplikaty, duże przesunięcia i brakujące numery kroków ostrości w obserwowanych folderach. Podgląd uwzględnia profil monitora, a CLI przetwarza obrazy wywołane w darktable.
+- Przyspieszono dekodowanie TIFF i przekształcenia wyrównujące OpenCL. Na obsługiwanych systemach aplikacja ponownie wykorzystuje zainicjowany proces CUDA StackMFF V4. Witryna i podręczniki są dostępne we wszystkich 12 językach aplikacji.""",
+    },
     "2.1.0": {
         "en": """- Major speed and scalability upgrades across OpenFocus A, B, and C, ECC and OpenFocusAlign registration, GFG-FGF, and DCT/DTCWT, with DCT, DTCWT, Guided Filter, and GFG-FGF now graduated as standard fusion methods alongside OpenFocus A/B/C.
 - Desktop ECC can use larger scale changes when the match is reliable and keeps all frames when it falls back. Camera previews load faster for Olympus ORF and Canon CR3. Auto Background preserves soft foreground details.

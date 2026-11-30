@@ -5,6 +5,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-11-30
+
 ### Added
 - Browse the OpenFocus website in all 12 desktop languages, with localized
   home and contributor pages, matching user manuals, and a language menu that
