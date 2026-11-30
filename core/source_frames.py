@@ -113,6 +113,7 @@ SOURCE_CACHE = FrameCache()
 PREVIEW_CACHE = FrameCache(64 * 1024 * 1024)
 _retain_decoded_sources = ContextVar('retain_decoded_sources', default=True)
 _area_resizer = ContextVar('source_area_resizer', default=None)
+_tiff_workers = ContextVar('source_tiff_workers', default=None)
 _resolution_observer = None
 
 
@@ -136,6 +137,16 @@ def source_area_resizer(backend):
         yield
     finally:
         _area_resizer.reset(token)
+
+
+@contextmanager
+def source_tiff_workers(maxworkers):
+    """Limit TIFF strip decoding within a job's frame-resolution scope."""
+    token = _tiff_workers.set(maxworkers)
+    try:
+        yield
+    finally:
+        _tiff_workers.reset(token)
 
 
 @contextmanager
@@ -1082,10 +1093,8 @@ class SourceFrame:
                     scaled_at_decode = 0 < self.scale <= 1
                 else:
                     from core.image_loader import decode_tiff_page
-                    if self.ndim == 2:
-                        image = decode_tiff_page(self.path, self.page, preserve_grayscale=True)
-                    else:
-                        image = decode_tiff_page(self.path, self.page)
+                    image = decode_tiff_page(self.path, self.page, preserve_grayscale=self.ndim == 2,
+                                             maxworkers=_tiff_workers.get())
             else:
                 from core.image_loader import is_raw_source
                 if is_raw_source(self.path):

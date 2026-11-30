@@ -47,6 +47,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reduce preprocessing time and memory for RGB exposure balancing. Accumulate
   channel means without converting full row strips to float32, and normalize
   directly into the destination frame.
+- Prepare aligned source frames for Auto Background in parallel when the RAM
+  budget covers the extra decodes. CLI and Retouch apply the rendering resource
+  mode and thread limit to preparation, TIFF strip decoding and native edge cleaning.
+- Measure background spill and edge occlusion with one set of distance labels
+  per analysis, preserving the original pixel order within each band.
+- Reduce 16-bit aligned frames directly to quarter size during Auto Background
+  edge cleaning with the native area-reduction kernel when available.
 - Check only surviving candidate neighborhoods once automatic defect detection
   finds sparse sites. Share those coordinates across frames and repair them in
   batches before alignment.
@@ -64,6 +71,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   per frame. Outputs are unchanged pixel for pixel, and the render report names
   the device that ran OpenFocusAlign's warps. Without an admitted OpenCL device,
   a row-mode fusion job lends its idle workers to the warp, as it does for ECC.
+- Warp 16-bit RGB frames with Lanczos4 about twice as fast on x86-64 CPUs
+  with AVX2, as in OpenFocus B frame preparation. The native warp produces the
+  same bytes as OpenCV, checks that against OpenCV once per run, and leaves
+  every other case to OpenCV.
 - Decode TIFF pages stored as many LZW, Deflate, ZSTD or PackBits strips in
   parallel runs of strips instead of one pool task per strip. Strips stored
   back to back are read one run at a time inside those tasks, and in the host

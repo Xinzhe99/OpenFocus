@@ -13,10 +13,12 @@
 #include <vector>
 
 #include "alignment_kernels.hpp"
+#include "lanczos_warp.hpp"
 #include "ecc_solver.hpp"
 #include "openfocus_ab.hpp"
 #include "openfocus_c.hpp"
 #include "openfocus_pipeline.hpp"
+#include "background_area.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
 
@@ -753,6 +755,24 @@ void of_align_warp_int_rows_py(ConstAnyCpuArray image, AnyCpuArray out,
     openfocus::of_align_warp_int_rows_cpp(iv, ov, dx, dy, y_start, y_stop, bgr_rev);
 }
 
+void of_lanczos4_warp_u16_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
+                                  ConstAnyCpuArray minv, ConstAnyCpuArray wtab,
+                                  int64_t row_start, int64_t row_stop, bool allow_simd) {
+    if (minv.dtype() != nb::dtype<double>() || minv.size() != 9 || minv.ndim() != 1 || minv.stride(0) != 1) {
+        throw std::invalid_argument("lanczos4 warp: minv must be 9 contiguous float64 values");
+    }
+    if (wtab.dtype() != nb::dtype<float>() || wtab.ndim() != 2 || wtab.shape(0) != 1024 || wtab.shape(1) != 64
+            || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
+        throw std::invalid_argument("lanczos4 warp: wtab must be a contiguous 1024x64 float32 table");
+    }
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    const auto* m = static_cast<const double*>(minv.data());
+    const auto* w = static_cast<const float*>(wtab.data());
+    nb::gil_scoped_release release;
+    openfocus::of_lanczos4_warp_u16_rows_cpp(sv, dv, m, w, row_start, row_stop, allow_simd);
+}
+
 void of_align_warp_alignment_int_rows_py(
     ConstAnyCpuArray image, AnyCpuArray out,
     float tx, float ty, float cx, float cy,
@@ -952,10 +972,34 @@ void of_bgr_to_rgb_py(
     openfocus::of_bgr_to_rgb_cpp(sv, dv, num_threads);
 }
 
+void background_area4_py(
+    nb::ndarray<const uint16_t, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> image,
+    nb::ndarray<const bool, nb::ndim<2>, nb::c_contig, nb::device::cpu> mask,
+    nb::ndarray<const float, nb::shape<3>, nb::c_contig, nb::device::cpu> gains,
+    nb::ndarray<float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> small,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> coverage,
+    int threads
+) {
+    const size_t height = image.shape(0), width = image.shape(1);
+    if (height < 16 || width < 16 || small.shape(0) != height / 4 || small.shape(1) != width / 4
+        || mask.is_valid() != coverage.is_valid()
+        || (mask.is_valid() && (mask.shape(0) != height || mask.shape(1) != width
+                               || coverage.shape(0) != height / 4 || coverage.shape(1) != width / 4))) {
+        throw std::invalid_argument("Invalid Auto Background area reduction shape");
+    }
+    nb::gil_scoped_release release;
+    openfocus::background_area4(image.data(), mask.is_valid() ? mask.data() : nullptr, gains.data(),
+                                height, width, small.data(), coverage.is_valid() ? coverage.data() : nullptr,
+                                threads);
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
     m.def("compiler_info", &compiler_info);
+    m.def("background_area4", &background_area4_py, nb::arg("image").noconvert(),
+          nb::arg("mask").none().noconvert(), nb::arg("gains").noconvert(),
+          nb::arg("small").noconvert(), nb::arg("coverage").none().noconvert(), nb::arg("threads"));
     m.def("simd_info", &openfocus::simd::simd_info);
     m.def("set_force_scalar", &openfocus::simd::set_force_scalar, nb::arg("force"));
     m.def(
@@ -1111,6 +1155,7 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_align_fast_downsize_u16_rows", &of_align_fast_downsize_u16_rows_py);
     m.def("of_align_warp_int_rows", &of_align_warp_int_rows_py);
     m.def("of_align_warp_alignment_int_rows", &of_align_warp_alignment_int_rows_py);
+    m.def("of_lanczos4_warp_u16_rows", &of_lanczos4_warp_u16_rows_py);
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);
