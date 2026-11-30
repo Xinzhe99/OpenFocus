@@ -61,15 +61,14 @@ def _estimate_registration_ram(frames, height, width, alignment, preview, source
         return sum(policy.registration_working_set(height, width, worker))
     if alignment == 'ecc':
         from constants import ECC_DOWNSCALE_WIDTH
-        from core.registration import _ecc_resize_geometry, _ecc_solve_bytes, _ecc_width, _plan_jpeg_ecc
+        from core.registration import _ecc_resize_geometry, _ecc_solve_bytes, _plan_jpeg_ecc
 
-        ecc_w = _ecc_width(frames[0].shape, ECC_DOWNSCALE_WIDTH)
         max_pixels = prepare_bytes = 0
         for frame in frames:
-            h_r, w_r, _ = _ecc_resize_geometry(frame.shape, ecc_w)
+            h_r, w_r, _ = _ecc_resize_geometry(frame.shape, ECC_DOWNSCALE_WIDTH)
             pixels = max(1, h_r) * max(1, w_r)
             max_pixels = max(max_pixels, pixels)
-            jpeg = _plan_jpeg_ecc(frame, ecc_w, metadata_only=True)
+            jpeg = _plan_jpeg_ecc(frame, ECC_DOWNSCALE_WIDTH, metadata_only=True)
             if jpeg is not None:
                 prepare_bytes = max(prepare_bytes, jpeg.workspace_bytes, 2 * pixels + 64 * 1024)
                 continue
