@@ -392,12 +392,15 @@ def setup_menus(window: QMainWindow) -> None:
     render_substacks_action = QAction(trans.t('action_render_substacks'), window)
     render_substacks_action.setProperty('trans_key', 'action_render_substacks')
     render_substacks_action.setToolTip(trans.t('action_render_substacks_hint'))
-    render_substacks_action.setEnabled(False)
     render_substacks_action.triggered.connect(
         lambda: getattr(window, 'show_render_substacks_dialog', lambda *_a, **_k: None)()
     )
     batch_menu.addAction(render_substacks_action)
     window.ui_objs['action_render_substacks'] = render_substacks_action
+    sync_substacks = getattr(window, '_sync_substack_actions', None)
+    if sync_substacks is not None:
+        sync_substacks()
+        batch_menu.aboutToShow.connect(sync_substacks)
 
     batch_menu.addSeparator()
 
@@ -426,7 +429,9 @@ def setup_menus(window: QMainWindow) -> None:
 
     def open_converter():
         from dialogs.batch_converter import BatchConverterDialog
-        BatchConverterDialog(window).exec()
+        dialog = BatchConverterDialog(window)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.exec()
 
     converter_action = QAction(trans.t('converter_title'), window)
     converter_action.setProperty('trans_key', 'converter_title')

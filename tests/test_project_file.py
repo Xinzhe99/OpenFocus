@@ -82,6 +82,29 @@ def _make_stack(folder, n=3):
     return paths
 
 
+def test_project_read_rejects_ordinary_file_over_size_limit(tmp_path, monkeypatch):
+    path = tmp_path / "session.ofproj"
+    path.write_text(json.dumps({"openfocus_project": 4, "sources": ["frame.png"]}), encoding="utf-8")
+    monkeypatch.setattr(project_file, "_PROJECT_JSON_LIMIT", path.stat().st_size - 1)
+    ok, error, state = project_file.validate_project(path, require_sources=False)
+    assert not ok and "byte limit" in error and state == {}
+
+
+def test_project_file_read_polls_cancellation_between_chunks(tmp_path, monkeypatch):
+    from core.registration import RegistrationCancelled
+
+    path = tmp_path / "session.ofproj"
+    path.write_bytes(b"abcdefgh")
+    monkeypatch.setattr(project_file, "_PROJECT_READ_CHUNK", 4)
+    cancelled = False
+    chunks = project_file._project_file_chunks(path, max_bytes=8, memory_factor=1,
+                                              should_cancel=lambda: cancelled)
+    assert next(chunks) == b"abcd"
+    cancelled = True
+    with pytest.raises(RegistrationCancelled):
+        next(chunks)
+
+
 def test_save_records_the_folder_of_every_frame(tmp_path, monkeypatch):
     stack_dir = str(tmp_path / "stack")
     paths = _make_stack(stack_dir)

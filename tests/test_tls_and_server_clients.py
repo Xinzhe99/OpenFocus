@@ -216,42 +216,48 @@ def test_verify_ca_bundle_checks_bundle_and_macos_contents(tmp_path):
     assert verify_ca_bundle(resources) == []
 
 
-def test_proxy_handler_strips_socks_and_preserves_http_proxies(monkeypatch):
-    raw = {
-        "http": "http://127.0.0.1:8080",
-        "https": "socks5h://127.0.0.1:1080",
-        "socks": "socks5://127.0.0.1:1080",
-        "all": "socks://127.0.0.1:1080",
-    }
-    assert tls._sanitized_proxies(raw) == {"http": "http://127.0.0.1:8080"}
-    assert tls._sanitized_proxies({"https": "127.0.0.1:7890"}) == {"https": "127.0.0.1:7890"}
-    for bad in ("socks://127.0.0.1:1080", "socks4://127.0.0.1:1080", "socks5://127.0.0.1:1080", "socks5h://127.0.0.1:1080"):
-        assert tls.proxy_handler({"https": bad}).proxies == {}
+@pytest.mark.parametrize('settings,bypass,proxy', [
+    ({'https': 'http://127.0.0.1:8080'}, False, '127.0.0.1:8080'),
+    ({'https': '127.0.0.1:8080'}, False, '127.0.0.1:8080'),
+    ({'all': 'http://127.0.0.1:8080'}, False, '127.0.0.1:8080'),
+    ({'https': 'http://127.0.0.1:8080', 'all': 'socks5://127.0.0.1:1080'}, False, '127.0.0.1:8080'),
+    ({'https': 'socks5://127.0.0.1:1080'}, True, 'openfocus.top'),
+    ({'https': 'socks5h://127.0.0.1:1080'}, False, None),
+    ({'all': 'socks5://127.0.0.1:1080'}, False, None),
+    ({'socks': '127.0.0.1:1080'}, False, None),
+])
+def test_proxy_handler_routes_or_rejects_without_direct_fallback(monkeypatch, settings, bypass, proxy):
+    connected = []
 
-    seen_handlers = []
+    def connect(self, request):
+        connected.append(request.host)
+        return SimpleNamespace(code=200, msg='OK', info=lambda: {})
 
-    class FakeReply:
-        status = 200
+    monkeypatch.setattr(urllib.request, 'getproxies', lambda: settings)
+    monkeypatch.setattr(urllib.request, 'proxy_bypass', lambda host: bypass)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, 'https_open', connect)
+    opener = urllib.request.build_opener(*tls.https_handlers())
+    request = urllib.request.Request('https://openfocus.top/api/latest')
 
-    class FakeOpener:
-        def open(self, request, timeout=None):
-            return FakeReply()
+    if proxy is None:
+        with pytest.raises(urllib.error.URLError, match='Unsupported proxy'):
+            opener.open(request, timeout=5)
+        assert connected == []
+    else:
+        opener.open(request, timeout=5)
+        assert connected == [proxy]
 
-    def forbidden_urlopen(*_args, **_kwargs):
-        raise AssertionError("raw urlopen must not run when unsupported SOCKS proxy is configured")
 
-    monkeypatch.setattr(tls, "_STDLIB_URLOPEN", forbidden_urlopen)
-    monkeypatch.setattr(tls.urllib.request, "getproxies", lambda: {"https": "socks5://127.0.0.1:1080"})
-    monkeypatch.setattr(
-        tls.urllib.request,
-        "build_opener",
-        lambda *handlers: seen_handlers.extend(handlers) or FakeOpener(),
-    )
+def test_stdlib_open_url_rejects_all_proxy_without_connecting(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError('A rejected proxy route must never open a connection')
 
-    reply = tls.open_url(forbidden_urlopen, urllib.request.Request("https://openfocus.top/api/latest"), timeout=5)
-    assert reply.status == 200
-    assert any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {} for h in seen_handlers)
-    assert any(isinstance(h, urllib.request.HTTPSHandler) for h in seen_handlers)
+    monkeypatch.setattr(tls, '_STDLIB_URLOPEN', forbidden)
+    monkeypatch.setattr(urllib.request, 'getproxies', lambda: {'all': 'socks5://127.0.0.1:1080'})
+    monkeypatch.setattr(urllib.request, 'proxy_bypass', lambda host: False)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, 'https_open', forbidden)
+    with pytest.raises(urllib.error.URLError, match='Unsupported proxy'):
+        tls.open_url(forbidden, urllib.request.Request('https://openfocus.top/api/latest'), timeout=5)
 
 
 @pytest.mark.parametrize("replacement_succeeds", [True, False])

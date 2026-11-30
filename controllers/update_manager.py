@@ -24,7 +24,7 @@ from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 
 from utils import self_update
-from utils.updater import DownloadCancelled, UpdateOffer, is_beta
+from utils.updater import DownloadCancelled, InstallerOffer, UpdateOffer, is_beta
 
 # Download/stage threads that did not stop in time; kept alive instead of
 # being terminated (see BatchManager for the rationale).
@@ -150,7 +150,7 @@ class UpdateManager(QObject):
     manual_download_needed = pyqtSignal()
     # the swap script is running: the window closes and the new build starts
     restart_requested = pyqtSignal()
-    _check_result = pyqtSignal(str, str, str, str, str, str, object, int, object)
+    _check_result = pyqtSignal(str, str, str, str, str, str, object, int, object, object)
 
     def __init__(self, window):
         # Duck-typed hosts (tests bind the update helpers onto a bare widget
@@ -162,9 +162,9 @@ class UpdateManager(QObject):
         self.percent = 0
         self.page_url = ""
         self.zip_url = ""
-        self.setup_url = ""
         self.zip_digest = ""
         self._offer = None
+        self._installer = None
         # Retain language-neutral data, never text frozen to the fetch language.
         self._note_entries = []
         self._notes_tag = ""
@@ -254,6 +254,16 @@ class UpdateManager(QObject):
     def _emit_notes_changed(self) -> None:
         self.notes_changed.emit(self.notes)
 
+    @property
+    def setup_url(self) -> str:
+        return self._installer.url if self._installer else ""
+
+    def installer_for(self, tag: str, url: str) -> InstallerOffer | None:
+        offer = self._installer
+        if offer and offer.tag == self.tag == tag and offer.url == url:
+            return offer
+        return None
+
     def _load_note_cache(self) -> None:
         try:
             from constants import app_display_version
@@ -289,8 +299,12 @@ class UpdateManager(QObject):
                                            current_version=app_display_version(),
                                            full_size=size, full_digest=digest)
                 self._offer = UpdateOffer(tag, zip_url, digest, size, delta)
-            if setup_kind and cached.get("setup_url") == prefix + setup_kind:
-                self.setup_url = cached["setup_url"]
+            setup_url, setup_digest, setup_size = (cached.get(key) for key in
+                                                   ("setup_url", "setup_digest", "setup_size"))
+            if (setup_kind and setup_url == prefix + setup_kind
+                    and isinstance(setup_digest, str) and SHA256_DIGEST_RE.fullmatch(setup_digest)
+                    and type(setup_size) is int and setup_size > 0):
+                self._installer = InstallerOffer(tag, setup_url, setup_digest, setup_size)
         except Exception:
             # Missing/corrupt cached notes must never prevent an offline update.
             pass
@@ -376,8 +390,9 @@ class UpdateManager(QObject):
         self._channel_check_pending = self._check_timer.isActive()
         if not enabled and not self._tag_allowed(self.tag):
             self._idle_timer.stop()
-            self.tag = self.page_url = self.zip_url = self.setup_url = self.zip_digest = ""
+            self.tag = self.page_url = self.zip_url = self.zip_digest = ""
             self._offer = None
+            self._installer = None
             was_running = self.state in (STATE_DOWNLOADING, STATE_STAGING)
             self.cancel_download()
             self._staged_zip = ""
@@ -504,17 +519,17 @@ class UpdateManager(QObject):
 
         generation = self._check_generation
         def done(state, tag, url, zip_url="", setup_url="", zip_digest="",
-                 notes=None, offer=None):
+                 notes=None, offer=None, installer=None):
             self._check_result.emit(state, tag, url, zip_url, setup_url,
-                                    zip_digest, notes, generation, offer)
+                                    zip_digest, notes, generation, offer, installer)
 
         self._checking = True
         updater.check_async(app_display_version(), done, quiet=False,
                             include_beta=self._include_beta, with_offer=True)
 
-    @pyqtSlot(str, str, str, str, str, str, object, int, object)
+    @pyqtSlot(str, str, str, str, str, str, object, int, object, object)
     def _on_check_result(self, state, tag, page_url, zip_url="", setup_url="",
-                         zip_digest="", notes=None, generation=None, offer=None):
+                         zip_digest="", notes=None, generation=None, offer=None, installer=None):
         self._checking = False
         if (getattr(self, "_shutting_down", False)
                 or getattr(self._window, "_shutting_down", False)):
@@ -534,8 +549,9 @@ class UpdateManager(QObject):
         if state != "update":
             if state == "latest":
                 if self.tag:
-                    self.tag = self.page_url = self.zip_url = self.setup_url = self.zip_digest = ""
+                    self.tag = self.page_url = self.zip_url = self.zip_digest = ""
                     self._offer = None
+                    self._installer = None
                     self._note_entries, self._notes_tag = [], ""
                     self._idle_timer.stop()
                     from utils.settings_store import get_settings
@@ -553,7 +569,7 @@ class UpdateManager(QObject):
 
         self.page_url = page_url or self.page_url
         self.zip_url = zip_url
-        self.setup_url = setup_url
+        self._installer = installer if installer and installer.tag == tag and installer.url == setup_url else None
         if self.tag != tag:
             self._staged_zip = ""
         self.tag = tag
@@ -572,7 +588,10 @@ class UpdateManager(QObject):
             settings.setValue(NOTES_CACHE_KEY, json.dumps(
                 {"tag": tag, "releases": self._note_entries,
                  "zip_url": zip_url, "zip_digest": zip_digest,
-                 "setup_url": setup_url, "package_size": offer.size if offer else 0,
+                 "setup_url": self.setup_url,
+                 "setup_digest": self._installer.digest if self._installer else "",
+                 "setup_size": self._installer.size if self._installer else 0,
+                 "package_size": offer.size if offer else 0,
                  "deltas": [{"name": delta.name, "size": delta.size, "digest": delta.digest,
                              "from": delta.base_tag, "platform": delta.platform}] if delta else []},
                 ensure_ascii=False))
@@ -588,7 +607,7 @@ class UpdateManager(QObject):
             self._set_state(STATE_IDLE, self.tag, 0)
             if self._auto and self.can_self_update() and self.zip_url:
                 self._idle_timer.start(IDLE_DELAY_MS)
-        self.check_finished.emit(state, tag, page_url, zip_url, setup_url)
+        self.check_finished.emit(state, tag, page_url, zip_url, self.setup_url)
 
     # --------------------------------------------------------- idle download
 

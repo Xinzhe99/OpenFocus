@@ -168,7 +168,7 @@ _decode_draining = False
 def _admit_source_decode(required, should_cancel=None):
     """Reclaim cached pixels or drain other native decodes under pressure."""
     from core.registration import RegistrationCancelled
-    from core.resource_policy import ResourceLimitError, require_memory
+    from core.resource_policy import ResourceLimitError, probe_memory, require_memory
 
     def check_cancel():
         if should_cancel is not None and should_cancel():
@@ -182,12 +182,12 @@ def _admit_source_decode(required, should_cancel=None):
                 _decode_condition.wait(.05)
                 continue
             try:
-                require_memory(required)
+                require_memory(required, snapshot=probe_memory())
             except ResourceLimitError:
                 # Cache owners are expendable; borrowed images remain valid.
                 SOURCE_CACHE.clear()
                 try:
-                    require_memory(required)
+                    require_memory(required, snapshot=probe_memory())
                 except ResourceLimitError:
                     if not _active_decodes:
                         raise

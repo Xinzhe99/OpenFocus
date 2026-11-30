@@ -659,17 +659,22 @@ def export_cfg(window, target: str = "output", *, record=None) -> Optional[dict]
     return cfg
 
 
-def burn(img: np.ndarray, cfg: Optional[dict], **region) -> np.ndarray:
-    """Apply draw_scale_bar from an export_cfg dict; passthrough on None."""
+def burn(img: np.ndarray, cfg: Optional[dict], *, strict=False, **region) -> np.ndarray:
+    """Apply an export config. Strict exports require a legible bar to fit."""
     if not cfg:
         return img
     if img.ndim == 3 and img.shape[2] == 4:
         raise ValueError("Scale bars on transparent images are unsupported")
-    return draw_scale_bar(
+    info = {} if strict else None
+    drawn = draw_scale_bar(
         img, cfg["px_um"], cfg["position"], cfg["color"],
         font_family=cfg.get("font_family"),
         font_size=cfg.get("font_size", 0.0),
         font_bold=cfg.get("font_bold", False),
         text_align=cfg.get("text_align", "auto"),
         custom_x=cfg.get("custom_x"),
-        custom_y=cfg.get("custom_y"), **region)
+        custom_y=cfg.get("custom_y"), _info=info, **region)
+    if strict and info.get("too_small"):
+        from locales import trans
+        raise ValueError(trans.t("scalebar_too_small"))
+    return drawn

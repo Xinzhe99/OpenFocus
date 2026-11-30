@@ -25,6 +25,31 @@ def window(qapp, monkeypatch, tmp_path):
     qapp.processEvents()
 
 
+@pytest.mark.parametrize('explicit', [False, True])
+def test_stored_legacy_method_migrates_only_without_explicit_preference(qapp, tmp_path, monkeypatch, explicit):
+    from main import OpenFocus
+    from utils import recovery, settings_store
+    from tests.test_control_channel import _destroy_main_window, wait_until
+
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    settings.setValue('ui/first_run_done', True)
+    settings.setValue('fusion/method', 'stackmffv2')
+    if explicit:
+        settings.setValue('ui/legacy_features', False)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    monkeypatch.setattr(recovery, '_base_dir', lambda: str(tmp_path / 'recovery'))
+    instance = OpenFocus()
+    try:
+        assert wait_until(lambda: instance._account_load_job is None)
+        assert instance.legacy_features == (not explicit)
+        assert (instance.combo_fusion.findData('stackmffv2') >= 0) == (not explicit)
+        assert settings.value('ui/legacy_features', type=bool) == (not explicit)
+        if not explicit:
+            assert instance.current_fusion_method() == 'stackmffv2'
+    finally:
+        _destroy_main_window(qapp, instance)
+
+
 def test_experimental_default_toggle_and_stable_fallback(window):
     from dialogs.advanced_settings import AdvancedSettingsDialog
     from core.algorithms import fusion_algorithms, registration_algorithms
@@ -34,11 +59,12 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     assert not w.experimental_features
     assert w.current_fusion_method() == 'openfocus_b'
     assert w.current_alignment_method() == 'ecc'
-    assert {spec.id for spec in fusion_algorithms() if not spec.experimental} == {
+    assert {spec.id for spec in fusion_algorithms() if not spec.experimental and not spec.legacy} == {
         'openfocus_a', 'openfocus_b', 'openfocus_c',
         'guided_filter', 'gfgfgf', 'dct', 'dtcwt'}
-    assert {spec.id for spec in fusion_algorithms() if spec.experimental} == {
-        'stackmffv4', 'stackmff', 'stackmffv2', 'stackmffv3'}
+    assert {spec.id for spec in fusion_algorithms() if spec.experimental} == {'stackmffv4'}
+    assert {spec.id for spec in fusion_algorithms() if spec.legacy} == {
+        'stackmff', 'stackmffv2', 'stackmffv3'}
     for spec in fusion_algorithms():
         index = w.combo_fusion.findData(spec.id)
         if spec.legacy and not w.legacy_features:
@@ -53,7 +79,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     for spec in registration_algorithms():
         item = w.combo_align.model().item(w.combo_align.findData(spec.id))
         assert item.isEnabled() == (spec.id in ('none', 'ecc'))
-    assert not w.ui_objs['mosaic_title'].isEnabled()
+    assert w.ui_objs['mosaic_title'].isEnabled()
     assert all(trans.t('menu_dust_map') not in a.text() for a in w.ui_objs['menu_tools'].actions())
 
     w._stackmff_available = True
@@ -64,7 +90,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     for method in ('guided_filter', 'gfgfgf', 'dct', 'stackmffv4'):
         item = w.combo_fusion.model().item(w.combo_fusion.findData(method))
         assert item.isEnabled()
-    assert not w.ui_objs['mosaic_title'].isEnabled()
+    assert w.ui_objs['mosaic_title'].isEnabled()
     w.set_fusion_method('stackmffv4')
     w.set_alignment_method('openfocus')
     assert w.current_fusion_method() == 'stackmffv4'
@@ -79,7 +105,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     assert w.current_alignment_method() == 'ecc'
     assert w._preferred_alignment_method == 'ecc'
     assert w.btn_render.isEnabled()
-    assert not w.ui_objs['mosaic_title'].isEnabled()
+    assert w.ui_objs['mosaic_title'].isEnabled()
     assert 'menu_dust_map' not in w.ui_objs
     with pytest.raises(ValueError) as error:
         w.set_alignment_method('openfocus')

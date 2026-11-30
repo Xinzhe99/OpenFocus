@@ -8,6 +8,7 @@ Lazy frames record container path, zero-based page, working scale and ordered
 transforms. Legacy pathless arrays are persisted as TIFF files in the adjacent
 ``<project>.sources`` directory and reopened lazily without a second resize.
 """
+import hashlib
 import json
 import os
 import math
@@ -15,6 +16,7 @@ import re
 import tempfile
 import shutil
 import stat
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils.file_modes import apply_default_directory_mode, apply_destination_mode
@@ -28,13 +30,88 @@ from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESH
 PROJECT_SUFFIX = ".ofproj"
 FORMAT_VERSION = 4
 
-def _sensor_mask_digest(path):
-    import hashlib
+_PROJECT_JSON_LIMIT = 64 * 1024 * 1024
+_PROJECT_MASK_LIMIT = 256 * 1024 * 1024
+_PROJECT_READ_CHUNK = 1024 * 1024
+
+
+def _is_reparse_point(info):
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _require_local_reference(path):
+    if os.name != "nt":
+        return
+    from ctypes import windll
+
+    # Reject network shares, mapped network drives and device namespaces
+    # before asking the filesystem for metadata on an indirect reference.
+    path = Path(path)
+    drive = path.drive.removeprefix("\\\\?\\")
+    if (not re.fullmatch(r"[a-zA-Z]:", drive) or any(":" in part for part in path.parts[1:])
+            or windll.kernel32.GetDriveTypeW(drive + "\\") not in (2, 3, 5, 6)):
+        raise ValueError(f"Project reference is not on a local drive: {path}")
+    for parent in reversed(path.parents):
+        if _is_reparse_point(parent.lstat()):
+            raise ValueError(f"Project reference has a redirected parent directory: {path}")
+
+
+def _project_file_chunks(path, *, max_bytes, memory_factor, should_cancel=None, reference=False):
+    from core.resource_policy import require_memory
+
+    _check_project_cancel(should_cancel)
+    if reference:
+        _require_local_reference(path)
+    entry = os.lstat(path)
+    if not stat.S_ISREG(entry.st_mode) or _is_reparse_point(entry):
+        raise ValueError(f"Project input must be a regular file: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    _check_project_cancel(should_cancel)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not os.path.samestat(entry, info):
+            raise ValueError(f"Project input changed before opening: {path}")
+        size = info.st_size
+        if not 0 <= size <= max_bytes:
+            raise ValueError(f"Project input exceeds the {max_bytes}-byte limit: {path}")
+        require_memory(max(size * memory_factor, min(size, _PROJECT_READ_CHUNK) * 2))
+        remaining = size
+        while remaining:
+            _check_project_cancel(should_cancel)
+            chunk = stream.read(min(remaining, _PROJECT_READ_CHUNK))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+        _check_project_cancel(should_cancel)
+        if remaining or stream.read(1):
+            raise ValueError(f"Project input changed size while reading: {path}")
+
+
+def _read_project_json(path, *, should_cancel=None, reference=False, object_pairs_hook=None):
+    # Parsed containers and strings can take much more room than their JSON.
+    chunks = _project_file_chunks(path, max_bytes=_PROJECT_JSON_LIMIT, memory_factor=32,
+                                 should_cancel=should_cancel, reference=reference)
+    return json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=object_pairs_hook)
+
+
+def _project_sensor_mask(path, *, expected_digest=None, should_cancel=None):
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    encoded = bytearray() if expected_digest is not None else None
+    for chunk in _project_file_chunks(path, max_bytes=_PROJECT_MASK_LIMIT,
+                                      memory_factor=3 if encoded is not None else 0,
+                                      should_cancel=should_cancel, reference=True):
+        digest.update(chunk)
+        if encoded is not None:
+            encoded.extend(chunk)
+    actual = digest.hexdigest()
+    if encoded is not None:
+        if actual != expected_digest:
+            raise ValueError("sensor defect mask has changed: " + path)
+        from utils.sensor_cleanup import load_sensor_defect_mask
+        load_sensor_defect_mask(path, should_cancel, encoded=encoded)
+    return actual
 
 TEMPLATE_SUFFIX = ".oftemplate"
 TEMPLATE_VERSION = 2
@@ -116,8 +193,7 @@ def load_template(path):
                 raise ValueError(f"duplicate field: {key}")
             result[key] = value
         return result
-    with open(path, encoding="utf-8") as stream:
-        data = json.load(stream, object_pairs_hook=unique_pairs)
+    data = _read_project_json(os.path.realpath(path), object_pairs_hook=unique_pairs)
     if isinstance(data, dict) and "openfocus_project" in data:
         ok, error, state = validate_project(path, require_sources=False)
         if not ok:
@@ -203,7 +279,7 @@ def _validate_source_transforms(transforms, scale, *, require_sources=True, shou
             raise ValueError("invalid source transformations")
 
 
-def _collect_state(window) -> Dict[str, Any]:
+def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     """Snapshot everything restorable from the main window."""
     from constants import app_display_version
     method = window.current_fusion_method()
@@ -264,7 +340,8 @@ def _collect_state(window) -> Dict[str, Any]:
     settings["watermark"] = watermark.settings_from_window(window)
     settings["watermark"]["outputs"] = watermark.record_configs(window)
     if settings["defect_mask_path"]:
-        settings["defect_mask_sha256"] = _sensor_mask_digest(settings["defect_mask_path"])
+        settings["defect_mask_sha256"] = _project_sensor_mask(
+            settings["defect_mask_path"], should_cancel=should_cancel)
     settings["method_parameters"] = {
         spec.id: resolve_fusion_parameters(spec.id, window.fusion_parameters_for(spec.id))
         for spec in fusion_algorithms()}
@@ -369,18 +446,19 @@ def _multipage_container_for(name: str, folder: str) -> str:
     return ""
 
 
-def _owned_sidecars(project_path):
+def _owned_sidecars(project_path, *, should_cancel=None, reference=False):
     """Read only explicitly recorded, safe sidecars belonging to this project."""
     root = os.path.abspath(str(project_path) + ".sources")
     try:
-        with open(project_path, encoding="utf-8") as stream:
-            manifest = json.load(stream).get("owned_sidecars", [])
-    except (OSError, ValueError, AttributeError):
+        document = _read_project_json(project_path, should_cancel=should_cancel, reference=reference)
+        manifest = document.get("owned_sidecars", [])
+    except (OSError, ValueError, AttributeError, MemoryError, RecursionError):
         return set()
     if not isinstance(manifest, list):
         return set()
     owned = set()
     for relative in manifest:
+        _check_project_cancel(should_cancel)
         if not isinstance(relative, str) or os.path.isabs(relative):
             continue
         parts = relative.replace("\\", "/").split("/")
@@ -395,7 +473,7 @@ def _owned_sidecars(project_path):
     return owned
 
 
-def _foreign_sidecar(source, project_path, owned_by_project):
+def _foreign_sidecar(source, project_path, owned_by_project, *, should_cancel=None):
     source = os.path.abspath(source)
     root = os.path.dirname(os.path.dirname(source))
     if not root.endswith(".sources"):
@@ -404,7 +482,7 @@ def _foreign_sidecar(source, project_path, owned_by_project):
     if os.path.normcase(os.path.abspath(owner)) == os.path.normcase(os.path.abspath(project_path)):
         return False
     if owner not in owned_by_project:
-        owned_by_project[owner] = _owned_sidecars(owner)
+        owned_by_project[owner] = _owned_sidecars(owner, should_cancel=should_cancel, reference=True)
     return source in owned_by_project[owner]
 
 
@@ -439,7 +517,8 @@ def remove_project_snapshot(path):
     _retire_owned_files(owned)
 
 
-def _persist_pathless_sources(window, state, project_path, created, directories, *, private=False):
+def _persist_pathless_sources(window, state, project_path, created, directories, *,
+                              private=False, should_cancel=None):
     """Create a private generation for in-memory and foreign-owned sources."""
     import numpy as np
     from utils.frame_pixels import run_pixel_worker
@@ -448,11 +527,13 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
     owned_by_project = {}
     recorded = list(getattr(window, "image_source_paths", ()) or ())
     for index, frame in enumerate(state["frame_order"]):
+        _check_project_cancel(should_cancel)
         source = state["sources"][frame["source"]]
         image = window.raw_images[index]
         pathless = (not os.path.isfile(source) and isinstance(image, np.ndarray)
                     and not (index < len(recorded) and recorded[index]))
-        if pathless or _foreign_sidecar(source, project_path, owned_by_project):
+        if pathless or _foreign_sidecar(source, project_path, owned_by_project,
+                                        should_cancel=should_cancel):
             pending.append((index, image, source, pathless))
     if not pending:
         return
@@ -476,6 +557,7 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
         directories.add(directory)
         paths = {}
         for index, image, source, pathless in pending:
+            _check_project_cancel(should_cancel)
             fd, destination = tempfile.mkstemp(suffix=".tif", dir=directory)
             created.add(destination)
             os.close(fd)
@@ -501,7 +583,7 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
 
 
 def save_project(window, path: str, *, recovery_document=None,
-                 private=False) -> Tuple[bool, str]:
+                 private=False, should_cancel=None) -> Tuple[bool, str]:
     """Write the current session state to an .ofproj file.
 
     ``private`` keeps the file and its sidecars readable by the owner only
@@ -518,16 +600,17 @@ def save_project(window, path: str, *, recovery_document=None,
     created, directories = set(), set()
     committed = False
     try:
-        state = _collect_state(window)
+        state = _collect_state(window, should_cancel=should_cancel)
         if any(same_path(path, source) for source in state["sources"]):
             return False, "Cannot overwrite a source image"
-        old_owned = _owned_sidecars(path)
+        old_owned = _owned_sidecars(path, should_cancel=should_cancel)
         if recovery_document is not None:
             _validate_recovery_document(recovery_document)
             state["recovery_document"] = dict(recovery_document)
         directory_mode = _persist_pathless_sources(window, state, path, created, directories,
-                                                  private=private)
-        _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"])
+                                                  private=private, should_cancel=should_cancel)
+        _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"],
+                                    should_cancel=should_cancel)
         missing = [source for source in state["sources"] if not os.path.isfile(source)]
         if missing:
             return False, "Source file is unavailable: " + missing[0]
@@ -558,6 +641,7 @@ def save_project(window, path: str, *, recovery_document=None,
                     apply_destination_mode(sidecar, tmp)
                 for directory in directories:
                     apply_default_directory_mode(directory, limit=directory_mode)
+            _check_project_cancel(should_cancel)
             os.replace(tmp, path)
         except BaseException:
             try:
@@ -572,7 +656,7 @@ def save_project(window, path: str, *, recovery_document=None,
             from utils.logging_setup import get_logger
             get_logger(__name__).warning("Could not retire old project sidecars", exc_info=True)
         return True, path
-    except (OSError, TypeError, ValueError) as exc:
+    except (OSError, TypeError, ValueError, MemoryError) as exc:
         return False, str(exc)
     finally:
         if not committed:
@@ -648,9 +732,8 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
     so apply_project() opens exactly the frames that were found here."""
     _check_project_cancel(should_cancel)
     try:
-        with open(path, encoding="utf-8") as f:
-            state = json.load(f)
-    except (OSError, ValueError) as exc:  # ValueError covers JSON and UTF-8 errors
+        state = _read_project_json(os.path.realpath(path), should_cancel=should_cancel)
+    except (OSError, ValueError, MemoryError, RecursionError) as exc:
         return False, f"cannot read project: {exc}", {}
     if not isinstance(state, dict) or "openfocus_project" not in state:
         return False, "not an OpenFocus project file", {}
@@ -711,14 +794,8 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
         return False, "invalid sensor cleanup settings", {}
     if mask_path and require_sources:
         try:
-            _check_project_cancel(should_cancel)
-            actual = _sensor_mask_digest(mask_path)
-            if actual != digest:
-                return False, "sensor defect mask has changed: " + mask_path, {}
-            from utils.sensor_cleanup import load_sensor_defect_mask
-            _check_project_cancel(should_cancel)
-            load_sensor_defect_mask(mask_path)
-        except (OSError, ValueError) as exc:
+            _project_sensor_mask(mask_path, expected_digest=digest, should_cancel=should_cancel)
+        except (OSError, ValueError, MemoryError) as exc:
             return False, str(exc), {}
     frames = state.get("frame_order")
     if frames is not None and (not isinstance(frames, list) or not frames or any(

@@ -449,6 +449,84 @@ def test_global_registration_uses_loop_controls_and_rejects_control_outliers(mon
     for node in (1, 2):
         np.testing.assert_allclose(alignment.transforms[node], placements[0] @ expected[node], atol=0.2)
     assert max(match[3] for match in alignment.matches) < 0.3
+    assert {(i, j) for i, j, *_ in alignment.matches} == set(edges)
+
+
+def test_known_grid_aligns_only_overlapping_pairs(monkeypatch):
+    from itertools import combinations
+    from core import mosaic
+
+    frames = [make_frame(str(i), np.zeros((128, 160, 3), np.uint8)) for i in range(8)]
+    placements = mosaic.grid_transforms(frames, 1, len(frames))
+    source = np.array([(x, y) for x in (5, 15, 25) for y in (10, 30, 50, 70)])
+    calls = []
+
+    def match(first, second, *_):
+        i, j = int(first.name), int(second.name)
+        calls.append((i, j))
+        if j == i + 1:
+            return mosaic._ControlPoints(source, source + (128, 0))
+        return None
+
+    monkeypatch.setattr(mosaic, '_features', lambda *_: None)
+    monkeypatch.setattr(mosaic, '_pair_match', match)
+    result = auto_align(frames, placements)
+    assert calls == [(i, i + 1) for i in range(len(frames) - 1)]
+    assert all(result.connected)
+    np.testing.assert_allclose(result.transforms, placements, atol=1e-9)
+
+    calls.clear()
+    auto_align(frames, placements, use_placements=False)
+    assert calls == list(combinations(range(len(frames)), 2))
+
+
+def test_known_camera_poses_keep_overlaps_across_panorama_seam(monkeypatch):
+    from types import SimpleNamespace
+    from core import mosaic
+    from core.mosaic_projection import CameraSpec
+
+    frames = [make_frame(str(i), np.zeros((120, 160, 3), np.uint8)) for i in range(9)]
+    cameras = [CameraSpec(160, 120, yaw=40 * i) for i in range(len(frames))]
+    source = np.array([(x, y) for x in (15, 40, 70) for y in (10, 30, 50, 70)])
+    calls = []
+
+    def match(first, second, *_):
+        calls.append((int(first.name), int(second.name)))
+        return mosaic._ControlPoints(source, source)
+
+    monkeypatch.setattr(mosaic, '_features', lambda *_: None)
+    monkeypatch.setattr(mosaic, '_pair_match', match)
+    monkeypatch.setattr(mosaic, '_fit_camera_points', lambda cameras, *_: (
+        cameras, SimpleNamespace(pairs=(), connected=(True,) * len(cameras))))
+    auto_align(frames, cameras=cameras)
+
+    assert set(calls) == {(i, i + 1) for i in range(8)} | {(0, 8)}
+    assert len(calls) == 9
+
+
+def test_workspace_uses_only_explicit_planar_placements(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QWidget
+    from dialogs import mosaic
+
+    parent = QWidget()
+    dialog = mosaic.MosaicDialog(parent)
+    calls = []
+    monkeypatch.setattr(dialog, '_run', lambda operation, *_: operation(None, None))
+    monkeypatch.setattr(mosaic, 'auto_align', lambda *_, **options: calls.append(options))
+    try:
+        frames = [make_frame(str(i), np.zeros((32, 40, 3), np.uint8)) for i in range(4)]
+        dialog._append_frames(frames[:3])
+        dialog._auto_align()
+        dialog.grid_rows.setValue(1)
+        dialog.grid_cols.setValue(3)
+        dialog._apply_grid()
+        dialog._auto_align()
+        dialog._append_frames(frames[3:])
+        dialog._auto_align()
+        assert [options['use_placements'] for options in calls] == [False, True, False]
+    finally:
+        dialog.close()
+        parent.close()
 
 
 def test_global_fit_can_be_cancelled_before_changing_placements():

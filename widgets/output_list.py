@@ -191,7 +191,7 @@ class OutputListWidget(QListWidget):
                 image = labels.prepare_bgr_image(
                     'output', image, 0,
                     output_id=record.output_id if record else None)
-            image = scalebar.burn(image, scale_cfg)
+            image = scalebar.burn(image, scale_cfg, strict=True)
         from utils import watermark
         return watermark.burn(image, wm_cfg)
 

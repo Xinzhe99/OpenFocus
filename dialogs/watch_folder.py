@@ -25,6 +25,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from controllers.render_manager import _base_frame
 from core.algorithms import (
     FUSION_DEFAULT,
     fusion_algorithms,
@@ -38,6 +40,7 @@ from ui.context_help import register_help_target
 from utils.design_tokens import RADIUS, palette
 from utils.file_dialogs import FileDialog
 from utils.settings_store import get_settings
+from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from widgets.stepper import StepperSpinBox
 
 WATCH_INPUT_DIR_KEY = "watch_folder/input_dir"
@@ -430,13 +433,22 @@ class WatchFolderDialog(QDialog):
 
     def build_config(self) -> WatchFolderConfig:
         w = self.parent_window
+        fusion_method = str(self.fusion_combo.currentData() or FUSION_DEFAULT)
+        alignment_method = str(self.align_combo.currentData() or "none")
+        fusion_parameters = getattr(w, "fusion_parameters_for", None)
+        registration_parameters = getattr(w, "registration_parameters_for", None)
+        brightness_option = getattr(w, "brightness_option_for", None)
+        base_correct = (brightness_option("base_correct", fusion_method) if callable(brightness_option)
+                        else getattr(w, "base_frame_correct", False))
+        exposure_match = (brightness_option("exposure_match", fusion_method) if callable(brightness_option)
+                          else getattr(w, "exposure_match", True))
         output_dir = self.output_dir_edit.text().strip()
         ledger = os.path.join(output_dir, ".openfocus_watch_ledger.json") if output_dir else None
         return WatchFolderConfig(
             watch_dir=self.watch_dir_edit.text().strip(),
             output_dir=output_dir,
-            fusion_method=str(self.fusion_combo.currentData() or FUSION_DEFAULT),
-            alignment_method=str(self.align_combo.currentData() or "none"),
+            fusion_method=fusion_method,
+            alignment_method=alignment_method,
             output_format=self.format_combo.currentText().lower(),
             settle_seconds=float(self.settle_spin.value()),
             filename_template=str(getattr(w, "output_filename_template", "") or ""),
@@ -447,6 +459,25 @@ class WatchFolderDialog(QDialog):
             resource_preference=str(getattr(w, "resource_preference", "balanced") or "balanced"),
             use_gpu=bool(getattr(w, "use_gpu", True)),
             capture_step_pattern=self.step_pattern_edit.text().strip(),
+            fusion_parameters=dict(fusion_parameters(fusion_method)) if callable(fusion_parameters) else {},
+            registration_parameters=(dict(registration_parameters(alignment_method))
+                                     if callable(registration_parameters) else {}),
+            reg_downscale_width=getattr(w, "reg_downscale_width", REG_DOWNSCALE_WIDTH),
+            base_frame=_base_frame(fusion_method, base_correct),
+            sort_mode="desc" if getattr(w, "stack_reverse_order", False) else "asc",
+            exposure_match=bool(exposure_match),
+            exposure_match_rgb=bool(getattr(w, "exposure_match_rgb", False)),
+            tile_enabled=(fusion_method not in ("openfocus_a", "openfocus_b", "openfocus_c")
+                          and bool(getattr(w, "tile_enabled", True))),
+            tile_block_size=getattr(w, "tile_block_size", TILE_BLOCK_SIZE),
+            tile_overlap=getattr(w, "tile_overlap", TILE_OVERLAP),
+            tile_threshold=getattr(w, "tile_threshold", TILE_THRESHOLD),
+            ai_batch_size=getattr(w, "ai_batch_size", AI_BATCH_SIZE),
+            sharpen_output=bool(getattr(w, "sharpen_output", False)),
+            sharpen_strength=getattr(w, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
+            defect_mask_path=str(getattr(w, "defect_mask_path", "") or ""),
+            sensor_denoise=bool(getattr(w, "sensor_denoise", False)),
+            auto_defect_repair=bool(getattr(w, "auto_defect_repair", False)),
         )
 
     def start_monitoring(self) -> bool:

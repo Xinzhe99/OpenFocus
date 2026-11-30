@@ -261,7 +261,7 @@ def gfg_decision_index(afms, tie_eps=1e-6):
 
 def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int = None,
                 min_frame_focus=0.0, should_cancel=None, progress_callback=None,
-                use_gpu: bool = False, device_callback=None):
+                use_gpu: bool = False, device_callback=None, *, _focus_only=False):
     """
     GFG-FGF 优化实现版（支持 OpenCL GPU 加速与多核低内存流式 CPU 回退）。
     """
@@ -271,21 +271,18 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
             raise RegistrationCancelled()
 
     check_cancel()
+    from fusion_methods.openfocus_ab import _collect_directory_sources, _require_fusion_frames
+
     scratch = capture_scratch()
     if isinstance(input_source, str):
-        from fusion_methods.openfocus_ab import _collect_directory_sources
-
         if not os.path.exists(input_source):
             raise ValueError(f"Path not found: {input_source}")
 
-        stack_ori, img_paths = _collect_directory_sources(input_source, should_cancel)
-        if not img_paths:
-            raise ValueError("No images found in folder")
+        stack_ori, _ = _collect_directory_sources(input_source, should_cancel)
     else:
         stack_ori = input_source
 
-    if not stack_ori:
-        raise ValueError("Input stack is empty")
+    _require_fusion_frames(stack_ori)
 
     if progress_callback is not None:
         callback = progress_callback
@@ -297,7 +294,7 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                 callback(index, total)
                 reported = index
 
-    if use_gpu:
+    if use_gpu and not _focus_only:
         from core.source_frames import SOURCE_CACHE
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
         from fusion_methods._openfocus_gpu_gfg import GpuGfg
@@ -338,7 +335,7 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
         del prepared
 
     num_imgs = len(stack_ori)
-    total_steps = num_imgs * 2
+    total_steps = num_imgs if _focus_only else num_imgs * 2
     if progress_callback is not None:
         progress_callback(0, total_steps)
 
@@ -679,6 +676,10 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                 decision.update(0, np.zeros((h, w), np.float32))
             idm_map = decision.idx
             del decision
+
+        if _focus_only:
+            check_cancel()
+            return idm_map
 
         # ---------------------------------------------------------------------
         # 5. Decision refinement & weighted fusion (Pass 3)

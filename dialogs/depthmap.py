@@ -402,7 +402,6 @@ class TurntableExportWorker(QThread):
     def run(self):
         from core.stereo_3d_export import Stereo3DExportCancelled, export_turntable_video
         try:
-            protect_sources((self.path,), self.source_paths)
             written = export_turntable_video(
                 self.path,
                 self.height_field,
@@ -410,6 +409,7 @@ class TurntableExportWorker(QThread):
                 extent=self.extent,
                 colormap_lut=self.colormap_lut,
                 options=self.options,
+                protected_sources=self.source_paths,
                 progress_callback=lambda i, n: self.progress.emit(i, n),
                 should_cancel=self.isInterruptionRequested,
             )
@@ -1590,6 +1590,9 @@ class DepthMapDialog(QDialog):
         self._load_rendered_depth()
         self._register_context_help()
         splitter.fit_dialog(980, 680)
+        revision_changed = getattr(parent, 'source_revision_changed', None)
+        if revision_changed is not None:
+            revision_changed.connect(self._reconcile_controls)
 
     def _register_context_help(self):
         for name in (
@@ -1860,13 +1863,16 @@ class DepthMapDialog(QDialog):
         self._update_measurement_controls()
 
     def _save_measurement_csv(self):
+        if not self._require_source_revision():
+            return
         result = self._measurement_result
         if result is None or not self.btn_measure_csv.isEnabled():
             return
         name = 'depth_profile.csv' if isinstance(result, DepthProfile) else 'depth_step.csv'
         path, _ = FileDialog.getSaveFileName(self, measurement_text('export'),
             os.path.join(image_save_dir(), name), 'CSV (*.csv)')
-        if not path or self._measurement_result is not result or not self.btn_measure_csv.isEnabled():
+        if (not path or not self._require_source_revision()
+                or self._measurement_result is not result or not self.btn_measure_csv.isEnabled()):
             return
         if not path.lower().endswith('.csv'):
             self._measurement_message = measurement_text('csv_extension')
@@ -1882,6 +1888,8 @@ class DepthMapDialog(QDialog):
             self._export_source_paths()), exporting=True)
 
     def _save_contrast_map(self):
+        if not self._require_source_revision():
+            return
         exporter = getattr(self.window_main, "export_manager", None)
         if exporter is not None and hasattr(exporter, "export_contrast_map_dialog"):
             exporter.export_contrast_map_dialog()
@@ -2171,8 +2179,17 @@ class DepthMapDialog(QDialog):
             frames = self._current_images
         return frames if len(frames) >= 2 else None
 
+    def _source_revision_matches(self):
+        return self._current_source_revision == getattr(self.window_main, 'source_revision', 0)
+
+    def _require_source_revision(self):
+        if self._source_revision_matches():
+            return not self._closing
+        self._reconcile_controls()
+        return False
+
     def _has_current_map(self):
-        return (self._index01 is not None and not self._stale
+        return (self._source_revision_matches() and self._index01 is not None and not self._stale
                 and self._map_request == self._request and not self._closing
                 and self._worker is None and self._export_worker is None)
 
@@ -2186,7 +2203,8 @@ class DepthMapDialog(QDialog):
         reason = (self.method_combo.itemData(index, Qt.ItemDataRole.ToolTipRole)
                   if not available else "")
         self.compute_btn.setEnabled(
-            not self._closing and not busy and bool(self._images()) and available)
+            self._source_revision_matches() and not self._closing and not busy
+            and bool(self._images()) and available)
         self.compute_btn.setToolTip("\n\n".join(
             text for text in (trans.t("depth_manual_compute_hint"), reason) if text))
         if reason and not busy and not self._closing and not self._has_current_map():
@@ -2206,9 +2224,12 @@ class DepthMapDialog(QDialog):
         self._update_overlay_availability()
         self._update_export_state()
         self._update_measurement_controls()
+        self.btn_save_contrast.setEnabled(self._source_revision_matches() and not self._closing)
+        if not self._source_revision_matches():
+            self.status_lbl.setText(trans.t('msg_dialog_stack_changed'))
 
     def _compute(self):
-        if self._closing or self._worker is not None or self._export_worker is not None:
+        if not self._require_source_revision() or self._worker is not None or self._export_worker is not None:
             return
         for editor in self.fusion_parameter_panel.editors.values():
             if isinstance(editor, StepperSpinBox):
@@ -2286,7 +2307,7 @@ class DepthMapDialog(QDialog):
         return True
 
     def _start_depth(self, saved_output=None):
-        if self._closing or self._worker is not None or self._export_worker is not None:
+        if not self._require_source_revision() or self._worker is not None or self._export_worker is not None:
             return
         method = self.method_combo.currentData()
         imgs = self._images()
@@ -2662,7 +2683,7 @@ class DepthMapDialog(QDialog):
                 self._export_3d()
 
     def _require_current_map(self) -> bool:
-        if self._closing:
+        if not self._require_source_revision():
             return False
         if self._index01 is None:
             self.status_lbl.setText(trans.t("depth_no_map_yet"))
@@ -2736,7 +2757,7 @@ class DepthMapDialog(QDialog):
             path, _ = FileDialog.getSaveFileName(
                 self, trans.t("depth_save_raw"),
                 self._default_path(start_dir, raw=True), "TIFF 16-bit (*.tif *.tiff)")
-        if not path:
+        if not path or not self._require_current_map():
             return
         if not colorized and os.path.splitext(path)[1].lower() not in (
                 ".tif", ".tiff"):
@@ -2812,7 +2833,7 @@ class DepthMapDialog(QDialog):
                 trans.t("depth_replace_group").format(files="\n".join(conflicts)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel)
-            if answer != QMessageBox.StandardButton.Yes:
+            if answer != QMessageBox.StandardButton.Yes or not self._require_current_map():
                 return
         metadata = {**self._map_provenance(), 'smooth': self.smooth_spin.value(),
                     'invert': self.invert_chk.isChecked(), 'texture': self._texture_description,
@@ -2946,7 +2967,7 @@ class DepthMapDialog(QDialog):
         from dialogs.stereo_3d_export import TurntableExportDialog
         from ui.styles import tokens
         dlg = TurntableExportDialog(self)
-        if not dlg.exec():
+        if not dlg.exec() or not self._require_current_map():
             return
         theme = tokens()
         bg_c = QColor(theme["inspectionCanvas"])
@@ -3041,7 +3062,7 @@ class DepthMapDialog(QDialog):
         theme_idx = dlg.theme_combo.findData(default_theme)
         if theme_idx >= 0:
             dlg.theme_combo.setCurrentIndex(theme_idx)
-        if not dlg.exec():
+        if not dlg.exec() or not self._require_current_map():
             return
         yaw, pitch, zoom = self.surface.camera_state()
         z_range_um = None

@@ -673,6 +673,11 @@ class WatermarkDialog(QDialog):
 
     def _finish_close(self):
         if self._region_worker is None and self._pixel_worker is None:
+            self._preview_cache = None
+            self._apply_record = None
+            with QSignalBlocker(self.output_combo):
+                self.output_combo.clear()
+            self.preview_lbl.set_display_pixmap(None)
             super().done(self._close_result)
 
     def done(self, result):

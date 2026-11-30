@@ -98,30 +98,30 @@ def _is_supported_http_proxy(value: str) -> bool:
     return True
 
 
-def _sanitized_proxies(proxies=None) -> dict:
-    raw = urllib.request.getproxies() if proxies is None else proxies
-    return {
-        k.lower(): v
-        for k, v in raw.items()
-        if isinstance(k, str)
-        and isinstance(v, str)
-        and k.lower() in ("http", "https")
-        and _is_supported_http_proxy(v)
-    }
+def _proxy_routes(proxies: dict) -> dict:
+    raw = {key.lower(): value for key, value in proxies.items() if isinstance(key, str)}
+    if "all" in raw:
+        for scheme in ("http", "https"):
+            raw.setdefault(scheme, raw["all"])
+    elif raw.get("socks"):
+        for scheme in ("http", "https"):
+            raw.setdefault(scheme, "socks://")
+    return {key: value for key, value in raw.items() if key in ("http", "https")}
 
 
-def _has_unsupported_http_proxy(proxies: dict) -> bool:
-    return any(
-        isinstance(k, str)
-        and k.lower() in ("http", "https")
-        and (not isinstance(v, str) or not _is_supported_http_proxy(v))
-        for k, v in proxies.items()
-    )
+class _HTTPProxyHandler(urllib.request.ProxyHandler):
+    def proxy_open(self, request, proxy, scheme):
+        if isinstance(proxy, str) and _is_supported_http_proxy(proxy):
+            return super().proxy_open(request, proxy.strip(), scheme)
+        if request.host and urllib.request.proxy_bypass(request.host):
+            return None
+        raise urllib.error.URLError("Unsupported proxy configuration. Use an HTTP proxy for OpenFocus requests.")
 
 
 def proxy_handler(proxies=None) -> urllib.request.ProxyHandler:
-    """Return a ProxyHandler retaining only HTTP/HTTPS proxy entries."""
-    return urllib.request.ProxyHandler(_sanitized_proxies(proxies))
+    """Route HTTP(S) requests through configured proxies or reject unsupported routes."""
+    raw = urllib.request.getproxies() if proxies is None else proxies
+    return _HTTPProxyHandler(_proxy_routes(raw))
 
 
 def https_handler() -> urllib.request.HTTPSHandler:
@@ -130,18 +130,20 @@ def https_handler() -> urllib.request.HTTPSHandler:
 
 
 def https_handlers() -> tuple:
-    """Return sanitized proxy and verified HTTPS handlers for urllib build_opener."""
+    """Return the desktop proxy and verified HTTPS handlers for urllib build_opener."""
     return (proxy_handler(), https_handler())
 
 
 def open_url(opener_fn, request, *, timeout):
-    """Open a Request, using sanitized proxies and the bundled TLS context."""
+    """Open a Request with the configured proxy routes and bundled TLS context."""
     if opener_fn is _STDLIB_URLOPEN:
-        raw_proxies = urllib.request.getproxies()
-        if _has_unsupported_http_proxy(raw_proxies):
-            return urllib.request.build_opener(
-                proxy_handler(raw_proxies), https_handler()
-            ).open(request, timeout=timeout)
+        raw = urllib.request.getproxies()
+        routes = _proxy_routes(raw)
+        if ("all" in raw or "socks" in raw or any(
+                not isinstance(value, str) or not _is_supported_http_proxy(value)
+                for value in routes.values())):
+            return urllib.request.build_opener(_HTTPProxyHandler(routes), https_handler()).open(
+                request, timeout=timeout)
         return opener_fn(request, timeout=timeout, context=create_ssl_context())
     return opener_fn(request, timeout=timeout)
 

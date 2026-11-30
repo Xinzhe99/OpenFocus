@@ -226,6 +226,9 @@ class CompareDialog(QDialog):
                 _widget.setProperty("controlId", _control)
         for _method, _box in self._checks.items():
             _box.setProperty("controlId", f"method_{_method}")
+        revision_changed = getattr(window_main, 'source_revision_changed', None)
+        if revision_changed is not None:
+            revision_changed.connect(self._update_adopt_actions)
 
     def _first_available_method(self) -> str:
         if self._checks[FUSION_DEFAULT].isEnabled():
@@ -1543,6 +1546,9 @@ class CompareDialog(QDialog):
     def _start_request(self):
         if self._closing or not self._auto_enabled or self._worker is not None:
             return
+        if not self._source_revision_matches():
+            self._update_adopt_actions()
+            return
         if not selected_item_enabled(self.align_combo):
             self._set_idle()
             self.status_label.setText(self.align_combo.currentData(Qt.ItemDataRole.ToolTipRole))
@@ -1658,7 +1664,18 @@ class CompareDialog(QDialog):
             return None
         return self._full_results.get(method) or self._reused_full.get(method)
 
+    def _source_revision_matches(self):
+        return self._source_revision == getattr(self.window_main, 'source_revision', 0)
+
     def _update_adopt_actions(self) -> None:
+        if not self._source_revision_matches():
+            self._auto_enabled = False
+            self._preview_timer.stop()
+            for button in (self.btn_run, self.btn_adopt_params, self.btn_adopt_output,
+                           self.btn_verify, self.btn_retry):
+                button.setEnabled(False)
+            self.status_label.setText(trans.t('msg_dialog_stack_changed'))
+            return
         method = self._selected_method
         available = bool(method) and self._worker is None and not self._closing
         direction_mismatch = (bool(method) and self._result_is_current(method)
@@ -1710,6 +1727,9 @@ class CompareDialog(QDialog):
 
     def _adopt_params(self) -> None:
         """Copy the candidate's parameters to the main window; no render."""
+        if not self._source_revision_matches():
+            self._update_adopt_actions()
+            return
         method = self._selected_method
         if (not method or not self.btn_adopt_params.isEnabled()
                 or not self._result_is_current(method)
@@ -1755,6 +1775,9 @@ class CompareDialog(QDialog):
 
     def _adopt_output(self) -> None:
         """Publish the selected full-frame result as a new output."""
+        if not self._source_revision_matches():
+            self._update_adopt_actions()
+            return
         method = self._selected_method
         if not method or self._published or self._publishing or self._worker is not None:
             return

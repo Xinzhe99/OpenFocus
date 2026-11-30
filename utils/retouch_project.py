@@ -233,12 +233,52 @@ def _encode_blob(data):
     return base64.b64encode(bytes(data)).decode("ascii")
 
 
+def _json_value(value):
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _json_value(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_json_value(item) for item in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, (str, int, bool))
+
+
+def _validate_context_provenance(context, frame_count):
+    parameters = context.get("parameters", {})
+    if (not isinstance(parameters, dict) or not _json_value(parameters)
+            or type(parameters.get("selected_retouch_sources", False)) is not bool):
+        raise ValueError("Invalid retouch project context parameters")
+    indices = context.get("source_indices", ())
+    if (not isinstance(indices, (list, tuple)) or (indices and len(indices) != frame_count)
+            or any(type(index) is not int or index < 0 for index in indices)):
+        raise ValueError("Invalid retouch project context source indices")
+    revision = context.get("source_revision", 0)
+    content_revision = context.get("source_content_revision")
+    if (type(revision) is not int or revision < 0
+            or (content_revision is not None
+                and (type(content_revision) is not int or content_revision < 0))):
+        raise ValueError("Invalid retouch project context source revision")
+    parent = context.get("parent_output_id")
+    timestamp = context.get("created_at", 0)
+    if ((parent is not None and not isinstance(parent, str))
+            or type(timestamp) not in (int, float) or not math.isfinite(timestamp)):
+        raise ValueError("Invalid retouch project context output provenance")
+
+
 def _context_metadata(context):
     linear = context.linear_dng_metadata
+    # Fusion parameters can also contain in-memory mask objects. Persist only
+    # settings that can be represented by the manifest's JSON values.
+    parameters = {key: value for key, value in context.parameters.items()
+                  if isinstance(key, str) and _json_value(value)}
     return {"algorithm": context.algorithm, "alignment_steps": context.alignment_steps,
             "roi_rect": context.roi_rect, "roi_mode": context.roi_mode,
             "pixel_size_um": context.pixel_size_um, "source_px_um": context.source_px_um,
             "source_scale_factor": context.source_scale_factor,
+            "parameters": parameters, "source_indices": context.source_indices,
+            "source_revision": context.source_revision,
+            "source_content_revision": context.source_content_revision,
+            "parent_output_id": context.parent_output_id, "created_at": context.created_at,
             "source_paths": context.source_paths, "icc_profile": _encode_blob(context.icc_profile),
             "source_exif": _encode_blob(context.source_exif),
             "frame_exif": [_encode_blob(blob) for blob in context.frame_exif],
@@ -246,13 +286,14 @@ def _context_metadata(context):
             "linear_dng_metadata": asdict(linear) if linear is not None else None}
 
 
-def _decode_context(metadata):
+def _decode_context(metadata, frame_count):
+    _validate_context_provenance(metadata, frame_count)
     def tuple_tree(value):
         return tuple(map(tuple_tree, value)) if isinstance(value, list) else value
 
     context = dict(metadata)
-    for key in ("alignment_steps", "source_paths", "roi_rect"):
-        if context[key] is not None:
+    for key in ("alignment_steps", "source_paths", "roi_rect", "source_indices"):
+        if context.get(key) is not None:
             context[key] = tuple(context[key])
     for key in ("icc_profile", "source_exif"):
         context[key] = base64.b64decode(context[key], validate=True)
@@ -426,6 +467,7 @@ def validate_retouch_project_state(path, state):
                 or type(session.get("frame_index")) is not int or not 0 <= session["frame_index"] < len(frames)
                 or not isinstance(session.get("context"), dict)):
             raise ValueError("Invalid retouch project manifest")
+        _validate_context_provenance(session["context"], len(frames))
         assets = set()
 
         def register_asset(payload, name=None):
@@ -462,7 +504,7 @@ def validate_retouch_project_state(path, state):
         if (len(assets) != len(owned) or assets != set(owned)
                 or len({asset.split("/", 1)[0] for asset in assets}) != 1):
             raise ValueError("Invalid retouch project asset generation")
-    except (KeyError, TypeError, OverflowError) as exc:
+    except (KeyError, TypeError, OverflowError, RecursionError) as exc:
         raise ValueError("Invalid retouch project manifest") from exc
 
 
@@ -477,7 +519,7 @@ def load_retouch_project(path, state, *, cancelled=None):
     if _digest_file(checkpoint_path, cancelled) != checkpoint["sha256"]:
         raise ValueError("Retouch project history checksum does not match")
     try:
-        metadata = _decode_context(session["context"])
+        metadata = _decode_context(session["context"], len(state["frame_order"]))
         with scratch_directory(explicit_directory=storage_directory()), without_source_cache_growth():
             frames = []
             reference_frames = []
@@ -511,6 +553,6 @@ def load_retouch_project(path, state, *, cancelled=None):
             _load_project_snapshot(doc, checkpoint_path, frozen, cancelled)
             doc.frame_index = session["frame_index"]
             _check_cancel(cancelled)
-    except (KeyError, TypeError, OverflowError) as exc:
+    except (KeyError, TypeError, OverflowError, RecursionError) as exc:
         raise ValueError("Invalid retouch project metadata") from exc
     return doc, replace(context, frames=tuple(reference_frames)), session["label"]

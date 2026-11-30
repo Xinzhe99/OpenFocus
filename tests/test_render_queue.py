@@ -1,6 +1,8 @@
 """Tests for the non-blocking Background Render Queue, dialog, and main window integration."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -42,13 +44,12 @@ class _FakeAsyncRunner:
             self.active = None
             self.queue.notify_job_cancelled(item.job_id)
 
-    def finish_active(self, *, result_index: int = 0, result_name: str = "out.png", output_id: str = ""):
+    def finish_active(self, *, result_name: str = "out.png", output_id: str = ""):
         assert self.active is not None
         job = self.active
         self.active = None
         self.queue.notify_job_completed(
             job.job_id,
-            result_index=result_index,
             result_name=result_name,
             result_output_id=output_id or f"id-{job.job_id}",
         )
@@ -111,19 +112,19 @@ def test_fifo_execution_with_distinct_methods_params_and_subsets(qapp):
     assert queue.get_job(id1).progress == 45
 
     # Finish job 1 -> job 2 immediately starts
-    runner.finish_active(result_index=0, result_name="OpenFocus_A_001.png")
+    runner.finish_active(result_name="OpenFocus_A_001.png")
     assert queue.get_job(id1).status == STATUS_COMPLETED
     assert queue.get_job(id1).result_name == "OpenFocus_A_001.png"
     assert queue.active_job().job_id == id2
     assert queue.pending_count() == 1
 
     # Finish job 2 -> job 3 immediately starts
-    runner.finish_active(result_index=0, result_name="OpenFocus_B_002.png")
+    runner.finish_active(result_name="OpenFocus_B_002.png")
     assert queue.active_job().job_id == id3
     assert queue.pending_count() == 0
 
     # Finish job 3 -> all_jobs_finished fires
-    runner.finish_active(result_index=0, result_name="OpenFocus_C_003.png")
+    runner.finish_active(result_name="OpenFocus_C_003.png")
     assert not queue.is_running()
     assert queue.pending_count() == 0
     assert [it.job_id for it in runner.started] == [id1, id2, id3]
@@ -246,6 +247,65 @@ def test_pause_resume_remove_and_clear_finished(qapp):
     assert queue.items() == []
 
 
+
+def test_loading_start_returns_to_pending_and_can_be_cancelled(qapp):
+    queue = RenderQueueManager(runner=lambda item: "loading")
+    job_id = queue.enqueue(RenderQueueItem())
+    assert queue.active_job() is None
+    assert queue.get_job(job_id).status == STATUS_QUEUED
+    assert queue.get_job(job_id).started_at is None
+    assert queue.cancel_job(job_id)
+    queue.notify_job_completed(job_id, result_output_id="late")
+    assert queue.get_job(job_id).status == STATUS_CANCELLED
+
+
+@pytest.mark.parametrize('transition', ['compare_cancel', 'compare_stale', 'preflight_cancel',
+                                       'preflight_stale', 'pending_start_cancel'])
+def test_abort_retries_pending_queue(qapp, monkeypatch, transition):
+    from controllers.render_manager import RenderManager
+
+    status = SimpleNamespace(showMessage=lambda *args: None)
+    window = SimpleNamespace(statusBar=lambda: status)
+    render = RenderManager(window)
+    starts = []
+    window.render_queue = queue = RenderQueueManager(
+        runner=lambda item: starts.append(item.job_id) or 'started',
+        is_pipeline_busy=render.is_pipeline_busy)
+    monkeypatch.setattr(render, '_restore_ui_controls', lambda: None)
+    monkeypatch.setattr(render, '_hide_progress_bar', lambda: None)
+    monkeypatch.setattr(render, 'refresh_action_labels', lambda: None)
+    if transition.startswith('compare'):
+        render._compare_mode = True
+        render._compare_queue = ['openfocus_b']
+        monkeypatch.setattr(render, '_stack_changed_since', lambda context: True)
+    elif transition.startswith('preflight'):
+        request = {'completion': None, 'identity': object(),
+                   'probe': SimpleNamespace(deleteLater=lambda: None)}
+        render._pending_storage = request
+        monkeypatch.setattr(render, '_storage_request_identity', object)
+    else:
+        render._render_after_load = {'compare': False}
+    job_id = queue.enqueue(RenderQueueItem())
+    assert queue.get_job(job_id).status == STATUS_QUEUED
+    assert starts == []
+
+    if transition == 'compare_cancel':
+        render.start_compare_all()
+    elif transition == 'compare_stale':
+        render._start_next_compare()
+    elif transition == 'preflight_cancel':
+        render.cancel_storage_preflight()
+    elif transition == 'preflight_stale':
+        render._finish_storage_preflight(request, {})
+    else:
+        render.cancel_pending_start()
+
+    qapp.processEvents()
+    assert starts == [job_id]
+    assert queue.get_job(job_id).status == STATUS_RUNNING
+    queue.notify_job_cancelled(job_id)
+
+
 def test_label_formatting_includes_params_and_frames():
     label = format_queue_job_label(
         "openfocus_b", {"radius": 8, "smoothing": 4}, align_method="ecc", frame_count=92
@@ -273,7 +333,7 @@ def test_render_queue_dialog_interactions_and_themes(qapp, theme):
     ))
 
     # Finish job 1 so we have Completed + Running + Queued simultaneously
-    runner.finish_active(result_index=0, result_name="OpenFocus_A_001.png")
+    runner.finish_active(result_name="OpenFocus_A_001.png")
     queue.notify_job_progress(id2, 45, "Fusing 45% (41/92)")
 
     dialog = RenderQueueDialog(queue, theme=theme)
@@ -394,8 +454,17 @@ def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeyp
         window.set_fusion_method("openfocus_a")
 
         # Enqueue Job 1 (OpenFocus A, all 4 frames)
+        load = SimpleNamespace(deleteLater=lambda: None)
+        window.source_manager._load_worker = load
         job1 = window.enqueue_render_job()
         assert job1 is not None
+        assert window.render_queue.get_job(job1).status == STATUS_QUEUED
+        assert not created_workers
+        cancelled = window.enqueue_render_job()
+        assert window.render_queue.cancel_job(cancelled)
+        assert window.render_queue.get_job(cancelled).status == STATUS_CANCELLED
+        window.source_manager._finish_load_worker(load)
+        qapp.processEvents()
         assert len(created_workers) == 1
         assert created_workers[0].algorithm == "openfocus_a"
         assert len(created_workers[0].source_images) == 4
@@ -461,6 +530,34 @@ def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeyp
         assert window._view_queue_result(job1)
         assert window.output_list.currentRow() == 1
         assert int(window.fusion_result[0, 0, 0]) == 111
+        job1_label = window.render_queue.get_job(job1).result_name
+        window.output_manager._remove_row(1)
+        window.output_list.item(0).setText(job1_label)
+        assert not window._view_queue_result(job1)
+        assert window.statusBar().currentMessage() == trans.t('render_queue_result_missing')
+
+        # A revision change can also invalidate in-place transformations.
+        queue = window.render_queue
+        queue.pause()
+        stale_revision = window.enqueue_render_job()
+        window.source_content_revision += 1
+        queue.resume()
+        item = queue.get_job(stale_revision)
+        assert item.status == STATUS_FAILED
+        assert item.error_message == trans.t('msg_render_stack_changed')
+        queue.pause()
+        stale_frames = window.enqueue_render_job()
+        window.raw_images = [frame.copy() for frame in frames]
+        current = window.enqueue_render_job()
+        queue.resume()
+        item = queue.get_job(stale_frames)
+        assert item.status == STATUS_FAILED
+        assert item.error_message == trans.t('msg_render_stack_changed')
+        assert queue.active_job().job_id == current
+        assert len(created_workers) == 4
+        created_workers[-1].complete(133)
+        qapp.processEvents()
+        assert queue.get_job(current).status == STATUS_COMPLETED
 
         # Verify Tools menu action opens the non-modal Render Queue dialog
         assert "action_render_queue" in window.ui_objs

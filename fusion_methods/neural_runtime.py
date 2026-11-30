@@ -1027,11 +1027,11 @@ def _is_memory_failure(error):
 
 
 def logits(planes, path, device, threads, should_cancel=None):
-    from fusion_methods.neural_common import cancel
+    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, cancel
     from core.registration import RegistrationCancelled
     cancel(should_cancel)
     h, w = planes.shape[-2:]
-    ph, pw = (-h) % 64, (-w) % 64
+    ph, pw = (-h) % ATTENTION_PAD_ALIGN, (-w) % ATTENTION_PAD_ALIGN
     if ph or pw:
         mode = 'reflect' if ph < h and pw < w else 'edge'
         planes = np.pad(planes, ((0, 0), (0, 0), (0, ph), (0, pw)), mode=mode)

@@ -28,7 +28,7 @@ OpenFocus to profesjonalna aplikacja desktopowa do wieloogniskowej fuzji obrazó
 ### Najważniejsze funkcje
 
 - **Wieloogniskowa fuzja obrazów**: wiele zdjęć o różnych punktach ostrości łączy się w jeden w pełni ostry obraz
-- **Fuzja obrazów** obejmuje stabilne metody OpenFocus A/B/C, Guided Filter, DCT, DTCWT i GFG-FGF, eksperymentalne metody StackMFF V1/V2/V3 oraz tryb tylko wyrównania
+- **Jedenaście metod fuzji**. OpenFocus A/B/C, Guided Filter, DCT, DTCWT i GFG-FGF są stabilne. StackMFF V4 jest eksperymentalny, a V1–V3 to starsze metody. Dostępny jest też tryb tylko wyrównania.
 - **Rejestracja obrazów**: ECC, homografia, homografia → ECC i szybkie wyrównanie OpenFocus
 - **Automatyczne tło**: zastąpienie niespokojnego tła ze stacku jedną prawdziwą klatką oraz pokazanie, gdzie żadna klatka nie uchwyciła sceny wyraźnie
 - **Porównanie suwakiem**: kontrola wyrównania i wyniku za pomocą przeciąganego dzielnika A/B
@@ -407,7 +407,9 @@ Dodatkowe parametry otwiera **Ustawienia → Ustawienia zaawansowane → Rejestr
 
 ## 8. Metody fuzji obrazów
 
-**OpenFocus A, B i C, Guided Filter, GFG-FGF, DCT i DTCWT** to stabilne metody fuzji. Nowy profil aplikacji desktopowej domyślnie używa **OpenFocus B** z rejestracją **ECC**. Aby użyć eksperymentalnych metod fuzji (StackMFF V1/V2/V3) lub eksperymentalnych metod rejestracji, przejdź do **Ustawienia → Ustawienia zaawansowane → Ogólne** i zaznacz **Włącz funkcje eksperymentalne**. W CLI dodaj `--experimental` przy każdym uruchomieniu z eksperymentalną metodą fuzji.
+Nowy profil aplikacji desktopowej używa **OpenFocus B** z rejestracją **ECC**. W **Ustawienia → Ustawienia zaawansowane → Ogólne** wybierz **Włącz funkcje eksperymentalne** dla StackMFF V4 lub eksperymentalnej rejestracji oraz **Włącz starsze funkcje** dla StackMFF V1/V2/V3. W CLI użyj `--experimental` dla V4 i `--legacy` dla V1–V3.
+
+StackMFF V4 przetwarza obraz strumieniowo i obsługuje mieszanie ważone, wybór źródła dla każdego piksela oraz mapy głębi.
 
 ### StackMFF V3 (uczenie głębokie)
 
@@ -722,9 +724,9 @@ Planista uwzględnia fizyczne rdzenie, powinowactwo CPU i limity oraz uruchamia 
 
 ### Akceleracja GPU
 
-Dla StackMFF V1/V2/V3 zainstaluj zgodny pakiet w **Ustawienia → Składniki przyspieszania AI**. OpenFocus oferuje TensorRT i PyTorch CUDA w systemie Windows z kartą NVIDIA, PyTorch CUDA w systemie Linux z kartą NVIDIA oraz PyTorch MPS na Apple Silicon. Zależnie od urządzenia może użyć DirectML, CoreML lub CPU. Zobacz [wymagania GPU](GPU_SUPPORT.md).
+Dla StackMFF V1–V4 zainstaluj zgodny pakiet w **Ustawienia → Składniki przyspieszania AI**. OpenFocus oferuje TensorRT i PyTorch CUDA w systemie Windows z kartą NVIDIA, PyTorch CUDA w systemie Linux z kartą NVIDIA oraz PyTorch MPS na Apple Silicon. Zależnie od urządzenia może użyć DirectML, CoreML lub CPU. Zobacz [wymagania GPU](GPU_SUPPORT.md).
 
-OpenFocus B może przyspieszać przetwarzanie głębi i łączenie źródeł na zgodnym GPU OpenCL; zależnie od budżetu pamięci może używać ograniczonych etapów GPU lub wrócić do CPU. Po włączeniu akceleracji GPU OpenFocus A, OpenFocus C, Filtr sterowany, GFG-FGF, DCT i DTCWT mogą wykonywać fuzję całego obrazu na zgodnym GPU OpenCL; przy braku pamięci lub problemach z urządzeniem albo sterownikiem wracają do CPU. Eksport mapy głębi C i wyrównanie używają CPU. Zobacz [obsługę GPU](GPU_SUPPORT.md).
+OpenFocus B może przyspieszać przetwarzanie głębi i łączenie źródeł na zgodnym GPU OpenCL; zależnie od budżetu pamięci może używać ograniczonych etapów GPU lub wrócić do CPU. Po włączeniu akceleracji GPU OpenFocus A, OpenFocus C, Filtr sterowany, GFG-FGF, DCT i DTCWT mogą wykonywać fuzję całego obrazu na zgodnym GPU OpenCL; przy braku pamięci lub problemach z urządzeniem albo sterownikiem wracają do CPU. OpenFocus C może również obliczać głębię w połowie rozdzielczości na zgodnym GPU OpenCL. Zobacz [obsługę GPU](GPU_SUPPORT.md).
 
 - Przełącznik znajduje się w **Ustawienia → Akceleracja GPU**
 - Odznaczenie wymusza obsługiwane metody fuzji na CPU — przydatne przy problemach ze sterownikami GPU
@@ -871,7 +873,7 @@ openfocus describe                      # JSON: metody, parametry, możliwości,
 openfocus gui [--control] [--socket NAME] [paths…]   # uruchom aplikację desktopową
 openfocus ctl <command> [flags]          # steruj działającym oknem (patrz AGENT_CONTROL_SPEC.md)
 openfocus recipe create FILE --input … --output … [processing flags]
-openfocus recipe run FILE [--dry-run] [--experimental]  # odtwórz zapisany przepis headless
+openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]  # odtwórz zapisany przepis headless
 openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
@@ -887,7 +889,7 @@ python main.py --input ./stack_folder --output ./result/fused.png
 python main.py -i ./stack_folder -o ./result/fused.png -m dtcwt -a ecc -t 8
 
 # StackMFF V3 wymuszony na CPU z niestandardowym rozmiarem kafelka
-python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --experimental
+python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --legacy
 
 # Jawna lista plików; pliki wideo są również akceptowane jako wejście
 python main.py -i img1.jpg img2.jpg img3.jpg -o fused.png -m gfgfgf
@@ -911,8 +913,12 @@ Na przykład dodaj `--align openfocus --alignment-report alignment.json` do poje
 | `--output-dir, -d` | Tryb wsadowy: łączy każdy folder wejściowy, zapisując `<folder>.png` dla każdego stosu |
 | `--resume` | Pomija folder tylko wtedy, gdy wszystkie żądane wyniki są niepustymi zwykłymi plikami; nie sprawdza treści ani parametrów |
 | `--config FILE` | Tryb wsadowy: JSON z nadpisaniami dla każdego folderu, np. `{"stackA": {"method": "openfocus_a"}}` |
-| `--method, -m` | Stabilne metody to `openfocus_a`, `openfocus_b` (domyślna), `openfocus_c`, `guided_filter`, `dct`, `dtcwt` i `gfgfgf`. Eksperymentalne metody to `stackmff`, `stackmffv2` i `stackmffv3` |
-| `--experimental` | Zezwala na użycie eksperymentalnych metod fuzji w tym uruchomieniu CLI |
+| `--method, -m` | Stabilne (`openfocus_a`, `openfocus_b`(domyślnie), `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`). Eksperymentalna (`stackmffv4`). Starsze (`stackmff`, `stackmffv2`, `stackmffv3`). |
+| `--experimental` | Włącza eksperymentalne metody fuzji. |
+| `--legacy` | Włącza starsze metody fuzji. |
+| `--native-raw`, `--native-batch-format` | Fuzja RAW w liniowej przestrzeni aparatu i opcjonalny format wyjścia wsadowego. |
+| `--temp-dir DIR` | Istniejący katalog z prawem zapisu na dane tymczasowe. |
+| `--watermark TEXT`, `--watermark-*` | Widoczny tekstowy znak wodny i opcje stylu. |
 | `--param KEY=JSON_VALUE` | Ustawia dowolny parametr fuzji; można powtarzać, nadpisuje starsze flagi |
 | `--align, -a` | `none` (domyślnie), `homography`, `ecc`, `both`, `openfocus` |
 | `--align-param KEY=JSON_VALUE` | Ustawia dowolny parametr rejestracji; można powtarzać |
@@ -964,7 +970,7 @@ openfocus recipe run line.json
 openfocus recipe run line.json --dry-run
 ```
 
-Przepis zapisuje wybraną metodę fuzji. Jeśli jest ona eksperymentalna, dodaj `--experimental` do każdego wywołania `openfocus recipe run`, również podczas próby z `--dry-run`.
+Użyj `--experimental` dla przepisów ze StackMFF V4 i `--legacy` dla V1/V2/V3, także przy `--dry-run`.
 
 `recipe create --project project.ofproj --input ./stack --output ./out/fused.tif` przechwytuje ustawienia przetwarzania projektu dla jawnie wybranych wejść; źródła projektu mogą być przeniesione. Przepisy odrzucają tymczasowe opcje, takie jak `--dry-run`, `--resume`, `--json`, `--json-progress` i `--config`, oraz wymagają, aby wyjście znajdowało się poza każdym folderem wejściowym (i różniło się od jawnie wybranego wejścia). Maska defektów jest przechowywana ścieżką względną z odciskiem SHA-256, więc brakująca lub zmieniona maska powoduje błąd uruchomienia. Edycji źródeł projektu (obrót, odbicie, pole płaskie) nie można przechwycić; najpierw wyeksportuj poprawiony stos.
 
@@ -1089,7 +1095,7 @@ Kody wyjścia: `0` — sukces, `1` — błąd przetwarzania, `2` — błąd uży
 
 #### AI niedostępne
 
-- Włącz i zatwierdź funkcje eksperymentalne w ustawieniach zaawansowanych; bez tego metody AI w aplikacji są wyłączone. Środowisko i model to osobne wymagania.
+- W ustawieniach zaawansowanych włącz funkcje eksperymentalne dla StackMFF V4 lub starsze funkcje dla V1–V3. Środowisko i model to osobne wymagania.
 - Sprawdź ONNX Runtime i dołączony model.
 - Sprawdź przez **Pomoc → Wyślij opinię → Diagnostyka → Informacje o środowisku**
 - StackMFF V3 nie wymaga torchvision

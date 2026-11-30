@@ -29,7 +29,7 @@ OpenFocus 是一款面向科研人员、工程师和图像处理从业者的专�
 ### 核心功能
 
 - **多焦点图像融合**：将多张不同焦点的图像合成为一张全清晰图像
-- **十种融合算法**：StackMFF V1/V2/V3（深度学习）、OpenFocus A/B/C、引导滤波、DCT、DTCWT、GFG-FGF，并带"仅对齐"模式
+- **十一种融合算法**. OpenFocus A/B/C、引导滤波、DCT、DTCWT、GFG-FGF 为稳定方法，StackMFF V4 为实验性方法，V1/V2/V3 为遗留方法。另有仅配准模式。
 - **图像配准**：OpenFocus 快速配准、ECC、单应性或其组合，校正偏移、旋转、缩放与透视变化
 - **自动背景**：用一张真实的帧替换堆栈后杂乱的背景，并显示没有任何帧清晰拍到的位置
 - **Wipe 对比视图**：通过 A/B 分割线视图直观检查配准质量、对比不同结果
@@ -719,7 +719,9 @@ Wipe 模式与 ROI 模式共用结果面板，进入其一自动退出另一个�
 
 ## 8. 图像融合方法
 
-OpenFocus A、B、C 与引导滤波（Guided Filter）、GFG-FGF、DCT、DTCWT 是稳定融合方法。使用实验性融合方法（StackMFF V1/V2/V3）时，请在高级设置中启用**实验性功能**，或在命令行中加上 `--experimental`。桌面全新配置默认使用 **OpenFocus B** 融合和 **ECC** 配准，已有的方法选择会保留。
+桌面全新配置默认使用 **OpenFocus B** 融合和 **ECC** 配准。在 **设置 → 高级设置 → 常规**中，StackMFF V4 使用**启用实验性功能**，StackMFF V1/V2/V3 使用**启用遗留功能**。CLI 中，V4 用 `--experimental`，V1–V3 用 `--legacy`。
+
+StackMFF V4 使用流式推理，支持概率加权混合、逐像素选择源帧和生成焦点位置深度图。
 
 ### 引导滤波
 
@@ -1191,9 +1193,9 @@ GUI 图像栈做过旋转、翻转、平场校正或其他源修改后，不能�
 
 ### GPU 加速开关
 
-进入 **设置 → AI 推理加速组件**，可查看 StackMFF V1/V2/V3 在本机可用的加速包并安装。兼容的 Windows NVIDIA 电脑可使用 TensorRT 和 PyTorch CUDA，Linux NVIDIA 电脑可使用 PyTorch CUDA，Apple 芯片 Mac 可使用 PyTorch MPS。启用 GPU 加速后，OpenFocus 依次尝试兼容的原生引擎、可用的 ONNX Runtime 加速提供程序和 CPU。TensorRT 首次处理某个模型和图块尺寸时会编译引擎。可在「反馈问题」的环境信息中查看实际执行引擎和回退原因。详见 [GPU 支持](GPU_SUPPORT.md)。
+进入 **设置 → AI 推理加速组件**，可查看 StackMFF V1–V4 在本机可用的加速包并安装。兼容的 Windows NVIDIA 电脑可使用 TensorRT 和 PyTorch CUDA，Linux NVIDIA 电脑可使用 PyTorch CUDA，Apple 芯片 Mac 可使用 PyTorch MPS。启用 GPU 加速后，OpenFocus 依次尝试兼容的原生引擎、可用的 ONNX Runtime 加速提供程序和 CPU。TensorRT 首次处理某个模型和图块尺寸时会编译引擎。可在「反馈问题」的环境信息中查看实际执行引擎和回退原因。详见 [GPU 支持](GPU_SUPPORT.md)。
 
-OpenFocus B 可使用兼容的 OpenCL GPU 加速深度处理和源帧合并；根据内存预算，可使用有界 GPU 阶段或回退到 CPU。启用 GPU 加速后，OpenFocus A、OpenFocus C、引导滤波、GFG-FGF、DCT 和 DTCWT 可使用兼容的 OpenCL GPU 进行全图融合。内存不足或设备、驱动出现问题时会回退到 CPU。C 的深度图导出使用 CPU。ECC 配准可使用受支持的 GPU 缩小大图，再由 CPU 估计变换。平台要求参见 [GPU 支持](GPU_SUPPORT.md)。
+OpenFocus B 可使用兼容的 OpenCL GPU 加速深度处理和源帧合并；根据内存预算，可使用有界 GPU 阶段或回退到 CPU。启用 GPU 加速后，OpenFocus A、OpenFocus C、引导滤波、GFG-FGF、DCT 和 DTCWT 可使用兼容的 OpenCL GPU 进行全图融合。内存不足或设备、驱动出现问题时会回退到 CPU。OpenFocus C 的半分辨率深度计算也可使用兼容的 OpenCL GPU。ECC 配准可使用受支持的 GPU 缩小大图，再由 CPU 估计变换。平台要求参见 [GPU 支持](GPU_SUPPORT.md)。
 
 
 - 通过 **设置 → GPU 加速** 开关切换
@@ -1489,7 +1491,7 @@ openfocus describe                      # JSON：方法、参数、能力与控�
 openfocus gui [--control] [--socket NAME] [路径…]   # 启动桌面应用
 openfocus ctl <command> [flags]          # 操作运行中的窗口（见 AGENT_CONTROL_SPEC.md）
 openfocus recipe create FILE --input … --output … [处理参数]
-openfocus recipe run FILE [--dry-run] [--experimental]
+openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]
 openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
@@ -1511,7 +1513,7 @@ python main.py --input ./stack_folder --output ./result/fused.png
 python main.py -i ./stack_folder -o ./result/fused.png -m dtcwt -a ecc -t 8
 
 # StackMFF V3 强制 CPU + 自定义瓦片尺寸
-python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --experimental
+python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --legacy
 
 # 显式文件列表；也接受视频文件作为输入
 python main.py -i img1.jpg img2.jpg img3.jpg -o fused.png -m gfgfgf
@@ -1546,7 +1548,7 @@ openfocus recipe run workflow.json --dry-run
 openfocus recipe run workflow.json
 ```
 
-配方会保留选择的融合方法。每次运行使用实验性融合方法的配方时，请加上 `--experimental`。
+运行采用 StackMFF V4 的配方时加 `--experimental`，采用 V1/V2/V3 时加 `--legacy`。预检 `--dry-run` 也使用相同选项。
 
 配方 JSON 第 1 版包含 `version`、`input` 数组、`output` 或 `output_dir`，以及 `options`
 对象。路径相对于配方文件；移动配方时请连同输入一起移动。创建会记录 CLI 设置和解析后的
@@ -1599,8 +1601,12 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `--input, -i` | 图像文件夹、视频文件、一个/多个图像文件，或单个多页 TIFF |
 | `--output, -o` | 单栈输出图像路径（扩展名决定格式）；没有 `--output-dir` 时必需 |
 | `--output-dir, -d` | 批处理模式：逐个处理输入文件夹，每个栈写入 `<文件夹名>.png` |
-| `--method, -m` | 稳定：`openfocus_a`、`openfocus_b`（默认）、`openfocus_c`、`guided_filter`、`dct`、`dtcwt`、`gfgfgf`；实验性：`stackmff`、`stackmffv2`、`stackmffv3` |
-| `--experimental` | 在本次命令行运行中启用实验性融合方法 |
+| `--method, -m` | 稳定 (`openfocus_a`, `openfocus_b`（默认）, `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`). 实验性 (`stackmffv4`). 遗留 (`stackmff`, `stackmffv2`, `stackmffv3`). |
+| `--experimental` | 在本次运行中启用实验性融合方法。 |
+| `--legacy` | 在本次运行中启用遗留融合方法。 |
+| `--native-raw`, `--native-batch-format` | 在相机线性色彩空间融合 RAW，可指定批量输出格式。 |
+| `--temp-dir DIR` | 指定已经存在且可写的临时数据目录。 |
+| `--watermark TEXT`, `--watermark-*` | 添加可见文字水印并设置样式。 |
 | `--param KEY=JSON_VALUE` | 算法参数，可重复；优先于旧式专用参数 |
 | `--align, -a` | `none`（默认）、`homography`、`ecc`、`openfocus`、`both` |
 | `--align-param KEY=JSON_VALUE` | 配准参数，可重复，例如 `failure_policy="fail"`、`reference_frame=3` |

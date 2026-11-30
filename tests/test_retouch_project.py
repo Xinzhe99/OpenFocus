@@ -1,5 +1,6 @@
 """Resumable retouch projects through the desktop and storage entry points."""
 import json
+from dataclasses import replace
 from pathlib import Path
 import threading
 
@@ -94,6 +95,73 @@ def test_project_preserves_reusable_references_and_processed_source_geometry(tmp
     assert _state(path)['sources'] == []
     restored, _, _ = retouch_project.load_retouch_project(path, _state(path))
     np.testing.assert_array_equal(restored.source_pixels(0), direct)
+
+
+def test_retouch_project_round_trips_provenance_and_reuses_restored_source(tmp_path):
+    from utils.standalone_retouch import load_standalone_retouch
+
+    pixels = np.full((20, 24, 3), 91, np.uint8)
+    base_path = tmp_path / 'base.png'
+    first_path = tmp_path / 'first.png'
+    second_path = tmp_path / 'second.png'
+    for path in (base_path, first_path, second_path):
+        _png(path, pixels)
+    base, context = load_standalone_retouch(base_path, (first_path, second_path))
+    parameters = {**context.parameters, 'registration_parameters': {'strength': 0.5}}
+    context = replace(context, source_indices=(2, 5), source_revision=7,
+                      source_content_revision=9, parent_output_id='original', created_at=1234.5,
+                      parameters={**parameters, 'fusion_masks': {0: pixels}})
+    record = OutputRecord.create(base, 'standalone.png', context=context)
+    path = tmp_path / 'repair.ofproj'
+    _png(second_path, np.zeros_like(pixels))
+    retouch_project.save_retouch_project(RetouchDocument(base, context), record, path)
+    state = _state(path)
+    assert state['sources'] == ['first.png']
+    assert 'asset' in state['frame_order'][1]
+
+    reopened, restored, label = retouch_project.load_retouch_project(path, state)
+    assert restored.parameters == reopened.context.parameters == parameters
+    assert restored.source_indices == reopened.context.source_indices == (2, 5)
+    assert (restored.source_revision, restored.source_content_revision,
+            restored.parent_output_id, restored.created_at) == (7, 9, 'original', 1234.5)
+    assert restored.context_id != context.context_id
+    _png(second_path, pixels)
+    retouch_project.save_retouch_project(reopened, OutputRecord.create(base, label, context=restored), path)
+    saved = _state(path)
+    assert saved['sources'] == ['first.png', 'second.png']
+    assert all('asset' not in frame for frame in saved['frame_order'])
+    assert saved['retouch_session']['context'] == state['retouch_session']['context']
+
+
+def test_retouch_project_accepts_legacy_context_without_provenance(tmp_path):
+    doc, record, direct, _ = _session(tmp_path)
+    path = tmp_path / 'repair.ofproj'
+    retouch_project.save_retouch_project(doc, record, path)
+    state = _state(path)
+    metadata = state['retouch_session']['context']
+    for key in ('parameters', 'source_indices', 'source_revision', 'source_content_revision',
+                'parent_output_id', 'created_at'):
+        del metadata[key]
+    project_file.atomic_json_write(path, state)
+    restored, context, _ = retouch_project.load_retouch_project(path, _state(path))
+    assert context.parameters == {} and context.source_indices == ()
+    assert context.source_revision == 0 and context.parent_output_id is None
+    np.testing.assert_array_equal(restored.source_pixels(0), direct)
+
+
+@pytest.mark.parametrize(('key', 'value'), [
+    ('source_indices', [1]), ('source_indices', [0, True]), ('source_revision', -1),
+    ('source_content_revision', '9'), ('parent_output_id', []), ('created_at', float('inf')),
+    ('parameters', {'selected_retouch_sources': 'yes'}), ('parameters', {'strength': [float('nan')]}),
+])
+def test_retouch_project_rejects_invalid_provenance(tmp_path, key, value):
+    doc, record, _, _ = _session(tmp_path)
+    path = tmp_path / 'repair.ofproj'
+    retouch_project.save_retouch_project(doc, record, path)
+    state = _state(path)
+    state['retouch_session']['context'][key] = value
+    with pytest.raises(ValueError, match='Invalid retouch project context'):
+        retouch_project.validate_retouch_project_state(path, state)
 
 
 @pytest.mark.parametrize('part', ['base', 'frame', 'checkpoint'])

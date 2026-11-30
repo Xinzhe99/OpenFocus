@@ -1,9 +1,9 @@
 # OpenFocus fusion methods
 
 OpenFocus A, B and C, Guided Filter, GFG-FGF, DCT and DTCWT are the stable
-focus-stacking methods. Experimental methods (StackMFF V1/V2/V3) require
-**Enable experimental features** in Advanced Settings or `--experimental` in
-the command-line interface. A, B and C use these approaches:
+focus-stacking methods. StackMFF V4 requires **Enable experimental features**
+in Advanced Settings or `--experimental` in the CLI. StackMFF V1/V2/V3 require
+**Enable legacy features** or `--legacy`. A, B and C use these approaches.
 
 | Method | Approach | Main controls |
 |---|---|---|
@@ -47,6 +47,9 @@ numeric segment, and multipage TIFF frames retain their page order. A damaged
 image raises an error instead of being skipped. This directory input ordering
 and selection may differ from older releases; an explicitly ordered frame list
 keeps its existing behavior.
+The stable Python fusion backends require at least two source frames. A valid
+DCT frame smaller than the transform block is padded before processing and
+cropped back to its original dimensions.
 
 Optional base correction is off by default. When enabled, it adjusts the fused
 result toward the first processed frame for OpenFocus A/B/C and the last for
@@ -93,7 +96,8 @@ See [GPU support](GPU_SUPPORT.md).
 With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter,
 GFG-FGF, DCT and DTCWT can run full-image fusion on a compatible OpenCL GPU.
 Insufficient memory, an unavailable device or a device failure can cause CPU
-fallback. OpenFocus C, GFG-FGF, DCT and DTCWT export depth maps on the CPU.
+fallback. OpenFocus C can also use OpenCL for half-resolution depth processing.
+GFG-FGF, DCT and DTCWT export depth maps on the CPU.
 
 
 StackMFF V1 and V2 use retrained single-scale attention networks, each with
@@ -105,12 +109,16 @@ the expected focus depth and samples the nearest source frame; its depth indices
 depend on stack order.
 Both methods have no user-adjustable settings.
 
-StackMFF V1/V2/V3 use dynamic ONNX models. Neural spatial tiling adapts to
+StackMFF V1–V4 use dynamic ONNX models. Neural spatial tiling adapts to
 available resources and passes every focal frame to each tile; it does not
 reduce the stack to fit memory. V2 combines tiled expected layer positions
 before global normalization and source selection. Because model predictions
 can change at spatial tile boundaries, this is an approximation of whole-image
 inference, not a guarantee of identical results.
+
+StackMFF V4 Flash scores source frames in a single inference scale. It supports
+probability-weighted blending and hard source selection. See [GPU support](GPU_SUPPORT.md)
+for the available runtimes.
 
 Imported frames and alignment scratch can be disk-backed, reducing resident
 stack storage. Decoding, inference workspaces and full-size outputs still need
@@ -137,18 +145,21 @@ memory, so this does not make the complete workflow constant-memory.
 ## Depth maps
 
 Focus-position maps are available for DCT, DTCWT, GFG-FGF, OpenFocus B,
-OpenFocus C, StackMFF V2 and StackMFF V3. OpenFocus A, Guided Filter and
-StackMFF V1 do not expose a depth estimate. The result is an estimated focus
-position, not a measured surface, a physical distance or the true pixel
-provenance of a fused image. StackMFF V2 reports the sampled focal layer;
-StackMFF V3 reports a probability-weighted position (soft blend) or the most
-probable frame (hard pick).
+OpenFocus C, StackMFF V2, StackMFF V3 and StackMFF V4. OpenFocus A, Guided Filter
+and StackMFF V1 do not expose a depth estimate. Focus position estimates where
+the stack is sharpest within its frame order. StackMFF V2 reports the sampled
+focal layer. StackMFF V3 and V4 report a probability-weighted position in soft
+mode or the most probable frame in hard mode.
+
+GFG-FGF depth export uses the same focus scoring and dominant-frame selection
+as its CPU fusion path. It reports focus positions before the fusion weights
+are refined. Depth export uses the whole-image CPU domain.
 
 StackMFF V3 runs one inference at the working size by default. Choose
 **Dual scale** to average the predictions from the working size and 75% of
 that size. Dual scale takes longer and can change which frames contribute
 to the result. It works with both output modes and with depth maps. On the
-CLI, pass a JSON string with `--method stackmffv3 --param 'inference_scale="dual"'`.
+CLI, pass `--legacy --method stackmffv3 --param 'inference_scale="dual"'`.
 
 Depth maps are unavailable for transparent PNG stacks and for grouped fusion.
 The GUI requires an explicit **Compute** click and can export raw depth, index

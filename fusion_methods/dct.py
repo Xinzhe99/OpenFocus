@@ -14,6 +14,7 @@ from core.frame_storage import create_frame
 ArraySource = Sequence[np.ndarray]
 
 _ORIGINAL_CVT_COLOR = cv2.cvtColor
+_DCT_OPENCL_MIN_EDGE = 8
 
 
 def _ensure_color_image(image: np.ndarray) -> np.ndarray:
@@ -43,12 +44,11 @@ def _collect_images_from_folder(source_folder: str, check_cancel=None) -> Tuple[
 
 def _normalize_image_stack(images: Sequence[np.ndarray], check_cancel=None) -> Tuple[List[np.ndarray], Tuple[int, int]]:
     """统一图像尺寸并返回BGR列表。"""
-    if not images:
-        raise ValueError("图像栈为空")
-
     # 获取基准尺寸
     ref_img = images[0]
     target_h, target_w = ref_img.shape[:2]
+    if min(target_h, target_w) < 1:
+        raise ValueError('Empty image dimensions')
 
     from core.source_frames import process_frame
 
@@ -68,9 +68,6 @@ def _normalize_image_stack(images: Sequence[np.ndarray], check_cancel=None) -> T
 
         normalized.append(process_frame(img, prepare, shape=(target_h, target_w, 3),
                                         should_cancel=check_cancel))
-
-    if target_h < 8 or target_w < 8:
-        raise ValueError("图像尺寸过小")
 
     return normalized, (target_h, target_w)
 
@@ -171,8 +168,8 @@ def dct_focus_stack_fusion(
     else:
         raise TypeError("Source must be folder path or image list.")
 
-    if len(images) < 2:
-        raise ValueError("需要至少 2 张图像进行融合。")
+    from fusion_methods.openfocus_ab import _require_fusion_frames
+    _require_fusion_frames(images)
 
     if progress_callback is not None:
         callback = progress_callback
@@ -184,7 +181,8 @@ def dct_focus_stack_fusion(
                 callback(index, total)
                 reported = index
 
-    if use_gpu:
+    # The CPU back end can edge-pad a frame below the OpenCL geometry limit.
+    if use_gpu and min(images[0].shape[:2]) >= _DCT_OPENCL_MIN_EDGE:
         from core.source_frames import SOURCE_CACHE
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
         from fusion_methods._openfocus_gpu_dct import GpuDct
@@ -215,9 +213,6 @@ def dct_focus_stack_fusion(
     pad_rows, pad_cols = pad_h - orig_h, pad_w - orig_w
     map_h = pad_h // block_size
     map_w = pad_w // block_size
-
-    if map_h == 0 or map_w == 0:
-        raise ValueError("Block size is too large for image size.")
 
     kernels = _load_kernels()
     use_fused_bgr = kernels is not None and cv2.cvtColor is _ORIGINAL_CVT_COLOR

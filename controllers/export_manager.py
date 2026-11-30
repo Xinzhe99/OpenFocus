@@ -221,7 +221,8 @@ class LayeredPsdWorker(QThread):
     completed = pyqtSignal(bool, str)
     progress_changed = pyqtSignal(int, int, str, str)
 
-    def __init__(self, path, image, context, icc_profile):
+    def __init__(self, path, image, context, icc_profile, *, labels=None,
+                 output_id=None, annotations=None, watermark_exif=None):
         super().__init__()
         configure_native_worker_stack(self)
         self.path = path
@@ -229,6 +230,10 @@ class LayeredPsdWorker(QThread):
         self.context = context
         self.icc_profile = icc_profile
         self.source_paths = ()
+        self.labels = labels
+        self.output_id = output_id
+        self.annotations = annotations or {"labels": [], "scale": None, "watermark": None}
+        self.watermark_exif = watermark_exif
         self._cancelled = threading.Event()
 
     def cancel(self):
@@ -271,6 +276,18 @@ class LayeredPsdWorker(QThread):
                         pixels = resolve_frame(frame.image, should_cancel=cancelled)
                         developed_frames.append(replace(frame, image=develop_linear(pixels, metadata)))
                     context = replace(context, frames=tuple(developed_frames), linear_dng_metadata=None)
+
+            def prepare_result(pixels):
+                if self.annotations["labels"]:
+                    pixels = self.labels.prepare_bgr_image("output", pixels, 0, output_id=self.output_id)
+                pixels = scalebar.burn(pixels, self.annotations["scale"], strict=True)
+                if self.annotations["watermark"]:
+                    from utils import watermark
+                    pixels = watermark.burn(pixels, self.annotations["watermark"],
+                                            exif_meta=self.watermark_exif, value=1,
+                                            should_cancel=cancelled)
+                return pixels
+
             export_layered_psd(
                 self.path,
                 image,
@@ -279,6 +296,7 @@ class LayeredPsdWorker(QThread):
                 cancelled=cancelled,
                 progress=self._emit_progress,
                 protected_sources=sources_to_protect,
+                prepare_result=prepare_result if any(self.annotations.values()) else None,
             )
         except Exception as exc:
             if self._cancelled.is_set():
@@ -312,6 +330,7 @@ class HtmlAnimationWorker(QThread):
             HtmlAnimationExportCancelled,
             export_html_animation,
         )
+        from core.resource_policy import ResourceLimitError
         try:
             written = export_html_animation(
                 self.path,
@@ -326,6 +345,10 @@ class HtmlAnimationWorker(QThread):
             self.completed.emit(True, written, len(self.frames))
         except HtmlAnimationExportCancelled:
             self.completed.emit(False, 'CANCELLED', 0)
+        except ResourceLimitError:
+            message = ('CANCELLED' if self._cancelled.is_set() else
+                       trans.t('render_memory_warning'))
+            self.completed.emit(False, message, 0)
         except Exception as exc:
             if self._cancelled.is_set():
                 self.completed.emit(False, 'CANCELLED', 0)
@@ -353,6 +376,21 @@ class ExportManager:
         self._psd_record = None
         self.html_anim_worker: Optional[HtmlAnimationWorker] = None
         self.html_anim_progress_dialog: Optional[Any] = None
+
+    def active_workers(self):
+        return tuple(worker for worker in (self.gif_worker, self.layered_worker,
+                                            self.psd_worker, self.html_anim_worker)
+                     if worker is not None)
+
+    def cancel_active_exports(self):
+        if self.gif_worker is not None:
+            self._cancel_gif()
+        if self.layered_worker is not None:
+            self._cancel_layered_tiff()
+        if self.psd_worker is not None:
+            self._cancel_layered_psd()
+        if self.html_anim_worker is not None:
+            self._cancel_html_animation()
 
     def normalize_export_path(self, file_path: str,
                               fallback_extension: str = DEFAULT_EXPORT_EXTENSION,
@@ -658,6 +696,11 @@ class ExportManager:
             self._safe_export_path(path, frozen_sources)
             if context is not None and "source_paths" in getattr(context, "__dataclass_fields__", {}):
                 context = replace(context, source_paths=frozen_sources)
+            from utils import watermark
+            labels = window.label_manager.snapshot()
+            annotations = window.output_manager._annotation_state(record, labels)
+            watermark_exif = (watermark.context_exif_meta(window, target="output", record=record)
+                              if annotations["watermark"] else None)
         except (ValueError, OSError) as exc:
             show_error_box(window, trans.t("msg_save_failed_title"), str(exc))
             return
@@ -674,7 +717,9 @@ class ExportManager:
         profile = getattr(record, "icc_profile", b"") or (
             getattr(context, "icc_profile", b"") if context is not None else b""
         )
-        worker = LayeredPsdWorker(path, record.image, context, profile)
+        worker = LayeredPsdWorker(path, record.image, context, profile, labels=labels,
+                                  output_id=record.output_id, annotations=annotations,
+                                  watermark_exif=watermark_exif)
         worker.source_paths = frozen_sources
         self.psd_worker = worker
         self._psd_record = original
@@ -734,7 +779,7 @@ class ExportManager:
                     self._psd_record,
                     self.psd_worker.image,
                     message,
-                    {"labels": [], "scale": None, "watermark": None},
+                    self.psd_worker.annotations,
                 )
             from utils.output_share import notify_saved_path
             notify_saved_path(self.window, message)
@@ -807,7 +852,7 @@ class ExportManager:
         return None, "", ()
 
     def export_contrast_map_dialog(self, item=None) -> None:
-        """Compute and save a 16-bit/8-bit grayscale or colorized contrast map."""
+        """Compute and save a 16-bit grayscale or 8-bit colorized contrast map."""
         window = self.window
         target_image, default_stem, extra_sources = self._contrast_target(item=item)
         if target_image is None:
@@ -817,32 +862,24 @@ class ExportManager:
                 trans.t("contrast_map_no_image"),
             )
             return
-        filters = trans.t("contrast_map_filter")
+        formats = {
+            trans.t("contrast_map_filter_png16"): (".png", 16, None),
+            trans.t("contrast_map_filter_tiff16"): (".tif", 16, None),
+            trans.t("contrast_map_filter_png8_color"): (".png", 8, "turbo"),
+        }
         from utils.settings_store import image_save_default, remember_image_save
         file_path, selected_filter = FileDialog.getSaveFileName(
             window,
             trans.t("contrast_map_title"),
             image_save_default(default_stem + ".png"),
-            filters,
+            ";;".join(formats),
         )
         if not file_path:
             return
         remember_image_save(file_path)
-        root, ext = os.path.splitext(file_path)
-        if not ext:
-            ext = ".tif" if "tif" in (selected_filter or "").lower() else ".png"
-            file_path = root + ext
-        colorized = "8" in (selected_filter or "") and (
-            "color" in (selected_filter or "").lower()
-            or "伪彩" in (selected_filter or "")
-            or "カラー" in (selected_filter or "")
-            or "farb" in (selected_filter or "").lower()
-            or "color" in (selected_filter or "").lower()
-            or "컬러" in (selected_filter or "")
-            or "gekleurd" in (selected_filter or "").lower()
-            or "kolor" in (selected_filter or "").lower()
-            or "цвет" in (selected_filter or "").lower()
-        )
+        extension, bit_depth, colormap = formats.get(selected_filter, (".png", 16, None))
+        if not os.path.splitext(file_path)[1]:
+            file_path += extension
         try:
             self._safe_export_path(file_path, extra_sources)
             from core.depth_products import export_contrast_map
@@ -852,8 +889,8 @@ class ExportManager:
                 return export_contrast_map(
                     file_path,
                     pixels,
-                    bit_depth=8 if colorized else 16,
-                    colormap="turbo" if colorized else None,
+                    bit_depth=bit_depth,
+                    colormap=colormap,
                 )
 
             if run_pixel_worker(window, trans.t("contrast_map_title"), _write):
@@ -1060,7 +1097,7 @@ class ExportManager:
         remember_image_save(file_path, selected_filter)
 
         try:
-            if selected_filter == psd_filter or os.path.splitext(file_path)[1].lower() == '.psd':
+            if selected_filter == psd_filter or os.path.splitext(file_path)[1].lower() in ('.psd', '.psb'):
                 from controllers.output_manager import OutputRecord
                 original = record
                 if original is not None:
@@ -1127,7 +1164,7 @@ class ExportManager:
                 if not baked:
                     image = labels.prepare_bgr_image('output', image, 0,
                                                      output_id=record.output_id if record else None)
-                    image = scalebar.burn(image, cfg)
+                    image = scalebar.burn(image, cfg, strict=True)
                 if wm_cfg:
                     image = watermark.burn(image, wm_cfg, exif_meta=wm_exif_meta, value=1)
                 if float32_tiff and ext in ('.tif', '.tiff'):
@@ -1271,44 +1308,8 @@ class ExportManager:
             folder_name += '_processed'
         directory = create_stack_directory(base, self.filename_from_label(folder_name))
         failures = []
-        record_context = getattr(record, 'context', None) if record is not None else None
-        stored_frame_exif = tuple(getattr(record_context, 'frame_exif', ()) or ()) if record_context is not None else ()
-        if not stored_frame_exif and record is not None:
-            stored_frame_exif = tuple(getattr(record, 'frame_exif', ()) or ())
-        stored_frame_icc = tuple(getattr(record, 'frame_icc_profiles', ()) or ())
-        if not stored_frame_icc:
-            stored_frame_icc = tuple(getattr(record_context, 'frame_icc_profiles', ()) or ())
-        stored_source_exif = (bytes(getattr(record_context, 'source_exif', b'') or b'')
-                              if record_context is not None else
-                              bytes(getattr(record, 'source_exif', b'') or b''))
-        if record is None:
-            # Current-stack export has no historical record. Use the load
-            # worker's per-frame snapshot; for registered frames map through
-            # the source indices that produced them.
-            current_exifs = tuple(getattr(window, "image_source_exifs", ()) or ())
-            current_iccs = tuple(getattr(window, "image_icc_profiles", ()) or ())
-            raw_count = len(getattr(window, "raw_images", ()) or ())
-            if target == 'input':
-                if len(current_exifs) == len(frames):
-                    stored_frame_exif = current_exifs
-                if len(current_iccs) == len(frames):
-                    stored_frame_icc = current_iccs
-            elif target == 'registered':
-                indices = tuple(getattr(window, "registered_source_indices", ()) or ())
-                if (len(indices) == len(frames) and len(current_exifs) == raw_count):
-                    stored_frame_exif = tuple(
-                        current_exifs[index] if 0 <= index < len(current_exifs) else b""
-                        for index in indices)
-                elif len(current_exifs) == len(frames):
-                    stored_frame_exif = current_exifs
-                if len(indices) == len(frames) and len(current_iccs) == raw_count:
-                    stored_frame_icc = tuple(
-                        current_iccs[index] if 0 <= index < len(current_iccs) else b""
-                        for index in indices)
-                elif len(current_iccs) == len(frames):
-                    stored_frame_icc = current_iccs
-            if not stored_source_exif and stored_frame_exif:
-                stored_source_exif = stored_frame_exif[0]
+        stored_frame_exif, stored_frame_icc, stored_source_exif = _stack_frame_metadata(
+            window, record, target, len(frames))
         metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
                     else getattr(window, 'linear_dng_metadata', None))
         from utils.frame_pixels import PixelProgress, invoke_pixel_worker
@@ -1346,7 +1347,7 @@ class ExportManager:
                         raise ValueError(trans.t('transparent_desktop_unsupported').format(path=path))
                     if labels is not None:
                         image = labels.prepare_bgr_image(target, image, index)
-                        image = scalebar.burn(image, cfg)
+                        image = scalebar.burn(image, cfg, strict=True)
                     if wm_cfg:
                         wm_meta = watermark.context_exif_meta(
                             window, target='source' if target == 'input' else target,
@@ -1592,13 +1593,23 @@ class ExportManager:
                 file_path, record.source_paths if record is not None else ())
             from utils.image_utils import srgb_icc_profile
             from utils.frame_pixels import PixelProgress, invoke_pixel_worker
-            profile = srgb_icc_profile() if metadata is not None else b''
+            frame_exif, frame_icc, source_exif = _stack_frame_metadata(
+                window, record, label_target, len(images))
+            profile = (srgb_icc_profile() if metadata is not None else
+                       getattr(record, 'icc_profile', b'') or
+                       getattr(getattr(record, 'context', None), 'icc_profile', b'') or b'')
+            page_metadata = tuple(
+                ((frame_exif[index] or b'') if index < len(frame_exif) else source_exif if index == 0 else b'',
+                 profile if metadata is not None or index >= len(frame_icc) else frame_icc[index] or b'')
+                for index in range(len(images)))
+            strip_exif = bool(getattr(window, 'strip_exif_on_export', False))
             progress = PixelProgress() if len(images) > 1 else None
             saved = invoke_pixel_worker(
                 run_pixel_worker, window, trans.t('action_save_multipage_tiff'),
                 lambda: _write_lazy_multipage_tiff(
-                    file_path, images, labels, label_target, cfg, metadata, profile,
-                    wm_cfg, progress=progress),
+                    file_path, images, labels, label_target, cfg, metadata,
+                    watermark_cfg=wm_cfg, progress=progress, page_metadata=page_metadata,
+                    strip_exif=strip_exif),
                 progress=progress,
             )
             if _window_unavailable(window):
@@ -1776,8 +1787,32 @@ def _show_saved_box_with_open_folder(window, title: str, text: str, info: str,
             reveal_path, parent=window, on_finished=lambda _ok: None)
 
 
+def _stack_frame_metadata(window, record, target, count):
+    """Capture provenance in the same order as export pixels."""
+    if record is not None:
+        context = getattr(record, 'context', None)
+        exifs = getattr(context, 'frame_exif', ()) or getattr(record, 'frame_exif', ()) or ()
+        profiles = getattr(record, 'frame_icc_profiles', ()) or getattr(context, 'frame_icc_profiles', ()) or ()
+        source_exif = getattr(context, 'source_exif', b'') or getattr(record, 'source_exif', b'') or b''
+        return tuple(exifs), tuple(profiles), source_exif
+
+    indices = tuple(getattr(window, 'registered_source_indices', ()) or ()) if target == 'registered' else ()
+    raw_count = len(getattr(window, 'raw_images', ()) or ())
+
+    def ordered(values):
+        values = tuple(values or ())
+        if len(indices) == count and len(values) == raw_count:
+            return tuple(values[index] if 0 <= index < len(values) else b'' for index in indices)
+        return values if len(values) == count else ()
+
+    exifs = ordered(getattr(window, 'image_source_exifs', ()))
+    profiles = ordered(getattr(window, 'image_icc_profiles', ()))
+    return exifs, profiles, exifs[0] if exifs else b''
+
+
 def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None, profile=b'',
-                               watermark_cfg=None, progress=None):
+                               watermark_cfg=None, progress=None, *, page_metadata=None,
+                               strip_exif=False):
     """Resolve one source at a time; the unified TIFF writer converts bands."""
     from core.image_loader import _has_transparency
 
@@ -1806,7 +1841,7 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
             if _has_transparency(image):
                 raise ValueError(trans.t('transparent_desktop_unsupported').format(path=path))
             if labels is not None:
-                image = scalebar.burn(labels.prepare_bgr_image(target, image, index), cfg)
+                image = scalebar.burn(labels.prepare_bgr_image(target, image, index), cfg, strict=True)
             if watermark_cfg:
                 from utils import watermark
                 image = watermark.burn(image, watermark_cfg)
@@ -1818,7 +1853,8 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
     # This desktop workflow historically used TiffWriter's uncompressed
     # default; the public imwrite_multi_tiff helper has a separate LZW default.
     return imwrite_auto(path, pages=pages(), params=get_imwrite_params('.tif'),
-                        exif=b'', icc_profile=profile, page_specs=page_specs)
+                        exif=b'', icc_profile=profile, page_specs=page_specs,
+                        page_metadata=page_metadata, strip_exif=strip_exif)
 
 
 def _read_image_any(path: str):

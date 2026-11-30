@@ -12,6 +12,35 @@ from utils.image_utils import normalize_fuse_input
 pytestmark = pytest.mark.skipif(module.dtcwt is None, reason="dtcwt backend not installed")
 
 
+@pytest.mark.parametrize('color', [False, True])
+@pytest.mark.parametrize('operation', ['luma', 'channel'])
+def test_uint8_extractors_bound_writes_and_fill_padded_columns(color, operation):
+    engine = get_native_dtcwt()
+    if engine is None:
+        pytest.skip('Native DTCWT engine unavailable')
+    raw = np.arange(1, 13, dtype=np.uint8).reshape(2, 6)
+    if color:
+        raw = np.repeat(raw[..., None], 3, axis=2)
+
+    def extract(dst):
+        if operation == 'luma':
+            engine.extract_luma(raw, dst)
+        else:
+            engine.extract_channel(raw, 0, dst)
+
+    reference = np.empty((2, 6), np.float32)
+    extract(reference)
+    shared = np.full(12, -999, np.float32)
+    narrower = shared[:8].reshape(2, 4)
+    extract(narrower)
+    np.testing.assert_array_equal(narrower, reference[:, :4])
+    np.testing.assert_array_equal(shared[8:], -999)
+    wider = np.full((2, 9), -999, np.float32)
+    extract(wider)
+    np.testing.assert_array_equal(wider[:, :6], reference)
+    np.testing.assert_array_equal(wider[:, 6:], np.repeat(reference[:, -1:], 3, axis=1))
+
+
 def _reference_activity(highpass):
     # Keep NumPy's input and output apart even when heap allocations touch.
     absolute = np.empty(highpass.size + 2, dtype=np.float32)[1:-1].reshape(highpass.shape)

@@ -1,6 +1,7 @@
 """Bounded microscope and camera mosaics with captured global render plans."""
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 import math
 
 import cv2
@@ -301,14 +302,13 @@ def measure_camera_control_points(cameras, points, should_cancel=None):
                                   should_cancel=should_cancel)
 
 
-def _fit_camera_points(cameras, points, optimize_fov, should_cancel):
-    observations = observations_from_control_points(points, len(cameras))
-    neighbors = [set() for _ in cameras]
+def _camera_components(count, observations):
+    neighbors = [set() for _ in range(count)]
     for observation in observations:
         neighbors[observation.i].add(observation.j)
         neighbors[observation.j].add(observation.i)
-    fitted, seen = list(cameras), set()
-    for root in range(len(cameras)):
+    seen = set()
+    for root in range(count):
         if root in seen:
             continue
         nodes = [root]
@@ -318,6 +318,13 @@ def _fit_camera_points(cameras, points, optimize_fov, should_cancel):
                 if other not in seen:
                     seen.add(other)
                     nodes.append(other)
+        yield nodes
+
+
+def _fit_camera_points(cameras, points, optimize_fov, should_cancel):
+    observations = observations_from_control_points(points, len(cameras))
+    fitted = list(cameras)
+    for nodes in _camera_components(len(cameras), observations):
         if len(nodes) == 1:
             continue
         slots = {node: index for index, node in enumerate(nodes)}
@@ -379,6 +386,34 @@ def _overlapping_pairs(frames, transforms, should_cancel):
     return boxes, pairs
 
 
+def _overlapping_camera_pairs(cameras, should_cancel):
+    from scipy.spatial import cKDTree
+
+    directions, radii = [], []
+    for camera in cameras:
+        cx, cy = camera.center
+        # Radial inversion is monotonic on the lens branch that covers the
+        # image, so the farthest corner bounds every source ray's angle.
+        x = camera.width - 1 if camera.lens.shift_x <= 0 else 0
+        y = camera.height - 1 if camera.lens.shift_y <= 0 else 0
+        ux, uy, valid = undistort_points(x, y, camera, cancel=should_cancel)
+        if not valid:
+            return None
+        directions.append(rotation_matrix(camera)[:, 2])
+        radii.append(math.atan2(math.hypot(float(ux) - cx, float(uy) - cy), camera.focal))
+    tree = cKDTree(directions)
+    pairs = []
+    for i, (direction, radius) in enumerate(zip(directions, radii)):
+        _cancel(should_cancel)
+        # Only the larger cap searches each pair, within its doubled angular radius.
+        for j in tree.query_ball_point(direction, 2 * math.sin(radius) + 1e-10):
+            if (radii[j], j) >= (radius, i):
+                continue
+            if direction @ directions[j] >= math.cos(radius + radii[j]) - 1e-10:
+                pairs.append((min(i, j), max(i, j)))
+    return pairs
+
+
 def _features_near_box(features, positions, box, tolerance):
     if features is None:
         return None
@@ -396,10 +431,11 @@ def _features_near_box(features, positions, box, tolerance):
 
 def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
                control_points=(), cameras=(), optimize_fov=False,
-               detect_features=True, overlap_only=False):
+               detect_features=True, overlap_only=False, use_placements=True):
     """Detect CPs, or fit exactly the edited records without resurrecting them.
 
-    Calibrated placements can limit detection to overlapping neighbors.
+    Known placements prioritize overlapping neighbors. Search beyond those
+    neighbors for disconnected images unless the placements are calibrated.
     """
     try:
         frames = tuple(frames)
@@ -418,14 +454,25 @@ def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
             count = len(frames)
             largest_preview = max(f.preview.shape[0] * f.preview.shape[1] for f in frames)
             calibrated = overlap_only and not cameras
-            if calibrated:
+            all_pair_count = count * (count - 1) // 2
+            candidates = None
+            if calibrated or (use_placements and transforms is not None and not cameras):
                 boxes, candidates = _overlapping_pairs(frames, original, should_cancel)
+            elif use_placements and cameras and any(
+                    (camera.yaw, camera.pitch) != (cameras[0].yaw, cameras[0].pitch)
+                    for camera in cameras):
+                candidates = _overlapping_camera_pairs(cameras, should_cancel)
+            placed = candidates is not None
+            if placed:
+                if not calibrated:
+                    candidates.sort()
                 pair_count = len(candidates)
+            else:
+                candidates, pair_count = combinations(range(count), 2), all_pair_count
+            if calibrated:
                 feature_indices = sorted({i for pair in candidates for i in pair})
                 feature_limit = min(12000, max(500, largest_preview // 16))
             else:
-                candidates = ((i, j) for i in range(count) for j in range(i + 1, count))
-                pair_count = count * (count - 1) // 2
                 feature_indices = range(count)
                 feature_limit = 12000
             feature_count = len(feature_indices)
@@ -444,33 +491,58 @@ def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
                 done += 1
                 if progress is not None:
                     progress(done, total)
-            for i, j in candidates:
-                _cancel(should_cancel)
-                first, second = features[i], features[j]
-                if calibrated:
-                    tolerance = max(16.0, .10 * min(*frames[i].image.shape[:2],
-                                                    *frames[j].image.shape[:2]))
-                    first = _features_near_box(first, world.get(i), boxes[j], tolerance)
-                    second = _features_near_box(second, world.get(j), boxes[i], tolerance)
-                match = _pair_match(frames[i], frames[j], first, second,
-                    (cameras[i], cameras[j]) if cameras else None)
-                if match is not None and calibrated:
-                    # Reject matches implausibly far from the calibrated placement.
-                    delta = (_project(original[i], match.target)
-                             - _project(original[j], match.source))
-                    close = np.linalg.norm(delta, axis=1) <= tolerance
-                    accepted = np.count_nonzero(close)
-                    if accepted < 12:
-                        match = None
-                    elif accepted < len(close):
-                        match = _ControlPoints(match.source[close], match.target[close])
-                if match is not None:
-                    points.extend(MosaicControlPoint(i, j, tuple(a), tuple(b),
-                        source='auto', weight=1.0)
-                        for a, b in zip(match.target, match.source))
-                done += 1
-                if progress is not None:
-                    progress(done, total)
+
+            def match_candidates(pairs):
+                nonlocal done
+                for i, j in pairs:
+                    _cancel(should_cancel)
+                    first, second = features[i], features[j]
+                    if calibrated:
+                        tolerance = max(16.0, .10 * min(*frames[i].image.shape[:2],
+                                                        *frames[j].image.shape[:2]))
+                        first = _features_near_box(first, world.get(i), boxes[j], tolerance)
+                        second = _features_near_box(second, world.get(j), boxes[i], tolerance)
+                    match = _pair_match(frames[i], frames[j], first, second,
+                        (cameras[i], cameras[j]) if cameras else None)
+                    if match is not None and calibrated:
+                        # Reject matches implausibly far from the calibrated placement.
+                        delta = (_project(original[i], match.target)
+                                 - _project(original[j], match.source))
+                        close = np.linalg.norm(delta, axis=1) <= tolerance
+                        accepted = np.count_nonzero(close)
+                        if accepted < 12:
+                            match = None
+                        elif accepted < len(close):
+                            match = _ControlPoints(match.source[close], match.target[close])
+                    if match is not None:
+                        points.extend(MosaicControlPoint(i, j, tuple(a), tuple(b),
+                            source='auto', weight=1.0)
+                            for a, b in zip(match.target, match.source))
+                    done += 1
+                    if progress is not None:
+                        progress(done, total)
+
+            manual_count = len(points)
+            match_candidates(candidates)
+            if placed and not calibrated and pair_count < all_pair_count:
+                if cameras:
+                    observations = observations_from_control_points(points, count)
+                    connected = len(next(_camera_components(count, observations))) == count
+                else:
+                    qa = measure_control_points(original, points, should_cancel=should_cancel)
+                    connected = all(qa.connected)
+                if not connected:
+                    # Keep the initial matches and descriptors, and visit each
+                    # remaining pair once when placement alone cannot connect the graph.
+                    remaining = all_pair_count - pair_count
+                    require_memory(remaining * 512 * 512)
+                    total += remaining
+                    if progress is not None:
+                        progress(done, total)
+                    tried = set(candidates)
+                    match_candidates(pair for pair in combinations(range(count), 2) if pair not in tried)
+                    points[manual_count:] = sorted(points[manual_count:],
+                                                   key=lambda p: (p.frame_a, p.frame_b))
         else:
             total = 1
             if progress is not None:

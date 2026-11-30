@@ -144,6 +144,14 @@ def test_bad_downscale_exit_code(tmp_path):
 
 def test_cli_defaults_to_openfocus_b_and_requires_experimental_opt_in(tmp_path):
     import json
+    from core.cli import describe_payload
+
+    description = describe_payload()
+    methods = {method['id']: method for method in description['methods']}
+    assert description['cli']['legacy_opt_in'] == '--legacy'
+    assert all(methods[method]['legacy'] and not methods[method]['experimental']
+               for method in ('stackmff', 'stackmffv2', 'stackmffv3'))
+    assert methods['stackmffv4']['experimental'] and not methods['stackmffv4']['legacy']
 
     stack = tmp_path / 'stack'
     stack.mkdir()
@@ -160,10 +168,15 @@ def test_cli_defaults_to_openfocus_b_and_requires_experimental_opt_in(tmp_path):
         assert f'method={stable}' in result.stdout
     result = run_cli(*args, '--method', 'stackmffv3')
     assert result.returncode == 2
-    assert 'StackMFF V3' in result.stderr and '--experimental' in result.stderr
+    assert 'StackMFF V3' in result.stderr and '--legacy' in result.stderr
     result = run_cli(*args, '--method', 'stackmffv3', '--experimental')
     assert result.returncode == 0, result.stderr
     assert 'method=stackmffv3' in result.stdout
+    result = run_cli(*args, '--method', 'stackmffv3', '--legacy')
+    assert result.returncode == 0, result.stderr
+    assert 'method=stackmffv3' in result.stdout
+    result = run_cli(*args, '--method', 'stackmffv4', '--legacy')
+    assert result.returncode == 2 and '--experimental' in result.stderr
     assert not output.exists()
 
     config = tmp_path / 'config.json'
@@ -172,8 +185,8 @@ def test_cli_defaults_to_openfocus_b_and_requires_experimental_opt_in(tmp_path):
              '--config', str(config), '--dry-run')
     result = run_cli(*batch)
     assert result.returncode == 2
-    assert 'config stack' in result.stderr and '--experimental' in result.stderr
-    result = run_cli(*batch, '--experimental')
+    assert 'config stack' in result.stderr and '--legacy' in result.stderr
+    result = run_cli(*batch, '--legacy')
     assert result.returncode == 0, result.stderr
     assert 'method=stackmffv3' in result.stdout
 

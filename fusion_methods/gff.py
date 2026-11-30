@@ -131,17 +131,14 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
     if average_filter_size % 2 == 0:
         average_filter_size += 1
 
-    if isinstance(input_source, str):
-        from fusion_methods.openfocus_ab import _collect_directory_sources
+    from fusion_methods.openfocus_ab import _collect_directory_sources, _require_fusion_frames
 
-        stack_ori, paths = _collect_directory_sources(input_source, should_cancel)
-        if not paths and not os.listdir(input_source):
-            raise ValueError("Input folder is empty or no images were found")
+    if isinstance(input_source, str):
+        stack_ori, _ = _collect_directory_sources(input_source, should_cancel)
     else:
         stack_ori = input_source
 
-    if not stack_ori:
-        raise ValueError("No image data was loaded")
+    _require_fusion_frames(stack_ori)
 
     if progress_callback is not None:
         callback = progress_callback

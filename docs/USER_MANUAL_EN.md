@@ -29,7 +29,7 @@ OpenFocus is a professional multi-focus image fusion desktop application designe
 ### Key Features
 
 - **Multi-Focus Image Fusion**: Combine multiple images with different focus points into one fully focused image
-- **Multiple Fusion Algorithms**: Ten methods — Guided Filter, DCT, DTCWT, GFG-FGF, StackMFF V1/V2/V3 and OpenFocus A/B/C — plus alignment-only mode
+- **Eleven fusion methods** include Guided Filter, DCT, DTCWT, GFG-FGF, StackMFF V1–V4 and OpenFocus A/B/C. Alignment-only mode is also available.
 - **Image Registration**: Align misaligned frames with ECC, homography, homography followed by ECC, or the fast OpenFocus aligner
 - **Auto background**: replace a messy stacked background with one real frame, and see where no frame saw the scene clearly
 - **Wipe Compare View**: Inspect alignment and compare results with an A/B divider view
@@ -956,17 +956,17 @@ Access additional settings via **Settings → Advanced Settings → Registration
 ## 8. Image Fusion Methods
 
 OpenFocus A, B and C, Guided Filter, GFG-FGF, DCT and DTCWT are the stable
-fusion methods. To use the experimental fusion methods (StackMFF V1/V2/V3),
-enable **Experimental features** in Advanced Settings or pass `--experimental`
-in the CLI. A fresh desktop profile uses **OpenFocus B** with **ECC**
-registration. Existing method selections are preserved.
+fusion methods. In **Settings → Advanced Settings → General**, select
+**Enable experimental features** for StackMFF V4 or **Enable legacy features**
+for StackMFF V1/V2/V3. Use `--experimental` for V4 and `--legacy` for V1–V3 in
+the CLI. A fresh desktop profile uses **OpenFocus B** with **ECC** registration.
 
 ### Guided Filter
 
 - **Algorithm**: Uses guided filtering for edge-preserving fusion
 - **Best for**: General purpose, balanced speed and quality
 - **Advantages**: Good edge preservation, fast processing
-- **Parameter**: Kernel size (adjustable from 1-51, odd values only)
+- **Base window** sets the size of the box filter that separates base and detail (odd values from 1 to 51).
   - Smaller kernel: More local detail, potentially more noise
   - Larger kernel: Smoother results, better noise suppression
 
@@ -1022,7 +1022,7 @@ registration. Existing method selections are preserved.
 - **Algorithm**: Pixel-wise source classification (ONNX Runtime). The
   network predicts, for every pixel, which input frame it comes from, then
   either blends the frames by those probabilities or picks one frame
-- **AI output mode** (right panel, only for this method):
+- **AI output mode** (right panel, also available for V4)
   - **Soft blend (weighted)** — default; each pixel is a probability-weighted
     mix of the frames. Smooth transitions, no hard seams; matches the paper's
     reported configuration
@@ -1035,6 +1035,13 @@ registration. Existing method selections are preserved.
 - **Advantages**: Order-invariant (frame order never changes the result),
   handles stack lengths within available resources, no per-method tuning, automatic optimization
 - **Requirements**: ONNX Runtime and the bundled ONNX model.
+
+### StackMFF V4 Flash (experimental)
+
+V4 uses streaming neural inference at a single scale. Choose **Soft blend**
+for probability-weighted pixels or **Hard pick** to use one source frame per
+pixel. V4 supports focus-position depth maps. On the CLI, use
+`--method stackmffv4 --experimental`.
 
 
 For large stacks, leave space in the temporary directory for source frames and
@@ -1163,6 +1170,7 @@ filename stems are retained, with the extension of the format you select.
 | StackMFF (V1) | Slow (GPU) | Not benchmarked here | Luma is order-invariant; chroma may differ on luma-distance ties |
 | StackMFF V2 | Fast (GPU) | Not benchmarked here | Continuous sweeps with a tiny model |
 | StackMFF V3 | Slow (GPU) | Excellent | Best quality |
+| StackMFF V4 | Depends on stack and device | Depends on stack | Streaming neural fusion, soft blend or hard pick |
 | OpenFocus A | Depends on stack | Depends on stack | Multiscale focus response and low-detail blending |
 | OpenFocus B | Depends on stack | Depends on stack | Depth-guided blending of neighboring frames |
 | OpenFocus C | Depends on stack | Depends on stack | Source blending using the final depth map |
@@ -1463,10 +1471,10 @@ needs to be decoded, the Fit image stays visible while the decode waits.
 
 ## 11. Settings and Configuration
 
-**Enable experimental features** in **Settings → Advanced Settings → General**
-unlocks experimental fusion and registration methods when their dependencies
-are available. The installation remembers this preference. Restoring default
-settings turns it off.
+In **Settings → Advanced Settings → General**, **Enable experimental features**
+unlocks experimental fusion and registration methods. **Enable legacy features**
+unlocks StackMFF V1–V3. OpenFocus remembers both preferences and checks the
+method's dependencies when it starts a job.
 
 **Settings → Theme → Follow system** updates the interface when the operating system changes between light and dark. **Settings → Font size** offers Small (9 pt), Medium (10 pt), and Large (13 pt). **Custom…** previews 8–18 pt alongside the default before applying the size.
 
@@ -1638,9 +1646,9 @@ unchanged; choosing smaller tiles yourself can change output pixels.
 
 OpenFocus B can use an OpenCL GPU for depth resampling, filtering, activity and selection, guided smoothing and source merging when a compatible GPU driver and compiler are available. Full GPU depth processing requires sufficient host and verified device memory. Bounded GPU activity and merging can still run when full depth processing is unavailable. Device failures fall back to CPU.
 
-For StackMFF V1/V2/V3, open **Settings → AI acceleration components** to check the GPU and install the optional pack for this computer. Supported Windows NVIDIA systems can use TensorRT or PyTorch CUDA, Linux NVIDIA systems can use PyTorch CUDA, and Apple Silicon Macs can use PyTorch MPS. OpenFocus tries compatible native engines, an available ONNX Runtime accelerator and CPU in that order. TensorRT compiles an engine the first time it sees each model and tile shape. Feedback diagnostics record the engine that ran and any fallback. See [GPU support](GPU_SUPPORT.md).
+For StackMFF V1–V4, open **Settings → AI acceleration components** to check the GPU and install the optional pack for this computer. Supported Windows NVIDIA systems can use TensorRT or PyTorch CUDA, Linux NVIDIA systems can use PyTorch CUDA, and Apple Silicon Macs can use PyTorch MPS. Feedback diagnostics record the engine that ran and any fallback. See [GPU support](GPU_SUPPORT.md).
 
-With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter, GFG-FGF, DCT and DTCWT can use a compatible OpenCL GPU for full-image fusion. Insufficient memory, an unavailable device or a device failure can cause CPU fallback. C's depth-map export uses the CPU. ECC alignment can use a supported GPU to shrink large images before the CPU estimates the transforms.
+With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter, GFG-FGF, DCT and DTCWT can use a compatible OpenCL GPU for full-image fusion. OpenFocus C can also use OpenCL for half-resolution depth processing. Insufficient memory, an unavailable device or a device failure can cause CPU fallback. ECC alignment can use a supported GPU to shrink large images before the CPU estimates the transforms.
 
 
 - Toggle via **Settings → GPU Acceleration**
@@ -1775,7 +1783,10 @@ Process multiple folders automatically:
 
 The batch dialog shows real-time progress. You can cancel processing at any time.
 
-In **Watch Folder Monitor**, stable arrivals are reviewed during capture.
+**Watch Folder Monitor** captures the desktop processing settings when you
+start monitoring and uses the fusion and registration methods selected in
+the monitor. Edits to the desktop settings apply the next time you start
+monitoring. Stable arrivals are reviewed during capture.
 Possible duplicates and large shifts are advisory. To show missing focus steps,
 set a filename pattern such as `capture_{step}.jpg`; the monitor reports gaps
 only when the filenames provide unique matching integers.
@@ -2037,7 +2048,7 @@ openfocus describe                      # JSON: methods, parameters, capabilitie
 openfocus gui [--control] [--socket NAME] [paths…]   # start the desktop app
 openfocus ctl <command> [flags]          # drive a running window (see AGENT_CONTROL_SPEC.md)
 openfocus recipe create FILE --input … --output … [processing flags]
-openfocus recipe run FILE [--dry-run] [--experimental]
+openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]
 openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
@@ -2056,8 +2067,8 @@ python main.py --input ./stack_folder --output ./result/fused.png
 # DTCWT with ECC registration, 8 threads
 python main.py -i ./stack_folder -o ./result/fused.png -m dtcwt -a ecc -t 8
 
-# StackMFF V3 forced to CPU with a custom tile size
-python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv3 --cpu --tile-size 512 --experimental
+# StackMFF V4 forced to CPU with a custom tile size
+python main.py -i ./stack_folder -o ./result/fused.png -m stackmffv4 --cpu --tile-size 512 --experimental
 
 # Explicit file list; video files are also accepted as input
 python main.py -i img1.jpg img2.jpg img3.jpg -o fused.png -m gfgfgf
@@ -2097,11 +2108,14 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--suggest-duplicates` | Report nearly identical adjacent frames for manual review; does not fuse or exclude them |
 | `--input, -i` | Image folder(s), video file, one or more image files, or multi-page TIFF |
 | `--output, -o` | Output image path (extension sets the format) |
-| `--output-dir, -d` | Batch mode: fuse every input folder, writing `<folder>.png` per stack |
+| `--output-dir, -d` | Batch mode. Writes `<folder>.png` per stack. Choose a destination apart from the directly scanned input folders. |
 | `--resume` | Batch mode: skip a folder only when every currently requested output is a nonempty regular file |
 | `--config FILE` | Batch mode: JSON per-folder overrides, e.g. `{"stackA": {"method": "dct"}}` |
-| `--method, -m` | Stable: `openfocus_a`, `openfocus_b` (default), `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`. Experimental: `stackmff`, `stackmffv2`, `stackmffv3` |
-| `--experimental` | Enable experimental fusion methods for this CLI invocation |
+| `--native-raw` | Fuse compatible RAW files in camera-linear space and export DNG, 16-bit TIFF or PNG |
+| `--native-batch-format` | Native RAW batch output format (`dng` by default, `tiff` or `png`). Requires `--native-raw` and `--output-dir` |
+| `--method, -m` | Stable `openfocus_a`, `openfocus_b` (default), `openfocus_c`, `guided_filter`, `dct`, `dtcwt`, `gfgfgf`. Experimental `stackmffv4`. Legacy `stackmff`, `stackmffv2`, `stackmffv3`. |
+| `--experimental` | Enable experimental fusion methods for this invocation. Also accepts legacy methods for compatibility with older commands. |
+| `--legacy` | Enable legacy fusion methods for this invocation |
 | `--param KEY=JSON_VALUE` | Set any fusion parameter; repeatable and overrides legacy flags |
 | `--align, -a` | `none` (default), `homography`, `ecc`, `both`, `openfocus` |
 | `--align-param KEY=JSON_VALUE` | Set any registration parameter; repeatable |
@@ -2118,7 +2132,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--defect-mask-path MASK` | Sensor-coordinate defect mask repaired before registration |
 | `--sensor-denoise` | Conservative sensor denoising before registration |
 | `--kernel, -k` | Odd kernel size for methods that declare `kernel_size`; OpenFocus A/B use `--param radius=...` |
-| `--ai-mode {soft,hard}` | StackMFF V3 output: probability-weighted blend (default) or most probable frame per pixel |
+| `--ai-mode {soft,hard}` | StackMFF V3/V4 output. Probability-weighted blend (default) or most probable frame per pixel. |
 | `--threads, -t` | Worker thread upper limit; `0` = automatic (default), positive values cap concurrency |
 | `--resource-preference` | `balanced` (default), `responsive`, or `maximum`; controls resource scheduling |
 | `--batch-size` | AI tile batch upper limit (default 2); actual inference currently uses one tile per call |
@@ -2132,6 +2146,8 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--group-overlap` | Frames shared by consecutive groups; default `0`, at most group size minus 2 |
 | `--scale-bar` | Draw a scale bar (calibration auto-detected from TIFF/DNG microscopy metadata) |
 | `--scale-um` | Pixel size in µm/px, overriding metadata (implies `--scale-bar`) |
+| `--watermark TEXT` | Add a visible tiled text watermark to exported pixels. Native DNG does not support it. |
+| `--watermark-opacity`, `--watermark-size`, `--watermark-color`, `--watermark-angle`, `--watermark-density`, `--watermark-copyright`, `--watermark-font` | Customize the watermark. Use `openfocus --help` for accepted values and defaults. |
 | `--depth-map [path]` | Also save a colorized focus-position map (default `<output>_depth.png`); depth-capable methods only, not grouped or transparent. In batch mode only the default path is allowed |
 | `--depth-colormap` | Colormap for `--depth-map`: turbo, viridis, jet, gray, … (default turbo) |
 | `--auto-background [preset]` | Replace the stacked background with an aligned frame's, as Retouch's Auto background does: `auto` (default), `soft` (blurriest background) or `sharp` (far-focus frame). Needs the aligned frames, so not with grouped fusion |
@@ -2141,6 +2157,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--missing-data-map [path]` | With `--auto-background`, also save the missing-data map and one 8-bit mask per class (default `<output>_missing.png`). In batch mode only the default path is allowed |
 | `--json FILE` | Write a machine-readable result summary to FILE when done |
 | `--json-progress` | Print one JSON progress object per step to stdout (NDJSON); prose goes to stderr |
+| `--temp-dir DIR` | Store temporary data in an existing writable directory |
 | `--profile-performance [FILE]` | Time the render's stages for a single, non-grouped run. Prints a summary to stderr, adds the report to `--json` under `performance`, and writes it to FILE when given. See [PERFORMANCE.md](./PERFORMANCE.md#diagnosing-a-slow-render) |
 | `--log-level LEVEL` | Detail of this run's log file: `debug`, `info` (default), `warning` or `error`. Overrides `OPENFOCUS_LOG_LEVEL` and prints the log file path to stderr |
 | `--dry-run` | Validate inputs and print the plan without fusing |
@@ -2177,8 +2194,9 @@ openfocus recipe run line.json
 openfocus recipe run line.json --dry-run
 ```
 
-Pass `--experimental` each time you run a recipe that selects an experimental
-fusion method. The recipe stores the chosen method.
+Pass `--experimental` for recipes using StackMFF V4 and `--legacy` for recipes
+using StackMFF V1/V2/V3. The recipe stores the chosen method, and dry runs use
+the same flags.
 
 `recipe create --project project.ofproj --input ./stack --output ./out/fused.tif`
 captures a project's processing settings against explicitly chosen inputs; the
@@ -2415,9 +2433,12 @@ DTCWT provides multi-scale, multi-directional decomposition of images. It captur
 
 Implements Fu et al. (2024): the coarse focus map |I − mean(I)| is enriched with the Gaussian-like four-neighbourhood gradient — the 3×3 template T = [1 2 1; 2 4 2; 1 2 1]/16 gives P = I⊗T, and G = (|I(x±1,y) − P|)/2 + (|I(x,y±1) − P|)/2 with values below T0 = 0.005 dropped — then refined by a fast guided filter. Pixels pick the frame with the largest focus value (ties: 3×3 Sobel small-region measure), and the binary decision maps are smoothed by the fast guided filter before the weighted blend.
 
-### AI Fusion (StackMFF V3)
+### Neural fusion (StackMFF V3 and V4)
 
-A deep learning approach using a neural network trained on large datasets of multi-focus image pairs. The network learns optimal fusion strategies automatically, providing state-of-the-art results when properly configured.
+The neural models estimate the probability that a pixel is in focus in each
+source frame. OpenFocus uses those probabilities to blend pixels or to select
+the frame with the strongest response. V4 Flash uses single-scale streaming
+inference.
 
 ---
 

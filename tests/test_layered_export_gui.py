@@ -462,3 +462,91 @@ def test_failed_layered_tiff_save_leaves_plain_tiff_as_default(qapp, monkeypatch
     filters = _SAVE_FILTERS.format(trans.t('layered_tiff_filter'))
     assert image_save_filter(filters) == 'TIFF 8/16-bit (*.tif *.tiff)'
     window.close()
+
+
+@pytest.mark.parametrize('route', ['save_as', 'context_menu'])
+def test_layered_psd_keeps_frozen_annotations_and_editable_sources(qapp, monkeypatch, tmp_path, route):
+    from PIL import Image
+    from controllers.export_manager import LayeredPsdWorker
+    from controllers.label_manager import LabelManager
+    from core.psd_export import export_layered_psd
+    from locales import trans
+    from tests.test_batch_export_contract import host
+    from tests.test_pro_exports_icc_labels import _parse_psd_header_and_layers
+    from utils import scalebar, watermark
+    from utils.label_model import Label
+
+    window = host(qapp)
+    window.label_manager = LabelManager(window)
+    result = np.full((180, 250, 3), (20, 50, 100), np.uint8)
+    source = np.full_like(result, (60, 10, 40))
+    context = RenderContext('id', 'test', (), 250, 180, result.dtype,
+                            (SourceFrame('1', 'source.tif', source),))
+    record = OutputRecord.create(result, 'selected', context=context)
+    item = window.output_manager._insert_output(record.image, record.label, record)
+    window.label_manager.labels.add(Label.from_dict({
+        'target': 'output', 'output_id': record.output_id,
+        'format': 'Caption', 'enabled': True}))
+    record.scale_bar_initialized = True
+    record.scale_bar_config = {'px_um': .5, 'position': 'bottom-right', 'color': 'white'}
+    watermark.set_record_config(record, watermark.WatermarkConfig(text='Frozen {value}', size_percent=6))
+    labels = window.label_manager.snapshot()
+    state = window.output_manager._annotation_state(record, labels)
+    labelled = labels.prepare_bgr_image('output', result, 0, output_id=record.output_id)
+    calibrated = scalebar.burn(labelled, state['scale'], strict=True)
+    expected = watermark.burn(calibrated, state['watermark'],
+                              exif_meta=watermark.context_exif_meta(window, record=record), value=1)
+    assert np.any(labelled != result) and np.any(calibrated != labelled) and np.any(expected != calibrated)
+    baseline = tmp_path / 'baseline.psd'
+    export_layered_psd(baseline, result, context)
+    path = tmp_path / 'result.psd'
+    errors = []
+    monkeypatch.setattr('controllers.export_manager.FileDialog.getSaveFileName',
+                        lambda *a: (str(path), trans.t('layered_psd_filter')))
+    monkeypatch.setattr('controllers.export_manager.show_error_box', lambda *a: errors.append(a))
+    monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *a: None)
+    start_worker = LayeredPsdWorker.start
+    monkeypatch.setattr(LayeredPsdWorker, 'start', lambda _: None)
+    if route == 'save_as':
+        window.output_manager.save_output_image_as(item)
+    else:
+        window.export_manager.export_layered_psd_dialog(item)
+    watermark.set_record_config(record, None)
+    start_worker(window.export_manager.psd_worker)
+    _wait_for_export(qapp, lambda: window.export_manager.psd_worker)
+    assert not errors
+    assert record.exported_image is result and record.exported_annotations == state
+    assert record.annotations_changed
+    with Image.open(path) as saved:
+        np.testing.assert_array_equal(np.asarray(saved.convert('RGB')), expected[..., ::-1])
+    raw, prior = path.read_bytes(), baseline.read_bytes()
+    saved_layout, baseline_layout = map(_parse_psd_header_and_layers, (raw, prior))
+    assert [layer['name'] for layer in saved_layout['layers']] == ['source.tif', 'Merged Result']
+    assert saved_layout['layers'][0] == baseline_layout['layers'][0]
+    source_size = sum(size for _, size in saved_layout['layers'][0]['channels'])
+    saved_start, prior_start = saved_layout['channel_offset'], baseline_layout['channel_offset']
+    assert raw[saved_start:saved_start + source_size] == prior[prior_start:prior_start + source_size]
+    window.close()
+
+
+def test_image_save_and_drag_refuse_unreadable_scale_bar(qapp, monkeypatch, tmp_path):
+    from locales import trans
+    from tests.test_batch_export_contract import host
+
+    window = host(qapp)
+    image = np.zeros((16, 16, 3), np.uint8)
+    record = OutputRecord.create(image, 'tiny')
+    record.scale_bar_initialized = True
+    record.scale_bar_config = {'px_um': .5, 'position': 'bottom-right', 'color': 'white'}
+    item = window.output_manager._insert_output(image, record.label, record)
+    path = tmp_path / 'result.png'
+    path.write_bytes(b'prior export')
+    errors = []
+    monkeypatch.setattr('controllers.output_manager.FileDialog.getSaveFileName', lambda *a: (str(path), ''))
+    monkeypatch.setattr('controllers.output_manager.show_error_box', lambda *a: errors.append(a[-1]))
+    monkeypatch.setattr('utils.show_error_box', lambda *a: errors.append(a[-1]))
+    window.output_manager.save_output_image_as(item)
+    assert window.output_list._prepare_drag_urls([item]) == []
+    assert errors == [trans.t('scalebar_too_small')] * 2
+    assert not record.exported and path.read_bytes() == b'prior export'
+    window.close()

@@ -688,17 +688,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     h_orig, w_orig = images[0].shape[:2]
     roi = normalize_alignment_roi(alignment_roi, (h_orig, w_orig))
     roi_center = ((roi[0] + roi[2] / 2.0, roi[1] + roi[3] / 2.0) if roi is not None else None)
-    # 如果单张图像过大（任一边 >= 2048），强制将用于下采样的目标宽度设为 1024
-    max_dim = max(h_orig, w_orig)
-    if max_dim >= 2048:
-        try:
-            # 记录之前的值以便调试
-            prev_down = downscale_width
-        except NameError:
-            prev_down = None
-        downscale_width = 1024
-        print(f"[Registration] Large image detected ({h_orig}x{w_orig}), setting downscale_width {prev_down} -> {downscale_width}")
-    
     # 全局累积矩阵 (用于将当前帧直接映射回第0帧)
     H_global = np.eye(3, dtype=np.float32)
     
@@ -2030,10 +2019,6 @@ def _align_openfocus_impl(input_source, output_path=None, img_filenames=None, *,
 
 # ========== ECC对齐算法实现（高精度） ==========
 
-def _ecc_width(shape, requested):
-    return 1024 if max(shape[:2]) >= 2048 else requested
-
-
 def _ecc_resize_geometry(shape, downscale_width):
     h, w = shape[:2]
     scale = downscale_width / float(w) if w > downscale_width else 1.0
@@ -2065,15 +2050,14 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
     if accelerate_ecc:
         from core._ecc_area_gpu import _AXIS, _TILE_ROWS
 
-    width = _ecc_width(images[0].shape, downscale_width)
     max_pixels = prepare_bytes = prepare_bytes_cpu = 0
     jpeg_inputs = {}
     for frame in images:
         _check_cancel(should_cancel)
-        h, w, scale = _ecc_resize_geometry(frame.shape, width)
+        h, w, scale = _ecc_resize_geometry(frame.shape, downscale_width)
         pixels = max(1, h) * max(1, w)
         max_pixels = max(max_pixels, pixels)
-        jpeg = None if alignment_roi is not None else _plan_jpeg_ecc(frame, width)
+        jpeg = None if alignment_roi is not None else _plan_jpeg_ecc(frame, downscale_width)
         if jpeg is not None:
             jpeg_inputs[id(frame)] = jpeg
             req = max(jpeg.workspace_bytes, 2 * pixels + 64 * 1024)
@@ -2199,12 +2183,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
     h_orig, w_orig = images[0].shape[:2]
     roi = normalize_alignment_roi(alignment_roi, (h_orig, w_orig))
     roi_center = ((roi[0] + roi[2] / 2.0, roi[1] + roi[3] / 2.0) if roi is not None else None)
-    # 如果单张图像过大（任一边 >= 2048），强制将用于下采样的目标宽度设为 1024
-    requested_width = downscale_width
-    downscale_width = _ecc_width(images[0].shape, requested_width)
-    if max(h_orig, w_orig) >= 2048:
-        print(f"[Registration][ECC] Large image detected ({h_orig}x{w_orig}), setting downscale_width {requested_width} -> {downscale_width}")
-    
     # 全局变换矩阵 (3x3 单位矩阵)
     H_global = np.eye(3, dtype=np.float32)
     
@@ -2998,11 +2976,9 @@ class ImageRegistration:
                 from core.resource_policy import registration_working_set
                 from core.source_frames import frame_resolution_bytes
                 if deferred and all(step in ('homography', 'ecc') for step in self.steps):
-                    # Deferred homography/combined estimation downscales each frame to
-                    # at most downscale_width (1024px for >=2048px sources) for SIFT
-                    # and never materializes full-resolution warps during registration.
-                    dw = 1024 if max(height, width) >= 2048 else self.downscale_width
-                    scale = min(1.0, dw / float(max(1, width)))
+                    # Budget SIFT at the requested working width. Deferred
+                    # warps do not materialize full-resolution outputs here.
+                    scale = min(1.0, self.downscale_width / float(max(1, width)))
                     scaled_px = max(1, round(height * scale) * round(width * scale))
                     feature_scratch = scaled_px * 32 + 16 * 1024 * 1024
                     fixed = 0
@@ -3139,7 +3115,7 @@ class ImageRegistration:
                 return _align_ecc_impl(
                     input_source, output_path, downscale_width=self.downscale_width,
                     thread_count=thread_count, should_cancel=should_cancel, use_gpu=self.use_gpu,
-                    failure_policy='continue' if self.ecc_recovery_report is not None else failure_policy,
+                    failure_policy=failure_policy,
                     defer_warps=self.defer_warps,
                     plan_callback=self._perspective_stages.append, accelerate_ecc=self.accelerate_ecc,
                     stage_budget=stage_budget, dispatch_callback=self._record_dispatch,

@@ -12,7 +12,9 @@ fused-result comparison.
 from __future__ import annotations
 
 import base64
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 import html
 import io
@@ -224,14 +226,14 @@ def encode_frame_data_uri(
     q = max(1, min(100, int(quality)))
     fmt = "jpeg" if str(image_format).lower() in ("jpg", "jpeg") else "webp"
 
-    encoded_bytes: Optional[bytes] = None
+    encoded_bytes: Optional[bytes | memoryview] = None
     mime = "image/webp" if fmt == "webp" else "image/jpeg"
 
     if fmt == "webp":
         try:
             ok, buf = cv2.imencode(".webp", bgr, [int(cv2.IMWRITE_WEBP_QUALITY), q])
             if ok and buf is not None and buf.size > 0:
-                encoded_bytes = buf.tobytes()
+                encoded_bytes = memoryview(buf)
         except Exception:
             encoded_bytes = None
         if encoded_bytes is None:
@@ -251,7 +253,7 @@ def encode_frame_data_uri(
     if fmt == "jpeg":
         ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), q])
         if ok and buf is not None and buf.size > 0:
-            encoded_bytes = buf.tobytes()
+            encoded_bytes = memoryview(buf)
         else:
             from PIL import Image
 
@@ -260,6 +262,7 @@ def encode_frame_data_uri(
             Image.fromarray(rgb).save(bio, format="JPEG", quality=q)
             encoded_bytes = bio.getvalue()
 
+    del bgr
     b64 = base64.b64encode(encoded_bytes).decode("ascii")
     return f"data:{mime};base64,{b64}", w, h
 
@@ -287,107 +290,129 @@ def build_html_animation(
     max_workers: Optional[int] = None,
     linear_dng_metadata=None,
 ) -> str:
-    """Build a 100% self-contained single-file HTML5 focus-stack viewer string.
+    """Build a self-contained viewer string subject to the available RAM."""
+    with io.StringIO() as handle:
+        _write_html_animation(handle, frames, labels, fused_image, options,
+                              progress_callback, should_cancel, max_workers,
+                              linear_dng_metadata)
+        return handle.getvalue()
 
-    Encodes frames concurrently via :class:`concurrent.futures.ThreadPoolExecutor`
-    while strictly preserving exact input frame order.
-    """
-    frame_list = list(frames or ())
-    if not frame_list:
-        raise ValueError("At least one focus-stack frame is required for HTML export.")
 
-    if should_cancel is not None and should_cancel():
-        raise HtmlAnimationExportCancelled("cancelled")
+def _frame_encoding_bytes(frame, opts, develop):
+    from core.source_frames import frame_resolution_bytes
 
-    opts = (options or HtmlAnimationOptions()).normalized()
-    include_fused = bool(opts.include_fused_frame and fused_image is not None)
-    n_frames = len(frame_list)
-    total_steps = n_frames + (1 if include_fused else 0)
+    resolution_bytes = frame_resolution_bytes(frame, metadata_only=True)
+    if not hasattr(frame, "shape"):
+        frame = np.asarray(frame)
+    height, width = frame.shape[:2]
+    web_pixels = height * width
+    if 0 < opts.max_width < width:
+        web_pixels = opts.max_width * max(1, round(height * opts.max_width / width))
+    # Concurrent conversions keep a full-size BGR image, plus the resized
+    # pixels, codec workspace, compressed data and base64 for one frame.
+    conversion_bytes = height * width * 8
+    codec_bytes = web_pixels * (64 if opts.image_format == "webp" else 32)
+    develop_bytes = 0
+    if develop and frame.dtype == np.uint16 and frame.ndim == 3 and frame.shape[2] == 3:
+        from utils.linear_dng import _DEVELOP_STRIP_ROWS
+        develop_bytes = frame.nbytes + min(height, _DEVELOP_STRIP_ROWS) * width * 80
+    return 4 * 1024 ** 2 + resolution_bytes + conversion_bytes + codec_bytes + develop_bytes
 
-    def _encode_one(frame):
+
+def _ordered_encodings(frames, encode, workers, check_cancel):
+    if workers == 1:
+        for frame in frames:
+            check_cancel()
+            yield encode(frame)
+        return
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque()
+        try:
+            for frame in frames:
+                check_cancel()
+                pending.append(pool.submit(encode, frame))
+                if len(pending) == workers:
+                    yield pending.popleft().result()
+            while pending:
+                check_cancel()
+                yield pending.popleft().result()
+        finally:
+            for future in pending:
+                future.cancel()
+
+
+def _write_html_animation(handle, frames, labels, fused_image, options, progress_callback,
+                          should_cancel, max_workers, linear_dng_metadata):
+    from itertools import chain
+    from core.resource_policy import probe_memory, require_memory
+    from core.source_frames import without_source_cache_growth
+
+    def check_cancel():
         if should_cancel is not None and should_cancel():
             raise HtmlAnimationExportCancelled("cancelled")
-        return encode_frame_data_uri(
-            frame,
-            max_width=opts.max_width,
-            quality=opts.quality,
-            image_format=opts.image_format,
-            linear_dng_metadata=linear_dng_metadata,
-            should_cancel=should_cancel,
-        )
 
-    encoded_results: list[Optional[tuple[str, int, int]]] = [None] * n_frames
-    fused_result: Optional[tuple[str, int, int]] = None
+    if frames is not None and not hasattr(frames, "__len__"):
+        frames = tuple(frames)
+    n_frames = len(frames) if frames is not None else 0
+    if not n_frames:
+        raise ValueError("At least one focus-stack frame is required for HTML export.")
+    check_cancel()
+    opts = (options or HtmlAnimationOptions()).normalized()
+    extras = (fused_image,) if opts.include_fused_frame and fused_image is not None else ()
+    total_steps = n_frames + len(extras)
+    per_frame_bytes = 0
+    for frame in chain(frames, extras):
+        check_cancel()
+        per_frame_bytes = max(per_frame_bytes, _frame_encoding_bytes(frame, opts, linear_dng_metadata is not None))
+    snapshot = probe_memory()
+    budget = require_memory(per_frame_bytes, snapshot)
+    workers = min(_default_html_workers(total_steps, max_workers),
+                  max(1, budget // per_frame_bytes))
 
-    workers = _default_html_workers(total_steps, max_workers=max_workers)
-    completed = 0
+    write = handle.write
+    if isinstance(handle, io.StringIO):
+        def write(text):
+            # An in-memory document can use four bytes per character and
+            # getvalue() can create another copy of that buffer.
+            required = workers * per_frame_bytes + 8 * (handle.tell() + len(text))
+            require_memory(required, snapshot)
+            handle.write(text)
 
-    if workers <= 1:
-        for idx, frame in enumerate(frame_list):
-            if should_cancel is not None and should_cancel():
-                raise HtmlAnimationExportCancelled("cancelled")
-            encoded_results[idx] = _encode_one(frame)
-            completed += 1
+    def encode(frame):
+        check_cancel()
+        with without_source_cache_growth():
+            return encode_frame_data_uri(
+                frame, max_width=opts.max_width, quality=opts.quality,
+                image_format=opts.image_format, linear_dng_metadata=linear_dng_metadata,
+                should_cancel=should_cancel)
+
+    with closing(_ordered_encodings(chain(frames, extras), encode, workers, check_cancel)) as encodings:
+        for index, (uri, frame_width, frame_height) in enumerate(encodings):
+            check_cancel()
+            if index == 0:
+                width, height = frame_width, frame_height
+                prefix, suffix = _animation_template(opts, n_frames, width, height, bool(extras))
+                write(prefix)
+                write('{"frames":[')
+            if index == n_frames:
+                write('],"fused":{"src":"')
+                write(uri)
+                write('"}')
+            else:
+                if index:
+                    write(',')
+                label = (str(labels[index]) if labels is not None and index < len(labels) and labels[index]
+                         else f"Plane {index + 1}")
+                write('{"src":"')
+                write(uri)
+                write('","label":' + _safe_json_for_script(label) + '}')
+            del uri
             if progress_callback is not None:
-                progress_callback(completed, total_steps)
-        if include_fused:
-            if should_cancel is not None and should_cancel():
-                raise HtmlAnimationExportCancelled("cancelled")
-            fused_result = _encode_one(fused_image)
-            completed += 1
-            if progress_callback is not None:
-                progress_callback(completed, total_steps)
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            future_map = {}
-            for idx, frame in enumerate(frame_list):
-                future_map[pool.submit(_encode_one, frame)] = idx
-            if include_fused:
-                future_map[pool.submit(_encode_one, fused_image)] = -1
-
-            try:
-                for fut in as_completed(future_map):
-                    if should_cancel is not None and should_cancel():
-                        raise HtmlAnimationExportCancelled("cancelled")
-                    slot = future_map[fut]
-                    res = fut.result()
-                    if slot < 0:
-                        fused_result = res
-                    else:
-                        encoded_results[slot] = res
-                    completed += 1
-                    if progress_callback is not None:
-                        progress_callback(completed, total_steps)
-                    if should_cancel is not None and should_cancel():
-                        raise HtmlAnimationExportCancelled("cancelled")
-            except Exception:
-                for fut in future_map:
-                    fut.cancel()
-                raise
-
-    if should_cancel is not None and should_cancel():
-        raise HtmlAnimationExportCancelled("cancelled")
-
-    encoded_frames = []
-    width, height = 0, 0
-    for idx, res in enumerate(encoded_results):
-        uri, w, h = res
-        if idx == 0:
-            width, height = w, h
-        if labels is not None and idx < len(labels) and labels[idx]:
-            label = str(labels[idx])
-        else:
-            label = f"Plane {idx + 1}"
-        encoded_frames.append({"src": uri, "label": label})
-
-    fused_payload = None
-    if include_fused and fused_result is not None:
-        fused_payload = {"src": fused_result[0]}
-
-    safe_title = html.escape(opts.title)
-    payload = {
-        "frames": encoded_frames,
-        "fused": fused_payload,
+                progress_callback(index + 1, total_steps)
+    check_cancel()
+    if not extras:
+        write('],"fused":null')
+    settings = {
         "fps": opts.fps,
         "pingPong": opts.ping_pong,
         "autoplay": opts.autoplay,
@@ -398,7 +423,12 @@ def build_html_animation(
         "langNames": VIEWER_LANG_NAMES,
         "i18n": HTML_ANIM_VIEWER_I18N,
     }
-    payload_json = _safe_json_for_script(payload)
+    write(',' + _safe_json_for_script(settings)[1:])
+    write(suffix)
+
+
+def _animation_template(opts, n_frames, width, height, include_fused):
+    safe_title = html.escape(opts.title)
 
     fps_choices = sorted({4, 8, 10, 15, 24, 30, int(round(opts.fps))})
     fps_options_html = "\n".join(
@@ -410,7 +440,7 @@ def build_html_animation(
         '        <button id="btnFused" class="btn" type="button" '
         'data-i18n="showFused" data-i18n-title="fusedTitle" '
         'title="Compare against final stacked image" aria-pressed="false">Show Fused</button>\n'
-        if fused_payload is not None
+        if include_fused
         else ""
     )
 
@@ -422,7 +452,7 @@ def build_html_animation(
         else ""
     )
 
-    return f"""<!DOCTYPE html>
+    return (f"""<!DOCTYPE html>
 <html lang="{html.escape(opts.language)}" data-theme="{html.escape(opts.theme)}">
 <head>
   <meta charset="utf-8">
@@ -670,7 +700,7 @@ def build_html_animation(
     <header class="header">
       <h1 class="title">{safe_title}</h1>
       <div class="header-meta">
-        <span id="metaDims">{width}&times;{height} &middot; {len(encoded_frames)} frames</span>
+        <span id="metaDims">{width}&times;{height} &middot; {n_frames} frames</span>
         <select id="selLang" class="select" aria-label="Language" data-i18n-title="langTip"></select>
         <button id="btnTheme" class="btn" type="button" data-i18n="themeBtn" data-i18n-title="themeTitle" title="Toggle light/dark theme">Theme</button>
       </div>
@@ -678,14 +708,14 @@ def build_html_animation(
 
     <section id="stage" class="stage-wrap" aria-label="Interactive focus stack viewer">
       <canvas id="viewerCanvas" class="stage-canvas" width="{max(1, width)}" height="{max(1, height)}" aria-label="Focus stack frame"></canvas>
-      <div id="frameBadge" class="badge hud">1 / {len(encoded_frames)}</div>
+      <div id="frameBadge" class="badge hud">1 / {n_frames}</div>
       <div id="dragHint" class="hint-pill hud" data-i18n="hintDefault">&larr; Drag or wheel to focus &middot; M or Right-Click for Loupe &rarr;</div>
     </section>
 
     <section class="controls" aria-label="Playback controls">
       <div class="scrubber-row">
-        <input id="scrubber" class="scrubber" type="range" min="0" max="{max(0, len(encoded_frames) - 1)}" value="0" step="1" aria-label="Focus plane slider">
-        <span id="frameCounter" class="counter">1 / {len(encoded_frames)}</span>
+        <input id="scrubber" class="scrubber" type="range" min="0" max="{n_frames - 1}" value="0" step="1" aria-label="Focus plane slider">
+        <span id="frameCounter" class="counter">1 / {n_frames}</span>
       </div>
       <div class="toolbar">
         <div class="btn-group">
@@ -709,7 +739,7 @@ def build_html_animation(
   <script>
   (function() {{
     "use strict";
-    var DATA = {payload_json};
+    var DATA = """, f""";
     var frames = DATA.frames || [];
     var fused = DATA.fused || null;
     var count = frames.length;
@@ -1455,7 +1485,7 @@ def build_html_animation(
   </script>
 </body>
 </html>
-"""
+""")
 
 
 def export_html_animation(
@@ -1476,24 +1506,15 @@ def export_html_animation(
     if parent:
         os.makedirs(parent, exist_ok=True)
 
-    html_content = build_html_animation(
-        frames,
-        labels=labels,
-        fused_image=fused_image,
-        options=options,
-        progress_callback=progress_callback,
-        should_cancel=should_cancel,
-        max_workers=max_workers,
-        linear_dng_metadata=linear_dng_metadata,
-    )
-
     if should_cancel is not None and should_cancel():
         raise HtmlAnimationExportCancelled("cancelled")
 
     fd, part = tempfile.mkstemp(suffix=".html", dir=parent or None)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(html_content)
+            _write_html_animation(handle, frames, labels, fused_image, options,
+                                  progress_callback, should_cancel, max_workers,
+                                  linear_dng_metadata)
         if should_cancel is not None and should_cancel():
             raise HtmlAnimationExportCancelled("cancelled")
         from utils.file_modes import apply_destination_mode

@@ -152,6 +152,7 @@ def _parse_psd_header_and_layers(data: bytes) -> dict:
         "layer_mask_len": layer_mask_len,
         "layer_info_len": layer_info_len,
         "layer_count": layer_count,
+        "channel_offset": rec_pos,
         "layers": layer_records,
     }
 
@@ -809,3 +810,32 @@ def test_layered_psd_fallback_progress_no_double_decode_and_psb_v2(tmp_path):
     # Uses fast 1-step depth mask path instead of fallback loop: 1 mask + 4 layers + 1 composite = 6 steps.
     assert all(e[1] == 6 for e in rev_events)
     assert resolve_calls["count"] == 9  # +3 (layer streaming only)
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh', 'ja', 'es', 'de', 'fr', 'it', 'ko', 'nl', 'pl', 'pt', 'ru'])
+def test_contrast_dialog_uses_translated_filter_identity(tmp_path, monkeypatch, locale):
+    from types import SimpleNamespace
+    from controllers import export_manager
+    from locales import trans
+    from locales.pro_exports_i18n import PRO_EXPORTS_TRANSLATIONS
+
+    window = SimpleNamespace(raw_images=[np.indices((32, 48))[1].astype(np.uint8)],
+                             image_filenames=['source.tif'])
+    manager = export_manager.ExportManager(window)
+    monkeypatch.setattr(trans, 'current_lang', locale)
+    monkeypatch.setattr(export_manager, 'run_pixel_worker', lambda _window, _title, write: write())
+    monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *_: None)
+    selected = PRO_EXPORTS_TRANSLATIONS[locale]
+    for filter_key, suffix, dtype, dimensions in (
+        ('contrast_map_filter_png16', '.png', np.uint16, 2),
+        ('contrast_map_filter_tiff16', '.tif', np.uint16, 2),
+        ('contrast_map_filter_png8_color', '.png', np.uint8, 3),
+    ):
+        def choose(*args):
+            assert selected[filter_key] in args[3].split(';;')
+            return str(tmp_path / filter_key), selected[filter_key]
+
+        monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', choose)
+        manager.export_contrast_map_dialog()
+        saved = cv2.imread(str(tmp_path / (filter_key + suffix)), cv2.IMREAD_UNCHANGED)
+        assert saved is not None and saved.dtype == dtype and saved.ndim == dimensions

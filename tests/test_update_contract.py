@@ -48,6 +48,32 @@ def test_check_deduplicates_and_hops_to_gui_before_notification(manager, qapp, m
     assert not manager._checking
 
 
+def test_installer_offer_survives_cache_only_with_size_and_digest(manager, qapp, monkeypatch):
+    import json
+    from utils.settings_store import get_settings
+
+    monkeypatch.setattr(updater, 'platform_asset_kinds', lambda: ('windows-zip', 'windows-setup'))
+    tag = 'v999.0.0'
+    url = f'{updater.RELEASE_DOWNLOAD_URL}/{tag}/windows-setup'
+    offer = updater.InstallerOffer(tag, url, 'sha256:' + 'a' * 64, 1024)
+    manager._on_check_result('update', tag, updater.RELEASES_PAGE_URL, setup_url=url, installer=offer)
+    assert manager.installer_for(tag, url) == offer
+    assert manager.installer_for('v998.0.0', url) is None
+
+    restored = um.UpdateManager(manager._window)
+    assert restored.installer_for(tag, url) == offer
+    restored.deleteLater()
+
+    settings = get_settings()
+    cached = json.loads(settings.value(um.NOTES_CACHE_KEY))
+    del cached['setup_digest']
+    settings.setValue(um.NOTES_CACHE_KEY, json.dumps(cached))
+    restored = um.UpdateManager(manager._window)
+    assert restored.setup_url == '' and restored.installer_for(tag, url) is None
+    restored.deleteLater()
+    qapp.processEvents()
+
+
 @pytest.mark.parametrize("state", ["latest", "error", "update"])
 @pytest.mark.parametrize("mode", ["quiet", "manual", "joined"])
 def test_check_result_respects_manual_intent(manager, qapp, monkeypatch, state, mode):

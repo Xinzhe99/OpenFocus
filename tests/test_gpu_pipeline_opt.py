@@ -267,6 +267,32 @@ def test_perspective_gpu_vram_ttl_refreshes_before_fallback(monkeypatch):
     assert gpu._vram_cache is None
 
 
+def test_perspective_gpu_retries_vram_admission_after_missing_read(monkeypatch):
+    from core import _perspective_gpu
+
+    clock = [10.0]
+    readings = iter([None, None, (2 << 30, 4 << 30)])
+    monkeypatch.setattr(_perspective_gpu.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(_perspective_gpu, '_MIN_PIXELS', 0)
+    monkeypatch.setattr(_perspective_gpu, '_free_vram', lambda device: next(readings))
+    monkeypatch.setattr(_perspective_gpu, '_verified_program',
+                        lambda *args: (None, None, {}, SimpleNamespace(size=0),
+                                       SimpleNamespace(size=0)))
+    gpu = _perspective_gpu.ExactPerspectiveGpu()
+    gpu._cl = object()
+    gpu._device = SimpleNamespace(max_mem_alloc_size=1 << 30)
+    gpu._round_mode = lambda: 0
+    image = np.zeros((32, 32), np.uint8)
+    matrix = np.eye(3, dtype=np.float64)
+
+    assert gpu.warp(image, matrix, (32, 32), None) is None
+    clock[0] += 1
+    assert gpu.warp(image, matrix, (32, 32), None) is None
+    clock[0] += 2
+    assert gpu.warp(image, matrix, (32, 32), None) is None
+    assert next(readings) == (2 << 30, 4 << 30)
+
+
 def test_openfocus_b_processed_disk_stack_stages_once(tmp_path):
     rng = np.random.default_rng(11)
     paths = []

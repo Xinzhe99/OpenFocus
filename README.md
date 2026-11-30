@@ -9,7 +9,7 @@
 <p align="center"><strong>Every pixel, its sharpest frame.</strong></p>
 
 <p align="center">
-  Ten fusion algorithms, five alignment choices and a source-locked retouch workspace for macro, microscopy and industrial stacks. 16-bit end to end, a headless CLI, and a UI in twelve languages.
+  Eleven fusion algorithms, five alignment choices and a source-locked retouch workspace for macro, microscopy and industrial stacks. 16-bit end to end, a headless CLI, and a UI in twelve languages.
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.0.0** adds a Linux desktop build, GPU acceleration for OpenFocus A/B/C on compatible devices, and original-pixel inspection with reusable method comparisons. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#200)
+> **OpenFocus 2.1.0** adds experimental StackMFF V4 streaming fusion and depth estimation. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#210---2026-11-29)
 
 Earlier releases are in the [Changelog](./CHANGELOG.md).
 
@@ -72,11 +72,11 @@ This is not mandatory, but highly appreciated.
 <tr>
 <td width="46%" valign="middle">
 
-### AI fusion: StackMFF V3
+### AI fusion
 
-StackMFF V3 uses AI to combine the sharpest parts of your source frames.
+StackMFF V4 blends or selects sharply focused source pixels and estimates focus depth. The demo shows StackMFF V3.
 
-[StackMFF V3 →](https://github.com/Xinzhe99/StackMFF-V3) · [Benchmark →](tools/synthetic_benchmark.py)
+[Fusion methods →](docs/FUSION_METHODS.md) · [Benchmark →](tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
@@ -216,11 +216,11 @@ Control the desktop app through a token-protected local channel.
 - **Memory** — bounded frame/tile work, disk-backed intermediates and neural models loaded only when selected.
 
 OpenFocus A, B and C, Guided Filter, GFG-FGF, DCT and DTCWT are the stable
-fusion methods. To use the experimental fusion methods (StackMFF V1/V2/V3),
-enable **Experimental features** in Advanced Settings or pass `--experimental`
-to the headless CLI.
+fusion methods. StackMFF V4 requires **Enable experimental features** in
+Advanced Settings or `--experimental` in the CLI. For StackMFF V1/V2/V3,
+choose **Enable legacy features** or pass `--legacy`.
 
-StackMFF V1/V2/V3 run with the bundled ONNX Runtime. **Settings → AI acceleration
+StackMFF V1–V4 run with the bundled ONNX Runtime. **Settings → AI acceleration
 components** can install TensorRT and PyTorch CUDA on compatible Windows NVIDIA
 systems, PyTorch CUDA on Linux NVIDIA systems, and PyTorch MPS on Apple Silicon.
 With GPU acceleration enabled, OpenFocus tries the installed native engine,

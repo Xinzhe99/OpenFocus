@@ -179,19 +179,42 @@ def render_indices(indices, frames, should_cancel=None):
     for y in range(0, indices.shape[0], _ROWS):
         _cancel(should_cancel)
         selection = indices[y:y + _ROWS]
-        if np.any(selection > len(frames)):
+        counts = np.bincount(selection.ravel())
+        if counts.size > len(frames) + 1:
             raise ValueError("Source index exceeds the number of frames")
+        numbers = np.flatnonzero(counts[1:]) + 1
         destination = result[y:y + _ROWS]
-        for number in np.unique(selection):
-            if number == 0:
-                continue
+        if len(numbers) <= 4:
+            # A few masks are cheaper than sorting a nearly uniform block.
+            for number in numbers:
+                _cancel(should_cancel)
+                mask = selection == number
+                frame = frames[number - 1]
+                values = frame[y:y + _ROWS][mask]
+                if output_dtype == np.uint16 and frame.dtype == np.uint8:
+                    values = values.astype(np.uint16) * 257
+                destination[mask] = values
+            continue
+
+        # NumPy's stable sort groups uint16 indices by radix. Every valid
+        # position is gathered once, without stacking or copying source blocks.
+        order = np.argsort(selection, axis=None, kind="stable")
+        flat = destination.reshape(selection.size, *destination.shape[2:])
+        start = counts[0]
+        for number in numbers:
             _cancel(should_cancel)
-            mask = selection == number
-            frame = frames[int(number) - 1]
-            values = frame[y:y + _ROWS][mask]
+            stop = start + counts[number]
+            positions = order[start:stop]
+            start = stop
+            frame = frames[number - 1][y:y + _ROWS]
+            if frame.flags.c_contiguous:
+                values = frame.reshape(flat.shape)[positions]
+            else:
+                rows, cols = np.divmod(positions, selection.shape[1])
+                values = frame[rows, cols]
             if output_dtype == np.uint16 and frame.dtype == np.uint8:
                 values = values.astype(np.uint16) * 257
-            destination[mask] = values
+            flat[positions] = values
     _cancel(should_cancel)
     return result
 

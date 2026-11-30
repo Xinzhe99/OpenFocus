@@ -369,10 +369,11 @@ def _stage_gray(frames, should_cancel, *, threads=1):
                 kernels=kernels, scratch=scratch,
             )
             del raw
-    if pw:
-        batch[:, :, :h, w:] = batch[:, :, :h, w - 1:w]
-    if ph:
-        batch[:, :, h:, :] = batch[:, :, h - 1:h, :]
+    # Match the attention runtime's right and bottom padding without restaging luma.
+    if ph or pw:
+        mode = 'reflect' if ph < h and pw < w else 'edge'
+        for plane in batch[0]:
+            common._pad_plane_2d(plane, h, w, ph, pw, mode)
     _cancel(should_cancel)
     return batch
 

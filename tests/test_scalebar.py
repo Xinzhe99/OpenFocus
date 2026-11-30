@@ -174,6 +174,19 @@ def test_tiny_or_extreme_frames_do_not_crash(shape):
     assert out.shape == img.shape and out.dtype == np.uint8
 
 
+def test_strict_burn_refuses_too_small_canvas_and_keeps_preview_passthrough():
+    from locales import trans
+    from utils.scalebar import burn
+
+    image = np.zeros((16, 16, 3), np.uint16)
+    cfg = {'px_um': .5, 'position': 'bottom-right', 'color': 'white'}
+    assert burn(image, cfg) is image
+    with pytest.raises(ValueError) as error:
+        burn(image, cfg, strict=True)
+    assert str(error.value) == trans.t('scalebar_too_small')
+    assert burn(image, None, strict=True) is image
+
+
 def test_drawn_length_matches_the_printed_length():
     """A clamped bar must not keep the unclamped physical label.
 

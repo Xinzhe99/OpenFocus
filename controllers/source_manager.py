@@ -849,6 +849,9 @@ class SourceManager(QObject):
                 if widget is not None:
                     widget.hide()
             self._start_queued_render(worker)
+            notify_queue = getattr(getattr(self.window, 'render_manager', None), '_notify_queue_idle', None)
+            if notify_queue is not None:
+                notify_queue()
             if getattr(worker, '_load_applied', False):
                 self._schedule_render_prewarm(worker._load_stack, worker._load_revision)
         worker.deleteLater()
@@ -883,28 +886,33 @@ class SourceManager(QObject):
                 if render._render_after_load is not request:
                     return
                 render._render_after_load = None
-                if window_unavailable(self.window):
-                    return
-                render._hide_progress_bar()
-                render.refresh_action_labels()
-                current = (getattr(self, "_load_worker", None) is None
-                           and request["load_generation"] == getattr(self, "_load_generation", 0)
-                           and self.window.raw_images is source_ref
-                           and getattr(self.window, "source_revision", 0) == revision
-                           and list(self.window.effective_stack()[2]) == included)
-                compare = request.get("compare", False)
-                if compare:
-                    current = (current and render._compare_mode
-                               and request["compare_token"] is render._compare_token
-                               and not render._stack_changed_since(render._compare_context))
-                if not current:
-                    if compare and request["compare_token"] is render._compare_token:
-                        render._abort_compare_run()
-                    render.last_state = 'cancelled'
-                    self.window.statusBar().showMessage(trans.t("msg_render_queue_cancelled"), 5000)
-                    return
-                render.start_render(force_algorithm=request.get("force_algorithm"),
-                                    preview=request["preview"])
+                try:
+                    if window_unavailable(self.window):
+                        return
+                    render._hide_progress_bar()
+                    render.refresh_action_labels()
+                    current = (getattr(self, "_load_worker", None) is None
+                               and request["load_generation"] == getattr(self, "_load_generation", 0)
+                               and self.window.raw_images is source_ref
+                               and getattr(self.window, "source_revision", 0) == revision
+                               and list(self.window.effective_stack()[2]) == included)
+                    compare = request.get("compare", False)
+                    if compare:
+                        current = (current and render._compare_mode
+                                   and request["compare_token"] is render._compare_token
+                                   and not render._stack_changed_since(render._compare_context))
+                    if not current:
+                        if compare and request["compare_token"] is render._compare_token:
+                            render._abort_compare_run()
+                        render.last_state = 'cancelled'
+                        self.window.statusBar().showMessage(trans.t("msg_render_queue_cancelled"), 5000)
+                        return
+                    render.start_render(force_algorithm=request.get("force_algorithm"),
+                                        preview=request["preview"])
+                finally:
+                    notify_queue = getattr(render, '_notify_queue_idle', None)
+                    if notify_queue is not None:
+                        notify_queue()
 
             QTimer.singleShot(0, start)
             render.refresh_action_labels()
@@ -1917,6 +1925,9 @@ class SourceManager(QObject):
         sync_substack = getattr(window, "_sync_substack_actions", None)
         if callable(sync_substack):
             sync_substack()
+        revision_changed = getattr(window, 'source_revision_changed', None)
+        if revision_changed is not None:
+            revision_changed.emit()
         # Inclusion changes the processing revision but leaves the source
         # frames in place. Replace any preview request invalidated by it.
         if getattr(window, '_source_preview_workers', None):

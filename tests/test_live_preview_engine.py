@@ -100,7 +100,8 @@ class TestProxyAcquisitionAndMemory:
                 full_bytes = 4 * 1200 * 1800 * 3
                 assert session.approx_memory_bytes < full_bytes
 
-    def test_reuses_source_frame_preview_without_full_decode(self, tmp_path: Path):
+    @pytest.mark.parametrize('size, edge', [('medium', 720), ('large', 768)])
+    def test_reuses_source_frame_preview_without_full_decode(self, tmp_path: Path, monkeypatch, size, edge):
         from core.source_frames import SourceFrame
 
         frames = _make_synthetic_focus_stack(n_frames=3, height=960, width=1440)
@@ -120,20 +121,58 @@ class TestProxyAcquisitionAndMemory:
             )
             sources.append(sf)
 
-        # Monkeypatch full_resolution to fail if ever called during proxy acquisition.
-        def _forbid_full(*_args, **_kwargs):
-            raise AssertionError("LivePreviewSession must not full-decode when preview >= target size")
+        from core import source_frames
 
-        orig = SourceFrame.full_resolution
-        SourceFrame.full_resolution = _forbid_full  # type: ignore[assignment]
-        try:
-            with LivePreviewSession(sources, size="medium", align_method="none") as session:
-                assert session.frame_count == 3
-                assert max(session.proxy_size) == PREVIEW_SIZES["medium"]
-                res = session.render(LivePreviewRequest(method="openfocus_b"))
-                assert res.image_bgr.shape[:2] == session.proxy_shape[:2]
-        finally:
-            SourceFrame.full_resolution = orig  # type: ignore[assignment]
+        def forbid_full(*_args, **_kwargs):
+            pytest.fail('A valid source preview must preclude a new decode')
+
+        monkeypatch.setattr(SourceFrame, 'full_resolution', forbid_full)
+        monkeypatch.setattr(source_frames, 'scan_source', forbid_full)
+        with LivePreviewSession(sources, size=size, align_method='none') as session:
+            assert max(session.proxy_size) == edge
+            assert session.frame_count == 3
+
+    def test_deep_stack_adapts_resolution_and_retains_every_slice(self):
+        stack = [np.full((400, 600, 3), row, np.uint8) for row in range(50)]
+        budget = 16 * 1024 * 1024
+        with LivePreviewSession(stack, size='large', align_method='none', max_cache_bytes=budget) as session:
+            assert session.frame_count == len(stack)
+            assert max(session.proxy_size) < 600
+            assert session.approx_memory_bytes <= budget
+            assert np.all(session.get_source_frame(49) == 49)
+            for method in LIVE_PREVIEW_METHODS:
+                result = session.render(LivePreviewRequest(method=method))
+                assert result.image_bgr.shape == session.proxy_shape
+                assert session.approx_memory_bytes <= budget
+
+    def test_missing_previews_serialize_full_frame_decodes(self, monkeypatch):
+        import threading
+        from core import source_frames
+
+        pixels = np.full((48, 64, 3), 512, np.uint16)
+        frames = [source_frames.SourceFrame(
+            f'frame-{index}.tif', 0, pixels.shape, pixels.dtype, None, (), preview_is_available=False)
+            for index in range(8)]
+        monkeypatch.setattr(source_frames, 'ensure_display_preview', lambda *_args, **_kwargs: None)
+        lock = threading.Lock()
+        active = 0
+        calls = []
+
+        def decode(frame, **_kwargs):
+            nonlocal active
+            with lock:
+                assert active == 0
+                active += 1
+                calls.append(frame)
+            time.sleep(.01)
+            with lock:
+                active -= 1
+            return pixels
+
+        monkeypatch.setattr(source_frames.SourceFrame, 'full_resolution', decode)
+        with LivePreviewSession(frames, size=32, align_method='none', max_workers=4) as session:
+            assert set(calls) == set(frames) and len(calls) == len(frames)
+            assert session.get_source_frame(3).shape == (24, 32, 3)
 
     def test_unicode_path_jpeg_and_png_loading(self, tmp_path: Path):
         unicode_dir = tmp_path / "测试目录_微距"
@@ -330,7 +369,7 @@ class TestFusionMethodsAndParameters:
             assert session._c_weight_levels is not None
             # Switching through all 3 methods under a tight budget evicts older caches.
             assert session._a_burt_levels is None or session._b_gray_half is None
-            assert session.approx_memory_bytes <= budget + 4 * 1024 * 1024
+            assert session.approx_memory_bytes <= budget
             # Switching back rebuilds seamlessly with accurate output.
             res_a = session.render(LivePreviewRequest(method="openfocus_a", radius=8))
             assert res_a.image_bgr.shape == session.proxy_shape
