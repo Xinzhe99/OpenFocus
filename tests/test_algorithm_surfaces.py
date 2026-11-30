@@ -33,8 +33,8 @@ def algorithm_host(qapp, extension, monkeypatch):
                              none_hint="radio_no_fusion_hint", window=host)
     for name in ("combo_fusion", "combo_align", "fusion_parameter_panel",
                  "registration_parameter_panel", "chk_base_correct",
-                 "chk_exposure_match", "chk_reverse_order", "chk_quick_preview",
-                 "chk_sharpen_output"):
+                 "chk_exposure_match", "chk_exposure_match_rgb", "chk_auto_defect_repair",
+                 "chk_reverse_order", "chk_quick_preview", "chk_sharpen_output"):
         setattr(host, name, getattr(parts, name))
     host.raw_images = [np.full((48, 64, 3), value, np.uint8) for value in (20, 100)]
     host.image_filenames = ["near.png", "far.png"]
@@ -52,6 +52,9 @@ def algorithm_host(qapp, extension, monkeypatch):
     host.exposure_match = False
     host.source_revision = 0
     host.ui_theme = "light"
+    # Changing the fusion method refreshes the exposure reference badge.
+    from types import SimpleNamespace
+    host.source_manager = SimpleNamespace(refresh_exposure_reference_badge=lambda: None)
     monkeypatch.setattr('ui.algorithm_combo._package_available', lambda name: True)
     host.persist_settings = lambda: None
     for name in ("current_fusion_method", "current_alignment_method",

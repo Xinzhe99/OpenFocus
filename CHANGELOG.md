@@ -76,6 +76,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for them.
 
 ### Fixed
+- Replace the application style sheet in place when a window applies its
+  appearance. Clearing it first rebuilt Qt's style sheet machinery for every new
+  window, and a later style sheet change (switching theme, for example) could
+  then crash on an object that was already gone.
 - Use the exact OpenCL Lanczos4 warp and the ECC `INTER_AREA` accelerator in
   desktop releases. Both admitted only the OpenCV 5.0.0 build, while releases
   resolve OpenCV 4.11.0 on Python 3.12 and ran every warp and reduction on
