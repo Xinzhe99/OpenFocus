@@ -123,7 +123,13 @@ def observe_resolved_frames(observer):
     """Observe borrowed pixels inside a heavy-job lease, including producer threads."""
     global _resolution_observer
     previous = _resolution_observer
-    _resolution_observer = observer
+    if previous is None:
+        _resolution_observer = observer
+    else:
+        def notify(frame, pixels):
+            previous(frame, pixels)
+            observer(frame, pixels)
+        _resolution_observer = notify
     try:
         yield
     finally:
