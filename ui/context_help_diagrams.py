@@ -233,11 +233,11 @@ def render_help_diagram(kind: str, theme: str = "light") -> QImage:
             for x, s, txt, active in ((34, 30, "S", False), (96, 46, "M", True), (176, 62, "L", False)):
                 box(x, 82 - s, s, s, accent_soft if active else surface, accent if active else border_strong, 3.0)
                 label(x, 84, s, 16, txt, accent_text if active else muted, 8, active)
-        elif kind in ("render_settings", "opt_quick_preview", "opt_reverse_order",
+        elif kind in ("render_settings", "opt_reverse_order",
                        "opt_exposure_match", "opt_exposure_match_rgb", "opt_base_correct",
                        "opt_auto_defect_repair", "opt_sharpen_output"):
             box(32, 16, 216, 80, surface, border_strong, 4.0)
-            rows = [("Draft", False), ("Exposure Match", True), ("Output Sharpen", True)]
+            rows = [("Reverse Order", False), ("Exposure Match", True), ("Output Sharpen", True)]
             for i, (txt, on) in enumerate(rows):
                 ry = 25 + i * 23
                 box(44, ry, 14, 14, accent if on else surface, accent if on else border_strong, 3.0)

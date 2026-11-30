@@ -62,7 +62,6 @@ def _window(paths, folder, scale=1.0):
     w.set_registration_parameters = lambda method, values: w._registration_parameters_by_method.__setitem__(
         method, resolve_registration_parameters(method, values))
     w.slider_smooth = _Slider()
-    w.chk_quick_preview = None
     w.raw_images = [np.zeros((8, 8, 3), np.uint8) for _ in paths]
     w.image_filenames = [os.path.basename(p) for p in paths]
     w.image_source_paths = list(paths)

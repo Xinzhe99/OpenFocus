@@ -890,7 +890,8 @@ class SourceManager(QObject):
                     render.last_state = 'cancelled'
                     self.window.statusBar().showMessage(trans.t("msg_render_queue_cancelled"), 5000)
                     return
-                render.start_render(force_algorithm=request.get("force_algorithm"))
+                render.start_render(force_algorithm=request.get("force_algorithm"),
+                                    preview=request["preview"])
 
             QTimer.singleShot(0, start)
             render.refresh_action_labels()

@@ -145,7 +145,6 @@ def test_onboarding_tour_interactive_triggers_and_theme_switch(qapp, tour_window
     win = tour_window
     win.thread_count = 1
     win.set_alignment_method("none")
-    win.chk_quick_preview.setChecked(False)
     monkeypatch.setattr(frame_storage, "automatic_preflight_may_block", lambda: False)
 
     stack = tmp_path / "stack"

@@ -75,7 +75,6 @@ _CONTROL_ID_TOPICS: dict[str, str] = {
     "live_preview_feather": "feather",
     "live_preview_btn_apply_render": "render_action",
     "live_preview_btn_enqueue": "render_queue",
-    "chk_quick_preview": "opt_quick_preview",
     "chk_reverse_order": "opt_reverse_order",
     "chk_exposure_match": "opt_exposure_match",
     "chk_base_correct": "opt_base_correct",

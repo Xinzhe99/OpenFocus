@@ -606,7 +606,6 @@ class RightPanelComponents:
     btn_render_queue: QPushButton
     btn_compare: QPushButton
     btn_render_settings: QPushButton
-    chk_quick_preview: QCheckBox
     combo_fusion: QComboBox
     combo_align: QComboBox
     chk_base_correct: QCheckBox
@@ -874,7 +873,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         box.hide()
         return box
 
-    chk_quick_preview = _option('chk_quick_preview', False)
     chk_reverse_order = _option('chk_reverse_order', False)
     chk_exposure_match = _option('chk_exposure_match', True)
     chk_exposure_match_rgb = _option('chk_exposure_match_rgb', False)
@@ -980,7 +978,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     for _control in ("combo_fusion", "combo_align", "fusion_parameter_panel",
                      "registration_parameter_panel", "btn_reset", "btn_render",
                      "btn_live_preview", "btn_render_more", "btn_enqueue", "btn_render_queue",
-                     "btn_render_settings", "btn_compare", "chk_quick_preview", "chk_reverse_order",
+                     "btn_render_settings", "btn_compare", "chk_reverse_order",
                      "chk_exposure_match", "chk_exposure_match_rgb", "chk_base_correct",
                      "chk_auto_defect_repair", "chk_sharpen_output", "file_list", "output_list"):
         _widget = locals().get(_control)
@@ -1013,7 +1011,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         btn_render_queue=btn_render_queue,
         btn_compare=btn_compare,
         btn_render_settings=btn_render_settings,
-        chk_quick_preview=chk_quick_preview,
         combo_fusion=combo_fusion,
         combo_align=combo_align,
         chk_base_correct=chk_base_correct,

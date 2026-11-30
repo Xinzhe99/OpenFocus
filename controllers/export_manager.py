@@ -986,7 +986,7 @@ class ExportManager:
             show_warning_box(
                 window,
                 trans.t("info_preview_quality"),
-                trans.t("chk_quick_preview_hint"),
+                trans.t("preview_draft_export_hint"),
             )
             return
 
