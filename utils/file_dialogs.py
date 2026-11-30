@@ -411,12 +411,53 @@ def _use_native_file_dialog():
     return not _control_picker.get()
 
 
+def _case_insensitive_pattern(pattern: str) -> str:
+    """"*.jpg" -> "*.[jJ][pP][gG]"; patterns already holding classes are kept."""
+    if "[" in pattern:
+        return pattern
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.lower() != c.upper() else c
+                   for c in pattern)
+
+
+def _case_insensitive_filters(file_filter: str) -> dict:
+    """Map each name filter to one whose patterns ignore letter case.
+
+    Linux platform pickers (GTK, and the desktop portal backed by it) match
+    glob patterns case-sensitively, so "*.jpg" hides "IMG_0001.JPG" and
+    "*.orf" hides "P1010001.ORF". Bracket classes match both cases there,
+    and the label shown to the user is the text before the parentheses.
+    """
+    mapping = {}
+    for name_filter in (file_filter or "").split(";;"):
+        match = re.fullmatch(r"(.*\()([^()]*)(\)\s*)", name_filter)
+        if not match:
+            continue
+        patterns = " ".join(_case_insensitive_pattern(p) for p in match.group(2).split())
+        rewritten = match.group(1) + patterns + match.group(3)
+        if rewritten != name_filter:
+            mapping[name_filter] = rewritten
+    return mapping
+
+
+def _native_filters_need_case_folding():
+    return not (sys.platform == "win32" or sys.platform == "darwin")
+
+
 def _pick_native_file(parent, caption, directory, file_filter, selected_filter,
                       options, mode, accept):
     """Use Qt's platform dialog, reporting an unavailable native helper."""
     from PyQt6.QtCore import QEventLoop
 
     directory = os.fspath(directory) if directory is not None else ""
+    # Save pickers keep their filters: their suffix completion reads the
+    # extension from the selected filter text.
+    folded = (_case_insensitive_filters(file_filter)
+              if accept == FileDialog.AcceptMode.AcceptOpen
+              and _native_filters_need_case_folding() else {})
+    if folded:
+        file_filter = ";;".join(folded.get(f, f) for f in file_filter.split(";;"))
+        selected_filter = folded.get(selected_filter, selected_filter)
+    original_filter = {rewritten: name for name, rewritten in folded.items()}
     dialog = QFileDialog(parent, caption, directory, file_filter)
     try:
         dialog.setOptions(options & ~QFileDialog.Option.DontUseNativeDialog)
@@ -455,7 +496,8 @@ def _pick_native_file(parent, caption, directory, file_filter, selected_filter,
             files = dialog.selectedFiles()
             if files:
                 _remember_dialog_directory(os.path.dirname(files[0]))
-            return files, dialog.selectedNameFilter()
+            chosen = dialog.selectedNameFilter()
+            return files, original_filter.get(chosen, chosen)
         return [], ""
     finally:
         dialog.deleteLater()

@@ -76,6 +76,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for them.
 
 ### Fixed
+- Show files with upper-case extensions, such as `IMG_0001.JPG` and
+  `P1010001.ORF`, in the Linux system file picker. GTK matched the picker's
+  extension patterns case-sensitively, so Open frames and the other open
+  pickers hid them. Folder loading and drag and drop were not affected.
 - Use the exact OpenCL Lanczos4 warp and the ECC `INTER_AREA` accelerator in
   desktop releases. Both admitted only the OpenCV 5.0.0 build, while releases
   resolve OpenCV 4.11.0 on Python 3.12 and ran every warp and reduction on
