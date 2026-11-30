@@ -316,11 +316,10 @@ def test_render_completion_records_preview_pixels(qapp, monkeypatch):
 
     originals = [np.full((80, 60, 3), value, np.uint8) for value in (20, 40)]
     window = _render_window(originals)
-    window.chk_quick_preview.setChecked(True)
     manager, _ = _patched_render_manager(monkeypatch, window)
     monkeypatch.setattr(render_manager.QApplication, "alert", lambda *_: None)
     monkeypatch.setattr(recovery, "write_snapshot", lambda *_: None)
-    manager.start_render()
+    manager.start_render(preview=True)
     preview_frames = [np.full((40, 30, 3), value, np.uint8) for value in (20, 40)]
     result = preview_frames[0].copy()
     manager.on_render_finished(preview_frames, result, False, 0, 1, "CPU")

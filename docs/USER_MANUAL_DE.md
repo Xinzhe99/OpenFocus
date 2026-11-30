@@ -55,7 +55,7 @@ OpenFocus ist eine professionelle Desktop-Anwendung zur Multifokus-Bildfusion f�
 
 Transparente PNG-Stapel lassen sich in der Desktop-App, in der Stapelverarbeitung und in der Kommandozeile ohne Gruppenfusion verarbeiten. Jedes Bild muss ein 8- oder 16-Bit-PNG gleicher Abmessungen und Bittiefe mit derselben Alphamaske sein. Die Maske muss außerhalb genau eines nicht leeren Rechtecks null sein und innerhalb dieses Rechtecks eine konstante, von null verschiedene Deckkraft haben; teilweise transparente konstante Deckkraft ist zulässig. Nur das sichtbare Rechteck wird fusioniert, sodass verdeckte Farben weder die Fokusmessung noch Kachelgrenzen beeinflussen. Die PNG-Ausgabe behält Leinwandgröße und Deckkraft; verdeckte Ausgabefarben sind null. Quell- und Ergebnisansicht zeigen Transparenz vor einem Schachbrettmuster.
 
-Laden Sie in voller Größe, wählen Sie keine Ausrichtung, deaktivieren Sie Schnellvorschau und ROI, rendern Sie und speichern Sie als PNG. Die Stapelverarbeitung verlangt ein Fusionsverfahren und eine PNG-Ausgabe ohne Export eines ausgerichteten Stapels. Ausrichtung, Größenänderung oder Downsampling, Flachfeldkorrektur, Tiefenkarten, Methodenvergleich, Retusche und Maßstabsbalken sind für transparente Daten nicht verfügbar; Beschriftungen lassen sich nicht in einen Export einbrennen. Ein Fusionsverfahren, das die Abmessungen des Rechtecks ändert, wird abgelehnt. Abweichende oder weich auslaufende Masken, unterschiedliche Masken pro Bild, transparente TIFF-Eingaben und Nicht-PNG-Ausgaben – einschließlich GIF und mehrseitiger TIFF – sind nicht möglich. Die CLI lehnt außerdem Sensorbereinigung und Tiefenkarten für transparente Eingaben ab.
+Laden Sie in voller Größe, wählen Sie keine Ausrichtung, deaktivieren Sie ROI, rendern Sie und speichern Sie als PNG. Die Stapelverarbeitung verlangt ein Fusionsverfahren und eine PNG-Ausgabe ohne Export eines ausgerichteten Stapels. Ausrichtung, Größenänderung oder Downsampling, Flachfeldkorrektur, Tiefenkarten, Methodenvergleich, Retusche und Maßstabsbalken sind für transparente Daten nicht verfügbar; Beschriftungen lassen sich nicht in einen Export einbrennen. Ein Fusionsverfahren, das die Abmessungen des Rechtecks ändert, wird abgelehnt. Abweichende oder weich auslaufende Masken, unterschiedliche Masken pro Bild, transparente TIFF-Eingaben und Nicht-PNG-Ausgaben – einschließlich GIF und mehrseitiger TIFF – sind nicht möglich. Die CLI lehnt außerdem Sensorbereinigung und Tiefenkarten für transparente Eingaben ab.
 
 Das CLI-Äquivalent lautet beispielsweise `python main.py --input ./png-stack --output ./result.png --method guided_filter --align none`.
 
@@ -124,7 +124,7 @@ Der erste Start öffnet den Willkommensdialog, in dem Sie das Design wählen und
 2. Fusionseinstellungen im rechten Bereich konfigurieren
 3. Die Registrierung startet mit **ECC**; wählen Sie **Keine Ausrichtung**, wenn die Bilder bereits ausgerichtet sind
 4. Kernelgröße oder methodspezifische Parameter bei Bedarf ändern
-5. *(optional)* **Rendereinstellungen** öffnen und **Schnellvorschau** aktivieren, um die Parameter zuerst an einem verkleinerten Entwurf zu testen
+5. *(optional)* Öffnen Sie **Live-Vorschau** in der Aktionsleiste, um OpenFocus A/B/C anhand einer verkleinerten Farbvorschau einzustellen
 6. Auf **▶ Rendern starten** klicken, um die Verarbeitung zu beginnen
 7. Ergebnisse exportieren
 
@@ -151,7 +151,7 @@ Der rechte Bereich enthält alle Konfigurationsoptionen, vertikal gegliedert:
 
 1. **Fusionseinstellungen**: Fusionsverfahren und dessen Parameter wählen
 2. **Registrierungseinstellungen**: Ausrichtungsmethode und zugehörige Parameter wählen
-3. **Rendereinstellungen**: Der Dialog enthält Schnellvorschau, Bildreihenfolge, Belichtungsabgleich, Entfernung der Helligkeitsdrift und Ausgabeschärfung
+3. **Rendereinstellungen**: Der Dialog enthält Bildreihenfolge, Belichtungsabgleich, Entfernung der Helligkeitsdrift und Ausgabeschärfung
 4. **Aktionsschaltflächen**: Rendern starten, zurücksetzen, Rendereinstellungen öffnen oder mit **Alle Methoden rendern…** alle verfügbaren Methoden rendern
 5. **Liste der Quellbilder**: alle geladenen Bilder mit Dateinamen und Auswahlkästchen
 6. **Ausgabeliste**: die erzeugten Ergebnisse
@@ -539,9 +539,9 @@ Ein sichtbarer Hinweis erklärt die Ergebnisauswahl: Ein Ergebnis anklicken oder
 
 Das Quellbild mit der linken Maustaste ziehen, um das weiße Prüfquadrat zu verschieben; beim Loslassen bleibt es stehen. Die rechten Bereiche zeigen genau diesen Ausschnitt aus demselben ausgerichteten Stapel. Mit dem Mausrad die Vergrößerung des Bereichs ändern, mit der rechten Maustaste die Quelle verschieben, mit **Strg+Mausrad** die Quelle zoomen und mit **F** einpassen. Ein Wechsel des Quellbilds oder eine Größenänderung des Fensters erhält die Auswahl. **Abbrechen** stoppt weitere Arbeit; das Schließen wartet, bis der aktuelle native Vorgang sicher zurückkehrt.
 
-### Schnellvorschau (Entwurfsrendering)
+### Live-Vorschau
 
-Das Abstimmen von Parametern auf großen Stapeln ist in voller Auflösung langsam. **Rendereinstellungen** öffnen und **Schnellvorschau** aktivieren: OpenFocus rendert dann zuerst einen verkleinerten Entwurf (halbe Kantenlänge, mindestens 320 px auf der längsten Seite) – typischerweise mehrere Male schneller, einschließlich Registrierung. Die Abschlussmeldung (und der Tooltip des neuesten Ergebnisses) meldet **Qualität: Vorschau**; der Entwurf wird **nicht** zum Ausgabeverlauf hinzugefügt. Häkchen entfernen und erneut rendern, um das Ergebnis in voller Auflösung zu erhalten. Der Vorschaumodus gilt nicht für ROI-Renderings und verunreinigt nie den Ausrichtungs-Cache in voller Auflösung.
+Laden Sie mindestens zwei Bilder und wählen Sie **Live-Vorschau** in der Aktionsleiste. Wählen Sie im Vorschaufenster OpenFocus A, B oder C und passen Sie die Parameter oder den Bildbereich des Teilstapels an. Wählen Sie **Parameter übernehmen**, um die Einstellungen in den Arbeitsbereich zu übertragen. Mit **Rendern starten** erstellen Sie ein speicherbares Ergebnis in voller Auflösung.
 
 ---
 
@@ -706,7 +706,7 @@ Die Kachelverarbeitung ist standardmäßig aktiv. Der Status unter den Feldern b
 Zugriff über **Einstellungen → Erweiterte Einstellungen… → Fusion**:
 
 - **Kachelgröße (px)**: Größe jeder Verarbeitungskachel (Standard: 1024 px)
-- **Kachelüberlappung (px)**: Überlappung zwischen Kacheln für nahtloses Zusammensetzen (Standard: 256 px)
+- **Kachelüberlappung (px)**: Überlappung zwischen Kacheln für nahtloses Zusammensetzen (Standard: 128 px)
 - **Kacheln ab (px)**: Bildgröße, ab der Kacheln verwendet werden (Standard: 2048 px)
 
 Grenzen in Pixeln
@@ -1115,7 +1115,7 @@ Exit-Codes: `0` Erfolg, `1` Verarbeitungsfehler, `2` Nutzungsfehler. Der Aufruf 
 #### Langsame Verarbeitung
 
 - Für einen unbeaufsichtigten Stapel den Modus **Maximal** verwenden oder Guided Filter / GFG-FGF statt einer KI-Methode wählen
-- Die Bildauflösung reduzieren oder während des Abstimmens die **Schnellvorschau** verwenden
+- Die Bildauflösung reduzieren oder OpenFocus A/B/C mit der **Live-Vorschau** einstellen
 
 #### Windows-SmartScreen-Warnung beim ersten Start
 

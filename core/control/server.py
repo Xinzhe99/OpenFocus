@@ -263,6 +263,7 @@ class ControlServer(QObject):
         self._load_error = None
         self._load_finished = True
         self._render_id = 0
+        self._default_render_preview = False
         self._tracked_load_bound = None
         self._tracked_render_bound = None
         self._dialogs_patched = False
@@ -783,7 +784,7 @@ class ControlServer(QObject):
                 "reverse_order": bool(getattr(window, "stack_reverse_order", False)),
                 "sharpen_output": bool(getattr(window, "sharpen_output", False)),
                 "sharpen_strength": getattr(window, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
-                "preview": bool(window.chk_quick_preview.isChecked()),
+                "preview": self._default_render_preview,
                 "thread_count": int(getattr(window, "thread_count", 0)),
                 "use_gpu": bool(getattr(window, "use_gpu", False)),
                 "tile_enabled": bool(getattr(window, "tile_enabled", True)),
@@ -1015,8 +1016,8 @@ class ControlServer(QObject):
             window.set_use_gpu(value)
             value = window.use_gpu
         elif name == "preview":
-            window.chk_quick_preview.setChecked(value)
-            value = window.chk_quick_preview.isChecked()
+            self._default_render_preview = value
+            return {"name": name, "value": value}
         elif name == "storage_directory":
             from core.frame_storage import configure_storage_directory
             try:
@@ -1043,10 +1044,7 @@ class ControlServer(QObject):
                 or getattr(manager, '_pending_storage', None) is not None):
             raise ControlError("busy", "A render is already running",
                                "Wait for render.state to leave 'rendering' or call render.cancel.")
-        preview = _boolean(args, "preview", default=False)
-        # Apply both ways: leaving an earlier preview request checked would
-        # silently turn every later "full" render into a downscaled draft.
-        self.window.chk_quick_preview.setChecked(preview)
+        preview = _boolean(args, "preview", default=self._default_render_preview)
         method = self.window.current_fusion_method()
         alignment = self.window.current_alignment_method()
         if method == "none" and alignment == "none":
@@ -1070,7 +1068,7 @@ class ControlServer(QObject):
         before = self._render_id
         try:
             status = manager.start_render(interactive=False, confirmed=confirm,
-                                          roi_choice=roi_choice)
+                                          preview=preview, roi_choice=roi_choice)
         except ValueError as error:
             raise ControlError("invalid_argument", str(error)) from error
         if status == 'preflight':

@@ -82,7 +82,6 @@ class _Host:
         self._brightness_by_method = {}
         self.fusion_parameter_panel = _Panel()
         self.registration_parameter_panel = _Panel()
-        self.chk_quick_preview = _Check()
         self.chk_base_correct = _Check()
         self.chk_reverse_order = _Check()
         self.chk_sharpen_output = _Check()

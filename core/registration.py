@@ -1103,7 +1103,14 @@ class PerspectiveWarp:
             and int(tx) == tx and int(ty) == ty
         )
 
-    def _run_cv_warp(self, src, M, dsize, flags, threads, *, destination=None):
+    def _run_cv_warp(self, src, M, dsize, flags, threads, *, destination=None, should_cancel=None):
+        # 16-bit RGB Lanczos4 has a native kernel that returns cv2's exact bytes faster;
+        # it declines (None) for anything else, and cv2 runs as before.
+        from core import _lanczos_warp
+        warped = _lanczos_warp.warp(src, M, dsize, flags, threads=threads,
+                                    destination=destination, should_cancel=should_cancel)
+        if warped is not None:
+            return warped
         args = (src, M, dsize) if destination is None else (src, M, dsize, destination)
         if threads <= 1:
             return cv2.warpPerspective(*args, flags=flags, borderMode=cv2.BORDER_CONSTANT)
@@ -1167,7 +1174,7 @@ class PerspectiveWarp:
         src = image[..., ::-1] if bgr_rev else image
         threads = _warp_thread_budget()
         warped = self._run_cv_warp(src, matrix, self.dsize, interpolation_flag(self.interpolation), threads,
-                                   destination=destination)
+                                   destination=destination, should_cancel=cancel_fn)
         _check_cancel(cancel_fn)
         if bgr_rev:
             swap_fn = (_native_kernels.swap_bgr_inplace_rows_u8 if warped.dtype == np.uint8

@@ -54,7 +54,7 @@ O OpenFocus é um aplicativo desktop profissional de fusão de imagens multifoco
 
 Pilhas PNG transparentes podem ser fundidas no aplicativo desktop, no processamento em lote desktop ou na interface de linha de comando, sem fusão agrupada. Cada quadro deve ser um PNG de 8 ou 16 bits, com as mesmas dimensões e a mesma profundidade de bits, e a mesma máscara alfa. A máscara deve ser zero fora de um único retângulo não vazio e ter opacidade constante diferente de zero em todo o retângulo. Opacidade constante parcialmente transparente é permitida. O retângulo visível é fundido de forma independente, então cores ocultas não podem influenciar a medição de foco nem os limites dos blocos. A saída PNG conserva o tamanho original da tela e a opacidade; as cores ocultas da saída são zero. As visualizações de origem e resultado do desktop mostram a transparência sobre um tabuleiro de xadrez.
 
-Carregue em tamanho real, escolha nenhum alinhamento, desative a prévia rápida e a ROI, então renderize e salve como PNG. O modo em lote exige um método de fusão e saída PNG sem salvar uma pilha alinhada. Alinhamento, redimensionamento ou redução, correção de campo plano, mapas de profundidade, comparação de métodos, retoque e barras de escala não são suportados para dados transparentes, e rótulos não podem ser gravados em uma exportação. Um método de fusão que altera as dimensões do retângulo é rejeitado. Máscaras variáveis ou com bordas suavizadas, máscaras diferentes entre quadros, entrada TIFF transparente e saída não PNG, incluindo GIF e TIFF multipágina, não são suportadas. A CLI também rejeita a limpeza do sensor e os mapas de profundidade para entrada transparente.
+Carregue em tamanho real, escolha nenhum alinhamento, desative a ROI, então renderize e salve como PNG. O modo em lote exige um método de fusão e saída PNG sem salvar uma pilha alinhada. Alinhamento, redimensionamento ou redução, correção de campo plano, mapas de profundidade, comparação de métodos, retoque e barras de escala não são suportados para dados transparentes, e rótulos não podem ser gravados em uma exportação. Um método de fusão que altera as dimensões do retângulo é rejeitado. Máscaras variáveis ou com bordas suavizadas, máscaras diferentes entre quadros, entrada TIFF transparente e saída não PNG, incluindo GIF e TIFF multipágina, não são suportadas. A CLI também rejeita a limpeza do sensor e os mapas de profundidade para entrada transparente.
 
 Por exemplo, o equivalente na CLI é `python main.py --input ./png-stack --output ./result.png --method guided_filter --align none`.
 
@@ -95,7 +95,7 @@ A primeira inicialização abre a janela de boas-vindas, onde você pode escolhe
 2. Configure as opções de fusão no painel direito
 3. O registro começa em **ECC**; escolha **Sem alinhamento** se os quadros já estiverem alinhados
 4. Ajuste o tamanho do kernel, se preciso
-5. *(opcional)* Abra **Configurações de renderização** e marque **Prévia rápida** para testar os parâmetros primeiro em um rascunho reduzido
+5. *(opcional)* Abra **Prévia ao vivo** na barra de ações para ajustar OpenFocus A/B/C em uma prévia colorida reduzida
 6. Clique em **Iniciar renderização** para começar o processamento
 7. Exporte os resultados
 
@@ -122,7 +122,7 @@ O painel direito reúne todas as opções de configuração, de cima para baixo:
 
 1. **Configurações de fusão**: seleção do algoritmo e de seus parâmetros
 2. **Configurações de registro**: ativação ou desativação dos métodos de alinhamento
-3. Os **botões de ação** servem para iniciar a renderização, redefinir as opções, abrir as configurações de renderização ou renderizar com todos os métodos disponíveis. A janela de configurações reúne prévia rápida, ordem dos quadros, igualação de exposição, remoção de deriva de brilho e nitidez da saída
+3. Os **botões de ação** servem para iniciar a renderização, redefinir as opções, abrir as configurações de renderização ou renderizar com todos os métodos disponíveis. A janela de configurações reúne ordem dos quadros, igualação de exposição, remoção de deriva de brilho e nitidez da saída
 4. **Lista de imagens de origem**: todas as imagens carregadas com seus nomes de arquivo
 5. **Lista de saídas**: os resultados gerados
 
@@ -504,9 +504,9 @@ Pressione **F11** ou o botão **Tela cheia (F11)** para usar a tela toda; o text
 
 Arraste a imagem de origem com o botão esquerdo para mover o quadrado branco de inspeção; ao soltar, ele permanece no lugar. Os painéis direitos mostram exatamente essa região da mesma pilha alinhada. Use a roda para mudar a ampliação da região, arraste com o botão direito para deslocar a origem, **Ctrl+roda** para ampliar a origem e **F** para ajustar. Trocar de quadro de origem ou redimensionar a janela preserva a seleção. Cancelar interrompe o trabalho pendente; fechar aguarda a operação nativa atual terminar com segurança.
 
-### Prévia rápida (renderização de rascunho)
+### Prévia ao vivo
 
-Ajustar parâmetros em pilhas grandes é lento em resolução total. Abra **Configurações de renderização** e marque **Prévia rápida**; o OpenFocus renderiza primeiro um rascunho com metade do tamanho linear (nunca abaixo de 320 px no lado maior), normalmente várias vezes mais rápido, incluindo registro. A mensagem de conclusão (e a dica do resultado mais recente) indica **Qualidade: prévia**, e o rascunho **não** é adicionado ao histórico de saídas. Desmarque a caixa e renderize novamente para obter o resultado em resolução total. O modo de prévia não se aplica a renderizações ROI e nunca contamina o cache de alinhamento em resolução total.
+Carregue pelo menos duas imagens e selecione **Prévia ao vivo** na barra de ações. Na janela de prévia, escolha OpenFocus A, B ou C e ajuste os parâmetros ou o intervalo de quadros da subpilha. Selecione **Aplicar parâmetros** para transferir os ajustes para a área de trabalho e use **Iniciar renderização** para gerar um resultado em resolução total que possa ser salvo.
 
 ---
 
@@ -666,7 +666,7 @@ O processamento em blocos vem ativado. A mensagem abaixo dos campos descreve com
 Acesso: **Configurações → Configurações avançadas → Fusão**:
 
 - **Tamanho do bloco**: tamanho de cada bloco de processamento (1024 px por padrão)
-- **Sobreposição de blocos**: sobreposição entre blocos para uma mistura sem emendas (256 px por padrão)
+- **Sobreposição de blocos**: sobreposição entre blocos para uma mistura sem emendas (128 px por padrão)
 - **Limite de blocos**: tamanho de imagem acima do qual os blocos são usados (2048 px por padrão)
 
 Limites em pixels
@@ -1067,7 +1067,7 @@ Códigos de saída: `0` sucesso, `1` erro de processamento, `2` erro de uso. Exe
 #### Processamento lento
 
 - Use o modo de recursos Máximo para um lote não assistido, ou filtro guiado / GFG-FGF em vez de um método de IA
-- Reduza a resolução das imagens ou use **Prévia rápida** durante o ajuste
+- Reduza a resolução das imagens ou use **Prévia ao vivo** para ajustar OpenFocus A/B/C
 
 #### Aviso do Windows SmartScreen na primeira inicialização
 

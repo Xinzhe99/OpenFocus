@@ -57,7 +57,7 @@ OpenFocus to profesjonalna aplikacja desktopowa do wieloogniskowej fuzji obrazó
 
 Stosy przezroczystych PNG można łączyć w aplikacji desktopowej, przetwarzaniu wsadowym lub wierszu poleceń, ale nie w trybie grupowym. Każda klatka musi być 8- lub 16-bitowym PNG o tych samych wymiarach i głębi, z tą samą maską alfa. Maska musi być zerowa poza jednym niepustym prostokątem i mieć stałą, niezerową nieprzezroczystość wewnątrz niego. Dopuszczalna jest częściowa przezroczystość o stałej nieprzezroczystości. Widoczny prostokąt jest łączony niezależnie, więc ukryte kolory nie wpływają na pomiar ostrości ani granice kafelków. Wyjściowy PNG zachowuje rozmiar płótna i nieprzezroczystość; ukryte kolory wyniku są zerowane. Widoki źródła i wyniku w aplikacji pokazują przezroczystość na szachownicy.
 
-Wczytaj w pełnym rozmiarze, wybierz brak wyrównania, wyłącz szybki podgląd i ROI, a następnie wyrenderuj i zapisz jako PNG. Przetwarzanie wsadowe wymaga metody fuzji i wyjścia PNG bez zapisywania wyrównanego stosu. Wyrównanie, zmiana rozmiaru i skalowanie w dół, korekcja pyłu, mapy głębi, porównanie, retusz, etykiety i paski skali nie są obsługiwane dla danych przezroczystych. Metoda, która zmienia wymiary prostokąta, jest odrzucana. Zmienne lub rozmyte maski, różne maski klatek, przezroczysty TIFF na wejściu i wyjście inne niż PNG, w tym GIF i wielostronicowy TIFF, nie są obsługiwane. CLI odrzuca również czyszczenie matrycy i mapy głębi dla przezroczystego wejścia.
+Wczytaj w pełnym rozmiarze, wybierz brak wyrównania, wyłącz ROI, a następnie wyrenderuj i zapisz jako PNG. Przetwarzanie wsadowe wymaga metody fuzji i wyjścia PNG bez zapisywania wyrównanego stosu. Wyrównanie, zmiana rozmiaru i skalowanie w dół, korekcja pyłu, mapy głębi, porównanie, retusz, etykiety i paski skali nie są obsługiwane dla danych przezroczystych. Metoda, która zmienia wymiary prostokąta, jest odrzucana. Zmienne lub rozmyte maski, różne maski klatek, przezroczysty TIFF na wejściu i wyjście inne niż PNG, w tym GIF i wielostronicowy TIFF, nie są obsługiwane. CLI odrzuca również czyszczenie matrycy i mapy głębi dla przezroczystego wejścia.
 
 Odpowiednik w CLI to `python main.py --input ./png-stack --output ./result.png --method guided_filter --align none`.
 
@@ -108,7 +108,7 @@ Przy pierwszym uruchomieniu otwiera się okno powitalne, w którym można wybra�
 2. Wybierz metodę fuzji na prawym panelu. Domyślnie wybrana jest metoda **OpenFocus B**.
 3. Wybierz metodę rejestracji; domyślnie wybrany jest **ECC**. Jeśli stos jest już wyrównany, wybierz **Bez wyrównania**
 4. W razie potrzeby zmień parametry wybranej metody
-5. *(opcjonalnie)* Otwórz **Ustawienia renderowania** i zaznacz **Szybki podgląd**, aby najpierw dobrać parametry na zmniejszonym szkicu
+5. *(opcjonalnie)* Otwórz **Podgląd na żywo** na pasku akcji, aby dostroić OpenFocus A/B/C na zmniejszonym podglądzie w kolorze
 6. Kliknij **Rozpocznij renderowanie**
 7. Wyeksportuj wynik
 
@@ -135,7 +135,7 @@ Prawy panel zawiera parametry i listy:
 
 1. **Rejestracja**: lista rozwijana metod i parametry wybranej metody
 2. **Fuzja**: lista rozwijana metod, parametry i tryb wyjścia AI
-3. **Ustawienia renderowania**: okno zawiera szybki podgląd, odwróconą kolejność klatek, dopasowanie ekspozycji, usuwanie dryfu jasności i wyostrzanie wyniku
+3. **Ustawienia renderowania**: okno zawiera odwróconą kolejność klatek, dopasowanie ekspozycji, usuwanie dryfu jasności i wyostrzanie wyniku
 4. **Przyciski akcji**: rozpoczęcie renderowania oraz przywrócenie domyślnych, ustawienia renderowania i renderowanie wszystkimi metodami
 5. **Lista obrazów źródłowych**: wczytane klatki, pola wyboru i przycisk **Sprawdź klatki**
 6. **Lista wyników**: utworzone wyniki i ich menu kontekstowe
@@ -520,9 +520,9 @@ Naciśnij **F11** lub przycisk **Pełny ekran (F11)**, aby wykorzystać cały ek
 
 Przeciągaj obraz źródłowy lewym przyciskiem, aby przesuwać biały kwadrat inspekcji; po zwolnieniu przycisku pozostaje na miejscu. Prawe panele pokazują dokładnie ten obszar z tego samego wyrównanego stosu. Kółko zmienia powiększenie obszaru, przeciąganie prawym przyciskiem przesuwa źródło, **Ctrl+kółko** powiększa źródło, a **F** dopasowuje. Zmiana klatki źródłowej lub rozmiaru okna zachowuje zaznaczenie. **Anuluj** zatrzymuje dalszą pracę; zamknięcie czeka na bezpieczny powrót bieżącej operacji natywnej.
 
-### Szybki podgląd (szkic renderu)
+### Podgląd na żywo
 
-Dostrajanie parametrów na dużych stosach w pełnej rozdzielczości jest wolne. Otwórz **Ustawienia renderowania** i zaznacz **Szybki podgląd**, a OpenFocus najpierw wyrenderuje szkic w połowie liniowego rozmiaru (lecz nie mniejszy niż 320 px na dłuższym boku) — zwykle kilka razy szybciej, łącznie z rejestracją. Komunikat o zakończeniu (oraz podpowiedź najnowszego wyniku) pokazuje **Jakość: Podgląd**, a szkic **nie jest dodawany** do historii wyników. Odznacz pole i wyrenderuj ponownie, aby uzyskać wynik w pełnej rozdzielczości. Tryb podglądu nie dotyczy renderów ROI i nigdy nie zanieczyszcza pamięci podręcznej wyrównania w pełnej rozdzielczości.
+Wczytaj co najmniej dwa obrazy i wybierz **Podgląd na żywo** na pasku akcji. W oknie podglądu wybierz OpenFocus A, B lub C i dostosuj parametry albo zakres klatek podstosu. Wybierz **Zastosuj parametry**, aby przenieść ustawienia do obszaru roboczego, a następnie **Rozpocznij renderowanie**, aby uzyskać wynik w pełnej rozdzielczości do zapisania.
 
 ---
 
@@ -680,7 +680,7 @@ Przetwarzanie kafelkowe jest domyślnie włączone. Komunikat pod polami opisuje
 Otwierane przez **Ustawienia → Ustawienia zaawansowane → Fuzja**:
 
 - **Rozmiar kafelka (px)**: rozmiar każdego przetwarzanego kafelka (domyślnie 1024 px)
-- **Nakładka kafelków (px)**: nakładka między kafelkami dla bezszwowego mieszania (domyślnie 256 px, nie więcej niż połowa kafelka)
+- **Nakładka kafelków (px)**: nakładka między kafelkami dla bezszwowego mieszania (domyślnie 128 px, nie więcej niż połowa kafelka)
 - **Kafelkuj powyżej (px)**: rozmiar obrazu, powyżej którego włączane są kafelki (domyślnie 2048 px)
 
 Zakresy w pikselach
@@ -1111,7 +1111,7 @@ Kody wyjścia: `0` — sukces, `1` — błąd przetwarzania, `2` — błąd uży
 #### Wolne przetwarzanie
 
 - Do nienadzorowanego przetwarzania wsadowego wybierz tryb zasobów „Maksymalny” albo użyj filtra sterowanego / GFG-FGF zamiast metody AI
-- Zmniejsz rozdzielczość obrazów lub używaj **Szybkiego podglądu**, gdy dobierasz parametry
+- Zmniejsz rozdzielczość obrazów lub użyj opcji **Podgląd na żywo**, aby dostroić OpenFocus A/B/C
 
 #### Ostrzeżenie Windows SmartScreen przy pierwszym uruchomieniu
 
