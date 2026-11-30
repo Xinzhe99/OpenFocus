@@ -197,6 +197,41 @@ these for every render. Twenty-seven CLI renders of these inputs,
 whole-frame, tiled, with a depth map and on the CPU, were identical byte for
 byte to main. Peak memory was not measured for this change.
 
+## ECC after Homography (unreleased)
+
+With Homography followed by ECC, the second step downsamples the frames the
+first step warped. Those frames were deferred, so ECC resolved each one with
+a CPU Lanczos4 warp on a pool thread: the exact OpenCL warp was out of scope
+there, and a pool thread would not have seen it. Estimation now lends the
+accelerator to the workers that prepare frames, and only when an input
+carries a deferred perspective warp. ECC alone builds no accelerator, and
+each stage still defers its own warps to the render. The accelerator's first
+use, which builds and proves the program, thereby falls in registration
+instead of at the render's first deferred warp. Other registration methods
+run the same code as before.
+
+Measured as in the previous section, with seven pairs and against main at
+`97fa138a`. A second run of seven pairs was taken against the previous main,
+`41abb358`; each cell shows the second run after the first.
+
+| CLI run | Input | main (s) | This change (s) | Per-pair quotient |
+| --- | --- | ---: | ---: | ---: |
+| OpenFocus B, Homography + ECC | 8 × 6000 × 4000 RGB8 JPEG | 10.66 / 10.14 | 8.09 / 8.30 | 0.75 / 0.82 |
+| OpenFocus B, ECC, unchanged code | 8 × 6000 × 4000 RGB8 JPEG | 7.34 / 7.37 | 7.67 / 7.80 | 1.07 / 1.11 |
+
+Every pair of the Homography + ECC stack was faster with the change, by
+1.3 s to 3.8 s in the first run. Its registration fell from a median of
+5.2 s to 4.2 s and its deferred warps from 1.3 s to 0.6 s, while fusion
+stayed at 1.1 s. The ECC row executes the same code on both sides, and its
+two quotients show how far the machine's load moves a whole render.
+Twenty-seven CLI renders of these inputs, whole-frame, tiled, with a depth
+map and on the CPU, were identical byte for byte to main. Peak memory was
+not measured for this change.
+
+Launching the warp kernel in one-column work-groups was measured as well and
+left out. It shortened ECC's full-crop warps but made the region warps of
+OpenFocusAlign, which the default flow uses, up to 78 % slower.
+
 ## Diagnosing a slow render
 
 Local logs record the plan used by each render. Optional profiling measures
