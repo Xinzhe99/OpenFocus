@@ -95,6 +95,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Build the OpenCL programs of OpenFocus B and the deferred Lanczos4 warp
   while the idle render child warms up, so the first render does not wait
   for them.
+- Scale camera RAW sensor values and store them as BGR in one compiled pass
+  while decoding, about 0.2 s less CPU per 20-megapixel frame with identical
+  pixels.
 
 ### Fixed
 - Honor the selected registration downscale width on large stacks. ECC fusion
