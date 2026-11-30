@@ -1094,6 +1094,28 @@ test("contributors pages negotiate languages consistently with homepages", async
   assert.equal(await response.text(), "asset:/pl/contributors/");
 });
 
+test("privacy routes keep readers on the policy when switching language", async () => {
+  const env = makeEnv();
+  let response = await run("https://openfocus.top/privacy", {
+    headers: { Cookie: "lang=ja", "Accept-Language": "en" }, env,
+  });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "/ja/privacy/");
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.equal(response.headers.get("Vary"), "Accept-Language, Cookie");
+
+  response = await run("https://openfocus.top/ja/privacy/", {
+    headers: { Cookie: "lang=fr" }, env,
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "asset:/ja/privacy/");
+
+  response = await run("https://openfocus.top/ja/privacy/?lang=zh&from=policy", { env });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "/zh/privacy/?lang=zh&from=policy");
+  assert.match(response.headers.get("Set-Cookie"), /^lang=zh;/);
+});
+
 test("contributors API serves sanitized JSON from R2, caches at edge, and excludes maintainer accounts", async () => {
   installCache();
   const payload = {
@@ -1193,6 +1215,7 @@ test("website traffic counts served homepages without redirects, prefetches or p
     [`${origin}/zh/?lang=zh`, {}, 200],
     [`${origin}/fr/`, {}, 200],
     [`${origin}/fr/contributors/`, {}, 200],
+    [`${origin}/fr/privacy/`, {}, 200],
     [`${origin}/zh/`, { headers: { "If-None-Match": ETAG } }, 304],
     [`${origin}/`, { method: "HEAD" }, 200],
     [`${origin}/`, { headers: { "Sec-Purpose": "prefetch;prerender" } }, 200],

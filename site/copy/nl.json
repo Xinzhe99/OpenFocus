@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "De Discord-QR-code is tijdelijk niet beschikbaar."
   },
   "privacy": {
+    "policy": "Privacybeleid",
+    "summary": "Gebruiksstatistieken en automatische foutrapporten van de desktopapp bevatten geen afbeeldingen of projectbestanden. Je kunt beide uitschakelen bij Geavanceerde instellingen.",
     "title": "Privacy",
     "accounts": "Voor het gebruik van de desktopapp heb je een account nodig. Log op elk apparaat eenmaal online in. Met een lokaal opgeslagen sessie kun je offline werken totdat je uitlogt of de sessie wordt verwijderd. De accountdienst bewaart je e-mailadres, weergavenaam, identificatiecodes bij gekoppelde inlogproviders, sessies en apparaatlabels, toestemmingskeuzes en de dienstgegevens die nodig zijn om je account te beheren. Deze gegevens staan los van de gebruiksstatistieken van de desktopapp. De bewaartermijn van 90 dagen voor statistieken geldt hier niet voor.",
     "reports": "Optionele diagnoserapporten kunnen gegevens over software en apparaat, aantallen en afmetingen van afbeeldingen, verwerkingsinstellingen, handelingen in de interface en opgeschoonde foutinformatie bevatten. Ze bevatten geen beeldpixels, afbeeldings- of projectbestanden, bestandsnamen, paden of accountgegevens voor aanmelding. Je kunt handmatige rapporten bekijken voordat je ze verstuurt. Na het inloggen in de desktopapp staat automatische foutrapportage standaard aan, tenzij je die eerder hebt uitgezet. Je kunt dit wijzigen in Geavanceerde instellingen. Rapporten kunnen anoniem of gekoppeld aan je account worden verzonden.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "Voor elke pixel de scherpste opname.",
-    "license": "© 2026 OpenFocus Contributors · De OpenFocus-app valt onder Apache License 2.0. Voor modellen uit de StackMFF-reeks gelden de voorwaarden van hun specifieke releases. De meegeleverde momentopname van StackMFF V3 v2.0 blijft onder de MIT-licentie vallen. Voor de wrappers en gewichten van de opnieuw getrainde V1/V2-modellen geldt StackMFF V3 License 1.0. Voor verdere verspreiding van deze onderdelen, opname ervan in projecten die buiten je organisatie beschikbaar worden gemaakt en commercieel gebruik is voorafgaande schriftelijke toestemming van de licentiegever vereist.",
-    "license_details": "Kennisgevingen van derden en volledige licentievoorwaarden",
+    "copyright": "© 2026 OpenFocus Contributors",
+    "app_license": "App-licentie (Apache 2.0)",
+    "model_licenses": "StackMFF-licentievoorwaarden",
     "changelog": "Wijzigingslog",
     "terms": "Gebruiksvoorwaarden",
     "cite": "Citeren"

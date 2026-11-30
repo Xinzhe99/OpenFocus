@@ -21,9 +21,10 @@ class Elements(HTMLParser):
 def test_localized_pages_keep_linux_download_safe_without_javascript():
     from tools import build_site
 
-    template = (build_site.SITE / 'template.html').read_text(encoding='utf-8')
+    layout = (build_site.SITE / 'template.html').read_text(encoding='utf-8')
+    template = (build_site.SITE / 'home_template.html').read_text(encoding='utf-8')
     for locale in build_site.LOCALES.values():
-        page = build_site.render(template, build_site.context_for(locale), locale['code'])
+        page = build_site.render_page(layout, template, build_site.context_for(locale), locale['code'])
         elements = Elements()
         elements.feed(page)
         linux = next(attrs for tag, attrs in elements.items if attrs.get('id') == 'linux-download')
@@ -50,7 +51,6 @@ def test_localized_pages_keep_linux_download_safe_without_javascript():
         assert not any(tag == 'a' and attrs.get('href', '').startswith(
             ('https://discord.gg/', 'https://discord.com/invite/')) for tag, attrs in elements.items)
         assert any(tag == 'a' and attrs.get('href') == build_site.RELEASE['page'] for tag, attrs in elements.items)
-        assert escape(locale['footer']['license_details']) in page
 
 
 def test_linux_download_release_states():

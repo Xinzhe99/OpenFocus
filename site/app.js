@@ -128,23 +128,20 @@
     if (image.complete && !image.naturalWidth) unavailable();
   }
 
-  // A build-time source version may differ from the current desktop download.
-  // Show a version only after the live release metadata supplies it.
-  const applyReleaseTag = (tag) => {
-    document.querySelectorAll('[data-release-tag]').forEach((node) => {
-      node.textContent = tag + ' · ';
-    });
-  };
-
   // Keep version labels and download cards on the current stable release.
   (async () => {
+    const releaseTags = document.querySelectorAll('[data-release-tag]');
+    if (!releaseTags.length) return;
+
     try {
       const res = await fetch('/api/latest', { headers: { accept: 'application/json' } });
       if (!res.ok) return;
       const data = await res.json();
       if (!data || typeof data.tag !== 'string' || !/^v\d+(?:\.\d+)*$/.test(data.tag) ||
           data.tag.split('.').some((part) => /^0*999999999$/.test(part)) || data.actual_tag) return;
-      applyReleaseTag(data.tag);
+      releaseTags.forEach((node) => {
+        node.textContent = data.tag + ' · ';
+      });
       const linuxStatus = $('#linux-status');
       const linuxDownload = $('#linux-download');
       if (linuxStatus && linuxDownload && data.assets && typeof data.assets === 'object') {

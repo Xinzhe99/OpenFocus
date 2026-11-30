@@ -3,8 +3,8 @@
 The OpenFocus website supports the desktop app's 12 languages. English lives
 at `/` and Simplified Chinese at `/zh/`. The other paths are `/de/`, `/es/`,
 `/fr/`, `/it/`, `/ja/`, `/ko/`, `/nl/`, `/pl/`, `/pt/` and `/ru/`. Each has a
-homepage and a `contributors/` page with inline CSS and JavaScript. A Cloudflare
-Worker serves the static assets and live routes.
+homepage, a `contributors/` page and a `privacy/` page with inline CSS and
+JavaScript. A Cloudflare Worker serves the static assets and live routes.
 
 Full operating manual (architecture, R2 mirror, release checklist,
 troubleshooting): [`docs/WEBSITE_OPERATIONS.md`](../docs/WEBSITE_OPERATIONS.md).
@@ -96,16 +96,19 @@ is absent or unavailable. The admin statistics API requires a server-only
 bearer secret. See [analytics operations](../docs/WEBSITE_OPERATIONS.md#optional-private-analytics)
 for database creation, binding, migrations, secret setup, privacy, retention and
 the limits of these counts. No analytics database ID or secret is in this repo.
-Every homepage includes a privacy section linked from the footer.
+Every homepage includes a short privacy summary at `#privacy`. The summary
+and footer both link to the full policy in the current language.
+The footer links to the application license and the [StackMFF terms in the README](../README.md#license).
 
 ## Editing
 
 | File | Holds |
 |---|---|
 | `site/languages.json` | Language codes, native names, HTML tags and Open Graph locales |
-| `site/copy/<code>.json` | Localized copy for the homepage, contributors and 404 pages |
+| `site/copy/<code>.json` | Localized copy for the home, contributor, privacy and 404 pages |
 | `site/site_content.py` | Shared links, manual URLs, download cards and command examples |
-| `site/template.html` | Page structure; `{{placeholders}}` resolve from the content |
+| `site/template.html` | Shared page layout, head, navigation and footer |
+| `site/home_template.html`, `site/contributors_template.html`, `site/privacy_template.html` | The main content of each page |
 | `site/style.css` | Design tokens (light/dark), layout, responsive rules |
 | `site/app.js` | Theme, OS-aware navigation download, Linux desktop availability, copy button and menus |
 | `site/worker.js` | Language negotiation, `www` → apex, live community QR routes, website downloads and mirror-only desktop updates |

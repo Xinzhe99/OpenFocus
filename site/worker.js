@@ -1,7 +1,7 @@
 /**
  * OpenFocus site worker.
  *
- * - The homepage and contributors routes support all website languages via
+ * - Home, contributor and privacy pages support all website languages via
  *   an explicit `lang` query, locale path, cookie or Accept-Language.
  * - "/api/latest" returns the latest GitHub release, cached at the edge.
  * - "/download/latest/<kind>" streams the matching R2 object with byte-range
@@ -60,7 +60,7 @@ function localizedPath(code, suffix) {
 
 const LOCALIZED_ROUTES = new Map();
 for (const code of Object.keys(languages)) {
-  for (const suffix of ["", "contributors/"]) {
+  for (const suffix of ["", "contributors/", "privacy/"]) {
     const pathname = localizedPath(code, suffix);
     const route = { lang: code === "en" ? null : code, suffix };
     LOCALIZED_ROUTES.set(pathname, route);

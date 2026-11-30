@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "Le code QR Discord est temporairement indisponible."
   },
   "privacy": {
+    "policy": "Politique de confidentialité",
+    "summary": "Les statistiques d’utilisation et les rapports d’erreur automatiques de l’application de bureau excluent les images et les fichiers de projet. Vous pouvez désactiver ces deux envois dans les paramètres avancés.",
     "title": "Confidentialité",
     "accounts": "L’utilisation de l’application de bureau nécessite un compte. Connectez-vous en ligne une fois sur chaque appareil. Une session enregistrée localement permet ensuite de travailler hors ligne jusqu’à sa fermeture ou sa suppression. Le service de gestion des comptes conserve votre adresse e-mail, votre nom d’affichage, les identifiants associés aux fournisseurs de connexion liés, les sessions et les noms des appareils, vos choix de consentement et les données de service nécessaires au fonctionnement de votre compte. Ces données sont distinctes des statistiques d’utilisation de l’application et ne sont pas soumises à la durée de conservation de 90 jours qui s’applique à ces statistiques.",
     "reports": "Les rapports de diagnostic facultatifs peuvent inclure des informations sur le logiciel et l’appareil, le nombre et les dimensions des images, les paramètres de traitement, les actions dans l’interface et des informations d’erreur expurgées. Ils excluent les pixels des images, les fichiers image et projet, les noms et chemins de fichiers ainsi que les identifiants de connexion au compte. Vous pouvez vérifier les rapports manuels avant de les envoyer. Après connexion à l’application, l’envoi automatique de rapports d’erreur est activé par défaut, sauf si vous l’avez déjà désactivé. Vous pouvez modifier ce choix dans Paramètres avancés. Les rapports peuvent être envoyés de manière anonyme ou associés à votre compte.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "À chaque pixel, sa vue la plus nette.",
-    "license": "© 2026 OpenFocus Contributors · L’application OpenFocus est sous licence Apache 2.0. Les modèles de la série StackMFF sont soumis aux conditions propres à chaque version. La version figée de StackMFF V3 v2.0 incluse avec l’application reste sous licence MIT. Les modules d’intégration et les poids des modèles V1/V2 réentraînés sont soumis à la licence StackMFF V3 License 1.0. La redistribution de ces composants, leur intégration à des projets mis à disposition en dehors de votre organisation et leur utilisation commerciale nécessitent l’autorisation écrite préalable du concédant.",
-    "license_details": "Mentions relatives aux composants tiers et texte intégral des licences",
+    "copyright": "© 2026 OpenFocus Contributors",
+    "app_license": "Licence de l’application (Apache 2.0)",
+    "model_licenses": "Licences de StackMFF",
     "changelog": "Historique des versions",
     "terms": "Conditions d’utilisation",
     "cite": "Citer"
