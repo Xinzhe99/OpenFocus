@@ -47,6 +47,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reduce preprocessing time and memory for RGB exposure balancing. Accumulate
   channel means without converting full row strips to float32, and normalize
   directly into the destination frame.
+- Prepare aligned source frames for Auto Background in parallel when the RAM
+  budget covers the extra decodes. CLI and Retouch apply the rendering resource
+  mode and thread limit to preparation, TIFF strip decoding and native edge cleaning.
+- Measure background spill and edge occlusion with one set of distance labels
+  per analysis, preserving the original pixel order within each band.
+- Reduce 16-bit aligned frames directly to quarter size during Auto Background
+  edge cleaning with the native area-reduction kernel when available.
 - Check only surviving candidate neighborhoods once automatic defect detection
   finds sparse sites. Share those coordinates across frames and repair them in
   batches before alignment.

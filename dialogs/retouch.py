@@ -1121,7 +1121,8 @@ class _ToneDialog(QDialog):
 class _AutoBackgroundWorker(QThread):
     progressed = pyqtSignal(float, str)
 
-    def __init__(self, doc, preset, clean, keep_soft_parts, use_gpu):
+    def __init__(self, doc, preset, clean, keep_soft_parts, use_gpu, thread_count=1,
+                 *, resource_preference="balanced"):
         super().__init__()
         configure_native_worker_stack(self)
         self.doc = doc
@@ -1129,6 +1130,8 @@ class _AutoBackgroundWorker(QThread):
         self.clean = clean
         self.keep_soft_parts = keep_soft_parts
         self.use_gpu = use_gpu
+        self.thread_count = thread_count
+        self.resource_preference = resource_preference
         self.status = ""
         self.error = ""
 
@@ -1136,7 +1139,8 @@ class _AutoBackgroundWorker(QThread):
         try:
             self.status = self.doc.auto_background(
                 self.preset, self.clean, self.isInterruptionRequested,
-                self.progressed.emit, keep_soft_parts=self.keep_soft_parts, use_gpu=self.use_gpu)
+                self.progressed.emit, keep_soft_parts=self.keep_soft_parts, use_gpu=self.use_gpu,
+                thread_count=self.thread_count, resource_preference=self.resource_preference)
         except MemoryError as exc:
             self.error = str(exc) or trans.t("retouch_auto_bg_failed")
         except Exception as exc:
@@ -1328,7 +1332,13 @@ class _AutoBackgroundDialog(QDialog):
         window = getattr(self.parentWidget(), "window_main", None)
         use_gpu = (window.use_gpu if hasattr(window, "use_gpu")
                    else settings.value("rendering/use_gpu", True, type=bool))
-        self.worker = _AutoBackgroundWorker(self.doc, preset, clean, soft_parts, use_gpu)
+        raw_threads = (window.thread_count if hasattr(window, "thread_count")
+                       else settings.value("rendering/thread_count", 0, type=int))
+        thread_count = max(0, int(raw_threads or 0))
+        resource_preference = (window.resource_preference if hasattr(window, "resource_preference")
+                               else settings.value("rendering/resource_preference", "balanced", type=str))
+        self.worker = _AutoBackgroundWorker(self.doc, preset, clean, soft_parts, use_gpu, thread_count,
+                                            resource_preference=resource_preference)
         self.worker.progressed.connect(self._show_progress)
         self.worker.finished.connect(self._finished)
         self.worker.start()
