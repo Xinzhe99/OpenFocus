@@ -270,7 +270,9 @@ Zie de [CLI-handleiding](../USER_MANUAL_NL.md#14-opdrachtregelinterface).
 <a id="community"></a>
 ## Community en ondersteuning
 
-Vragen, ideeën of feedback? Word lid van onze [Discord-community](https://discord.gg/Jamr2SR5). We reageren zo snel mogelijk; we gebruiken de tijd van Beijing (UTC+8), dus het tijdsverschil kan de reactietijd beïnvloeden.
+Vragen, ideeën of feedback? Scan de QR-code om lid te worden van onze Discord-community. We reageren zo snel mogelijk vanuit Beijing (UTC+8).
+
+<a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="QR-code voor de OpenFocus-community op Discord" width="260"></a>
 
 - **Documentatie** — [Gebruikershandleiding](../USER_MANUAL_NL.md) (twaalf talen) · [Wijzigingen](../../CHANGELOG.md) · [Prestaties](../PERFORMANCE.md) · [Fusiemethoden](../FUSION_METHODS.md)
 - **Citeren** — [CITATION.cff](../../CITATION.cff); elke versie wordt gearchiveerd op Zenodo ([DOI](https://doi.org/10.5281/zenodo.23050823))

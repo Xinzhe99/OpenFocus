@@ -8,8 +8,8 @@ from html import escape
 from unicodedata import category
 from urllib.parse import urlencode, urlsplit
 
-from PyQt6.QtCore import QEvent, QRect, QRectF, QTimer, Qt, QUrl
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QImage
+from PyQt6.QtCore import QEvent, QTimer, Qt, QUrl
+from PyQt6.QtGui import QFont, QFontDatabase, QFontInfo
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -307,41 +307,6 @@ def _published_link(value, *hosts):
     return value
 
 
-def _discord_qr(invite):
-    import cv2
-    from PyQt6.QtSvg import QSvgRenderer
-    from utils import resource_path
-
-    params = cv2.QRCodeEncoder_Params()
-    params.correction_level = cv2.QRCodeEncoder_CORRECT_LEVEL_H
-    try:
-        encoded = cv2.QRCodeEncoder_create(params).encode(invite)
-    except cv2.error:
-        return None
-
-    mark = QSvgRenderer(resource_path('assets', 'discord.svg'))
-    if not mark.isValid():
-        return None
-
-    side = encoded.shape[0]
-    image = QImage(encoded.data, side, side, encoded.strides[0],
-                   QImage.Format.Format_Grayscale8).copy()
-    # Skip OpenCV's two-module border. The shared renderer adds its quiet zone.
-    modules = side - 4
-    region = QRect(2, 2, modules, modules)
-
-    def overlay(painter, target):
-        # Cover only five center modules and keep the mark's 4:3 proportions.
-        scale = target.width() / modules
-        x = target.x() + target.width() / 2
-        y = target.y() + target.height() / 2
-        painter.fillRect(QRectF(x - 2.5 * scale, y - 2.5 * scale, 5 * scale, 5 * scale),
-                         QColor('#5865F2'))
-        mark.render(painter, QRectF(x - 2 * scale, y - 1.5 * scale, 4 * scale, 3 * scale))
-
-    return image, region, overlay
-
-
 class ContactInfoDialog(QDialog):
     """Show the current contact links and community codes from the account service."""
 
@@ -350,7 +315,7 @@ class ContactInfoDialog(QDialog):
     _QR_SIZE = 152
 
     def __init__(self, parent=None, *, license_search_dirs=None):
-        from ._community_layout import add_published_qr, community_body, community_card, community_label, community_qr
+        from ._community_layout import add_published_qr, community_body, community_card, community_label
 
         super().__init__(parent)
         self._contact_cards = QGridLayout()
@@ -379,25 +344,20 @@ class ContactInfoDialog(QDialog):
         contact.addLayout(self._contact_details)
         contact.addStretch()
 
-        discord_card, self._discord = community_card()
-        self._cards.append(discord_card)
-        self._discord_heading = community_label(trans.t('contact_discord_title'), 'section')
-        self._discord_heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._discord.addWidget(self._discord_heading)
-        self._discord_qr = community_qr(self._discord, self._discord_heading.text(), 'discord-invite', self._QR_SIZE)
-        self._discord_status = community_label('', 'muted')
-        self._discord_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._discord.addWidget(self._discord_status)
-        self._discord.addStretch()
-        self._discord_link = None
-
         self._requests = CommunityDownloads(self)
         self._contact_request = 0
+        self._discord_link = None
+        discord_card, self._discord = community_card()
+        self._cards.append(discord_card)
+        self._qr_loaders = [add_published_qr(self, self._discord, self._requests,
+                                             trans.t('contact_discord_title'), 'discord', self._QR_SIZE)]
+        self._discord.addStretch()
         for slot, label in (('wechat-group', 'contact_wechat_title'),
                             ('wechat-official-account', 'contact_wechat_official')):
             card, column = community_card()
             self._cards.append(card)
-            add_published_qr(self, column, self._requests, trans.t(label), slot, self._QR_SIZE)
+            self._qr_loaders.append(add_published_qr(self, column, self._requests,
+                                                    trans.t(label), slot, self._QR_SIZE))
             column.addStretch()
         self._contact_reflow = QTimer(self, singleShot=True)
         self._contact_reflow.timeout.connect(self._arrange_contact_cards)
@@ -422,17 +382,13 @@ class ContactInfoDialog(QDialog):
             widget.deleteLater()
         self._contact_status.setText(trans.t('contact_details_loading'))
         self._contact_status.show()
-        self._discord_heading.setText(trans.t('contact_discord_title'))
-        self._discord_qr.setAccessibleName(self._discord_heading.text())
-        self._discord_qr.clear()
-        self._discord_qr.hide()
         if self._discord_link is not None:
             self._discord.removeWidget(self._discord_link)
             self._discord_link.hide()
             self._discord_link.deleteLater()
             self._discord_link = None
-        self._discord_status.setText(trans.t('contact_discord_loading'))
-        self._discord_status.show()
+        for load_qr in self._qr_loaders:
+            load_qr()
         self._contact_request += 1
         request = self._contact_request
         query = urlencode({'lang': trans.current_lang})
@@ -509,7 +465,6 @@ class ContactInfoDialog(QDialog):
                 pass
         if not isinstance(payload, dict):
             self._contact_status.setText(trans.t('contact_details_unavailable'))
-            self._discord_status.setText(trans.t('contact_discord_unavailable'))
             return
 
         emails = list(_published_emails(payload.get('emails')))
@@ -536,30 +491,15 @@ class ContactInfoDialog(QDialog):
             self._contact_details.addWidget(community_link(self, trans.t('contact_github'), github))
         if discord:
             self._contact_details.addWidget(community_link(self, 'Discord', discord))
+            self._discord_link = community_link(self, trans.t('contact_discord_join'), discord)
+            self._discord_link.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._discord.insertWidget(self._discord.count() - 1, self._discord_link)
+            self._discord_link.show()
 
-        self._show_discord_invite(discord)
         if self._contact_details.count():
             self._contact_status.hide()
         else:
             self._contact_status.setText(trans.t('contact_details_empty'))
-
-    def _show_discord_invite(self, invite):
-        from ._community_layout import community_link
-
-        if not invite:
-            self._discord_status.setText(trans.t('contact_discord_unpublished'))
-            return
-        self._discord_link = community_link(self, trans.t('contact_discord_join'), invite)
-        self._discord_link.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._discord.insertWidget(self._discord.count() - 1, self._discord_link)
-        self._discord_link.show()
-        code = _discord_qr(invite)
-        if code is None:
-            self._discord_status.setText(trans.t('contact_discord_qr_unavailable'))
-            return
-        image, region, overlay = code
-        self._discord_qr.set_code(image, source=region, overlay=overlay)
-        self._discord_status.hide()
 
     def _add_detail(self, label, value):
         # Long addresses and institution names must not set the cards' minimum width.

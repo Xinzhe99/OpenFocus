@@ -91,6 +91,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for them.
 
 ### Fixed
+- Show the backend-managed Discord QR code in Contact Us and the GitHub READMEs. Opening the dialog fetches the current image from the same source as the website.
 - Replace the application style sheet in place when a window applies its
   appearance. Clearing it first rebuilt Qt's style sheet machinery for every new
   window, and a later style sheet change (switching theme, for example) could
