@@ -569,6 +569,32 @@ def test_the_same_scene_twice_as_large_gets_zones_twice_as_wide(scene, monkeypat
     assert 1.6 < widths[1] / widths[0] < 2.4
 
 
+@pytest.mark.parametrize("corner", [False, True])
+def test_outline_colors_match_full_image_at_all_three_scales(corner):
+    from core.background_fill import _outline_local_color
+
+    rng = np.random.default_rng(234)
+    color = rng.random((129, 161, 3), dtype=np.float32)
+    region = np.zeros(color.shape[:2], dtype=np.float32)
+    region[:30, :30] = 1
+    if not corner:
+        region = np.roll(region, (42, 68), axis=(0, 1))
+    y, x = (16, 21) if corner else (58, 89)
+    peel = np.zeros(region.shape, np.uint8)
+    peel[y, [x, x + 16, x + 25]] = 1
+    expected = np.zeros_like(color)
+    pending = peel.astype(bool)
+    for sigma in (2, 6, 18):
+        den = cv2.GaussianBlur(region, (0, 0), sigma)
+        num = cv2.GaussianBlur(color * region[..., None], (0, 0), sigma)
+        ok = pending & (den > 0.02)
+        assert ok.any()
+        expected[ok] = num[ok] / den[ok, None]
+        pending[ok] = False
+    result = _outline_local_color(color, region, peel, 2)
+    np.testing.assert_allclose(result, expected, rtol=1e-6, atol=1e-7)
+
+
 def test_fine_outline_band_and_ring_stay_a_pixel_wide_on_tiny_images():
     import core.background_fill as bf
     assert bf._outline_band_and_ring() == (20, (3, 15))           # as tuned at 20 MP
