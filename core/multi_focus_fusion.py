@@ -908,7 +908,8 @@ class MultiFocusFusion:
         if allow_spatial_tiles and spec.tile_decider:
             if spec.neural:
                 from fusion_methods.neural_runtime import resolve_job_device
-                device = resolve_job_device(self.use_gpu)
+                device = resolve_job_device(self.use_gpu, linear_layers=self.algorithm == 'stackmffv4',
+                                            model_path=kwargs.get('model_path'))
             else:
                 device = 'CPU'
             needs_tiles = resolve_runner(spec.tile_decider)(
@@ -2257,16 +2258,16 @@ class MultiFocusFusion:
                                                    resolve_job_device)
         from fusion_methods.neural_common import ATTENTION_PAD_ALIGN
         profile = _profile()
-        requested_device = resolve_job_device(self.use_gpu)
+        linear_layers = self.algorithm == 'stackmffv4'
         model_path = kwargs.get('model_path') or weights_path(os.path.basename(default_weights))
+        requested_device = resolve_job_device(self.use_gpu, linear_layers=linear_layers,
+                                              model_path=model_path)
         if mode_normalizer is not None:
             kwargs['mode'] = mode_normalizer(
                 kwargs.get('mode', self.fusion_parameters.get('mode', 'soft')))
         hard_pick = self.algorithm in ('stackmffv3', 'stackmffv4') and kwargs.get('mode') == 'hard'
-        inference_estimator = (estimate_linear_inference_bytes
-                               if self.algorithm == 'stackmffv4'
-                               else estimate_inference_bytes)
-        device_estimator = estimate_linear_device_bytes if self.algorithm == 'stackmffv4' else None
+        inference_estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
+        device_estimator = estimate_linear_device_bytes if linear_layers else None
 
         # Touch accumulator pages before reading the final child headroom.
         # Alignment, prepared frames and existing caches also belong to that

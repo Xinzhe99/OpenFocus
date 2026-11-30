@@ -467,18 +467,21 @@ class StreamFocusNet(nn.Module):
 
     @torch.inference_mode()
     def stream_logits(self, x: torch.Tensor, chunk_size: int = 8) -> torch.Tensor:
-        """Chunked streaming forward producing [B, N, H, W] logits (for numerical parity checks)."""
+        """Score a stack by chunks, returning FP32 logits on the input device."""
         B, N, H, W = x.shape
+        parameter = self.enc1[0].weight
+        device = parameter.device
+        dtype = parameter.dtype
         h2, w2 = (H + 1) // 2, (W + 1) // 2
         h4, w4 = (h2 + 1) // 2, (w2 + 1) // 2
-        half_state = self.half_cross_blk.init_state(B, h2, w2, x.device) if self.half_cross_blk is not None else None
+        half_state = self.half_cross_blk.init_state(B, h2, w2, device) if self.half_cross_blk is not None else None
         half_summary = None
 
         summaries = []
         for r_idx, layer_blk in enumerate(self.cross_layers):
-            state = layer_blk.init_state(B, h4, w4, x.device)
+            state = layer_blk.init_state(B, h4, w4, device)
             for s in range(0, N, chunk_size):
-                xc = x[:, s:s + chunk_size]
+                xc = x[:, s:s + chunk_size].to(device=device, dtype=dtype)
                 if r_idx == 0 and half_state is not None:
                     e2_c, f4 = self.encode_e2_f4(xc)
                     self.half_cross_blk.accumulate(half_state, e2_c)
@@ -488,14 +491,16 @@ class StreamFocusNet(nn.Module):
                 for prev in range(r_idx):
                     f4 = self.cross_layers[prev].apply_chunk(f4, summaries[prev])
                 layer_blk.accumulate(state, f4)
+                del xc, f4
             summaries.append(layer_blk.finalize_summary(state))
             if r_idx == 0 and half_state is not None:
                 half_summary = self.half_cross_blk.finalize_summary(half_state)
                 del half_state
+            del state
 
         logits_out = torch.empty((B, N, H, W), device=x.device, dtype=torch.float32)
         for s in range(0, N, chunk_size):
-            xc = x[:, s:s + chunk_size]
+            xc = x[:, s:s + chunk_size].to(device=device, dtype=dtype)
             if self.skip_mode == 'competed':
                 e2_c, f4 = self.encode_e2_f4(xc)
                 e2, e1_arg = e2_c.flatten(0, 1), (H, W)
@@ -503,7 +508,8 @@ class StreamFocusNet(nn.Module):
                 e1_arg, e2, f4 = self.encode_chunk(xc)
             for r_idx, layer_blk in enumerate(self.cross_layers):
                 f4 = layer_blk.apply_chunk(f4, summaries[r_idx])
-            logits_out[:, s:s + chunk_size] = self.decode_chunk(f4, e2, e1_arg, half_summary).float()
+            logits_out[:, s:s + chunk_size].copy_(self.decode_chunk(f4, e2, e1_arg, half_summary))
+            del xc, f4, e1_arg, e2
         return logits_out
 
     @torch.inference_mode()

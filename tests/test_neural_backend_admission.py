@@ -244,7 +244,73 @@ def test_v4_directml_shrinks_a_subthreshold_stack_before_cpu_fallback(monkeypatc
     assert estimate.vram_required <= 2 * GiB
 
 
-def test_v4_cpu_memory_drop_retries_before_onnx_session(monkeypatch):
+def test_v4_cuda_plans_a_full_tile_under_the_live_device_budget(monkeypatch):
+    from core.render_preflight import estimate_render_memory
+    from utils.weights import weights_path
+
+    device = 'TORCH_CUDA'
+    snapshot = _snapshot(device, free_vram=2 * GiB, total_vram=8 * GiB)
+    monkeypatch.setattr(neural_runtime, '_PACK', (('TENSORRT', device), (), 'NVIDIA'))
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *_: snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'vram_budget', lambda _: 1600 << 20)
+    shape = (13, 1024, 1024)
+    frames = [np.zeros(shape[1:] + (3,), np.uint8)] * shape[0]
+    model = weights_path('stackmff_v4_flash.onnx')
+
+    with neural_runtime.inference_job():
+        estimate = estimate_render_memory(frames, 'stackmffv4', {}, tile_block=1024, tile_threshold=512)
+        assert (estimate.device, estimate.tile) == (device, 1024)
+        assert neural_runtime._memory_refusal(model, shape, device, 1) is None
+        plan = resource_policy.ExecutionPlan(ram_budget=8 * GiB, device_kind=device,
+                                             vram_budget=estimate.vram_required - 1)
+        neural_runtime.apply_inference_budget(plan)
+        assert 'GPU memory plan budget' in neural_runtime._memory_refusal(model, shape, device, 1)
+
+
+def test_v4_fallback_uses_the_directml_memory_budget(monkeypatch):
+    from fusion_methods.inference_client import WorkerError
+    from utils.weights import weights_path
+
+    model = weights_path('stackmff_v4_flash.onnx')
+    planes = np.zeros((1, 13, 64, 64), np.float32)
+    monkeypatch.setattr(neural_runtime, '_DEVICE', 'DIRECTML')
+    monkeypatch.setattr(neural_runtime, '_AVAILABLE_PROVIDERS', ('DmlExecutionProvider',))
+    monkeypatch.setattr(resource_policy, 'probe_memory', _snapshot)
+    monkeypatch.setattr(neural_runtime, '_vram_snapshot', lambda kind: _snapshot(kind, 4 * GiB, 8 * GiB))
+
+    def reject_cuda(*_):
+        raise WorkerError('CUDA operation unavailable')
+
+    monkeypatch.setattr(neural_runtime, '_run_native', reject_cuda)
+    monkeypatch.setattr(neural_runtime, '_run_ort', lambda planes, _path, kind, *_: (planes, kind))
+    with neural_runtime.inference_job():
+        neural_runtime.apply_inference_budget(resource_policy.ExecutionPlan(
+            ram_budget=GiB, vram_budget=80 << 20, device_kind='TORCH_CUDA'))
+        neural_runtime.logits(planes, model, 'TORCH_CUDA', 1)
+        assert neural_runtime.actual_device() == 'DIRECTML'
+        assert 'CUDA operation unavailable' in neural_runtime.device_diagnostics()['fallback_reasons'][0]
+
+
+def test_v4_native_preference_depends_on_graph_contents(monkeypatch, tmp_path):
+    from shutil import copyfile
+    from utils.weights import weights_path
+
+    monkeypatch.setattr(neural_runtime, '_PACK', (('TENSORRT', 'TORCH_CUDA'), (), 'NVIDIA'))
+    renamed = copyfile(weights_path('stackmff_v4_flash.onnx'), tmp_path / 'renamed.onnx')
+    assert neural_runtime.resolve_job_device(True, linear_layers=True, model_path=renamed) == 'TORCH_CUDA'
+    replacement = copyfile(weights_path('stackmff_v3_final.onnx'), tmp_path / 'stackmff_v4_flash.onnx')
+    assert neural_runtime.resolve_job_device(True, linear_layers=True, model_path=replacement) == 'TENSORRT'
+
+
+@pytest.mark.parametrize('renamed', [False, True])
+def test_v4_cpu_memory_drop_retries_before_onnx_session(monkeypatch, tmp_path, renamed):
+    from shutil import copyfile
+    from utils.weights import weights_path
+
+    path = weights_path('stackmff_v4_flash.onnx')
+    if renamed:
+        path = copyfile(path, tmp_path / 'imported.onnx')
     shape = (1, 3, 128, 128)
     source = np.zeros(shape, np.float32)
     monkeypatch.setattr(resource_policy, 'probe_memory',
@@ -252,9 +318,9 @@ def test_v4_cpu_memory_drop_retries_before_onnx_session(monkeypatch):
     monkeypatch.setattr(neural_runtime, '_run_ort', lambda *_: pytest.fail('admitted unsafe inference'))
     with neural_runtime.inference_job():
         with pytest.raises(resource_policy.ResourceLimitError, match='Insufficient memory'):
-            neural_runtime.logits(source, 'stackmff_v4_flash.onnx', 'CPU', 2)
+            neural_runtime.logits(source, path, 'CPU', 2)
         plan = resource_policy.ExecutionPlan(ram_budget=GiB, device_kind='CPU')
         neural_runtime.apply_inference_budget(plan, retry_block=64)
         with pytest.raises(neural_runtime.NeuralTileMemoryError) as retry:
-            neural_runtime.logits(source, 'stackmff_v4_flash.onnx', 'CPU', 2)
+            neural_runtime.logits(source, path, 'CPU', 2)
         assert retry.value.block_size == 64

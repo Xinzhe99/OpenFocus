@@ -45,8 +45,8 @@ registration ran on different devices.
 Unified-memory devices budget the host output and transfer staging together
 with their resize or warp buffers.
 
-StackMFF V1, V2 and V3 ship with dynamic ONNX models. **Settings → AI acceleration
-components** checks the hardware and offers a compatible optional pack once
+StackMFF V1, V2, V3 and V4 ship with dynamic ONNX models. **Settings → AI
+acceleration components** checks the hardware and offers a compatible optional pack once
 per pack version. Windows Setup can also open this screen.
 
 | Desktop platform | Optional native engines | Requirements | Download | Free disk |
@@ -56,7 +56,8 @@ per pack version. Windows Setup can also open this screen.
 | macOS arm64 | PyTorch 2.6 MPS | Apple Silicon, macOS 13 or later | 116 MB | 1 GiB |
 
 OpenFocus tries an installed native engine, a compatible ONNX Runtime
-accelerator and CPU in that order. Windows includes DirectML, and macOS uses
+accelerator and CPU in that order. The Windows pack prefers TensorRT for
+StackMFF V1–V3 and PyTorch CUDA for V4. Windows includes DirectML, and macOS uses
 CoreML when available. The Linux desktop includes ONNX Runtime CPU. Source
 and CLI environments can also use compatible CUDA or ROCm ONNX Runtime
 distributions. The NVIDIA packs use CUDA device 0 and supply their own CUDA
@@ -77,14 +78,23 @@ and can resume a partial download on the next source.
 Choose **Install from folder…** to use saved archives listed in the matching
 `core/accelerator_*.json` manifest. Each download and local file is checked
 against its pinned size and SHA-256. The installer activates the isolated
-worker after the GPU probe passes. The Linux and macOS probes execute all
-three shipped StackMFF models.
+worker after the GPU probe passes. The Linux and macOS probes execute the
+four shipped StackMFF models.
 
-TensorRT compiles an FP32 engine for each ONNX model and input shape and reuses compatible plans. PyTorch CUDA and MPS use the verified FP32 checkpoint for each shipped StackMFF model. When an engine declines the model, shape or memory budget, OpenFocus tries the next compatible engine. Decoding, registration, colour reconstruction and export have their own execution costs.
+TensorRT compiles an FP32 engine for each ONNX model and input shape and
+reuses compatible plans. PyTorch uses verified shipped checkpoints. CUDA
+runs V4 in mixed precision, while MPS and the CUDA paths for V1–V3 use FP32.
+V4 summarizes all layers, then scores them in two-layer chunks with the same
+summary. CUDA keeps the full luma and logits arrays on the host and transfers
+only the current chunk. Host storage still scales with the number of layers.
+The managed worker skips TensorRT startup for jobs that start on PyTorch CUDA.
+Decoding, registration, colour reconstruction and export have separate costs.
 
 An integrated GPU is a GPU and can accelerate AI fusion when its driver and a supported ONNX Runtime execution provider can execute the bundled model. OpenFocus does not require a discrete GPU, dedicated VRAM or a particular adapter name. DirectML tries the enumerated hardware adapters, including integrated Intel/AMD adapters, preferring adapters with more dedicated memory without excluding shared-memory devices. Apple silicon also has an integrated GPU; CoreML may choose CPU, GPU or Neural Engine compute units. A CoreML profile proves use of the CoreML provider, not which compute unit it used.
 
 Hardware inventory, engine availability and actual execution are reported separately. The managed pack check identifies eligible engines without running a model on the GUI thread. ONNX Runtime verifies its accelerator by running a small bundled model and inspecting the resulting placement profile. The environment report records successful inference on the requested model and gives the reason when an engine is skipped or fails.
+Each completed fusion result and comparison shows the backends that actually
+returned its logits, including any CPU fallback and its reason.
 
 An explicit CPU preference runs neural inference on CPU. With acceleration enabled, the status shows an eligible engine before a render and the actual engine after successful execution. Each ONNX accelerator session checks its first real inference profile, since placement can differ by model or input shape. Entirely CPU-placed inference is reported as CPU. Mixed placement is reported by provider name. Profiles are deleted after inspection and placement is retained in the bounded session cache.
 
@@ -96,8 +106,8 @@ For tiled StackMFF V1 and V3 inference, OpenFocus retains the two compiled input
 
 The spatial planner prefers the largest tile that fits a verified accelerator's
 memory budget. Engine priority breaks ties, and CPU provides the final fallback.
-The PyTorch CUDA and MPS worker bounds FP32 attention scores by processing part
-of the query at a time. Every cross-layer query still uses all focus layers.
+For V1–V3, the PyTorch CUDA and MPS worker bounds FP32 attention scores by
+processing part of the query at a time. Each cross-layer query uses every focus layer.
 On CUDA, the worker can reuse admission for a checkpoint and layer count on
 tiles up to the size it has already completed.
 

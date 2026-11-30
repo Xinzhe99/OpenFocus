@@ -1346,6 +1346,7 @@ PACK = {
     "info_fusion_time": "Czas fuzji: {:.2f}s",
     "info_proc_unit": "Jednostka przetwarzania: {}",
     "info_fusion_device": "Urządzenie do fuzji: {}",
+    "info_inference_backend": "Silnik wnioskowania: {}",
     "output_registration_device": "Urządzenie do wyrównywania: {}",
     "output_registration_original_device": "Urządzenie użyte wcześniej do wyrównania: {}",
     "output_registration_device_unknown": "nieznane",

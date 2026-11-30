@@ -283,7 +283,14 @@ def registration_tooltip_lines(details):
 def fusion_device_lines(details):
     if details is None or details.device is None:
         return []
-    lines = [trans.t('info_fusion_device').format(details.device)]
+    from core.algorithms import get_fusion
+
+    try:
+        neural = get_fusion(details.algorithm).neural
+    except ValueError:
+        neural = False
+    label = 'info_inference_backend' if neural else 'info_fusion_device'
+    lines = [trans.t(label).format(details.device)]
     if details.cpu_fallback:
         lines.append(trans.t('render_gpu_cpu_fallback'))
     lines.extend(details.fallback_reasons)

@@ -452,13 +452,12 @@ def attention_inference_bytes(frames, height, width, channels, device, result_co
     inference = estimate_inference_bytes(frames, height, width, device, linear_layers=linear_layers)
     host = (frames * hp * wp * 4 * (2 * channels + 3)
             + result_count * height * width * channels * 4 + inference)
-    if device in UNIFIED_MEMORY_KINDS:
+    if device in UNIFIED_MEMORY_KINDS or (linear_layers and device == 'TORCH_CUDA'):
         host += native_startup_bytes(device)
     vram = 0
     if device in VRAM_GATED_KINDS:
-        vram_inference = (estimate_linear_device_bytes(frames, height, width, device)
-                          if linear_layers else inference)
-        vram = vram_inference + frames * hp * wp * 4 * 6
+        vram = (estimate_linear_device_bytes(frames, height, width, device) if linear_layers else
+                inference + frames * hp * wp * 24)
     return host, vram
 
 

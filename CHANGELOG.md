@@ -117,6 +117,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Size StackMFF V4 tiles using separate CPU inference RAM and Windows DirectML
   device memory estimates. Tile even below the size threshold when the current
   budget requires it, and replan smaller tiles if CPU memory drops during a run.
+- Prefer streamed PyTorch CUDA for StackMFF V4 with the managed Windows pack.
+  Keep luma and logits on the host, reuse the full-stack summary across two-layer
+  chunks, and use the same device budget in planning and inference. Preserve
+  V4's exported Softmax axes in TensorRT engines and show the actual inference
+  backends in neural fusion result details.
 - Show the configured block limit and overlap alongside the grid actually used
   when the fusion planner adjusts the tile dimensions.
 - Stop a render from failing with `partially initialized module

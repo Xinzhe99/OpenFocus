@@ -878,6 +878,52 @@ def test_legacy_tooltip_uses_saved_choice_without_guessing_tiling(monkeypatch):
     assert trans.t('output_fusion_tiled').split('（')[0] not in tooltip
 
 
+@pytest.mark.parametrize('gpu_tiles,backend', [
+    (0, 'CPU'),
+    (1, 'CPU + PyTorch CUDA (test GPU)'),
+    (2, 'PyTorch CUDA (test GPU)'),
+])
+def test_v4_output_tooltip_reports_backends_that_completed_tiles(qapp, monkeypatch, gpu_tiles, backend):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QLabel, QListWidget
+    from controllers.output_manager import OutputManager
+    from core import resource_policy
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import neural_runtime as runtime
+    from fusion_methods.inference_client import WorkerError
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
+    monkeypatch.setattr(runtime, '_PACK', (('TENSORRT', 'TORCH_CUDA'), (), 'test GPU'))
+    monkeypatch.setattr(runtime, '_DEVICE', 'CPU')
+    monkeypatch.setattr(runtime, '_AVAILABLE_PROVIDERS', ())
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda kind='CPU': resource_policy.ResourceSnapshot(
+        available_ram=8 << 30, total_ram=16 << 30, physical_cores=2, logical_cpus=2,
+        device_kind=kind, free_vram=4 << 30, total_vram=8 << 30))
+
+    def run_native(planes, _model, device, *_):
+        nonlocal gpu_tiles
+        assert device == 'TORCH_CUDA'
+        if not gpu_tiles:
+            raise WorkerError('test device rejected the tile')
+        gpu_tiles -= 1
+        return planes * 2, device
+
+    monkeypatch.setattr(runtime, '_run_native', run_native)
+    frames = [np.full((64, 128, 3), value, np.uint8) for value in (80, 160)]
+    fusion = MultiFocusFusion('stackmffv4', tile_block_size=64, tile_overlap=0,
+                             tile_threshold=64, exposure_match=False)
+    image = fusion.fuse(frames, thread_count=1)
+    assert fusion.fusion_details.tile_grid == (64, 0, 2)
+    panel = SimpleNamespace(output_list=QListWidget(), output_label=QLabel(),
+                            fusion_results=[], fusion_result=image)
+    manager = OutputManager(panel)
+    manager.update_output_list_for_fusion('result', fusion_details=fusion.fusion_details)
+    tooltip = panel.output_list.item(0).toolTip()
+    assert f'Inference backend: {backend}\n' in tooltip
+    assert ('test device rejected the tile' in tooltip) == ('CPU' in backend)
+
+
 @pytest.mark.parametrize('kind', ['fusion', 'aligned'])
 def test_output_tooltip_discloses_registration_accelerator_and_reuse(qapp, monkeypatch, kind):
     from types import SimpleNamespace

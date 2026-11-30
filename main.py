@@ -1249,6 +1249,8 @@ class OpenFocus(QMainWindow):
             self._maybe_probe_device_kind()
             opencl_name = openfocus_gpu_name() or 'OpenCL'
             method = self.combo_fusion.currentData()
+            if method == 'stackmffv4':
+                capability = neural_runtime.prefer_v4_device(capability)
             result = (self.render_manager.last_result
                       if self.render_manager.last_state == 'done' else None)
             unadmitted = neural_runtime.unadmitted_accelerator()

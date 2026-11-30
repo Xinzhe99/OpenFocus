@@ -77,6 +77,34 @@ def test_v4_pytorch_module_matches_expected_shape():
     assert y.shape == (1, 3, 64, 64)
 
 
+def test_v4_released_checkpoint_streams_an_uneven_final_chunk():
+    torch = pytest.importorskip('torch')
+    from core.inference_worker import _load_torch_model
+    from core.models.stackmff_v4.network import load_checkpoint
+
+    x = torch.from_numpy(np.random.default_rng(217).random((1, 5, 64, 64), dtype=np.float32))
+    predict = _load_torch_model(V4_ONNX_SHA256, 'cpu', bounded_workspace=True)
+    with torch.inference_mode():
+        reference = load_checkpoint(str(V4_PTH), torch.device('cpu')).forward_logits(x)
+        torch.testing.assert_close(predict(x), reference, rtol=1e-4, atol=2e-5)
+
+
+def test_tensorrt_specialization_preserves_v4_prototype_softmax():
+    pytest.importorskip('onnx')
+    import onnxruntime as ort
+    from core.inference_tensorrt import _specialize
+
+    x = np.random.default_rng(217).random((1, 5, 64, 64), dtype=np.float32)
+    graph = V4_ONNX.read_bytes()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    original = ort.InferenceSession(graph, options, providers=['CPUExecutionProvider'])
+    specialized = ort.InferenceSession(_specialize(graph, x.shape, True), options,
+                                       providers=['CPUExecutionProvider'])
+    np.testing.assert_allclose(specialized.run(None, {'input': x})[0],
+                               original.run(None, {'input': x})[0], rtol=1e-4, atol=2e-5)
+
+
 def test_v4_registry_flags_and_legacy_separation():
     from core.algorithms import fusion_algorithms, get_fusion
 
@@ -174,12 +202,13 @@ def test_v4_uint16_and_depth_map(qapp):
 def test_v4_deep_stack_native_cuda_estimate_supports_larger_tiles():
     from fusion_methods.neural_runtime import (
         estimate_inference_bytes,
-        estimate_linear_inference_bytes,
+        estimate_linear_device_bytes,
     )
 
-    q_cuda = estimate_inference_bytes(120, 512, 512, "TORCH_CUDA", linear_layers=False)
-    lin_cuda = estimate_linear_inference_bytes(120, 512, 512, "TORCH_CUDA")
+    q_cuda = estimate_inference_bytes(120, 512, 512, 'TORCH_CUDA')
+    lin_cuda = estimate_linear_device_bytes(120, 512, 512, 'TORCH_CUDA')
     assert lin_cuda * 5 < q_cuda
+    assert estimate_linear_device_bytes(500, 512, 512, 'TORCH_CUDA') == lin_cuda
 
 
 def test_legacy_features_toggle_controls_ui_visibility(qapp, monkeypatch, tmp_path):
