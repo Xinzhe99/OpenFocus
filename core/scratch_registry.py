@@ -42,6 +42,8 @@ _PREFIXES = ("openfocus-frame-", "openfocus-preview-", "openfocus-grouped-",
 # Loose files written by builds without a registry.
 _LEGACY_PREFIXES = ("openfocus-frame-", "openfocus-preview-")
 _ALWAYS_OPEN_PREFIXES = ("openfocus-frame-",)
+# Seconds an unused frame must be unmodified before a sweep removes it.
+_UNUSED_FRAME_MIN_AGE = 600
 
 _lock = threading.Lock()
 _handle = None          # open, locked registry file of this process
@@ -363,6 +365,7 @@ def _open_by_any_process():
     """
     if not sys.platform.startswith("linux") or not os.path.isdir("/proc/self/fd"):
         return None
+    own_capabilities = _permitted_capabilities("/proc/self")
     busy = set()
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
@@ -374,8 +377,6 @@ def _open_by_any_process():
                     busy.add(os.stat(f"{base}/fd/{fd}").st_ino)
                 except FileNotFoundError:
                     continue
-                except OSError:
-                    return None
             with open(f"{base}/maps", encoding="utf-8", errors="replace") as maps:
                 for line in maps:
                     parts = line.split(None, 5)
@@ -383,9 +384,50 @@ def _open_by_any_process():
                         busy.add(int(parts[4]))
         except FileNotFoundError:
             continue  # process exited during the scan
+        except PermissionError:
+            if _cannot_be_openfocus(base, own_capabilities):
+                continue
+            return None  # incomplete visibility cannot prove abandonment
         except (OSError, ValueError):
             return None  # incomplete visibility cannot prove abandonment
     return busy
+
+
+def _permitted_capabilities(base):
+    """The CapPrm mask from /proc/<pid>/status, or None when unreadable."""
+    try:
+        with open(f"{base}/status", encoding="ascii", errors="replace") as status:
+            for line in status:
+                if line.startswith("CapPrm:"):
+                    return int(line.split()[1], 16)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _cannot_be_openfocus(base, own_capabilities) -> bool:
+    """Whether a process this one may not inspect is outside OpenFocus.
+
+    Every desktop has such processes: init and other users' processes, and
+    some of the user's own, such as setuid helpers, agents that make
+    themselves non-dumpable, and a systemd user manager holding a capability.
+    The kernel shows the open files of the first kinds as root's, and denies
+    the last because it holds a capability this process lacks. An OpenFocus
+    process is an ordinary process of this user: always inspectable by it. So
+    the scan skips these processes rather than giving up, which left frames
+    of killed renders in a tmpfs temp folder until the next reboot. Any
+    other denial still stops the scan.
+    """
+    try:
+        if os.stat(f"{base}/fd").st_uid != os.getuid():
+            return True
+    except FileNotFoundError:
+        return True  # exited during the scan
+    except OSError:
+        return False
+    theirs = _permitted_capabilities(base)
+    return (own_capabilities is not None and theirs is not None
+            and theirs & ~own_capabilities != 0)
 
 
 def _sweep_legacy(directories, live, registry=None):
@@ -430,9 +472,13 @@ def _sweep_legacy(directories, live, registry=None):
         before_boot = boot is not None and info.st_mtime < boot - 60
         # Frame files stay open or mapped for their whole life, so "not open
         # anywhere" proves abandonment. Preview spills are reopened by path on
-        # demand, so only a reboot proves that; they are small.
+        # demand, so only a reboot proves that; they are small. A new frame is
+        # briefly neither open nor mapped while its creator maps it; a creator
+        # recording into another registry folder (a separate data folder) is
+        # not seen above, so a recent frame is left for a later sweep.
         unused = (busy is not None and target.name.startswith(_ALWAYS_OPEN_PREFIXES)
-                  and info.st_ino not in busy)
+                  and info.st_ino not in busy
+                  and info.st_mtime < time.time() - _UNUSED_FRAME_MIN_AGE)
         if before_boot or unused:
             size = _remove(target)
             if size or not target.exists():

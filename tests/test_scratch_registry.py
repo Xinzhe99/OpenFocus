@@ -182,6 +182,10 @@ def test_legacy_frames_removed_only_when_no_process_uses_them(registry):
     stale = make(scratch / "openfocus-frame-old.bin")
     mapped = make(scratch / "openfocus-frame-mapped.bin")
     other = make(scratch / "unrelated-frame.bin")
+    recent = make(scratch / "openfocus-frame-recent.bin")
+    old = time.time() - 2 * scratch_registry._UNUSED_FRAME_MIN_AGE
+    for path in (stale, mapped, other):
+        os.utime(path, (old, old))
     process = subprocess.Popen(
         [sys.executable, "-c", textwrap.dedent(f"""
             import mmap, sys
@@ -195,9 +199,45 @@ def test_legacy_frames_removed_only_when_no_process_uses_them(registry):
             pytest.skip("process mappings are not fully visible")
         sweep()
         assert not stale.exists()
-        assert mapped.exists() and other.exists()
+        # A new frame is briefly neither open nor mapped while it is set up.
+        assert mapped.exists() and other.exists() and recent.exists()
     finally:
         process.communicate("\n", timeout=60)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or os.getuid() == 0,
+                    reason="needs /proc and an unprivileged user")
+def test_open_file_scan_sees_past_processes_of_other_users():
+    """init and other users' processes are never inspectable by a normal
+    user. The scan must not give up because of them, or frames of killed
+    renders stay in a tmpfs temp folder until the next reboot."""
+    assert os.stat("/proc/1/fd").st_uid != os.getuid()
+    assert scratch_registry._open_by_any_process() is not None
+
+
+def _fake_process(root, name, *, fd_owner_is_us=True, capabilities=0):
+    base = root / name
+    (base / "fd").mkdir(parents=True)
+    (base / "status").write_text(f"Name:\t{name}\nCapPrm:\t{capabilities:016x}\n")
+    return str(base)
+
+
+def test_uninspectable_processes_are_skipped_only_when_they_cannot_be_openfocus(
+        tmp_path, monkeypatch):
+    ours = _fake_process(tmp_path, "self")
+    plain = _fake_process(tmp_path, "plain")
+    privileged = _fake_process(tmp_path, "privileged", capabilities=1 << 35)
+    real_uid = os.getuid()
+    assert not scratch_registry._cannot_be_openfocus(plain, 0)
+    assert scratch_registry._cannot_be_openfocus(privileged, 0)
+    assert not scratch_registry._cannot_be_openfocus(privileged, 1 << 35)
+    assert not scratch_registry._cannot_be_openfocus(privileged, None)
+    assert scratch_registry._cannot_be_openfocus(str(tmp_path / "exited"), 0)
+    assert scratch_registry._permitted_capabilities(ours) == 0
+    # Open files shown as another user's: another user's process, or one of
+    # ours that is setuid or non-dumpable.
+    monkeypatch.setattr(scratch_registry.os, "getuid", lambda: real_uid + 1, raising=False)
+    assert scratch_registry._cannot_be_openfocus(plain, 0)
 
 
 def test_legacy_previews_need_a_reboot(registry, monkeypatch):
