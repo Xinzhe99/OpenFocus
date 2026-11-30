@@ -75,12 +75,12 @@
       <svg class="i-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       <svg class="i-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
     </button>
-    <div class="langs">
-      <button class="icon lang" id="langbtn" type="button" aria-label="{{nav.language}}" aria-expanded="false" aria-controls="langmenu">
+    <details class="langs">
+      <summary class="icon lang" aria-label="{{nav.language}}" title="{{nav.language}}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.8 12h16.4M12 3.8c2.1 2.3 3.1 5.1 3.1 8.2s-1 5.9-3.1 8.2c-2.1-2.3-3.1-5.1-3.1-8.2s1-5.9 3.1-8.2z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-      </button>
+      </summary>
       <div class="lang-menu" id="langmenu">{{lang_menu}}</div>
-    </div>
+    </details>
     <button class="icon theme" id="theme" type="button" aria-label="{{nav.theme}}" title="{{nav.theme}}">
       <svg class="i-system" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 21h6M12 17v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       <svg class="i-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>

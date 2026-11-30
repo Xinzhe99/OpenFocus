@@ -1,5 +1,6 @@
 """Consumer-facing website download and availability contracts."""
 
+from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 import shutil
@@ -37,8 +38,8 @@ def test_localized_pages_keep_linux_download_safe_without_javascript():
         assert 'OpenFocus-v1.77.0-linux-x86_64.tar.gz' not in page
         assert 'python3 OpenFocus/install_linux_desktop.py' in page
         assert 'pip install openfocus' in page
-        assert locale['download']['linux_unknown'] in page
-        assert locale['download']['script_label'] in page
+        assert escape(locale['download']['linux_unknown']) in page
+        assert escape(locale['download']['script_label']) in page
         for path, alt in (('/wechat-group.png', 'qr_alt'),
                           ('/wechat-official-account.jpg', 'official_qr_alt'),
                           ('/discord-qr.png', 'discord_qr_alt')):
@@ -49,7 +50,7 @@ def test_localized_pages_keep_linux_download_safe_without_javascript():
         assert not any(tag == 'a' and attrs.get('href', '').startswith(
             ('https://discord.gg/', 'https://discord.com/invite/')) for tag, attrs in elements.items)
         assert any(tag == 'a' and attrs.get('href') == build_site.RELEASE['page'] for tag, attrs in elements.items)
-        assert locale['footer']['license_details'] in page
+        assert escape(locale['footer']['license_details']) in page
 
 
 def test_linux_download_release_states():

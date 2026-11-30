@@ -1,0 +1,208 @@
+{
+  "skip": "Saltar al contenido",
+  "title": "OpenFocus — apilado de enfoque, píxel a píxel",
+  "desc": "OpenFocus alinea una serie de tomas con distintos enfoques y las fusiona en una sola imagen totalmente enfocada. Para cada píxel, elige la toma donde se ve más nítido. Incluye diez algoritmos de fusión, entre ellos el modelo neuronal StackMFF V3, procesamiento de 16 bits de principio a fin, mapas de profundidad, retoque y una CLI sin interfaz gráfica.",
+  "nav": {
+    "features": "Funciones",
+    "workflow": "Flujo de trabajo",
+    "benchmark": "Pruebas",
+    "cli": "CLI",
+    "contributors": "Colaboradores",
+    "docs": "Documentación",
+    "account": "Iniciar sesión",
+    "download": "Descargar",
+    "theme": "Tema",
+    "language": "Idioma",
+    "menu": "Menú"
+  },
+  "hero": {
+    "title": "La toma más nítida<br>para cada píxel.",
+    "lede": "En una serie de enfoque, cada toma capta con nitidez solo una parte de la escena. OpenFocus alinea las tomas, determina cuál es la más nítida en cada píxel y las combina en una sola imagen. Para fotografía macro, microscopía e inspección industrial.",
+    "chips": [
+      "10 métodos de fusión",
+      "5 modos de alineación",
+      "16 bits de principio a fin",
+      "Interfaz en 12 idiomas",
+      "Aplicación con licencia Apache 2.0 · Las condiciones de StackMFF varían según la versión"
+    ],
+    "cta_windows": "Descargar para Windows",
+    "cta_macos": "Descargar para macOS",
+    "cta_linux": "Escritorio para Linux",
+    "cta_github": "Ver en GitHub",
+    "desktop_label": "Descargas de escritorio estables:",
+    "meta": "Windows 10/11 · macOS con Apple Silicon · Escritorio y CLI para Linux x86-64",
+    "shot_alt": "Ventana de OpenFocus con una pila de nueve tomas, una comparación con divisor deslizante y una barra de escala de 50 mm sobre el resultado de la fusión."
+  },
+  "why": {
+    "eyebrow": "Por qué OpenFocus",
+    "title": "Apilado de enfoque sin tener que adivinar.",
+    "sub": "Diez algoritmos de fusión, una etapa de alineación que se adapta a tu equipo y un espacio de trabajo para ver el resultado a cualquier nivel de zoom.",
+    "features": [
+      {
+        "title": "Fusión con IA y métodos clásicos",
+        "body": "StackMFF V3 es el modelo de fusión con IA más avanzado de OpenFocus y estima la mejor toma de origen para cada píxel. V2 y V1 se suman a Guided Filter, DCT, DTCWT, GFG-FGF y OpenFocus A/B/C."
+      },
+      {
+        "title": "Alineación adaptada a tu equipo",
+        "body": "Sin alineación, homografía con SIFT, ECC, homografía refinada con ECC o búsqueda acotada de una transformación de semejanza con desplazamiento, rotación y escala."
+      },
+      {
+        "title": "16 bits de principio a fin",
+        "body": "Carga, fusiona y exporta sin bajar a 8 bits. El valor en µm/px se puede leer de los metadatos TIFF y las pilas Z en TIFF multipágina se conservan intactas."
+      },
+      {
+        "title": "Compara antes de elegir",
+        "body": "Genera el resultado de cada método una vez y examínalos todos en el mismo recorte. Aplica el que dé el mejor resultado o copia sus parámetros a la ventana principal."
+      },
+      {
+        "title": "Retoque desde la toma original",
+        "body": "Recupera detalle pintando desde la toma que lo captó. Usa el zoom y el desplazamiento sincronizados, el pincel suave y el de restauración, y deshaz pinceladas completas."
+      },
+      {
+        "title": "Sin interfaz gráfica cuando lo necesites",
+        "body": "El mismo flujo de procesamiento con <code>openfocus</code>, con modo por lotes, <code>--dry-run</code>, <code>--resume</code> y salida JSON para scripts."
+      }
+    ]
+  },
+  "workflow": {
+    "eyebrow": "Flujo de trabajo",
+    "title": "Carga. Alinea. Fusiona. Retoca.",
+    "sub": "El explorador de la pila y la curva de nitidez te muestran qué detalles se ven mejor en cada toma antes de generar la imagen.",
+    "bullets": [
+      {
+        "b": "Comparación con divisor deslizante",
+        "t": "Arrastra el divisor entre una toma original y el resultado a cualquier nivel de zoom."
+      },
+      {
+        "b": "Comparación de métodos",
+        "t": "Fusiona la imagen completa una vez por método y compara el mismo detalle en paralelo."
+      },
+      {
+        "b": "Mapa de profundidad y 3D",
+        "t": "Siete métodos que generan mapas de profundidad, mapas de color, calibración manual del eje Z en unidades físicas y exportación a OBJ con textura."
+      },
+      {
+        "b": "Barras de escala y etiquetas",
+        "t": "Calibra las barras de escala con los metadatos o introduce un valor, y añade etiquetas a los resultados."
+      }
+    ],
+    "img_alt": "Comparación en paralelo de los métodos de fusión sobre el mismo recorte."
+  },
+  "detail": {
+    "eyebrow": "Retoque",
+    "title": "Corrige ese uno por ciento donde falló la fusión.",
+    "sub": "El espacio de retoque solo usa las tomas con las que se generó el resultado. Así puedes rastrear el origen de cada pincelada. Los mapas de profundidad se generan a partir de la misma pila.",
+    "bullets": [
+      {
+        "b": "Pincel vinculado a la toma",
+        "t": "Elige la toma, pinta y verás cómo se actualiza el resultado en el mismo lugar."
+      },
+      {
+        "b": "Restaurar y deshacer",
+        "t": "Pincel suave, pincel de restauración, opción para deshacer pinceladas completas y protección para los píxeles que quedan fuera de la exportación."
+      },
+      {
+        "b": "Profundidad y superficie",
+        "t": "Siete métodos que generan mapas de profundidad, mapas de color para investigación y un modelo OBJ de la superficie con textura."
+      }
+    ],
+    "img_alt": "Espacio de retoque con una toma original junto al resultado de la fusión."
+  },
+  "bench": {
+    "eyebrow": "Prueba comparativa",
+    "title": "Medición frente a una referencia conocida.",
+    "sub": "Usamos una pila sintética de 16 tomas con ruido σ = 3, generada a partir de un mapa de profundidad conocido. Cuanto mayores sean el PSNR y el SSIM y menor sea la proporción de artefactos de imagen fantasma, mejor.",
+    "img_alt": "Gráfico de la prueba comparativa. StackMFF V3 lidera los métodos de fusión con 37,13 dB de PSNR, un SSIM de 0,9910 y un 0,97 % de artefactos de imagen fantasma.",
+    "link": "Reproducir con tools/synthetic_benchmark.py"
+  },
+  "cli": {
+    "eyebrow": "Línea de comandos",
+    "title": "El mismo procesamiento, sin ventanas.",
+    "sub": "El paquete independiente de PyPI ofrece una interfaz de línea de comandos sin entorno gráfico, en lugar de la aplicación de escritorio. Instálalo en Windows, macOS o Linux. El modelo, sus pesos y la decodificación de HEIC y archivos RAW de cámara vienen en un solo paquete wheel.",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "note": "Puedes usar <code>--dry-run</code>, <code>--resume</code>, <code>--json</code> y todos los parámetros de fusión y alineación.",
+    "link": "Referencia de comandos"
+  },
+  "download": {
+    "eyebrow": "Descarga",
+    "title": "Instala OpenFocus",
+    "sub": "Las versiones para Windows no están firmadas y pueden activar una advertencia de SmartScreen. Verifica la descarga con el hash SHA-256 del manifiesto de la versión. El primer inicio puede tardar entre 30 y 60 segundos. En macOS, ejecuta xattr -cr o autoriza la aplicación en Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente.",
+    "action": "Descargar",
+    "linux_title": "Escritorio para Linux x86-64",
+    "linux_intro": "Requiere glibc 2.35 o posterior y una sesión gráfica X11 o Wayland. El paquete de PyPI ofrece por separado una CLI sin interfaz gráfica.",
+    "linux_unknown": "No se pudo comprobar si la descarga de escritorio está disponible. Comprueba la conexión, activa JavaScript y vuelve a cargar la página.",
+    "linux_unavailable": "La versión estable actual no incluye un paquete de escritorio para Linux.",
+    "linux_available": "Hay un paquete de escritorio para Linux disponible para la versión estable actual.",
+    "linux_action": "Descargar OpenFocus para Linux x86-64",
+    "linux_extract": "Después de la descarga, abre una terminal en la carpeta de descargas y ejecuta estos comandos para extraer e iniciar la aplicación.",
+    "linux_menu": "Para añadir una entrada al menú de aplicaciones de tu usuario, ejecuta el instalador opcional desde la carpeta extraída.",
+    "script_label": "Instalación por terminal · Escritorio para macOS / CLI para Linux desde PyPI (sin aplicación de escritorio para Linux)",
+    "ps_label": "PowerShell · Windows",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "all": "Notas y sumas de verificación de la versión estable",
+    "channel_notice": "Este sitio ofrece versiones estables de escritorio. Puedes activar las actualizaciones beta en la aplicación de escritorio. La CLI de PyPI tiene sus propias versiones.",
+    "note": "Descargas de escritorio estables",
+    "formats": {
+      "installer": "Instalador",
+      "zip": "ZIP portátil",
+      "disk_image": "Imagen de disco",
+      "cli": "CLI sin interfaz gráfica · pip install openfocus"
+    }
+  },
+  "community": {
+    "title": "Comunidad",
+    "group_title": "Grupo de WeChat",
+    "group_intro": "Escanea el código en WeChat para sumarte a la conversación.",
+    "qr_alt": "Código QR del grupo de OpenFocus en WeChat",
+    "official_title": "Cuenta oficial de WeChat",
+    "official_intro": "Escanea el código en WeChat para seguir las novedades de OpenFocus.",
+    "official_qr_alt": "Código QR de la cuenta oficial de OpenFocus en WeChat",
+    "discord_intro": "Escanea el código para sumarte a la conversación y compartir tu trabajo.",
+    "discord_qr_alt": "Código QR para unirse a la comunidad de OpenFocus en Discord",
+    "discord_qr_unavailable": "El código QR de Discord no está disponible temporalmente."
+  },
+  "privacy": {
+    "title": "Privacidad",
+    "accounts": "Necesitas una cuenta para usar la aplicación de escritorio. Inicia sesión en línea una vez por dispositivo. La sesión guardada localmente permite usar la aplicación sin conexión hasta que cierres o elimines esa sesión. El servicio de cuentas guarda tu dirección de correo electrónico, tu nombre visible, los identificadores de los proveedores de inicio de sesión vinculados, las sesiones y las etiquetas de dispositivos, tus preferencias de consentimiento y los registros del servicio necesarios para que funcione tu cuenta. Estos registros son independientes de las estadísticas de uso de la aplicación de escritorio y quedan fuera de su plazo de conservación de 90 días.",
+    "reports": "Los informes de diagnóstico son opcionales y pueden incluir datos del software y del dispositivo, la cantidad y las dimensiones de las imágenes, los ajustes de procesamiento, las acciones en la interfaz e información de errores a la que se le han quitado los datos sensibles. Quedan excluidos los píxeles de las imágenes, los archivos de imagen y de proyecto, los nombres y las rutas de archivos y las credenciales de la cuenta. Puedes revisar los informes manuales antes de enviarlos. Tras iniciar sesión en la aplicación de escritorio, el envío automático de informes de error se activa de forma predeterminada, salvo que lo hayas desactivado antes. Puedes cambiarlo en Ajustes avanzados. Los informes pueden enviarse de forma anónima o vinculados a tu cuenta.",
+    "controls": "Puedes revocar sesiones o eliminar tu cuenta desde la página de la cuenta. Al eliminarla, se borran tu perfil de contacto, tus identidades de inicio de sesión vinculadas y tus sesiones. Pueden conservarse algunos registros de cuenta, consentimiento y administración. Los correos sobre el producto son opcionales. Puedes elegir si quieres recibirlos al configurar tu cuenta y darte de baja mediante el enlace que aparece en esos correos. Los enlaces de inicio de sesión y los avisos del servicio se gestionan por separado.",
+    "manage": "Gestionar tu cuenta",
+    "cookies": "El sitio web recuerda tu idioma en una cookie y tu tema en el almacenamiento local. El área de cuenta también usa cookies para las sesiones, la protección de solicitudes, los inicios de sesión pendientes y las preferencias de idioma.",
+    "providers": "Cloudflare aloja el sitio web y el servicio de cuentas. Si eliges un proveedor externo para iniciar sesión, ese proveedor procesa tu inicio de sesión. Resend se encarga de enviar los correos de cuenta y las notificaciones. Estos servicios pueden procesar por separado información de las solicitudes o de las entregas. Para solicitudes relativas a datos personales, escribe a support@openfocus.top.",
+    "downloads": "Cuando las estadísticas del sitio están activadas, el sitio web guarda totales diarios de visitas a la página de inicio y agrupa los inicios de descarga de la aplicación de escritorio por plataforma del paquete. Las estadísticas detalladas de descargas son opcionales y también agrupan los inicios por versión, tipo de archivo, ruta y origen. Los reintentos, los escáneres y las descargas incompletas pueden contar como inicios.",
+    "usage": "El envío de estadísticas de uso de la aplicación de escritorio está activado de forma predeterminada si no hay una preferencia guardada. Se respeta cualquier desactivación explícita anterior. Los informes de uso solo envían un identificador aleatorio de instalación, la versión de la aplicación y el sistema operativo para estimar cuántas instalaciones están activas. Quedan excluidos las imágenes, las rutas, los datos del hardware y los registros. Para dejar de enviar informes y borrar el identificador local, desactiva la opción en Ajustes → Ajustes avanzados → Compartir estadísticas de uso y elige Aceptar. Cancelar descarta los cambios. Una solicitud que ya esté en curso aún puede completarse.",
+    "retention": "Los registros de uso se conservan durante un máximo de 90 días naturales en UTC. Los fallos operativos pueden retrasar su eliminación. Los totales de visitas a la página de inicio y de descargas se conservan hasta que un operador los elimine. La base de datos de estadísticas no guarda direcciones IP, cadenas de agente de usuario ni identificadores de hardware. Cloudflare puede conservar registros de solicitudes por separado que incluyan información de red."
+  },
+  "contributors_page": {
+    "title": "Colaboradores — OpenFocus",
+    "desc": "Personas de la comunidad que informaron de errores, compartieron casos límite e inspiraron mejoras de OpenFocus, con enlaces a cada versión.",
+    "eyebrow": "Comunidad",
+    "heading": "Colaboradores",
+    "lede": "OpenFocus toma forma gracias a quienes nos avisan cuando algo falla, comparten pilas de enfoque difíciles y piden las funciones que echan de menos. Cada cambio de la lista enlaza a la versión que lo incorporó.",
+    "stats_fmt": "{people} colaboradores de la comunidad · {changes} cambios que inspiraron · se excluyen las incidencias del equipo de mantenimiento",
+    "cta_report": "Informar de un problema o sugerir una función",
+    "col_who": "Quién",
+    "col_changes": "Cambios que inspiró, del más reciente al más antiguo",
+    "next_version": "Próxima versión (main)",
+    "more_fmt": "{n} más",
+    "how_title": "Cómo se genera esta lista",
+    "how_body": "La lista se sincroniza automáticamente con las incidencias públicas cerradas de GitHub que abrió la comunidad. Se excluyen las de bots y del equipo de mantenimiento. Cada entrada enlaza a la versión de OpenFocus que incorporó la corrección o función. Las entradas de Próxima versión (main) pasan automáticamente a la etiqueta de la versión cuando se publica.",
+    "optout_title": "¿Quieres que retiremos o cambiemos tu mención?",
+    "optout_body": "Si prefieres salir de la lista o quieres que te mencionemos de otra manera, deja un comentario en la incidencia de GitHub enlazada o escribe a support@openfocus.top y lo actualizaremos pronto."
+  },
+  "footer": {
+    "tagline": "La toma más nítida para cada píxel.",
+    "license": "© 2026 Colaboradores de OpenFocus · La licencia de la aplicación OpenFocus es Apache License 2.0. Los modelos de la serie StackMFF se rigen por las condiciones de sus respectivas versiones. La copia incluida de StackMFF V3 v2.0 sigue bajo la licencia MIT. Las capas de integración y los pesos de los modelos V1/V2 reentrenados están sujetos a StackMFF V3 License 1.0. La redistribución de estos componentes, su incorporación a proyectos que se pongan a disposición fuera de tu organización y su uso comercial requieren autorización previa por escrito del licenciante.",
+    "license_details": "Avisos de terceros y condiciones completas de las licencias",
+    "changelog": "Registro de cambios",
+    "terms": "Condiciones del servicio",
+    "cite": "Citar"
+  },
+  "notfound": {
+    "title": "Esta página está fuera de foco.",
+    "body": "Es posible que el enlace haya cambiado. Vuelve al inicio para recuperar el enfoque.",
+    "home": "Volver a OpenFocus"
+  }
+}

@@ -8,9 +8,9 @@ Zero dependencies beyond Pillow (already a runtime dependency of the app).
 The default origin is https://openfocus.top; set SITE_ORIGIN to override the
 canonical URLs, sitemap, Open Graph tags and installer commands.
 
-The output is plain static files: one HTML page per language, inlined CSS
-and JavaScript, optimised images, robots.txt, sitemap.xml, _headers and a
-404 page. See site/README.md for the production deployment configuration.
+The output is plain static files: localized home, contributor and 404 pages,
+inlined CSS and JavaScript, optimised images, robots.txt, sitemap.xml and
+_headers. See site/README.md for the production deployment configuration.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ sys.path.insert(0, str(SITE))
 from site_content import LOCALES, ORIGIN, RELEASE, REPO, MANUAL  # noqa: E402
 
 BENCH_LINK = f"{REPO}/blob/main/tools/synthetic_benchmark.py"
-CLI_LINKS = dict(MANUAL)
 
 
 def flatten(data: dict, prefix: str = "") -> dict:
@@ -43,8 +42,8 @@ def flatten(data: dict, prefix: str = "") -> dict:
         name = f"{prefix}{key}"
         if isinstance(value, dict):
             out.update(flatten(value, f"{name}."))
-        else:
-            out[name] = value
+        elif isinstance(value, str):
+            out[name] = esc(value)
     return out
 
 
@@ -52,9 +51,16 @@ def esc(value: str) -> str:
     return html.escape(value, quote=True)
 
 
+def esc_inline(value: str) -> str:
+    # These tags are used in headings and command examples in the copy packs.
+    return esc(value).replace("&lt;br&gt;", "<br>").replace(
+        "&lt;code&gt;", "<code>"
+    ).replace("&lt;/code&gt;", "</code>")
+
+
 def render_features(features: list[dict]) -> str:
     return "".join(
-        f"<div><h3>{esc(item['title'])}</h3><p>{item['body']}</p></div>"
+        f"<div><h3>{esc(item['title'])}</h3><p>{esc_inline(item['body'])}</p></div>"
         for item in features
     )
 
@@ -94,21 +100,28 @@ def render_downloads(locale: dict) -> str:
 def render_lang_menu(current: dict, suffix: str = "") -> str:
     links = []
     for code, locale in LOCALES.items():
-        href = f"/{locale['path']}{suffix}?lang={code}"
+        href = esc(f"/{locale['path']}{suffix}?lang={code}")
         current_attr = ' aria-current="page"' if code == current["code"] else ""
         links.append(
-            f'<a href="{href}" hreflang="{code}" lang="{locale["html_lang"]}"'
+            f'<a href="{href}" hreflang="{locale["html_lang"]}" lang="{locale["html_lang"]}"'
             f"{current_attr}>{esc(locale['switch_label'])}</a>"
         )
     return "".join(links)
 
 
-def render_alternates(suffix: str = "") -> str:
+def render_alternates(current: dict, suffix: str = "") -> str:
+    origin = esc(ORIGIN)
     rows = [
-        f'<link rel="alternate" hreflang="{code}" href="{ORIGIN}/{locale["path"]}{suffix}">'
-        for code, locale in LOCALES.items()
+        f'<link rel="alternate" hreflang="{locale["html_lang"]}" '
+        f'href="{origin}/{locale["path"]}{suffix}">'
+        for locale in LOCALES.values()
     ]
-    rows.append(f'<link rel="alternate" hreflang="x-default" href="{ORIGIN}/{suffix}">')
+    rows.append(f'<link rel="alternate" hreflang="x-default" href="{origin}/{suffix}">')
+    rows.extend(
+        f'<meta property="og:locale:alternate" content="{locale["og_locale"]}">'
+        for code, locale in LOCALES.items()
+        if code != current["code"]
+    )
     return "\n".join(rows)
 
 
@@ -145,36 +158,46 @@ def json_ld(locale: dict, canonical: str) -> str:
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "sameAs": [REPO],
     }
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
 
 
-def context_for(locale: dict) -> dict:
-    canonical = f"{ORIGIN}/{locale['path']}"
+def page_context(locale: dict, canonical: str, suffix: str = "") -> dict:
     ctx = flatten(locale)
     ctx.update(
         {
             "css": (SITE / "style.css").read_text(encoding="utf-8"),
             "js": (SITE / "app.js").read_text(encoding="utf-8"),
-            "canonical": canonical,
-            "alternates": render_alternates(),
-            "jsonld": json_ld(locale, canonical),
-            "origin": ORIGIN,
-            "skip": locale["skip"],
+            "canonical": esc(canonical),
+            "alternates": render_alternates(locale, suffix),
+            "origin": esc(ORIGIN),
             "repo": REPO,
-            "stable_release": RELEASE["page"],
             "manual": MANUAL[locale["code"]],
+            "dl_windows": esc(RELEASE["windows_setup"]),
+            "dl_macos": esc(RELEASE["macos_dmg"]),
+            "footer_links": render_footer_links(locale, f"/{locale['path']}" if suffix else ""),
+            "lang_menu": render_lang_menu(locale, suffix),
+        }
+    )
+    return ctx
+
+
+def context_for(locale: dict) -> dict:
+    canonical = f"{ORIGIN}/{locale['path']}"
+    ctx = page_context(locale, canonical)
+    ctx.update(
+        {
+            "jsonld": json_ld(locale, canonical),
+            "stable_release": RELEASE["page"],
             "bench_link": BENCH_LINK,
-            "cli_link": CLI_LINKS[locale["code"]],
-            "dl_windows": RELEASE["windows_setup"],
-            "dl_macos": RELEASE["macos_dmg"],
+            "cli_link": MANUAL[locale["code"]],
+            "hero.title": esc_inline(locale["hero"]["title"]),
+            "cli.note": esc_inline(locale["cli"]["note"]),
             "dl_linux": "#download",
             "chips": render_chips(locale["hero"]["chips"]),
             "features": render_features(locale["why"]["features"]),
             "workflow_bullets": render_bullets(locale["workflow"]["bullets"]),
             "detail_bullets": render_bullets(locale["detail"]["bullets"]),
             "download_cards": render_downloads(locale),
-            "footer_links": render_footer_links(locale),
-            "lang_menu": render_lang_menu(locale),
             "cli_lines": render_cli(locale["cli"]["lines"]),
         }
     )
@@ -250,10 +273,18 @@ def build_assets() -> list[Path]:
     return made
 
 
-def not_found(css: str) -> str:
-    en, zh = LOCALES["en"], LOCALES["zh"]
+def not_found(locale: dict, css: str) -> str:
+    copy = locale["notfound"]
+    zh = LOCALES["zh"]["notfound"]
+    chinese_body = chinese_home = ""
+    if locale["code"] == "en":
+        chinese_body = (
+            '<p class="lede" lang="zh-CN" style="margin:0 auto 30px;color:var(--ink2)">'
+            f"{esc(zh['body'])}</p>"
+        )
+        chinese_home = f'<a class="btn ghost" href="/zh/" lang="zh-CN">{esc(zh["home"])}</a>'
     return f"""<!doctype html>
-<html lang="en">
+<html lang="{locale['html_lang']}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -264,12 +295,12 @@ def not_found(css: str) -> str:
 <body>
 <main class="wrap" style="padding:96px 0 120px;text-align:center">
 <p class="eyebrow">404</p>
-<h2>{esc(en['notfound']['title'])}</h2>
-<p class="sub" style="margin-inline:auto">{esc(en['notfound']['body'])}</p>
-<p class="lede" style="margin:0 auto 30px;color:var(--ink2)">{esc(zh['notfound']['body'])}</p>
+<h2>{esc(copy['title'])}</h2>
+<p class="sub" style="margin-inline:auto">{esc(copy['body'])}</p>
+{chinese_body}
 <div class="cta" style="justify-content:center">
-<a class="btn" href="/">{esc(en['notfound']['home'])}</a>
-<a class="btn ghost" href="/zh/">{esc(zh['notfound']['home'])}</a>
+<a class="btn" href="/{locale['path']}">{esc(copy['home'])}</a>
+{chinese_home}
 </div>
 </main>
 </body>
@@ -306,6 +337,8 @@ def load_contributors() -> list[dict]:
 def render_contributor_items(entries: list[dict], locale: dict) -> str:
     page = locale["contributors_page"]
     code = locale["code"]
+    text_code = "zh" if code == "zh" else "en"
+    lang_attr = ' lang="en"' if text_code != code else ""
     out = []
     for entry in entries:
         ver = str(entry["version"]).strip()
@@ -318,11 +351,11 @@ def render_contributor_items(entries: list[dict], locale: dict) -> str:
             ver_label = ver
             ver_href = f"{REPO}/releases/tag/{ver}"
             ver_cls = "contrib-ver"
-        text = str(entry[code]).strip()
+        text = str(entry[text_code]).strip()
         out.append(
             '<li class="contrib-item">'
             f'<a class="{ver_cls}" href="{esc(ver_href)}" rel="noopener">{esc(ver_label)}</a>'
-            f'<span class="contrib-text">{esc(text)}</span>'
+            f'<span class="contrib-text"{lang_attr}>{esc(text)}</span>'
             f'<a class="contrib-issue" href="{REPO}/issues/{issue}" rel="noopener">#{issue}</a>'
             "</li>"
         )
@@ -370,28 +403,16 @@ def contributors_json_ld(locale: dict, canonical: str) -> str:
         "inLanguage": locale["html_lang"],
         "isPartOf": {"@type": "WebSite", "name": "OpenFocus", "url": f"{ORIGIN}/"},
     }
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
 
 
 def contributors_context_for(locale: dict, contributors: list[dict]) -> dict:
     canonical = f"{ORIGIN}/{locale['path']}contributors/"
-    ctx = flatten(locale)
+    ctx = page_context(locale, canonical, "contributors/")
     total_changes = sum(len(person["contributions"]) for person in contributors)
     ctx.update(
         {
-            "css": (SITE / "style.css").read_text(encoding="utf-8"),
-            "js": (SITE / "app.js").read_text(encoding="utf-8"),
-            "canonical": canonical,
-            "alternates": render_alternates("contributors/"),
             "jsonld": contributors_json_ld(locale, canonical),
-            "origin": ORIGIN,
-            "skip": locale["skip"],
-            "repo": REPO,
-            "manual": MANUAL[locale["code"]],
-            "dl_windows": RELEASE["windows_setup"],
-            "dl_macos": RELEASE["macos_dmg"],
-            "lang_menu": render_lang_menu(locale, "contributors/"),
-            "footer_links": render_footer_links(locale, f"/{locale['path']}"),
             "contributors_stats": esc(
                 locale["contributors_page"]["stats_fmt"].format(
                     people=len(contributors),
@@ -419,6 +440,9 @@ def main() -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(page, encoding="utf-8", newline="\n")
         pages.append((target, len(page.encode("utf-8"))))
+        (target.parent / "404.html").write_text(
+            not_found(locale, ctx["css"]), encoding="utf-8", newline="\n",
+        )
 
         c_ctx = contributors_context_for(locale, contributors)
         c_page = render(contributors_template, c_ctx, f"{code}-contributors")
@@ -428,9 +452,6 @@ def main() -> int:
         pages.append((c_target, len(c_page.encode("utf-8"))))
 
     assets = build_assets()
-
-    css = (SITE / "style.css").read_text(encoding="utf-8")
-    (DIST / "404.html").write_text(not_found(css), encoding="utf-8", newline="\n")
 
     for installer in ("install.sh", "install.ps1"):
         text = (SITE / installer).read_text(encoding="utf-8")
@@ -446,7 +467,7 @@ def main() -> int:
         for suffix in ("", "contributors/")
     ]
     urls = "\n".join(
-        f"  <url><loc>{loc}</loc>"
+        f"  <url><loc>{esc(loc)}</loc>"
         f"<lastmod>{date.today().isoformat()}</lastmod></url>"
         for loc in sitemap_entries
     )
@@ -456,29 +477,21 @@ def main() -> int:
         f"{urls}\n</urlset>\n",
         encoding="utf-8", newline="\n",
     )
+    page_headers = "".join(
+        f"/{locale['path']}{suffix}\n"
+        "  Cache-Control: public, max-age=0, must-revalidate\n"
+        + ("  Vary: Accept-Language, Cookie\n" if code == "en" and suffix != "404.html" else "")
+        + "\n"
+        for code, locale in LOCALES.items()
+        for suffix in ("", "contributors/", "404.html")
+    )
     (DIST / "_headers").write_text(
         "/*\n"
         "  X-Content-Type-Options: nosniff\n"
         "  Referrer-Policy: strict-origin-when-cross-origin\n"
         "  X-Frame-Options: DENY\n"
         "\n"
-        "/\n"
-        "  Cache-Control: public, max-age=0, must-revalidate\n"
-        "  Vary: Accept-Language, Cookie\n"
-        "\n"
-        "/zh/\n"
-        "  Cache-Control: public, max-age=0, must-revalidate\n"
-        "\n"
-        "/contributors/\n"
-        "  Cache-Control: public, max-age=0, must-revalidate\n"
-        "  Vary: Accept-Language, Cookie\n"
-        "\n"
-        "/zh/contributors/\n"
-        "  Cache-Control: public, max-age=0, must-revalidate\n"
-        "\n"
-        "/404.html\n"
-        "  Cache-Control: public, max-age=0, must-revalidate\n"
-        "\n"
+        f"{page_headers}"
         "/install.sh\n"
         "  Content-Type: text/plain; charset=utf-8\n"
         "  Cache-Control: public, max-age=300\n"

@@ -10,6 +10,7 @@ const nativeFetch = globalThis.fetch;
 const tempDir = await mkdtemp(path.join(tmpdir(), "openfocus-worker-"));
 const modulePath = path.join(tempDir, "worker.mjs");
 await writeFile(modulePath, await readFile(new URL("site/worker.js", root), "utf8"));
+await writeFile(path.join(tempDir, "languages.json"), await readFile(new URL("site/languages.json", root), "utf8"));
 const { default: worker } = await import(pathToFileURL(modulePath).href);
 
 after(async () => {
@@ -1005,22 +1006,24 @@ test("invalid language queries use cookie preference and English responses vary 
 });
 
 test("HEAD locale pages retain selection headers without an asset body", async () => {
-  for (const pathname of ["/?lang=en", "/zh/?lang=zh"]) {
+  for (const [pathname, lang] of [["/?lang=en", "en"], ["/zh/?lang=zh", "zh"], ["/ja/?lang=ja", "ja"]]) {
     const response = await run(`https://openfocus.top${pathname}`, {
       method: "HEAD", env: makeEnv(),
     });
     assert.equal(response.status, 200);
     assert.equal(await response.text(), "");
     assert.equal(response.headers.get("Cache-Control"), "no-store");
-    assert.match(response.headers.get("Set-Cookie"), /^lang=(en|zh);/);
+    assert.match(response.headers.get("Set-Cookie"), new RegExp(`^lang=${lang};`));
   }
 });
 
 test("negotiation selects the highest-priority supported language", async () => {
   for (const [header, expected] of [
-    ["fr-FR,zh-CN;q=0.9,en;q=0.8", "/zh/"],
-    ["fr-FR,en;q=0.9,zh;q=0.8", null],
-    ["zh;q=0,en;q=0.5", null],
+    ["fr-CA,zh-CN;q=0.9,en;q=0.8", "/fr/"],
+    ["sv-SE,pt-BR;q=0.9,fr;q=0.8", "/pt/"],
+    ["ja;q=0.4,ko-KR;q=0.8", "/ko/"],
+    ["fr;q=0,en;q=0.5", null],
+    ["sv-SE,cs;q=0.8", null],
   ]) {
     const response = await run("https://openfocus.top/", {
       headers: { "Accept-Language": header }, env: makeEnv(),
@@ -1030,14 +1033,33 @@ test("negotiation selects the highest-priority supported language", async () => 
   }
 });
 
-test("contributors pages negotiate English/Chinese consistently with homepages", async () => {
+test("localized paths take precedence over cookies and browser languages", async () => {
+  const env = makeEnv();
+  const headers = { Cookie: "lang=de", "Accept-Language": "ja-JP" };
+  let response = await run("https://openfocus.top/", { headers, env });
+  assert.equal(response.headers.get("Location"), "/de/");
+  assert.equal(response.headers.get("Set-Cookie"), null);
+
+  response = await run("https://openfocus.top/ru/?lang=unknown", { headers, env });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "asset:/ru/");
+  assert.equal(response.headers.get("Set-Cookie"), null);
+  assert.equal(response.headers.get("Vary"), null);
+
+  response = await run("https://openfocus.top/ru?lang=nl&ref=manual", { headers, env });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "/nl/?lang=nl&ref=manual");
+  assert.match(response.headers.get("Set-Cookie"), /^lang=nl;/);
+});
+
+test("contributors pages negotiate languages consistently with homepages", async () => {
   const env = makeEnv();
   let response = await run("https://openfocus.top/contributors/", {
-    headers: { "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8" },
+    headers: { "Accept-Language": "it-IT,zh;q=0.9,en;q=0.8" },
     env,
   });
   assert.equal(response.status, 302);
-  assert.equal(response.headers.get("Location"), "/zh/contributors/");
+  assert.equal(response.headers.get("Location"), "/it/contributors/");
 
   response = await run("https://openfocus.top/contributors", {
     headers: { "Accept-Language": "en-US" },
@@ -1061,9 +1083,15 @@ test("contributors pages negotiate English/Chinese consistently with homepages",
   assert.equal(response.headers.get("Location"), "/contributors/?lang=en&ref=gh");
   assert.match(response.headers.get("Set-Cookie"), /^lang=en;/);
 
-  response = await run("https://openfocus.top/zh/contributors/", { env });
+  response = await run("https://openfocus.top/pl/contributors", {
+    headers: { Cookie: "lang=fr", "Accept-Language": "es" }, env,
+  });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "/pl/contributors/");
+
+  response = await run("https://openfocus.top/pl/contributors/", { env });
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), "asset:/zh/contributors/");
+  assert.equal(await response.text(), "asset:/pl/contributors/");
 });
 
 test("contributors API serves sanitized JSON from R2, caches at edge, and excludes maintainer accounts", async () => {
@@ -1163,6 +1191,8 @@ test("website traffic counts served homepages without redirects, prefetches or p
     [`${origin}/?lang=en`, {}, 200],
     [`${origin}/?lang=zh`, {}, 302],
     [`${origin}/zh/?lang=zh`, {}, 200],
+    [`${origin}/fr/`, {}, 200],
+    [`${origin}/fr/contributors/`, {}, 200],
     [`${origin}/zh/`, { headers: { "If-None-Match": ETAG } }, 304],
     [`${origin}/`, { method: "HEAD" }, 200],
     [`${origin}/`, { headers: { "Sec-Purpose": "prefetch;prerender" } }, 200],
@@ -1171,7 +1201,7 @@ test("website traffic counts served homepages without redirects, prefetches or p
     ["https://preview.example.test/", {}, 200],
     ["https://www.openfocus.top/", {}, 301],
   ]) assert.equal((await run(url, { ...options, env })).status, status);
-  assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0]]);
+  assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), Array.from({ length: 4 }, () => [1, 0, 0, 0, 0]));
   env.SITE_ANALYTICS = { prepare() { throw new Error("database down"); } };
   assert.equal(await (await run(`${origin}/`, { env })).text(), "page");
 });

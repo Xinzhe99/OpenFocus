@@ -1,0 +1,208 @@
+{
+  "skip": "Zum Inhalt springen",
+  "title": "OpenFocus — Focus Stacking, Pixel für Pixel",
+  "desc": "OpenFocus richtet einen Fokusstapel aus und fügt ihn zu einem durchgehend scharfen Bild zusammen. Für jedes Pixel wird die schärfste Aufnahme gewählt. Zehn Fusionsalgorithmen einschließlich des neuronalen StackMFF V3, durchgehend 16 Bit, Tiefenkarten, Retusche und eine CLI ohne grafische Oberfläche.",
+  "nav": {
+    "features": "Funktionen",
+    "workflow": "Ablauf",
+    "benchmark": "Benchmark",
+    "cli": "CLI",
+    "contributors": "Mitwirkende",
+    "docs": "Doku",
+    "account": "Anmelden",
+    "download": "Download",
+    "theme": "Darstellung",
+    "language": "Sprache",
+    "menu": "Menü"
+  },
+  "hero": {
+    "title": "Für jedes Pixel<br>die schärfste Aufnahme.",
+    "lede": "In einer Fokusreihe ist jede Aufnahme nur stellenweise scharf. OpenFocus richtet die Einzelbilder aus, ermittelt für jedes Pixel die schärfste Aufnahme und fügt alles zu einem Bild zusammen. Für Makrofotografie, Mikroskopie und industrielle Inspektion.",
+    "chips": [
+      "10 Fusionsverfahren",
+      "5 Ausrichtungsmodi",
+      "Durchgehend 16 Bit",
+      "12 Oberflächensprachen",
+      "Anwendung unter Apache 2.0 · StackMFF-Modellbedingungen je nach Version"
+    ],
+    "cta_windows": "Für Windows herunterladen",
+    "cta_macos": "Für macOS herunterladen",
+    "cta_linux": "Linux-Desktop",
+    "cta_github": "Auf GitHub ansehen",
+    "desktop_label": "Stabile Desktop-Versionen zum Download:",
+    "meta": "Windows 10/11 · macOS mit Apple Silicon · Linux x86-64 (Desktop und CLI)",
+    "shot_alt": "Das OpenFocus-Fenster mit einem Stapel aus neun Aufnahmen, einem Schieberegler zum Bildvergleich und einem 50-mm-Maßstabsbalken im fusionierten Bild."
+  },
+  "why": {
+    "eyebrow": "Warum OpenFocus",
+    "title": "Focus Stacking ohne Rätselraten.",
+    "sub": "Zehn Fusionsalgorithmen, eine Ausrichtung passend zu deinem Aufnahmeaufbau und eine Arbeitsfläche, auf der du das Ergebnis in jeder Zoomstufe prüfen kannst.",
+    "features": [
+      {
+        "title": "KI-Fusion und klassische Verfahren",
+        "body": "StackMFF V3 ist das derzeit fortschrittlichste KI-Fusionsmodell in OpenFocus. Es schätzt für jedes Pixel, welche Aufnahme sich am besten eignet. Neben V2 und V1 stehen Guided Filter, DCT, DTCWT, GFG-FGF und OpenFocus A/B/C zur Verfügung."
+      },
+      {
+        "title": "Ausrichtung passend zum Aufnahmeaufbau",
+        "body": "Ohne Ausrichtung, mit SIFT-Homographie, mit ECC, mit ECC-verfeinerter Homographie oder mit einer auf einen Suchbereich begrenzten Ähnlichkeitstransformation für Verschiebung, Drehung und Skalierung."
+      },
+      {
+        "title": "Durchgehend 16 Bit",
+        "body": "Laden, fusionieren und exportieren, ohne auf 8 Bit zu reduzieren. Der Wert in µm/px lässt sich aus TIFF-Metadaten übernehmen. Z-Stapel in mehrseitigen TIFF-Dateien bleiben erhalten."
+      },
+      {
+        "title": "Vergleichen und übernehmen",
+        "body": "Berechne das Ergebnis für jedes Verfahren einmal und prüfe alle Ergebnisse im selben Bildausschnitt. Übernimm das beste Ergebnis oder kopiere dessen Parameter ins Hauptfenster."
+      },
+      {
+        "title": "Retusche mit Originalaufnahmen",
+        "body": "Übertrage scharfe Details mit dem Pinsel aus der passenden Aufnahme. Zoom und Bildausschnitt sind synchronisiert. Es gibt einen weichen Pinsel, einen Wiederherstellungspinsel und eine Rückgängig-Funktion für ganze Pinselstriche."
+      },
+      {
+        "title": "Bei Bedarf ohne grafische Oberfläche",
+        "body": "Die gleiche Verarbeitungskette steht als <code>openfocus</code> zur Verfügung, mit Stapelverarbeitung, <code>--dry-run</code>, <code>--resume</code> und JSON-Ausgabe für Skripte."
+      }
+    ]
+  },
+  "workflow": {
+    "eyebrow": "Ablauf",
+    "title": "Laden. Ausrichten. Fusionieren. Retuschieren.",
+    "sub": "In der Stapelansicht und an der Schärfekurve erkennst du schon vor der Fusion, in welcher Aufnahme welches Detail scharf ist.",
+    "bullets": [
+      {
+        "b": "Vergleich mit Schieberegler",
+        "t": "Verschiebe die Trennlinie zwischen einer Originalaufnahme und dem Ergebnis in jeder Zoomstufe."
+      },
+      {
+        "b": "Verfahrensvergleich",
+        "t": "Fusioniere das gesamte Bild einmal pro Verfahren und vergleiche anschließend denselben Ausschnitt nebeneinander."
+      },
+      {
+        "b": "Tiefenkarte und 3D",
+        "t": "Sieben Verfahren mit Tiefenberechnung, Farbskalen, manuelle Kalibrierung der Z-Achse in physikalischen Einheiten und Export als texturiertes OBJ."
+      },
+      {
+        "b": "Maßstabsbalken und Beschriftungen",
+        "t": "Kalibriere Maßstabsbalken anhand der Metadaten oder gib einen Wert ein. Ergebnisse lassen sich beschriften."
+      }
+    ],
+    "img_alt": "Die Ergebnisse der Fusionsverfahren nebeneinander im selben Bildausschnitt."
+  },
+  "detail": {
+    "eyebrow": "Retusche",
+    "title": "Korrigiere das eine Prozent, bei dem die Fusion danebenlag.",
+    "sub": "Für die Retusche stehen genau die Aufnahmen zur Verfügung, aus denen das Ergebnis entstanden ist. So lässt sich jeder Pinselstrich zu seiner Quelle zurückverfolgen. Auch die Tiefenkarten stammen aus diesem Stapel.",
+    "bullets": [
+      {
+        "b": "Pinsel mit fester Quellaufnahme",
+        "t": "Wähle eine Aufnahme und male damit direkt ins Ergebnis. Die Vorschau aktualisiert sich sofort."
+      },
+      {
+        "b": "Wiederherstellen und rückgängig machen",
+        "t": "Weicher Pinsel, Wiederherstellungspinsel, Rückgängig-Funktion für ganze Pinselstriche und ein Schutz für Pixel, die vom Export ausgeschlossen sind."
+      },
+      {
+        "b": "Tiefe und Oberfläche",
+        "t": "Sieben Verfahren mit Tiefenberechnung, in der Forschung gebräuchliche Farbskalen und die Oberfläche als texturiertes OBJ."
+      }
+    ],
+    "img_alt": "Die Retuscheansicht mit einer Originalaufnahme neben dem fusionierten Ergebnis."
+  },
+  "bench": {
+    "eyebrow": "Benchmark",
+    "title": "An der bekannten Referenz gemessen.",
+    "sub": "Ein synthetischer Stapel aus 16 Bildern mit Rauschen σ = 3, erzeugt anhand einer bekannten Tiefenkarte. Höhere PSNR- und SSIM-Werte und ein geringerer Anteil an Geisterbildern sind besser.",
+    "img_alt": "Benchmark-Diagramm: StackMFF V3 führt die Fusionsverfahren mit 37,13 dB PSNR, 0,9910 SSIM und 0,97 % Geisterbildanteil an.",
+    "link": "Mit tools/synthetic_benchmark.py reproduzieren"
+  },
+  "cli": {
+    "eyebrow": "Ohne grafische Oberfläche",
+    "title": "Dieselbe Verarbeitungskette im Terminal.",
+    "sub": "Das separate PyPI-Paket enthält ausschließlich die CLI ohne grafische Oberfläche. Es lässt sich unter Windows, macOS und Linux installieren. Ein einziges Wheel enthält das Modell samt Gewichten sowie die Decoder für HEIC und Kamera-RAW.",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "note": "<code>--dry-run</code>, <code>--resume</code>, <code>--json</code> und alle Parameter für Fusion und Ausrichtung stehen zur Verfügung.",
+    "link": "Befehlsreferenz"
+  },
+  "download": {
+    "eyebrow": "Download",
+    "title": "OpenFocus installieren",
+    "sub": "Windows-Versionen sind unsigniert und können eine SmartScreen-Warnung auslösen. Prüfe deinen Download anhand des SHA-256-Hashwerts im Release-Manifest. Der erste Start kann 30–60 Sekunden dauern. Führe unter macOS xattr -cr aus oder erlaube die App unter Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen.",
+    "action": "Herunterladen",
+    "linux_title": "Linux-Desktop (x86-64)",
+    "linux_intro": "Erfordert glibc ab Version 2.35 und eine grafische X11- oder Wayland-Sitzung. Das PyPI-Paket enthält eine separate CLI ohne grafische Oberfläche.",
+    "linux_unknown": "Die Verfügbarkeit des Desktop-Downloads konnte nicht geprüft werden. Prüfe deine Verbindung, aktiviere JavaScript und lade die Seite neu.",
+    "linux_unavailable": "Für die aktuelle stabile Version gibt es kein Linux-Desktop-Archiv.",
+    "linux_available": "Für die aktuelle stabile Version ist ein Linux-Desktop-Archiv verfügbar.",
+    "linux_action": "Linux-Desktop (x86-64) herunterladen",
+    "linux_extract": "Öffne nach dem Download ein Terminal im Download-Verzeichnis und führe diese Befehle aus, um die App zu entpacken und zu starten.",
+    "linux_menu": "Um für dein Benutzerkonto einen Eintrag im Anwendungsmenü anzulegen, starte das optionale Installationsprogramm aus dem entpackten Verzeichnis.",
+    "script_label": "Installation im Terminal · macOS-Desktop / Linux-CLI ohne grafische Oberfläche von PyPI (keine Linux-Desktop-App)",
+    "ps_label": "PowerShell · Windows",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "all": "Versionshinweise und Prüfsummen zur stabilen Version",
+    "channel_notice": "Auf dieser Website stehen stabile Desktop-Versionen bereit. Beta-Updates kannst du in der Desktop-App aktivieren. Die CLI auf PyPI hat eigene Veröffentlichungen.",
+    "note": "Stabile Desktop-Versionen zum Download",
+    "formats": {
+      "installer": "Installationsprogramm",
+      "zip": "Portables ZIP",
+      "disk_image": "Image-Datei",
+      "cli": "CLI ohne grafische Oberfläche · pip install openfocus"
+    }
+  },
+  "community": {
+    "title": "Community",
+    "group_title": "WeChat-Gruppe",
+    "group_intro": "Scanne den Code in WeChat, um mitzudiskutieren.",
+    "qr_alt": "QR-Code für die OpenFocus-Gruppe auf WeChat",
+    "official_title": "Offizieller WeChat-Account",
+    "official_intro": "Scanne den Code in WeChat, um Neuigkeiten zu OpenFocus zu erhalten.",
+    "official_qr_alt": "QR-Code für den offiziellen OpenFocus-Account auf WeChat",
+    "discord_intro": "Scanne den Code, um mitzudiskutieren und deine Arbeiten zu teilen.",
+    "discord_qr_alt": "QR-Code zum Beitritt zur OpenFocus-Community auf Discord",
+    "discord_qr_unavailable": "Der Discord-QR-Code ist vorübergehend nicht verfügbar."
+  },
+  "privacy": {
+    "title": "Datenschutz",
+    "accounts": "Für die Nutzung der Desktop-App ist ein Konto erforderlich. Melde dich auf jedem Gerät einmal online an. Eine lokal gespeicherte Sitzung ermöglicht die Offline-Nutzung, bis du dich abmeldest oder die Sitzung entfernt wird. Der Kontodienst speichert deine E-Mail-Adresse, deinen Anzeigenamen, Kennungen verknüpfter Anmeldeanbieter, Sitzungen und Gerätebezeichnungen, deine Einwilligungsentscheidungen sowie die für den Betrieb deines Kontos erforderlichen Dienstdaten. Diese Daten werden getrennt von der Desktop-Nutzungsstatistik gespeichert. Die 90-tägige Aufbewahrungsfrist für Statistikdaten gilt für sie nicht.",
+    "reports": "Optionale Diagnoseberichte können Angaben zu Software und Gerät, Anzahl und Abmessungen der Bilder, Verarbeitungseinstellungen, Aktionen in der Benutzeroberfläche und bereinigte Fehlerinformationen enthalten. Sie enthalten keine Bildpixel, Bild- oder Projektdateien, Dateinamen, Pfade oder Zugangsdaten. Manuelle Berichte kannst du vor dem Versand prüfen. Nach der Anmeldung in der Desktop-App ist die automatische Fehlerberichterstattung standardmäßig aktiv, sofern du sie nicht bereits deaktiviert hast. Du kannst dies in den erweiterten Einstellungen ändern. Berichte können anonym oder mit deinem Konto verknüpft gesendet werden.",
+    "controls": "Auf der Kontoseite kannst du Sitzungen widerrufen oder dein Konto löschen. Beim Löschen werden dein Kontaktprofil, verknüpfte Anmeldeidentitäten und Sitzungen entfernt. Einige Konto-, Einwilligungs- und Verwaltungsdaten können erhalten bleiben. Produkt-E-Mails sind optional. Bei der Kontoerstellung entscheidest du, ob du sie erhalten möchtest. Über den Abmeldelink in diesen E-Mails kannst du sie abbestellen. Anmeldelinks und Dienstmitteilungen werden separat verschickt.",
+    "manage": "Konto verwalten",
+    "cookies": "Die Website speichert deine Sprache in einem Cookie und deine Darstellungseinstellung im lokalen Browserspeicher. Der Kontobereich nutzt ebenfalls Cookies für Anmeldesitzungen, den Schutz von Anfragen, laufende Anmeldevorgänge und Spracheinstellungen.",
+    "providers": "Cloudflare hostet die Website und den Kontodienst. Wenn du einen Drittanbieter für die Anmeldung wählst, verarbeitet dieser deine Anmeldung. Resend stellt Konto- und Benachrichtigungs-E-Mails zu. Diese Dienste können Anfrage- oder Zustellungsdaten separat verarbeiten. Wende dich bei Anfragen zu personenbezogenen Daten an support@openfocus.top.",
+    "downloads": "Wenn die Website-Statistik aktiviert ist, erfasst die Website die täglichen Aufrufe der Startseite und zählt gestartete Desktop-Downloads nach Plattform des Pakets. Die optionale detaillierte Download-Statistik gruppiert die Starts zusätzlich nach Version, Dateityp, Route und Quelle. Wiederholte Versuche, Scanner und unvollständige Downloads können als Starts gezählt werden.",
+    "usage": "Die Nutzungsstatistik der Desktop-App ist standardmäßig aktiv, wenn noch keine Einstellung vorliegt. Eine frühere ausdrückliche Deaktivierung bleibt bestehen. Um die Zahl aktiver Installationen zu schätzen, übermitteln Nutzungsberichte nur eine zufällige Installations-ID, die Anwendungsversion und das Betriebssystem. Sie enthalten keine Bilder, Pfade, Hardwaredetails oder Protokolle. Deaktiviere unter Einstellungen → Erweiterte Einstellungen → Nutzungsstatistiken teilen die Berichterstattung und bestätige mit OK, um künftige Berichte zu unterbinden und die lokale ID zu löschen. Abbrechen verwirft Änderungen. Eine bereits laufende Anfrage kann noch abgeschlossen werden.",
+    "retention": "Nutzungsdaten werden bis zu 90 Kalendertage (UTC) aufbewahrt. Betriebsstörungen können die Löschung verzögern. Die Gesamtzahlen für Startseitenaufrufe und Downloads bleiben gespeichert, bis sie von einem Betreiber gelöscht werden. Die Statistikdatenbank speichert keine IP-Adressen, User-Agents oder Hardwarekennungen. Cloudflare kann separate Anfrageprotokolle führen, die auch Netzwerkinformationen enthalten."
+  },
+  "contributors_page": {
+    "title": "Mitwirkende — OpenFocus",
+    "desc": "Mitwirkende aus der Community, die Fehler gemeldet, Grenzfälle geteilt und OpenFocus-Versionen mitgestaltet haben, mit Links zu den jeweiligen Versionen.",
+    "eyebrow": "Community",
+    "heading": "Mitwirkende",
+    "lede": "OpenFocus lebt von Menschen, die Fehler melden, schwierige Fokusstapel teilen und fehlende Funktionen vorschlagen. Zu jeder Änderung unten findest du die Version, in der sie eingeflossen ist.",
+    "stats_fmt": "{people} Mitwirkende aus der Community · {changes} angeregte Änderungen · ohne Issues der Projektbetreuung",
+    "cta_report": "Fehler melden oder Funktion vorschlagen",
+    "col_who": "Wer",
+    "col_changes": "Angeregte Änderungen, neueste zuerst",
+    "next_version": "Nächste Version (main)",
+    "more_fmt": "{n} weitere",
+    "how_title": "Wie diese Liste entsteht",
+    "how_body": "Die Liste wird automatisch aus geschlossenen öffentlichen GitHub-Issues von Community-Mitgliedern übernommen. Issues von Projektbetreuenden und Bots bleiben außen vor. Jeder Eintrag verlinkt auf die OpenFocus-Version, in der die Korrektur oder Funktion veröffentlicht wurde. Einträge unter „Nächste Version (main)“ werden bei Veröffentlichung automatisch dem Release-Tag zugeordnet.",
+    "optout_title": "Möchtest du entfernt oder anders genannt werden?",
+    "optout_body": "Wenn du aus der Liste entfernt oder anders genannt werden möchtest, kommentiere das verlinkte GitHub-Issue oder schreibe an support@openfocus.top. Wir passen den Eintrag zeitnah an."
+  },
+  "footer": {
+    "tagline": "Für jedes Pixel die schärfste Aufnahme.",
+    "license": "© 2026 OpenFocus Contributors · Die OpenFocus-Anwendung steht unter der Apache License 2.0. Für Modelle der StackMFF-Reihe gelten die Bedingungen der jeweiligen Version. Der mitgelieferte Stand von StackMFF V3 v2.0 bleibt MIT-lizenziert. Für die Wrapper und Gewichte der neu trainierten Modelle V1/V2 gilt die StackMFF V3 License 1.0. Für die Weitergabe dieser Komponenten, ihre Einbindung in Projekte, die außerhalb deiner Organisation zugänglich gemacht werden, und ihre kommerzielle Nutzung ist die vorherige schriftliche Genehmigung des Lizenzgebers erforderlich.",
+    "license_details": "Drittanbieterhinweise und vollständige Lizenzbedingungen",
+    "changelog": "Änderungsprotokoll",
+    "terms": "Nutzungsbedingungen",
+    "cite": "Zitieren"
+  },
+  "notfound": {
+    "title": "Diese Seite liegt außerhalb des Fokus.",
+    "body": "Vielleicht hat sich die Adresse geändert. Auf der Startseite findest du wieder Orientierung.",
+    "home": "Zurück zu OpenFocus"
+  }
+}

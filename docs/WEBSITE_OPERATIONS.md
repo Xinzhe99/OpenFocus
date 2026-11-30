@@ -1,9 +1,9 @@
 # OpenFocus website and download pipeline
 
-Status: live at **https://openfocus.top** (English) and
-**https://openfocus.top/zh/** (Simplified Chinese). Hosted as Cloudflare
-Workers static assets; installers are mirrored to Cloudflare R2 and kept in
-sync with the latest GitHub release.
+The public site at **https://openfocus.top** supports all 12 OpenFocus desktop
+languages. English uses `/`, and Simplified Chinese uses `/zh/`. Cloudflare
+Workers serves the static site, and Cloudflare R2 mirrors the latest GitHub
+release installers.
 
 This document is the operating manual for the public site. It is written so a
 fresh agent (or maintainer) can change copy, deploy, mirror a release, or
@@ -53,10 +53,10 @@ personal information.
 flowchart LR
   U[Browser] -->|DNS: openfocus.top| CF[Cloudflare edge]
   CF --> W[Worker: run_worker_first<br/>every request]
-  W -->|"/"| L[Language check<br/>lang query, cookie, Accept-Language]
-  L -->|zh| Z[302 /zh/]
-  L -->|en| A[Static assets: site/dist]
-  W -->|"/zh/" or other path| A
+  W -->|"Home or contributors page"| L[Language check]
+  L -->|Selected URL differs| Z[302 to selected language]
+  L -->|Selected URL matches| A[Static assets: site/dist]
+  W -->|Other static path| A
   W -->|"www.openfocus.top"| WWW[301 to apex]
   W -->|"/api/latest"| API[latest release<br/>5 min cache per data center]
   W -->|"/download/latest/*"| D[download]
@@ -74,20 +74,19 @@ flowchart LR
 ```
 
 With `run_worker_first: true` in `site/wrangler.jsonc`, every request reaches
-the Worker. It handles `/`, the website and desktop update APIs, download
-routes, the community QR paths and `www` canonicalisation. Other requests go to
-the static binding. Every page and asset request counts as a Worker invocation.
+the Worker. It handles language selection, the website and desktop update
+APIs, download routes, the community QR paths and `www` canonicalisation.
+Other requests go to the static binding. Every page and asset request counts
+as a Worker invocation.
 
-- `/` — chooses a valid `?lang=en` or `?lang=zh` first, then the `lang`
-  cookie, then the highest-priority supported `Accept-Language` entry; English
-  otherwise. Chinese redirects to `/zh/` while preserving the query string.
-  Both the English asset response
-  and language redirect carry `Vary: Accept-Language, Cookie` and
-  `Cache-Control: no-store`.
-- `/zh/` — pre-rendered Chinese page. An explicit `?lang=en` redirects to
-  `/?lang=en`; `?lang=zh` stays Chinese. Valid explicit selections on either
-  page set a one-year, host-only `lang` cookie (`SameSite=Lax`, `Secure` on
-  HTTPS) and return `no-store`, including for HEAD requests.
+- Home and contributor routes accept a valid `?lang=<code>` from
+  `site/languages.json`. Otherwise an explicit locale path such as `/ja/` or
+  `/ja/contributors/` sets the language for that request. At `/` and
+  `/contributors/`, the Worker uses the `lang` cookie, then the highest-weight
+  supported `Accept-Language` entry, then English. Redirects preserve the query
+  string. Negotiated responses carry `Vary: Accept-Language, Cookie` and
+  `Cache-Control: no-store`. An explicit query selection sets a one-year,
+  host-only `lang` cookie (`SameSite=Lax`, `Secure` on HTTPS) on GET and HEAD.
 - `/api/latest` — returns GitHub's latest stable release. The response includes
   `{tag, published, assets}`; a matching stable mirror supplies complete assets
   missing from a split GitHub release. Complete GitHub responses are cached per
@@ -120,13 +119,14 @@ the static binding. Every page and asset request counts as a Worker invocation.
   with the path preserved (for example `/zh/?x=1`).
 - Everything else — `site/dist` with `html_handling: auto-trailing-slash`,
   `not_found_handling: 404-page`, and the headers in `dist/_headers`.
+  Cloudflare serves the nearest localized 404 page for missing paths.
 
 ### Website traffic totals
 
 An account-specific Worker config can bind `SITE_ANALYTICS` to a D1 database
 with the website traffic migrations in `site/migrations` applied. Keep this
 binding on subsequent deployments. For the apex domain, it keeps daily
-Beijing-time totals for successful English and Chinese homepage requests and
+Beijing-time totals for successful homepage requests across all languages and
 desktop download starts through `/download/latest/*`. Locale redirects,
 prefetch requests and HEAD probes are excluded. The download counter includes
 successful full or byte-zero responses and redirects to GitHub. The counts
@@ -225,9 +225,8 @@ authenticity.
 - Theme defaults to **light** on a first visit; the header toggle cycles
   light → dark → system and stores the choice in `localStorage`.
 - The primary download button picks the visitor's OS (Windows/macOS/Linux).
-- The language menu links include an explicit `lang` query, so selecting
-  English overrides a Chinese browser preference even when no cookie was
-  available before navigation. The Worker persists the selection; JavaScript
+- The language menu works without JavaScript. Its links use `?lang=<code>` to
+  save a preference on the Worker and open the equivalent page. JavaScript
   preserves the current section fragment when changing language.
 - After load the page fetches `/api/latest` and updates the version label and
   file sizes. Download links use `/download/latest/<kind>` even without
@@ -237,9 +236,10 @@ authenticity.
 ### Account and privacy boundary
 
 The public site links to the separately deployed account service at
-`https://account.openfocus.top/account?lang=en` or `?lang=zh`. Those explicit
-queries select the account language; the public `lang` cookie is host-only
-and is separate from the account service's language/session cookies. English
+`https://account.openfocus.top/account?lang=en` or `?lang=zh`. The Chinese
+site opens the Chinese account pages, and the other sites open the English
+account pages. The public `lang` cookie is host-only and is separate from the
+account service's language and session cookies. English
 return links should use `https://openfocus.top/?lang=en#<section>` so the
 browser's Chinese preference cannot change the language. Chinese return links
 use `https://openfocus.top/zh/#<section>`. Shared section anchors are
@@ -247,28 +247,27 @@ use `https://openfocus.top/zh/#<section>`. Shared section anchors are
 
 The footer links to the account service's `/terms?lang=en` or `?lang=zh`.
 Its consent/login pages link back to the public privacy section. Keep the
-English and Chinese privacy copy aligned with the account implementation:
-account records, cookies and hosting providers are separate from the optional
+privacy copy in every language aligned with the account implementation.
+Account records, cookies and hosting providers are separate from the optional
 statistics database. The 90-day statistics retention period does not apply to
 account records. Account deletion clears contact details, sign-in identities
 and sessions; remaining account/service records must not be described as
 fully erased.
 
 When integrating changes, run `node --test tests/site_worker.test.mjs` and
-`python tools/build_site.py`. Review the generated English and Chinese pages,
-then smoke these paths in a preview environment without signing in or sending
-email:
+`python tools/build_site.py`. Check the sitemap and reciprocal `hreflang` links
+for every locale. Use a preview environment for these checks.
 
 - `/?lang=en#privacy` with a Chinese browser preference and a `lang=zh`
   cookie: English privacy, an English account link and English terms link.
 - `/?lang=zh&from=account#privacy` with `lang=en`: redirect to
   `/zh/?lang=zh&from=account#privacy`, retaining the section and query.
 - `/zh/?lang=en#features`: redirect to `/?lang=en#features`.
-- From `/#workflow` or `/zh/#workflow`, switch language and confirm the
-  workflow section remains selected. Check mobile menu links and the privacy
-  footer anchor on both pages.
-- Open the public account and terms links in each language, then follow the
-  account page's return/privacy links and check language continuity.
+- From `/de/#workflow`, switch to Japanese and confirm that `/ja/?lang=ja#workflow`
+  opens with the workflow section selected. Check the menu on narrow screens
+  and repeat a language switch with JavaScript disabled.
+- Open an account or terms link from a Chinese and a non-Chinese page, then
+  check the account site's return and privacy links.
 - Repeat locale-page requests with HEAD: selection headers remain, bodies
   are empty. Other static assets continue through the asset binding.
 
@@ -315,21 +314,30 @@ production or account-free deploy path for this configuration.
 The build script:
 
 - inlines `site/style.css` and `site/app.js` into each page;
-- renders `site/template.html` with `site/site_content.py`;
+- renders localized home and contributor templates using `site/languages.json`
+  and the matching packs under `site/copy/`.
 - copies and optimises images from `assets/` (WebP, icons, OG image);
 - copies `site/install.sh` and `site/install.ps1` to `dist/`;
-- writes `robots.txt`, `sitemap.xml`, `_headers`, `404.html`.
+- writes `robots.txt`, `sitemap.xml`, `_headers` and localized `404.html` pages.
 
 ---
 
 ## 4. Editing content
 
-All copy lives in `site/site_content.py` under `LOCALES` (`en`, `zh`). The
-template resolves `{{dotted.key}}` placeholders; missing keys fail the build.
+Translate website prose in `site/copy/<code>.json`. Use the same keys as
+`site/copy/en.json`, including the contributor count placeholders. The
+templates resolve `{{dotted.key}}` placeholders and fail the build if a
+referenced key is missing.
 
-- English is served at `/`; Chinese at `/zh/`.
-- Adding a language: add one dict with the same keys and rebuild. The language
-  menu, `hreflang` links and sitemap are generated from `LOCALES`.
+- English uses `/`, and other languages use `/<code>/`. Each has a
+  `contributors/` page. The registry generates routes, `hreflang` links and
+  sitemap entries for both page types.
+- Add new languages to `site/languages.json`, provide the complete copy pack,
+  and add the matching `docs/USER_MANUAL_<CODE>.md`. Account and terms links
+  use the account service's supported languages.
+- Contributor descriptions use the Chinese or English text from the public
+  contribution dataset. Other languages show the English descriptions with
+  `lang="en"` and use the selected language for the rest of the page.
 - Counts in the copy (ten fusion methods, five alignment modes) must match the
   registries in `core/algorithms.py`; check before changing them.
 - Media is copied from `assets/` (app screenshot, README posters, benchmark

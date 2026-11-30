@@ -6,6 +6,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Browse the OpenFocus website in all 12 desktop languages, with localized
+  home and contributor pages, matching user manuals, and a language menu that
+  works without JavaScript.
 - Choose the exposure matching reference from the input preview or source list.
   All fusion methods default to the first processed frame. The preview marks
   the active reference, and projects save an explicit selection.
@@ -37,6 +40,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
+- The website license notice identifies Apache 2.0 as the application license
+  and describes the separate terms for the bundled StackMFF components.
 - The website community section displays three equally sized QR images. The
   Discord image updates automatically when an administrator publishes a replacement.
 - Nest RGB balancing under exposure matching and disable it when matching is
