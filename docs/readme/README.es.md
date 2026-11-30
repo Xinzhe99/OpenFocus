@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Versión"></a>
   <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Estrellas"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT%20%2B%20model%20terms-3fb950" alt="License: MIT + model terms"></a>
+  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="Licencia: Apache 2.0 y términos de los modelos"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
@@ -281,9 +281,11 @@ Consulta el [manual de la CLI](../USER_MANUAL_ES.md#14-interfaz-de-línea-de-com
 <a id="license"></a>
 ## Licencia
 
-La aplicación OpenFocus se distribuye bajo la [licencia MIT](../../LICENSE).
+La aplicación OpenFocus se distribuye bajo la [licencia Apache, versión 2.0](../../LICENSE). Consulta [NOTICE](../../NOTICE). Los componentes de StackMFF tienen sus propias condiciones de licencia.
 
-**Licencias de StackMFF.** Los nuevos pesos y wrappers de V1/V2 están sujetos a StackMFF V3 License 1.0. Copiarlos, distribuirlos, incorporarlos a otros proyectos o usarlos comercialmente requiere permiso previo por escrito del titular de los derechos. La instantánea v2.0 original de StackMFF V3 incluida en el proyecto sigue bajo licencia MIT. Consulta los [avisos de terceros](../../docs/THIRD_PARTY_NOTICES.md).
+Los modelos reentrenados de StackMFF V1 y V2, sus pesos y el código asociado de integración e inferencia se rigen por la [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives). Redistribuir estos componentes, incluidas las copias extraídas de OpenFocus, integrarlos en proyectos disponibles fuera de tu organización o usarlos con fines comerciales requiere autorización previa y por escrito del licenciante.
+
+La versión original de StackMFF V3 v2.0 incluida se distribuye bajo licencia MIT. Consulta [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md) para ver la procedencia y las condiciones de licencia completas.
 
 <a id="developing"></a>
 ## Desarrollo

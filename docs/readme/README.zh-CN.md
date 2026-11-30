@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Release"></a>
   <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Stars"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT%20%2B%20model%20terms-3fb950" alt="License: MIT + model terms"></a>
+  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="许可：Apache 2.0 与模型条款"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
@@ -325,9 +325,11 @@ openfocus -i ./stack_folder -o ./result/fused.tif --auto-background auto --save-
 <a id="license"></a>
 ## 许可
 
-OpenFocus 应用以 [MIT 许可](../../LICENSE) 发布。
+OpenFocus 应用以 [Apache 2.0 许可](../../LICENSE)发布，见 [NOTICE](../../NOTICE)。StackMFF 组件适用各自的许可条款。
 
-**StackMFF 许可。** 新的 V1/V2 权重和封装代码适用 StackMFF V3 License 1.0。复制、分发、并入其他项目及商业用途须事先获得权利人的书面许可。原有随项目附带的 StackMFF V3 v2.0 快照仍采用 MIT 许可。详情见[第三方声明](../../docs/THIRD_PARTY_NOTICES.md)。
+重训的 StackMFF V1 和 V2 模型、权重及相关封装和推理代码适用 [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives)。重新分发这些组件（含从 OpenFocus 提取的副本）、将其整合进对组织外部提供的软件或项目，或用于商业用途，须事先获得许可方的书面授权。
+
+随附的原版 StackMFF V3 v2.0 快照采用 MIT 许可。完整的组件来源和第三方许可条款见 [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md)。
 
 <a id="developing"></a>
 ## 开发
