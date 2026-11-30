@@ -206,7 +206,8 @@ def test_post_load_prewarm_requires_current_idle_stack(qapp, monkeypatch, change
     monkeypatch.delenv('QT_QPA_PLATFORM', raising=False)
     monkeypatch.delenv('OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER', raising=False)
     calls = []
-    monkeypatch.setattr(render_process, 'prewarm_persistent_worker', lambda: calls.append(True))
+    monkeypatch.setattr(render_process, 'prewarm_persistent_worker',
+                        lambda *, warm_v4_cuda: calls.append(warm_v4_cuda))
     worker = source._load_worker
     worker._load_applied = True
     worker._load_stack = window.raw_images
@@ -224,7 +225,27 @@ def test_post_load_prewarm_requires_current_idle_stack(qapp, monkeypatch, change
         window._shutting_down = True
     timer.stop()
     timer.timeout.emit()
-    assert calls == ([True] if change is None else [])
+    assert calls == ([False] if change is None else [])
+
+
+def test_selecting_v4_after_import_schedules_cuda_warmup(qapp, monkeypatch):
+    from types import SimpleNamespace
+    from core import render_process
+
+    window, _render, source = _setup(qapp, frames=3)
+    source._load_worker = None
+    window.use_gpu = True
+    window.combo_fusion = SimpleNamespace(currentData=lambda: 'stackmffv4')
+    monkeypatch.delenv('QT_QPA_PLATFORM', raising=False)
+    monkeypatch.delenv('OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER', raising=False)
+    calls = []
+    monkeypatch.setattr(render_process, 'prewarm_persistent_worker',
+                        lambda *, warm_v4_cuda: calls.append(warm_v4_cuda))
+    source.schedule_v4_prewarm()
+    assert source._render_prewarm_timer.isActive()
+    source._render_prewarm_timer.stop()
+    source._render_prewarm_timer.timeout.emit()
+    assert calls == [True]
 
 
 def test_control_poll_does_not_cancel_a_deferred_render(qapp, monkeypatch):

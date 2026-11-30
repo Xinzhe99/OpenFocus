@@ -110,10 +110,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Match illustrated help text and diagrams to the owning window's theme.
 - Close the workspace without importing unopened tools or waiting on the UI
   thread for an idle render child to exit.
-- Release StackMFF accelerator sessions when a render ends so the next render
-  can use the freed GPU memory. Retry with smaller tiles if a GPU allocation
-  fails. Show the actual fusion device and any CPU fallback reason in render
-  and comparison results.
+- Release temporary StackMFF accelerator buffers when a render ends. Retry with
+  smaller tiles if a GPU allocation fails, and show the actual fusion device and
+  any CPU fallback reason in render and comparison results.
 - Size StackMFF V4 tiles using separate CPU inference RAM and Windows DirectML
   device memory estimates. Tile even below the size threshold when the current
   budget requires it, and replan smaller tiles if CPU memory drops during a run.
@@ -122,6 +121,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chunks, and use the same device budget in planning and inference. Preserve
   V4's exported Softmax axes in TensorRT engines and show the actual inference
   backends in neural fusion result details.
+- Warm up the StackMFF V4 CUDA worker after loading a stack or selecting V4.
+  Reuse it across nearby desktop renders so a new stack can start inference
+  without reloading the CUDA runtime.
 - Show the configured block limit and overlap alongside the grid actually used
   when the fusion planner adjusts the tile dimensions.
 - Stop a render from failing with `partially initialized module

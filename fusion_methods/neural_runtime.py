@@ -39,6 +39,9 @@ _PACK = None
 _JOB_PACK = None
 _WORKER = None
 _WORKER_CUDA_TILE = None
+_IDLE_V4_CUDA = None
+_BORROWED_V4_CUDA = False
+_V4_CUDA_CANCEL = None
 _JOB_RAM_LIMIT = _JOB_VRAM_LIMIT = None
 _JOB_RETRY_BLOCK = None
 _WORKER_FAILURE = None
@@ -131,14 +134,141 @@ def _record_admission(kind, snapshot):
 
 
 def finish_inference_job():
-    global _WORKER, _WORKER_CUDA_TILE
+    global _WORKER, _WORKER_CUDA_TILE, _BORROWED_V4_CUDA
     _WORKER_CUDA_TILE = None
+    _BORROWED_V4_CUDA = False
     worker, _WORKER = _WORKER, None
     if worker is not None:
         worker.close()
 
 
 atexit.register(finish_inference_job)
+
+
+def has_idle_v4_cuda_worker():
+    return _IDLE_V4_CUDA is not None
+
+
+def release_idle_v4_cuda_worker():
+    global _IDLE_V4_CUDA
+    idle, _IDLE_V4_CUDA = _IDLE_V4_CUDA, None
+    if idle is not None:
+        idle[0].close()
+
+
+atexit.register(release_idle_v4_cuda_worker)
+
+
+def reclaim_reused_v4_cuda_worker():
+    """Retire a warm process before retrying a memory-limited render."""
+    if _V4_CUDA_CANCEL is None:
+        return False
+    if _IDLE_V4_CUDA is not None:
+        release_idle_v4_cuda_worker()
+    elif _BORROWED_V4_CUDA:
+        finish_inference_job()
+    else:
+        return False
+    return True
+
+
+def _v4_cuda_has_commit_headroom(snapshot, device_bytes):
+    from core.resource_policy import RESERVE_BYTES
+
+    # Windows can charge CUDA allocations against system commit. Keep room for
+    # the next tile's device workspace and host work before retaining a process.
+    headroom = snapshot.commit_headroom
+    return (headroom is None
+            or headroom >= device_bytes + native_startup_bytes('TORCH_CUDA') + RESERVE_BYTES)
+
+
+def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
+    from core.resource_policy import ram_ceiling, vram_budget
+
+    refresh_accelerator_pack()
+    if _IDLE_V4_CUDA is None and not prewarming:
+        return False
+    if 'TORCH_CUDA' not in _PACK[0]:
+        release_idle_v4_cuda_worker()
+        return False
+    snapshot = _vram_snapshot('TORCH_CUDA')
+    required = estimate_linear_device_bytes(2, block_size, block_size, 'TORCH_CUDA')
+    fits = (snapshot is not None and vram_budget(snapshot) >= required
+            and ram_ceiling(snapshot) >= native_startup_bytes('TORCH_CUDA')
+            and _v4_cuda_has_commit_headroom(snapshot, required))
+    if _IDLE_V4_CUDA is not None:
+        worker, pack = _IDLE_V4_CUDA
+        if not fits or pack != _PACK or worker.process.poll() is not None:
+            release_idle_v4_cuda_worker()
+    return fits
+
+
+def _worker_command_for_device(pack, device):
+    command = pack[1]
+    if device == 'TORCH_CUDA' and 'TENSORRT' in pack[0]:
+        return (*command, '--torch-cuda')
+    return command
+
+
+def prewarm_v4_cuda_worker(should_cancel):
+    """Start the managed CUDA interpreter while the desktop is idle."""
+    from constants import TILE_BLOCK_SIZE
+    from fusion_methods.inference_client import Worker, WorkerLost
+
+    global _IDLE_V4_CUDA
+    if not _refresh_idle_v4_cuda(TILE_BLOCK_SIZE, prewarming=True) or _IDLE_V4_CUDA is not None:
+        return
+    pack = _PACK
+    try:
+        worker = Worker(_worker_command_for_device(pack, 'TORCH_CUDA'), should_cancel)
+    except (OSError, WorkerLost):
+        _LOG.debug('Could not prewarm the StackMFF V4 CUDA worker', exc_info=True)
+        return
+    if 'TORCH_CUDA' in worker.backends:
+        _IDLE_V4_CUDA = worker, pack
+    else:
+        worker.close()
+
+
+@contextmanager
+def reuse_v4_cuda_worker(should_cancel, block_size):
+    """Allow one serialized desktop render to borrow and return the CUDA worker."""
+    global _V4_CUDA_CANCEL
+    _refresh_idle_v4_cuda(block_size)
+    _V4_CUDA_CANCEL = should_cancel
+    try:
+        yield
+    finally:
+        _V4_CUDA_CANCEL = None
+
+
+def _checkout_v4_cuda_worker():
+    global _IDLE_V4_CUDA, _JOB_PACK, _WORKER, _BORROWED_V4_CUDA
+    worker, pack = _IDLE_V4_CUDA
+    _IDLE_V4_CUDA = None
+    if worker.process.poll() is None:
+        _WORKER, _JOB_PACK = worker, pack
+        _BORROWED_V4_CUDA = True
+    else:
+        worker.close()
+
+
+def _park_v4_cuda_worker():
+    from core.resource_policy import probe_memory
+    from fusion_methods.inference_client import WorkerLost
+
+    global _IDLE_V4_CUDA, _WORKER
+    try:
+        _WORKER.trim_cuda_cache(_V4_CUDA_CANCEL)
+    except (OSError, WorkerLost):
+        _LOG.debug('Could not retain the StackMFF V4 CUDA worker', exc_info=True)
+    else:
+        _, shape = _WORKER_CUDA_TILE
+        device_bytes = estimate_linear_device_bytes(*shape, 'TORCH_CUDA')
+        if not _v4_cuda_has_commit_headroom(probe_memory(), device_bytes):
+            return
+        _IDLE_V4_CUDA = _WORKER, _JOB_PACK
+        _WORKER = None
 
 
 @contextmanager
@@ -148,15 +278,21 @@ def inference_job(owned=True, *, on_cpu_fallback=None):
     if owned:
         start_inference_job()
         _CPU_FALLBACK_CALLBACK = on_cpu_fallback
+    completed = False
     try:
         yield
+        completed = True
     finally:
         if owned:
             _CPU_FALLBACK_CALLBACK = None
-            finish_inference_job()
-            # An idle session can retain most of the previous tile's VRAM.
-            # Release it before another job takes its admission snapshot.
-            _clear_sessions(accelerators_only=True)
+            try:
+                if (completed and _V4_CUDA_CANCEL is not None and _WORKER is not None
+                        and _WORKER_CUDA_TILE and _is_v4_checkpoint(_WORKER_CUDA_TILE[0])):
+                    _park_v4_cuda_worker()
+            finally:
+                finish_inference_job()
+                # Release provider allocations before the next job's resource snapshot.
+                _clear_sessions(accelerators_only=True)
 
 
 def start_inference_job():
@@ -840,9 +976,7 @@ def _run_native(planes, path, device, should_cancel, profile):
                     # Leave physical/commit headroom for importing CUDA libraries.
                     from core.resource_policy import require_memory
                     require_memory(native_startup_bytes(device) + planes.nbytes, None, _JOB_RAM_LIMIT)
-                command = _JOB_PACK[1]
-                if device == 'TORCH_CUDA' and 'TENSORRT' in _JOB_PACK[0]:
-                    command = (*command, '--torch-cuda')
+                command = _worker_command_for_device(_JOB_PACK, device)
                 _WORKER = Worker(command, should_cancel)
                 # Worker startup reduces whichever memory pool admits the model.
                 refusal = _memory_refusal(path, planes.shape[1:], device, 1, reclaim=False)
@@ -850,6 +984,8 @@ def _run_native(planes, path, device, should_cancel, profile):
                     raise WorkerError(refusal)
         if device not in _WORKER.backends:
             raise WorkerError('Engine unavailable on this GPU/driver')
+        if profile.enabled and _V4_CUDA_CANCEL is not None and device == 'TORCH_CUDA':
+            profile.add('render', 'native_worker_pid', _WORKER.process.pid)
         with profile.stage('session.run'):
             result = _WORKER.run(device, path, planes, pack_root() / 'engine-cache', should_cancel)
         if device != 'TORCH_CUDA':
@@ -920,6 +1056,11 @@ def logits(planes, path, device, threads, should_cancel=None):
         if placed_on_cpu is not None:
             # Trying another GPU must not retain an extra full stack of logits.
             placed_on_cpu = result = None
+        if _V4_CUDA_CANCEL is not None and _IDLE_V4_CUDA is not None:
+            if linear_layers and device == 'TORCH_CUDA' and _WORKER is None:
+                _checkout_v4_cuda_worker()
+            else:
+                release_idle_v4_cuda_worker()
         if device == 'CPU':
             if memory_failure is not None and _JOB_RETRY_BLOCK is not None:
                 raise NeuralTileMemoryError(_JOB_RETRY_BLOCK, memory_failure)

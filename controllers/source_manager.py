@@ -805,6 +805,23 @@ class SourceManager(QObject):
         self._show_load_status()
         worker.start()
 
+    def _wants_v4_cuda(self):
+        combo = getattr(self.window, 'combo_fusion', None)
+        return (getattr(self.window, 'use_gpu', False) and combo is not None
+                and combo.currentData() == 'stackmffv4')
+
+    def schedule_v4_prewarm(self) -> None:
+        window = self.window
+        if not window_unavailable(window) and self._wants_v4_cuda() and len(window.raw_images) >= 2:
+            self._schedule_render_prewarm(window.raw_images, window.source_revision)
+
+    def _schedule_render_prewarm(self, stack, revision):
+        if (os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+                or os.environ.get('OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER')):
+            return
+        self._render_prewarm_stack = (getattr(self, '_load_generation', 0), id(stack), revision)
+        self._render_prewarm_timer.start()
+
     def _start_render_prewarm(self) -> None:
         window = self.window
         stack = self._render_prewarm_stack
@@ -822,7 +839,7 @@ class SourceManager(QObject):
                      getattr(window, "source_revision", 0)):
             return
         from core.render_process import prewarm_persistent_worker
-        prewarm_persistent_worker()
+        prewarm_persistent_worker(warm_v4_cuda=self._wants_v4_cuda())
 
     def _finish_load_worker(self, worker) -> None:
         if self._load_worker is worker:
@@ -832,12 +849,8 @@ class SourceManager(QObject):
                 if widget is not None:
                     widget.hide()
             self._start_queued_render(worker)
-            if (getattr(worker, "_load_applied", False)
-                    and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
-                    and not os.environ.get("OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER")):
-                self._render_prewarm_stack = (getattr(self, "_load_generation", 0),
-                                              id(worker._load_stack), worker._load_revision)
-                self._render_prewarm_timer.start()
+            if getattr(worker, '_load_applied', False):
+                self._schedule_render_prewarm(worker._load_stack, worker._load_revision)
         worker.deleteLater()
 
     def _start_queued_render(self, worker) -> None:

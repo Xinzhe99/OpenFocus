@@ -123,6 +123,15 @@ class Worker:
             self.close(force=True)
             raise
 
+    def trim_cuda_cache(self, should_cancel):
+        try:
+            self.requests.put({'op': 'trim_cuda_cache'})
+            if self._receive(_SHUTDOWN_TIMEOUT, should_cancel) != {'ok': True}:
+                raise WorkerLost('Accelerator worker could not release its CUDA cache')
+        except BaseException:
+            self.close(force=True)
+            raise
+
     def close(self, *, force=False):
         if self._closed:
             return

@@ -213,6 +213,9 @@ class InferenceWorker:
         return predict
 
     def run(self, request):
+        if request.get('op') == 'trim_cuda_cache' and 'TORCH_CUDA' in self.backends:
+            self.torch.cuda.empty_cache()
+            return {'ok': True}
         if request.get('op') != 'run' or request.get('backend') not in self.backends:
             raise ValueError('Unsupported worker operation or unavailable backend')
         backend = request['backend']
