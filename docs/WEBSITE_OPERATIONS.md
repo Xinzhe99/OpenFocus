@@ -75,7 +75,7 @@ flowchart LR
 
 With `run_worker_first: true` in `site/wrangler.jsonc`, every request reaches
 the Worker. It handles `/`, the website and desktop update APIs, download
-routes, the WeChat QR paths and `www` canonicalisation. Other requests go to
+routes, the community QR paths and `www` canonicalisation. Other requests go to
 the static binding. Every page and asset request counts as a Worker invocation.
 
 - `/` — chooses a valid `?lang=en` or `?lang=zh` first, then the `lang`
@@ -334,13 +334,13 @@ template resolves `{{dotted.key}}` placeholders; missing keys fail the build.
   registries in `core/algorithms.py`; check before changing them.
 - Media is copied from `assets/` (app screenshot, README posters, benchmark
   chart) — do not duplicate binaries under `site/`.
-- Publish or rotate the WeChat group and Official Account QR codes through the
-  account service admin console. The site Worker fetches the current public
-  PNG from `https://account.openfocus.top/v1/qr/wechat-group` or
-  `https://account.openfocus.top/v1/qr/wechat-official-account` for the existing
-  `/wechat-group.png` and `/wechat-official-account.jpg` URLs. Both URLs support
-  GET and HEAD and return `Cache-Control: no-store`. Unpublished codes return
-  `404`, and account service failures return `502`.
+- Publish or rotate the WeChat group, Official Account and Discord QR codes
+  through the account service admin console. The site Worker fetches the
+  latest public PNGs from `https://account.openfocus.top/v1/qr/<id>` for
+  `/wechat-group.png`, `/wechat-official-account.jpg`, and `/discord-qr.png`.
+  All three routes support GET and HEAD and return `Cache-Control: no-store`.
+  Unpublished codes return `404`, and account service failures return `502`.
+  The Discord card displays an availability message until its image loads.
 - The website inserts the current stable desktop version from `/api/latest`
   when JavaScript is available. It shows the Linux x86-64 desktop download and
   version-specific extraction commands when that release includes the archive.

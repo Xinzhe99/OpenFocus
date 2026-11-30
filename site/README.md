@@ -17,11 +17,13 @@ Output goes to `site/dist/` (git-ignored). The build also writes `robots.txt`,
 `sitemap.xml`, `_headers` and a bilingual `404.html`, and derives the icon,
 Open Graph image and WebP screenshots from `assets/`.
 
-The community section uses `/wechat-group.png` and `/wechat-official-account.jpg`
-for its same-origin WeChat image links. The Worker proxies both paths to the
-public QR endpoints at `https://account.openfocus.top` and serves PNG bytes at
-both URLs. Responses use `Cache-Control: no-store`. An unpublished QR returns
-`404`, and an upstream failure returns `502`.
+The community section displays three equally sized QR images. The Worker
+proxies `/wechat-group.png`, `/wechat-official-account.jpg`, and
+`/discord-qr.png` to the corresponding public QR endpoints at
+`https://account.openfocus.top`. All three serve PNG with
+`Cache-Control: no-store`. An unpublished QR returns `404`, and an upstream
+failure returns `502`. The Discord card shows an availability message when
+its image cannot load.
 
 Publish or rotate the QR codes in the account service admin console. The website
 uses the current values on subsequent requests without a site rebuild or deploy.
@@ -50,8 +52,9 @@ omits the Worker QR, download and API routes and the custom 404 page.
 
 ## Deploy
 
-Before deploying the QR routes, publish both WeChat codes in the account
-service so the live image URLs are available when the site switches over.
+Deploy the account service's Discord QR endpoint before publishing the website
+change. Publish the first verified invite QR in the account service's
+[Discord slot](https://account.openfocus.top/admin/qr-codes#discord).
 
 A production deploy needs an authenticated Cloudflare account that can reach
 the `openfocus.top` zone, the `openfocus-site` Worker, the
@@ -100,7 +103,7 @@ footer; publish it before enabling the analytics binding.
 | `site/template.html` | Page structure; `{{placeholders}}` resolve from the content |
 | `site/style.css` | Design tokens (light/dark), layout, responsive rules |
 | `site/app.js` | Theme, OS-aware navigation download, Linux desktop availability, copy button and menus |
-| `site/worker.js` | Language negotiation, `www` → apex, live WeChat QR routes, website downloads and mirror-only desktop updates |
+| `site/worker.js` | Language negotiation, `www` → apex, live community QR routes, website downloads and mirror-only desktop updates |
 | `site/install.sh` | macOS app installer + Linux CLI installer (`curl … | sh`, `--dry-run`) |
 | `site/install.ps1` | Windows installer (`irm … | iex`, `OPENFOCUS_DRY_RUN=1`) |
 | `site/wrangler.jsonc` | Worker name and static-asset routing |
