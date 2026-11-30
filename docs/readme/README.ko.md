@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Release"></a>
   <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Stars"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT%20%2B%20model%20terms-3fb950" alt="License: MIT + model terms"></a>
+  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="라이선스: Apache 2.0 및 모델 조건"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
@@ -282,9 +282,11 @@ openfocus -i ./stack_folder -o ./result/fused.png
 <a id="license"></a>
 ## 라이선스
 
-OpenFocus 애플리케이션은 [MIT 라이선스](../../LICENSE)로 배포됩니다.
+OpenFocus 애플리케이션은 [Apache License, Version 2.0](../../LICENSE)으로 배포됩니다. [NOTICE](../../NOTICE)를 참조하세요. StackMFF 구성 요소에는 별도의 라이선스 조건이 적용됩니다.
 
-**StackMFF 라이선스.** 새로운 V1/V2 가중치와 래퍼에는 StackMFF V3 License 1.0이 적용됩니다. 복제, 배포, 다른 프로젝트에 통합 및 상업적 이용에는 권리자의 사전 서면 허가가 필요합니다. 기존에 포함된 StackMFF V3 v2.0 스냅샷은 계속 MIT 라이선스를 따릅니다. 자세한 내용은 [서드파티 고지](../../docs/THIRD_PARTY_NOTICES.md)를 참조하세요.
+재학습한 StackMFF V1 및 V2 모델, 가중치, 관련 래퍼와 추론 코드에는 [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives)이 적용됩니다. OpenFocus에서 추출한 사본을 포함한 이러한 구성 요소의 재배포, 조직 외부에 제공되는 프로젝트에의 통합, 상업적 이용은 라이선스 제공자의 사전 서면 허가가 필요합니다.
+
+함께 제공되는 원본 StackMFF V3 v2.0 스냅샷에는 MIT 라이선스가 적용됩니다. 출처와 전체 라이선스 조건은 [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md)를 참조하세요.
 
 <a id="developing"></a>
 ## 개발

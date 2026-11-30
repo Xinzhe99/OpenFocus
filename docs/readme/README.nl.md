@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Release"></a>
   <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Stars"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT%20%2B%20model%20terms-3fb950" alt="License: MIT + model terms"></a>
+  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="Licentie: Apache 2.0 en modelvoorwaarden"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
@@ -282,9 +282,11 @@ Vragen, ideeën of feedback? Scan de QR-code om lid te worden van onze Discord-c
 <a id="license"></a>
 ## Licentie
 
-De OpenFocus-toepassing valt onder de [MIT-licentie](../../LICENSE).
+De OpenFocus-toepassing valt onder de [Apache-licentie, versie 2.0](../../LICENSE). Zie [NOTICE](../../NOTICE). Voor StackMFF-componenten gelden eigen licentievoorwaarden.
 
-**StackMFF-licenties.** De nieuwe V1/V2-gewichten en wrappers vallen onder StackMFF V3 License 1.0. Kopiëren, verspreiden, opnemen in andere projecten en commercieel gebruik vereisen voorafgaande schriftelijke toestemming van de rechthebbende. De oorspronkelijk meegeleverde StackMFF V3-snapshot v2.0 blijft onder MIT vallen. Zie de [kennisgevingen van derden](../../docs/THIRD_PARTY_NOTICES.md).
+De opnieuw getrainde StackMFF V1- en V2-modellen, gewichten en bijbehorende wrapper- en inferentiecode vallen onder de [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives). Voor herdistributie van deze componenten, inclusief kopieën uit OpenFocus, opname in projecten die buiten de eigen organisatie beschikbaar zijn en commercieel gebruik is voorafgaande schriftelijke toestemming van de licentiegever vereist.
+
+De meegeleverde originele StackMFF V3 v2.0-snapshot valt onder de MIT-licentie. Zie [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md) voor de herkomst en volledige licentievoorwaarden.
 
 <a id="developing"></a>
 ## Ontwikkeling

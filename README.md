@@ -355,13 +355,18 @@ Scan a QR code to join the OpenFocus Discord or WeChat group, or follow our offi
 <a id="license"></a>
 ## License
 
-The OpenFocus application is released under the [Apache License, Version 2.0](./LICENSE)
-(see [NOTICE](./NOTICE)).
-The retrained StackMFF V1/V2 wrappers and weights have separate StackMFF V3
-License 1.0 terms, which restrict redistribution, inclusion in other projects
-and commercial use without the licensor's prior written permission. The
-bundled StackMFF V3 v2.0 snapshot remains MIT licensed. See the full
-[third-party notices](./docs/THIRD_PARTY_NOTICES.md) for provenance and terms.
+The OpenFocus application is released under the [Apache License, Version 2.0](./LICENSE).
+See [NOTICE](./NOTICE). StackMFF components have their own license terms.
+
+The retrained StackMFF V1 and V2 models, weights, and associated wrapper and
+inference code are governed by the [StackMFF V3 License 1.0](./docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives).
+The licensor's prior written permission is required to redistribute these
+components, including copies extracted from OpenFocus, to incorporate them into
+projects made available outside your organization, or to use them commercially.
+
+The bundled original StackMFF V3 v2.0 snapshot is licensed under MIT. See
+[THIRD_PARTY_NOTICES](./docs/THIRD_PARTY_NOTICES.md) for full provenance and
+third-party license terms.
 
 <a id="developing"></a>
 ## Developing

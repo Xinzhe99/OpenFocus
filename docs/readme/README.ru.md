@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Release"></a>
   <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Stars"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT%20%2B%20model%20terms-3fb950" alt="License: MIT + model terms"></a>
+  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="Лицензия: Apache 2.0 и условия для моделей"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
@@ -285,9 +285,11 @@ openfocus -i ./stack_folder -o ./result/fused.png
 <a id="license"></a>
 ## Лицензия
 
-Приложение OpenFocus распространяется по [лицензии MIT](../../LICENSE).
+Приложение OpenFocus распространяется по [лицензии Apache, версия 2.0](../../LICENSE). См. [NOTICE](../../NOTICE). Для компонентов StackMFF действуют отдельные условия лицензирования.
 
-**Лицензии StackMFF.** Новые веса и обёртки V1/V2 распространяются по StackMFF V3 License 1.0. Копирование, распространение, включение в другие проекты и коммерческое использование требуют предварительного письменного разрешения правообладателя. Исходный включённый снимок StackMFF V3 v2.0 по-прежнему распространяется по лицензии MIT. См. [уведомления о сторонних компонентах](../../docs/THIRD_PARTY_NOTICES.md).
+Переобученные модели StackMFF V1 и V2, их веса и связанный код обёрток и инференса распространяются по [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives). Для повторного распространения этих компонентов, включая извлечённые из OpenFocus копии, включения в проекты, доступные за пределами вашей организации, и коммерческого использования требуется предварительное письменное разрешение лицензиара.
+
+Включённая оригинальная версия StackMFF V3 v2.0 распространяется по лицензии MIT. Сведения о происхождении и полные условия лицензирования приведены в [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md).
 
 <a id="developing"></a>
 ## Разработка
