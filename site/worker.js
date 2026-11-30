@@ -46,6 +46,7 @@ const QR_ORIGIN = "https://account.openfocus.top";
 const QR_ROUTES = new Map([
   ["/wechat-group.png", "wechat-group"],
   ["/wechat-official-account.jpg", "wechat-official-account"],
+  ["/discord-qr.png", "discord"],
 ]);
 const QR_MAX_BYTES = 512 * 1024;
 const QR_MAX_DIMENSION = 1024;

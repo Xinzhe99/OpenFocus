@@ -281,9 +281,10 @@ pre .flag { color: var(--accent); }
 .linux-desktop .btn[hidden] { display: none; }
 .linux-desktop pre { margin-top: 12px; }
 
-#community .btn { margin-top: 14px; }
-.community-qr { display: block; width: min(100%, 200px); margin-top: 14px; }
-.community-qr img { display: block; width: 100%; height: auto; background: white; }
+.community-qr { display: block; width: min(100%, 200px); aspect-ratio: 1; margin-top: 14px; }
+.community-qr[hidden] { display: none; }
+.community-qr img { display: block; width: 100%; height: 100%; object-fit: contain; background: white; }
+#discord-qr-unavailable { margin-top: 14px; }
 
 /* contributors page */
 .contributors-page { padding-top: 64px; }

@@ -303,8 +303,9 @@ def _en() -> dict:
             "official_title": "WeChat Official Account",
             "official_intro": "Scan in WeChat to follow OpenFocus updates.",
             "official_qr_alt": "QR code for the OpenFocus WeChat Official Account",
-            "discord_intro": "Ask questions and share your work.",
-            "discord_action": "Join Discord",
+            "discord_intro": "Scan to join the discussion and share your work.",
+            "discord_qr_alt": "QR code to join the OpenFocus Discord community",
+            "discord_qr_unavailable": "The Discord QR code is temporarily unavailable.",
         },
         "privacy": {
             "title": "Privacy",
@@ -615,8 +616,9 @@ def _zh() -> dict:
             "official_title": "微信公众号",
             "official_intro": "微信扫码，关注 OpenFocus 更新。",
             "official_qr_alt": "OpenFocus 微信公众号二维码",
-            "discord_intro": "交流使用问题，分享你的作品。",
-            "discord_action": "加入 Discord",
+            "discord_intro": "扫码加入 Discord，交流使用问题、分享作品。",
+            "discord_qr_alt": "加入 OpenFocus Discord 社区的二维码",
+            "discord_qr_unavailable": "Discord 二维码暂不可用。",
         },
         "privacy": {
             "title": "隐私",
