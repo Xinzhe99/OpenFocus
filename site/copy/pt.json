@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "O código QR do Discord está temporariamente indisponível."
   },
   "privacy": {
+    "policy": "Política de privacidade",
+    "summary": "As estatísticas de uso e os relatórios automáticos de erros do aplicativo para desktop excluem imagens e arquivos de projeto. Você pode desativar os dois envios nas configurações avançadas.",
     "title": "Privacidade",
     "accounts": "É preciso ter uma conta para usar o aplicativo para desktop. Entre na conta pela internet uma vez em cada dispositivo. A sessão salva localmente permite o uso offline até que você saia da conta ou a sessão seja removida. O serviço de contas armazena seu endereço de e-mail, seu nome de exibição, os identificadores dos provedores de login vinculados, as sessões e os nomes dos dispositivos, suas preferências de consentimento e os registros de serviço necessários para manter sua conta. Esses registros ficam separados das estatísticas de uso do aplicativo e não estão sujeitos ao prazo de retenção de 90 dias das estatísticas.",
     "reports": "Os relatórios de diagnóstico são opcionais e podem incluir informações sobre o software e o dispositivo, a quantidade e as dimensões das imagens, as configurações de processamento, as ações na interface e informações de erros tratadas para remover dados sensíveis. Ficam de fora os pixels das imagens, os arquivos de imagem e de projeto, os nomes e caminhos de arquivos e as credenciais da conta. Você pode revisar os relatórios manuais antes de enviá-los. Depois que você entra no aplicativo para desktop, o envio automático de relatórios de erro é ativado por padrão, a menos que você já o tenha desativado. Essa opção pode ser alterada nas Configurações avançadas. Os relatórios podem ser enviados de forma anônima ou vinculados à sua conta.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "A foto mais nítida para cada pixel.",
-    "license": "© 2026 Colaboradores do OpenFocus · A licença do aplicativo OpenFocus é Apache License 2.0. Os modelos da série StackMFF seguem os termos de suas respectivas versões. A cópia do StackMFF V3 v2.0 incluída no aplicativo continua sob a licença MIT. As camadas de integração e os pesos dos modelos V1/V2 retreinados estão sob a StackMFF V3 License 1.0. A redistribuição desses componentes, a incorporação deles em projetos disponibilizados fora da sua organização e o uso comercial exigem autorização prévia por escrito do licenciante.",
-    "license_details": "Avisos de terceiros e termos completos das licenças",
+    "copyright": "© 2026 Colaboradores do OpenFocus",
+    "app_license": "Licença do aplicativo (Apache 2.0)",
+    "model_licenses": "Licenças do StackMFF",
     "changelog": "Histórico de mudanças",
     "terms": "Termos de Serviço",
     "cite": "Citar"

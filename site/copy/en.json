@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "The Discord QR code is temporarily unavailable."
   },
   "privacy": {
+    "policy": "Privacy policy",
+    "summary": "Desktop usage statistics and automatic error reports exclude images and project files. You can turn both off in Advanced Settings.",
     "title": "Privacy",
     "accounts": "Desktop use requires an account. Sign in online once on each device; a saved local session permits offline use until sign-out or removal. The account service stores your email address, display name, linked sign-in provider identifiers, sessions and device labels, consent choices and the service records needed to operate your account. These records are separate from desktop usage statistics and are not covered by the 90-day statistics retention period.",
     "reports": "Optional diagnostic reports can include software and device details, image counts and dimensions, processing settings, interface actions and sanitized error information. They exclude image pixels, image and project files, file names, paths and account credentials. You can review manual reports before sending them; after desktop sign-in, automatic error reporting is enabled by default unless you previously disabled it. You can change it in Advanced Settings. Reports may be sent anonymously or linked to your account.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "Every pixel, its sharpest frame.",
-    "license": "© 2026 OpenFocus Contributors · The OpenFocus application uses Apache License 2.0. StackMFF series models follow the terms of their specific releases. The bundled StackMFF V3 v2.0 snapshot remains MIT-licensed. The retrained V1/V2 wrappers and weights use StackMFF V3 License 1.0. Redistributing these components, incorporating them into projects made available outside your organisation, or using them commercially requires prior written permission from the licensor.",
-    "license_details": "Third-party notices and full license terms",
+    "copyright": "© 2026 OpenFocus Contributors",
+    "app_license": "App license (Apache 2.0)",
+    "model_licenses": "StackMFF license terms",
     "changelog": "Changelog",
     "terms": "Terms of Service",
     "cite": "Cite"

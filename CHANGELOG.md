@@ -40,8 +40,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
-- The website license notice identifies Apache 2.0 as the application license
-  and describes the separate terms for the bundled StackMFF components.
+- Show a short privacy summary on the website homepage and link to the full
+  policy in each language. The footer links directly to the Apache 2.0
+  application license and the README's StackMFF license terms.
 - The website community section displays three equally sized QR images. The
   Discord image updates automatically when an administrator publishes a replacement.
 - Nest RGB balancing under exposure matching and disable it when matching is

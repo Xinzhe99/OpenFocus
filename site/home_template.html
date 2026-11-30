@@ -1,0 +1,157 @@
+<main id="main" class="wrap">
+  <header class="hero">
+    <div>
+      <h1>{{hero.title}}</h1>
+      <p class="lede">{{hero.lede}}</p>
+      <ul class="chips">{{chips}}</ul>
+      <div class="cta">
+        <a class="btn" href="{{dl_windows}}">
+          <svg class="i-dl" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>{{hero.cta_windows}}</span>
+        </a>
+        <a class="btn" href="{{dl_macos}}">
+          <svg class="i-dl" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>{{hero.cta_macos}}</span>
+        </a>
+        <a class="btn" href="#download">
+          <svg class="i-dl" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>{{hero.cta_linux}}</span>
+        </a>
+        <a class="btn ghost" href="{{repo}}" rel="noopener">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+          {{hero.cta_github}}
+        </a>
+      </div>
+      <p class="meta">{{hero.desktop_label}} <span data-release-tag></span>{{hero.meta}}</p>
+    </div>
+    <div class="shot">
+      <img src="/assets/ui.webp" alt="{{hero.shot_alt}}" width="1600" height="857" fetchpriority="high">
+    </div>
+  </header>
+
+  <section id="features">
+    <p class="eyebrow">{{why.eyebrow}}</p>
+    <h2>{{why.title}}</h2>
+    <p class="sub">{{why.sub}}</p>
+    <div class="grid">{{features}}</div>
+  </section>
+
+  <section id="workflow">
+    <div class="split">
+      <div>
+        <p class="eyebrow">{{workflow.eyebrow}}</p>
+        <h2>{{workflow.title}}</h2>
+        <p class="sub">{{workflow.sub}}</p>
+        <ul class="bullets">{{workflow_bullets}}</ul>
+      </div>
+      <figure>
+        <img src="/assets/method-comparison.webp" alt="{{workflow.img_alt}}" width="1200" height="672" loading="lazy">
+      </figure>
+    </div>
+  </section>
+
+  <section id="retouch">
+    <div class="split rev">
+      <div>
+        <p class="eyebrow">{{detail.eyebrow}}</p>
+        <h2>{{detail.title}}</h2>
+        <p class="sub">{{detail.sub}}</p>
+        <ul class="bullets">{{detail_bullets}}</ul>
+      </div>
+      <figure>
+        <img src="/assets/retouch.webp" alt="{{detail.img_alt}}" width="1200" height="752" loading="lazy">
+      </figure>
+    </div>
+  </section>
+
+  <section id="benchmark">
+    <p class="eyebrow">{{bench.eyebrow}}</p>
+    <h2>{{bench.title}}</h2>
+    <p class="sub">{{bench.sub}}</p>
+    <figure class="wide">
+      <img src="/assets/benchmark.png" alt="{{bench.img_alt}}" width="1180" height="470" loading="lazy">
+    </figure>
+    <p class="small"><a href="{{bench_link}}" rel="noopener">{{bench.link}} ↗</a></p>
+  </section>
+
+  <section id="cli">
+    <div class="cli">
+      <div>
+        <p class="eyebrow">{{cli.eyebrow}}</p>
+        <h2>{{cli.title}}</h2>
+        <p class="sub">{{cli.sub}}</p>
+        <div class="install">
+          <code>{{cli.install}}</code>
+          <button class="copy" type="button" data-copied="{{cli.copied}}">{{cli.copy}}</button>
+        </div>
+        <p class="note">{{cli.note}}</p>
+        <p class="small"><a href="{{cli_link}}" rel="noopener">{{cli.link}} ↗</a></p>
+      </div>
+      <pre><code>{{cli_lines}}</code></pre>
+    </div>
+  </section>
+
+  <section id="download">
+    <p class="eyebrow">{{download.eyebrow}}</p>
+    <h2>{{download.title}}</h2>
+    <p class="sub">{{download.sub}}</p>
+    <p class="note">{{download.channel_notice}}</p>
+    <div class="plats">{{download_cards}}</div>
+    <div class="linux-desktop">
+      <h3>{{download.linux_title}}</h3>
+      <p>{{download.linux_intro}}</p>
+      <p id="linux-status" class="note" role="status" data-unavailable="{{download.linux_unavailable}}" data-available="{{download.linux_available}}">{{download.linux_unknown}}</p>
+      <a id="linux-download" class="btn" href="/download/latest/linux-desktop" hidden>{{download.linux_action}}</a>
+      <div id="linux-install" hidden>
+        <p class="linux-instructions">{{download.linux_extract}}</p>
+        <pre><code id="linux-command"></code></pre>
+        <p class="note">{{download.linux_menu}} <code>python3 OpenFocus/install_linux_desktop.py</code></p>
+      </div>
+    </div>
+    <div class="install-block">
+      <p class="note">{{download.script_label}}</p>
+      <div class="install">
+        <code>curl -fsSL {{origin}}/install.sh | sh</code>
+        <button class="copy" type="button" data-copied="{{download.copied}}">{{download.copy}}</button>
+      </div>
+      <p class="note">{{download.ps_label}}</p>
+      <div class="install">
+        <code>irm {{origin}}/install.ps1 | iex</code>
+        <button class="copy" type="button" data-copied="{{download.copied}}">{{download.copy}}</button>
+      </div>
+    </div>
+    <p class="note"><span data-release-tag></span>{{download.note}} · <a href="{{stable_release}}" rel="noopener">{{download.all}}</a></p>
+  </section>
+  <section id="community">
+    <h2>{{community.title}}</h2>
+    <div class="grid">
+      <div>
+        <h3>{{community.group_title}}</h3>
+        <p>{{community.group_intro}}</p>
+        <a class="community-qr" href="/wechat-group.png">
+          <img src="/wechat-group.png" width="512" height="512" alt="{{community.qr_alt}}" loading="lazy">
+        </a>
+      </div>
+      <div>
+        <h3>{{community.official_title}}</h3>
+        <p>{{community.official_intro}}</p>
+        <a class="community-qr" href="/wechat-official-account.jpg">
+          <img src="/wechat-official-account.jpg" width="512" height="512" alt="{{community.official_qr_alt}}" loading="lazy">
+        </a>
+      </div>
+      <div>
+        <h3>Discord</h3>
+        <p>{{community.discord_intro}}</p>
+        <a class="community-qr" id="discord-qr" href="/discord-qr.png">
+          <img src="/discord-qr.png" width="512" height="512" alt="{{community.discord_qr_alt}}" loading="lazy">
+        </a>
+        <p id="discord-qr-unavailable" role="status" hidden>{{community.discord_qr_unavailable}}</p>
+      </div>
+    </div>
+  </section>
+  <section id="privacy">
+    <h2>{{privacy.title}}</h2>
+    <p class="note">{{privacy.summary}}</p>
+    <p class="note"><a href="{{privacy.url}}">{{privacy.policy}}</a></p>
+  </section>
+</main>

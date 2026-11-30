@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "Kod QR Discorda jest chwilowo niedostępny."
   },
   "privacy": {
+    "policy": "Polityka prywatności",
+    "summary": "Statystyki użycia i automatyczne raporty o błędach aplikacji komputerowej nie zawierają obrazów ani plików projektów. Wysyłanie obu rodzajów danych możesz wyłączyć w ustawieniach zaawansowanych.",
     "title": "Prywatność",
     "accounts": "Korzystanie z aplikacji komputerowej wymaga konta. Na każdym urządzeniu zaloguj się raz przez internet. Zapisana lokalnie sesja pozwala pracować bez połączenia do chwili wylogowania lub usunięcia sesji. Usługa kont przechowuje adres e-mail, nazwę wyświetlaną, identyfikatory u powiązanych dostawców logowania, sesje i etykiety urządzeń, ustawienia zgód oraz dane potrzebne do obsługi konta. Dane te są przechowywane oddzielnie od statystyk użycia aplikacji i nie podlegają 90-dniowemu okresowi przechowywania statystyk.",
     "reports": "Opcjonalne raporty diagnostyczne mogą zawierać informacje o oprogramowaniu i urządzeniu, liczbę i wymiary obrazów, ustawienia przetwarzania, działania w interfejsie oraz oczyszczone informacje o błędach. Nie zawierają pikseli obrazów, plików obrazów ani projektów, nazw plików, ścieżek ani danych logowania. Przed wysłaniem raportu ręcznego możesz sprawdzić jego treść. Po zalogowaniu w aplikacji automatyczne raportowanie błędów jest domyślnie włączone, chyba że zostało wcześniej wyłączone. Można to zmienić w ustawieniach zaawansowanych. Raporty mogą być wysyłane anonimowo lub z powiązaniem z kontem.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "Każdy piksel z najostrzejszego ujęcia.",
-    "license": "© 2026 Współtwórcy OpenFocus · Aplikacja OpenFocus jest udostępniana na licencji Apache License 2.0. Modele z serii StackMFF podlegają warunkom poszczególnych wydań. Dołączona wersja StackMFF V3 v2.0 pozostaje na licencji MIT. Kod opakowujący i wagi ponownie wytrenowanych modeli V1/V2 podlegają licencji StackMFF V3 License 1.0. Dalsza dystrybucja tych komponentów, włączanie ich do projektów udostępnianych poza Twoją organizacją oraz ich wykorzystanie komercyjne wymagają uprzedniej pisemnej zgody licencjodawcy.",
-    "license_details": "Informacje o komponentach innych firm i pełne warunki licencji",
+    "copyright": "© 2026 Współtwórcy OpenFocus",
+    "app_license": "Licencja aplikacji (Apache 2.0)",
+    "model_licenses": "Warunki licencji StackMFF",
     "changelog": "Historia zmian",
     "terms": "Warunki korzystania",
     "cite": "Cytowanie"

@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "El código QR de Discord no está disponible temporalmente."
   },
   "privacy": {
+    "policy": "Política de privacidad",
+    "summary": "Las estadísticas de uso y los informes automáticos de errores de la aplicación de escritorio excluyen imágenes y archivos de proyecto. Puedes desactivar ambos envíos en Ajustes avanzados.",
     "title": "Privacidad",
     "accounts": "Necesitas una cuenta para usar la aplicación de escritorio. Inicia sesión en línea una vez por dispositivo. La sesión guardada localmente permite usar la aplicación sin conexión hasta que cierres o elimines esa sesión. El servicio de cuentas guarda tu dirección de correo electrónico, tu nombre visible, los identificadores de los proveedores de inicio de sesión vinculados, las sesiones y las etiquetas de dispositivos, tus preferencias de consentimiento y los registros del servicio necesarios para que funcione tu cuenta. Estos registros son independientes de las estadísticas de uso de la aplicación de escritorio y quedan fuera de su plazo de conservación de 90 días.",
     "reports": "Los informes de diagnóstico son opcionales y pueden incluir datos del software y del dispositivo, la cantidad y las dimensiones de las imágenes, los ajustes de procesamiento, las acciones en la interfaz e información de errores a la que se le han quitado los datos sensibles. Quedan excluidos los píxeles de las imágenes, los archivos de imagen y de proyecto, los nombres y las rutas de archivos y las credenciales de la cuenta. Puedes revisar los informes manuales antes de enviarlos. Tras iniciar sesión en la aplicación de escritorio, el envío automático de informes de error se activa de forma predeterminada, salvo que lo hayas desactivado antes. Puedes cambiarlo en Ajustes avanzados. Los informes pueden enviarse de forma anónima o vinculados a tu cuenta.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "La toma más nítida para cada píxel.",
-    "license": "© 2026 Colaboradores de OpenFocus · La licencia de la aplicación OpenFocus es Apache License 2.0. Los modelos de la serie StackMFF se rigen por las condiciones de sus respectivas versiones. La copia incluida de StackMFF V3 v2.0 sigue bajo la licencia MIT. Las capas de integración y los pesos de los modelos V1/V2 reentrenados están sujetos a StackMFF V3 License 1.0. La redistribución de estos componentes, su incorporación a proyectos que se pongan a disposición fuera de tu organización y su uso comercial requieren autorización previa por escrito del licenciante.",
-    "license_details": "Avisos de terceros y condiciones completas de las licencias",
+    "copyright": "© 2026 Colaboradores de OpenFocus",
+    "app_license": "Licencia de la aplicación (Apache 2.0)",
+    "model_licenses": "Licencias de StackMFF",
     "changelog": "Registro de cambios",
     "terms": "Condiciones del servicio",
     "cite": "Citar"

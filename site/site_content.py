@@ -35,6 +35,7 @@ def load_locale(code: str, language: dict) -> dict:
     account_lang = "zh" if code == "zh" else "en"
     copy.update(code=code, html_lang=language["html"], og_locale=language["og"],
                 path=path, switch_label=language["label"])
+    copy["privacy"]["url"] = f"/{path}privacy/"
     nav = copy["nav"]
     nav.update(github="GitHub", account_url=f"{ACCOUNT}/account?lang={account_lang}")
     copy["cli"].update(install="pip install openfocus", lines=[
@@ -58,7 +59,7 @@ def load_locale(code: str, language: dict) -> dict:
         (nav["contributors"], f"/{path}contributors/"),
         (footer["changelog"], f"{REPO}/blob/main/CHANGELOG.md"),
         (copy["community"]["title"], "#community"),
-        (copy["privacy"]["title"], "#privacy"),
+        (copy["privacy"]["title"], copy["privacy"]["url"]),
         (footer["terms"], f"{ACCOUNT}/terms?lang={account_lang}"),
         (footer["cite"], "https://doi.org/10.5281/zenodo.23050823"),
     ]

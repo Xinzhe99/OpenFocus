@@ -1,5 +1,6 @@
 """Cloudflare Worker contracts and built installer portability."""
 
+from html import escape
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,7 +33,8 @@ def built_site(tmp_path, monkeypatch):
     root = tmp_path / "checkout"
     site = root / "site"
     site.mkdir(parents=True)
-    for name in ("template.html", "contributors_template.html", "contributors.json", "style.css", "app.js", "install.ps1"):
+    for name in ("template.html", *build_site.PAGE_TEMPLATES.values(),
+                 "contributors.json", "style.css", "app.js", "install.ps1"):
         shutil.copyfile(original_root / "site" / name, site / name)
     installer = (original_root / "site" / "install.sh").read_text(encoding="utf-8")
     (site / "install.sh").write_bytes(installer.replace("\n", "\r\n").encode("utf-8"))
@@ -170,22 +172,26 @@ def test_built_contributors_pages_render_external_reporters_without_maintainer(b
 
 
 def test_built_localized_pages_link_equivalent_pages_and_manuals(built_site):
+    from tools import build_site
+
     locales = {
         "en": "en", "zh": "zh-CN", "de": "de", "es": "es", "fr": "fr", "it": "it",
         "ja": "ja", "ko": "ko", "nl": "nl", "pl": "pl", "pt": "pt", "ru": "ru",
     }
     paths = {code: "/" if code == "en" else f"/{code}/" for code in locales}
+    suffixes = ("", "contributors/", "privacy/")
     origin = "https://openfocus.top"
     sitemap = ET.parse(built_site / "sitemap.xml")
     locations = [node.text for node in sitemap.findall(".//{*}loc")]
     assert sorted(locations) == sorted(
-        f"{origin}{path}{suffix}" for path in paths.values() for suffix in ("", "contributors/")
+        f"{origin}{path}{suffix}" for path in paths.values() for suffix in suffixes
     )
 
     headers = (built_site / "_headers").read_text(encoding="utf-8")
     for code, lang in locales.items():
         base = paths[code]
-        for suffix in ("", "contributors/"):
+        policy_path = f"{base}privacy/"
+        for suffix in suffixes:
             route = f"{base}{suffix}"
             page = (built_site / route.lstrip("/") / "index.html").read_text(encoding="utf-8")
             assert f'<html lang="{lang}">' in page
@@ -197,8 +203,24 @@ def test_built_localized_pages_link_equivalent_pages_and_manuals(built_site):
                 assert f'<link rel="alternate" hreflang="{target_lang}" href="{origin}{target_route}">' in page
                 assert f'href="{target_route}?lang={target}" hreflang="{target_lang}"' in page
             assert f'<link rel="alternate" hreflang="x-default" href="{origin}/{suffix}">' in page
-            if suffix and code not in ("en", "zh"):
+            footer = page.partition("<footer>")[2].partition("</footer>")[0]
+            assert f'href="{policy_path}"' in footer
+            assert 'href="https://github.com/Xinzhe99/OpenFocus/blob/main/LICENSE"' in footer
+            assert 'href="https://github.com/Xinzhe99/OpenFocus/blob/main/README.md#license"' in footer
+            if suffix == "contributors/" and code not in ("en", "zh"):
                 assert '<span class="contrib-text" lang="en">' in page
+
+        home = (built_site / base.lstrip("/") / "index.html").read_text(encoding="utf-8")
+        policy = (built_site / policy_path.lstrip("/") / "index.html").read_text(encoding="utf-8")
+        summary = home.partition('<section id="privacy">')[2].partition("</section>")[0]
+        copy = build_site.LOCALES[code]["privacy"]
+        assert escape(copy["summary"]) in summary
+        assert f'<a href="{policy_path}">{escape(copy["policy"])}</a>' in summary
+        assert f'<h1>{escape(copy["policy"])}</h1>' in policy
+        for field in ("accounts", "controls", "reports", "cookies", "providers", "downloads", "usage", "retention"):
+            paragraph = escape(copy[field])
+            assert paragraph in policy
+            assert paragraph not in home
 
         error_page = (built_site / base.lstrip("/") / "404.html").read_text(encoding="utf-8")
         assert f'<html lang="{lang}">' in error_page

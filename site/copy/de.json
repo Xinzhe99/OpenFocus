@@ -164,6 +164,8 @@
     "discord_qr_unavailable": "Der Discord-QR-Code ist vorübergehend nicht verfügbar."
   },
   "privacy": {
+    "policy": "Datenschutzerklärung",
+    "summary": "Nutzungsstatistiken und automatische Fehlerberichte der Desktop-App enthalten keine Bilder oder Projektdateien. Beides lässt sich in den erweiterten Einstellungen abschalten.",
     "title": "Datenschutz",
     "accounts": "Für die Nutzung der Desktop-App ist ein Konto erforderlich. Melde dich auf jedem Gerät einmal online an. Eine lokal gespeicherte Sitzung ermöglicht die Offline-Nutzung, bis du dich abmeldest oder die Sitzung entfernt wird. Der Kontodienst speichert deine E-Mail-Adresse, deinen Anzeigenamen, Kennungen verknüpfter Anmeldeanbieter, Sitzungen und Gerätebezeichnungen, deine Einwilligungsentscheidungen sowie die für den Betrieb deines Kontos erforderlichen Dienstdaten. Diese Daten werden getrennt von der Desktop-Nutzungsstatistik gespeichert. Die 90-tägige Aufbewahrungsfrist für Statistikdaten gilt für sie nicht.",
     "reports": "Optionale Diagnoseberichte können Angaben zu Software und Gerät, Anzahl und Abmessungen der Bilder, Verarbeitungseinstellungen, Aktionen in der Benutzeroberfläche und bereinigte Fehlerinformationen enthalten. Sie enthalten keine Bildpixel, Bild- oder Projektdateien, Dateinamen, Pfade oder Zugangsdaten. Manuelle Berichte kannst du vor dem Versand prüfen. Nach der Anmeldung in der Desktop-App ist die automatische Fehlerberichterstattung standardmäßig aktiv, sofern du sie nicht bereits deaktiviert hast. Du kannst dies in den erweiterten Einstellungen ändern. Berichte können anonym oder mit deinem Konto verknüpft gesendet werden.",
@@ -194,8 +196,9 @@
   },
   "footer": {
     "tagline": "Für jedes Pixel die schärfste Aufnahme.",
-    "license": "© 2026 OpenFocus Contributors · Die OpenFocus-Anwendung steht unter der Apache License 2.0. Für Modelle der StackMFF-Reihe gelten die Bedingungen der jeweiligen Version. Der mitgelieferte Stand von StackMFF V3 v2.0 bleibt MIT-lizenziert. Für die Wrapper und Gewichte der neu trainierten Modelle V1/V2 gilt die StackMFF V3 License 1.0. Für die Weitergabe dieser Komponenten, ihre Einbindung in Projekte, die außerhalb deiner Organisation zugänglich gemacht werden, und ihre kommerzielle Nutzung ist die vorherige schriftliche Genehmigung des Lizenzgebers erforderlich.",
-    "license_details": "Drittanbieterhinweise und vollständige Lizenzbedingungen",
+    "copyright": "© 2026 OpenFocus Contributors",
+    "app_license": "App-Lizenz (Apache 2.0)",
+    "model_licenses": "StackMFF-Lizenzbedingungen",
     "changelog": "Änderungsprotokoll",
     "terms": "Nutzungsbedingungen",
     "cite": "Zitieren"

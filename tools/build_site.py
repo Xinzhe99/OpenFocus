@@ -8,7 +8,7 @@ Zero dependencies beyond Pillow (already a runtime dependency of the app).
 The default origin is https://openfocus.top; set SITE_ORIGIN to override the
 canonical URLs, sitemap, Open Graph tags and installer commands.
 
-The output is plain static files: localized home, contributor and 404 pages,
+The output is plain static files: localized home, contributor, privacy and 404 pages,
 inlined CSS and JavaScript, optimised images, robots.txt, sitemap.xml and
 _headers. See site/README.md for the production deployment configuration.
 """
@@ -34,6 +34,11 @@ sys.path.insert(0, str(SITE))
 from site_content import LOCALES, ORIGIN, RELEASE, REPO, MANUAL  # noqa: E402
 
 BENCH_LINK = f"{REPO}/blob/main/tools/synthetic_benchmark.py"
+PAGE_TEMPLATES = {
+    "": "home_template.html",
+    "contributors/": "contributors_template.html",
+    "privacy/": "privacy_template.html",
+}
 
 
 def flatten(data: dict, prefix: str = "") -> dict:
@@ -162,6 +167,7 @@ def json_ld(locale: dict, canonical: str) -> str:
 
 
 def page_context(locale: dict, canonical: str, suffix: str = "") -> dict:
+    home_anchor = f"/{locale['path']}" if suffix else ""
     ctx = flatten(locale)
     ctx.update(
         {
@@ -174,7 +180,10 @@ def page_context(locale: dict, canonical: str, suffix: str = "") -> dict:
             "manual": MANUAL[locale["code"]],
             "dl_windows": esc(RELEASE["windows_setup"]),
             "dl_macos": esc(RELEASE["macos_dmg"]),
-            "footer_links": render_footer_links(locale, f"/{locale['path']}" if suffix else ""),
+            "home_anchor": home_anchor,
+            "contributors_current": ' aria-current="page"' if suffix == "contributors/" else "",
+            "dl_linux": f"{home_anchor}#download",
+            "footer_links": render_footer_links(locale, home_anchor),
             "lang_menu": render_lang_menu(locale, suffix),
         }
     )
@@ -192,7 +201,6 @@ def context_for(locale: dict) -> dict:
             "cli_link": MANUAL[locale["code"]],
             "hero.title": esc_inline(locale["hero"]["title"]),
             "cli.note": esc_inline(locale["cli"]["note"]),
-            "dl_linux": "#download",
             "chips": render_chips(locale["hero"]["chips"]),
             "features": render_features(locale["why"]["features"]),
             "workflow_bullets": render_bullets(locale["workflow"]["bullets"]),
@@ -224,6 +232,10 @@ def render(template: str, ctx: dict, page: str) -> str:
     if missing:
         raise KeyError(f"{page}: unresolved placeholders: {', '.join(sorted(missing))}")
     return out
+
+
+def render_page(layout: str, main: str, ctx: dict, page: str) -> str:
+    return render(layout, {**ctx, "main": render(main, ctx, page)}, page)
 
 
 def cover(image: Image.Image, width: int, height: int) -> Image.Image:
@@ -392,27 +404,32 @@ def render_contributor_rows(contributors: list[dict], locale: dict) -> str:
     return "".join(rows)
 
 
-def contributors_json_ld(locale: dict, canonical: str) -> str:
-    page = locale["contributors_page"]
+def subpage_context(locale: dict, suffix: str, title: str, desc: str) -> dict:
+    canonical = f"{ORIGIN}/{locale['path']}{suffix}"
     data = {
         "@context": "https://schema.org",
         "@type": "WebPage",
-        "name": page["title"],
-        "description": page["desc"],
+        "name": title,
+        "description": desc,
         "url": canonical,
         "inLanguage": locale["html_lang"],
         "isPartOf": {"@type": "WebSite", "name": "OpenFocus", "url": f"{ORIGIN}/"},
     }
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    ctx = page_context(locale, canonical, suffix)
+    ctx.update(
+        title=esc(title),
+        desc=esc(desc),
+        jsonld=json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c"),
+    )
+    return ctx
 
 
 def contributors_context_for(locale: dict, contributors: list[dict]) -> dict:
-    canonical = f"{ORIGIN}/{locale['path']}contributors/"
-    ctx = page_context(locale, canonical, "contributors/")
+    copy = locale["contributors_page"]
+    ctx = subpage_context(locale, "contributors/", copy["title"], copy["desc"])
     total_changes = sum(len(person["contributions"]) for person in contributors)
     ctx.update(
         {
-            "jsonld": contributors_json_ld(locale, canonical),
             "contributors_stats": esc(
                 locale["contributors_page"]["stats_fmt"].format(
                     people=len(contributors),
@@ -428,28 +445,33 @@ def contributors_context_for(locale: dict, contributors: list[dict]) -> dict:
 def main() -> int:
     shutil.rmtree(DIST, ignore_errors=True)
     ASSETS.mkdir(parents=True, exist_ok=True)
-    template = (SITE / "template.html").read_text(encoding="utf-8")
-    contributors_template = (SITE / "contributors_template.html").read_text(encoding="utf-8")
+    layout = (SITE / "template.html").read_text(encoding="utf-8")
+    templates = {
+        suffix: (SITE / name).read_text(encoding="utf-8")
+        for suffix, name in PAGE_TEMPLATES.items()
+    }
     contributors = load_contributors()
 
     pages = []
     for code, locale in LOCALES.items():
-        ctx = context_for(locale)
-        page = render(template, ctx, code)
-        target = DIST / locale["path"] / "index.html"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(page, encoding="utf-8", newline="\n")
-        pages.append((target, len(page.encode("utf-8"))))
-        (target.parent / "404.html").write_text(
-            not_found(locale, ctx["css"]), encoding="utf-8", newline="\n",
-        )
+        privacy = locale["privacy"]
+        contexts = {
+            "": context_for(locale),
+            "contributors/": contributors_context_for(locale, contributors),
+            "privacy/": subpage_context(
+                locale, "privacy/", f"{privacy['policy']} — OpenFocus", privacy["summary"],
+            ),
+        }
+        for suffix, ctx in contexts.items():
+            page = render_page(layout, templates[suffix], ctx, f"{code}/{suffix}")
+            target = DIST / locale["path"] / suffix / "index.html"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(page, encoding="utf-8", newline="\n")
+            pages.append((target, len(page.encode("utf-8"))))
 
-        c_ctx = contributors_context_for(locale, contributors)
-        c_page = render(contributors_template, c_ctx, f"{code}-contributors")
-        c_target = DIST / locale["path"] / "contributors" / "index.html"
-        c_target.parent.mkdir(parents=True, exist_ok=True)
-        c_target.write_text(c_page, encoding="utf-8", newline="\n")
-        pages.append((c_target, len(c_page.encode("utf-8"))))
+        (DIST / locale["path"] / "404.html").write_text(
+            not_found(locale, contexts[""]["css"]), encoding="utf-8", newline="\n",
+        )
 
     assets = build_assets()
 
@@ -464,7 +486,7 @@ def main() -> int:
     sitemap_entries = [
         f"{ORIGIN}/{locale['path']}{suffix}"
         for locale in LOCALES.values()
-        for suffix in ("", "contributors/")
+        for suffix in PAGE_TEMPLATES
     ]
     urls = "\n".join(
         f"  <url><loc>{esc(loc)}</loc>"
@@ -483,7 +505,7 @@ def main() -> int:
         + ("  Vary: Accept-Language, Cookie\n" if code == "en" and suffix != "404.html" else "")
         + "\n"
         for code, locale in LOCALES.items()
-        for suffix in ("", "contributors/", "404.html")
+        for suffix in (*PAGE_TEMPLATES, "404.html")
     )
     (DIST / "_headers").write_text(
         "/*\n"

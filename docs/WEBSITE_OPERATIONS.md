@@ -53,7 +53,7 @@ personal information.
 flowchart LR
   U[Browser] -->|DNS: openfocus.top| CF[Cloudflare edge]
   CF --> W[Worker: run_worker_first<br/>every request]
-  W -->|"Home or contributors page"| L[Language check]
+  W -->|"Home, contributors or privacy"| L[Language check]
   L -->|Selected URL differs| Z[302 to selected language]
   L -->|Selected URL matches| A[Static assets: site/dist]
   W -->|Other static path| A
@@ -79,10 +79,10 @@ APIs, download routes, the community QR paths and `www` canonicalisation.
 Other requests go to the static binding. Every page and asset request counts
 as a Worker invocation.
 
-- Home and contributor routes accept a valid `?lang=<code>` from
-  `site/languages.json`. Otherwise an explicit locale path such as `/ja/` or
-  `/ja/contributors/` sets the language for that request. At `/` and
-  `/contributors/`, the Worker uses the `lang` cookie, then the highest-weight
+- Home, contributor and privacy routes accept a valid `?lang=<code>` from
+  `site/languages.json`. An explicit locale path such as `/ja/privacy/` sets
+  the language when there is no valid query choice. At `/`, `/contributors/`
+  and `/privacy/`, the Worker uses the `lang` cookie, then the highest-weight
   supported `Accept-Language` entry, then English. Redirects preserve the query
   string. Negotiated responses carry `Vary: Accept-Language, Cookie` and
   `Cache-Control: no-store`. An explicit query selection sets a one-year,
@@ -143,8 +143,8 @@ The Worker can count download starts and receive desktop activity
 reports using a D1 binding named `ANALYTICS`. Without the
 binding downloads continue normally and the usage API returns `503`. Before
 enabling analytics, deploy the site with the binding absent and verify the
-privacy sections at `/#privacy` and `/zh/#privacy`. Then provision the database
-and bearer secret:
+policies at `/privacy/` and `/zh/privacy/`. Then provision the database and
+bearer secret.
 
 ```bash
 npx wrangler d1 create openfocus-analytics
@@ -246,8 +246,10 @@ use `https://openfocus.top/zh/#<section>`. Shared section anchors are
 `features`, `workflow`, `benchmark`, `cli`, `download` and `privacy`.
 
 The footer links to the account service's `/terms?lang=en` or `?lang=zh`.
-Its consent/login pages link back to the public privacy section. Keep the
-privacy copy in every language aligned with the account implementation.
+Its consent and login pages link to the homepage summary at `#privacy`.
+The summary and footer link to the full policy under the current locale's
+`privacy/` path. Keep the policy in every language aligned with the account
+implementation.
 Account records, cookies and hosting providers are separate from the optional
 statistics database. The 90-day statistics retention period does not apply to
 account records. Account deletion clears contact details, sign-in identities
@@ -259,9 +261,12 @@ When integrating changes, run `node --test tests/site_worker.test.mjs` and
 for every locale. Use a preview environment for these checks.
 
 - `/?lang=en#privacy` with a Chinese browser preference and a `lang=zh`
-  cookie: English privacy, an English account link and English terms link.
+  cookie opens the English summary. Follow its policy link to `/privacy/`.
+  Check the English account and terms links there.
 - `/?lang=zh&from=account#privacy` with `lang=en`: redirect to
   `/zh/?lang=zh&from=account#privacy`, retaining the section and query.
+- Follow the link from `/zh/#privacy` to `/zh/privacy/`. Switch languages
+  and confirm the language menu stays within the privacy pages.
 - `/zh/?lang=en#features`: redirect to `/?lang=en#features`.
 - From `/de/#workflow`, switch to Japanese and confirm that `/ja/?lang=ja#workflow`
   opens with the workflow section selected. Check the menu on narrow screens
@@ -314,8 +319,8 @@ production or account-free deploy path for this configuration.
 The build script:
 
 - inlines `site/style.css` and `site/app.js` into each page;
-- renders localized home and contributor templates using `site/languages.json`
-  and the matching packs under `site/copy/`.
+- renders localized home, contributor and privacy content within the shared
+  layout using `site/languages.json` and the packs under `site/copy/`.
 - copies and optimises images from `assets/` (WebP, icons, OG image);
 - copies `site/install.sh` and `site/install.ps1` to `dist/`;
 - writes `robots.txt`, `sitemap.xml`, `_headers` and localized `404.html` pages.
@@ -330,8 +335,8 @@ templates resolve `{{dotted.key}}` placeholders and fail the build if a
 referenced key is missing.
 
 - English uses `/`, and other languages use `/<code>/`. Each has a
-  `contributors/` page. The registry generates routes, `hreflang` links and
-  sitemap entries for both page types.
+  `contributors/` and a `privacy/` page. The registry generates routes,
+  `hreflang` links and sitemap entries for all three page types.
 - Add new languages to `site/languages.json`, provide the complete copy pack,
   and add the matching `docs/USER_MANUAL_<CODE>.md`. Account and terms links
   use the account service's supported languages.
