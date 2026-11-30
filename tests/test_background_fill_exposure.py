@@ -51,29 +51,38 @@ def test_range_reports_each_completed_frame_and_preserves_warp_fill():
     assert fractions == [1 / 3, 2 / 3, 1.0]
 
 
-@pytest.mark.parametrize("height,width", [(128, 204), (77, 105), (80, 69), (77, 128)])
+@pytest.mark.parametrize("height,width,expect_native", [
+    (128, 204, True), (77, 105, False), (80, 69, False), (77, 128, False),
+])
 @pytest.mark.parametrize("masked", [True, False])
-def test_recorded_range_area_matches_opencv(monkeypatch, height, width, masked):
+def test_recorded_range_area_matches_opencv(monkeypatch, height, width, expect_native, masked):
     from core import _native, background_fill as bf
 
-    module = _native.load_native()
-    kernel = getattr(module, "background_area4", None)
-    if kernel is None:
-        pytest.skip("requires the native background area kernel")
+    called = []
+    if expect_native:
+        module = _native.load_native()
+        kernel = getattr(module, "background_area4", None)
+        if kernel is None:
+            pytest.skip("requires the native background area kernel")
+
+        def observe(*args):
+            called.append(1)
+            kernel(*args)
+
+        monkeypatch.setattr(module, "background_area4", observe)
+    else:
+        def unexpected_native_load():
+            pytest.fail("fractional area reduction must use OpenCV")
+
+        monkeypatch.setattr(_native, "load_native", unexpected_native_load)
     rng = np.random.default_rng(958)
     frame = rng.integers(0, 65536, (height, width, 3), dtype=np.uint16)
     mask = rng.random((height, width)) > 0.18 if masked else None
     gains = np.array([0.8927963, 1.0018321, 1.2472357], dtype=np.float32)
     size = (width // 4, height // 4)
-    called = []
 
-    def observe(*args):
-        called.append(1)
-        kernel(*args)
-
-    monkeypatch.setattr(module, "background_area4", observe)
     small, coverage = bf._range_area(frame, mask, size, gains, threads=2)
-    assert called == [1]
+    assert called == ([1] if expect_native else [])
     matched = _apply_match_gains(frame, gains)
     if masked:
         expected_mask = cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_AREA)
@@ -82,7 +91,7 @@ def test_recorded_range_area_matches_opencv(monkeypatch, height, width, masked):
     else:
         assert coverage is None
     expected = cv2.resize(matched, size, interpolation=cv2.INTER_AREA)
-    np.testing.assert_allclose(small, expected, atol=1e-3, rtol=0)
+    np.testing.assert_allclose(small, expected, atol=1e-3 if expect_native else 0, rtol=0)
 
 
 @pytest.mark.parametrize("module", [None, object()])

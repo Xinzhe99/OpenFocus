@@ -773,8 +773,12 @@ def test_gfg_depth_uses_fusions_dominant_channel_with_mixed_bit_depth():
 
 
 def test_gfg_depth_reuses_fusions_downsampled_focus_decision(monkeypatch):
+    from core import resource_policy
     from fusion_methods import gfg_fgf
 
+    snapshot = resource_policy.ResourceSnapshot(available_ram=4 * 1024 ** 3, total_ram=8 * 1024 ** 3)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'cpu_capacity', lambda snapshot, preference: 2)
     kernels = gfg_fgf._load_kernels()
     if kernels is None:
         pytest.skip('GFG fused kernels unavailable')

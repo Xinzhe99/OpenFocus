@@ -651,6 +651,7 @@ def test_roi_startup_rejects_stale_results(qapp, monkeypatch, changed):
         auto_defect_repair=False,
         reg_downscale_width=1024, thread_count=1, resource_preference='balanced',
         result_slider=QSlider(), result_control_bar=QWidget(),
+        btn_fusion_mask=QPushButton(checkable=True),
         btn_preview_roi=QPushButton(), label_manager=SimpleNamespace(
             frame_ids=lambda target: ['first', 'second']))
     from controllers.render_manager import RenderManager

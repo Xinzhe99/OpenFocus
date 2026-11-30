@@ -528,6 +528,11 @@ def test_pair_preparation_carries_the_warp_accelerator_to_its_workers():
 
 def test_ecc_estimation_accelerates_the_frames_an_earlier_stage_warped_lazily(tmp_path, monkeypatch):
     import threading
+    from core import resource_policy
+
+    snapshot = resource_policy.ResourceSnapshot(available_ram=4 * 1024 ** 3, total_ram=8 * 1024 ** 3)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'cpu_capacity', lambda snapshot, preference: 2)
     stack = _stack(tmp_path)
     first = tifffile.imread(os.path.join(stack, '01.tif'))
     move = cv2.getRotationMatrix2D((160, 120), -0.3, 0.998)

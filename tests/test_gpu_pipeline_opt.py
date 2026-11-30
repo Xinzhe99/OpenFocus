@@ -360,12 +360,25 @@ def test_preflight_8k_300_frames_no_false_ram_warning(monkeypatch):
     assert est_300.fusion_ram == est_10.fusion_ram
     assert est_300.registration_ram < GiB
 
+    for width in (1024, 7680):
+        ecc, homography, both = (
+            estimate_render_memory([frame_8k] * 300, 'openfocus_b', {}, register=True,
+                                   alignment=alignment, downscale_width=width)
+            for alignment in ('ecc', 'homography', 'both')
+        )
+        assert both.registration_ram == max(ecc.registration_ram, homography.registration_ram)
+        if width == 1024:
+            assert ecc.registration_ram == est_300.registration_ram
+        else:
+            assert both.ram_short
+            assert both.registration_ram == ecc.registration_ram > 4 * GiB
+
     for algo in ('openfocus_a', 'openfocus_c'):
         est_algo = estimate_render_memory([frame_8k] * 300, algo, {}, register=True, alignment='openfocus')
         assert not est_algo.ram_short
 
 
-@pytest.mark.parametrize('alignment', ['ecc', 'openfocus'])
+@pytest.mark.parametrize('alignment', ['ecc', 'both', 'openfocus'])
 def test_preflight_uses_imported_jpeg_metadata(monkeypatch, tmp_path, alignment):
     from PIL import Image
 

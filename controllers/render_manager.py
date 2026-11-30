@@ -715,6 +715,7 @@ class RenderManager:
             return estimate_render_memory(
                 frames, method, parameters, preview=self._preview_mode, roi=roi, register=register,
                 alignment=alignment,
+                downscale_width=getattr(window, 'reg_downscale_width', None),
                 use_gpu=getattr(window, 'use_gpu', True),
                 tile_enabled=getattr(window, 'tile_enabled', None),
                 tile_block=getattr(window, 'tile_block_size', None),

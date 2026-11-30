@@ -185,7 +185,7 @@ def test_ai_tile_progress_never_skips_ahead(monkeypatch):
 
 @pytest.mark.parametrize('shape', [(1, 1), (63, 65), (64, 64), (65, 67)])
 @pytest.mark.parametrize('grayscale', [False, True])
-def test_gray_staging_matches_single_replicate_padding(shape, grayscale):
+def test_gray_staging_matches_attention_padding(shape, grayscale):
     from fusion_methods import stackmffv3 as ai
     import cv2
     from utils.image_utils import normalize_fuse_input
@@ -200,8 +200,9 @@ def test_gray_staging_matches_single_replicate_padding(shape, grayscale):
         (frame if grayscale else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)) / np.float32(255)
         for frame in normalized
     ])[None]
-    expected = np.pad(expected, ((0, 0), (0, 0), (0, (-h) % 64),
-                                 (0, (-w) % 64)), mode='edge')
+    ph, pw = (-h) % 64, (-w) % 64
+    mode = 'reflect' if ph < h and pw < w else 'edge'
+    expected = np.pad(expected, ((0, 0), (0, 0), (0, ph), (0, pw)), mode=mode)
     actual = ai._stage_gray(frames, None)
     np.testing.assert_array_equal(actual, expected)
 

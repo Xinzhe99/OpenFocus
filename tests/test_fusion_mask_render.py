@@ -137,6 +137,8 @@ def test_desktop_mask_paint_undo_and_reopen_project(qapp, tmp_path, monkeypatch)
         QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=a)
         first = window.fusion_masks[0]
         window.stack_slider.setValue(1)
+        assert wait_until(lambda: window.current_display_index == 1
+                          and not canvas.visible_image_rect().isEmpty())
         assert 1 not in window.fusion_masks
         rect = canvas.visible_image_rect()
         b = rect.topLeft() + QPoint(rect.width() * 2 // 3, rect.height() * 2 // 3)
