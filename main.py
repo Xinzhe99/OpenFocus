@@ -502,8 +502,11 @@ def _apply_application_appearance(theme, points):
     set_current_theme(theme, font_size=points)
     app = QApplication.instance()
     if app is not None:
-        if app.styleSheet():
-            app.setStyleSheet("")
+        # Replace the sheet in place. Clearing it first destroyed and rebuilt
+        # Qt's style sheet style and its object caches for every new window;
+        # a later style sheet change then repolished an object that was
+        # already gone and crashed. With a sheet active, app.style() is a
+        # QStyleSheetStyle whose standardPalette() is the base style's.
         app.setPalette(app.style().standardPalette())
         font = QFont()
         font.setFamilies(list(get_ui_font_families()))
