@@ -1,5 +1,7 @@
-"""Plain uncompressed TIFF pages read as stored samples match the libtiff decode."""
+"""TIFF page reads: stored samples, strip layouts and the parallel strip decoder."""
 import struct
+import threading
+import time
 
 import cv2
 import numpy as np
@@ -8,6 +10,7 @@ import tifffile
 
 from core import image_loader
 from core.image_loader import decode_tiff_page
+from core.source_frames import frame_resolution_bytes, scan_source
 
 
 def _samples(shape, dtype, seed):
@@ -234,6 +237,138 @@ def test_parallel_strip_decode_reads_the_stored_byte_order(tmp_path):
     with tifffile.TiffFile(path) as tif:
         page = tif.pages[0]
         np.testing.assert_array_equal(image_loader._decode_strips_parallel(page, 4), page.asarray())
+
+
+def test_contiguous_strip_runs_follow_strip_order_and_the_size_limit():
+    class Handle:
+        size = 1000
+
+    offsets, counts = [10, 20, 45, 75], [10, 25, 30, 5]
+    assert image_loader._contiguous_strip_runs(Handle, offsets, counts, 64) == [
+        (0, 3, 10, 65), (3, 4, 75, 5)]
+    assert image_loader._contiguous_strip_runs(Handle, offsets, counts, 1 << 20) == [(0, 4, 10, 70)]
+    assert image_loader._contiguous_strip_runs(
+        Handle, np.array(offsets), np.array(counts), 64) == [(0, 3, 10, 65), (3, 4, 75, 5)]
+    # Stored out of strip order, overlapping the previous strip, or past the
+    # end of the file keep tifffile's reader.
+    assert image_loader._contiguous_strip_runs(Handle, [10, 40, 20, 75], counts, 64) is None
+    assert image_loader._contiguous_strip_runs(Handle, [10, 15, 45, 75], counts, 64) is None
+    assert image_loader._contiguous_strip_runs(Handle, [10, 20, 45, 996], counts, 64) is None
+
+
+def test_parallel_strip_decode_keeps_each_seek_with_its_read(tmp_path):
+    # tifffile leaves its file handle unlocked. A worker reading its own run
+    # of strips must not interleave another worker's seek and read.
+    rgb = _samples((1101, 1003, 3), np.uint16, 13)
+    path = tmp_path / 'many-strips.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+
+    class GuardedFile:
+        def __init__(self, stream):
+            self._stream = stream
+            self._local = threading.local()
+            self.interleaved = 0
+
+        def seek(self, *args):
+            result = self._stream.seek(*args)
+            self._local.position = self._stream.tell()
+            time.sleep(0.001)  # Another worker gets in unless the pair is exclusive.
+            return result
+
+        def read(self, size=-1):
+            if getattr(self._local, 'position', None) != self._stream.tell():
+                self.interleaved += 1
+            return self._stream.read(size)
+
+        def __getattr__(self, name):
+            return getattr(self._stream, name)
+
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        expected = page.asarray()
+        handle = page.parent.filehandle
+        guarded = GuardedFile(handle._fh)
+        handle._fh = guarded
+        actual = image_loader._decode_strips_parallel(page, 8)
+    assert actual is not None
+    np.testing.assert_array_equal(actual, expected)
+    assert guarded.interleaved == 0
+
+
+def test_parallel_strip_decode_keeps_strips_stored_out_of_strip_order(tmp_path):
+    # tifffile's reader returns segments in file order beside their strip
+    # indices. A page whose strips are stored in reverse keeps its rows.
+    rgb = _samples((1101, 1003, 3), np.uint16, 17)
+    path = tmp_path / 'reverse-strips.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+    data = bytearray(path.read_bytes())
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        offsets = [int(offset) for offset in page.dataoffsets]
+        counts = [int(count) for count in page.databytecounts]
+        tag = page.tags[273]
+    width = {3: 2, 4: 4, 16: 8}[tag.dtype]
+    assert tag.count == len(offsets) and tag.count * width > 4
+    strips = [bytes(data[offset:offset + count]) for offset, count in zip(offsets, counts)]
+    position, stored = min(offsets), [0] * len(strips)
+    for index in reversed(range(len(strips))):
+        data[position:position + len(strips[index])] = strips[index]
+        stored[index] = position
+        position += len(strips[index])
+    at = tag.valueoffset
+    for offset in stored:
+        data[at:at + width] = offset.to_bytes(width, 'little')
+        at += width
+    path.write_bytes(data)
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        assert page.dataoffsets[0] > page.dataoffsets[1]
+        np.testing.assert_array_equal(page.asarray(), rgb)
+        np.testing.assert_array_equal(image_loader._decode_strips_parallel(page, 4), rgb)
+    np.testing.assert_array_equal(decode_tiff_page(str(path), maxworkers=4), rgb[..., ::-1])
+
+
+def test_strip_page_decode_bound_follows_the_header(tmp_path):
+    rgb = _samples((1101, 1003, 3), np.uint16, 14)
+    path = tmp_path / 'strip-bound.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        compressed = sum(int(count) for count in page.databytecounts)
+        assert image_loader.strip_tiff_page_bytes(page, tif.filehandle.size) == compressed
+    frame, = scan_source(path)
+    bound = 2 * frame.nbytes + compressed + image_loader.TIFF_STRIP_DECODE_MARGIN_BYTES
+    assert bound < 2 * frame.nbytes + path.stat().st_size * 3
+    # Preflight estimates from the descriptor alone.
+    path.rename(tmp_path / 'moved.tif')
+    assert frame_resolution_bytes(frame) == bound
+    assert frame_resolution_bytes(frame, metadata_only=True) == bound
+
+
+@pytest.mark.parametrize('options', [
+    {'tile': (64, 64)}, {'extratags': [(274, 'H', 1, 2, False)]},
+])
+def test_strip_page_decode_bound_stays_generic_without_the_parallel_decoder(tmp_path, options):
+    rgb = _samples((1101, 1003, 3), np.uint16, 15)
+    path = tmp_path / 'other-layout.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1,
+                     **options)
+    with tifffile.TiffFile(path) as tif:
+        assert image_loader.strip_tiff_page_bytes(tif.pages[0], tif.filehandle.size) == 0
+    frame, = scan_source(path)
+    assert frame._tiff_strip_bytes == 0
+    assert frame_resolution_bytes(frame) == (
+        1101 * 1003 * 3 * 2 * 4 + frame.nbytes + path.stat().st_size * 2)
+
+
+def test_reduced_source_keeps_the_generic_decode_bound(tmp_path):
+    rgb = _samples((1101, 1003, 3), np.uint16, 16)
+    path = tmp_path / 'half.tif'
+    tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
+    frame, = scan_source(path, scale=0.5)
+    assert frame._tiff_strip_bytes == 0
+    assert frame_resolution_bytes(frame) == (
+        1101 * 1003 * 3 * 2 * 4 + frame.nbytes + path.stat().st_size * 2)
 
 
 def test_many_strip_lzw_page_decodes_in_parallel_without_libtiff(tmp_path, libtiff_decodes):

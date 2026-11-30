@@ -415,8 +415,9 @@ def _decode_strips_parallel(page, maxworkers):
 
     tifffile schedules every strip as one pool task, which costs more than a
     short strip decodes. Fewer tasks that each own a run of strips keep the
-    imagecodecs decoders busy instead. Returns None for anything this does not
-    cover, leaving the page to tifffile.
+    imagecodecs decoders busy instead. Strips stored back to back, the layout
+    libtiff and tifffile write, are read one run at a time inside those tasks.
+    Returns None for anything this does not cover, leaving the page to tifffile.
     """
     try:
         return _decode_strip_runs(page, maxworkers)
@@ -426,7 +427,33 @@ def _decode_strips_parallel(page, maxworkers):
         return None
 
 
+def _contiguous_strip_runs(handle, offsets, counts, limit):
+    """Group strips stored back to back in strip order into runs of at most
+    ``limit`` bytes, as ``(first, last, offset, bytecount)``. None when the
+    strips are not stored that way or lie outside the file.
+    """
+    if hasattr(offsets, 'tolist'):
+        offsets, counts = offsets.tolist(), counts.tolist()
+    size = handle.size
+    runs = []
+    first = start = end = 0
+    for index, offset in enumerate(offsets):
+        count = counts[index]
+        if offset <= 0 or count <= 0 or offset + count > size or (index and offset != end):
+            return None
+        if not index:
+            start = offset
+        end = offset + count
+        if end - start >= limit:
+            runs.append((first, index + 1, start, end - start))
+            first, start = index + 1, end
+    if first < len(offsets):
+        runs.append((first, len(offsets), start, end - start))
+    return runs
+
+
 def _decode_strip_runs(page, maxworkers):
+    import threading
     from concurrent.futures import ThreadPoolExecutor
     import tifffile
 
@@ -446,33 +473,116 @@ def _decode_strip_runs(page, maxworkers):
     if workers < 2:
         return None
     handle = page.parent.filehandle
-    segments = [data for data, _ in handle.read_segments(
-        page.dataoffsets, page.databytecounts, lock=handle.lock, flat=True)]
+    counts = page.databytecounts
     image = np.empty((rows, width, samples), dtype)
     stored = dtype.newbyteorder(page.parent.byteorder)
     itemsize = dtype.itemsize
 
-    def decode(first, last):
-        top = first * per_strip
-        block = image[top:min(rows, last * per_strip)]
+    # A page in the host's byte order decodes straight into its rows.
+    direct = stored == dtype
+
+    def decode(block, first, last, segments):
         flat = block.reshape(-1)
+        if direct:
+            target = flat.view(np.uint8)
+            position = 0
         for index in range(first, last):
             count = min(per_strip, rows - index * per_strip) * width * samples
-            decoded = np.frombuffer(decompress(segments[index], out=count * itemsize), stored)
-            if decoded.size < count:
+            if direct:
+                target_row = target[position * itemsize:(position + count) * itemsize]
+                decoded = decompress(segments[index - first], out=target_row)
+                short = decoded.size < count * itemsize
+                position += count
+            else:
+                decoded = np.frombuffer(decompress(segments[index - first], out=count * itemsize), stored)
+                short = decoded.size < count
+            if short:
                 raise ValueError(f'strip {index} is shorter than its rows')
-            flat[:count] = decoded[:count]
-            flat = flat[count:]
+            if not direct:
+                flat[:count] = decoded[:count]
+                flat = flat[count:]
         if unpredict is not None:
             # Horizontal differencing is independent per row, so one run of
             # strips is undone exactly as each strip would be on its own.
             unpredict(block, axis=-2, out=block)
 
-    step = -(-strips // workers)
-    starts = range(0, strips, step)
+    runs = _contiguous_strip_runs(
+        handle, page.dataoffsets, counts,
+        max(1 << 18, -(-int(sum(counts)) // (workers * 4))))
+    # tifffile leaves its file handle unlocked. One reader at a time keeps
+    # every seek and read pair together while the other workers decode.
+    read_lock = threading.Lock()
     with ThreadPoolExecutor(workers) as pool:
-        list(pool.map(decode, starts, (min(start + step, strips) for start in starts)))
+        if runs:
+            def decode_run(run):
+                first, last, offset, bytecount = run
+                with read_lock:
+                    handle.seek(offset)
+                    data = handle.read(bytecount)
+                if len(data) != bytecount:
+                    raise ValueError(f'{bytecount - len(data)} bytes of TIFF strips are missing')
+                view = memoryview(data)
+                segments, position = [], 0
+                for index in range(first, last):
+                    start, position = position, position + int(counts[index])
+                    segments.append(view[start:position])
+                decode(image[first * per_strip:min(rows, last * per_strip)], first, last, segments)
+
+            list(pool.map(decode_run, runs))
+        else:
+            # Strips stored in another order keep tifffile's reader, which
+            # returns each segment in file order beside its strip index.
+            stored_segments = [None] * strips
+            for data, index in handle.read_segments(
+                    page.dataoffsets, counts, lock=handle.lock, flat=True):
+                stored_segments[index] = data
+            step = -(-strips // workers)
+            list(pool.map(
+                lambda start: decode(image[start * per_strip:min(rows, (start + step) * per_strip)],
+                                     start, min(start + step, strips),
+                                     stored_segments[start:start + step]),
+                range(0, strips, step)))
     return image.reshape(rows, width) if samples == 1 else image
+
+
+def _parallel_strip_page(page, size):
+    """Whether a page's complete lossless gray or RGB strips decode in parallel.
+
+    ``size`` is the size of the file; every strip must lie inside it.
+    """
+    photometric = int(page.photometric)
+    rows, width = page.imagelength, page.imagewidth
+    offsets, counts = page.dataoffsets, page.databytecounts
+    if (page.is_tiled or int(page.compression) not in (5, 8, 32946, 32773)
+            or int(page.planarconfig) != 1 or int(page.fillorder) != 1
+            or photometric not in (1, 2) or page.samplesperpixel != (3 if photometric == 2 else 1)
+            or page.extrasamples
+            or page.dtype not in (np.uint8, np.uint16) or page.bitspersample != page.dtype.itemsize * 8
+            or rows * width < 1_000_000 or not _within_opencv_decode_limits(width, rows)
+            or page.rowsperstrip < 1):
+        return False
+    strips = (rows + page.rowsperstrip - 1) // page.rowsperstrip
+    return not (strips < 4 or len(offsets) != strips or len(counts) != strips or any(
+        offset <= 0 or count <= 0 or offset + count > size for offset, count in zip(offsets, counts)))
+
+
+# Slack for the band of decoded rows exchanged at once when stored RGB
+# becomes BGR.
+TIFF_STRIP_DECODE_MARGIN_BYTES = 8 * 1024 ** 2
+
+
+def strip_tiff_page_bytes(page, size):
+    """Compressed bytes of a page the parallel strip decoder reads, else 0.
+
+    Such a page resolves within twice its decoded size plus these bytes: the
+    page, the strips in flight and the compressed runs being read. The decoder
+    must return the page as stored, so its orientation is unchanged.
+    """
+    orientation = page.tags.get('Orientation')
+    if ((orientation is not None and int(orientation.value) != 1)
+            or not _parallel_strip_page(page, size)):
+        return 0
+    return int(sum(page.databytecounts))
 
 
 def _decode_compressed_tiff_page(tif, page, maxworkers):
@@ -480,19 +590,7 @@ def _decode_compressed_tiff_page(tif, page, maxworkers):
     photometric = int(page.photometric)
     channels = 3 if photometric == 2 else 1
     rows, width = page.imagelength, page.imagewidth
-    offsets, counts = page.dataoffsets, page.databytecounts
-    if (page.is_tiled or int(page.compression) not in (5, 8, 32946, 32773)
-            or int(page.planarconfig) != 1 or int(page.fillorder) != 1
-            or photometric not in (1, 2) or page.samplesperpixel != channels or page.extrasamples
-            or page.dtype not in (np.uint8, np.uint16) or page.bitspersample != page.dtype.itemsize * 8
-            or rows * width < 1_000_000 or not _within_opencv_decode_limits(width, rows)
-            or page.rowsperstrip < 1):
-        return None
-    strips = (rows + page.rowsperstrip - 1) // page.rowsperstrip
-    size = tif.filehandle.size
-    if strips < 4 or len(offsets) != strips or len(counts) != strips or any(
-            offset <= 0 or count <= 0 or offset + count > size
-            for offset, count in zip(offsets, counts)):
+    if not _parallel_strip_page(page, tif.filehandle.size):
         return None
 
     if maxworkers is None:

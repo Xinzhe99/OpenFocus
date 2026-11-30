@@ -193,6 +193,56 @@ def test_failed_device_check_disables_the_scope_and_reports_the_cpu_warp(monkeyp
     assert backend._buffers is None
 
 
+def test_warm_programs_build_both_entries_and_leave_a_failed_check_to_the_first_warp(monkeypatch):
+    monkeypatch.setattr(cv2.ipp, 'useIPP_NotExact', lambda: False)
+
+    def admitted(self):
+        self._round_mode = lambda: 0
+        return True
+
+    built = []
+    monkeypatch.setattr(gpu.ExactPerspectiveGpu, '_initialize', admitted)
+    monkeypatch.setattr(gpu, '_verified_program',
+                        lambda cl, device, *, inverse_map=False: built.append(inverse_map))
+    assert gpu.warm_programs() is True
+    assert built == [False, True]
+
+    def failed(cl, device, *, inverse_map=False):
+        raise RuntimeError('self-check differed')
+
+    monkeypatch.setattr(gpu, '_verified_program', failed)
+    assert gpu.warm_programs() is False
+    monkeypatch.setattr(gpu.ExactPerspectiveGpu, '_initialize', lambda self: False)
+    monkeypatch.setattr(gpu, '_verified_program',
+                        lambda *args, **kwargs: pytest.fail('unexpected program build'))
+    assert gpu.warm_programs() is False
+
+
+@pytest.mark.parametrize('failure', [None, RuntimeError('compiler unavailable')])
+def test_fusion_warm_programs_build_every_program_or_reports_the_failure(monkeypatch, failure):
+    from fusion_methods import _openfocus_gpu
+
+    device, order = object(), []
+    monkeypatch.setattr(_openfocus_gpu, '_device', lambda cl: device)
+
+    def merge(cl, selected):
+        order.append('merge')
+        if failure is not None:
+            raise failure
+        return object(),
+
+    monkeypatch.setattr(_openfocus_gpu, '_get_or_build_merge_program', merge)
+    monkeypatch.setattr(_openfocus_gpu, '_get_or_build_depth_program',
+                        lambda cl, selected, context: order.append('depth'))
+    monkeypatch.setattr(gpu, 'warm_programs', lambda: order.append('warp') or True)
+    assert _openfocus_gpu.warm_programs() is (failure is None)
+    assert order == (['merge', 'depth', 'warp'] if failure is None else ['merge'])
+    monkeypatch.setattr(_openfocus_gpu, '_device', lambda cl: None)
+    monkeypatch.setattr(_openfocus_gpu, '_get_or_build_merge_program',
+                        lambda *args: pytest.fail('unexpected program build'))
+    assert _openfocus_gpu.warm_programs() is False
+
+
 def test_declined_warps_keep_the_opencv_fallback_exact_and_receive_contiguous_storage():
     image = _textured_rgb(120, 160)
     logical = np.ascontiguousarray(image[..., ::-1])
