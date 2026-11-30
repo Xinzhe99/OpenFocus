@@ -584,6 +584,61 @@ def test_native_file_dialog_returns_results_and_preserves_options(qapp, monkeypa
     assert dialog.deleted
 
 
+def test_native_open_filters_ignore_extension_case():
+    folded = file_dialogs._case_insensitive_filters(
+        "Frames (*.jpg *.orf);;Already ([pP]*.x);;All Files (*)")
+    assert folded == {"Frames (*.jpg *.orf)": "Frames (*.[jJ][pP][gG] *.[oO][rR][fF])"}
+
+
+@pytest.mark.parametrize("platform,accept,folds", [
+    ("linux", "AcceptOpen", True),
+    ("linux", "AcceptSave", False),
+    ("win32", "AcceptOpen", False),
+    ("darwin", "AcceptOpen", False),
+])
+def test_native_open_picker_shows_uppercase_extensions(qapp, monkeypatch, tmp_path,
+                                                       platform, accept, folds):
+    actual = file_dialogs.QFileDialog
+    dialogs = []
+
+    class Signal:
+        def connect(self, callback):
+            self.callback = callback
+
+    class NativeDialog:
+        Option = actual.Option
+        DialogCode = actual.DialogCode
+
+        def __init__(self, parent, caption, directory, name_filter):
+            self.filters = name_filter
+            self.directoryEntered, self.finished, self.filterSelected = Signal(), Signal(), Signal()
+            dialogs.append(self)
+
+        def setOptions(self, value): pass
+        def setFileMode(self, value): pass
+        def setAcceptMode(self, value): pass
+        def selectNameFilter(self, value): self.name_filter = value
+        def setDefaultSuffix(self, value): pass
+        def layout(self): return None
+        def open(self): self.finished.callback(actual.DialogCode.Accepted)
+        def selectedFiles(self): return [str(tmp_path / "P1010001.ORF")]
+        def selectedNameFilter(self): return self.name_filter
+        def deleteLater(self): pass
+
+    monkeypatch.setattr(file_dialogs.sys, "platform", platform)
+    monkeypatch.setattr(file_dialogs, "QFileDialog", NativeDialog)
+    monkeypatch.setattr(file_dialogs, "_remember_dialog_directory", lambda path: None)
+    frames = "Frames (*.jpg *.orf)"
+    result = file_dialogs._pick_native_file(
+        None, "Open", tmp_path, frames + ";;All Files (*)", frames, actual.Option(0),
+        actual.FileMode.ExistingFiles, getattr(actual.AcceptMode, accept))
+    shown = "Frames (*.[jJ][pP][gG] *.[oO][rR][fF])" if folds else frames
+    assert dialogs[0].filters == shown + ";;All Files (*)"
+    assert dialogs[0].name_filter == shown
+    # Callers still see the filter text they passed in.
+    assert result == ([str(tmp_path / "P1010001.ORF")], frames)
+
+
 def test_native_file_dialog_reports_unavailable_helper(qapp, monkeypatch):
     actual = file_dialogs.QFileDialog
     errors = []
