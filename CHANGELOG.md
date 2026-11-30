@@ -37,6 +37,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
+- The website community section displays three equally sized QR images. The
+  Discord image updates automatically when an administrator publishes a replacement.
 - Nest RGB balancing under exposure matching and disable it when matching is
   off. Both modes use the reference selected in the source stack. The source
   preview marks the reference with a rounded, translucent label and regular-weight text.

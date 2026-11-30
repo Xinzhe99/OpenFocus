@@ -41,12 +41,13 @@ def test_localized_pages_keep_linux_download_safe_without_javascript():
         assert locale['download']['linux_unknown'] in page
         assert locale['download']['script_label'] in page
         for path, alt in (('/wechat-group.png', 'qr_alt'),
-                          ('/wechat-official-account.jpg', 'official_qr_alt')):
+                          ('/wechat-official-account.jpg', 'official_qr_alt'),
+                          ('/discord-qr.png', 'discord_qr_alt')):
             qr = next(attrs for tag, attrs in elements.items if tag == 'img' and attrs.get('src') == path)
             assert qr['alt'] == locale['community'][alt]
+            assert (qr['width'], qr['height']) == ('512', '512')
             assert any(tag == 'a' and attrs.get('href') == path for tag, attrs in elements.items)
-        assert any(tag == 'a' and attrs.get('href') == DISCORD_INVITE_URL
-                   for tag, attrs in elements.items)
+        assert DISCORD_INVITE_URL not in page
         assert any(tag == 'a' and attrs.get('href') == build_site.RELEASE['page'] for tag, attrs in elements.items)
         assert locale['footer']['license_details'] in page
 
