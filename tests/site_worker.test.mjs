@@ -801,7 +801,7 @@ const REPLACEMENT_QR = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=", "base64",
 );
 
-test("WeChat QR routes fetch current PNGs anonymously from fixed account endpoints", async () => {
+test("Community QR routes fetch current PNGs anonymously from fixed account endpoints", async () => {
   const env = makeEnv();
   const calls = [];
   let current = FIRST_QR;
@@ -830,22 +830,25 @@ test("WeChat QR routes fetch current PNGs anonymously from fixed account endpoin
     Range: "bytes=0-10",
     "If-None-Match": '"old"',
   };
-  const groupUrl = "https://openfocus.top/wechat-group.png?source=https://external.example";
-  const first = await run(groupUrl, { headers, env });
+  const discordUrl = "https://openfocus.top/discord-qr.png?source=https://external.example";
+  const first = await run(discordUrl, { headers, env });
   assert.equal(first.status, 200);
   assert.deepEqual(Buffer.from(await first.arrayBuffer()), FIRST_QR);
   current = REPLACEMENT_QR;
-  const replacement = await run(groupUrl, { env });
+  const replacement = await run(discordUrl, { env });
   assert.equal(replacement.status, 200);
   assert.deepEqual(Buffer.from(await replacement.arrayBuffer()), REPLACEMENT_QR);
 
+  const group = await run("https://openfocus.top/wechat-group.png", { env });
+  assert.equal(group.status, 200);
+  assert.deepEqual(Buffer.from(await group.arrayBuffer()), REPLACEMENT_QR);
   const official = await run("https://openfocus.top/wechat-official-account.jpg", { env });
   assert.equal(official.status, 200);
   assert.deepEqual(Buffer.from(await official.arrayBuffer()), REPLACEMENT_QR);
-  const head = await run("https://www.openfocus.top/wechat-official-account.jpg", { method: "HEAD", env });
+  const head = await run("https://www.openfocus.top/discord-qr.png", { method: "HEAD", env });
   assert.equal(head.status, 200);
   assert.equal(head.body, null);
-  for (const response of [first, replacement, official, head]) {
+  for (const response of [first, replacement, group, official, head]) {
     assert.equal(response.headers.get("content-type"), "image/png");
     const expectedLength = response === first ? FIRST_QR.length : REPLACEMENT_QR.length;
     assert.equal(response.headers.get("content-length"), String(expectedLength));
@@ -856,17 +859,18 @@ test("WeChat QR routes fetch current PNGs anonymously from fixed account endpoin
     }
   }
   assert.deepEqual(calls, [
-    "https://account.openfocus.top/v1/qr/wechat-group",
+    "https://account.openfocus.top/v1/qr/discord",
+    "https://account.openfocus.top/v1/qr/discord",
     "https://account.openfocus.top/v1/qr/wechat-group",
     "https://account.openfocus.top/v1/qr/wechat-official-account",
-    "https://account.openfocus.top/v1/qr/wechat-official-account",
+    "https://account.openfocus.top/v1/qr/discord",
   ]);
   assert.deepEqual(env.ASSETS.calls, []);
 });
 
-test("WeChat QR errors distinguish unpublished codes and never use static assets", async () => {
+test("Community QR errors distinguish unpublished codes and never use static assets", async () => {
   const env = makeEnv();
-  const url = "https://openfocus.top/wechat-official-account.jpg";
+  const url = "https://openfocus.top/discord-qr.png";
   let fetches = 0;
   let status = 404;
   globalThis.fetch = async () => {

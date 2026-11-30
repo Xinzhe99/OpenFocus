@@ -184,7 +184,6 @@ def integrated_window(qapp, monkeypatch, tmp_path):
     window.align_cache_enabled = False
     window.restore_last_stack = False
     window.set_alignment_method("none")
-    window.chk_quick_preview.setChecked(False)
     window.show()
     qapp.processEvents()
 

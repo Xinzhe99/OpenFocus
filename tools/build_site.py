@@ -30,9 +30,7 @@ SITE = ROOT / "site"
 DIST = SITE / "dist"
 ASSETS = DIST / "assets"
 
-sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(SITE))
-from constants import DISCORD_INVITE_URL  # noqa: E402
 from site_content import LOCALES, ORIGIN, RELEASE, REPO, MANUAL  # noqa: E402
 
 BENCH_LINK = f"{REPO}/blob/main/tools/synthetic_benchmark.py"
@@ -167,7 +165,6 @@ def context_for(locale: dict) -> dict:
             "manual": MANUAL[locale["code"]],
             "bench_link": BENCH_LINK,
             "cli_link": CLI_LINKS[locale["code"]],
-            "community_discord_url": DISCORD_INVITE_URL,
             "dl_windows": RELEASE["windows_setup"],
             "dl_macos": RELEASE["macos_dmg"],
             "dl_linux": "#download",

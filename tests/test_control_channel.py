@@ -60,7 +60,6 @@ def control_window(qapp, monkeypatch, tmp_path):
     window.align_cache_enabled = False
     window.restore_last_stack = False
     window.set_alignment_method("none")
-    window.chk_quick_preview.setChecked(False)
     window.show()
     yield window
     # Tests mutate stack/project state on purpose; teardown must not stop on
@@ -1507,14 +1506,26 @@ def test_ui_type_accepts_unicode_without_crashing(server, control_window):
 def test_render_start_applies_preview_flag_in_both_directions(server, control_window, monkeypatch):
     monkeypatch.setattr(control_window, "current_fusion_method", lambda: "dct")
     monkeypatch.setattr(control_window, "current_alignment_method", lambda: "none")
-    monkeypatch.setattr(control_window.render_manager, "start_render",
-                        lambda **kwargs: "started")
+    requests = []
+
+    def start_render(**kwargs):
+        requests.append(kwargs.get("preview", False))
+        return "started"
+
+    monkeypatch.setattr(control_window.render_manager, "start_render", start_render)
     first = call(server, "render.start", preview=True)["result"]
     assert first["started"] is True and first["render_id"] == 1
-    assert control_window.chk_quick_preview.isChecked() is True
-    second = call(server, "render.start", preview=False)["result"]
-    assert second["render_id"] == 2
-    assert control_window.chk_quick_preview.isChecked() is False
+    assert first["preview"] is True
+    second = call(server, "render.start")["result"]
+    assert second["render_id"] == 2 and second["preview"] is False
+
+    call(server, "option.set", name="preview", value=True)
+    state = call(server, "app.state")["result"]
+    assert state["options"]["preview"] is True
+    control_window.btn_render.click()
+    assert call(server, "render.start")["result"]["preview"] is True
+    assert call(server, "render.start", preview=False)["result"]["preview"] is False
+    assert requests == [True, False, False, True, False]
 
 
 def test_project_open_refuses_dirty_project_without_force(server, control_window, monkeypatch):

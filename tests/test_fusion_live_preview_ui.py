@@ -154,14 +154,12 @@ def test_live_canvas_keeps_previews_out_of_output_history(live_view, outcome):
 def test_preview_is_requested_only_for_ordinary_desktop_fusion(live_view, mode):
     manager, _, _ = live_view
     window = manager.window
-    if mode == 'quick':
-        window.chk_quick_preview.setChecked(True)
-    elif mode == 'other_method':
+    if mode == 'other_method':
         window.set_fusion_method('guided_filter')
     elif mode == 'wipe':
         window.wipe_active = True
 
-    assert manager.start_render(interactive=mode != 'control') == 'started'
+    assert manager.start_render(interactive=mode != 'control', preview=mode == 'quick') == 'started'
     assert manager._live_preview_timer is None
 
 

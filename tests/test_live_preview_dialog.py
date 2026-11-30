@@ -207,6 +207,47 @@ def test_right_panel_has_live_preview_button_next_to_render(qapp):
         qapp.processEvents()
 
 
+def test_render_settings_workflow_and_standalone_live_preview(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QCheckBox, QGroupBox
+
+    from dialogs.live_preview import LivePreviewDialog
+    from dialogs.render_settings import RenderSettingsDialog
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        window.raw_images = [np.zeros((48, 64, 3), np.uint8) for _ in range(2)]
+        window.image_filenames = ["near.png", "far.png"]
+        window.set_alignment_method("none")
+        window._refresh_live_preview_availability()
+
+        settings = RenderSettingsDialog(window)
+        try:
+            settings.show()
+            workflow = next(group for group in settings.findChildren(QGroupBox)
+                            if group.title() == trans.t("render_section_workflow"))
+            assert set(workflow.findChildren(QCheckBox)) == {
+                window.chk_reverse_order, window.chk_auto_defect_repair,
+            }
+        finally:
+            settings.close()
+            settings.deleteLater()
+
+        assert getattr(window, "_live_preview_dialog", None) is None
+        action = window.ui_objs["action_live_preview"]
+        assert action.isEnabled()
+        action.trigger()
+        preview = window._live_preview_dialog
+        try:
+            assert isinstance(preview, LivePreviewDialog)
+            assert preview.isVisible()
+        finally:
+            if preview is not None:
+                preview.close()
+    finally:
+        _destroy_main_window(qapp, window)
+
+
 def test_live_preview_i18n_complete_across_all_12_languages():
     from locales.live_preview_i18n import LIVE_PREVIEW_TRANSLATIONS
 

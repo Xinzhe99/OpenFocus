@@ -119,6 +119,17 @@
     onScroll();
   }
 
+  const discordQr = $('#discord-qr');
+  if (discordQr) {
+    const image = $('img', discordQr);
+    const unavailable = () => {
+      discordQr.hidden = true;
+      $('#discord-qr-unavailable').hidden = false;
+    };
+    image.addEventListener('error', unavailable, { once: true });
+    if (image.complete && !image.naturalWidth) unavailable();
+  }
+
   // A build-time source version may differ from the current desktop download.
   // Show a version only after the live release metadata supplies it.
   const applyReleaseTag = (tag) => {

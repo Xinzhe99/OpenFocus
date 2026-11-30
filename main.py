@@ -930,7 +930,6 @@ class OpenFocus(QMainWindow):
         self.btn_render_more = right_panel_components.btn_render_more
         self.btn_compare_all = right_panel_components.btn_compare
         self.btn_compare_all.clicked.connect(self.render_manager.start_compare_all)
-        self.chk_quick_preview = right_panel_components.chk_quick_preview
         self.btn_method_help = right_panel_components.btn_method_help
         self.btn_reg_help = right_panel_components.btn_reg_help
         self.btn_context_help = right_panel_components.btn_context_help
@@ -1659,7 +1658,6 @@ class OpenFocus(QMainWindow):
             self._alignment_choice_explicit = False
 
             # Restore rendering options to their defaults.
-            self.chk_quick_preview.setChecked(False)
             self.chk_base_correct.setChecked(False)
             self.chk_reverse_order.setChecked(False)
             self.chk_sharpen_output.setChecked(False)
@@ -3288,7 +3286,6 @@ class OpenFocus(QMainWindow):
                 restore_default_settings(self)
                 configure_storage_directory(self.storage_directory)
                 self.drag_export_format = '.jpg'
-                self.chk_quick_preview.setChecked(False)
                 self.reset_to_default()
                 self.apply_theme(self.theme_mode)
                 self.set_use_gpu(self.use_gpu)
@@ -5424,7 +5421,6 @@ class OpenFocus(QMainWindow):
             if align_params is not None
             else deepcopy(self.registration_parameters_for(resolved_align))
         )
-        preview_widget = getattr(self, "chk_quick_preview", None)
         resolved_options = {
             "exposure_match": bool(self.brightness_option_for("exposure_match", resolved_method)),
             "exposure_reference_index": getattr(self, "exposure_reference_index", None),
@@ -5434,7 +5430,7 @@ class OpenFocus(QMainWindow):
             "reverse_order": bool(getattr(self, "stack_reverse_order", False)),
             "sharpen_output": bool(getattr(self, "sharpen_output", False)),
             "sharpen_strength": getattr(self, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
-            "preview": bool(preview_widget.isChecked()) if preview_widget is not None else False,
+            "preview": False,
         }
         if options:
             resolved_options.update(deepcopy(options))
@@ -6357,8 +6353,6 @@ class OpenFocus(QMainWindow):
             self._update_source_title_text()
         if hasattr(self, 'lbl_result_title'):
             self.lbl_result_title.setText(trans.t('panel_output'))
-        set_panel_label(c.chk_quick_preview, trans.t('chk_quick_preview'),
-                        trans.t('chk_quick_preview_hint'))
         dialog = getattr(self, '_render_settings_dialog', None)
         if dialog is not None:
             dialog.retranslate()

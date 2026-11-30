@@ -59,8 +59,8 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "render_settings": (
         "Render Settings",
-        "Configures full-resolution workflow options applied when running Start Render or adding to the Render Queue: Quick Preview draft scaling, Reverse Stack Order, Brightness/Exposure Matching, Base Correction, and Output Sharpening.",
-        "• Reverse Order flips front-to-back traversal for OpenFocus depth weighting.|• Exposure Matching & Base Correction stabilize brightness drift across slices.|• Quick Preview renders a fast downscaled draft for checking alignment and halos.",
+        "Configures Reverse Stack Order, Brightness/Exposure Matching, Base Correction, and Output Sharpening for Start Render and the Render Queue.",
+        "• Reverse Order flips front-to-back traversal for OpenFocus depth weighting.|• Exposure Matching & Base Correction stabilize brightness drift across slices.|• Output Sharpening enhances fine detail in the fused image.",
     ),
     "reset_defaults": (
         "Reset to Defaults",
@@ -166,11 +166,6 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
         "Live Slice Browser & Peek",
         "Steps across individual source slices in the aligned or original domain and lets you hold Space to peek directly at source pixels.",
         "• Toggle Show Aligned to verify alignment precision slice-by-slice.",
-    ),
-    "opt_quick_preview": (
-        "Quick Preview Draft",
-        "Renders a downscaled draft on full-pipeline runs so you can verify composition and parameters quickly without saving to Output history.",
-        "• Uncheck before final export when you want full-resolution output added to the Output list.",
     ),
     "opt_reverse_order": (
         "Reverse Stack Order",
@@ -527,8 +522,8 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "render_settings": (
         "渲染设置（工作流与后处理选项）",
-        "集中管理影响最终全分辨率渲染的选项：快速预览草稿、反转栈序、亮度匹配、基底亮度校正以及输出锐化强度。",
-        "• 快速预览：先跑一张缩小草稿确认效果（不占输出历史）。|• 亮度匹配 / 基底校正：消除多帧之间轻微曝光闪烁或长堆栈亮度漂移。|• 输出锐化：合成结束后适度增强微反差（注意避免过高带来噪点与白边）。",
+        "集中管理影响最终全分辨率渲染的选项：反转栈序、亮度匹配、基底亮度校正以及输出锐化强度。",
+        "• 亮度匹配 / 基底校正：消除多帧之间轻微曝光闪烁或长堆栈亮度漂移。|• 输出锐化：合成结束后适度增强微反差（注意避免过高带来噪点与白边）。",
     ),
     "reset_defaults": (
         "重置默认设置",
@@ -634,11 +629,6 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
         "堆栈浏览器与原帧窥视",
         "在实时预览中前后浏览单张切片，并可切换“显示已对齐”核对呼吸效应对齐是否准确；按住空格键可瞬间切回原帧对比。",
         "• 如果开启“显示已对齐”后切帧依然晃动，可返回主界面先调整配准算法或配准检测区。",
-    ),
-    "opt_quick_preview": (
-        "快速预览（草稿模式）",
-        "正式点击“开始渲染”时先以较低分辨率快速走一遍完整算法与设定流程，草稿只临时查看、不写入输出历史。",
-        "• 适合最终出图前花一两秒核对构图与对齐方向；准备保存成品时取消勾选。",
     ),
     "opt_reverse_order": (
         "反转栈序（倒序堆栈）",

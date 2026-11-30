@@ -22,7 +22,7 @@ def _window():
     w = SimpleNamespace(_fusion="guided_filter", _alignment="none",
                         _fusion_parameters_by_method={},
                         _registration_parameters_by_method={}, _brightness_by_method={},
-                        raw_images=[], image_filenames=[], chk_quick_preview=None)
+                        raw_images=[], image_filenames=[])
     w.current_fusion_method = lambda: w._fusion
     w.current_alignment_method = lambda: w._alignment
     w.set_fusion_method = lambda code: setattr(w, "_fusion", code)

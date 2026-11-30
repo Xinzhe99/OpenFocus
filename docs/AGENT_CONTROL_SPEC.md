@@ -179,6 +179,10 @@ normalized to an absolute path, or `null`/`""` for the system default; it is
 validated like the Advanced Settings field (`invalid_argument` when it cannot
 be written), persisted and applied to the next render. `app.state` reports it.
 
+The `preview` option supplies a session default for `render.start` when the
+request omits `preview`. It starts as `false`. The desktop Start Render button
+always requests a full-resolution result.
+
 ### Render
 
 | Command | Args | Result |

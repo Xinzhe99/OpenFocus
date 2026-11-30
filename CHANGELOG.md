@@ -37,9 +37,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stack, and stream a TIFF or BigTIFF with physical spacing and origin.
 
 ### Changed
+- The website community section displays three equally sized QR images. The
+  Discord image updates automatically when an administrator publishes a replacement.
 - Nest RGB balancing under exposure matching and disable it when matching is
   off. Both modes use the reference selected in the source stack. The source
   preview marks the reference with a rounded, translucent label and regular-weight text.
+- Use the standalone Live Preview action from the render toolbar. Start Render
+  and the desktop render queue use full resolution by default.
 - Reduce preprocessing time and memory for RGB exposure balancing. Accumulate
   channel means without converting full row strips to float32, and normalize
   directly into the destination frame.
@@ -105,10 +109,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Size StackMFF V4 tiles using separate CPU inference RAM and Windows DirectML
   device memory estimates. Tile even below the size threshold when the current
   budget requires it, and replan smaller tiles if CPU memory drops during a run.
+- Show the configured block limit and overlap alongside the grid actually used
+  when the fusion planner adjusts the tile dimensions.
 - Stop a render from failing with `partially initialized module
   'fusion_methods._openfocus_execution' has no attribute '_current'`. A worker
   could size a band job while another thread was still importing that module
   for the first time; it now proceeds as it does outside an execution job.
+- Show files with upper-case extensions, such as `IMG_0001.JPG` and
+  `P1010001.ORF`, in the Linux system file picker. GTK matched the picker's
+  extension patterns case-sensitively, so Open frames and the other open
+  pickers hid them. Folder loading and drag and drop were not affected.
 
 ## [2.1.0] - 2026-11-29
 

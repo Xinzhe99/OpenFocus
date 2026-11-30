@@ -1352,8 +1352,10 @@ class MultiFocusFusion:
                             ('exposure_match_rgb', self.exposure_match_rgb)))
         if spec.sort_frames:
             options.append(('reverse_order', self.sort_mode == 'desc'))
-        self.fusion_details = FusionDetails(self.algorithm, (width, height),
-                                           tuple(parameters.items()), tuple(options), self._tile_grid)
+        tile_request = (self.tile_block_size, self.tile_overlap) if self._tile_grid else None
+        self.fusion_details = FusionDetails(
+            self.algorithm, (width, height), tuple(parameters.items()), tuple(options),
+            self._tile_grid, tile_request=tile_request)
         return result
     
     def _fuse_guided_filter(self, 

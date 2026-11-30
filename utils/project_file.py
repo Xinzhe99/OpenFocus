@@ -236,8 +236,6 @@ def _collect_state(window) -> Dict[str, Any]:
         "tile_threshold": getattr(window, "tile_threshold", TILE_THRESHOLD),
         "reg_downscale_width": getattr(window, "reg_downscale_width", None),
         "ai_batch_size": getattr(window, "ai_batch_size", 2),
-        "quick_preview": getattr(window, "chk_quick_preview", None) is not None
-        and window.chk_quick_preview.isChecked(),
         "current_index": getattr(window, "current_display_index", -1),
         # Frames the user excluded from processing: without this a reopened
         # project silently renders a different set than the one on screen.
@@ -1230,9 +1228,6 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
         window.reg_downscale_width = int(settings["reg_downscale_width"])
     if settings.get("ai_batch_size"):
         window.ai_batch_size = int(settings["ai_batch_size"])
-    qp = window.chk_quick_preview if hasattr(window, "chk_quick_preview") else None
-    if qp is not None:
-        qp.setChecked(bool(settings.get("quick_preview", False)))
 
     window.scale_bar_enabled = bool(settings.get("scale_bar_enabled", False))
     window.scale_um_per_px_manual = float(settings.get("scale_um_per_px_manual", 0.0) or 0.0)
