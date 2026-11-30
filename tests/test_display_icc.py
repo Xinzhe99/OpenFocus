@@ -12,7 +12,9 @@ from utils import image_utils
 @pytest.fixture
 def monitor_profiles():
     codec = pytest.importorskip('imagecodecs')
-    return codec.cms_profile('displayp3'), codec.cms_profile('adobergb')
+    from tests.test_fusion_color import _p3
+
+    return _p3(), codec.cms_profile('adobergb')
 
 
 def test_two_monitors_use_distinct_cached_transforms(monkeypatch, monitor_profiles):
@@ -28,7 +30,7 @@ def test_two_monitors_use_distinct_cached_transforms(monkeypatch, monitor_profil
     monkeypatch.setattr(displays, '_read_screen_profile', read_profile)
     monkeypatch.setattr(displays, '_profiles', {})
     window = SimpleNamespace(screen=lambda: first)
-    source = codec.cms_profile('rec2020')
+    source = image_utils.srgb_icc_profile()
     bgr = np.array([[[32, 192, 93], [180, 102, 130], [217, 86, 42]]], np.uint8)
     original = bgr.copy()
     color.clear_transform_cache()

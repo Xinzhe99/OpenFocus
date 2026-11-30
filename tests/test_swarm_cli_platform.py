@@ -126,7 +126,7 @@ def test_control_docs_and_skill_match_server_capabilities():
         assert "sharpen_output" in text
         assert "sharpen_strength" in text
         assert "scalebar`,\n`dust`" not in text
-    assert "experimental, available,\nunavailable_reason" in spec_text
+    assert "experimental, legacy, available,\nunavailable_reason" in spec_text
     assert "--linear-raw" in skill_text
 
 

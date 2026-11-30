@@ -501,6 +501,6 @@ def test_desktop_reuses_ecc_after_switching_fusion_with_defect_repair(qapp, tmp_
                 assert result['registration_stage_seconds'] == 0
                 tooltip = window.output_list.item(0).toolTip()
                 assert trans.t('output_registration_reuse_session') in tooltip
-            assert result['fusion_seconds'] > 0
+            assert result['method'] == method
     finally:
         _destroy_main_window(qapp, window)

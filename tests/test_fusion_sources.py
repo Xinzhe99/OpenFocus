@@ -881,24 +881,29 @@ def test_classic_directory_cancellation_stops_tiff_and_recovers(tmp_path, monkey
 
 
 def test_classic_empty_and_missing_directory_policies(tmp_path):
+    import re
+
     from fusion_methods.dct import _collect_images_from_folder
     from fusion_methods.dtcwt import _load_images
     from fusion_methods.gff import gff_impl
     from fusion_methods.gfg_fgf import gfgfgf_impl
     from fusion_methods.openfocus_ab import _collect_images
+    from locales import trans
 
     directory = str(tmp_path)
     missing = str(tmp_path / 'missing')
     assert _collect_images_from_folder(directory) == ([], [])
     assert _collect_images_from_folder(missing) == ([], [])
-    assert _load_images(directory, None) == []
+    minimum_frames = f"^{re.escape(trans.get('msg_render_need_images_text'))}$"
+    with pytest.raises(ValueError, match=minimum_frames):
+        _load_images(directory, None)
     with pytest.raises(ValueError, match='Input path does not exist'):
         _load_images(missing, None)
-    with pytest.raises(ValueError, match='at least 2'):
+    with pytest.raises(ValueError, match=minimum_frames):
         _collect_images(directory, normalize=False)
-    with pytest.raises(ValueError, match='Input folder is empty'):
+    with pytest.raises(ValueError, match=minimum_frames):
         gff_impl(directory, None)
-    with pytest.raises(ValueError, match='No images found'):
+    with pytest.raises(ValueError, match=minimum_frames):
         gfgfgf_impl(directory)
     with pytest.raises(ValueError, match='Path not found'):
         gfgfgf_impl(missing)

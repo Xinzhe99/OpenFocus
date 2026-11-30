@@ -4,13 +4,16 @@ import pytest
 from imagecodecs import CMS, cms_profile, cms_transform
 
 from core.fusion_color import (FusionColorTransform, fusion_working_profile, plan_fusion_colors)
+from core.mosaic_photo import srgb_to_linear
 from utils.image_utils import imwrite_auto, srgb_icc_profile
 
 
 def _p3():
+    samples = np.linspace(0, 1, 4096, dtype=np.float32)
+    curve = srgb_to_linear(samples, preserve_alpha=False)
     return cms_profile('rgb', whitepoint=(.3127, .3290),
                        primaries=(.68, .32, .265, .69, .15, .06),
-                       transferfunction='srgb')
+                       transferfunction=curve)
 
 
 def test_mixed_native_codes_are_color_normalized_without_touching_alpha():

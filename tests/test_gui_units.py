@@ -748,7 +748,12 @@ def test_render_all_queues_only_stable_methods_without_opt_in(qapp, monkeypatch)
     window.set_alignment_method('ecc')
     manager, _ = _patched_render_manager(monkeypatch, window, ai_available=True)
     started = []
-    monkeypatch.setattr(manager, 'start_render', lambda *, force_algorithm: started.append(force_algorithm))
+
+    def start_render(*, force_algorithm):
+        started.append(force_algorithm)
+        return 'started'
+
+    monkeypatch.setattr(manager, 'start_render', start_render)
     manager.start_compare_all()
     assert started == ['openfocus_a']
     assert manager._compare_queue == [

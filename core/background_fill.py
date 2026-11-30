@@ -1282,10 +1282,13 @@ def lp_background(img, bgmask, sigma, scale=4):
 
 def _range_area(image, mask, size, gains=None, threads=1):
     """Apply the exposure gain and validity weights before area averaging."""
+    # Fractional quarter-scale boxes have non-dyadic weights. OpenCV builds
+    # can round their weighted sums differently, so use OpenCV for those boxes.
     if (isinstance(gains, np.ndarray) and gains.dtype == np.float32 and gains.shape == (3,)
             and image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
             and image.flags.c_contiguous and min(image.shape[:2]) >= 16
             and size == (image.shape[1] // 4, image.shape[0] // 4)
+            and image.shape[0] % 4 == image.shape[1] % 4 == 0
             and (mask is None or (mask.dtype == np.bool_ and mask.ndim == 2
                                   and mask.shape == image.shape[:2] and mask.flags.c_contiguous))):
         from core._native import load_native
@@ -1295,7 +1298,7 @@ def _range_area(image, mask, size, gains=None, threads=1):
             coverage = None if mask is None else np.empty(small.shape[:2], np.float32)
             kernel(image, mask, np.ascontiguousarray(gains), small, coverage, threads)
             return small, coverage
-    # Other layouts, resize factors and older builds keep the OpenCV path.
+    # Fractional sizes, other layouts and older builds use the OpenCV path.
     if gains is not None:
         image = _apply_match_gains(image, gains)
     coverage = None
