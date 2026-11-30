@@ -13,11 +13,11 @@
 #include <vector>
 
 #include "alignment_kernels.hpp"
-#include "background_area.hpp"
 #include "ecc_solver.hpp"
 #include "openfocus_ab.hpp"
 #include "openfocus_c.hpp"
 #include "openfocus_pipeline.hpp"
+#include "background_area.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
 

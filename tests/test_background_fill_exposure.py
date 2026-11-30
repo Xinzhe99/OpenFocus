@@ -131,21 +131,38 @@ def test_recorded_range_area_handles_gain_layouts(monkeypatch, gains, expect_nat
                                                        interpolation=cv2.INTER_AREA))
 
 
-@pytest.mark.parametrize("thread_count,cv_threads,expected", [
-    (None, 8, 1),
-    (1, 8, 1),
-    (0, 0, 1),
-    (0, 2, 2),
-    (0, 8, 6),
-    (2, 0, 2),
-    (16, 8, 6),
-    (-3, 0, 1),
+@pytest.mark.parametrize("preference, requested_threads, cv_threads, expected_threads", [
+    ("balanced", None, 8, 1),
+    ("balanced", 1, 8, 1),
+    ("balanced", 0, 0, 1),
+    ("balanced", 0, 2, 2),
+    ("balanced", 0, 8, 6),
+    ("balanced", 2, 0, 2),
+    ("balanced", -3, 0, 1),
+    ("balanced", 16, 8, 6),
+    ("responsive", 16, 8, 4),
+    ("maximum", 16, 8, 8),
+    (None, 16, 8, 16),
 ])
-def test_range_threads_clamps_and_handles_disabled_opencv(monkeypatch, thread_count, cv_threads, expected):
+def test_recorded_range_uses_thread_allowance(monkeypatch, preference, requested_threads,
+                                             cv_threads, expected_threads):
     from core import background_fill as bf, resource_policy as policy
 
     snapshot = policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
                                        physical_cores=8, logical_cpus=16)
     monkeypatch.setattr(policy, "probe_resources", lambda *args: snapshot)
     monkeypatch.setattr(cv2, "getNumThreads", lambda: cv_threads)
-    assert bf._range_threads(thread_count) == expected
+    image = np.full((64, 68, 3), 12345, np.uint16)
+    gains = np.ones(3, np.float32)
+    range_area = bf._range_area
+    thread_counts = []
+
+    def observe_range_area(frame, mask, size, gains, threads):
+        thread_counts.append(threads)
+        return range_area(frame, mask, size, gains, threads)
+
+    monkeypatch.setattr(bf, "_range_area", observe_range_area)
+    recorded_range(2, lambda k: (image, None), image.shape[:2],
+                   match_frame=lambda k, frame, mask: (frame, gains), threads=requested_threads,
+                   resource_preference=preference)
+    assert thread_counts == [expected_threads, expected_threads]

@@ -323,8 +323,21 @@ def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch
     from PyQt6.QtTest import QTest
     from utils.file_dialogs import FileDialog
     from controllers.output_manager import OutputRecord
+    from core import background_fill
     from core.render_context import build_render_context
     from dialogs.retouch import RetouchDialog, _AutoBackgroundDialog
+    from utils.settings_store import get_settings
+
+    settings = get_settings()
+    key = "rendering/resource_preference"
+    previous_preference = settings.value(key)
+    preferences = []
+
+    def observe_preference(*args, **kwargs):
+        preferences.append(kwargs.get("resource_preference"))
+        return replace_background(*args, **kwargs)
+
+    monkeypatch.setattr(background_fill, "replace_background", observe_preference)
 
     frames, fused, disc = scene
     ctx = build_render_context(frames, fused, filenames=[f"f{i}.png" for i in range(len(frames))],
@@ -348,6 +361,7 @@ def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch
     saved = tmp_path / "map.png"
     monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a: (str(saved), ""))
     try:
+        settings.setValue(key, "responsive")
         # Automatic background becomes available once the initially selected
         # source has loaded; its worker then resolves any remaining sources.
         for _ in range(500):
@@ -358,6 +372,7 @@ def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch
         assert dlg.btn_auto_bg.isEnabled()
         assert dlg.chk_missing.isHidden()
         dlg.btn_auto_bg.click()
+        assert preferences == ["responsive"]
         inner = cv2.erode(disc.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
         assert np.array_equal(dlg.doc.working[inner], fused[inner])
         far = cv2.dilate(disc.astype(np.uint8), np.ones((161, 161), np.uint8)) == 0
@@ -385,6 +400,10 @@ def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch
         dlg._undo()
         assert np.array_equal(dlg.doc.working, fused)
     finally:
+        if previous_preference is None:
+            settings.remove(key)
+        else:
+            settings.setValue(key, previous_preference)
         dlg._allow_close = True
         dlg.close()
 
@@ -748,17 +767,28 @@ def _write_stack(folder, frames):
         assert cv2.imwrite(str(folder / f"frame_{k:02d}.png"), frame)
 
 
-def test_cli_auto_background_writes_result_stacked_and_maps(scene, tmp_path):
+def test_cli_auto_background_writes_result_stacked_and_maps(scene, tmp_path, monkeypatch):
     import json
+    from core import background_fill
     from core.cli import run_cli
+    preferences = []
+    recorded_range = background_fill.recorded_range
+
+    def observe_preference(*args, **kwargs):
+        preferences.append(kwargs.get("resource_preference"))
+        return recorded_range(*args, **kwargs)
+
+    monkeypatch.setattr(background_fill, "recorded_range", observe_preference)
     frames, _fused, disc = scene
     _write_stack(tmp_path / "stack", frames)
     out = tmp_path / "out" / "result.png"
     summary = tmp_path / "summary.json"
     rc = run_cli(["-i", str(tmp_path / "stack"), "-o", str(out), "--experimental", "--method", "guided_filter",
-                  "--cpu", "--threads", "2", "--auto-background", "soft", "--save-stacked",
-                  "--missing-data-map", "--json", str(summary)])
+                  "--cpu", "--threads", "2", "--resource-preference", "maximum",
+                  "--auto-background", "soft", "--save-stacked", "--missing-data-map",
+                  "--json", str(summary)])
     assert rc == 0
+    assert preferences == ["maximum"]
     result = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
     stacked = cv2.imread(str(tmp_path / "out" / "result_stacked.png"), cv2.IMREAD_UNCHANGED)
     assert result.shape == stacked.shape == frames[0].shape

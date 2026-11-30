@@ -1381,6 +1381,7 @@ def _auto_background(args, fused):
         keep_soft_parts=bool(getattr(args, "keep_soft_parts", False)),
         near_end=near_end,
         aligned=args.align != "none", cancelled=cancelled, thread_count=getattr(args, "threads", 1),
+        resource_preference=getattr(args, "resource_preference", "balanced"),
         use_gpu=not getattr(args, 'cpu', False), progress=progress)
     if result.changed:
         _say(f"Auto background ({args.auto_background} -> {result.preset_used}, "

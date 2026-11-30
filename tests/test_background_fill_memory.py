@@ -496,6 +496,90 @@ def test_parallel_background_preparation_stops_on_cancel(preservation_scene, mon
     assert progress[-1] > 0 and progress == sorted(progress)
 
 
+@pytest.mark.parametrize("thread_count, expected_pools", [(1, []), (2, [2])])
+def test_background_worker_limit_reaches_lazy_tiff_decoders(tmp_path, monkeypatch, thread_count, expected_pools):
+    import concurrent.futures
+    import threading
+    import tifffile
+    from core import resource_policy as policy, source_frames as sources
+    from core.frame_storage import scratch_directory
+    from core.registration import RegistrationCancelled
+    from utils import platform_utils
+
+    snapshot = policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
+                                       physical_cores=8, logical_cpus=16)
+    monkeypatch.setattr(policy, "probe_resources", lambda *args: snapshot)
+    monkeypatch.setattr(platform_utils, "physical_core_count", lambda: 8)
+    monkeypatch.setattr("core.image_loader.os.cpu_count", lambda: 8)
+    pixels = np.random.default_rng(403).integers(0, 65536, (1024, 1024, 3), dtype=np.uint16)
+    frames = []
+    for index in range(2):
+        path = tmp_path / f"frame-{index}.tif"
+        tifffile.imwrite(path, pixels, photometric="rgb", compression="deflate", rowsperstrip=16)
+        frame, = sources.scan_source(path, header_only=True)
+        assert frame._tiff_strip_bytes > 0
+        frames.append(frame)
+
+    executor = concurrent.futures.ThreadPoolExecutor
+    pools = []
+
+    def observe_pool(max_workers, **kwargs):
+        pools.append(max_workers)
+        return executor(max_workers, **kwargs)
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", observe_pool)
+    stop = threading.Event()
+    prepared = []
+
+    def progress(fraction, stage):
+        if stage == "preparing source frames" and fraction > 0:
+            prepared.append(fraction)
+            if len(prepared) == len(frames):
+                stop.set()
+
+    with (scratch_directory(separate=True, explicit_directory=str(tmp_path)),
+          pytest.raises((RegistrationCancelled, bf.BackgroundFillCancelled))):
+        bf.replace_background(frames, pixels, use_gpu=False, thread_count=thread_count,
+                              progress=progress, cancelled=stop.is_set)
+    assert len(prepared) == len(frames)
+    assert pools == expected_pools
+
+
+@pytest.mark.parametrize("preference, expected_workers", [
+    ("responsive", 4), ("balanced", 6), ("maximum", 8),
+])
+def test_background_preparation_uses_resource_preference(tmp_path, monkeypatch,
+                                                         preference, expected_workers):
+    from core import resource_policy as policy
+    from core.frame_storage import scratch_directory
+    from core.registration import RegistrationCancelled
+    from core.source_frames import ProcessedFrame
+
+    snapshot = policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30,
+                                       physical_cores=8, logical_cpus=16)
+    monkeypatch.setattr(policy, "probe_resources", lambda *args: snapshot)
+    image = np.zeros((64, 64, 3), np.uint16)
+    frames = [ProcessedFrame(image, np.copy, image.shape, image.dtype, scratch_bytes=image.nbytes)
+              for _ in range(8)]
+    plan_execution = policy.plan_execution
+    plans = []
+
+    def observe_plan(*args, **kwargs):
+        plan = plan_execution(*args, **kwargs)
+        plans.append((kwargs.get("preference"), plan.workers))
+        return plan
+
+    monkeypatch.setattr(policy, "plan_execution", observe_plan)
+    progress = []
+    with (scratch_directory(separate=True, explicit_directory=str(tmp_path)),
+          pytest.raises((RegistrationCancelled, bf.BackgroundFillCancelled))):
+        bf.replace_background(frames, image, use_gpu=False, thread_count=0,
+                              resource_preference=preference,
+                              progress=lambda fraction, stage: progress.append(fraction),
+                              cancelled=lambda: any(progress))
+    assert plans == [(preference, expected_workers)] * 2
+
+
 def test_background_working_set_bytes_clamps_prepare_workers():
     base = bf.background_working_set_bytes(128, 128, 4, use_gpu=False, decode_bytes=4096)
     assert bf.background_working_set_bytes(128, 128, 4, use_gpu=False, decode_bytes=4096,
