@@ -366,9 +366,13 @@ def _read_ahead_item(items, index):
     if index < len(items):
         from core.frame_storage import read_ahead
         from core.source_frames import mapped_pixels
-        pixels = mapped_pixels(items[index])
-        if pixels is not None:
-            read_ahead(pixels)
+        try:
+            pixels = mapped_pixels(items[index])
+            if pixels is not None:
+                read_ahead(pixels)
+        except Exception:
+            # Only a hint: a failure must never stop the pass.
+            get_logger(__name__).debug("frame read-ahead hint failed", exc_info=True)
 
 
 def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None,

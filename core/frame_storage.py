@@ -1268,11 +1268,21 @@ def _mapped_extent(image):
         return None
     try:
         path = os.fsdecode(os.fspath(mapped.filename))
-        low, high = np.byte_bounds(image)
+        pointer = int(image.__array_interface__['data'][0])
         base_pointer = int(mapped.__array_interface__['data'][0])
-        offset = int(getattr(mapped, 'offset', 0) or 0) + low - base_pointer
+        base_offset = int(getattr(mapped, 'offset', 0) or 0)
     except (TypeError, ValueError, KeyError):
         return None
+    # The bytes spanned by a strided (possibly reversed) view; NumPy 2 moved
+    # byte_bounds out of the top-level namespace, so compute it here.
+    low = high = pointer
+    for size, stride in zip(image.shape, image.strides):
+        if stride < 0:
+            low += (size - 1) * stride
+        else:
+            high += (size - 1) * stride
+    high += image.dtype.itemsize
+    offset = base_offset + low - base_pointer
     if offset < 0 or high <= low:
         return None
     return path, offset, high - low
