@@ -519,4 +519,76 @@ def test_registered_live_preview_extensions_render_via_descriptor(monkeypatch):
         assert res_custom.method == "qa_custom_preview"
         assert res_custom.image_bgr.dtype == np.uint8
         assert res_custom.image_bgr.shape[:2] == session.proxy_shape[:2]
-        np.testing.assert_allclose(res_custom.depth_histogram.sum(), 1.0, atol=1e-5)
+        assert res_custom.depth_histogram.size == 0
+
+
+def test_custom_preview_parameters_ranges_and_attached_depth_histogram(monkeypatch):
+    import sys
+    import types
+    from core import algorithms
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+
+    def _level_runner(fusion, images, img_resize=None, level=24, focus_callback=None, **kw):
+        h, w = images[0].shape[:2]
+        if focus_callback is not None:
+            focus_callback(np.full((h, w), float(len(images) - 1), dtype=np.float32), len(images) - 1)
+        return np.full((h, w, 3), int(level), dtype=np.uint8)
+
+    def _radius_runner(fusion, images, img_resize=None, radius=64, **kw):
+        h, w = images[0].shape[:2]
+        return np.full((h, w, 3), int(radius), dtype=np.uint8)
+
+    module = types.ModuleType("openfocus_test_custom_params_preview")
+    module.level_runner = _level_runner
+    module.radius_runner = _radius_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    level_spec = algorithms.FusionAlgorithm(
+        id="qa_custom_level",
+        label_key="qa_level",
+        display_name="QA Custom Level",
+        file_tag="QALevel",
+        runner="openfocus_test_custom_params_preview:level_runner",
+        parameters=(algorithms.ParameterSpec("level", "qa_level", 24, 0, 255),),
+        depth=algorithms.DepthSpec(
+            "openfocus_test_custom_params_preview:level_runner",
+            (),
+            render_attached=True,
+        ),
+        supports_live_preview=True,
+        manual_tiling_supported=False,
+    )
+    radius_spec = algorithms.FusionAlgorithm(
+        id="qa_custom_radius",
+        label_key="qa_radius",
+        display_name="QA Custom Radius",
+        file_tag="QARadius",
+        runner="openfocus_test_custom_params_preview:radius_runner",
+        parameters=(algorithms.ParameterSpec("radius", "qa_radius", 64, 51, 128),),
+        supports_live_preview=True,
+        manual_tiling_supported=False,
+    )
+    algorithms.register_fusion(level_spec)
+    algorithms.register_fusion(radius_spec)
+
+    stack = _make_synthetic_focus_stack(n_frames=2, height=48, width=64)
+    with LivePreviewSession(stack, size="small", align_method="none") as session:
+        res = session.render(
+            LivePreviewRequest(method="qa_custom_level", parameters={"level": 196})
+        )
+        assert int(res.image_bgr[0, 0, 0]) == 196
+        np.testing.assert_allclose(res.depth_histogram, np.array([0.0, 1.0], dtype=np.float32))
+
+        for req in (
+            LivePreviewRequest(method="qa_custom_radius"),
+            LivePreviewRequest(method="qa_custom_radius", radius=64),
+            LivePreviewRequest(method="qa_custom_radius", parameters={"radius": 64}),
+        ):
+            r_res = session.render(req)
+            assert int(r_res.image_bgr[0, 0, 0]) == 64
+
+    with pytest.raises(ValueError):
+        LivePreviewRequest(method="qa_custom_radius", radius=20)
+    with pytest.raises(ValueError):
+        LivePreviewRequest(method="qa_custom_radius", parameters={"radius": 200})

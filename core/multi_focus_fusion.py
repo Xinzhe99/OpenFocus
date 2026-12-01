@@ -1325,7 +1325,7 @@ class MultiFocusFusion:
                     kwargs['execution_plan'] = plan
             kwargs['should_cancel'] = should_cancel
             kwargs['progress_callback'] = progress_callback
-            if native_codes and live_preview is not None:
+            if spec.supports_live_preview and live_preview is not None:
                 kwargs['live_preview'] = live_preview
             from contextlib import nullcontext
             cache_access = nullcontext()

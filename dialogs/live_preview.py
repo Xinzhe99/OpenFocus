@@ -1305,11 +1305,9 @@ def _session_render(session, *, method: str, params: dict, substack_range, draft
         from core.live_preview import LivePreviewRequest
         req = LivePreviewRequest(
             method=method,
-            radius=int(params.get("radius", 8)),
-            smoothing=float(params.get("smoothing", 4.0)),
-            feather=int(params.get("feather", 3)),
             substack_range=substack_range,
             draft=bool(draft),
+            parameters=dict(params),
         )
         try:
             return render_fn(req, cancel_check=should_cancel)
@@ -1322,20 +1320,28 @@ def _session_render(session, *, method: str, params: dict, substack_range, draft
         try:
             return render_fn(
                 method=method,
-                radius=int(params.get("radius", 8)),
-                smoothing=float(params.get("smoothing", 4.0)),
-                feather=int(params.get("feather", 3)),
+                parameters=dict(params),
                 substack_range=substack_range,
                 draft=bool(draft),
             )
         except TypeError:
-            return render_fn(
-                method=method,
-                radius=int(params.get("radius", 8)),
-                smoothing=float(params.get("smoothing", 4.0)),
-                feather=int(params.get("feather", 3)),
-                substack_range=substack_range,
-            )
+            try:
+                return render_fn(
+                    method=method,
+                    radius=int(params.get("radius", 8)),
+                    smoothing=float(params.get("smoothing", 4.0)),
+                    feather=int(params.get("feather", 3)),
+                    substack_range=substack_range,
+                    draft=bool(draft),
+                )
+            except TypeError:
+                return render_fn(
+                    method=method,
+                    radius=int(params.get("radius", 8)),
+                    smoothing=float(params.get("smoothing", 4.0)),
+                    feather=int(params.get("feather", 3)),
+                    substack_range=substack_range,
+                )
 
 
 def _unpack_render_result(
@@ -2126,9 +2132,12 @@ class LivePreviewDialog(QDialog):
         self._last_is_draft = bool(is_draft)
         if not is_draft and width > 0 and height > 0:
             self._proxy_logical_size = (int(width), int(height))
-        if histogram is not None:
+        if histogram is not None and np.asarray(histogram).size > 0:
             self._last_histogram = np.asarray(histogram, dtype=np.float32)
             self.histogram_widget.set_histogram(self._last_histogram)
+        else:
+            self._last_histogram = None
+            self.histogram_widget.set_histogram(None)
         self._update_perf_badge()
         if self._view_mode == "fused" and not self._peeking_source:
             self.canvas.set_overlay_badge("")

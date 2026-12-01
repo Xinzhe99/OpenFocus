@@ -51,6 +51,17 @@ def _supported_live_preview_methods() -> tuple[str, ...]:
     from core.algorithms import live_preview_fusion_ids
     return live_preview_fusion_ids()
 
+
+def _resolve_fast_live_preview_engine(method: str) -> str | None:
+    if method in LIVE_PREVIEW_METHODS:
+        return method
+    from core.algorithms import get_fusion
+    spec = get_fusion(method)
+    for builtin in LIVE_PREVIEW_METHODS:
+        if spec.runner == get_fusion(builtin).runner:
+            return builtin
+    return None
+
 _MAX_IO_WORKERS = 8
 _MAX_COMPUTE_WORKERS = 8
 _ALIGN_EST_EDGE = 240
@@ -257,32 +268,63 @@ class LivePreviewRequest:
     """Parameters for one real-time color preview fusion pass."""
 
     method: str = "openfocus_b"
-    radius: int = 8
-    smoothing: float = 4.0
-    feather: int = 3
+    radius: int | None = None
+    smoothing: float | None = None
+    feather: int | None = None
     substack_range: tuple[int, int] | None = None
     use_gpu: bool = False
     draft: bool = False
+    parameters: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        from core.algorithms import get_fusion, resolve_fusion_parameters
+
         supported = _supported_live_preview_methods()
         if self.method not in supported:
             raise ValueError(
                 f"Unsupported live preview method {self.method!r}; "
                 f"expected one of {supported}"
             )
-        radius = int(self.radius)
-        if radius < 1 or radius > 50:
-            raise ValueError(f"radius must be in [1, 50], got {self.radius!r}")
-        smoothing = float(self.smoothing)
-        if not math.isfinite(smoothing) or smoothing < 0.0 or smoothing > 34.0:
-            raise ValueError(f"smoothing must be finite in [0, 34], got {self.smoothing!r}")
-        feather = int(self.feather)
-        if feather < 0 or feather > 10:
-            raise ValueError(f"feather must be in [0, 10], got {self.feather!r}")
-        object.__setattr__(self, "radius", radius)
-        object.__setattr__(self, "smoothing", smoothing)
-        object.__setattr__(self, "feather", feather)
+        spec = get_fusion(self.method)
+        spec_by_key = {p.key: p for p in spec.parameters}
+        supplied: dict[str, Any] = dict(self.parameters) if self.parameters is not None else {}
+
+        legacy_checks = (
+            ("radius", self.radius, 1, 50, True),
+            ("smoothing", self.smoothing, 0.0, 34.0, False),
+            ("feather", self.feather, 0, 10, True),
+        )
+        for key, explicit_val, lo, hi, is_int in legacy_checks:
+            if explicit_val is None:
+                continue
+            if key in spec_by_key:
+                supplied.setdefault(key, explicit_val)
+            else:
+                if is_int:
+                    iv = int(explicit_val)
+                    if iv < lo or iv > hi:
+                        raise ValueError(f"{key} must be in [{lo}, {hi}], got {explicit_val!r}")
+                else:
+                    fv = float(explicit_val)
+                    if not math.isfinite(fv) or fv < lo or fv > hi:
+                        raise ValueError(f"{key} must be finite in [{lo}, {hi}], got {explicit_val!r}")
+
+        resolved = resolve_fusion_parameters(self.method, supplied)
+
+        def _fallback_val(key: str, default: Any) -> Any:
+            if key in resolved:
+                return resolved[key]
+            explicit = getattr(self, key)
+            return explicit if explicit is not None else default
+
+        r_val = _fallback_val("radius", 8)
+        s_val = _fallback_val("smoothing", 4.0)
+        f_val = _fallback_val("feather", 3)
+
+        object.__setattr__(self, "radius", int(r_val) if isinstance(r_val, (int, np.integer)) else r_val)
+        object.__setattr__(self, "smoothing", float(s_val))
+        object.__setattr__(self, "feather", int(f_val) if isinstance(f_val, (int, np.integer)) else f_val)
+        object.__setattr__(self, "parameters", dict(resolved))
         object.__setattr__(self, "draft", bool(self.draft))
         if self.substack_range is not None:
             if len(self.substack_range) != 2:
@@ -1802,14 +1844,36 @@ class LivePreviewSession:
 
     @staticmethod
     def _resolve_fast_engine(method: str) -> str | None:
-        if method in LIVE_PREVIEW_METHODS:
-            return method
-        from core.algorithms import get_fusion
-        spec = get_fusion(method)
-        for builtin in LIVE_PREVIEW_METHODS:
-            if spec.runner == get_fusion(builtin).runner:
-                return builtin
-        return None
+        return _resolve_fast_live_preview_engine(method)
+
+    def _histogram_from_focus(
+        self,
+        positions: np.ndarray,
+        scale: float,
+        start: int,
+        end: int,
+    ) -> np.ndarray:
+        sub_n = max(1, end - start + 1)
+        pos = np.asarray(positions, dtype=np.float32)
+        finite = np.isfinite(pos)
+        if not np.any(finite):
+            return np.zeros(0, dtype=np.float32)
+        denom = float(scale)
+        if denom > 0.0 and math.isfinite(denom):
+            norm = np.clip(pos[finite] / np.float32(denom), 0.0, 1.0)
+        else:
+            norm = np.clip(pos[finite], 0.0, 1.0)
+        hist = np.zeros(self.frame_count, dtype=np.float32)
+        if sub_n == 1:
+            hist[start] = 1.0
+            return hist
+        local_idx = np.clip(np.rint(norm * (sub_n - 1)).astype(np.int64), 0, sub_n - 1)
+        counts = np.bincount(local_idx, minlength=sub_n).astype(np.float64)
+        total = float(counts.sum())
+        if total <= 0.0:
+            return np.zeros(0, dtype=np.float32)
+        hist[start : end + 1] = (counts / total).astype(np.float32)
+        return hist
 
     def _fuse_registered_method(
         self,
@@ -1820,30 +1884,28 @@ class LivePreviewSession:
         draft: bool,
         cancel_check: Callable[[], bool] | None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        from core.algorithms import get_fusion, resolve_fusion_parameters
+        from core.algorithms import get_fusion
         from core.multi_focus_fusion import MultiFocusFusion
 
         assert self._proxy_bgr is not None
         stack = self._ensure_draft_bgr(cancel_check) if draft else self._proxy_bgr
         frames = [np.ascontiguousarray(stack[i]) for i in range(start, end + 1)]
         spec = get_fusion(req.method)
-        param_keys = {p.key for p in spec.parameters}
-        supplied = {
-            k: v
-            for k, v in (
-                ("radius", req.radius),
-                ("smoothing", req.smoothing),
-                ("feather", req.feather),
-            )
-            if k in param_keys
-        }
-        params = resolve_fusion_parameters(req.method, supplied)
+        params = dict(req.parameters or {})
+        captured_focus: tuple[np.ndarray, float] | None = None
+        fuse_kwargs: dict[str, Any] = {}
+        if spec.depth is not None and spec.depth.render_attached:
+            def _capture_focus(positions, scale) -> None:
+                nonlocal captured_focus
+                captured_focus = (np.asarray(positions), float(scale))
+            fuse_kwargs["focus_callback"] = _capture_focus
+
         fused = MultiFocusFusion(
             algorithm=req.method,
             fusion_parameters=params,
             use_gpu=bool(req.use_gpu),
             tile_enabled=False,
-        ).fuse(frames, should_cancel=cancel_check)
+        ).fuse(frames, should_cancel=cancel_check, **fuse_kwargs)
         arr = np.asarray(fused)
         if arr.ndim == 2:
             arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
@@ -1856,8 +1918,12 @@ class LivePreviewSession:
         elif arr.dtype != np.uint8:
             arr = np.clip(arr, 0, 255).astype(np.uint8)
         img_bgr = np.ascontiguousarray(arr)
-        hist = np.zeros(self.frame_count, dtype=np.float32)
-        hist[start : end + 1] = 1.0 / max(1, end - start + 1)
+        if captured_focus is not None:
+            hist = self._histogram_from_focus(
+                captured_focus[0], captured_focus[1], start, end
+            )
+        else:
+            hist = np.zeros(0, dtype=np.float32)
         return img_bgr, hist
 
     def _resolve_substack_range(

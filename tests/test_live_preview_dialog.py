@@ -1026,3 +1026,73 @@ def test_registered_live_preview_extension_opens_and_applies_on_main_window(qapp
         _wait_until(qapp, lambda: not dlg.isVisible())
     finally:
         _destroy_main_window(qapp, window)
+
+
+def test_custom_live_preview_forwards_parameters_and_attached_histogram(qapp, tmp_path, monkeypatch):
+    import sys
+    import types
+    from core import algorithms
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+
+    def _level_runner(fusion, images, img_resize=None, level=24, focus_callback=None, **kw):
+        h, w = images[0].shape[:2]
+        if focus_callback is not None:
+            focus_callback(np.full((h, w), float(len(images) - 1), dtype=np.float32), len(images) - 1)
+        return np.full((h, w, 3), int(level), dtype=np.uint8)
+
+    module = types.ModuleType("openfocus_test_dialog_custom_level")
+    module.level_runner = _level_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_custom_level",
+            label_key="qa_level",
+            display_name="QA Custom Level",
+            file_tag="QALevel",
+            runner="openfocus_test_dialog_custom_level:level_runner",
+            parameters=(algorithms.ParameterSpec("level", "qa_level", 24, 0, 255),),
+            depth=algorithms.DepthSpec(
+                "openfocus_test_dialog_custom_level:level_runner",
+                (),
+                render_attached=True,
+            ),
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+            experimental=False,
+        )
+    )
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        window.raw_images = _make_synthetic_stack(2, h=32, w=48)
+        window.image_filenames = ["near.png", "far.png"]
+        window.set_alignment_method("none")
+        window.set_fusion_method("qa_custom_level")
+        window.set_fusion_parameters("qa_custom_level", {"level": 196})
+        window._refresh_live_preview_availability()
+
+        action = window.ui_objs["action_live_preview"]
+        assert action.isEnabled()
+        action.trigger()
+        dlg = window._live_preview_dialog
+        assert dlg is not None
+        assert dlg.current_method() == "qa_custom_level"
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None, timeout_s=5.0)
+
+        img = dlg._fused_pixmap.toImage()
+        assert img.pixelColor(0, 0).red() == 196
+        assert dlg._last_histogram is not None
+        np.testing.assert_allclose(dlg._last_histogram, np.array([0.0, 1.0], dtype=np.float32))
+
+        dlg.btn_apply.click()
+        qapp.processEvents()
+        assert window.current_fusion_method() == "qa_custom_level"
+        assert window.fusion_parameters_for("qa_custom_level")["level"] == 196
+
+        dlg.close()
+        _wait_until(qapp, lambda: not dlg.isVisible())
+    finally:
+        _destroy_main_window(qapp, window)
