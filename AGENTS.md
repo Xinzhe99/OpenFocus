@@ -3,7 +3,7 @@
 ## Repository map and deterministic verification
 
 - **Codebase map**: Read [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) first (paths checked mechanically by `OF-DOCS-001`), along with [CONTRIBUTING.md](CONTRIBUTING.md), [docs/AGENT_CONTROL_SPEC.md](docs/AGENT_CONTROL_SPEC.md), [docs/UI_UX_GUIDELINES.md](docs/UI_UX_GUIDELINES.md), and [LESSONS.md](LESSONS.md).
-- **Automated guardrails**: Layer boundaries (`OF-ARCH-001`/`002`), Unicode disk I/O (`OF-IO-001`), theme token discipline (`OF-UI-001`), concurrency (`OF-CONC-001`), and doc path links (`OF-DOCS-001`) are enforced by `tools/check_arch.py` (with ratchet-only `tools/arch_baseline.json`); `ruff` lint rules are configured in `pyproject.toml` and run alongside `check_arch.py` by `tools/verify.py` and CI.
+- **Automated guardrails**: Layer boundaries (`OF-ARCH-001`/`002`), Unicode disk I/O (`OF-IO-001`), theme token discipline (`OF-UI-001`), concurrency (`OF-CONC-001`), and doc path links (`OF-DOCS-001`) are enforced by `tools/check_arch.py` (with ratchet-only `tools/arch_baseline.json`); `ruff` lint and `mypy` type-check rules are configured in `pyproject.toml` and run alongside `check_arch.py` by `tools/verify.py` and CI.
 - **Verification CLI**: Prefer `python tools/verify.py <arch|fast|headless|gui|full>` (supports `--changed`, `--paths`, `--screenshots`, `--json`); it isolates `OPENFOCUS_DATA_DIR`, logs, caches, and temp directories automatically.
 
 ## Public project materials

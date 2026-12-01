@@ -7,6 +7,7 @@ from importlib import import_module
 import math
 from numbers import Real
 from collections.abc import Mapping
+from typing import cast
 
 
 @dataclass(frozen=True)
@@ -97,8 +98,8 @@ class RegistrationAlgorithm:
 
 FUSION_FAMILY_ORDER = ('openfocus', 'stackmff', 'other')
 
-_FUSION = {}
-_REGISTRATION = {}
+_FUSION: dict[str, FusionAlgorithm] = {}
+_REGISTRATION: dict[str, RegistrationAlgorithm] = {}
 
 _FUSION_RESERVED = frozenset(('self', 'fusion', 'images', 'input_source', 'img_resize',
     'parameters', 'thread_count', 'model_path', 'execution_plan', 'block_size',
@@ -206,7 +207,10 @@ def _parameters(specs):
             for bound in (spec.minimum, spec.maximum, spec.step):
                 if bound is not None and not _finite_number(bound):
                     raise ValueError(f'Invalid numeric schema: {spec.key}')
-            if spec.step is None or spec.step <= 0 or (spec.minimum is not None and spec.maximum is not None and spec.minimum > spec.maximum):
+            if spec.step is None or cast(float, spec.step) <= 0 or (
+                spec.minimum is not None and spec.maximum is not None
+                and cast(float, spec.minimum) > cast(float, spec.maximum)
+            ):
                 raise ValueError(f'Invalid numeric bounds: {spec.key}')
             if spec.odd and spec.decimals:
                 raise ValueError(f'Odd parameters must be integers: {spec.key}')

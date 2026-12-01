@@ -96,10 +96,9 @@ def user_data_dir() -> Path:
         return Path(portable_data_dir())
     if sys.platform == "win32":
         return _windows_roaming_data_dir()
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "OpenFocus"
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     return base / "OpenFocus"
 
 

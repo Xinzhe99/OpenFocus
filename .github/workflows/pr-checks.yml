@@ -46,10 +46,15 @@ jobs:
         run: python tools/verify_manuals.py
 
       - name: Install lightweight static guardrail tools
-        run: python -m pip install --quiet "ruff>=0.8" "pytest>=8.0" "packaging>=23.0"
+        run: python -m pip install --quiet "ruff>=0.8" "mypy>=1.13" "pytest>=8.0" "packaging>=23.0"
 
       - name: Run Ruff critical lint checks
         run: ruff check .
+
+      - name: Run Mypy static type checks on core contracts
+        run: |
+          mypy --config-file pyproject.toml --platform linux --no-incremental --cache-dir "${RUNNER_TEMP:-/tmp}/mypy_cache_linux"
+          mypy --config-file pyproject.toml --platform win32 --no-incremental --cache-dir "${RUNNER_TEMP:-/tmp}/mypy_cache_win32"
 
       - name: Run architecture and contract guardrails
         run: |
