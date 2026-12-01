@@ -1124,45 +1124,90 @@ def _run_ort(planes, path, device, threads, should_cancel, profile):
     return result, 'CPU' if device == 'CPU' else session.actual_device
 
 
+def _admit_native_pack():
+    """Return a consistent (generation, pack) snapshot, refreshing outside _LOCK if needed."""
+    from fusion_methods.inference_client import WorkerLost
+
+    with _LOCK:
+        gen = _STATE.generation
+        pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
+    if pack is None:
+        refresh_accelerator_pack()
+        with _LOCK:
+            gen = _STATE.generation
+            pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
+    if not pack or not pack[1]:
+        raise WorkerLost('Optional accelerator pack is unavailable')
+    return gen, pack
+
+
 def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profile):
     """Checkout or start the native worker process and validate device availability."""
     from fusion_methods.inference_client import Worker, WorkerLost, WorkerError
 
-    if _STATE.worker_failure:
-        raise WorkerLost(_STATE.worker_failure)
-    job_pack = _STATE.job_pack
-    if job_pack is None:
-        pack = _STATE.pack
-        if pack is None:
-            refresh_accelerator_pack()
-            pack = _STATE.pack
-        job_pack = pack
-        _STATE.job_pack = job_pack
-    if not job_pack or not job_pack[1]:
-        raise WorkerLost('Optional accelerator pack is unavailable')
+    with _LOCK:
+        if _STATE.worker_failure:
+            raise WorkerLost(_STATE.worker_failure)
+    gen, job_pack = _admit_native_pack()
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
-    if _STATE.v4_cuda_cancel is not None and _STATE.idle_v4_cuda is not None and device == 'TORCH_CUDA' and _STATE.worker is None:
-        _checkout_v4_cuda_worker()
-    with _LOCK:
-        gen = _STATE.generation
-        worker = _STATE.worker
-    if worker is not None and device == 'TENSORRT' and device not in worker.backends:
-        finish_inference_job()
+    while True:
         with _LOCK:
-            gen = _STATE.generation
+            if _STATE.generation != gen:
+                re_admit = True
+            else:
+                re_admit = False
+                need_checkout = (
+                    _STATE.v4_cuda_cancel is not None
+                    and _STATE.idle_v4_cuda is not None
+                    and device == 'TORCH_CUDA'
+                    and _STATE.worker is None
+                )
+        if re_admit:
+            gen, job_pack = _admit_native_pack()
+            continue
+        if need_checkout:
+            _checkout_v4_cuda_worker()
+        with _LOCK:
+            if _STATE.generation != gen:
+                continue
+            if _STATE.job_pack is None:
+                _STATE.job_pack = job_pack
+            else:
+                job_pack = _STATE.job_pack
             worker = _STATE.worker
-    if worker is None:
+        if worker is not None and device == 'TENSORRT' and device not in worker.backends:
+            finish_inference_job()
+            continue
+        if worker is not None:
+            break
         if device in VRAM_GATED_KINDS:
             # Leave physical/commit headroom for importing CUDA libraries.
             from core.resource_policy import require_memory
-            require_memory(native_startup_bytes(device) + int(host_bytes), None, _STATE.job_ram_limit)
+            with _LOCK:
+                ram_limit = _STATE.job_ram_limit
+            require_memory(native_startup_bytes(device) + int(host_bytes), None, ram_limit)
+        with _LOCK:
+            if _STATE.generation != gen:
+                continue
+            worker = _STATE.worker
+            if worker is not None:
+                break
+            if _STATE.job_pack is None:
+                _STATE.job_pack = job_pack
+            else:
+                job_pack = _STATE.job_pack
         command = _worker_command_for_device(job_pack, device)
         worker = Worker(command, should_cancel)
         published = False
         with _LOCK:
-            if _STATE.generation == gen and _STATE.worker is None:
+            if (
+                _STATE.generation == gen
+                and _STATE.worker is None
+                and (_STATE.job_pack == job_pack or (_STATE.job_pack is None and _STATE.pack == job_pack))
+            ):
                 _STATE.worker = worker
+                _STATE.job_pack = job_pack
                 published = True
         if not published:
             worker.close()
@@ -1171,6 +1216,7 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
             refusal = _memory_refusal(path, shape, device, 1, reclaim=False)
             if refusal:
                 raise WorkerError(refusal)
+        break
     if device not in worker.backends:
         raise WorkerError('Engine unavailable on this GPU/driver')
     if profile.enabled and _STATE.v4_cuda_cancel is not None and device == 'TORCH_CUDA':
@@ -1181,6 +1227,9 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
 def _run_native(planes, path, device, should_cancel, profile):
     from fusion_methods.inference_client import WorkerLost
     from core.inference_pack import pack_root
+    with _LOCK:
+        gen = _STATE.generation
+    worker = None
     try:
         with profile.stage('session.acquire'):
             worker = _acquire_native_worker(path, device, planes.nbytes, planes.shape[1:], should_cancel, profile)
@@ -1196,9 +1245,15 @@ def _run_native(planes, path, device, should_cancel, profile):
     except FileNotFoundError:
         raise
     except (WorkerLost, OSError) as exc:
-        _STATE.worker_failure = str(exc)
-        finish_inference_job()
-        raise WorkerLost(_STATE.worker_failure) from None
+        message = str(exc)
+        with _LOCK:
+            owns_worker = worker is not None and _STATE.worker is worker
+            same_gen = _STATE.generation == gen
+            if owns_worker or same_gen:
+                _STATE.worker_failure = message
+        if owns_worker or same_gen:
+            finish_inference_job()
+        raise WorkerLost(message) from None
 
 
 def _record_fallback(device, shape, reason):
@@ -1768,17 +1823,19 @@ def can_use_v4_gpu_direct(model_path, device):
     )
 
 
-def _record_v4_direct_success(model, shape_p, device, threads, profile):
-    if device not in _STATE.job_devices:
-        _STATE.job_devices.append(device)
-    _STATE.actual_device = device
-    if is_accelerator(device):
-        _STATE.job_accelerator = device
-    _STATE.actual_checkpoint = os.path.basename(model)
-    if not _worker_covers_cuda_tile(model, shape_p):
-        _STATE.worker_cuda_tile = model, shape_p
+def _record_v4_direct_success(model, shape_p, device, threads, profile, *, worker=None):
+    with _LOCK:
+        if device not in _STATE.job_devices:
+            _STATE.job_devices.append(device)
+        _STATE.actual_device = device
+        if is_accelerator(device):
+            _STATE.job_accelerator = device
+        checkpoint_name = os.path.basename(model)
+        _STATE.actual_checkpoint = checkpoint_name
+        if (worker is None or _STATE.worker is worker) and not _worker_covers_cuda_tile(model, shape_p):
+            _STATE.worker_cuda_tile = model, shape_p
     if profile.enabled:
-        profile.session_run((_STATE.actual_checkpoint, tuple(int(v) for v in shape_p), device,
+        profile.session_run((checkpoint_name, tuple(int(v) for v in shape_p), device,
                              int(threads or 1)))
         profile.add('threads', 'session_intra_op', max(1, int(threads or 1)))
         profile.add('render', 'actual_provider', _PROVIDER.get(device, device))
@@ -1825,6 +1882,9 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
         return None
 
     profile = _profile()
+    with _LOCK:
+        gen = _STATE.generation
+    worker = None
     try:
         with profile.stage('session.acquire'):
             worker = _acquire_native_worker(model, device, in_bytes + out_bytes, shape_p, should_cancel, profile)
@@ -1869,8 +1929,14 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
     except FileNotFoundError:
         raise
     except (WorkerLost, OSError) as exc:
-        _STATE.worker_failure = str(exc)
-        finish_inference_job()
+        message = str(exc)
+        with _LOCK:
+            owns_worker = worker is not None and _STATE.worker is worker
+            same_gen = _STATE.generation == gen
+            if owns_worker or same_gen:
+                _STATE.worker_failure = message
+        if owns_worker or same_gen:
+            finish_inference_job()
         return None
     except ResourceLimitError as exc:
         _record_fallback(device, shape_p, str(exc))
@@ -1881,7 +1947,7 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
         _STATE.failed_v4_fuse_shapes[(model, shape_p, device)] = str(exc)
         return None
 
-    _record_v4_direct_success(model, shape_p, device, threads, profile)
+    _record_v4_direct_success(model, shape_p, device, threads, profile, worker=worker)
     cancel(should_cancel)
     return fused, focus
 
