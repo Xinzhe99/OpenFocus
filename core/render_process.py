@@ -636,11 +636,14 @@ def _warm_persistent_worker(directory, source_revision, generation, cancelled, *
         deadline = time.monotonic() + (75.0 if warm_v4_cuda else 15.0)
         while not cancelled() and time.monotonic() < deadline and handle.process.is_alive():
             if parent.poll(0.1):
-                if parent.recv() == ('idle',):
-                    handle.v4_cuda_warm = bool(warm_v4_cuda)
+                reply = parent.recv()
+                if isinstance(reply, tuple) and reply and reply[0] == 'idle':
+                    payload = reply[1] if len(reply) >= 2 and isinstance(reply[1], dict) else {}
+                    v4_warmed = bool(warm_v4_cuda and payload.get('v4_cuda_warm', False))
+                    handle.v4_cuda_warm = handle.v4_cuda_warm or v4_warmed
                     checked_in = _checkin_persistent_worker(handle, bounded=True)
                     handle = None
-                    return checked_in
+                    return bool(checked_in and (not warm_v4_cuda or v4_warmed))
                 break
         return False
     finally:
@@ -722,10 +725,11 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
             if command is None or command == 'shutdown':
                 break
             if command in ('warmup', 'warmup_v4_cuda'):
+                v4_cuda_warm = False
                 if command == 'warmup_v4_cuda':
                     from fusion_methods.neural_runtime import prewarm_v4_cuda_worker
                     try:
-                        prewarm_v4_cuda_worker(cancel_event.is_set)
+                        v4_cuda_warm = bool(prewarm_v4_cuda_worker(cancel_event.is_set))
                     except RegistrationCancelled:
                         break
                 if not opencl_warmed and not cancel_event.is_set():
@@ -736,7 +740,8 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
                     warm_programs()
                     opencl_warmed = True
                 try:
-                    connection.send(('idle',))
+                    connection.send(('idle', {'v4_cuda_warm': v4_cuda_warm})
+                                    if command == 'warmup_v4_cuda' else ('idle',))
                 except (EOFError, OSError):
                     break
                 continue

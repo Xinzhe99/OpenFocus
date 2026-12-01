@@ -1635,3 +1635,61 @@ def test_reuse_v4_cuda_worker_accepts_none_block_size(monkeypatch):
     monkeypatch.setattr(neural_runtime, '_vram_snapshot', lambda _k: None)
     with neural_runtime.reuse_v4_cuda_worker(lambda: False, None):
         pass
+
+
+def test_warm_v4_cuda_requires_confirmed_child_status(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from core import render_process, resource_policy
+
+    replies = iter([
+        ('idle', {'v4_cuda_warm': False}),
+        ('idle', {'v4_cuda_warm': True}),
+    ])
+    sent = []
+
+    class ReplyConn:
+        def send(self, msg):
+            sent.append(msg)
+
+        def poll(self, timeout):
+            return True
+
+        def recv(self):
+            return next(replies)
+
+        def close(self):
+            pass
+
+    handle = SimpleNamespace(
+        process=SimpleNamespace(start=lambda: None, is_alive=lambda: True),
+        parent_conn=ReplyConn(),
+        cancel_event=Event(),
+        compatible=lambda directory, revision: True,
+        generation=0,
+        close=lambda *, bounded=False: None,
+        v4_cuda_warm=False,
+    )
+    child = SimpleNamespace(close=lambda: None)
+    monkeypatch.delenv('OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER', raising=False)
+    monkeypatch.setattr(render_process, '_create_persistent_worker', lambda *_: (handle, child))
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: None)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _: 1024**3)
+
+    render_process.shutdown_persistent_worker()
+    handle.generation = render_process._PERSISTENT_GENERATION
+    try:
+        # First attempt reports v4_cuda_warm=False (e.g. no CUDA pack); worker checks in,
+        # handle stays v4_cuda_warm=False, prewarm returns False, and retry is not skipped.
+        assert render_process.prewarm_persistent_worker(tmp_path, block=True, warm_v4_cuda=True) is False
+        assert handle.v4_cuda_warm is False
+        assert sent == ['warmup_v4_cuda']
+
+        # Second attempt succeeds and marks v4_cuda_warm=True; third attempt skips.
+        assert render_process.prewarm_persistent_worker(tmp_path, block=True, warm_v4_cuda=True) is True
+        assert handle.v4_cuda_warm is True
+        assert sent == ['warmup_v4_cuda', 'warmup_v4_cuda']
+        assert render_process.prewarm_persistent_worker(tmp_path, block=True, warm_v4_cuda=True) is False
+        assert sent == ['warmup_v4_cuda', 'warmup_v4_cuda']
+    finally:
+        render_process.shutdown_persistent_worker()

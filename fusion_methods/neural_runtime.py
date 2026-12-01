@@ -212,24 +212,27 @@ def _worker_command_for_device(pack, device):
     return command
 
 
-def prewarm_v4_cuda_worker(should_cancel):
+def prewarm_v4_cuda_worker(should_cancel) -> bool:
     """Start the managed CUDA interpreter while the desktop is idle."""
     from constants import TILE_BLOCK_SIZE
     from fusion_methods.inference_client import Worker, WorkerLost
 
     global _IDLE_V4_CUDA
-    if not _refresh_idle_v4_cuda(TILE_BLOCK_SIZE, prewarming=True) or _IDLE_V4_CUDA is not None:
-        return
+    if not _refresh_idle_v4_cuda(TILE_BLOCK_SIZE, prewarming=True):
+        return False
+    if _IDLE_V4_CUDA is not None:
+        return True
     pack = _PACK
     try:
         worker = Worker(_worker_command_for_device(pack, 'TORCH_CUDA'), should_cancel)
     except (OSError, WorkerLost):
         _LOG.debug('Could not prewarm the StackMFF V4 CUDA worker', exc_info=True)
-        return
+        return False
     if 'TORCH_CUDA' in worker.backends:
         _IDLE_V4_CUDA = worker, pack
-    else:
-        worker.close()
+        return True
+    worker.close()
+    return False
 
 
 @contextmanager
