@@ -352,3 +352,43 @@ def test_sharp_step_edge_and_oversized_block_are_untouched():
     assert report.count == 0
     for src, out in zip(frames, repaired):
         np.testing.assert_array_equal(out, src)
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_colored_rectangle_corners_remain_untouched(monkeypatch, dtype, scale, limit):
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    for bg, fg in ((40 * scale, 220 * scale), (220 * scale, 40 * scale)):
+        frames = []
+        for _ in range(9):
+            img = np.full((32, 32, 3), bg, dtype=dtype)
+            img[8:24, 8:24, 2] = fg  # Normal 16x16 colored rectangle with 90-degree corners.
+            frames.append(img)
+
+        repaired, report = repair_persistent_defects(frames, return_report=True)
+        assert report.count == 0
+        for src, out in zip(frames, repaired):
+            np.testing.assert_array_equal(out, src)
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_border_corner_clusters_are_repaired_completely(monkeypatch, dtype, scale, limit):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+        img[:2, :2, 0] = 220 * scale  # Top-left 2x2 blue Bayer cluster at image corner.
+        img[-2:, -2:, 2] = 220 * scale  # Bottom-right 2x2 red Bayer cluster at image corner.
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 8
+    expected = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
