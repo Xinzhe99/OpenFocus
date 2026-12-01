@@ -183,8 +183,10 @@ def _v4_cuda_has_commit_headroom(snapshot, device_bytes):
 
 
 def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
+    from constants import TILE_BLOCK_SIZE
     from core.resource_policy import ram_ceiling, vram_budget
 
+    block_size = TILE_BLOCK_SIZE if block_size is None else int(block_size)
     refresh_accelerator_pack()
     if _IDLE_V4_CUDA is None and not prewarming:
         return False

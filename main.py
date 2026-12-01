@@ -6205,6 +6205,8 @@ class OpenFocus(QMainWindow):
         self._update_dynamic_status()
         self._refresh_gpu_action()
         self.persist_settings()
+        if self.use_gpu and hasattr(self, "source_manager"):
+            self.source_manager.schedule_v4_prewarm()
 
     def set_ui_icc_preview(self, enabled: bool) -> None:
         """Toggle color-managed desktop previews without changing image data."""

@@ -1011,7 +1011,7 @@ _HEAVY_JOB_LOCK = threading.RLock()
 
 
 @contextmanager
-def heavy_job(should_cancel=None):
+def heavy_job(should_cancel=None, *, preempt_background: bool = True):
     """Serialize heavy job lifetimes, allowing same-thread nested stages.
 
     Waiting is cooperative. Cancellation never revokes a running owner's
@@ -1022,6 +1022,12 @@ def heavy_job(should_cancel=None):
         if should_cancel is not None and should_cancel():
             from core.registration import RegistrationCancelled
             raise RegistrationCancelled()
+
+    if preempt_background:
+        render_process = sys.modules.get('core.render_process')
+        cancel_prewarm = getattr(render_process, 'cancel_prewarm', None)
+        if callable(cancel_prewarm):
+            cancel_prewarm()
 
     waited = 0
     while True:

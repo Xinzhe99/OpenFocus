@@ -35,8 +35,33 @@ _PROJECT_MASK_LIMIT = 256 * 1024 * 1024
 _PROJECT_READ_CHUNK = 1024 * 1024
 
 
+# Microsoft winnt.h non-surrogate cloud placeholder reparse tags:
+# IO_REPARSE_TAG_CLOUD..IO_REPARSE_TAG_CLOUD_F (0x9000001A..0x9000F01A)
+# and legacy IO_REPARSE_TAG_ONEDRIVE (0x80000021).
+# Any tag with the Name Surrogate bit (0x20000000) — including symlinks,
+# junctions, WSL symlinks (0xA000001D), and WCI links (0xA0000027) — as
+# well as unknown or missing tags remain rejected (fail-closed).
+_REPARSE_TAG_NAME_SURROGATE = 0x20000000
+_IO_REPARSE_TAG_CLOUD = 0x9000001A
+_IO_REPARSE_TAG_CLOUD_MASK = 0x0000F000
+_IO_REPARSE_TAG_ONEDRIVE = 0x80000021
+
+
+def _is_cloud_placeholder_reparse_tag(tag: int) -> bool:
+    if not tag or (tag & _REPARSE_TAG_NAME_SURROGATE):
+        return False
+    return (
+        tag == _IO_REPARSE_TAG_ONEDRIVE
+        or (tag & ~_IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD
+    )
+
+
 def _is_reparse_point(info):
-    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    attrs = getattr(info, "st_file_attributes", 0)
+    if not (attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return False
+    tag = getattr(info, "st_reparse_tag", 0)
+    return not _is_cloud_placeholder_reparse_tag(tag)
 
 
 def _require_local_reference(path):
@@ -46,7 +71,10 @@ def _require_local_reference(path):
 
     # Reject network shares, mapped network drives and device namespaces
     # before asking the filesystem for metadata on an indirect reference.
-    path = Path(path)
+    raw = os.fspath(path)
+    if not os.path.isabs(raw) and not raw.startswith("\\\\"):
+        raw = os.path.abspath(raw)
+    path = Path(raw)
     drive = path.drive.removeprefix("\\\\?\\")
     if (not re.fullmatch(r"[a-zA-Z]:", drive) or any(":" in part for part in path.parts[1:])
             or windll.kernel32.GetDriveTypeW(drive + "\\") not in (2, 3, 5, 6)):

@@ -1564,3 +1564,74 @@ def test_shutdown_cancels_prewarm_while_process_is_starting(tmp_path, monkeypatc
     assert finished.is_set()
     assert closed == [('child', True), ('handle', True)]
     assert render_process._PERSISTENT_HANDLE is None
+
+
+def test_heavy_job_preempts_prewarm_and_redundant_v4_prewarm_is_noop(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from core import render_process, resource_policy
+
+    entered = Event()
+    saw_cancel = Event()
+    closed = []
+
+    class PollConn:
+        def send(self, _msg):
+            pass
+
+        def poll(self, timeout):
+            entered.set()
+            if saw_cancel.wait(timeout):
+                return False
+            return False
+
+        def close(self):
+            pass
+
+    handle = SimpleNamespace(
+        process=SimpleNamespace(start=lambda: None, is_alive=lambda: True),
+        parent_conn=PollConn(),
+        cancel_event=Event(),
+        close=lambda *, bounded: closed.append(('handle', bounded)),
+        v4_cuda_warm=False,
+    )
+    child = SimpleNamespace(close=lambda: None)
+    monkeypatch.delenv('OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER', raising=False)
+    monkeypatch.setattr(render_process, '_create_persistent_worker', lambda *_: (handle, child))
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: None)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _: 1024**3)
+    render_process.shutdown_persistent_worker()
+    try:
+        assert render_process.prewarm_persistent_worker(tmp_path, warm_v4_cuda=True)
+        _, finished = render_process._PREWARM
+        assert entered.wait(5)
+        with resource_policy.heavy_job():
+            assert finished.is_set()
+        assert closed == [('handle', True)]
+    finally:
+        saw_cancel.set()
+        render_process.shutdown_persistent_worker()
+
+    # Once a handle is already V4-CUDA warm, repeat warm_v4_cuda prewarm returns False.
+    warm_handle = SimpleNamespace(
+        process=SimpleNamespace(is_alive=lambda: True),
+        close=lambda *, bounded=False: None,
+        v4_cuda_warm=True,
+    )
+    with render_process._PERSISTENT_LOCK:
+        render_process._PERSISTENT_HANDLE = warm_handle
+    try:
+        assert render_process.prewarm_persistent_worker(tmp_path, warm_v4_cuda=True) is False
+    finally:
+        with render_process._PERSISTENT_LOCK:
+            render_process._PERSISTENT_HANDLE = None
+
+
+def test_reuse_v4_cuda_worker_accepts_none_block_size(monkeypatch):
+    from fusion_methods import neural_runtime
+
+    monkeypatch.setattr(neural_runtime, 'refresh_accelerator_pack', lambda: None)
+    monkeypatch.setattr(neural_runtime, '_PACK', (('TORCH_CUDA',), ('python',), 'NVIDIA'))
+    monkeypatch.setattr(neural_runtime, '_vram_snapshot', lambda _k: None)
+    with neural_runtime.reuse_v4_cuda_worker(lambda: False, None):
+        pass
