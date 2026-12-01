@@ -183,6 +183,8 @@ def set_directml_adapter(index):
 
 
 def _dxgi_method(obj, index, restype, *argtypes):
+    if sys.platform != "win32":
+        raise OSError("DXGI requires Windows")
     import ctypes
 
     table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
@@ -198,6 +200,8 @@ def _dxgi_guid(value):
 
 @contextmanager
 def _dxgi_factory():
+    if sys.platform != "win32":
+        raise OSError("DXGI requires Windows")
     import ctypes
 
     factory = ctypes.c_void_p()

@@ -52,7 +52,9 @@ jobs:
         run: ruff check .
 
       - name: Run Mypy static type checks on core contracts
-        run: mypy --config-file pyproject.toml --no-incremental --cache-dir "${RUNNER_TEMP:-/tmp}/mypy_cache"
+        run: |
+          mypy --config-file pyproject.toml --platform linux --no-incremental --cache-dir "${RUNNER_TEMP:-/tmp}/mypy_cache_linux"
+          mypy --config-file pyproject.toml --platform win32 --no-incremental --cache-dir "${RUNNER_TEMP:-/tmp}/mypy_cache_win32"
 
       - name: Run architecture and contract guardrails
         run: |
