@@ -1285,7 +1285,7 @@ class RenderWorker(QThread):
         if self.is_cancelled or not is_current():
             raise RegistrationCancelled()
         self.registration_details = RegistrationDetails(dispatch, reuse)
-        print("Registration cache hit — skipping alignment")
+        logger.debug("Registration cache hit — skipping alignment")
         return cached
 
     def _cache_filenames(self):

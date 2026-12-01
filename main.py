@@ -300,7 +300,7 @@ from constants import (
 from core.algorithms import (
     FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion, get_registration,
     fusion_defaults, resolve_fusion_parameters, desktop_registration_parameters,
-    registration_parameter_specs,
+    registration_parameter_specs, live_preview_fusion_ids,
 )
 
 
@@ -3415,12 +3415,13 @@ class OpenFocus(QMainWindow):
 
         from dialogs.live_preview import LivePreviewDialog
 
+        preview_methods = live_preview_fusion_ids()
         method = self.current_fusion_method()
-        if method not in ("openfocus_a", "openfocus_b", "openfocus_c"):
-            method = "openfocus_b"
+        if method not in preview_methods:
+            method = FUSION_DEFAULT if FUSION_DEFAULT in preview_methods else preview_methods[0]
         method_params = {
             m: self.fusion_parameters_for(m)
-            for m in ("openfocus_a", "openfocus_b", "openfocus_c")
+            for m in preview_methods
         }
         alignment = self.current_alignment_method()
         reg_params = self.registration_parameters_for(alignment)

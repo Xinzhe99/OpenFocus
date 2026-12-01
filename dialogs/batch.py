@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
     QTreeWidgetItem,
 )
 from ui.styles import PRIMARY_BLUE, _ARROW_DOWN_DARK
-from core.algorithms import (alignment_steps, fusion_algorithms, get_fusion,
+from core.algorithms import (alignment_steps, default_base_frame, fusion_algorithms, get_fusion,
     registration_parameter_specs, registration_algorithms, resolve_fusion_parameters,
     desktop_registration_parameters)
 from core.video_import import SUPPORTED_VIDEO_FORMATS, is_video_file
@@ -1983,8 +1983,7 @@ class BatchProcessingDialog(QDialog):
         fusion_method = self.fusion_combo.currentData() or "none"
         fusion_params = self.fusion_parameter_panel.values()
         runtime = dict(self._runtime_settings)
-        runtime['base_frame'] = ('first' if fusion_method in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-                                 else 'last') if self.chk_base_correct.isChecked() else 'none'
+        runtime['base_frame'] = default_base_frame(fusion_method, self.chk_base_correct.isChecked())
         runtime['exposure_match'] = self.chk_exposure_match.isChecked()
         runtime['sharpen_output'] = self.chk_sharpen_output.isChecked()
         runtime['sharpen_strength'] = self.sharpen_strength_spin.value()

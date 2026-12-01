@@ -381,3 +381,25 @@ def test_dct_resize_rejected_before_preparation(extension, monkeypatch, alias):
                         lambda *a, **k: pytest.fail('prepared before DCT rejection'))
     with pytest.raises(ValueError, match='DCT fusion does not support dynamic resizing'):
         MultiFocusFusion(method).fuse([np.zeros((24, 32, 3), np.uint8)], img_resize=(16, 12))
+
+
+def test_algorithm_capability_descriptors_and_helpers(extension):
+    assert algorithms.default_base_frame('none', False) == 'none'
+    assert algorithms.default_base_frame('none', True) == 'last'
+    assert algorithms.default_base_frame('openfocus_b', False) == 'none'
+    assert algorithms.default_base_frame('openfocus_a', True) == 'first'
+    assert algorithms.default_base_frame('openfocus_b', True) == 'first'
+    assert algorithms.default_base_frame('openfocus_c', True) == 'first'
+    assert algorithms.default_base_frame('dct', True) == 'last'
+    assert algorithms.default_base_frame('unknown_method', True) == 'last'
+
+    preview_ids = algorithms.live_preview_fusion_ids()
+    assert set(preview_ids) == {'openfocus_a', 'openfocus_b', 'openfocus_c'}
+
+    for spec in algorithms.fusion_algorithms():
+        assert spec.base_frame_side in ('first', 'last')
+        assert spec.manual_tiling_supported is (spec.family != 'openfocus')
+        assert spec.tile_threshold_configurable is (spec.id != 'dtcwt')
+
+    with pytest.raises(ValueError, match='base_frame_side'):
+        algorithms.register_fusion(replace(extension, id='bad_side', base_frame_side='middle'))

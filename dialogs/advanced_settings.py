@@ -413,7 +413,7 @@ class AdvancedSettingsDialog(QDialog):
         method = getattr(w, 'current_fusion_method', lambda: FUSION_DEFAULT)()
         spec = None if method == 'none' else get_fusion(method)
         supported = (spec is not None and spec.external_tiling_supported and
-                     method not in ('openfocus_a', 'openfocus_b', 'openfocus_c'))
+                     spec.manual_tiling_supported)
 
         self.manual_tile_scope_note.setVisible(not supported)
 
@@ -422,12 +422,13 @@ class AdvancedSettingsDialog(QDialog):
             threshold = int(self.spin_threshold.value())
             spatial = (enabled and supported and
                        (spec.external_tiling_default or threshold != _DEFAULT_TILE_THRESHOLD))
-            self.spin_threshold.setEnabled(enabled and method != 'dtcwt')
+            threshold_editable = spec is None or spec.tile_threshold_configurable
+            self.spin_threshold.setEnabled(enabled and threshold_editable)
             self.spin_block.setEnabled(enabled)
             self.spin_overlap.setEnabled(enabled)
             if spec is None:
                 key = 'advanced_tile_alignment_only'
-            elif enabled and supported and method == 'dtcwt':
+            elif enabled and supported and not spec.tile_threshold_configurable:
                 key = 'advanced_tile_memory_status'
             elif spatial and spec.neural:
                 key = 'advanced_tile_neural_status'

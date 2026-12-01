@@ -54,10 +54,13 @@ from utils import (
 from utils.design_tokens import FONT, RADIUS, SPACE, palette
 from utils.fonts import default_annotation_font_size
 from utils.label_model import Label, LabelSet, normalize_target
+from utils.logging_setup import get_logger
 from utils.validators import LabelConfig, parse_label_range
 from locales import trans
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
+
+logger = get_logger(__name__)
 
 
 
@@ -195,7 +198,7 @@ class LabelManager:
             self._sync_delete_actions()
             self._refresh_canvases()
         except Exception as exc:
-            print(f"label import failed: {exc}")
+            logger.warning("label import failed: %s", exc)
 
     @staticmethod
     def _migrate_legacy(state: dict) -> LabelSet:

@@ -8,7 +8,9 @@ import numpy as np
 from typing import Union, List, Tuple, Optional
 from utils import memory
 from utils.image_utils import apply_exposure_gain, normalize_fuse_input
-from utils.logging_setup import log_action, log_debug
+from utils.logging_setup import get_logger, log_action, log_debug
+
+logger = get_logger(__name__)
 from utils.performance_profile import current as _profile
 from utils.sorting import natural_sort_key
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
@@ -559,9 +561,9 @@ class MultiFocusFusion:
         else:
             return input_source
         if flipped:
-            print("Info: stack frames reversed per sort mode 'desc' "
-                  "(OpenFocus family: base reference / depth labels now "
-                  "anchor to the other end).")
+            logger.info("stack frames reversed per sort mode 'desc' "
+                        "(OpenFocus family: base reference / depth labels now "
+                        "anchor to the other end).")
         return frames
 
     def _exposure_gains_for_source(self, input_source, should_cancel=None,
@@ -647,7 +649,7 @@ class MultiFocusFusion:
             ) from exc
 
         if self.use_gpu and not self.descriptor.opencl:
-            print("Note: DCT fusion currently runs on CPU only; switching to CPU mode.")
+            logger.info("DCT fusion currently runs on CPU only; switching to CPU mode.")
             self.use_gpu = False
 
     def _validate_transform_environment(self) -> None:
@@ -669,7 +671,7 @@ class MultiFocusFusion:
     def _validate_spatial_environment(self) -> None:
         """验证空间域融合依赖"""
         if self.use_gpu and not self.descriptor.opencl:
-            print(f"Note: {self.descriptor.display_name} fusion runs on CPU only; switching to CPU mode.")
+            logger.info("%s fusion runs on CPU only; switching to CPU mode.", self.descriptor.display_name)
             self.use_gpu = False
 
     def _validate_ai_environment(self) -> None:
@@ -1670,7 +1672,7 @@ class MultiFocusFusion:
             ram_budget_override=memory_budget_bytes(),
         )
         for reason in plan.reasons:
-            print(f"Info: resource plan: {reason}")
+            logger.info("resource plan: %s", reason)
         return max(1, int(plan.workers))
 
     def _compute_tile_weights(self, x0: int, y0: int, x1: int, y1: int,
@@ -2016,7 +2018,7 @@ class MultiFocusFusion:
             focus_sum[...] = 0
         focus_complete = focus_sum is not None
 
-        print(f"Tiled fusion: {optimal_threads} parallel workers (memory-optimized)")
+        logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
         if block_size < max(h, w):
             self._record_tile_grid(block_size, overlap, len(tile_coords))
         log_debug('fusion_tiling', method=algorithm, frames=num_images, shape=(h, w, channels),
@@ -2426,7 +2428,7 @@ class MultiFocusFusion:
                 nonlocal tile_focus
                 tile_focus = positions
         total = len(tile_coords)
-        print(f"{label} tiled fusion: {total} tiles, one per call ({tile_plan.device_kind})")
+        logger.info("%s tiled fusion: %d tiles, one per call (%s)", label, total, tile_plan.device_kind)
         if progress_callback is not None:
             progress_callback(0, total)
 

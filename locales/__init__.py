@@ -1,7 +1,10 @@
 import datetime
 import importlib
+import logging
 import os
 from importlib.util import find_spec
+
+_logger = logging.getLogger(__name__)
 
 try:
     from PyQt6.QtCore import QObject, pyqtSignal
@@ -1312,7 +1315,7 @@ class TranslationManager(QObject):
                 merged.update(lang_dict)
                 _apply_pack_overlays(lang_code, merged)
         except Exception as exc:  # noqa: BLE001 - report, never hide
-            print(f"Warning: extra language pack failed to load: {exc}")
+            _logger.warning("extra language pack failed to load: %s", exc)
 
     def _scan_extra_pack_codes(self, warn_on_error: bool = False):
         here = os.path.dirname(os.path.abspath(__file__))
@@ -1322,7 +1325,7 @@ class TranslationManager(QObject):
             return set()
         except OSError as exc:
             if warn_on_error:
-                print(f"Warning: cannot scan for language packs: {exc}")
+                _logger.warning("cannot scan for language packs: %s", exc)
             return set()
         extras = set()
         for fname in files:
@@ -1353,7 +1356,7 @@ class TranslationManager(QObject):
             self._translations[code] = _apply_pack_overlays(code, dict(pack))
         except Exception as exc:  # noqa: BLE001 - report, never hide
             self._unavailable_packs.add(code)
-            print(f"Warning: language pack '{code}' failed to load: {exc}")
+            _logger.warning("language pack '%s' failed to load: %s", code, exc)
 
     def _ensure_all_packs_loaded(self) -> None:
         if self._all_loaded:

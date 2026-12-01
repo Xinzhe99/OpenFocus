@@ -9,14 +9,23 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from utils import show_message_box, show_warning_box
 from utils.image_utils import cv2_to_pixmap
+from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from core.multi_focus_fusion import is_ai_fusion_available
 from core.render_context import RegistrationDetails, build_render_context
 from utils.validators import intersect_roi
 from locales import trans
-from core.algorithms import fusion_algorithms, get_fusion, get_registration, alignment_steps
+from core.algorithms import (
+    alignment_steps,
+    default_base_frame,
+    fusion_algorithms,
+    get_fusion,
+    get_registration,
+)
 from core.experimental import alignment_is_locked
 from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_lock_reason
+
+logger = get_logger(__name__)
 
 
 
@@ -43,9 +52,7 @@ def __getattr__(name):
 
 
 def _base_frame(method, enabled):
-    if not enabled:
-        return "none"
-    return "first" if method in ("openfocus_a", "openfocus_b", "openfocus_c") else "last"
+    return default_base_frame(method, enabled)
 
 
 def _alignment_detail(entries, names, indices, *, status='failed'):
@@ -399,12 +406,13 @@ class RenderManager:
             values["base_correct"] = window.brightness_option_for("base_correct", method)
             values["sharpen_output"] = bool(getattr(window, "sharpen_output", False))
             values["sharpen_strength"] = getattr(window, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH)
-        if method in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
+        fusion_spec = None if not method or method == 'none' else get_fusion(method)
+        if fusion_spec is not None and not fusion_spec.manual_tiling_supported:
             values['tile_enabled'] = False
-        elif method != 'none':
+        elif fusion_spec is not None:
             from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
             values['tile_enabled'] = bool(values['tile_enabled'] and (
-                get_fusion(method).external_tiling_default
+                fusion_spec.external_tiling_default
                 or values['tile_threshold'] != _DEFAULT_TILE_THRESHOLD))
         values["defect_mask_path"] = getattr(window, "defect_mask_path", "")
         values["sensor_denoise"] = bool(getattr(window, "sensor_denoise", False))
@@ -2195,7 +2203,7 @@ class RenderManager:
         live_preview = (
             interactive and not compare and not is_substack and not is_stack_outputs
             and queue_item is None and need_fusion
-            and method in ('openfocus_a', 'openfocus_b', 'openfocus_c')
+            and descriptor is not None and descriptor.supports_live_preview
             and not self._preview_mode and roi_rect is None and not use_roi_aligned_images
             and not fusion_masks
             and getattr(window, 'live_preview_page', None) is not None
@@ -2417,7 +2425,6 @@ class RenderManager:
         if stack_changed:
             import logging as _logging
             message = trans.t('msg_render_stack_changed')
-            print("Render finished but the stack changed meanwhile — result discarded.")
             _logging.getLogger("openfocus").warning(
                 "render result discarded: stack changed while rendering")
             self.last_state = "discarded"
@@ -2646,11 +2653,6 @@ class RenderManager:
                 from utils import recovery
                 recovery.write_snapshot(window)
 
-                if preview:
-                    print("Preview render completed (not added to output history)")
-                else:
-                    print("Fusion completed successfully!")
-
                 import logging
                 logging.getLogger("openfocus").info(
                     "render finished (preview=%s, method fusion, align %.1fs, fuse %.1fs)",
@@ -2696,7 +2698,7 @@ class RenderManager:
                         window.output_list.clearSelection()
                         window.output_list.setCurrentRow(-1)
                         window.result_control_bar.setVisible(False)
-                        print("Preview registration completed (not added to output history)")
+                        logger.info("Preview registration completed (not added to output history)")
                     else:
                         window.fusion_result = None
                         window.registration_results = processed_images
@@ -2725,9 +2727,9 @@ class RenderManager:
                         if not preview:
                             output_record = self._publish_aligned_stack(window, processed_images)
 
-                        print("Registration completed successfully!")
+                        logger.info("Registration completed successfully")
                 else:
-                    print("No operation selected. Please select registration options or fusion method.")
+                    logger.debug("No operation selected. Please select registration options or fusion method.")
 
             # Publish the alignment only when it belongs to the stack the UI
             # still shows: quick preview and ROI renders run on downscaled /

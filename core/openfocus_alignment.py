@@ -21,6 +21,9 @@ from core import resource_policy
 from core import _alignment_kernels as _native_kernels
 from core.source_frames import resolve_frame, source_cache_growth_bytes, without_source_cache_growth
 from core.registration_errors import AlignmentEstimationError, RejectedAlignmentFrame
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 _F32 = np.float32
 _WEIGHTS = (12, 64, 37, 2)
@@ -1360,8 +1363,8 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
             steps.append(st)
         N = cnts[0] * cnts[1] * cnts[2] * cnts[3]
         if verbose:
-            print(f"  [{tag}] lvl rnd{rnd}: cnt={cnts} N={N} "
-                  f"rng={['%.4g' % float(r) for r in rng]}")
+            logger.debug("  [%s] lvl rnd%d: cnt=%s N=%s rng=%s",
+                         tag, rnd, cnts, N, [f"{float(r):.4g}" for r in rng])
         if N <= 1:
             f8 = base.copy()                   # early out: out = cfg
             break
@@ -1545,9 +1548,9 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         base[2] = F32(f8[2] / s)
         base[3] = F32(f8[3] / s)
         if verbose:
-            print(f"  [wide] lvl{lvl}: eff=({float(base[0]-base[2]):.2f},"
-                  f"{float(base[1]-base[3]):.2f}) rot={float(base[4]):.3f} "
-                  f"mag={float(base[5]):.4f}")
+            logger.debug("  [wide] lvl%d: eff=(%.2f,%.2f) rot=%.3f mag=%.4f",
+                         lvl, float(base[0] - base[2]), float(base[1] - base[3]),
+                         float(base[4]), float(base[5]))
     _check_cancel(should_cancel)
     return base, rounds_total
 
