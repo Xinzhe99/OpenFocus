@@ -763,6 +763,9 @@ def create_result_panel() -> ResultPanel:
     image_label = MagnifierLabel()
     image_label.setObjectName("panelCanvas")
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    # Result view reserves right-click for the output context menu instead of panning.
+    image_label.right_drag_pan_enabled = False
+    image_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     # Same reason as the source panel: "Press Start Render …" in a long
     # translation must re-break rather than be clipped.
     image_label.setWordWrap(True)

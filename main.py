@@ -887,6 +887,9 @@ class OpenFocus(QMainWindow):
         self.result_slider.actionTriggered.connect(self.render_manager.inspect_previous_output)
         # 连接右侧面板的ROI模式退出请求信号
         self.lbl_result_img.roiModeExitRequested.connect(self._on_roi_mode_exit_requested)
+        self.lbl_result_img.customContextMenuRequested.connect(
+            self.output_manager.show_result_canvas_context_menu
+        )
         self.lbl_result_info = result_panel.info_label
         self.result_slider.valueChanged.connect(self.update_result_view)
 
