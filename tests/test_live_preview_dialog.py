@@ -984,3 +984,45 @@ def test_keyboard_shortcuts_abc_arrows_and_esc(qapp):
     finally:
         dlg.deleteLater()
         qapp.processEvents()
+
+
+def test_registered_live_preview_extension_opens_and_applies_on_main_window(qapp, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from core import algorithms
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+    algorithms.register_fusion(
+        replace(
+            algorithms.get_fusion("openfocus_b"),
+            id="qa_preview_extension",
+            display_name="QA Preview Ext",
+        )
+    )
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        window.raw_images = _make_synthetic_stack(2, h=32, w=48)
+        window.image_filenames = ["near.png", "far.png"]
+        window.set_alignment_method("none")
+        window.set_fusion_method("qa_preview_extension")
+        window._refresh_live_preview_availability()
+
+        action = window.ui_objs["action_live_preview"]
+        assert action.isEnabled()
+        action.trigger()
+        dlg = window._live_preview_dialog
+        assert dlg is not None
+        assert dlg.current_method() == "qa_preview_extension"
+        assert "qa_preview_extension" in dlg.method_radios
+        assert dlg.method_radios["qa_preview_extension"].isChecked()
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None, timeout_s=5.0)
+
+        dlg.btn_apply.click()
+        qapp.processEvents()
+        assert window.current_fusion_method() == "qa_preview_extension"
+
+        dlg.close()
+        _wait_until(qapp, lambda: not dlg.isVisible())
+    finally:
+        _destroy_main_window(qapp, window)

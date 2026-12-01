@@ -476,3 +476,47 @@ class TestLookupCancellationAndLifecycle:
             session.get_source_frame(0)
         with pytest.raises(RuntimeError):
             session.render(LivePreviewRequest(method="openfocus_b"))
+
+
+def test_registered_live_preview_extensions_render_via_descriptor(monkeypatch):
+    from dataclasses import replace
+    import sys
+    import types
+    from core import algorithms
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+    algorithms.register_fusion(
+        replace(
+            algorithms.get_fusion("openfocus_b"),
+            id="qa_preview_extension",
+            display_name="QA Preview Ext",
+        )
+    )
+
+    module = types.ModuleType("openfocus_test_custom_preview")
+    module.blend_preview = lambda fusion, images, img_resize=None, **kw: images[-1].copy()
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_custom_preview",
+            label_key="qa_custom_preview",
+            display_name="QA Custom Preview",
+            file_tag="QACustom",
+            runner="openfocus_test_custom_preview:blend_preview",
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+        )
+    )
+
+    stack = _make_synthetic_focus_stack(n_frames=3, height=96, width=144)
+    with LivePreviewSession(stack, size="small", align_method="none") as session:
+        res_alias = session.render(LivePreviewRequest(method="qa_preview_extension"))
+        assert res_alias.method == "qa_preview_extension"
+        assert res_alias.image_bgr.dtype == np.uint8
+        assert res_alias.image_bgr.ndim == 3
+
+        res_custom = session.render(LivePreviewRequest(method="qa_custom_preview"))
+        assert res_custom.method == "qa_custom_preview"
+        assert res_custom.image_bgr.dtype == np.uint8
+        assert res_custom.image_bgr.shape[:2] == session.proxy_shape[:2]
+        np.testing.assert_allclose(res_custom.depth_histogram.sum(), 1.0, atol=1e-5)

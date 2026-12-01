@@ -4,7 +4,7 @@ import logging
 import os
 from importlib.util import find_spec
 
-_logger = logging.getLogger(__name__)
+_logger = logging.getLogger("openfocus.locales")
 
 try:
     from PyQt6.QtCore import QObject, pyqtSignal

@@ -56,7 +56,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.algorithms import get_fusion, resolve_fusion_parameters
+from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
 from locales import trans
 from ui.context_help import register_help_target
 from ui.styles import CURRENT_THEME, build_stylesheet
@@ -84,6 +84,21 @@ _METHOD_SHORT_NAMES: dict[str, str] = {
     "openfocus_b": "OpenFocus - B",
     "openfocus_c": "OpenFocus - C",
 }
+_BUILTIN_METHOD_META: dict[str, tuple[str, str]] = {
+    mid: (label_key, short) for mid, label_key, short in LIVE_PREVIEW_METHODS
+}
+
+
+def _registered_live_preview_entries() -> list[tuple[str, Optional[str], str]]:
+    entries: list[tuple[str, Optional[str], str]] = []
+    for mid in live_preview_fusion_ids():
+        meta = _BUILTIN_METHOD_META.get(mid)
+        if meta is not None:
+            entries.append((mid, meta[0], meta[1]))
+        else:
+            spec = get_fusion(mid)
+            entries.append((mid, None, spec.display_name))
+    return entries
 
 # A closed dialog may still have a worker returning from a native decode.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
@@ -1382,10 +1397,16 @@ class LivePreviewDialog(QDialog):
         self._theme = theme or getattr(window_main, "ui_theme", None) or CURRENT_THEME
         self._custom_session_factory = session_factory
 
-        # Active method (strictly OpenFocus A/B/C; default to B).
-        self._method = initial_method if initial_method in _METHOD_SHORT_NAMES else "openfocus_b"
+        self._method_entries = _registered_live_preview_entries()
+        self._method_short_names = {mid: short for mid, _lk, short in self._method_entries}
+        default_method = (
+            FUSION_DEFAULT
+            if FUSION_DEFAULT in self._method_short_names
+            else self._method_entries[0][0]
+        )
+        self._method = initial_method if initial_method in self._method_short_names else default_method
         self._method_params: dict[str, dict[str, Any]] = {}
-        for mid in ("openfocus_a", "openfocus_b", "openfocus_c"):
+        for mid in self._method_short_names:
             supplied = (method_params or {}).get(mid) if method_params else None
             self._method_params[mid] = resolve_fusion_parameters(mid, supplied)
 
@@ -1611,8 +1632,9 @@ class LivePreviewDialog(QDialog):
         )
         self.method_group = QButtonGroup(self)
         self.method_radios: dict[str, QRadioButton] = {}
-        for mid, label_key, _short in LIVE_PREVIEW_METHODS:
-            rb = QRadioButton(trans.t(label_key), method_card)
+        for mid, label_key, short in self._method_entries:
+            label = trans.t(label_key) if label_key else short
+            rb = QRadioButton(label, method_card)
             rb.setProperty("controlId", f"live_preview_method_{mid}")
             rb.setProperty("method_id", mid)
             self.method_group.addButton(rb)
@@ -1886,8 +1908,8 @@ class LivePreviewDialog(QDialog):
         self.btn_split_compare.setToolTip(trans.t("live_preview_split_compare_hint"))
         self.canvas.setToolTip(trans.t("live_preview_fit_hint"))
         self.lbl_method_title.setText(trans.t("live_preview_section_method"))
-        for mid, label_key, _short in LIVE_PREVIEW_METHODS:
-            self.method_radios[mid].setText(trans.t(label_key))
+        for mid, label_key, short in self._method_entries:
+            self.method_radios[mid].setText(trans.t(label_key) if label_key else short)
         self.lbl_params_title.setText(trans.t("live_preview_section_params"))
         self.row_radius.set_label(trans.t("label_of_radius"))
         self.row_smoothing.set_label(trans.t("label_of_smoothing"))
@@ -1988,7 +2010,7 @@ class LivePreviewDialog(QDialog):
         self.histogram_widget.set_current_slice(idx if showing_source else -1)
 
     def _update_perf_badge(self) -> None:
-        short = _METHOD_SHORT_NAMES.get(self._method, self._method)
+        short = self._method_short_names.get(self._method, self._method)
         w, h = self._proxy_logical_size if self._proxy_logical_size[0] > 0 else self._last_resolution
         if w > 0 and h > 0:
             draft_suffix = f" · {trans.t('live_preview_draft_tag')}" if self._last_is_draft else ""
@@ -2135,7 +2157,7 @@ class LivePreviewDialog(QDialog):
             self.btn_zoom_fit.setText(f"{int(round(zoom * 100))}%")
 
     def _select_method(self, method_id: str) -> None:
-        if not method_id or method_id == self._method or method_id not in _METHOD_SHORT_NAMES:
+        if not method_id or method_id == self._method or method_id not in self._method_short_names:
             return
         self._method = str(method_id)
         self._sync_controls_to_state()

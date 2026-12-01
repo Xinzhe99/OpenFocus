@@ -256,7 +256,7 @@ def register_fusion(spec):
                   'supports_live_preview', 'manual_tiling_supported', 'tile_threshold_configurable'):
         if not isinstance(getattr(spec, field), bool):
             raise ValueError(f'{field} must be boolean')
-    if spec.base_frame_side not in ('first', 'last'):
+    if type(spec.base_frame_side) is not str or spec.base_frame_side not in ('first', 'last'):
         raise ValueError(f'Invalid base_frame_side: {spec.base_frame_side!r}')
     if spec.sort_frames and spec.order_sensitive:
         raise ValueError('A sortable method cannot also require the input order')

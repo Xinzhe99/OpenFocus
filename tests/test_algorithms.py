@@ -1,5 +1,6 @@
 """Registry extensions execute through the public pipeline without new methods."""
 from dataclasses import replace
+import json
 import subprocess
 import sys
 import types
@@ -403,3 +404,60 @@ def test_algorithm_capability_descriptors_and_helpers(extension):
 
     with pytest.raises(ValueError, match='base_frame_side'):
         algorithms.register_fusion(replace(extension, id='bad_side', base_frame_side='middle'))
+
+    with pytest.raises(ValueError, match='base_frame_side'):
+        algorithms.register_fusion(replace(extension, id='bad_side_array', base_frame_side=np.array(['first'])))
+
+    assert json.loads(json.dumps(algorithms.default_base_frame('openfocus_b', True))) == 'first'
+
+
+def test_manual_tiling_disabled_descriptor_honored_by_workers(extension, monkeypatch, tmp_path):
+    from core.workers import BatchWorker, RenderWorker
+
+    calls = []
+
+    def _counting_first_frame(fusion, images, img_resize=None, **runtime):
+        calls.append((len(images), tuple(images[0].shape)))
+        return images[0].copy()
+
+    monkeypatch.setattr(Extension, 'blend', staticmethod(_counting_first_frame))
+    algorithms.register_fusion(replace(
+        extension,
+        id='no_manual_tile_ext',
+        manual_tiling_supported=False,
+        external_tiling_supported=True,
+        external_tiling_default=False,
+    ))
+
+    frames = [np.full((64, 96, 3), val, np.uint8) for val in (40, 120)]
+    worker = RenderWorker(
+        frames,
+        aligned_images=frames,
+        is_images_aligned=True,
+        algorithm='no_manual_tile_ext',
+        alignment='none',
+        tile_enabled=True,
+        tile_threshold=16,
+        tile_block_size=32,
+        tile_overlap=0,
+        use_gpu=False,
+        thread_count=1,
+    )
+    out, device, _elapsed = worker._run_fusion(list(frames))
+    assert calls == [(2, (64, 96, 3))]
+    assert device == 'CPU'
+    np.testing.assert_array_equal(out, frames[0])
+
+    src_dir = tmp_path / 'batch_src'
+    src_dir.mkdir()
+    batch = BatchWorker(
+        [str(src_dir)],
+        'subfolder',
+        'out',
+        {'runtime_settings': {'tile_enabled': True, 'tile_block_size': 32}},
+        tile_enabled=True,
+        tile_block_size=32,
+        tile_overlap=0,
+        tile_threshold=16,
+    )
+    assert batch._resolve_tile_kwargs('no_manual_tile_ext')['tile_enabled'] is False

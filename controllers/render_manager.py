@@ -2225,7 +2225,10 @@ class RenderManager:
             fusion_parameters=fusion_parameters,
             registration_parameters=registration_parameters if effective_alignment != "none" else {},
             need_fusion=need_fusion,
-            tile_enabled=getattr(window, "tile_enabled", None),
+            tile_enabled=(
+                False if (descriptor is not None and not descriptor.manual_tiling_supported)
+                else getattr(window, "tile_enabled", None)
+            ),
             tile_block_size=getattr(window, "tile_block_size", None),
             tile_overlap=getattr(window, "tile_overlap", None),
             tile_threshold=getattr(window, "tile_threshold", None),

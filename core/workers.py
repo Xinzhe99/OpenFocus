@@ -1465,7 +1465,7 @@ class RenderWorker(QThread):
             from utils.image_utils import quantize_fuse_output
             fusion = MultiFocusFusion(algorithm=self.algorithm,
                 fusion_parameters=self.fusion_parameters, use_gpu=self.use_gpu,
-                tile_enabled=(False if self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
+                tile_enabled=(False if not spec.manual_tiling_supported
                               else self.tile_enabled if self.tile_enabled is not None else True),
                 tile_block_size=self.tile_block_size if self.tile_block_size is not None else TILE_BLOCK_SIZE,
                 tile_overlap=self.tile_overlap if self.tile_overlap is not None else TILE_OVERLAP,
@@ -1521,7 +1521,7 @@ class RenderWorker(QThread):
                 with profile.stage('fusion_mask_projection'):
                     callbacks['mask_regions'] = mask_regions(geometry, self.fusion_masks, should_cancel)
             if (self.live_preview_sink is not None and not self.preview and not self.fusion_masks
-                    and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')):
+                    and spec.supports_live_preview):
                 from core.fusion_live_preview import LiveFusionPreview
                 callbacks['live_preview'] = LiveFusionPreview(self.live_preview_sink)
             fusion_started = time.monotonic()
@@ -2179,7 +2179,13 @@ class BatchWorker(QThread):
         for key in tile_kwargs:
             if runtime.get(key) is not None:
                 tile_kwargs[key] = runtime[key]
-        if method in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
+        spec = None
+        if method and method != 'none':
+            try:
+                spec = get_fusion(method)
+            except ValueError:
+                spec = None
+        if spec is not None and not spec.manual_tiling_supported:
             tile_kwargs['tile_enabled'] = False
         return tile_kwargs
 

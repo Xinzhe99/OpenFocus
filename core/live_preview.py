@@ -46,6 +46,11 @@ LIVE_PREVIEW_METHODS: tuple[str, ...] = (
     "openfocus_c",
 )
 
+
+def _supported_live_preview_methods() -> tuple[str, ...]:
+    from core.algorithms import live_preview_fusion_ids
+    return live_preview_fusion_ids()
+
 _MAX_IO_WORKERS = 8
 _MAX_COMPUTE_WORKERS = 8
 _ALIGN_EST_EDGE = 240
@@ -260,10 +265,11 @@ class LivePreviewRequest:
     draft: bool = False
 
     def __post_init__(self) -> None:
-        if self.method not in LIVE_PREVIEW_METHODS:
+        supported = _supported_live_preview_methods()
+        if self.method not in supported:
             raise ValueError(
                 f"Unsupported live preview method {self.method!r}; "
-                f"expected one of {LIVE_PREVIEW_METHODS}"
+                f"expected one of {supported}"
             )
         radius = int(self.radius)
         if radius < 1 or radius > 50:
@@ -1757,11 +1763,12 @@ class LivePreviewSession:
                     is_draft=use_draft,
                 )
 
-            if req.method == "openfocus_a":
+            fast_key = self._resolve_fast_engine(req.method)
+            if fast_key == "openfocus_a":
                 img_bgr, hist = self._fuse_openfocus_a(
                     req.radius, start, end, draft=use_draft, cancel_check=cancel_check
                 )
-            elif req.method == "openfocus_b":
+            elif fast_key == "openfocus_b":
                 img_bgr, hist = self._fuse_openfocus_b(
                     req.radius,
                     req.smoothing,
@@ -1771,14 +1778,16 @@ class LivePreviewSession:
                     draft=use_draft,
                     cancel_check=cancel_check,
                 )
-            elif req.method == "openfocus_c":
+            elif fast_key == "openfocus_c":
                 img_bgr, hist = self._fuse_openfocus_c(
                     req.smoothing, start, end, draft=use_draft, cancel_check=cancel_check
                 )
             else:
-                raise ValueError(f"Unsupported live preview method: {req.method!r}")
+                img_bgr, hist = self._fuse_registered_method(
+                    req, start, end, draft=use_draft, cancel_check=cancel_check
+                )
 
-            self._trim_render_caches(req.method)
+            self._trim_render_caches(fast_key or req.method)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return LivePreviewResult(
                 image_bgr=img_bgr,
@@ -1790,6 +1799,66 @@ class LivePreviewSession:
                 substack_range=(start, end),
                 is_draft=use_draft,
             )
+
+    @staticmethod
+    def _resolve_fast_engine(method: str) -> str | None:
+        if method in LIVE_PREVIEW_METHODS:
+            return method
+        from core.algorithms import get_fusion
+        spec = get_fusion(method)
+        for builtin in LIVE_PREVIEW_METHODS:
+            if spec.runner == get_fusion(builtin).runner:
+                return builtin
+        return None
+
+    def _fuse_registered_method(
+        self,
+        req: LivePreviewRequest,
+        start: int,
+        end: int,
+        *,
+        draft: bool,
+        cancel_check: Callable[[], bool] | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        from core.algorithms import get_fusion, resolve_fusion_parameters
+        from core.multi_focus_fusion import MultiFocusFusion
+
+        assert self._proxy_bgr is not None
+        stack = self._ensure_draft_bgr(cancel_check) if draft else self._proxy_bgr
+        frames = [np.ascontiguousarray(stack[i]) for i in range(start, end + 1)]
+        spec = get_fusion(req.method)
+        param_keys = {p.key for p in spec.parameters}
+        supplied = {
+            k: v
+            for k, v in (
+                ("radius", req.radius),
+                ("smoothing", req.smoothing),
+                ("feather", req.feather),
+            )
+            if k in param_keys
+        }
+        params = resolve_fusion_parameters(req.method, supplied)
+        fused = MultiFocusFusion(
+            algorithm=req.method,
+            fusion_parameters=params,
+            use_gpu=bool(req.use_gpu),
+            tile_enabled=False,
+        ).fuse(frames, should_cancel=cancel_check)
+        arr = np.asarray(fused)
+        if arr.ndim == 2:
+            arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+        elif arr.ndim == 3 and arr.shape[2] == 4:
+            arr = arr[:, :, :3]
+        if arr.dtype == np.uint16:
+            arr = (arr >> 8).astype(np.uint8)
+        elif np.issubdtype(arr.dtype, np.floating):
+            arr = np.clip(arr, 0.0, 255.0).astype(np.uint8)
+        elif arr.dtype != np.uint8:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        img_bgr = np.ascontiguousarray(arr)
+        hist = np.zeros(self.frame_count, dtype=np.float32)
+        hist[start : end + 1] = 1.0 / max(1, end - start + 1)
+        return img_bgr, hist
 
     def _resolve_substack_range(
         self,
