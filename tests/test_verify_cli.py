@@ -1,6 +1,7 @@
 """Tests for tools/verify.py deterministic low-token verification runner."""
 import json
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -110,6 +111,127 @@ def test_verify_arch_ratchet_catches_baseline_inflation_and_preserves_logs(tmp_p
     assert summary["run_dir"] and Path(summary["run_dir"]).is_dir()
     log_text = Path(summary["steps"][-1]["log_path"]).read_text(encoding="utf-8")
     assert "OF-BASELINE-RATCHET" in log_text
+
+
+def test_verify_fast_changed_selects_unicode_paths_with_quotepath_true(tmp_path):
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "OpenFocus Test"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@openfocus.invalid"], cwd=tmp_path, check=True, capture_output=True)
+
+    (tmp_path / "tools").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "tools" / "arch_baseline.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "tools" / "verify_manuals.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir(parents=True, exist_ok=True)
+    for static_name in ("test_architecture.py", "test_locale_duplicate_keys.py", "test_packaging_contract.py"):
+        (tmp_path / "tests" / static_name).write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_中文_tracked.py").write_text("def test_tracked_ok():\n    assert True\n", encoding="utf-8")
+
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    (tmp_path / "tests" / "test_中文_tracked.py").write_text("def test_tracked_ok():\n    tracked = True\n    assert tracked\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_also_changed.py").write_text("def test_ascii_ok():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_中文.py").write_text(
+        'def test_unicode_selected():\n    assert False, "unicode selection sentinel"\n',
+        encoding="utf-8",
+    )
+
+    changed = verify._git_changed_files(tmp_path, "HEAD")
+    assert "tests/test_中文_tracked.py" in changed
+    assert "tests/test_also_changed.py" in changed
+    assert "tests/test_中文.py" in changed
+
+    summary = verify.run_profile("fast", root=tmp_path, base="HEAD", changed=True)
+    assert summary["status"] == "fail"
+    assert summary["exit_code"] == 1
+    assert summary["steps"][-1]["name"] == "targeted_pytest"
+    assert summary["run_dir"] and Path(summary["run_dir"]).is_dir()
+    log_text = Path(summary["steps"][-1]["log_path"]).read_text(encoding="utf-8")
+    assert "unicode selection sentinel" in log_text
+
+
+def test_verify_arch_rejects_unresolvable_base_ref():
+    summary = verify.run_profile("arch", root=REPO_ROOT, base="core/algorithms.py")
+    try:
+        assert summary["status"] == "fail"
+        assert summary["exit_code"] == 1
+        assert summary["steps"][0]["name"] == "git_base"
+        assert summary["run_dir"] and Path(summary["run_dir"]).is_dir()
+        log_text = Path(summary["steps"][0]["log_path"]).read_text(encoding="utf-8")
+        assert "core/algorithms.py" in log_text
+    finally:
+        if summary.get("run_dir"):
+            verify._rmtree_force(Path(str(summary["run_dir"])))
+
+
+def test_verify_arch_allows_valid_commit_without_baseline(tmp_path):
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "OpenFocus Test"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@openfocus.invalid"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "core").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "core" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "core" / "ok.py").write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "tools").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "tools" / "verify_manuals.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir(parents=True, exist_ok=True)
+    for static_name in ("test_architecture.py", "test_locale_duplicate_keys.py", "test_packaging_contract.py"):
+        (tmp_path / "tests" / static_name).write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    summary = verify.run_profile("arch", root=tmp_path, base="HEAD")
+    assert summary["status"] == "pass"
+    assert summary["exit_code"] == 0
+    step_names = [step["name"] for step in summary["steps"]]
+    assert "arch" in step_names
+    assert "arch_ratchet" not in step_names
+
+
+def test_rmtree_force_and_run_profile_clean_readonly_git_objects(tmp_path, monkeypatch):
+    scratch_dir = tmp_path / "ext_tmp"
+    nested_repo = scratch_dir / "nested_repo"
+    nested_repo.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=nested_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "OpenFocus Test"], cwd=nested_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@openfocus.invalid"], cwd=nested_repo, check=True, capture_output=True)
+    (nested_repo / "sample.txt").write_text("openfocus\n", encoding="utf-8")
+    subprocess.run(["git", "add", "sample.txt"], cwd=nested_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=nested_repo, check=True, capture_output=True)
+
+    obj_files = [p for p in (nested_repo / ".git" / "objects").rglob("*") if p.is_file()]
+    assert obj_files
+    for obj in obj_files:
+        obj.chmod(stat.S_IREAD)
+    verify._rmtree_force(scratch_dir)
+    assert not scratch_dir.exists()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "OpenFocus Test"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@openfocus.invalid"], cwd=repo, check=True, capture_output=True)
+    (repo / "core").mkdir()
+    (repo / "core" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "core" / "ok.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "verify_manuals.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    for static_name in ("test_architecture.py", "test_locale_duplicate_keys.py", "test_packaging_contract.py"):
+        (repo / "tests" / static_name).write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    scratch_dir_2 = tmp_path / "ext_tmp_2"
+    ro_obj = scratch_dir_2 / "fake_repo" / ".git" / "objects" / "ab" / "cd1234"
+    ro_obj.parent.mkdir(parents=True)
+    ro_obj.write_bytes(b"readonly-object")
+    ro_obj.chmod(stat.S_IREAD)
+    monkeypatch.setattr(verify.tempfile, "mkdtemp", lambda prefix="": str(scratch_dir_2))
+
+    summary = verify.run_profile("arch", root=repo, base="HEAD")
+    assert summary["status"] == "pass"
+    assert not scratch_dir_2.exists()
 
 
 def test_verify_headless_json_passes_without_qt_or_torch():

@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -128,7 +129,9 @@ def map_changed_files_to_tests(changed_paths: list[str], root: Path = REPO_ROOT)
             selected.append(rel)
 
     for raw_path in changed_paths:
-        rel = Path(raw_path).as_posix().lstrip("./")
+        rel = Path(raw_path).as_posix()
+        while rel.startswith("./"):
+            rel = rel[2:]
         if not rel:
             continue
         if rel.startswith("tests/") and rel.endswith(".py") and Path(rel).name.startswith("test_"):
@@ -147,26 +150,64 @@ def map_changed_files_to_tests(changed_paths: list[str], root: Path = REPO_ROOT)
     return selected
 
 
-def _git_changed_files(root: Path, base: str) -> list[str]:
+def _rmtree_force(path: Path) -> None:
+    """Remove *path* recursively, clearing read-only attributes (e.g. git pack/object files on Windows)."""
+    if not path.exists() and not path.is_symlink():
+        return
+
+    def _on_rm_error(func, target: str, _exc_info) -> None:
+        target_path = Path(target)
+        for candidate in (target_path.parent, target_path):
+            try:
+                os.chmod(candidate, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            except OSError:
+                pass
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_on_rm_error)
+    else:
+        shutil.rmtree(path, onerror=_on_rm_error)
+
+
+def _resolve_base_commit(root: Path, base: str) -> tuple[str | None, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        return None, str(exc)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip(), ""
+    detail = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    return None, detail or f"git rev-parse exited with code {proc.returncode}"
+
+
+def _git_changed_files(root: Path, base: str, base_sha: str | None = None) -> list[str]:
+    resolved_base = base_sha
+    if resolved_base is None:
+        resolved_base, _ = _resolve_base_commit(root, base)
+    cmds: list[list[str]] = []
+    if resolved_base is not None:
+        cmds.append(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", resolved_base, "--"])
+    cmds.append(["git", "ls-files", "--others", "--exclude-standard", "-z"])
     paths: list[str] = []
     seen: set[str] = set()
-    for cmd in (
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", base],
-        ["git", "ls-files", "--others", "--exclude-standard"],
-    ):
+    for cmd in cmds:
         try:
-            out = subprocess.check_output(
-                cmd,
-                cwd=root,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
+            out = subprocess.check_output(cmd, cwd=root)
         except (subprocess.CalledProcessError, OSError):
             continue
-        for line in out.splitlines():
-            rel = line.strip()
-            if rel and rel not in seen:
+        for raw in out.split(b"\x00"):
+            if not raw:
+                continue
+            rel = raw.decode("utf-8", errors="surrogateescape")
+            if rel not in seen:
                 seen.add(rel)
                 paths.append(rel)
     return paths
@@ -217,31 +258,72 @@ def _ruff_cmd(python_exe: str) -> list[str]:
     return [python_exe, "-m", "ruff", "check", "."]
 
 
-def _extract_base_baseline(root: Path, base: str, run_dir: Path) -> Path | None:
+def _extract_base_baseline(root: Path, base_sha: str, run_dir: Path) -> tuple[Path | None, str | None]:
     try:
-        proc = subprocess.run(
-            ["git", "show", f"{base}:tools/arch_baseline.json"],
+        exists_proc = subprocess.run(
+            ["git", "cat-file", "-e", f"{base_sha}:tools/arch_baseline.json"],
             cwd=root,
             capture_output=True,
         )
-    except OSError:
-        return None
+    except OSError as exc:
+        return None, f"Failed to inspect tools/arch_baseline.json at {base_sha}: {exc}"
+    if exists_proc.returncode != 0:
+        return None, None
+    try:
+        proc = subprocess.run(
+            ["git", "show", f"{base_sha}:tools/arch_baseline.json"],
+            cwd=root,
+            capture_output=True,
+        )
+    except OSError as exc:
+        return None, f"Failed to read tools/arch_baseline.json from {base_sha}: {exc}"
     if proc.returncode != 0 or not proc.stdout.strip():
-        return None
+        err_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        return None, err_text or f"git show exited with code {proc.returncode} for {base_sha}:tools/arch_baseline.json"
     out_path = run_dir / "base_arch_baseline.json"
     out_path.write_bytes(proc.stdout)
-    return out_path
+    return out_path, None
 
 
-def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -> list[StepResult]:
+def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -> tuple[list[StepResult], str | None]:
+    t_resolve = time.perf_counter()
+    base_sha, err = _resolve_base_commit(root, base)
+    if base_sha is None:
+        cmd = ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"]
+        msg = f"Cannot resolve --base '{base}' to a git commit:\n{err}\n"
+        log_file = run_dir / "git_base.log"
+        log_file.write_text(msg, encoding="utf-8", errors="replace")
+        return [StepResult(
+            name="git_base",
+            command=cmd,
+            exit_code=1,
+            elapsed_s=time.perf_counter() - t_resolve,
+            log_path=str(log_file),
+            tail=_tail_lines(msg),
+        )], None
+
+    t_baseline = time.perf_counter()
+    base_baseline, baseline_err = _extract_base_baseline(root, base_sha, run_dir)
+    if baseline_err is not None:
+        cmd = ["git", "show", f"{base_sha}:tools/arch_baseline.json"]
+        log_file = run_dir / "arch_ratchet.log"
+        log_file.write_text(baseline_err + "\n", encoding="utf-8", errors="replace")
+        return [StepResult(
+            name="arch_ratchet",
+            command=cmd,
+            exit_code=1,
+            elapsed_s=time.perf_counter() - t_baseline,
+            log_path=str(log_file),
+            tail=_tail_lines(baseline_err),
+        )], base_sha
+
     py = sys.executable
     arch_script = root / "tools" / "check_arch.py"
     if not arch_script.is_file():
         arch_script = REPO_ROOT / "tools" / "check_arch.py"
-    base_baseline = _extract_base_baseline(root, base, run_dir)
 
     steps_spec: list[tuple[str, list[str]]] = [
-        ("git_whitespace", ["git", "-c", "core.whitespace=trailing-space,space-before-tab,cr-at-eol", "diff", "--check", base]),
+        ("git_whitespace", ["git", "-c", "core.whitespace=trailing-space,space-before-tab,cr-at-eol", "diff", "--check", base_sha, "--"]),
         ("ruff", _ruff_cmd(py)),
     ]
     if base_baseline is not None:
@@ -259,7 +341,7 @@ def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -
         results.append(res)
         if res.exit_code != 0:
             break
-    return results
+    return results, base_sha
 
 
 def _run_headless_probe(root: Path, env: dict[str, str], run_dir: Path) -> StepResult:
@@ -346,17 +428,17 @@ def run_profile(
 
     try:
         if profile == "arch":
-            steps = _run_arch_steps(root, env, run_dir, base)
+            steps, _ = _run_arch_steps(root, env, run_dir, base)
         elif profile == "fast":
-            steps = _run_arch_steps(root, env, run_dir, base)
+            steps, base_sha = _run_arch_steps(root, env, run_dir, base)
             if all(s.exit_code == 0 for s in steps):
                 target_inputs = list(paths or [])
                 if changed or not target_inputs:
-                    target_inputs.extend(_git_changed_files(root, base))
+                    target_inputs.extend(_git_changed_files(root, base, base_sha=base_sha))
                 test_files = map_changed_files_to_tests(target_inputs, root=root)
                 steps.append(_run_step("targeted_pytest", [sys.executable, "-m", "pytest", "-q", *test_files], root=root, env=env, run_dir=run_dir))
         elif profile == "headless":
-            steps = _run_arch_steps(root, env, run_dir, base)
+            steps, _ = _run_arch_steps(root, env, run_dir, base)
             if all(s.exit_code == 0 for s in steps):
                 steps.append(_run_headless_probe(root, env, run_dir))
         elif profile == "gui":
@@ -370,11 +452,11 @@ def run_profile(
                     if out_dir.is_dir():
                         artifacts.extend(str(p) for p in sorted(out_dir.glob("*.png")))
         elif profile == "full":
-            steps = _run_arch_steps(root, env, run_dir, base)
+            steps, _ = _run_arch_steps(root, env, run_dir, base)
             if all(s.exit_code == 0 for s in steps):
                 steps.append(_run_step("parallel_tests", [sys.executable, "tools/parallel_tests.py"], root=root, env=env, run_dir=run_dir))
     finally:
-        shutil.rmtree(scratch_tmp, ignore_errors=True)
+        _rmtree_force(scratch_tmp)
 
     failed = [s for s in steps if s.exit_code != 0]
     exit_code = failed[0].exit_code if failed else 0
@@ -382,7 +464,7 @@ def run_profile(
 
     preserved_dir = str(run_dir)
     if exit_code == 0 and not keep_artifacts and not artifacts:
-        shutil.rmtree(run_dir, ignore_errors=True)
+        _rmtree_force(run_dir)
         preserved_dir = ""
 
     return {
