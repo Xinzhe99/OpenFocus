@@ -177,8 +177,12 @@ def test_frame_storage_records_scratch(registry):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses /proc")
-def test_legacy_frames_removed_only_when_no_process_uses_them(registry):
+def test_legacy_frames_removed_only_when_no_process_uses_them(registry, monkeypatch):
     directory, scratch = registry
+    # Backdated frames must not also look older than the last boot, which
+    # removes them whatever the process scan finds.
+    monkeypatch.setattr(scratch_registry, "_boot_time",
+                        lambda: time.time() - 10 * scratch_registry._UNUSED_FRAME_MIN_AGE)
     stale = make(scratch / "openfocus-frame-old.bin")
     mapped = make(scratch / "openfocus-frame-mapped.bin")
     other = make(scratch / "unrelated-frame.bin")
@@ -222,6 +226,7 @@ def _fake_process(root, name, *, fd_owner_is_us=True, capabilities=0):
     return str(base)
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX process ownership")
 def test_uninspectable_processes_are_skipped_only_when_they_cannot_be_openfocus(
         tmp_path, monkeypatch):
     ours = _fake_process(tmp_path, "self")
