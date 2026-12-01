@@ -1993,7 +1993,7 @@ class GalleryController(QObject):
                     dlg.reject()
                     dlg.deleteLater()
                 except Exception:
-                    _logger.debug("Failed to tear down gallery dialog %s", attr, exc_info=True)
+                    _logger.debug("Failed to tear down gallery honor dialog", exc_info=True)
         self._honor_dialogs.clear()
 
         if is_qobject_alive(self._showcase_window):

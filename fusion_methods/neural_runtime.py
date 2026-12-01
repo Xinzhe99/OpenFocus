@@ -84,6 +84,7 @@ class RuntimeState:
             self.job_retry_block = None
             self.worker_failure = None
             self.sessions.clear()
+            traced_items = list(self.traced.items())
             self.traced.clear()
             self.failed_shapes.clear()
             self.failed_v4_fuse_shapes.clear()
@@ -105,6 +106,8 @@ class RuntimeState:
                 pool = self.neural_pool
                 self.neural_pool = None
                 self.neural_pool_workers = 0
+        for key, session in traced_items:
+            _finish_traced_session(key, session)
         if worker is not None:
             close_fn = getattr(worker, 'close', None)
             if callable(close_fn):
@@ -115,7 +118,7 @@ class RuntimeState:
             if callable(close_fn):
                 close_fn()
         if pool is not None:
-            pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=False)
 
 
 _STATE = RuntimeState()
@@ -262,10 +265,13 @@ def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
     from core.resource_policy import ram_ceiling, vram_budget
 
     block_size = TILE_BLOCK_SIZE if block_size is None else int(block_size)
-    refresh_accelerator_pack()
+    engines = refresh_accelerator_pack()
     if _STATE.idle_v4_cuda is None and not prewarming:
         return False
-    if 'TORCH_CUDA' not in _STATE.pack[0]:
+    pack = _STATE.pack
+    if engines is None:
+        engines = pack[0] if pack else ()
+    if 'TORCH_CUDA' not in engines:
         release_idle_v4_cuda_worker()
         return False
     snapshot = _vram_snapshot('TORCH_CUDA')
@@ -273,9 +279,10 @@ def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
     fits = (snapshot is not None and vram_budget(snapshot) >= required
             and ram_ceiling(snapshot) >= native_startup_bytes('TORCH_CUDA')
             and _v4_cuda_has_commit_headroom(snapshot, required))
-    if _STATE.idle_v4_cuda is not None:
-        worker, pack = _STATE.idle_v4_cuda
-        if not fits or pack != _STATE.pack or worker.process.poll() is not None:
+    idle = _STATE.idle_v4_cuda
+    if idle is not None:
+        worker, idle_pack = idle
+        if not fits or idle_pack != _STATE.pack or worker.process.poll() is not None:
             release_idle_v4_cuda_worker()
     return fits
 
@@ -403,7 +410,8 @@ def actual_device_report():
 
 def cached_device():
     """Return the latest verified device, or None before probing."""
-    return _STATE.pack[0][0] if _STATE.pack and _STATE.pack[0] else _STATE.device
+    pack = _STATE.pack
+    return pack[0][0] if pack and pack[0] else _STATE.device
 
 
 
@@ -536,10 +544,16 @@ def refresh_accelerator_pack():
 def resolve_device(use_gpu):
     if not use_gpu:
         return 'CPU'
-    if _STATE.pack is None:
-        refresh_accelerator_pack()
-    if _STATE.pack[0]:
-        return _STATE.pack[0][0]
+    pack = _STATE.pack
+    if pack is None:
+        engines = refresh_accelerator_pack()
+        if engines is None:
+            pack = _STATE.pack
+            engines = pack[0] if pack else ()
+    else:
+        engines = pack[0]
+    if engines:
+        return engines[0]
     return resolve_ort_device()
 
 
@@ -720,8 +734,7 @@ def operator_trace_directory():
     return directory
 
 
-def _end_trace(key):
-    session = _STATE.traced.pop(key, None)
+def _finish_traced_session(key, session):
     if session is None:
         return
     try:
@@ -730,6 +743,12 @@ def _end_trace(key):
                    shape=list(key[3]), threads=key[6])
     except Exception:
         _LOG.warning('Could not finish an ONNX Runtime operator trace\n%s', traceback.format_exc())
+
+
+def _end_trace(key):
+    with _LOCK:
+        session = _STATE.traced.pop(key, None)
+    _finish_traced_session(key, session)
 
 
 def finish_operator_traces():
@@ -931,9 +950,10 @@ def resolve_job_device(use_gpu, *, linear_layers=False, model_path=None):
 
 
 def _worker_covers_cuda_tile(path, shape):
-    if _STATE.worker_cuda_tile is None:
+    tile = _STATE.worker_cuda_tile
+    if tile is None:
         return False
-    model, (layers, height, width) = _STATE.worker_cuda_tile
+    model, (layers, height, width) = tile
     n, hp, wp = shape
     return model == path and layers == n and hp <= height and wp <= width
 
@@ -1025,11 +1045,15 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
 
     if _STATE.worker_failure:
         raise WorkerLost(_STATE.worker_failure)
-    if _STATE.job_pack is None:
-        if _STATE.pack is None:
+    job_pack = _STATE.job_pack
+    if job_pack is None:
+        pack = _STATE.pack
+        if pack is None:
             refresh_accelerator_pack()
-        _STATE.job_pack = _STATE.pack
-    if not _STATE.job_pack[1]:
+            pack = _STATE.pack
+        job_pack = pack
+        _STATE.job_pack = job_pack
+    if not job_pack or not job_pack[1]:
         raise WorkerLost('Optional accelerator pack is unavailable')
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
@@ -1042,7 +1066,7 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
             # Leave physical/commit headroom for importing CUDA libraries.
             from core.resource_policy import require_memory
             require_memory(native_startup_bytes(device) + int(host_bytes), None, _STATE.job_ram_limit)
-        command = _worker_command_for_device(_STATE.job_pack, device)
+        command = _worker_command_for_device(job_pack, device)
         _STATE.worker = Worker(command, should_cancel)
         if shape is not None:
             refusal = _memory_refusal(path, shape, device, 1, reclaim=False)
@@ -1236,7 +1260,8 @@ def run_neural_tasks(workers, items, fn):
     items = list(items)
     if workers <= 1 or len(items) <= 1 or getattr(_IN_NEURAL_WORKER, 'active', False):
         return [fn(item) for item in items]
-    pool = _get_neural_pool(min(workers, len(items)))
+    target = min(workers, len(items))
+    pool = _get_neural_pool(target)
 
     def _run(item):
         _IN_NEURAL_WORKER.active = True
@@ -1245,7 +1270,18 @@ def run_neural_tasks(workers, items, fn):
         finally:
             _IN_NEURAL_WORKER.active = False
 
-    futures = [pool.submit(_run, item) for item in items[1:]]
+    futures = []
+    for item in items[1:]:
+        while True:
+            try:
+                futures.append(pool.submit(_run, item))
+                break
+            except RuntimeError:
+                with _NEURAL_POOL_LOCK:
+                    still_current = _STATE.neural_pool is pool
+                if still_current:
+                    raise
+                pool = _get_neural_pool(target)
     results = [None] * len(items)
     first_exc = None
     try:

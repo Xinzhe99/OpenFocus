@@ -1375,26 +1375,39 @@ def test_runtime_state_has_no_module_globals_and_resets_atomically(monkeypatch):
         def shutdown(self, **kwargs):
             self.shutdown_args = kwargs
 
+    class _MockTracedSession:
+        def __init__(self):
+            self.ended = 0
+
+        def end_profiling(self):
+            self.ended += 1
+            return 'mock-trace.json'
+
     state = neural_runtime.runtime_state()
     state.reset()
     pool = _MockPool()
+    traced_session = _MockTracedSession()
+    traced_key = ('model.onnx', 0, 0, (2, 64, 64), 'CPU', '', 1)
     state.device = 'CUDA'
     state.worker = _MockWorker('worker')
     state.idle_v4_cuda = (_MockWorker('idle'), ('TORCH_CUDA', (), ''))
     state.neural_pool = pool
     state.neural_pool_workers = 4
     state.sessions['k'] = object()
+    state.traced[traced_key] = traced_session
     state.fallback_reasons.append('fallback')
 
     neural_runtime.reset_runtime_state()
     assert closed == ['worker', 'idle']
-    assert pool.shutdown_args == {'wait': False, 'cancel_futures': True}
+    assert pool.shutdown_args == {'wait': False}
+    assert traced_session.ended == 1
     assert state.device is None
     assert state.worker is None
     assert state.idle_v4_cuda is None
     assert state.neural_pool is None
     assert state.neural_pool_workers == 0
     assert not state.sessions
+    assert not state.traced
     assert state.fallback_reasons == []
 
     monkeypatch.setattr(neural_runtime, '_DEVICE', 'DIRECTML')
@@ -1403,3 +1416,116 @@ def test_runtime_state_has_no_module_globals_and_resets_atomically(monkeypatch):
     monkeypatch.undo()
     assert neural_runtime._DEVICE is None
     assert state.device is None
+
+
+def test_run_neural_tasks_recovers_when_reset_races_before_submit(monkeypatch):
+    import threading
+
+    neural_runtime.reset_runtime_state()
+    try:
+        assert neural_runtime.run_neural_tasks(2, (1, 2, 3), lambda x: x * 2) == [2, 4, 6]
+        orig_pool = neural_runtime.runtime_state().neural_pool
+        assert orig_pool is not None
+        orig_submit = orig_pool.submit
+
+        entered = threading.Event()
+        release = threading.Event()
+        gate_lock = threading.Lock()
+        first = [True]
+
+        def _gated_submit(*args, **kwargs):
+            with gate_lock:
+                should_pause = first[0]
+                first[0] = False
+            if should_pause:
+                entered.set()
+                assert release.wait(timeout=5)
+            return orig_submit(*args, **kwargs)
+
+        monkeypatch.setattr(orig_pool, 'submit', _gated_submit)
+
+        outcome = {}
+
+        def _worker():
+            try:
+                outcome['result'] = neural_runtime.run_neural_tasks(2, (1, 2, 3), lambda x: x * 2)
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome['exc'] = exc
+
+        thread = threading.Thread(target=_worker)
+        thread.start()
+        assert entered.wait(timeout=5)
+        neural_runtime.reset_runtime_state()
+        release.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert 'exc' not in outcome
+        assert outcome['result'] == [2, 4, 6]
+        assert neural_runtime.run_neural_tasks(2, (1, 2, 3), lambda x: x * 2) == [2, 4, 6]
+        assert neural_runtime.runtime_state().neural_pool is not None
+        assert neural_runtime.runtime_state().neural_pool is not orig_pool
+    finally:
+        neural_runtime.reset_runtime_state()
+
+
+def test_resolve_device_survives_concurrent_reset_after_refresh(monkeypatch):
+    import threading
+
+    neural_runtime.reset_runtime_state()
+    try:
+        orig_refresh = neural_runtime.refresh_accelerator_pack
+        refreshed = threading.Event()
+        release = threading.Event()
+
+        def _gated_refresh():
+            engines = orig_refresh()
+            refreshed.set()
+            assert release.wait(timeout=5)
+            return engines
+
+        monkeypatch.setattr(neural_runtime, 'refresh_accelerator_pack', _gated_refresh)
+        outcome = {}
+
+        def _worker():
+            try:
+                outcome['device'] = neural_runtime.resolve_device(True)
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome['exc'] = exc
+
+        thread = threading.Thread(target=_worker)
+        thread.start()
+        assert refreshed.wait(timeout=5)
+        neural_runtime.reset_runtime_state()
+        release.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert 'exc' not in outcome
+        assert isinstance(outcome['device'], str)
+    finally:
+        neural_runtime.reset_runtime_state()
+
+
+def test_reset_runtime_state_flushes_real_cpu_ort_operator_trace_while_session_held(tmp_path, monkeypatch):
+    pytest.importorskip('onnxruntime')
+    model = weights_path('stackmff_v3_final.onnx')
+    if not model:
+        pytest.skip('stackmff_v3_final.onnx unavailable')
+
+    monkeypatch.setenv(neural_runtime.OPERATOR_PROFILE_ENV, '1')
+    monkeypatch.setenv(neural_runtime.OPERATOR_PROFILE_DIR_ENV, str(tmp_path))
+    neural_runtime.reset_runtime_state()
+    try:
+        held_session = neural_runtime._session(model, (2, 64, 64), 'CPU', 1)
+        held_session.run(['logits'], {'input': np.zeros((1, 2, 64, 64), np.float32)})
+        assert len(neural_runtime._TRACED) == 1
+
+        neural_runtime.reset_runtime_state()
+        assert not neural_runtime._TRACED
+        traces = sorted(tmp_path.glob('openfocus-ort-*.json'))
+        assert len(traces) == 1
+        events = json.loads(traces[0].read_text(encoding='utf-8'))
+        assert any(event.get('cat') == 'Node' for event in events)
+        assert held_session is not None
+        del held_session
+    finally:
+        neural_runtime.reset_runtime_state()
