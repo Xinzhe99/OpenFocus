@@ -392,3 +392,46 @@ def test_border_corner_clusters_are_repaired_completely(monkeypatch, dtype, scal
     expected = np.full((16, 16, 3), 40 * scale, dtype=dtype)
     for descriptor in repaired:
         np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+def test_scan_seed_candidates_aborts_early_past_sparse_limit(monkeypatch):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', 1024)
+    tile_calls = 0
+    orig_tile_flags = sensor_cleanup._tile_outlier_flags
+
+    def _counting_tile_flags(*args, **kwargs):
+        nonlocal tile_calls
+        tile_calls += 1
+        return orig_tile_flags(*args, **kwargs)
+
+    monkeypatch.setattr(sensor_cleanup, '_tile_outlier_flags', _counting_tile_flags)
+
+    img = np.full((520, 520, 3), 40, dtype=np.uint8)
+    img[::4, ::4, 2] = 220
+
+    scanned = sensor_cleanup._scan_seed_candidates(img, 520, 520, 3, 3, True, None)
+    assert scanned is None
+    assert tile_calls == 1
+
+    # Full pipeline falls back to the dense detector after the first seed frame's first tile.
+    tile_calls = 0
+    dense_entry_calls = []
+    orig_find_dense = sensor_cleanup._find_dense_defects
+
+    def _spy_find_dense(*args, **kwargs):
+        dense_entry_calls.append(tile_calls)
+        return orig_find_dense(*args, **kwargs)
+
+    monkeypatch.setattr(sensor_cleanup, '_find_dense_defects', _spy_find_dense)
+
+    frames = [img.copy() for _ in range(9)]
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    expected_count = ((520 + 3) // 4) ** 2
+    assert report.count == expected_count
+    assert dense_entry_calls == [1]
+    expected = np.full((520, 520, 3), 40, dtype=np.uint8)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)

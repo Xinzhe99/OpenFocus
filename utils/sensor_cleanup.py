@@ -325,6 +325,7 @@ def _scan_seed_candidates(image, height, width, channels, color_channels, use_me
     halo = 3 if use_median7 else 1
     tile_sites = []
     tile_flags = []
+    total_found = 0
     for y in range(0, height, _DEFECT_TILE):
         for x in range(0, width, _DEFECT_TILE):
             _check_cancel(should_cancel)
@@ -340,6 +341,9 @@ def _scan_seed_candidates(image, height, width, channels, color_channels, use_me
             )
             dy, dx = np.nonzero(flags)
             if dy.size:
+                total_found += int(dy.size)
+                if total_found > _SPARSE_DEFECT_LIMIT:
+                    return None
                 flat = (y + dy.astype(np.intp)) * width + (x + dx.astype(np.intp))
                 tile_sites.append(flat)
                 tile_flags.append(flags[dy, dx])
@@ -366,14 +370,15 @@ def _accumulate_seed_votes(samples, seed_frames, height, width, color_channels,
         with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as image:
             if image.ndim == 2:
                 image = image[..., None]
-            s_idx, s_flags = _scan_seed_candidates(
+            scanned = _scan_seed_candidates(
                 image, height, width, channels, color_channels, use_median7, should_cancel,
             )
         del image
-        seed_records.append((s_idx, s_flags))
-        if s_idx.size > _SPARSE_DEFECT_LIMIT:
+        if scanned is None:
             exceeded = True
             break
+        s_idx, s_flags = scanned
+        seed_records.append((s_idx, s_flags))
         seen.update(s_idx.tolist())
         if len(seen) > _SPARSE_DEFECT_LIMIT:
             exceeded = True
