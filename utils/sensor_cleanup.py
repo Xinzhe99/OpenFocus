@@ -412,7 +412,7 @@ def _verify_isolated_singles(rows, cols, hot_bits, cold_bits, samples, height, w
     from core.source_frames import resolve_frame
 
     votes = np.zeros((count, 6), dtype=np.uint8)
-    active = np.arange(count, dtype=np.intp)
+    active = np.arange(count, dtype=np.int32)
     sample_count = len(samples)
 
     for frame_idx, frame in enumerate(samples):
@@ -670,58 +670,77 @@ def _filter_sparse_components(sites, votes, samples, height, width, min_votes, s
 
 
 def _filter_dense_components(ch_hot, ch_cold, samples, height, width, min_votes, should_cancel):
-    """Filter dense per-pixel polarity bitmasks via vectorized stats and bounded chunk verification."""
+    """Filter dense per-pixel polarity bitmasks via bounded-memory CCL and tiled aggregation."""
     from core.resource_policy import require_memory
 
-    raw = (ch_hot | ch_cold) != 0
-    if not np.any(raw):
+    raw_u8 = np.bitwise_or(ch_hot, ch_cold)
+    raw_count = int(np.count_nonzero(raw_u8))
+    if not raw_count:
         return None
     pixels = height * width
-    require_memory(pixels * 8)
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
-        raw.astype(np.uint8), connectivity=8,
-    )
-    del raw
+    max_labels = min(raw_count, ((height + 1) // 2) * ((width + 1) // 2)) + 1
+    require_memory(pixels * 12 + max_labels * 80)
+
+    num_labels, labels = cv2.connectedComponents(raw_u8, connectivity=8, ltype=cv2.CV_32S)
+    del raw_u8
     if num_labels <= 1:
         return None
-    require_memory(pixels * 8 + num_labels * 64)
 
     max_total = max(1, pixels // 10)
     raw_limit = max(1, pixels // 2)
 
+    area = np.zeros(num_labels, dtype=np.int32)
+    min_y = np.full(num_labels, height, dtype=np.int32)
+    max_y = np.full(num_labels, -1, dtype=np.int32)
+    min_x = np.full(num_labels, width, dtype=np.int32)
+    max_x = np.full(num_labels, -1, dtype=np.int32)
+    lbl_hot = np.zeros(num_labels, dtype=np.uint8)
+    lbl_cold = np.zeros(num_labels, dtype=np.uint8)
+
+    for y in range(0, height, _DEFECT_TILE):
+        bottom = min(y + _DEFECT_TILE, height)
+        for x in range(0, width, _DEFECT_TILE):
+            _check_cancel(should_cancel)
+            right = min(x + _DEFECT_TILE, width)
+            tile_lbl = labels[y:bottom, x:right]
+            ty, tx = np.nonzero(tile_lbl)
+            if not ty.size:
+                continue
+            tl = tile_lbl[ty, tx]
+            y_abs = (y + ty).astype(np.int32, copy=False)
+            x_abs = (x + tx).astype(np.int32, copy=False)
+            np.add.at(area, tl, 1)
+            np.minimum.at(min_y, tl, y_abs)
+            np.maximum.at(max_y, tl, y_abs)
+            np.minimum.at(min_x, tl, x_abs)
+            np.maximum.at(max_x, tl, x_abs)
+            np.bitwise_or.at(lbl_hot, tl, ch_hot[y:bottom, x:right][ty, tx])
+            np.bitwise_or.at(lbl_cold, tl, ch_cold[y:bottom, x:right][ty, tx])
+
     valid_lbl = np.zeros(num_labels, dtype=bool)
     valid_lbl[1:] = (
-        (stats[1:, cv2.CC_STAT_WIDTH] <= _MAX_DEFECT_CLUSTER_SPAN)
-        & (stats[1:, cv2.CC_STAT_HEIGHT] <= _MAX_DEFECT_CLUSTER_SPAN)
-        & (stats[1:, cv2.CC_STAT_AREA] <= _MAX_DEFECT_CLUSTER_AREA)
+        ((max_x[1:] - min_x[1:] + 1) <= _MAX_DEFECT_CLUSTER_SPAN)
+        & ((max_y[1:] - min_y[1:] + 1) <= _MAX_DEFECT_CLUSTER_SPAN)
+        & (area[1:] <= _MAX_DEFECT_CLUSTER_AREA)
+        & ((lbl_hot[1:] & lbl_cold[1:]) == 0)
+        & ((lbl_hot[1:] | lbl_cold[1:]) != 0)
     )
     if not np.any(valid_lbl):
         return None
-
-    flat_labels = labels.ravel()
-    mask_valid = valid_lbl[flat_labels]
-    keep_lbls = flat_labels[mask_valid]
-    lbl_hot = np.zeros(num_labels, dtype=np.uint8)
-    lbl_cold = np.zeros(num_labels, dtype=np.uint8)
-    np.bitwise_or.at(lbl_hot, keep_lbls, ch_hot.ravel()[mask_valid])
-    np.bitwise_or.at(lbl_cold, keep_lbls, ch_cold.ravel()[mask_valid])
-    del mask_valid, keep_lbls
-
-    valid_lbl &= ((lbl_hot & lbl_cold) == 0) & ((lbl_hot | lbl_cold) != 0)
-    if not np.any(valid_lbl):
-        return None
-    if int(stats[valid_lbl, cv2.CC_STAT_AREA].sum()) > raw_limit:
+    if int(area[valid_lbl].sum()) > raw_limit:
         return None
 
-    is_single = valid_lbl & (stats[:, cv2.CC_STAT_AREA] == 1)
+    is_single = valid_lbl & (area == 1)
     iso_lbls = np.flatnonzero(is_single)
     clu_lbls = np.flatnonzero(valid_lbl & ~is_single)
+    if not clu_lbls.size:
+        del max_y, max_x
     kept_lbl = np.zeros(num_labels, dtype=bool)
 
     if iso_lbls.size:
         iso_pass = _verify_isolated_singles(
-            stats[iso_lbls, cv2.CC_STAT_TOP].astype(np.intp),
-            stats[iso_lbls, cv2.CC_STAT_LEFT].astype(np.intp),
+            min_y[iso_lbls].astype(np.intp),
+            min_x[iso_lbls].astype(np.intp),
             lbl_hot[iso_lbls],
             lbl_cold[iso_lbls],
             samples, height, width, min_votes, should_cancel,
@@ -735,10 +754,10 @@ def _filter_dense_components(ch_hot, ch_cold, samples, height, width, min_votes,
             comps = []
             for lbl_val in chunk:
                 lbl_i = int(lbl_val)
-                x = int(stats[lbl_i, cv2.CC_STAT_LEFT])
-                y = int(stats[lbl_i, cv2.CC_STAT_TOP])
-                bw = int(stats[lbl_i, cv2.CC_STAT_WIDTH])
-                bh = int(stats[lbl_i, cv2.CC_STAT_HEIGHT])
+                x = int(min_x[lbl_i])
+                y = int(min_y[lbl_i])
+                bw = int(max_x[lbl_i]) - x + 1
+                bh = int(max_y[lbl_i]) - y + 1
                 sub = labels[y : y + bh, x : x + bw] == lbl_i
                 h_or = int(lbl_hot[lbl_i])
                 c_or = int(lbl_cold[lbl_i])
@@ -756,12 +775,12 @@ def _filter_dense_components(ch_hot, ch_cold, samples, height, width, min_votes,
 
     if not np.any(kept_lbl):
         return None
-    kept_total = int(stats[kept_lbl, cv2.CC_STAT_AREA].sum())
+    kept_total = int(area[kept_lbl].sum())
     if kept_total > max_total:
         return None
 
     clean_all = kept_lbl[labels].astype(np.uint8)
-    clu_kept = kept_lbl & (stats[:, cv2.CC_STAT_AREA] > 1)
+    clu_kept = kept_lbl & (area > 1)
     clean_clusters = clu_kept[labels].astype(np.uint8) if np.any(clu_kept) else None
     return clean_all, clean_clusters, kept_total
 

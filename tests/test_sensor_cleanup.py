@@ -528,7 +528,34 @@ def test_dense_many_isolated_defects_bounded_memory_and_exact_repair(monkeypatch
 
     repaired, report = repair_persistent_defects(frames, return_report=True)
     assert report.count == (1024 // 4) ** 2
-    assert max(requests) >= 1024 * 1024 * 8 + report.count * 64
+    assert max(requests) >= 1024 * 1024 * 12 + (report.count + 1) * 80
     expected = np.full((1024, 1024, 3), 40, dtype=np.uint8)
     for descriptor in repaired:
         np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+def test_dense_ccl_rejects_before_labeling_when_budget_too_small(monkeypatch):
+    import cv2
+    from core import resource_policy
+    from core.resource_policy import ResourceLimitError
+
+    def _reject_over_10mib(required, *_a, **_k):
+        if required > 10 * 1024 * 1024:
+            raise ResourceLimitError('over 10 MiB')
+
+    ccl_calls = []
+    orig_cc = cv2.connectedComponents
+    orig_ccs = cv2.connectedComponentsWithStats
+    monkeypatch.setattr(resource_policy, 'require_memory', _reject_over_10mib)
+    monkeypatch.setattr(cv2, 'connectedComponents', lambda *a, **k: (ccl_calls.append('cc'), orig_cc(*a, **k))[1])
+    monkeypatch.setattr(cv2, 'connectedComponentsWithStats', lambda *a, **k: (ccl_calls.append('ccs'), orig_ccs(*a, **k))[1])
+
+    frames = []
+    for _ in range(4):
+        img = np.full((1024, 1024, 3), 40, dtype=np.uint8)
+        img[::2, ::2, 0] = 220
+        frames.append(img)
+
+    with pytest.raises(ResourceLimitError, match='10 MiB'):
+        repair_persistent_defects(frames, return_report=True)
+    assert ccl_calls == []
