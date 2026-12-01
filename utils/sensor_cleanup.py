@@ -28,6 +28,7 @@ from utils.image_utils import read_image_exif
 _AUTO_DEFECT_SAMPLES = 9
 _DEFECT_TILE = 256
 _DEFECT_BATCH = 4096
+_VERIFY_CHUNK = 2048
 _SPARSE_DEFECT_LIMIT = 32768
 _MAX_DEFECT_CLUSTER_SPAN = 5
 _MAX_DEFECT_CLUSTER_AREA = 20
@@ -213,33 +214,33 @@ def _sensor_channels(image):
     return 1 if channels in (1, 2) else 3
 
 
-def _reflect101_indices(coords, limit):
-    """Map out-of-bounds indices with OpenCV BORDER_REFLECT_101 semantics."""
-    return np.where(coords < 0, -coords,
-                    np.where(coords >= limit, 2 * limit - 2 - coords, coords))
+def _inbounds_window(center, radius, limit):
+    """Return an in-bounds window of width 2*radius+1 around *center* (clamped inside [0, limit))."""
+    span = 2 * radius + 1
+    if limit <= span:
+        return 0, limit
+    start = min(max(0, center - radius), limit - span)
+    return start, start + span
+
+
+def _tile_bounds(start, stop, halo, limit, use_median7):
+    """Return padded tile bounds covering all in-bounds 7x7 windows for [start, stop)."""
+    if use_median7:
+        span = 2 * halo + 1
+        return min(max(0, start - halo), limit - span), max(min(limit, stop + halo), span)
+    return max(0, start - halo), min(limit, stop + halo)
 
 
 def _median7_tile(src, rows, cols):
-    """Compute a 7x7 median over *rows* x *cols* using BORDER_REFLECT_101 at image borders."""
-    pad_top = max(0, 3 - rows.start)
-    pad_bottom = max(0, 3 - (src.shape[0] - rows.stop))
-    pad_left = max(0, 3 - cols.start)
-    pad_right = max(0, 3 - (src.shape[1] - cols.stop))
-    if pad_top or pad_bottom or pad_left or pad_right:
-        # Inner tile boundary already carries 3px image halo; copyMakeBorder supplies only missing outer border.
-        padded = cv2.copyMakeBorder(
-            src, pad_top, pad_bottom, pad_left, pad_right, cv2.BORDER_REFLECT_101
-        )
-        out_shape = (src.shape[0] + pad_top + pad_bottom,
-                     src.shape[1] + pad_left + pad_right,
-                     src.shape[2])
-        med7 = cv2.medianBlur(padded, 7).reshape(out_shape)
-        return med7[
-            rows.start + pad_top : rows.stop + pad_top,
-            cols.start + pad_left : cols.stop + pad_left,
-        ]
+    """Compute a 7x7 median over *rows* x *cols* using in-bounds 7x7 windows at image borders."""
     med7 = cv2.medianBlur(src, 7).reshape(src.shape)
-    return med7[rows, cols]
+    max_r = src.shape[0] - 4
+    max_c = src.shape[1] - 4
+    if rows.start >= 3 and rows.stop - 1 <= max_r and cols.start >= 3 and cols.stop - 1 <= max_c:
+        return med7[rows, cols]
+    r_idx = np.clip(np.arange(rows.start, rows.stop), 3, max_r)
+    c_idx = np.clip(np.arange(cols.start, cols.stop), 3, max_c)
+    return med7[np.ix_(r_idx, c_idx)]
 
 
 def _tile_outlier_flags(tile, rows, cols, channels, color_channels, *, is_uint16, use_median7):
@@ -281,15 +282,15 @@ def _eval_sites_flags(sites, image, channels, color_channels, use_median7, shoul
         rows, cols = np.divmod(sites[band], width)
         center = image[rows, cols, :channels]
         if use_median7:
+            c_rows = np.clip(rows, 3, height - 4)
+            c_cols = np.clip(cols, 3, width - 4)
             patches = np.empty((rows.size, len(_MEDIAN7_OFFSETS), channels), dtype=image.dtype)
             for idx, (dy, dx) in enumerate(_MEDIAN7_OFFSETS):
-                yy = _reflect101_indices(rows + dy, height)
-                xx = _reflect101_indices(cols + dx, width)
-                patches[:, idx] = image[yy, xx, :channels]
+                patches[:, idx] = image[c_rows + dy, c_cols + dx, :channels]
             if is_uint16:
                 patches_u8 = np.right_shift(patches, 8).astype(np.uint8)
                 med7 = np.partition(patches_u8, 24, axis=1)[:, 24].astype(np.int16)
-                center_u8 = patches_u8[:, 24].astype(np.int16)
+                center_u8 = np.right_shift(center, 8).astype(np.int16)
                 hot = (center_u8 - med7) >= 32
                 cold = (med7 - center_u8) >= 32
                 # Exact 3x3 uint16 check for 1x1 sites.
@@ -330,8 +331,8 @@ def _scan_seed_candidates(image, height, width, channels, color_channels, use_me
         for x in range(0, width, _DEFECT_TILE):
             _check_cancel(should_cancel)
             bottom, right = min(y + _DEFECT_TILE, height), min(x + _DEFECT_TILE, width)
-            top, left = max(0, y - halo), max(0, x - halo)
-            b_pad, r_pad = min(height, bottom + halo), min(width, right + halo)
+            top, b_pad = _tile_bounds(y, bottom, halo, height, use_median7)
+            left, r_pad = _tile_bounds(x, right, halo, width, use_median7)
             rows = slice(y - top, bottom - top)
             cols = slice(x - left, right - left)
             tile = image[top:b_pad, left:r_pad]
@@ -400,7 +401,70 @@ def _accumulate_seed_votes(samples, seed_frames, height, width, color_channels,
     return sites, votes
 
 
-def _verify_isolated_components(comps, samples, height, width, min_votes, should_cancel):
+def _verify_isolated_singles(rows, cols, hot_bits, cold_bits, samples, height, width,
+                             min_votes, should_cancel):
+    """Vectorized 3x3 exterior-ring isolation verification for 1x1 defect candidates."""
+    count = rows.size
+    if not count:
+        return np.empty(0, dtype=bool)
+
+    from core.frame_storage import frame_region
+    from core.source_frames import resolve_frame
+
+    votes = np.zeros((count, 6), dtype=np.uint8)
+    active = np.arange(count, dtype=np.intp)
+    sample_count = len(samples)
+
+    for frame_idx, frame in enumerate(samples):
+        _check_cancel(should_cancel)
+        if not active.size:
+            break
+        remaining_after = (sample_count - 1) - frame_idx
+        channels = _sensor_channels(frame)
+        is_uint16 = frame.dtype == np.uint16
+        ceiling = 65535 if is_uint16 else 255
+        with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as image:
+            if image.ndim == 2:
+                image = image[..., None]
+            for start in range(0, active.size, _DEFECT_BATCH):
+                _check_cancel(should_cancel)
+                batch_idx = active[start : start + _DEFECT_BATCH]
+                br = rows[batch_idx]
+                bc = cols[batch_idx]
+                center = image[br, bc, :channels]
+                max_nbr = np.zeros_like(center)
+                min_nbr = np.full_like(center, ceiling)
+                for y, x, valid in _neighbor_sites(br, bc, height, width):
+                    pixels = image[y, x, :channels]
+                    np.maximum(max_nbr, pixels, out=max_nbr, where=valid[:, None])
+                    np.minimum(min_nbr, pixels, out=min_nbr, where=valid[:, None])
+                if is_uint16:
+                    c32 = center.astype(np.int32)
+                    c_u8 = np.right_shift(center, 8).astype(np.int16)
+                    hot_hit = (c32 - max_nbr >= 32 * 257) | (c_u8 - np.right_shift(max_nbr, 8) >= 32)
+                    cold_hit = (min_nbr.astype(np.int32) - center >= 32 * 257) | (np.right_shift(min_nbr, 8).astype(np.int16) - c_u8 >= 32)
+                else:
+                    c16 = center.astype(np.int16)
+                    hot_hit = (c16 - max_nbr) >= 32
+                    cold_hit = (min_nbr.astype(np.int16) - center) >= 32
+                if channels == 1:
+                    hot_hit = np.broadcast_to(hot_hit[:, :1], (br.size, 3))
+                    cold_hit = np.broadcast_to(cold_hit[:, :1], (br.size, 3))
+                bh_bits = hot_bits[batch_idx]
+                bc_bits = cold_bits[batch_idx]
+                for ch in range(3):
+                    votes[batch_idx, 2 * ch] += (((bh_bits >> ch) & 1) != 0) & hot_hit[:, ch]
+                    votes[batch_idx, 2 * ch + 1] += (((bc_bits >> ch) & 1) != 0) & cold_hit[:, ch]
+        del image
+        best = votes[active].max(axis=1)
+        reachable = (best + remaining_after) >= min_votes
+        if not np.all(reachable):
+            active = active[reachable]
+
+    return votes.max(axis=1) >= min_votes
+
+
+def _verify_isolated_components_chunk(comps, samples, height, width, min_votes, should_cancel):
     """Keep only components that stand out cleanly from their 1-px exterior ring."""
     if not comps:
         return []
@@ -476,6 +540,23 @@ def _verify_isolated_components(comps, samples, height, width, min_votes, should
     ]
 
 
+def _verify_isolated_components(comps, samples, height, width, min_votes, should_cancel):
+    """Verify components in bounded chunks to keep per-component working memory O(1)."""
+    if not comps:
+        return []
+    if len(comps) <= _VERIFY_CHUNK:
+        return _verify_isolated_components_chunk(
+            comps, samples, height, width, min_votes, should_cancel,
+        )
+    verified = []
+    for start in range(0, len(comps), _VERIFY_CHUNK):
+        verified.extend(_verify_isolated_components_chunk(
+            comps[start : start + _VERIFY_CHUNK],
+            samples, height, width, min_votes, should_cancel,
+        ))
+    return verified
+
+
 def _filter_sparse_components(sites, votes, samples, height, width, min_votes, should_cancel):
     """Group surviving pixels into 8-connected components and filter compact pure defects."""
     ch_hot = votes[:, 0::2] >= min_votes
@@ -491,7 +572,12 @@ def _filter_sparse_components(sites, votes, samples, height, width, min_votes, s
     max_total = max(1, (height * width) // 10)
     raw_limit = max(1, (height * width) // 2)
     raw_total = 0
-    comps = []
+    single_rows = []
+    single_cols = []
+    single_hot = []
+    single_cold = []
+    single_sites = []
+    cluster_comps = []
 
     for start_idx in range(sites.size):
         if start_idx % 256 == 0:
@@ -538,31 +624,43 @@ def _filter_sparse_components(sites, votes, samples, height, width, min_votes, s
         if raw_total > raw_limit:
             return None
         comp_sites = sites[comp_idx]
-        sub_c = np.zeros((bh, bw), dtype=bool)
-        sub_c[(comp_sites // width) - min_r, (comp_sites % width) - min_c] = True
-        comps.append((
-            min_r, min_c, bh, bw, sub_c,
-            tuple(bool(v) for v in hot_vec),
-            tuple(bool(v) for v in cold_vec),
-            comp_sites,
-        ))
+        if area == 1:
+            single_rows.append(min_r)
+            single_cols.append(min_c)
+            single_hot.append((int(hot_vec[0]) | (int(hot_vec[1]) << 1) | (int(hot_vec[2]) << 2)))
+            single_cold.append((int(cold_vec[0]) | (int(cold_vec[1]) << 1) | (int(cold_vec[2]) << 2)))
+            single_sites.append(int(comp_sites[0]))
+        else:
+            sub_c = np.zeros((bh, bw), dtype=bool)
+            sub_c[(comp_sites // width) - min_r, (comp_sites % width) - min_c] = True
+            cluster_comps.append((
+                min_r, min_c, bh, bw, sub_c,
+                tuple(bool(v) for v in hot_vec),
+                tuple(bool(v) for v in cold_vec),
+                comp_sites,
+            ))
 
-    verified = _verify_isolated_components(
-        comps, samples, height, width, min_votes, should_cancel,
+    isolated = []
+    if single_sites:
+        passed = _verify_isolated_singles(
+            np.asarray(single_rows, dtype=np.intp),
+            np.asarray(single_cols, dtype=np.intp),
+            np.asarray(single_hot, dtype=np.uint8),
+            np.asarray(single_cold, dtype=np.uint8),
+            samples, height, width, min_votes, should_cancel,
+        )
+        isolated = [site for site, keep in zip(single_sites, passed) if keep]
+
+    verified_clusters = _verify_isolated_components(
+        cluster_comps, samples, height, width, min_votes, should_cancel,
     )
-    if not verified:
+    if not isolated and not verified_clusters:
         return None
-    kept_total = sum(int(arr.size) for arr in verified)
+    kept_total = len(isolated) + sum(int(arr.size) for arr in verified_clusters)
     if kept_total > max_total:
         return None
 
-    isolated = []
-    clusters = []
-    for comp_sites in verified:
-        if comp_sites.size == 1:
-            isolated.append(int(comp_sites[0]))
-        else:
-            clusters.extend(int(s) for s in comp_sites)
+    clusters = [int(s) for comp_sites in verified_clusters for s in comp_sites]
     iso_arr = np.array(sorted(isolated), dtype=np.intp)
     clu_arr = np.array(sorted(clusters), dtype=np.intp)
     all_arr = np.sort(np.concatenate([iso_arr, clu_arr])) if (iso_arr.size and clu_arr.size) else (
@@ -572,58 +670,100 @@ def _filter_sparse_components(sites, votes, samples, height, width, min_votes, s
 
 
 def _filter_dense_components(ch_hot, ch_cold, samples, height, width, min_votes, should_cancel):
-    """Filter dense per-pixel polarity bitmasks via C++ connectedComponentsWithStats."""
+    """Filter dense per-pixel polarity bitmasks via vectorized stats and bounded chunk verification."""
+    from core.resource_policy import require_memory
+
     raw = (ch_hot | ch_cold) != 0
     if not np.any(raw):
         return None
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(raw.astype(np.uint8), connectivity=8)
-    max_total = max(1, (height * width) // 10)
-    raw_limit = max(1, (height * width) // 2)
-    raw_total = 0
-    comps = []
-
-    for lbl in range(1, num_labels):
-        if lbl % 256 == 0:
-            _check_cancel(should_cancel)
-        x, y, bw, bh, area = (int(v) for v in stats[lbl])
-        if bw > _MAX_DEFECT_CLUSTER_SPAN or bh > _MAX_DEFECT_CLUSTER_SPAN or area > _MAX_DEFECT_CLUSTER_AREA:
-            continue
-        ys = slice(y, y + bh)
-        xs = slice(x, x + bw)
-        sub = labels[ys, xs] == lbl
-        h_or = int(np.bitwise_or.reduce(ch_hot[ys, xs][sub]))
-        c_or = int(np.bitwise_or.reduce(ch_cold[ys, xs][sub]))
-        if h_or & c_or:
-            continue
-        raw_total += area
-        if raw_total > raw_limit:
-            return None
-        comps.append((
-            y, x, bh, bw, sub,
-            tuple(bool(h_or & (1 << bit)) for bit in range(3)),
-            tuple(bool(c_or & (1 << bit)) for bit in range(3)),
-            (ys, xs, sub, area),
-        ))
-
-    verified = _verify_isolated_components(
-        comps, samples, height, width, min_votes, should_cancel,
+    pixels = height * width
+    require_memory(pixels * 8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
+        raw.astype(np.uint8), connectivity=8,
     )
-    if not verified:
+    del raw
+    if num_labels <= 1:
         return None
-    kept_total = sum(area for _, _, _, area in verified)
+    require_memory(pixels * 8 + num_labels * 64)
+
+    max_total = max(1, pixels // 10)
+    raw_limit = max(1, pixels // 2)
+
+    valid_lbl = np.zeros(num_labels, dtype=bool)
+    valid_lbl[1:] = (
+        (stats[1:, cv2.CC_STAT_WIDTH] <= _MAX_DEFECT_CLUSTER_SPAN)
+        & (stats[1:, cv2.CC_STAT_HEIGHT] <= _MAX_DEFECT_CLUSTER_SPAN)
+        & (stats[1:, cv2.CC_STAT_AREA] <= _MAX_DEFECT_CLUSTER_AREA)
+    )
+    if not np.any(valid_lbl):
+        return None
+
+    flat_labels = labels.ravel()
+    mask_valid = valid_lbl[flat_labels]
+    keep_lbls = flat_labels[mask_valid]
+    lbl_hot = np.zeros(num_labels, dtype=np.uint8)
+    lbl_cold = np.zeros(num_labels, dtype=np.uint8)
+    np.bitwise_or.at(lbl_hot, keep_lbls, ch_hot.ravel()[mask_valid])
+    np.bitwise_or.at(lbl_cold, keep_lbls, ch_cold.ravel()[mask_valid])
+    del mask_valid, keep_lbls
+
+    valid_lbl &= ((lbl_hot & lbl_cold) == 0) & ((lbl_hot | lbl_cold) != 0)
+    if not np.any(valid_lbl):
+        return None
+    if int(stats[valid_lbl, cv2.CC_STAT_AREA].sum()) > raw_limit:
+        return None
+
+    is_single = valid_lbl & (stats[:, cv2.CC_STAT_AREA] == 1)
+    iso_lbls = np.flatnonzero(is_single)
+    clu_lbls = np.flatnonzero(valid_lbl & ~is_single)
+    kept_lbl = np.zeros(num_labels, dtype=bool)
+
+    if iso_lbls.size:
+        iso_pass = _verify_isolated_singles(
+            stats[iso_lbls, cv2.CC_STAT_TOP].astype(np.intp),
+            stats[iso_lbls, cv2.CC_STAT_LEFT].astype(np.intp),
+            lbl_hot[iso_lbls],
+            lbl_cold[iso_lbls],
+            samples, height, width, min_votes, should_cancel,
+        )
+        kept_lbl[iso_lbls[iso_pass]] = True
+
+    if clu_lbls.size:
+        for start in range(0, clu_lbls.size, _VERIFY_CHUNK):
+            _check_cancel(should_cancel)
+            chunk = clu_lbls[start : start + _VERIFY_CHUNK]
+            comps = []
+            for lbl_val in chunk:
+                lbl_i = int(lbl_val)
+                x = int(stats[lbl_i, cv2.CC_STAT_LEFT])
+                y = int(stats[lbl_i, cv2.CC_STAT_TOP])
+                bw = int(stats[lbl_i, cv2.CC_STAT_WIDTH])
+                bh = int(stats[lbl_i, cv2.CC_STAT_HEIGHT])
+                sub = labels[y : y + bh, x : x + bw] == lbl_i
+                h_or = int(lbl_hot[lbl_i])
+                c_or = int(lbl_cold[lbl_i])
+                comps.append((
+                    y, x, bh, bw, sub,
+                    tuple(bool(h_or & (1 << bit)) for bit in range(3)),
+                    tuple(bool(c_or & (1 << bit)) for bit in range(3)),
+                    lbl_i,
+                ))
+            survived = _verify_isolated_components_chunk(
+                comps, samples, height, width, min_votes, should_cancel,
+            )
+            if survived:
+                kept_lbl[survived] = True
+
+    if not np.any(kept_lbl):
+        return None
+    kept_total = int(stats[kept_lbl, cv2.CC_STAT_AREA].sum())
     if kept_total > max_total:
         return None
 
-    clean_all = np.zeros((height, width), dtype=np.uint8)
-    clean_clusters = np.zeros((height, width), dtype=np.uint8)
-    has_cluster = False
-    for ys, xs, sub, area in verified:
-        clean_all[ys, xs][sub] = 1
-        if area > 1:
-            clean_clusters[ys, xs][sub] = 1
-            has_cluster = True
-
-    return clean_all, (clean_clusters if has_cluster else None), kept_total
+    clean_all = kept_lbl[labels].astype(np.uint8)
+    clu_kept = kept_lbl & (stats[:, cv2.CC_STAT_AREA] > 1)
+    clean_clusters = clu_kept[labels].astype(np.uint8) if np.any(clu_kept) else None
+    return clean_all, clean_clusters, kept_total
 
 
 def _find_dense_defects(samples, height, width, color_channels, min_votes, use_median7, should_cancel):
@@ -653,8 +793,8 @@ def _find_dense_defects(samples, height, width, color_channels, min_votes, use_m
                         active = candidates[y:bottom, x:right]
                         if not seed and not active.any():
                             continue
-                        top, left = max(0, y - halo), max(0, x - halo)
-                        b_pad, r_pad = min(height, bottom + halo), min(width, right + halo)
+                        top, b_pad = _tile_bounds(y, bottom, halo, height, use_median7)
+                        left, r_pad = _tile_bounds(x, right, halo, width, use_median7)
                         flags = _tile_outlier_flags(
                             image[top:b_pad, left:r_pad],
                             slice(y - top, bottom - top),
@@ -693,8 +833,8 @@ def _find_dense_defects(samples, height, width, color_channels, min_votes, use_m
                     for x in range(0, width, _DEFECT_TILE):
                         _check_cancel(should_cancel)
                         bottom, right = min(y + _DEFECT_TILE, height), min(x + _DEFECT_TILE, width)
-                        top, left = max(0, y - halo), max(0, x - halo)
-                        b_pad, r_pad = min(height, bottom + halo), min(width, right + halo)
+                        top, b_pad = _tile_bounds(y, bottom, halo, height, use_median7)
+                        left, r_pad = _tile_bounds(x, right, halo, width, use_median7)
                         flags = _tile_outlier_flags(
                             image[top:b_pad, left:r_pad],
                             slice(y - top, bottom - top),
@@ -818,6 +958,25 @@ def _neighbor_sites(rows, cols, height, width):
         yield y, x, valid
 
 
+def _repair_isolated_coords(rows, cols, source, output, height, width, channels, ceiling, should_cancel):
+    """Replace 1x1 isolated defects using the vectorized median of valid 3x3 neighbors."""
+    for start in range(0, rows.size, _DEFECT_BATCH):
+        _check_cancel(should_cancel)
+        br = rows[start : start + _DEFECT_BATCH]
+        bc = cols[start : start + _DEFECT_BATCH]
+        neighbors = np.empty((br.size, len(_NEIGHBOR_OFFSETS), channels), dtype=source.dtype)
+        count = np.zeros(br.size, dtype=np.intp)
+        for index, (y, x, valid) in enumerate(_neighbor_sites(br, bc, height, width)):
+            pixels = source[y, x, :channels]
+            neighbors[:, index] = np.where(valid[:, None], pixels, ceiling)
+            count += valid
+        neighbors.sort(axis=1)
+        indices = np.arange(br.size, dtype=np.intp)
+        lower = neighbors[indices, (count - 1) // 2].astype(np.float32)
+        upper = neighbors[indices, count // 2]
+        output[br, bc, :channels] = np.rint((lower + upper) * 0.5)
+
+
 def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
                              cluster_bad_mask=None, isolated_mask=None, should_cancel=None):
     _check_cancel(should_cancel)
@@ -830,19 +989,10 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
 
     if isolated_sites is not None and isolated_sites.size:
         for start in range(0, isolated_sites.size, _DEFECT_BATCH):
-            _check_cancel(should_cancel)
-            rows, cols = np.divmod(isolated_sites[start:start + _DEFECT_BATCH], width)
-            neighbors = np.empty((rows.size, len(_NEIGHBOR_OFFSETS), channels), dtype=image.dtype)
-            count = np.zeros(rows.size, dtype=np.intp)
-            for index, (y, x, valid) in enumerate(_neighbor_sites(rows, cols, height, width)):
-                pixels = source[y, x, :channels]
-                neighbors[:, index] = np.where(valid[:, None], pixels, ceiling)
-                count += valid
-            neighbors.sort(axis=1)
-            indices = np.arange(rows.size, dtype=np.intp)
-            lower = neighbors[indices, (count - 1) // 2].astype(np.float32)
-            upper = neighbors[indices, count // 2]
-            output[rows, cols, :channels] = np.rint((lower + upper) * 0.5)
+            rows, cols = np.divmod(isolated_sites[start : start + _DEFECT_BATCH], width)
+            _repair_isolated_coords(
+                rows, cols, source, output, height, width, channels, ceiling, should_cancel,
+            )
 
     if cluster_sites is not None and cluster_sites.size:
         bad = cluster_bad_mask
@@ -850,8 +1000,8 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
             if index % 256 == 0:
                 _check_cancel(should_cancel)
             row, col = divmod(int(site), width)
-            y0, y1 = max(0, row - 3), min(height, row + 4)
-            x0, x1 = max(0, col - 3), min(width, col + 4)
+            y0, y1 = _inbounds_window(row, 3, height)
+            x0, x1 = _inbounds_window(col, 3, width)
             good = (bad[y0:y1, x0:x1] == 0) if bad is not None else np.ones((y1 - y0, x1 - x0), dtype=bool)
             if bad is None:
                 good[row - y0, col - x0] = False
@@ -864,15 +1014,28 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
         for y in range(0, height, _DEFECT_TILE):
             for x in range(0, width, _DEFECT_TILE):
                 _check_cancel(should_cancel)
-                ys, xs = np.nonzero(all_bad[y:y + _DEFECT_TILE, x:x + _DEFECT_TILE])
-                for idx, (dy, dx) in enumerate(zip(ys, xs)):
+                tile_bad = all_bad[y : y + _DEFECT_TILE, x : x + _DEFECT_TILE]
+                if not np.any(tile_bad):
+                    continue
+                if cluster_bad_mask is not None:
+                    tile_clu = (tile_bad != 0) & (cluster_bad_mask[y : y + _DEFECT_TILE, x : x + _DEFECT_TILE] != 0)
+                    iso_dy, iso_dx = np.nonzero((tile_bad != 0) & (~tile_clu))
+                    clu_dy, clu_dx = np.nonzero(tile_clu)
+                else:
+                    iso_dy, iso_dx = np.nonzero(tile_bad)
+                    clu_dy = clu_dx = ()
+                if iso_dy.size:
+                    _repair_isolated_coords(
+                        y + iso_dy.astype(np.intp),
+                        x + iso_dx.astype(np.intp),
+                        source, output, height, width, channels, ceiling, should_cancel,
+                    )
+                for idx, (dy, dx) in enumerate(zip(clu_dy, clu_dx)):
                     if idx % 256 == 0:
                         _check_cancel(should_cancel)
                     row, col = y + int(dy), x + int(dx)
-                    is_cluster = cluster_bad_mask is not None and cluster_bad_mask[row, col] != 0
-                    radius = 3 if is_cluster else 1
-                    y0, y1 = max(0, row - radius), min(height, row + radius + 1)
-                    x0, x1 = max(0, col - radius), min(width, col + radius + 1)
+                    y0, y1 = _inbounds_window(row, 3, height)
+                    x0, x1 = _inbounds_window(col, 3, width)
                     good = all_bad[y0:y1, x0:x1] == 0
                     if np.any(good):
                         neighbors = source[y0:y1, x0:x1, :channels][good]

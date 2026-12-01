@@ -435,3 +435,100 @@ def test_scan_seed_candidates_aborts_early_past_sparse_limit(monkeypatch):
     expected = np.full((520, 520, 3), 40, dtype=np.uint8)
     for descriptor in repaired:
         np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+@pytest.mark.parametrize(
+    'row_slice,col_slice,channel,expected_count',
+    [
+        (slice(0, 3), slice(0, 3), 0, 9),
+        (slice(0, 4), slice(0, 4), 0, 16),
+        (slice(0, 4), slice(6, 10), 0, 16),
+        (slice(-4, None), slice(-5, None), 2, 20),
+    ],
+)
+def test_border_compact_clusters_within_contract_are_repaired(
+    monkeypatch, dtype, scale, limit, row_slice, col_slice, channel, expected_count
+):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+        img[row_slice, col_slice, channel] = 220 * scale
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == expected_count
+    expected = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_border_cluster_across_tile_seam_is_repaired(monkeypatch, limit):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((258, 258, 3), 40, dtype=np.uint8)
+        img[-4:, -4:, 0] = 220  # 4x4 corner cluster spanning the 256px tile seam.
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 16
+    expected = np.full((258, 258, 3), 40, dtype=np.uint8)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+@pytest.mark.parametrize('limit', [32768, 0])
+@pytest.mark.parametrize(
+    'row_slice,col_slice',
+    [
+        (slice(0, 10), slice(0, 10)),
+        (slice(0, 12), slice(8, 24)),
+    ],
+)
+def test_border_touching_large_colored_rectangles_remain_untouched(
+    monkeypatch, limit, row_slice, col_slice
+):
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((32, 32, 3), 40, dtype=np.uint8)
+        img[row_slice, col_slice, 2] = 220
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 0
+    for src, out in zip(frames, repaired):
+        np.testing.assert_array_equal(out, src)
+
+
+def test_dense_many_isolated_defects_bounded_memory_and_exact_repair(monkeypatch):
+    from core import resource_policy
+    from core.source_frames import resolve_frame
+
+    requests = []
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda n, *_a, **_k: requests.append(n))
+
+    frames = []
+    for _ in range(4):
+        img = np.full((1024, 1024, 3), 40, dtype=np.uint8)
+        img[::4, ::4, 0] = 220  # 65,536 candidates (> _SPARSE_DEFECT_LIMIT=32768) triggers dense path.
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == (1024 // 4) ** 2
+    assert max(requests) >= 1024 * 1024 * 8 + report.count * 64
+    expected = np.full((1024, 1024, 3), 40, dtype=np.uint8)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
