@@ -220,7 +220,9 @@ class OutputListWidget(QListWidget):
             drag = QDrag(self)
             drag.setMimeData(mime_data)
             handed_off = True
-            drag.exec(supportedActions)
+            from utils.diagnostics import suspend_native_faulthandler
+            with suspend_native_faulthandler():
+                drag.exec(supportedActions)
         finally:
             self._drag_active = False
             if not handed_off or self._drag_aborted():

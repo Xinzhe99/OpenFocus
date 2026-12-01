@@ -5,6 +5,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Prevent Windows `faulthandler` from walking other running Python threads on handled COM/Shell SEH exceptions (such as `0x80010108` `RPC_E_DISCONNECTED`) and suspend OpenFocus-owned `faulthandler` during native Windows file/folder dialogs and OLE drag-and-drop so shell extensions cannot trigger an access violation inside `python312.dll` or pollute `.crash.txt`.
+
 ## [2.1.1] - 2026-11-30
 
 ### Added
