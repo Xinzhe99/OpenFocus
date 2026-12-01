@@ -44,3 +44,20 @@ jobs:
 
       - name: Verify user manuals
         run: python tools/verify_manuals.py
+
+      - name: Install lightweight static guardrail tools
+        run: python -m pip install --quiet "ruff>=0.8" "pytest>=8.0" "packaging>=23.0"
+
+      - name: Run Ruff critical lint checks
+        run: ruff check .
+
+      - name: Run architecture and contract guardrails
+        run: |
+          if git cat-file -e HEAD^1:tools/arch_baseline.json 2>/dev/null; then
+            git show HEAD^1:tools/arch_baseline.json > "${RUNNER_TEMP:-/tmp}/base_arch_baseline.json"
+            python tools/check_arch.py --baseline "${RUNNER_TEMP:-/tmp}/base_arch_baseline.json"
+            python tools/check_arch.py --check-baseline-ratchet "${RUNNER_TEMP:-/tmp}/base_arch_baseline.json"
+          else
+            python tools/check_arch.py
+          fi
+          python -m pytest --noconftest -q tests/test_architecture.py tests/test_locale_duplicate_keys.py tests/test_packaging_contract.py

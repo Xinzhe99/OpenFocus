@@ -1,4 +1,6 @@
 pytest>=8.0
 pytest-timeout
 PyYAML>=6.0
+ruff>=0.8
+packaging>=23.0
 tomli; python_version < "3.11"
