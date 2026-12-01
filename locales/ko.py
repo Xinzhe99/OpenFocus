@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "합성 중…",
     "render_live_preview": "초점 레이어 · {done}/{total} 프레임",
     "render_live_blend": "레이어 혼합 중 · {done}/{total} 프레임",
+    "render_live_tiles": "초점 레이어 · {done}/{total} 타일",
     "render_stage_finalize": "결과 마무리 중…",
     "render_stage_publish": "결과 표시 중…",
     "load_render_busy": "다른 이미지 스택을 가져오려면 렌더링을 완료하거나 취소하세요.",

@@ -984,3 +984,204 @@ def test_keyboard_shortcuts_abc_arrows_and_esc(qapp):
     finally:
         dlg.deleteLater()
         qapp.processEvents()
+
+
+def test_registered_live_preview_extension_opens_and_applies_on_main_window(qapp, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from core import algorithms
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+    algorithms.register_fusion(
+        replace(
+            algorithms.get_fusion("openfocus_b"),
+            id="qa_preview_extension",
+            display_name="QA Preview Ext",
+        )
+    )
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        window.raw_images = _make_synthetic_stack(2, h=32, w=48)
+        window.image_filenames = ["near.png", "far.png"]
+        window.set_alignment_method("none")
+        window.set_fusion_method("qa_preview_extension")
+        window._refresh_live_preview_availability()
+
+        action = window.ui_objs["action_live_preview"]
+        assert action.isEnabled()
+        action.trigger()
+        dlg = window._live_preview_dialog
+        assert dlg is not None
+        assert dlg.current_method() == "qa_preview_extension"
+        assert "qa_preview_extension" in dlg.method_radios
+        assert dlg.method_radios["qa_preview_extension"].isChecked()
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None, timeout_s=5.0)
+
+        dlg.btn_apply.click()
+        qapp.processEvents()
+        assert window.current_fusion_method() == "qa_preview_extension"
+
+        dlg.close()
+        _wait_until(qapp, lambda: not dlg.isVisible())
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+def test_custom_live_preview_forwards_parameters_and_attached_histogram(qapp, tmp_path, monkeypatch):
+    import sys
+    import types
+    from core import algorithms
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+
+    def _level_runner(fusion, images, img_resize=None, level=24, focus_callback=None, **kw):
+        h, w = images[0].shape[:2]
+        if focus_callback is not None:
+            focus_callback(np.full((h, w), float(len(images) - 1), dtype=np.float32), len(images) - 1)
+        return np.full((h, w, 3), int(level), dtype=np.uint8)
+
+    module = types.ModuleType("openfocus_test_dialog_custom_level")
+    module.level_runner = _level_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_custom_level",
+            label_key="qa_level",
+            display_name="QA Custom Level",
+            file_tag="QALevel",
+            runner="openfocus_test_dialog_custom_level:level_runner",
+            parameters=(algorithms.ParameterSpec("level", "qa_level", 24, 0, 255),),
+            depth=algorithms.DepthSpec(
+                "openfocus_test_dialog_custom_level:level_runner",
+                (),
+                render_attached=True,
+            ),
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+            experimental=False,
+        )
+    )
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        window.raw_images = _make_synthetic_stack(2, h=32, w=48)
+        window.image_filenames = ["near.png", "far.png"]
+        window.set_alignment_method("none")
+        window.set_fusion_method("qa_custom_level")
+        window.set_fusion_parameters("qa_custom_level", {"level": 196})
+        window._refresh_live_preview_availability()
+
+        action = window.ui_objs["action_live_preview"]
+        assert action.isEnabled()
+        action.trigger()
+        dlg = window._live_preview_dialog
+        assert dlg is not None
+        assert dlg.current_method() == "qa_custom_level"
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None, timeout_s=5.0)
+
+        img = dlg._fused_pixmap.toImage()
+        assert img.pixelColor(0, 0).red() == 196
+        assert dlg._last_histogram is not None
+        np.testing.assert_allclose(dlg._last_histogram, np.array([0.0, 1.0], dtype=np.float32))
+
+        dlg.btn_apply.click()
+        qapp.processEvents()
+        assert window.current_fusion_method() == "qa_custom_level"
+        assert window.fusion_parameters_for("qa_custom_level")["level"] == 196
+
+        dlg.close()
+        _wait_until(qapp, lambda: not dlg.isVisible())
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+def test_dialog_renders_choice_and_unbounded_specs_via_generic_panel(qapp, tmp_path, monkeypatch):
+    import sys
+    import types
+    from core import algorithms
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+
+    def _choice_smoothing_runner(fusion, images, img_resize=None, smoothing="coarse", **kw):
+        h, w = images[0].shape[:2]
+        val = 180 if smoothing == "fine" else 60
+        return np.full((h, w, 3), val, dtype=np.uint8)
+
+    def _unbounded_radius_runner(fusion, images, img_resize=None, radius=8, **kw):
+        h, w = images[0].shape[:2]
+        return np.full((h, w, 3), int(radius), dtype=np.uint8)
+
+    module = types.ModuleType("openfocus_test_dialog_choice_unbounded")
+    module.choice_runner = _choice_smoothing_runner
+    module.unbounded_runner = _unbounded_radius_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_choice_smoothing",
+            label_key="qa_smoothing",
+            display_name="QA Choice Smoothing",
+            file_tag="QAChoice",
+            runner="openfocus_test_dialog_choice_unbounded:choice_runner",
+            parameters=(
+                algorithms.ParameterSpec(
+                    "smoothing", "qa_smoothing", "coarse", choices=("coarse", "fine")
+                ),
+            ),
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+            experimental=False,
+        )
+    )
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_unbounded_radius",
+            label_key="qa_radius",
+            display_name="QA Unbounded Radius",
+            file_tag="QAUnbounded",
+            runner="openfocus_test_dialog_choice_unbounded:unbounded_runner",
+            parameters=(algorithms.ParameterSpec("radius", "qa_radius", 8),),
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+            experimental=False,
+        )
+    )
+
+    for method_id, params_dict, expected_px in (
+        ("qa_choice_smoothing", {"smoothing": "fine"}, 180),
+        ("qa_unbounded_radius", {"radius": 64}, 64),
+    ):
+        window = _new_main_window(qapp, tmp_path / method_id, monkeypatch, use_gpu=False)
+        try:
+            window.raw_images = _make_synthetic_stack(2, h=32, w=48)
+            window.image_filenames = ["near.png", "far.png"]
+            window.set_alignment_method("none")
+            window.set_fusion_method(method_id)
+            window.set_fusion_parameters(method_id, params_dict)
+            window._refresh_live_preview_availability()
+
+            window.ui_objs["action_live_preview"].trigger()
+            dlg = window._live_preview_dialog
+            assert dlg is not None
+            assert dlg.current_method() == method_id
+            assert not dlg.generic_params_panel.isHidden()
+            assert dlg.row_radius.isHidden()
+            assert dlg.row_smoothing.isHidden()
+            assert dlg.row_feather.isHidden()
+            assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None, timeout_s=5.0)
+            assert dlg._fused_pixmap.toImage().pixelColor(0, 0).red() == expected_px
+
+            dlg.btn_apply.click()
+            qapp.processEvents()
+            assert window.current_fusion_method() == method_id
+            for key, val in params_dict.items():
+                assert window.fusion_parameters_for(method_id)[key] == val
+
+            dlg.close()
+            _wait_until(qapp, lambda: not dlg.isVisible())
+        finally:
+            _destroy_main_window(qapp, window)

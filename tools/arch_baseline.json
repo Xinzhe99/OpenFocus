@@ -1,14 +1,11 @@
 {
   "hardcoded_algorithm_ids": {
-    "controllers/render_manager.py": 4,
+    "controllers/render_manager.py": 1,
     "controllers/source_manager.py": 1,
-    "dialogs/advanced_settings.py": 3,
-    "dialogs/batch.py": 1,
-    "dialogs/compare.py": 6,
+    "dialogs/compare.py": 3,
     "dialogs/depthmap.py": 1,
     "dialogs/live_preview.py": 1,
-    "dialogs/watch_folder.py": 1,
-    "main.py": 2,
+    "main.py": 1,
     "ui/algorithm_combo.py": 1
   },
   "hardcoded_ui_hex": {
@@ -75,19 +72,10 @@
     "widgets/update_banner.py": 1
   },
   "prod_prints": {
-    "controllers/label_manager.py": 1,
-    "controllers/render_manager.py": 6,
-    "controllers/transform_manager.py": 1,
-    "core/image_loader.py": 2,
     "core/inference_tensorrt.py": 3,
     "core/inference_worker.py": 2,
-    "core/multi_focus_fusion.py": 6,
-    "core/openfocus_alignment.py": 2,
-    "core/registration.py": 17,
-    "core/workers.py": 1,
-    "fusion_methods/dct.py": 4,
-    "fusion_methods/dtcwt.py": 1,
-    "locales/__init__.py": 3
+    "core/registration.py": 5,
+    "fusion_methods/dct.py": 4
   },
   "silent_excepts": {
     "controllers/batch_manager.py": 1,

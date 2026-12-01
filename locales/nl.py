@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Fuseren…",
     "render_live_preview": "Focuslagen · {done}/{total} beelden",
     "render_live_blend": "Lagen mengen · {done}/{total} beelden",
+    "render_live_tiles": "Focuslagen · {done}/{total} tegels",
     "render_stage_finalize": "Resultaat afronden…",
     "render_stage_publish": "Resultaat weergeven…",
     "load_render_busy": "Wacht tot het renderen klaar is of annuleer het voordat je een nieuwe stapel importeert.",

@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Fusion…",
     "render_live_preview": "Plans de netteté · {done}/{total} images",
     "render_live_blend": "Mélange des plans · {done}/{total} images",
+    "render_live_tiles": "Plans de netteté · {done}/{total} tuiles",
     "render_stage_finalize": "Finalisation du résultat…",
     "render_stage_publish": "Affichage du résultat…",
     "load_render_busy": "Attendez la fin du rendu ou annulez-le avant d’importer une autre pile.",

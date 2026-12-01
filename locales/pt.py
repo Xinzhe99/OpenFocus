@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Fundindo…",
     "render_live_preview": "Planos de foco · {done}/{total} imagens",
     "render_live_blend": "Mesclando os planos · {done}/{total} imagens",
+    "render_live_tiles": "Planos de foco · {done}/{total} blocos",
     "render_stage_finalize": "Finalizando o resultado…",
     "render_stage_publish": "Exibindo o resultado…",
     "load_render_busy": "Aguarde a conclusão ou cancele a renderização antes de importar outra pilha.",
