@@ -654,6 +654,38 @@ def _png_preview(image, target, alpha, orientation, should_cancel):
     return _format_png_preview(decoded, decoded_channels, target, image.size, alpha, should_cancel)
 
 
+def _png_scanline_is_opaque(buf, offset, row_bytes, row_idx, bpp, alpha_offsets):
+    """Return True/False if a filtered PNG scanline's alpha bytes are all 0xFF, or None if invalid."""
+    flt = buf[offset]
+    if flt > 4:
+        return None
+    pixels = np.frombuffer(buf, dtype=np.uint8, count=row_bytes - 1, offset=offset + 1)
+    try:
+        for off in alpha_offsets:
+            lane = pixels[off::bpp]
+            if row_idx == 0:
+                if flt in (0, 2):
+                    opaque = bool(np.all(lane == 255))
+                elif flt in (1, 4):
+                    opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
+                else:  # flt == 3
+                    opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 128))
+            else:
+                if flt == 0:
+                    opaque = bool(np.all(lane == 255))
+                elif flt == 1:
+                    opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
+                elif flt in (2, 4):
+                    opaque = bool(np.all(lane == 0))
+                else:  # flt == 3
+                    opaque = int(lane[0]) == 128 and bool(np.all(lane[1:] == 0))
+            if not opaque:
+                return False
+        return True
+    finally:
+        del pixels
+
+
 def _png_stream_has_transparency(path, expected_size, expected_dtype, should_cancel=None):
     """Stream non-interlaced 8/16-bit LA/RGBA PNG IDAT rows in O(width) memory.
 
@@ -685,30 +717,11 @@ def _png_stream_has_transparency(path, expected_size, expected_dtype, should_can
         while offset + row_bytes <= len(buf):
             if row_idx >= height:
                 return False
-            flt = buf[offset]
-            if flt > 4:
+            opaque = _png_scanline_is_opaque(buf, offset, row_bytes, row_idx, bpp, alpha_offsets)
+            if opaque is None:
                 return False
-            pixels = np.frombuffer(buf, dtype=np.uint8, count=row_bytes - 1, offset=offset + 1)
-            for off in alpha_offsets:
-                lane = pixels[off::bpp]
-                if row_idx == 0:
-                    if flt in (0, 2):
-                        opaque = bool(np.all(lane == 255))
-                    elif flt in (1, 4):
-                        opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
-                    else:  # flt == 3
-                        opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 128))
-                else:
-                    if flt == 0:
-                        opaque = bool(np.all(lane == 255))
-                    elif flt == 1:
-                        opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
-                    elif flt in (2, 4):
-                        opaque = bool(np.all(lane == 0))
-                    else:  # flt == 3
-                        opaque = int(lane[0]) == 128 and bool(np.all(lane[1:] == 0))
-                if not opaque:
-                    return True
+            if not opaque:
+                return True
             row_idx += 1
             offset += row_bytes
             if row_idx & 63 == 0:
@@ -884,9 +897,39 @@ def _inspect_pil_alpha(path, image, dtype, *, target=None, orientation=1, should
             return bool(np.any(gray == key)), None
 
         if is_png and isinstance(info.get('transparency'), tuple) and image.mode == 'RGB':
+            key = tuple(int(v) for v in info['transparency'][:3])
+            if dtype == np.uint16:
+                import imagecodecs
+                encoded_bytes = os.path.getsize(path)
+                if working + encoded_bytes > _PREVIEW_WORKING_BYTES:
+                    return True, None
+                require_memory(working + encoded_bytes)
+                with open(path, 'rb') as fh:
+                    raw_bytes = fh.read()
+                _check_preview_cancel(should_cancel)
+                decoded = imagecodecs.png_decode(raw_bytes)
+                del raw_bytes
+                _check_preview_cancel(should_cancel)
+                if decoded is None or decoded.ndim != 3:
+                    return True, None
+                if decoded.shape[2] == 4:
+                    top = np.iinfo(decoded.dtype).max
+                    return bool(decoded.size > 0 and np.min(decoded[..., 3]) != top), None
+                if decoded.shape[2] == 3:
+                    return bool(np.any(
+                        (decoded[..., 0] == key[0])
+                        & (decoded[..., 1] == key[1])
+                        & (decoded[..., 2] == key[2])
+                    )), None
+                return True, None
+            if any(v < 0 or v > 255 for v in key):
+                return False, None
             arr = np.asarray(image)
-            key = np.asarray(info['transparency'][:3], dtype=arr.dtype)
-            return bool(np.any(np.all(arr[..., :3] == key, axis=-1))), None
+            return bool(np.any(
+                (arr[..., 0] == key[0])
+                & (arr[..., 1] == key[1])
+                & (arr[..., 2] == key[2])
+            )), None
 
         if image.mode in ('RGBA', 'LA', 'RGBa', 'La'):
             alpha_band = image.getchannel('A')

@@ -722,3 +722,35 @@ def test_png_stream_alpha_handles_all_filters_and_corners(
     path.write_bytes(_encode_png_with_filter(arr, color_type, filter_type))
     verdict = _png_stream_has_transparency(str(path), (w, h), dtype)
     assert verdict is (spot is not None)
+
+
+@pytest.mark.parametrize('has_transparent_pixel', [True, False])
+@pytest.mark.parametrize('header_only', [True, False])
+def test_16bit_rgb_png_trns_key_does_not_overflow(tmp_path, has_transparent_pixel, header_only):
+    """16-bit RGB PNG with 16-bit tRNS key (e.g. >255) never raises OverflowError."""
+    import struct
+    import zlib
+    import imagecodecs
+
+    from core.source_frames import scan_source
+
+    arr = np.full((8, 10, 3), [100, 200, 300], dtype=np.uint16)
+    if has_transparent_pixel:
+        arr[2, 3] = [1000, 2000, 3000]
+    raw = imagecodecs.png_encode(arr)
+    idat_pos = raw.find(b'IDAT') - 4
+    trns_payload = struct.pack('>HHH', 1000, 2000, 3000)
+    trns_chunk = (
+        struct.pack('>I', len(trns_payload))
+        + b'tRNS'
+        + trns_payload
+        + struct.pack('>I', zlib.crc32(b'tRNS' + trns_payload) & 0xFFFFFFFF)
+    )
+    path = tmp_path / f'rgb16_trns_{has_transparent_pixel}.png'
+    path.write_bytes(raw[:idat_pos] + trns_chunk + raw[idat_pos:])
+
+    frame = scan_source(str(path), header_only=header_only)[0]
+    expected_ch = 4 if has_transparent_pixel else 3
+    assert frame.dtype == np.uint16
+    assert frame.shape == (8, 10, expected_ch)
+    assert frame.native_shape == (8, 10, expected_ch)
