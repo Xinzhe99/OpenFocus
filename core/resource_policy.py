@@ -910,8 +910,8 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
     requested = str(device_kind).upper()
     kinds = candidate_devices(requested, probe_ort=live)
     native_cuda = ('TENSORRT', 'TORCH_CUDA')
-    best = None
-    requested_failure = None
+    best: Optional[tuple[int, str, int, int, int]] = None
+    requested_failure: Optional[str] = None
     for kind in kinds:
         if kind == 'CPU' and best is not None:
             break

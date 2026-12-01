@@ -19,13 +19,14 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from typing import TypedDict
+from typing import Any, TypedDict
 import uuid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -289,13 +290,34 @@ def _mypy_cmd(python_exe: str, config_path: Path, cache_dir: Path) -> list[str]:
     return [python_exe, "-m", "mypy", *base_args]
 
 
+def _load_toml(path: Path) -> dict[str, Any] | None:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        return tomllib.loads(text)
+    try:
+        import tomli
+
+        return tomli.loads(text)
+    except ModuleNotFoundError:
+        return None
+
+
 def _has_mypy_config(root: Path) -> Path | None:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return None
-    for line in pyproject.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.strip() == "[tool.mypy]":
-            return pyproject
+    try:
+        data = _load_toml(pyproject)
+    except ValueError:
+        return pyproject
+    if data is not None:
+        tool = data.get("tool")
+        return pyproject if isinstance(tool, dict) and "mypy" in tool else None
+    text = pyproject.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"^\s*\[\s*tool\s*\.\s*mypy\s*\](?:\s*#.*)?$", text, re.MULTILINE):
+        return pyproject
     return None
 
 

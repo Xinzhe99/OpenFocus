@@ -123,7 +123,8 @@ no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 follow_imports = "skip"
+no_site_packages = true
 
 [[tool.mypy.overrides]]
-module = ["numpy", "numpy.*", "cv2", "PIL", "PIL.*", "PyQt6", "PyQt6.*", "psutil"]
+module = ["numpy", "numpy.*", "cv2", "PIL", "PIL.*", "PyQt6", "PyQt6.*", "psutil", "tomli"]
 ignore_missing_imports = true
