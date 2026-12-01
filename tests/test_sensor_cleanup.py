@@ -286,3 +286,69 @@ def test_sensor_png_orientation_preflight_never_decodes_pixels(
     else:
         validate_sensor_source_orientation([path])
     assert attempts == []
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_repairs_bayer_clusters_preserves_alpha_and_matches_sparse_dense(
+        monkeypatch, dtype, scale, limit):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for i in range(9):
+        bg_r = 45 * scale + (13 if dtype == np.uint16 else 0)
+        bg_g = 75 * scale + (29 if dtype == np.uint16 else 0)
+        bg_b = 30 * scale + (7 if dtype == np.uint16 else 0)
+        img = np.empty((40, 48, 4), dtype=dtype)
+        img[..., 0] = bg_b
+        img[..., 1] = bg_g
+        img[..., 2] = bg_r
+        img[..., 3] = (120 + i) * scale
+        # 2x2 blue Bayer hot core from frame 1 onward (8/9 frames), plus opposite-channel cold G halo.
+        if i >= 1:
+            img[10:12, 12:14, 0] = 225 * scale
+            img[10:12, 12:14, 1] = 25 * scale
+        # 4x4 red Bayer cluster present in all 9 frames (16 px <= 20, 4x4 <= 5x5).
+        if i >= 0:
+            img[24:28, 30:34, 2] = 160 * scale
+        # Transient 2x2 cluster in only 2 frames (2/9 < 7/9) must be ignored.
+        if i in (3, 6):
+            img[5:7, 36:38, 0] = 240 * scale
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 20  # 4 (2x2) + 16 (4x4)
+    vis = sensor_cleanup.visualize_defect_map(report)
+    assert int(np.count_nonzero(vis == 255)) == 20
+    assert (report.packed_mask is not None) == (limit == 0)
+
+    out0 = resolve_frame(repaired[0])
+    out4 = resolve_frame(repaired[4])
+    # 2x2 blue cluster and its cold green undershoot are repaired cleanly across all frames.
+    np.testing.assert_array_equal(out4[10:12, 12:14, :3], frames[4][8:10, 10:12, :3])
+    np.testing.assert_array_equal(out0[10:12, 12:14, :3], frames[0][8:10, 10:12, :3])
+    # 4x4 red cluster is repaired cleanly using unmasked 7x7 neighbors, keeping uint16 low bits & alpha.
+    np.testing.assert_array_equal(out4[24:28, 30:34, 2], frames[4][20:24, 26:30, 2])
+    np.testing.assert_array_equal(out4[..., 3], frames[4][..., 3])
+    if dtype == np.uint16:
+        assert int(out4[25, 31, 2]) % 257 != 0
+    # Transient cluster stays untouched.
+    np.testing.assert_array_equal(resolve_frame(repaired[3])[5:7, 36:38], frames[3][5:7, 36:38])
+
+
+def test_sharp_step_edge_and_oversized_block_are_untouched():
+    frames = []
+    for _ in range(9):
+        img = np.full((32, 32, 3), 40, dtype=np.uint8)
+        # Sharp high-contrast vertical edge across entire frame height.
+        img[:, 16:] = 220
+        # 6x6 bright static feature (exceeds 5x5 / 20-px defect cluster cap).
+        img[10:16, 4:10] = 230
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 0
+    for src, out in zip(frames, repaired):
+        np.testing.assert_array_equal(out, src)
