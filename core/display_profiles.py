@@ -126,6 +126,10 @@ def _create_observer(app):
         def app_state_changed(self, state):
             if state == Qt.ApplicationState.ApplicationActive:
                 self.poll_profiles()
+                if self.windows and not self.poll.isActive():
+                    self.poll.start()
+            else:
+                self.poll.stop()
 
         def watch(self, window, callback):
             if window not in self.windows:
@@ -136,7 +140,8 @@ def _create_observer(app):
                 previous, _ = self.windows[window]
                 self.windows[window] = (previous, callback)
                 self.schedule_refresh()
-            if not self.poll.isActive():
+            if (app.applicationState() == Qt.ApplicationState.ApplicationActive
+                    and not self.poll.isActive()):
                 self.poll.start()
 
         def unwatch(self, window):

@@ -180,3 +180,29 @@ def test_window_watcher_refreshes_once_per_effective_change(qapp, monkeypatch, m
         qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         displays.invalidate_display_profiles()
         qapp.processEvents()
+
+
+def test_observer_pauses_polling_when_inactive(qapp, monkeypatch, monitor_profiles):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtWidgets import QWidget
+
+    monkeypatch.setattr(displays, '_read_screen_profile', lambda _: monitor_profiles[0])
+    displays.invalidate_display_profiles()
+    widget = QWidget()
+    try:
+        widget.show()
+        qapp.processEvents()
+        displays.watch_display_profile(widget, lambda: None)
+        observer = displays._observer
+        observer.app_state_changed(Qt.ApplicationState.ApplicationActive)
+        assert observer.poll.isActive()
+        observer.app_state_changed(Qt.ApplicationState.ApplicationInactive)
+        assert not observer.poll.isActive()
+        observer.app_state_changed(Qt.ApplicationState.ApplicationActive)
+        assert observer.poll.isActive()
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        displays.invalidate_display_profiles()
+        qapp.processEvents()

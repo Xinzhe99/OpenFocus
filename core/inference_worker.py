@@ -1,4 +1,5 @@
 """Isolated native inference worker. The desktop never imports its GPU libraries."""
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -67,7 +68,11 @@ def _load_torch_model(digest, device, *, bounded_workspace=False):
         model = model.to(device=device, dtype=dtype).eval()
 
         def _predict_v4(x, *, out=None):
-            with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=mixed_precision):
+            autocast_ctx = (
+                torch.autocast(device_type='cuda', dtype=torch.float16)
+                if mixed_precision else nullcontext()
+            )
+            with autocast_ctx:
                 if x.shape[1] > V4_TORCH_CHUNK_SIZE:
                     return model.stream_logits(x, chunk_size=V4_TORCH_CHUNK_SIZE, out=out)
                 logits = model.forward_logits(x.to(device=device, dtype=dtype))

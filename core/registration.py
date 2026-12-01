@@ -1717,9 +1717,6 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
     batch_prepares = prepare_bytes + solve_bytes > task_bytes
     prepare_until = min(window, count) if batch_prepares else count
     scratch = capture_scratch()
-    # A prepare task may resolve a frame an earlier stage warped lazily; that
-    # warp looks for the accelerator on the worker, as the owner's would.
-    ecc_gpu = _deferred_ecc_gpu.get()
 
     def staged(stage, function, *args):
         # The pool's work item keeps this task alive until after its future
