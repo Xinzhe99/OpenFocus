@@ -28,12 +28,8 @@ relevant source, tests, or documentation linked from [CONTRIBUTING.md](CONTRIBUT
 - Keep workers, callbacks, and dialogs alive only as long as their owners need
   them. Cancel timers with their owner and wait for native work to finish before
   destroying resources it still uses.
-- Isolate test profiles, runtime caches, and temporary files off the system drive
-  and default OS user directories by pointing `TMPDIR`, `TEMP`, `TMP`,
-  `OPENFOCUS_DATA_DIR`, and tool caches to the non-system workspace volume.
-  Clean up preview profiles, downloaded inference packs, and session-owned
-  artifacts on completion; preserve failure evidence and leave files of unknown
-  ownership alone.
+- Enforce architectural layer boundaries, Unicode disk I/O, theme tokens, and doc links mechanically via `tools/check_arch.py` (`OF-ARCH-*`, `OF-IO-001`, `OF-UI-001`, `OF-CONC-001`, `OF-DOCS-001`) rather than repeating ad-hoc warnings in prose.
+- Isolate test profiles, runtime caches, and temporary files off the system drive and OS user directories by running `tools/verify.py` (or setting the workspace isolation variables documented in [AGENTS.md](AGENTS.md)). Clean up preview profiles, downloaded inference packs, and session-owned artifacts on completion; preserve failure evidence and leave files of unknown ownership alone.
 - Apply access and feature gates consistently across desktop controls, batch
   workflows, and the control channel. Preserve the user's saved state and make
   unavailable or offline behavior explicit.
