@@ -1349,3 +1349,57 @@ def test_cpu_inference_error_survives_failure_diagnostics(monkeypatch, failure):
     with pytest.raises(RuntimeError) as caught:
         neural_runtime.logits(np.zeros((1, 2, 64, 64), np.float32), 'model', 'CPU', 1)
     assert caught.value is original
+
+
+def test_runtime_state_has_no_module_globals_and_resets_atomically(monkeypatch):
+    import ast
+    import pathlib
+
+    src_path = pathlib.Path(neural_runtime.__file__)
+    tree = ast.parse(src_path.read_text(encoding='utf-8'))
+    assert [node for node in ast.walk(tree) if isinstance(node, ast.Global)] == []
+
+    closed = []
+
+    class _MockWorker:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def close(self):
+            closed.append(self.tag)
+
+    class _MockPool:
+        def __init__(self):
+            self.shutdown_args = None
+
+        def shutdown(self, **kwargs):
+            self.shutdown_args = kwargs
+
+    state = neural_runtime.runtime_state()
+    state.reset()
+    pool = _MockPool()
+    state.device = 'CUDA'
+    state.worker = _MockWorker('worker')
+    state.idle_v4_cuda = (_MockWorker('idle'), ('TORCH_CUDA', (), ''))
+    state.neural_pool = pool
+    state.neural_pool_workers = 4
+    state.sessions['k'] = object()
+    state.fallback_reasons.append('fallback')
+
+    neural_runtime.reset_runtime_state()
+    assert closed == ['worker', 'idle']
+    assert pool.shutdown_args == {'wait': False, 'cancel_futures': True}
+    assert state.device is None
+    assert state.worker is None
+    assert state.idle_v4_cuda is None
+    assert state.neural_pool is None
+    assert state.neural_pool_workers == 0
+    assert not state.sessions
+    assert state.fallback_reasons == []
+
+    monkeypatch.setattr(neural_runtime, '_DEVICE', 'DIRECTML')
+    assert neural_runtime._DEVICE == 'DIRECTML'
+    assert state.device == 'DIRECTML'
+    monkeypatch.undo()
+    assert neural_runtime._DEVICE is None
+    assert state.device is None
