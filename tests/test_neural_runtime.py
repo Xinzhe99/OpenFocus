@@ -1529,3 +1529,119 @@ def test_reset_runtime_state_flushes_real_cpu_ort_operator_trace_while_session_h
         del held_session
     finally:
         neural_runtime.reset_runtime_state()
+
+
+def test_cpu_logits_survives_concurrent_reset_with_warm_session_cache():
+    import threading
+    from core.resource_policy import heavy_job
+
+    pytest.importorskip('onnxruntime')
+    model = weights_path('stackmff_v3_final.onnx')
+    if not model:
+        pytest.skip('stackmff_v3_final.onnx unavailable')
+
+    planes = np.zeros((1, 2, 64, 64), np.float32)
+    neural_runtime.reset_runtime_state()
+    try:
+        with heavy_job(), neural_runtime.inference_job():
+            baseline = neural_runtime.logits(planes, model, 'CPU', 1)
+        assert len(neural_runtime._SESSIONS) == 1
+
+        entered = threading.Event()
+        release = threading.Event()
+        outcome = {}
+
+        def _trace_warm_hit(frame, event, arg):
+            if (
+                event == 'line'
+                and frame.f_code is neural_runtime._session.__code__
+                and frame.f_locals.get('cached') is not None
+                and not entered.is_set()
+            ):
+                entered.set()
+                assert release.wait(timeout=5)
+                sys.settrace(None)
+                return None
+            return _trace_warm_hit
+
+        def _run_interleaved():
+            sys.settrace(_trace_warm_hit)
+            try:
+                with heavy_job(), neural_runtime.inference_job():
+                    outcome['result'] = neural_runtime.logits(planes, model, 'CPU', 1)
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome['exc'] = exc
+            finally:
+                sys.settrace(None)
+
+        thread = threading.Thread(target=_run_interleaved)
+        thread.start()
+        assert entered.wait(timeout=5)
+        neural_runtime.reset_runtime_state()
+        assert not neural_runtime._SESSIONS
+        release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert 'exc' not in outcome
+        np.testing.assert_array_equal(outcome['result'], baseline)
+
+        # Also exercise uninstrumented tight contention between warm logits and concurrent reset.
+        stop = threading.Event()
+        reset_errors = []
+
+        def _resetter():
+            try:
+                while not stop.is_set():
+                    neural_runtime.reset_runtime_state()
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                reset_errors.append(exc)
+
+        reset_thread = threading.Thread(target=_resetter)
+        reset_thread.start()
+        try:
+            for _ in range(4):
+                with heavy_job(), neural_runtime.inference_job():
+                    out = neural_runtime.logits(planes, model, 'CPU', 1)
+                np.testing.assert_array_equal(out, baseline)
+        finally:
+            stop.set()
+            reset_thread.join(timeout=5)
+        assert not reset_errors
+    finally:
+        neural_runtime.reset_runtime_state()
+
+
+def test_clear_sessions_survives_concurrent_reset():
+    import threading
+
+    class _TracedStub:
+        def end_profiling(self):
+            return 'stub.json'
+
+    neural_runtime.reset_runtime_state()
+    state = neural_runtime.runtime_state()
+    try:
+        errors = []
+        for idx in range(20):
+            key = ('model.onnx', 0, 0, (2, 64 + idx, 64), 'CUDA' if idx % 2 else 'CPU', 0, 1)
+            state.sessions[key] = object()
+            state.traced[key] = _TracedStub()
+
+        def _clear_worker():
+            try:
+                for _ in range(20):
+                    neural_runtime._clear_sessions(accelerators_only=False)
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_clear_worker)
+        t2 = threading.Thread(target=neural_runtime.reset_runtime_state)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        assert not errors
+        assert not state.sessions
+        assert not state.traced
+    finally:
+        neural_runtime.reset_runtime_state()

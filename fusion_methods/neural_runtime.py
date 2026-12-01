@@ -214,9 +214,10 @@ def _record_admission(kind, snapshot):
 
 
 def finish_inference_job():
-    _STATE.worker_cuda_tile = None
-    _STATE.borrowed_v4_cuda = False
-    worker, _STATE.worker = _STATE.worker, None
+    with _LOCK:
+        _STATE.worker_cuda_tile = None
+        _STATE.borrowed_v4_cuda = False
+        worker, _STATE.worker = _STATE.worker, None
     if worker is not None:
         worker.close()
 
@@ -229,7 +230,8 @@ def has_idle_v4_cuda_worker():
 
 
 def release_idle_v4_cuda_worker():
-    idle, _STATE.idle_v4_cuda = _STATE.idle_v4_cuda, None
+    with _LOCK:
+        idle, _STATE.idle_v4_cuda = _STATE.idle_v4_cuda, None
     if idle is not None:
         idle[0].close()
 
@@ -328,8 +330,11 @@ def reuse_v4_cuda_worker(should_cancel, block_size):
 
 
 def _checkout_v4_cuda_worker():
-    worker, pack = _STATE.idle_v4_cuda
-    _STATE.idle_v4_cuda = None
+    with _LOCK:
+        idle, _STATE.idle_v4_cuda = _STATE.idle_v4_cuda, None
+    if idle is None:
+        return
+    worker, pack = idle
     if worker.process.poll() is None:
         _STATE.worker, _STATE.job_pack = worker, pack
         _STATE.borrowed_v4_cuda = True
@@ -753,8 +758,11 @@ def _end_trace(key):
 
 def finish_operator_traces():
     """End every open operator trace so ORT writes its file."""
-    for key in list(_STATE.traced):
-        _end_trace(key)
+    with _LOCK:
+        traced_items = list(_STATE.traced.items())
+        _STATE.traced.clear()
+    for key, session in traced_items:
+        _finish_traced_session(key, session)
 
 
 atexit.register(finish_operator_traces)
@@ -766,13 +774,25 @@ def _describe_session(key):
 
 
 def _clear_sessions(*, accelerators_only=False):
-    keys = tuple(key for key in _STATE.sessions if not accelerators_only or key[4] != 'CPU')
+    cleared = []
+    with _LOCK:
+        keys = tuple(key for key in _STATE.sessions if not accelerators_only or key[4] != 'CPU')
+        for key in keys:
+            _STATE.sessions.pop(key, None)
+            cleared.append((key, _STATE.traced.pop(key, None)))
     profile = _profile()
     if profile.enabled and keys:
         profile.sessions_cleared([_describe_session(key) for key in keys])
-    for key in keys:
-        _end_trace(key)
-        del _STATE.sessions[key]
+    for key, traced_session in cleared:
+        _finish_traced_session(key, traced_session)
+
+
+def _lookup_session(key):
+    with _LOCK:
+        cached = _STATE.sessions.get(key)
+        if cached is not None:
+            _STATE.sessions.move_to_end(key)
+        return cached
 
 
 def _session(path, shape, device, threads):
@@ -783,83 +803,107 @@ def _session(path, shape, device, threads):
     key = _session_key(path, shape, device, threads)
     adapter = key[5]
     profile = _profile()
+    cached = _lookup_session(key)
     if profile.enabled:
-        profile.session_lookup(_describe_session(key), key in _STATE.sessions)
-    if key not in _STATE.sessions:
-        # Two shapes keep the full and reduced inference scales compiled.
-        # Admission in logits accounts for the retained accelerator session.
+        profile.session_lookup(_describe_session(key), cached is not None)
+    if cached is not None:
+        return cached
+    # Two shapes keep the full and reduced inference scales compiled.
+    # Admission in logits accounts for the retained accelerator session.
+    evicted_items = []
+    with _LOCK:
         while len(_STATE.sessions) >= 2:
-            evicted, session = _STATE.sessions.popitem(last=False)
-            _end_trace(evicted)
-            del session
-            _LOG.debug('Neural session evicted shape=%s device=%s threads=%s for shape=%s',
-                       evicted[3], evicted[4], evicted[6], shape)
-            if profile.enabled:
-                profile.session_evicted(_describe_session(evicted))
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = max(1, int(threads or 1))
-        if device == 'CPU':
-            # Buffer reuse keeps a buffer allocated from the first tensor
-            # planned into it until the last one, so a run held about 2.5
-            # times the memory it holds without reuse, and took longer.
-            # Without reuse, the first run of a shape allocates each tensor
-            # separately. The arena keeps that run fast, and _CpuSession
-            # asks it to release its unused memory when every run ends.
-            options.enable_mem_reuse = False
-        else:
-            options.enable_cpu_mem_arena = False
-        trace_directory = operator_trace_directory() if device == 'CPU' else None
-        if device != 'CPU':
-            options.enable_profiling = True
-            options.profile_file_prefix = os.path.join(
-                tempfile.gettempdir(), 'openfocus-ort-' + uuid.uuid4().hex)
-        elif trace_directory is not None:
-            options.enable_profiling = True
-            options.profile_file_prefix = os.path.join(
-                trace_directory, 'openfocus-ort-{}-t{}-{}'.format(
-                    'x'.join(str(int(v)) for v in shape), options.intra_op_num_threads,
-                    uuid.uuid4().hex[:8]))
-        # DirectML needs concrete dimensions for attention MatMul.
-        for name, value in zip(('layers', 'height', 'width'), shape):
-            options.add_free_dimension_override_by_name(name, int(value))
-        if device == 'DIRECTML':
-            options.enable_mem_pattern = False
-            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        provider = _provider(device, _STATE.directml_adapter_index if device == 'DIRECTML' else 0)
-        constructed = time.perf_counter_ns() if profile.enabled else 0
-        session = ort.InferenceSession(path, sess_options=options,
-                                       providers=[provider, 'CPUExecutionProvider']
-                                       if device != 'CPU' else ['CPUExecutionProvider'])
-        session.disable_fallback()
+            evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
+            evicted_traced = _STATE.traced.pop(evicted_key, None)
+            evicted_items.append((evicted_key, evicted_sess, evicted_traced))
+    while evicted_items:
+        evicted_key, evicted_sess, evicted_traced = evicted_items.pop(0)
+        _finish_traced_session(evicted_key, evicted_traced)
+        del evicted_sess, evicted_traced
+        _LOG.debug('Neural session evicted shape=%s device=%s threads=%s for shape=%s',
+                   evicted_key[3], evicted_key[4], evicted_key[6], shape)
         if profile.enabled:
-            constructed = time.perf_counter_ns() - constructed
-        if device != 'CPU' and _PROVIDER[device] not in session.get_providers():
-            try:
-                _ProfiledSession(session, device)._finish_profile(False)
-            finally:
-                raise RuntimeError(f'{device} provider did not initialize')
-        hashed = time.perf_counter_ns() if profile.enabled else 0
-        digest = hashlib.sha256()
-        with open(path, 'rb') as stream:
-            for block in iter(lambda: stream.read(64 * 1024), b''):
-                digest.update(block)
-        if profile.enabled:
-            profile.session_built(time.perf_counter_ns() - hashed, constructed)
-        log_action('neural_session', checkpoint=os.path.basename(path),
-                   checkpoint_sha256=digest.hexdigest(), provider=_PROVIDER[device],
-                   adapter=display_name(device), adapter_index=adapter,
-                   shape=shape, threads=options.intra_op_num_threads)
-        if device != 'CPU':
-            session = _ProfiledSession(session, device)
-        else:
-            if trace_directory is not None:
-                _STATE.traced[key] = session
-            run_options = ort.RunOptions()
-            run_options.add_run_config_entry('memory.enable_memory_arena_shrinkage', 'cpu:0')
-            session = _CpuSession(session, run_options)
+            profile.session_evicted(_describe_session(evicted_key))
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = max(1, int(threads or 1))
+    if device == 'CPU':
+        # Buffer reuse keeps a buffer allocated from the first tensor
+        # planned into it until the last one, so a run held about 2.5
+        # times the memory it holds without reuse, and took longer.
+        # Without reuse, the first run of a shape allocates each tensor
+        # separately. The arena keeps that run fast, and _CpuSession
+        # asks it to release its unused memory when every run ends.
+        options.enable_mem_reuse = False
+    else:
+        options.enable_cpu_mem_arena = False
+    trace_directory = operator_trace_directory() if device == 'CPU' else None
+    if device != 'CPU':
+        options.enable_profiling = True
+        options.profile_file_prefix = os.path.join(
+            tempfile.gettempdir(), 'openfocus-ort-' + uuid.uuid4().hex)
+    elif trace_directory is not None:
+        options.enable_profiling = True
+        options.profile_file_prefix = os.path.join(
+            trace_directory, 'openfocus-ort-{}-t{}-{}'.format(
+                'x'.join(str(int(v)) for v in shape), options.intra_op_num_threads,
+                uuid.uuid4().hex[:8]))
+    # DirectML needs concrete dimensions for attention MatMul.
+    for name, value in zip(('layers', 'height', 'width'), shape):
+        options.add_free_dimension_override_by_name(name, int(value))
+    if device == 'DIRECTML':
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    provider = _provider(device, adapter if device == 'DIRECTML' else 0)
+    constructed = time.perf_counter_ns() if profile.enabled else 0
+    session = ort.InferenceSession(path, sess_options=options,
+                                   providers=[provider, 'CPUExecutionProvider']
+                                   if device != 'CPU' else ['CPUExecutionProvider'])
+    session.disable_fallback()
+    if profile.enabled:
+        constructed = time.perf_counter_ns() - constructed
+    if device != 'CPU' and _PROVIDER[device] not in session.get_providers():
+        try:
+            _ProfiledSession(session, device)._finish_profile(False)
+        finally:
+            raise RuntimeError(f'{device} provider did not initialize')
+    hashed = time.perf_counter_ns() if profile.enabled else 0
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(64 * 1024), b''):
+            digest.update(block)
+    if profile.enabled:
+        profile.session_built(time.perf_counter_ns() - hashed, constructed)
+    log_action('neural_session', checkpoint=os.path.basename(path),
+               checkpoint_sha256=digest.hexdigest(), provider=_PROVIDER[device],
+               adapter=display_name(device), adapter_index=adapter,
+               shape=shape, threads=options.intra_op_num_threads)
+    raw_traced = None
+    if device != 'CPU':
+        session = _ProfiledSession(session, device)
+    else:
+        if trace_directory is not None:
+            raw_traced = session
+        run_options = ort.RunOptions()
+        run_options.add_run_config_entry('memory.enable_memory_arena_shrinkage', 'cpu:0')
+        session = _CpuSession(session, run_options)
+    extra_evicted = []
+    with _LOCK:
+        while len(_STATE.sessions) >= 2 and key not in _STATE.sessions:
+            evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
+            evicted_traced = _STATE.traced.pop(evicted_key, None)
+            extra_evicted.append((evicted_key, evicted_sess, evicted_traced))
+        if raw_traced is not None:
+            old_traced = _STATE.traced.pop(key, None)
+            if old_traced is not None:
+                extra_evicted.append((key, None, old_traced))
+            _STATE.traced[key] = raw_traced
         _STATE.sessions[key] = session
-    _STATE.sessions.move_to_end(key)
-    return _STATE.sessions[key]
+        _STATE.sessions.move_to_end(key)
+    while extra_evicted:
+        evicted_key, evicted_sess, evicted_traced = extra_evicted.pop(0)
+        _finish_traced_session(evicted_key, evicted_traced)
+        del evicted_sess, evicted_traced
+    return session
 
 
 def _log_session_failure(shape, session, device):
@@ -1059,24 +1103,27 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
         raise FileNotFoundError(path)
     if _STATE.v4_cuda_cancel is not None and _STATE.idle_v4_cuda is not None and device == 'TORCH_CUDA' and _STATE.worker is None:
         _checkout_v4_cuda_worker()
-    if _STATE.worker is not None and device == 'TENSORRT' and device not in _STATE.worker.backends:
+    worker = _STATE.worker
+    if worker is not None and device == 'TENSORRT' and device not in worker.backends:
         finish_inference_job()
-    if _STATE.worker is None:
+        worker = _STATE.worker
+    if worker is None:
         if device in VRAM_GATED_KINDS:
             # Leave physical/commit headroom for importing CUDA libraries.
             from core.resource_policy import require_memory
             require_memory(native_startup_bytes(device) + int(host_bytes), None, _STATE.job_ram_limit)
         command = _worker_command_for_device(job_pack, device)
-        _STATE.worker = Worker(command, should_cancel)
+        worker = Worker(command, should_cancel)
+        _STATE.worker = worker
         if shape is not None:
             refusal = _memory_refusal(path, shape, device, 1, reclaim=False)
             if refusal:
                 raise WorkerError(refusal)
-    if device not in _STATE.worker.backends:
+    if device not in worker.backends:
         raise WorkerError('Engine unavailable on this GPU/driver')
     if profile.enabled and _STATE.v4_cuda_cancel is not None and device == 'TORCH_CUDA':
-        profile.add('render', 'native_worker_pid', _STATE.worker.process.pid)
-    return _STATE.worker
+        profile.add('render', 'native_worker_pid', worker.process.pid)
+    return worker
 
 
 def _run_native(planes, path, device, should_cancel, profile):
@@ -1216,14 +1263,15 @@ def logits(planes, path, device, threads, should_cancel=None):
     _STATE.actual_device = device
     if is_accelerator(device):
         _STATE.job_accelerator = device
-    _STATE.actual_checkpoint = os.path.basename(model)
+    checkpoint_name = os.path.basename(model)
+    _STATE.actual_checkpoint = checkpoint_name
     if profile.enabled:
-        profile.session_run((_STATE.actual_checkpoint, tuple(int(v) for v in shape), device,
+        profile.session_run((checkpoint_name, tuple(int(v) for v in shape), device,
                              int(threads or 1)))
         profile.add('threads', 'session_intra_op', max(1, int(threads or 1)))
         profile.add('render', 'actual_provider', _PROVIDER.get(device, device))
     _LOG.debug('Neural inference checkpoint=%s provider=%s adapter=%s shape=%s output=%s fallback=%s',
-               _STATE.actual_checkpoint, _PROVIDER.get(device, device), display_name(device), shape,
+               checkpoint_name, _PROVIDER.get(device, device), display_name(device), shape,
                result.shape, _STATE.fallback_cpu)
     cancel(should_cancel)
     return result[..., :h, :w]
