@@ -9,6 +9,7 @@ Usage:
     python tools/check_arch.py
     python tools/check_arch.py --json
     python tools/check_arch.py --write-baseline
+    python tools/check_arch.py --check-baseline-ratchet path/to/base_baseline.json
     python tools/check_arch.py --root path/to/repo
 """
 from __future__ import annotations
@@ -144,6 +145,24 @@ def _extract_string_constants(node: ast.AST) -> list[str]:
     return []
 
 
+def _is_inline_qss_expr(node: ast.AST) -> bool:
+    """Return True only when *node* constructs inline QSS rather than reading a shared helper/variable."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return bool(node.value.strip())
+    if isinstance(node, ast.JoinedStr):
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        return _is_inline_qss_expr(node.left) or _is_inline_qss_expr(node.right)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and _is_inline_qss_expr(node.func.value)
+    ):
+        return True
+    return False
+
+
 def _find_top_level_sccs(module_graph: dict[str, set[str]]) -> list[list[str]]:
     index_map: dict[str, int] = {}
     lowlink: dict[str, int] = {}
@@ -180,15 +199,35 @@ def _find_top_level_sccs(module_graph: dict[str, set[str]]) -> list[list[str]]:
     return sorted(sccs)
 
 
-def _walk_imports(node: ast.AST, depth: int = 0):
+def _resolve_import_from(node: ast.ImportFrom, pkg_parts: list[str]) -> tuple[str, list[str]]:
+    if node.level > 0:
+        up = node.level - 1
+        base_parts = list(pkg_parts[:-up]) if up > 0 else list(pkg_parts)
+        if node.module:
+            base_parts.extend(node.module.split("."))
+        resolved_base = ".".join(base_parts)
+    else:
+        resolved_base = node.module or ""
+
+    targets: list[str] = []
+    if resolved_base:
+        targets.append(resolved_base)
+    for alias in node.names:
+        if alias.name != "*":
+            targets.append(f"{resolved_base}.{alias.name}" if resolved_base else alias.name)
+    return resolved_base, targets
+
+
+def _walk_imports(node: ast.AST, pkg_parts: list[str], depth: int = 0):
     for child in ast.iter_child_nodes(node):
         in_fn = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
         if isinstance(child, ast.Import):
             for alias in child.names:
-                yield child.lineno, alias.name, depth > 0
-        elif isinstance(child, ast.ImportFrom) and child.module:
-            yield child.lineno, child.module, depth > 0
-        yield from _walk_imports(child, depth + (1 if in_fn else 0))
+                yield child.lineno, alias.name, [alias.name], depth > 0, child
+        elif isinstance(child, ast.ImportFrom):
+            base, targets = _resolve_import_from(child, pkg_parts)
+            yield child.lineno, base, targets, depth > 0, child
+        yield from _walk_imports(child, pkg_parts, depth + (1 if in_fn else 0))
 
 
 def _scan_repo(root: Path):
@@ -225,25 +264,56 @@ def _scan_repo(root: Path):
             continue
 
         top_pkg = "" if "/" not in rel else rel.split("/", 1)[0]
+        is_pkg = rel.endswith("/__init__.py")
         mod_name = rel[:-3].replace("/", ".")
-        if mod_name.endswith(".__init__"):
+        if is_pkg:
             mod_name = mod_name[:-9]
+        pkg_parts = mod_name.split(".") if is_pkg else mod_name.split(".")[:-1]
         mod_deps: set[str] = set()
 
-        for lineno, target, is_lazy in _walk_imports(tree):
-            target_top = target.split(".", 1)[0]
-            if not is_lazy:
-                mod_deps.add(target)
+        cv2_mods: set[str] = set()
+        cv2_io_funcs: set[str] = set()
+        time_mods: set[str] = set()
+        sleep_funcs: set[str] = set()
 
-            if top_pkg == "fusion_methods" and (target_top in QT_MODULES or target_top in DESKTOP_DIRS):
+        for lineno, base, targets, is_lazy, imp_node in _walk_imports(tree, pkg_parts):
+            if not is_lazy:
+                mod_deps.update(targets)
+
+            check_tops = {t.split(".", 1)[0] for t in ([base] if base else targets) if t}
+            if top_pkg == "fusion_methods" and any(t in QT_MODULES or t in DESKTOP_DIRS for t in check_tops):
                 violations.append(Violation(
                     "OF-ARCH-001", rel, lineno,
-                    f"fusion_methods module imports '{target}'.",
+                    f"fusion_methods module imports '{base or ', '.join(targets)}'.",
                     "fusion_methods belongs to the headless PyPI wheel and must stay decoupled from PyQt6 and desktop UI packages.",
                     "Move Qt/UI logic into controllers/ or dialogs/ and keep fusion_methods purely numerical.",
                 ))
-            elif top_pkg in HEADLESS_DIRS and (target_top in QT_MODULES or target_top in DESKTOP_DIRS):
+            elif top_pkg in HEADLESS_DIRS and any(t in QT_MODULES or t in DESKTOP_DIRS for t in check_tops):
                 record("headless_qt_desktop_imports", rel, lineno)
+
+            if isinstance(imp_node, ast.Import):
+                for alias in imp_node.names:
+                    bound = alias.asname or alias.name.split(".", 1)[0]
+                    if alias.name == "cv2":
+                        cv2_mods.add(bound)
+                    elif alias.name == "time":
+                        time_mods.add(bound)
+            elif isinstance(imp_node, ast.ImportFrom):
+                if base == "cv2":
+                    for alias in imp_node.names:
+                        if alias.name in ("imread", "imwrite"):
+                            cv2_io_funcs.add(alias.asname or alias.name)
+                elif base == "time":
+                    for alias in imp_node.names:
+                        if alias.name == "sleep":
+                            sleep_funcs.add(alias.asname or alias.name)
+                if rel not in QFILEDIALOG_ALLOWLIST and any(a.name == "QFileDialog" for a in imp_node.names):
+                    violations.append(Violation(
+                        "OF-IO-001", rel, lineno,
+                        "imports QFileDialog directly outside utils/file_dialogs.py.",
+                        "OpenFocus requires its portable FileDialog wrapper so the live control channel and cross-platform pickers behave consistently.",
+                        "Import and use utils.file_dialogs.FileDialog instead of QFileDialog.",
+                    ))
 
         module_graph[mod_name] = mod_deps
 
@@ -275,20 +345,38 @@ def _scan_repo(root: Path):
             if isinstance(node, ast.Call):
                 fn = node.func
                 if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
-                    if fn.value.id == "cv2" and fn.attr in ("imread", "imwrite") and rel != "utils/image_utils.py":
+                    if fn.value.id in cv2_mods and fn.attr in ("imread", "imwrite") and rel != "utils/image_utils.py":
                         violations.append(Violation(
                             "OF-IO-001", rel, node.lineno,
-                            f"calls cv2.{fn.attr}() directly outside utils/image_utils.py.",
+                            f"calls {fn.value.id}.{fn.attr}() directly outside utils/image_utils.py.",
                             "OpenCV imread/imwrite fails silently on non-ASCII (e.g. CJK) Windows paths.",
                             "Use utils.image_utils.imread_unicode() or utils.image_utils.imwrite_auto() instead.",
                         ))
-                    if fn.value.id == "time" and fn.attr == "sleep" and (top_pkg in DESKTOP_DIRS or rel == "main.py"):
+                    if fn.value.id in time_mods and fn.attr == "sleep" and (top_pkg in DESKTOP_DIRS or rel == "main.py"):
                         violations.append(Violation(
                             "OF-CONC-001", rel, node.lineno,
                             "calls time.sleep() inside desktop UI/controller code.",
                             "Blocking sleep on GUI/controller paths stalls rendering or papers over worker race conditions.",
                             "Use Qt signals/slots or QTimer owned by the widget/controller instead of sleeping.",
                         ))
+                elif isinstance(fn, ast.Name):
+                    if fn.id in cv2_io_funcs and rel != "utils/image_utils.py":
+                        violations.append(Violation(
+                            "OF-IO-001", rel, node.lineno,
+                            f"calls direct cv2.{fn.id}() alias outside utils/image_utils.py.",
+                            "OpenCV imread/imwrite fails silently on non-ASCII (e.g. CJK) Windows paths.",
+                            "Use utils.image_utils.imread_unicode() or utils.image_utils.imwrite_auto() instead.",
+                        ))
+                    if fn.id in sleep_funcs and (top_pkg in DESKTOP_DIRS or rel == "main.py"):
+                        violations.append(Violation(
+                            "OF-CONC-001", rel, node.lineno,
+                            "calls sleep() inside desktop UI/controller code.",
+                            "Blocking sleep on GUI/controller paths stalls rendering or papers over worker race conditions.",
+                            "Use Qt signals/slots or QTimer owned by the widget/controller instead of sleeping.",
+                        ))
+                    if fn.id == "print" and rel != "core/cli.py":
+                        record("prod_prints", rel, node.lineno)
+
                 if isinstance(fn, ast.Attribute) and fn.attr == "processEvents":
                     violations.append(Violation(
                         "OF-CONC-001", rel, node.lineno,
@@ -296,12 +384,19 @@ def _scan_repo(root: Path):
                         "Pumping the Qt event loop mid-call introduces re-entrancy crashes on modal or window teardown.",
                         "Use QueuedConnection signals or keep QEventLoop wait helpers strictly inside tests/.",
                     ))
-                if isinstance(fn, ast.Attribute) and fn.attr == "setStyleSheet" and rel != "ui/styles.py":
+                if (
+                    isinstance(fn, ast.Attribute)
+                    and fn.attr == "setStyleSheet"
+                    and rel != "ui/styles.py"
+                    and node.args
+                    and _is_inline_qss_expr(node.args[0])
+                ):
                     record("inline_stylesheets", rel, node.lineno)
-                if isinstance(fn, ast.Name) and fn.id == "print" and rel != "core/cli.py":
-                    record("prod_prints", rel, node.lineno)
 
-            if isinstance(node, ast.Name) and node.id == "QFileDialog" and rel not in QFILEDIALOG_ALLOWLIST:
+            if rel not in QFILEDIALOG_ALLOWLIST and (
+                (isinstance(node, ast.Name) and node.id == "QFileDialog")
+                or (isinstance(node, ast.Attribute) and node.attr == "QFileDialog")
+            ):
                 violations.append(Violation(
                     "OF-IO-001", rel, node.lineno,
                     "references QFileDialog directly outside utils/file_dialogs.py.",
@@ -344,7 +439,7 @@ _BUCKET_GUIDANCE = {
     ),
     "inline_stylesheets": (
         "OF-UI-001",
-        "adds new inline setStyleSheet() call outside ui/styles.py",
+        "adds new inline setStyleSheet() literal outside ui/styles.py",
         "Inline stylesheets diverge across Light, Dark, and Neutral Gray themes.",
         "Reuse shared styles from ui/styles.py (e.g. panelToggle, secondaryButton) and utils/design_tokens.py.",
     ),
@@ -390,11 +485,39 @@ def run_check(root: Path, baseline_path: Path | None = None) -> tuple[int, list[
     return len(prod_files), violations
 
 
+def check_baseline_ratchet(old_baseline_path: Path, new_baseline_path: Path) -> list[Violation]:
+    """Ensure tools/arch_baseline.json never increases counts or adds new exempt files."""
+    old_data = json.loads(old_baseline_path.read_text(encoding="utf-8")) if old_baseline_path.is_file() else {}
+    new_data = json.loads(new_baseline_path.read_text(encoding="utf-8")) if new_baseline_path.is_file() else {}
+    violations: list[Violation] = []
+    for bucket, new_map in new_data.items():
+        old_map = old_data.get(bucket, {})
+        for rel, new_count in new_map.items():
+            old_count = int(old_map.get(rel, 0))
+            if int(new_count) > old_count:
+                violations.append(Violation(
+                    "OF-BASELINE-RATCHET",
+                    rel,
+                    0,
+                    f"baseline '{bucket}' inflated from {old_count} to {new_count}.",
+                    "tools/arch_baseline.json is ratchet-only: legacy counts may only shrink toward zero, never grow.",
+                    "Remove the new violation in code and keep arch_baseline.json <= base commit counts.",
+                ))
+    violations.sort(key=lambda v: (v.rule_id, v.path, v.summary))
+    return violations
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run OpenFocus architecture and guardrail checks.")
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="Repository root to inspect.")
     parser.add_argument("--baseline", type=Path, default=None, help="Path to baseline JSON file.")
     parser.add_argument("--write-baseline", action="store_true", help="Write current ratchet baseline JSON and exit.")
+    parser.add_argument(
+        "--check-baseline-ratchet",
+        type=Path,
+        default=None,
+        help="Verify root's tools/arch_baseline.json did not inflate any count relative to this base baseline JSON.",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
@@ -407,6 +530,23 @@ def main(argv: list[str] | None = None) -> int:
         bpath.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"Wrote baseline to {bpath} ({len(prod_files)} prod files scanned; {len(violations)} zero-tolerance violations).")
         return 1 if violations else 0
+
+    if args.check_baseline_ratchet is not None:
+        ratchet_violations = check_baseline_ratchet(args.check_baseline_ratchet.resolve(), root / "tools" / "arch_baseline.json")
+        if args.as_json:
+            print(json.dumps({
+                "status": "pass" if not ratchet_violations else "fail",
+                "violation_count": len(ratchet_violations),
+                "violations": [v.to_dict() for v in ratchet_violations],
+            }, indent=2))
+        else:
+            if not ratchet_violations:
+                print("Baseline ratchet check passed: 0 baseline inflations.")
+            else:
+                for v in ratchet_violations:
+                    print(v.format_text())
+                    print()
+        return 0 if not ratchet_violations else 1
 
     checked_files, violations = run_check(root, bpath)
     elapsed_s = round(time.perf_counter() - t0, 3)

@@ -53,5 +53,11 @@ jobs:
 
       - name: Run architecture and contract guardrails
         run: |
-          python tools/check_arch.py
+          if git cat-file -e HEAD^1:tools/arch_baseline.json 2>/dev/null; then
+            git show HEAD^1:tools/arch_baseline.json > "${RUNNER_TEMP:-/tmp}/base_arch_baseline.json"
+            python tools/check_arch.py --baseline "${RUNNER_TEMP:-/tmp}/base_arch_baseline.json"
+            python tools/check_arch.py --check-baseline-ratchet "${RUNNER_TEMP:-/tmp}/base_arch_baseline.json"
+          else
+            python tools/check_arch.py
+          fi
           python -m pytest --noconftest -q tests/test_architecture.py tests/test_locale_duplicate_keys.py tests/test_packaging_contract.py

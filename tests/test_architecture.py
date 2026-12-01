@@ -110,3 +110,47 @@ def test_of_conc_001_blocks_process_events_ui_sleep_print_and_silent_except(tmp_
     assert "time.sleep()" in summaries
     assert "print()" in summaries
     assert "silent 'except Exception" in summaries
+
+
+def test_of_arch_001_detects_relative_import_cycle_with_empty_init(tmp_path):
+    _write(tmp_path, "ui/__init__.py", "")
+    _write(tmp_path, "ui/a.py", "from .b import value\nexport = value\n")
+    _write(tmp_path, "ui/b.py", "from .a import export\nvalue = export\n")
+
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-ARCH-001" and "circular import" in v.summary for v in violations)
+
+
+def test_aliases_attributes_and_shared_stylesheet_calls(tmp_path):
+    _write(
+        tmp_path,
+        "dialogs/edge.py",
+        "from cv2 import imread\n"
+        "from time import sleep\n"
+        "from PyQt6 import QtWidgets\n"
+        "def bad(p, w, theme):\n"
+        "    sleep(0.1)\n"
+        "    imread(p)\n"
+        "    w.setStyleSheet(get_theme_style(theme))\n"
+        "    w.setStyleSheet('')\n"
+        "    return QtWidgets.QFileDialog.getOpenFileName()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    summaries = [(v.rule_id, v.summary) for v in violations]
+    assert any(r == "OF-IO-001" and "imread" in s for r, s in summaries)
+    assert any(r == "OF-IO-001" and "QFileDialog" in s for r, s in summaries)
+    assert any(r == "OF-CONC-001" and "sleep()" in s for r, s in summaries)
+    assert not any(r == "OF-UI-001" for r, _ in summaries)
+
+
+def test_baseline_ratchet_blocks_inflation_and_allows_shrinking(tmp_path):
+    old_b = tmp_path / "old.json"
+    new_b = tmp_path / "new.json"
+    old_b.write_text(json.dumps({"prod_prints": {"core/a.py": 2}}), encoding="utf-8")
+
+    new_b.write_text(json.dumps({"prod_prints": {"core/a.py": 1}}), encoding="utf-8")
+    assert check_arch.check_baseline_ratchet(old_b, new_b) == []
+
+    new_b.write_text(json.dumps({"prod_prints": {"core/a.py": 2, "core/probe.py": 1}}), encoding="utf-8")
+    inflated = check_arch.check_baseline_ratchet(old_b, new_b)
+    assert any(v.rule_id == "OF-BASELINE-RATCHET" and v.path == "core/probe.py" for v in inflated)
