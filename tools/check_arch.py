@@ -63,6 +63,9 @@ DEFAULT_FUSION_IDS = frozenset({
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
 _INLINE_CODE_RE = re.compile(r"`([^`\r\n]+)`")
 _FEATURE_MAP_FILE_EXTS = (".py", ".md", ".json", ".yml", ".yaml", ".toml", ".ini")
+_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_CLI_PREFIXES = frozenset({"python", "python3", "pytest", "ruff", "git", "gh", "pip", "uv", "openfocus"})
 
 
 @dataclass(frozen=True)
@@ -233,33 +236,57 @@ def _walk_imports(node: ast.AST, pkg_parts: list[str], depth: int = 0):
 
 
 def _is_repo_path_token(token: str) -> bool:
-    if not token or any(ch.isspace() for ch in token):
+    if not token:
         return False
     if "://" in token or "*" in token or "?" in token or token.startswith("-"):
         return False
-    return "/" in token or token.endswith(_FEATURE_MAP_FILE_EXTS)
+    if any(ch.isspace() for ch in token):
+        first = token.split()[0]
+        if first in _CLI_PREFIXES or " --" in token:
+            return False
+    return "/" in token or "\\" in token or token.endswith(_FEATURE_MAP_FILE_EXTS)
 
 
 def _check_feature_map_paths(root: Path) -> list[Violation]:
     fmap = root / "docs" / "FEATURE_MAP.md"
     if not fmap.is_file():
         return []
+    root_resolved = root.resolve()
     violations: list[Violation] = []
-    in_fence = False
+    fence_char: str | None = None
+    fence_len = 0
     for lineno, line in enumerate(fmap.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
+        if fence_char is None:
+            open_match = _FENCE_OPEN_RE.match(line)
+            if open_match:
+                marker, info = open_match.group(1), open_match.group(2)
+                if marker[0] != "`" or "`" not in info:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    continue
+        else:
+            if re.match(rf"^[ ]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", line):
+                fence_char = None
+                fence_len = 0
             continue
-        if in_fence:
-            continue
+
         for match in _INLINE_CODE_RE.finditer(line):
             tok = match.group(1).strip()
             if not _is_repo_path_token(tok):
                 continue
-            rel = tok.rstrip("/")
-            rel_path = Path(rel)
-            missing = rel.startswith("/") or ".." in rel_path.parts or not (root / rel_path).exists()
+            is_abs = tok.startswith(("/", "\\")) or bool(_WINDOWS_DRIVE_RE.match(tok)) or Path(tok).is_absolute()
+            missing = is_abs
+            if not missing:
+                rel = tok.rstrip("/\\")
+                rel_path = Path(rel)
+                if ".." in rel_path.parts or not rel:
+                    missing = True
+                else:
+                    try:
+                        candidate = (root_resolved / rel_path).resolve()
+                        missing = (not candidate.is_relative_to(root_resolved)) or (not candidate.exists())
+                    except OSError:
+                        missing = True
             if missing:
                 violations.append(Violation(
                     "OF-DOCS-001",
@@ -267,7 +294,7 @@ def _check_feature_map_paths(root: Path) -> list[Violation]:
                     lineno,
                     f"references missing repository path '{tok}'.",
                     "docs/FEATURE_MAP.md is the authoritative repository map; broken paths mislead contributors and AI agents.",
-                    "Update or remove the stale path in docs/FEATURE_MAP.md so every mapped file or directory exists.",
+                    "Update or remove the stale path in docs/FEATURE_MAP.md so every mapped file or directory exists inside the repository root.",
                 ))
     return violations
 
