@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Mapping, Sequence
 
-from PyQt6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QEventLoop, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -273,9 +273,9 @@ def _image_from_any(source: Any, *, size: QSize | None = None) -> QImage:
             ext = os.path.splitext(path)[1].lower()
             if ext in (".tif", ".tiff", ".png"):
                 try:
-                    import cv2
+                    from utils.image_utils import imread_unicode
 
-                    raw = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+                    raw = imread_unicode(path)
                     if raw is not None and raw.dtype != "uint8":
                         rgb = _array_to_uint8_rgb(raw)
                         if rgb is not None:
@@ -341,11 +341,40 @@ def _pixmap_from_any(source: Any, *, size: QSize | None = None) -> QPixmap:
     return QPixmap.fromImage(img) if not img.isNull() else QPixmap()
 
 
+def _wait_for_idle_signal(is_idle: Callable[[], bool], idle_signal, timeout: float = 5.0) -> bool:
+    """Wait via a local QEventLoop until an async helper reports idle."""
+    if is_idle() or QApplication.instance() is None:
+        return is_idle()
+    deadline = time.monotonic() + timeout
+    while not is_idle():
+        remaining_ms = int((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            break
+        loop = QEventLoop()
+        timer = QTimer(loop)
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        idle_signal.connect(loop.quit)
+        try:
+            if is_idle():
+                break
+            timer.start(max(1, remaining_ms))
+            loop.exec()
+        finally:
+            timer.stop()
+            try:
+                idle_signal.disconnect(loop.quit)
+            except TypeError:
+                pass
+    return is_idle()
+
+
 class _DialogTaskRunner(QObject):
     """Qt-lifecycle-safe background task runner delivering results via QueuedConnection."""
 
     _task_done = pyqtSignal(int, object, object)
     _progress_event = pyqtSignal(int, object)
+    _idle = pyqtSignal()
 
     def __init__(self, owner: QObject, client: Any):
         super().__init__(owner)
@@ -365,15 +394,28 @@ class _DialogTaskRunner(QObject):
         )
         owner.destroyed.connect(self.shutdown)
 
+    def _is_idle(self) -> bool:
+        with self._lock:
+            return self._inflight == 0 and not self._callbacks
+
+    def _notify_if_idle(self) -> None:
+        if self._is_idle():
+            try:
+                self._idle.emit()
+            except RuntimeError:
+                pass
+
     def shutdown(self) -> None:
         with self._lock:
             self._shutdown = True
+            self._inflight = 0
             self._callbacks.clear()
             self._latest_by_key.clear()
             executor = self._executor
             self._executor = None
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
+        self._notify_if_idle()
 
     @property
     def is_busy(self) -> bool:
@@ -381,20 +423,8 @@ class _DialogTaskRunner(QObject):
             return self._inflight > 0
 
     def wait_for_idle(self, timeout: float = 5.0) -> bool:
-        """Pump Qt events until all queued jobs settle (for deterministic tests)."""
-        app = QApplication.instance()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if app is not None:
-                app.processEvents()
-            with self._lock:
-                if self._inflight == 0 and not self._callbacks:
-                    return True
-            time.sleep(0.005)
-        if app is not None:
-            app.processEvents()
-        with self._lock:
-            return self._inflight == 0 and not self._callbacks
+        """Wait via a local QEventLoop until all queued jobs settle."""
+        return _wait_for_idle_signal(self._is_idle, self._idle, timeout)
 
     def submit(
         self,
@@ -444,6 +474,7 @@ class _DialogTaskRunner(QObject):
                 with self._lock:
                     self._inflight = max(0, self._inflight - 1)
                     self._callbacks.pop(req_id, None)
+                self._notify_if_idle()
 
         try:
             executor.submit(_worker)
@@ -451,6 +482,7 @@ class _DialogTaskRunner(QObject):
             with self._lock:
                 self._inflight = max(0, self._inflight - 1)
                 self._callbacks.pop(req_id, None)
+            self._notify_if_idle()
             return -1
         return req_id
 
@@ -468,33 +500,37 @@ class _DialogTaskRunner(QObject):
             on_progress(payload)
 
     def _handle_done(self, req_id: int, result: Any, err: Any) -> None:
-        with self._lock:
-            self._inflight = max(0, self._inflight - 1)
-            entry = self._callbacks.pop(req_id, None)
-            shutdown = self._shutdown
-            is_stale = False
-            if entry is not None and entry[0] is not None:
-                is_stale = self._latest_by_key.get(entry[0]) != req_id
-
-        if shutdown or entry is None:
-            return
-        _key, on_success, on_error, on_finally, _on_prog = entry
         try:
-            if not is_stale:
-                if err is not None:
-                    if on_error is not None:
-                        on_error(err)
-                elif on_success is not None:
-                    on_success(result)
+            with self._lock:
+                self._inflight = max(0, self._inflight - 1)
+                entry = self._callbacks.pop(req_id, None)
+                shutdown = self._shutdown
+                is_stale = False
+                if entry is not None and entry[0] is not None:
+                    is_stale = self._latest_by_key.get(entry[0]) != req_id
+
+            if shutdown or entry is None:
+                return
+            _key, on_success, on_error, on_finally, _on_prog = entry
+            try:
+                if not is_stale:
+                    if err is not None:
+                        if on_error is not None:
+                            on_error(err)
+                    elif on_success is not None:
+                        on_success(result)
+            finally:
+                if on_finally is not None:
+                    on_finally()
         finally:
-            if on_finally is not None:
-                on_finally()
+            self._notify_if_idle()
 
 
 class _BoundedMediaLoader(QObject):
     """Bounded off-thread image loader for local paths and remote thumb/full URLs."""
 
     _image_ready = pyqtSignal(int, object)
+    _idle = pyqtSignal()
 
     def __init__(
         self,
@@ -517,26 +553,27 @@ class _BoundedMediaLoader(QObject):
         self._image_ready.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
         owner.destroyed.connect(self.shutdown)
 
+    def _is_idle(self) -> bool:
+        with self._lock:
+            return self._inflight == 0 and not self._pending
+
+    def _notify_if_idle(self) -> None:
+        if self._is_idle():
+            try:
+                self._idle.emit()
+            except RuntimeError:
+                pass
+
     def shutdown(self) -> None:
         with self._lock:
             self._shutdown = True
+            self._inflight = 0
             self._pending.clear()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._notify_if_idle()
 
     def wait_for_idle(self, timeout: float = 5.0) -> bool:
-        app = QApplication.instance()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if app is not None:
-                app.processEvents()
-            with self._lock:
-                if self._inflight == 0 and not self._pending:
-                    return True
-            time.sleep(0.005)
-        if app is not None:
-            app.processEvents()
-        with self._lock:
-            return self._inflight == 0 and not self._pending
+        return _wait_for_idle_signal(self._is_idle, self._idle, timeout)
 
     def _cache_get(self, key: tuple[str, int, int]) -> QImage | None:
         with self._lock:
@@ -661,6 +698,7 @@ class _BoundedMediaLoader(QObject):
                 with self._lock:
                     self._inflight = max(0, self._inflight - 1)
                     self._pending.pop(req_id, None)
+                self._notify_if_idle()
 
         try:
             self._pool.submit(_worker)
@@ -668,18 +706,22 @@ class _BoundedMediaLoader(QObject):
             with self._lock:
                 self._inflight = max(0, self._inflight - 1)
                 self._pending.pop(req_id, None)
+            self._notify_if_idle()
 
     def _deliver(self, req_id: int, img: Any) -> None:
-        with self._lock:
-            self._inflight = max(0, self._inflight - 1)
-            cb = self._pending.pop(req_id, None)
-            shutdown = self._shutdown
-        if shutdown or cb is None or not isinstance(img, QImage) or img.isNull():
-            return
         try:
-            cb(QPixmap.fromImage(img))
-        except RuntimeError:
-            pass
+            with self._lock:
+                self._inflight = max(0, self._inflight - 1)
+                cb = self._pending.pop(req_id, None)
+                shutdown = self._shutdown
+            if shutdown or cb is None or not isinstance(img, QImage) or img.isNull():
+                return
+            try:
+                cb(QPixmap.fromImage(img))
+            except RuntimeError:
+                pass
+        finally:
+            self._notify_if_idle()
 
 
 def _extract_exif_dict(source: Any, media_helper: Any = None) -> dict[str, str]:
