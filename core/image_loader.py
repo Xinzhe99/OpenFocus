@@ -1669,7 +1669,8 @@ class ImageStackLoader:
         SUPPORTED_FORMATS |= {'.heic', '.heif'}
     if RAWPY_AVAILABLE:
         SUPPORTED_FORMATS |= RAW_FORMATS
-    SUPPORTED_VIDEO_FORMATS = {'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm'}
+    from core.video_import import SUPPORTED_VIDEO_FORMATS as _VIDEO_FORMATS
+    SUPPORTED_VIDEO_FORMATS = set(_VIDEO_FORMATS)
 
     def __init__(self):
         self.image_paths = []

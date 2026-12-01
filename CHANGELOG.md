@@ -5,8 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Support video files (MP4, AVI, MOV, MKV, WMV, FLV, WebM) alongside stack folders in Batch Processing (desktop file picker, path input, drag-and-drop, progressive thumbnails, and CLI `--input ... --output-dir`), using a reusable out-of-process `VideoDecodeSession` with reduced startup overhead and batched scratch space checks.
+
 ### Fixed
 - Prevent Windows `faulthandler` from walking other running Python threads on handled COM/Shell SEH exceptions (such as `0x80010108` `RPC_E_DISCONNECTED`) and suspend OpenFocus-owned `faulthandler` during native Windows file/folder dialogs and OLE drag-and-drop so shell extensions cannot trigger an access violation inside `python312.dll` or pollute `.crash.txt`.
+- Inspect alpha pixels within the bounded preview budget (and stream large 8/16-bit RGBA/LA PNG `IDAT` rows via `zlib` when larger than the preview decode budget) so fully opaque PNGs of any resolution are treated as ordinary 3-channel RGB frames instead of failing alignment, preview, or batch processing.
 
 ## [2.1.1] - 2026-11-30
 
