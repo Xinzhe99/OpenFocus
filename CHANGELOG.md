@@ -8,6 +8,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Support video files (MP4, AVI, MOV, MKV, WMV, FLV, WebM) alongside stack folders in Batch Processing (desktop file picker, path input, drag-and-drop, progressive thumbnails, and CLI `--input ... --output-dir`), using a reusable out-of-process `VideoDecodeSession` with reduced startup overhead and batched scratch space checks.
 
+### Changed
+- Optimize StackMFF V4 (`StreamFocusNet` Flash) CUDA inference and fusion: run the FP16 checkpoint directly in pure FP16 with FP32 summary states (`bmm` streaming cross-plane accumulation), add end-to-end GPU luma conversion / fusion (`stream_fuse_v4`) avoiding CPU logits round-trips, enable single-encode feature caching (`all` / `e2_f4`) bounded by WDDM-safe effective free VRAM, expand auto CUDA tile blocks up to `1408` for `>2K` images, allow sub-`2048` whole-frame admission for deep linear-layer CUDA stacks, and avoid redundant crop copies on resident contiguous/strided tiles.
+
 ### Fixed
 - Prevent Windows `faulthandler` from walking other running Python threads on handled COM/Shell SEH exceptions (such as `0x80010108` `RPC_E_DISCONNECTED`) and suspend OpenFocus-owned `faulthandler` during native Windows file/folder dialogs and OLE drag-and-drop so shell extensions cannot trigger an access violation inside `python312.dll` or pollute `.crash.txt`.
 - Inspect alpha pixels within the bounded preview budget (and stream large 8/16-bit RGBA/LA PNG `IDAT` rows via `zlib` when larger than the preview decode budget) so fully opaque PNGs of any resolution are treated as ordinary 3-channel RGB frames instead of failing alignment, preview, or batch processing.

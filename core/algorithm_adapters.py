@@ -176,18 +176,21 @@ def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs)
 def attention_needs_tiles(frames, threshold, *, height=None, width=None, device='CPU',
                           linear_layers=False):
     """Keep whole-frame inference only when its host and device budgets fit."""
-    if neural_needs_tiles(frames, threshold, height=height, width=width):
+    from core.multi_focus_fusion import _stack_footprint_exceeds
+    h0, w0 = frames[0].shape[:2]
+    h = int(height) if height is not None else h0
+    w = int(width) if width is not None else w0
+    if max(h, w) > threshold:
         return True
+    # Streaming CUDA scales VRAM in O(1) with layer count; only host/VRAM budgets bound depth.
+    if not (linear_layers and str(device).upper() == 'TORCH_CUDA'):
+        if _stack_footprint_exceeds(frames, threshold, height=h, width=w):
+            return True
     from core.resource_policy import probe_resources, ram_ceiling, vram_budget
     from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
     from fusion_methods.neural_common import attention_inference_bytes
 
     first = frames[0]
-    h, w = first.shape[:2]
-    if height is not None:
-        h = int(height)
-    if width is not None:
-        w = int(width)
     channels = first.shape[2] if first.ndim == 3 else 1
     host, vram = attention_inference_bytes(len(frames), h, w, channels, device,
                                           linear_layers=linear_layers)

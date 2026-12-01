@@ -48,7 +48,7 @@ def _load_torch_model(digest, device, *, bounded_workspace=False):
     from core.models.stackmff_v2.network import StackMFF_V2
     from core.models.stackmff_v3.model_io import load_checkpoint, load_variant_checkpoint
     from core.models.stackmff_v3.network import InterLayerAttention, IntraLayerWindowAttention
-    from core.models.stackmff_v4.network import StreamFocusNet
+    from core.models.stackmff_v4.network import StreamFocusNet, _choose_v4_cuda_strategy
 
     if digest not in _TORCH_EXPORTS:
         raise ValueError('This ONNX graph has no verified native PyTorch adapter')
@@ -68,19 +68,36 @@ def _load_torch_model(digest, device, *, bounded_workspace=False):
         model = model.to(device=device, dtype=dtype).eval()
 
         def _predict_v4(x, *, out=None):
-            autocast_ctx = (
-                torch.autocast(device_type='cuda', dtype=torch.float16)
-                if mixed_precision else nullcontext()
-            )
-            with autocast_ctx:
-                if x.shape[1] > V4_TORCH_CHUNK_SIZE:
-                    return model.stream_logits(x, chunk_size=V4_TORCH_CHUNK_SIZE, out=out)
-                logits = model.forward_logits(x.to(device=device, dtype=dtype))
-                if out is not None:
-                    return out.copy_(logits)
-                return logits.to(device=x.device, dtype=torch.float32)
+            if mixed_precision:
+                try:
+                    free_b, total_bytes = torch.cuda.mem_get_info(0)
+                    reclaimable = max(0, torch.cuda.memory_reserved(0) - torch.cuda.memory_allocated(0))
+                    free_bytes = free_b + reclaimable
+                except Exception:
+                    free_bytes = total_bytes = None
+                chunk_size, cache_mode = _choose_v4_cuda_strategy(
+                    x.shape[1], x.shape[2], x.shape[3], len(model.cross_layers),
+                    free_bytes, total_bytes=total_bytes,
+                )
+            else:
+                chunk_size, cache_mode = V4_TORCH_CHUNK_SIZE, 'none'
+            if x.shape[1] > chunk_size or (mixed_precision and x.shape[1] > V4_TORCH_CHUNK_SIZE):
+                return model.stream_logits(
+                    x, chunk_size=chunk_size, out=out,
+                    cache_features=cache_mode, track_minmax=mixed_precision,
+                )
+            logits = model.forward_logits(x.to(device=device, dtype=dtype))
+            if mixed_precision:
+                lo, hi = torch.aminmax(logits)
+                if not (math.isfinite(float(lo.item())) and math.isfinite(float(hi.item()))):
+                    raise ValueError('GPU inference returned non-finite logits')
+            if out is not None:
+                return out.copy_(logits)
+            return logits.to(device=x.device, dtype=torch.float32)
 
         _predict_v4.host_io = mixed_precision
+        _predict_v4.validated_on_device = mixed_precision
+        _predict_v4.v4_model = model
         return _predict_v4
     if name == 'stackmff_final.pth':
         model = load_variant_checkpoint(source, StackMFF, 'stackmff_v3backbone')
@@ -104,17 +121,17 @@ def _absolute_path(value):
 
 class InferenceWorker:
     @staticmethod
-    def _region(request, size):
-        if 'mapping' in request:
+    def _region(request, size, *, mapping_key='mapping', tensor_key='tensor'):
+        if mapping_key in request:
             import re
-            name = request['mapping']
+            name = request[mapping_key]
             if os.name != 'nt' or not re.fullmatch(r'Local\\OpenFocus-[0-9a-f]{32}', name):
                 raise ValueError('Invalid Windows shared memory name')
             return mmap.mmap(-1, size, tagname=name, access=mmap.ACCESS_WRITE)
-        with _absolute_path(request['tensor']).open('r+b') as handle:
+        with _absolute_path(request[tensor_key]).open('r+b') as handle:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size != size:
-                raise ValueError('Shared tensor byte count differs from its float32 shape')
+                raise ValueError('Shared tensor byte count differs from its shape')
             return mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_WRITE)
 
     def __init__(self, *, enable_tensorrt=True):
@@ -220,22 +237,73 @@ class InferenceWorker:
         return predict
 
     def run(self, request):
-        if request.get('op') == 'trim_cuda_cache' and 'TORCH_CUDA' in self.backends:
+        op = request.get('op')
+        if op == 'trim_cuda_cache' and 'TORCH_CUDA' in self.backends:
             self.torch.cuda.empty_cache()
             return {'ok': True}
-        if request.get('op') != 'run' or request.get('backend') not in self.backends:
+        backend = request.get('backend')
+        if backend not in self.backends:
             raise ValueError('Unsupported worker operation or unavailable backend')
-        backend = request['backend']
+        if op == 'run':
+            shape = tuple(request['shape'])
+            if (len(shape) != 4 or shape[0] != 1 or
+                    any(type(n) is not int or n <= 0 for n in shape)):
+                raise ValueError('Expected a positive [1, layers, height, width] shape')
+            model = _absolute_path(request['model'])
+            cache = _absolute_path(request['cache'])
+            with self._region(request, 4 * math.prod(shape)) as region:
+                predict = self._select(backend, model, shape, cache)
+                with self.torch.inference_mode():
+                    self._predict_into(region, shape, predict)
+            return {'ok': True, 'backend': backend}
+        if op == 'fuse_v4':
+            return self._run_fuse_v4(request, backend)
+        raise ValueError('Unsupported worker operation or unavailable backend')
+
+    def _run_fuse_v4(self, request, backend):
         shape = tuple(request['shape'])
-        if (len(shape) != 4 or shape[0] != 1 or
-                any(type(n) is not int or n <= 0 for n in shape)):
-            raise ValueError('Expected a positive [1, layers, height, width] shape')
+        if (len(shape) != 4 or any(type(n) is not int or n <= 0 for n in shape)
+                or shape[3] not in (1, 3)):
+            raise ValueError('Expected a positive [layers, height, width, channels] shape')
+        n, h, w, c = shape
+        dtype_map = {
+            'uint8': self.numpy.uint8,
+            'uint16': self.numpy.uint16,
+            'float32': self.numpy.float32,
+        }
+        np_dtype = dtype_map.get(request.get('dtype'))
+        if np_dtype is None:
+            raise ValueError('Unsupported V4 input dtype')
+        mode = str(request.get('mode') or 'soft')
+        if mode not in ('soft', 'hard'):
+            raise ValueError('Unsupported V4 fusion mode')
+        sigma = float(request.get('sigma', 0.5))
+        bgr = bool(request.get('bgr', True))
+        want_focus = bool(request.get('want_focus', False))
         model = _absolute_path(request['model'])
         cache = _absolute_path(request['cache'])
-        with self._region(request, 4 * math.prod(shape)) as region:
-            predict = self._select(backend, model, shape, cache)
+        in_bytes = math.prod(shape) * self.numpy.dtype(np_dtype).itemsize
+        out_elems = h * w * (c + int(want_focus))
+        with self._region(request, in_bytes) as in_region, \
+                self._region(request, 4 * out_elems, mapping_key='out_mapping', tensor_key='out_tensor') as out_region:
+            predict = self._select(backend, model, None, cache)
+            v4_model = getattr(predict, 'v4_model', None)
+            if v4_model is None:
+                raise ValueError('Selected checkpoint does not support V4 direct fusion')
             with self.torch.inference_mode():
-                self._predict_into(region, shape, predict)
+                frames_np = self.numpy.ndarray(shape, np_dtype, buffer=in_region)
+                frames_t = self.torch.from_numpy(frames_np)
+                fused, focus = v4_model.stream_fuse_v4(
+                    frames_t, mode=mode, sigma=sigma, bgr=bgr,
+                    want_focus=want_focus,
+                )
+            out_np = self.numpy.ndarray((out_elems,), self.numpy.float32, buffer=out_region)
+            fused_count = h * w * c
+            self.numpy.copyto(out_np[:fused_count].reshape((h, w, c)), fused.numpy())
+            if want_focus:
+                if focus is None:
+                    raise ValueError('V4 fusion did not return focus positions')
+                self.numpy.copyto(out_np[fused_count:].reshape((h, w)), focus.numpy())
         return {'ok': True, 'backend': backend}
 
     def _predict_into(self, region, shape, predict):
@@ -250,7 +318,12 @@ class InferenceWorker:
         else:
             x = shared.to(self.torch_device)
             y = predict(x)
-        self._validate_logits(y, x.device, shape)
+        if getattr(predict, 'validated_on_device', False):
+            if y.device != x.device or y.dtype != self.torch.float32 or tuple(y.shape) != shape:
+                raise ValueError(f'Expected float32 logits on {x.device} with the input shape; '
+                                 f'got {y.dtype} on {y.device} with shape {tuple(y.shape)}')
+        else:
+            self._validate_logits(y, x.device, shape)
         if y is not shared:
             shared.copy_(y, non_blocking=False)
 
@@ -280,7 +353,8 @@ def main():
         except Exception as exc:
             reply({'error': str(exc)})
             return 1
-        reply({'ready': True, 'backends': worker.backends, 'device': worker.device})
+        reply({'ready': True, 'backends': worker.backends, 'device': worker.device,
+               'ops': ['run', 'fuse_v4', 'trim_cuda_cache']})
         for line in sys.stdin.buffer:
             try:
                 result = worker.run(json.loads(line))

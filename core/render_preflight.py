@@ -199,6 +199,7 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
 
 def _estimate_neural(estimate, itemsize, channels, threshold, block, source_bytes,
                      requested, tiled):
+    from core.models.attention_workspace import v4_cuda_target_block
     from fusion_methods.neural_common import attention_inference_bytes
     from fusion_methods.neural_runtime import (UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS,
                                                candidate_devices, estimate_inference_bytes,
@@ -215,8 +216,10 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     whole, whole_vram = attention_inference_bytes(count, height, width, channels, device,
                                                   linear_layers=linear_layers)
     whole += source_bytes
+    footprint_tiles = (not (linear_layers and str(device).upper() == 'TORCH_CUDA')) and (
+        count * height * width * channels * itemsize > threshold**2 * 3)
     needs_tiles = (max(height, width) > threshold
-                   or count * height * width * channels * itemsize > threshold**2 * 3
+                   or footprint_tiles
                    or whole > policy.ram_ceiling(snapshot)
                    or (estimate.algorithm != 'stackmffv2' and whole_vram > policy.vram_budget(snapshot)))
     if not (tiled and needs_tiles):
@@ -247,6 +250,8 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
 
     # Tiled GUI neural renders attempt to stage prepared sources before inference.
     # The un-staged path still performs its own admission on actual source buffers.
+    if linear_layers:
+        block = v4_cuda_target_block(block, height, width, device)
     tile_channels = 3 if estimate.algorithm != 'stackmffv2' else channels
     streamed_crops = estimate.algorithm in ('stackmff', 'stackmffv3', 'stackmffv4')
     minimum = min(block, 64)
