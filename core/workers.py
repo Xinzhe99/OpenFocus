@@ -1711,34 +1711,50 @@ class BatchImportWorker(QThread):
         return first
 
     def _load_thumbnails(self):
+        from contextlib import ExitStack
+        from core.video_import import VideoDecodeSession, extract_video_thumbnail, is_video_file
         from utils.sorting import natural_sort_key
         loader = self._loader()
         excluded = PathIdentitySet(self.exclude_paths)
         results = []
         failed = False
-        for folder in self.folder_paths:
-            if self.is_cancelled:
-                break
-            try:
-                files = loader.folder_image_files(folder, excluded)
-                files.sort(key=lambda item: natural_sort_key(item[0]))
-                first = None
-                for _, path in files:
-                    if self.is_cancelled:
-                        break
-                    first = self._decode_bounded_thumbnail(path)
-                    if first is not None:
-                        break
-                results.append((folder, first))
-                failed |= first is None
-                if not self.is_cancelled:
-                    self.folder_loaded.emit(folder, first)
-            except Exception:
-                logger.exception('batch folder thumbnail failed: %s', folder)
-                results.append((folder, None))
-                failed = True
-                if not self.is_cancelled:
-                    self.folder_loaded.emit(folder, None)
+        video_session = None
+        with ExitStack() as stack:
+            def get_video_session():
+                nonlocal video_session
+                if video_session is None:
+                    video_session = stack.enter_context(VideoDecodeSession())
+                return video_session
+
+            for folder in self.folder_paths:
+                if self.is_cancelled:
+                    break
+                try:
+                    if os.path.isfile(folder) and is_video_file(folder):
+                        first = extract_video_thumbnail(
+                            folder, self.scale_factor, lambda: self.is_cancelled,
+                            session=get_video_session(), max_edge=60,
+                        )
+                    else:
+                        files = loader.folder_image_files(folder, excluded)
+                        files.sort(key=lambda item: natural_sort_key(item[0]))
+                        first = None
+                        for _, path in files:
+                            if self.is_cancelled:
+                                break
+                            first = self._decode_bounded_thumbnail(path)
+                            if first is not None:
+                                break
+                    results.append((folder, first))
+                    failed |= first is None
+                    if not self.is_cancelled:
+                        self.folder_loaded.emit(folder, first)
+                except Exception:
+                    logger.exception('batch folder thumbnail failed: %s', folder)
+                    results.append((folder, None))
+                    failed = True
+                    if not self.is_cancelled:
+                        self.folder_loaded.emit(folder, None)
         if not self.is_cancelled:
             self.folders_loaded.emit(results)
         return not failed
@@ -1978,10 +1994,18 @@ class BatchWorker(QThread):
     def run(self):
         """Run all input modes with identical terminal-state accounting."""
         from contextlib import ExitStack
+        from core.video_import import VideoDecodeSession, is_video_file
 
         ome = self.import_mode == 'ome_tiff'
         ome_reader_path = None
         listing_errors = {}
+        video_session = None
+
+        def _task_name_for(path):
+            if os.path.isfile(path) and is_video_file(path):
+                return os.path.splitext(os.path.basename(path))[0]
+            return os.path.basename(os.path.normpath(path))
+
         with log_operation("batch", method=self.processing_settings.get('fusion_method'),
                            parameters=self.processing_settings.get('fusion_params'),
                            registration=self.processing_settings.get('alignment', self.processing_settings.get('reg_methods', ())),
@@ -1994,7 +2018,14 @@ class BatchWorker(QThread):
                            use_gpu=self.use_gpu, reg_downscale_width=self.reg_downscale_width,
                            tile_enabled=self.tile_enabled, tile_block_size=self.tile_block_size,
                            tile_overlap=self.tile_overlap, tile_threshold=self.tile_threshold,
-                           ai_batch_size=self.ai_batch_size, exposure_match=self.exposure_match) as operation, ExitStack() as ome_readers:
+                           ai_batch_size=self.ai_batch_size, exposure_match=self.exposure_match) as operation, \
+                ExitStack() as ome_readers, ExitStack() as video_stack:
+            def get_video_session():
+                nonlocal video_session
+                if video_session is None:
+                    video_session = video_stack.enter_context(VideoDecodeSession())
+                return video_session
+
             try:
                 if self.processing_settings.get('group_size', 0) and self.import_mode != 'multiple_folders':
                     raise ValueError('Grouped fusion supports multiple folder mode only; split mode preloads frames')
@@ -2022,8 +2053,7 @@ class BatchWorker(QThread):
                     tasks = [(f'{os.path.basename(source)}_{i + 1:03d}', stack)
                              for i, stack in enumerate(stacks)]
                 else:
-                    tasks = [(os.path.basename(os.path.normpath(path)), path)
-                             for path in self.folder_paths]
+                    tasks = [(_task_name_for(path), path) for path in self.folder_paths]
                 if not ome:
                     self._refuse_earlier_result_as_input(stacks if split else None, listing_errors)
                 total = len(tasks)
@@ -2060,6 +2090,8 @@ class BatchWorker(QThread):
                                         ome_reader = ome_readers.enter_context(TiffFile(source_path))
                                         ome_reader_path = source_path
                                     self._process_ome_group(ome_reader, group, name, index)
+                                elif os.path.isfile(data) and is_video_file(data):
+                                    self.process_single_video(data, video_session=get_video_session())
                                 else:
                                     self.process_single_folder(data)
                                 if self.is_cancelled:
@@ -2563,6 +2595,47 @@ class BatchWorker(QThread):
                    in zip(filenames, images, source_paths, exifs, profiles)]
         self._process_single_stack(entries, self._get_output_path_for_single_folder(folder_path),
                                    os.path.basename(os.path.normpath(folder_path)), 0)
+
+    def process_single_video(self, video_path, video_session=None):
+        """Decode one video out-of-process and run the shared stack pipeline."""
+        from core.video_import import load_video
+
+        if self.processing_settings.get('group_size', 0):
+            raise ValueError('Grouped fusion does not support video inputs; disable grouping to process video files')
+        output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
+        if output_format == 'dng':
+            raise ValueError('Linear DNG export requires matching camera RAW frames')
+        if self.processing_settings.get('defect_mask_path', ''):
+            raise ValueError('Cannot use a sensor defect mask with video frames')
+
+        scale = float(self.processing_settings.get('load_scale_factor', 1.0))
+        success, message, images = load_video(
+            video_path, scale, lambda: self.is_cancelled, session=video_session,
+        )
+        if self.is_cancelled or message == 'CANCELLED':
+            raise RegistrationCancelled()
+        if not success or not images:
+            raise ValueError(message or 'No frames could be extracted from the video')
+
+        self._linear_dng_metadata = None
+        self._source_icc_profile = b''
+        self.image_loader.px_size_um = None
+        abs_video = os.path.abspath(video_path)
+        stem = os.path.splitext(os.path.basename(abs_video))[0]
+        entries = [
+            (abs_video, image, None, f'{stem}_frame_{idx:04d}.png', b'', b'')
+            for idx, image in enumerate(images)
+        ]
+        try:
+            self._process_single_stack(
+                entries,
+                self._get_output_path_for_single_folder(os.path.dirname(abs_video)),
+                stem,
+                0,
+            )
+        finally:
+            entries.clear()
+            images.clear()
 
     def _process_grouped_folder(self, folder_path):
         from core.grouped_fusion import grouped_fuse

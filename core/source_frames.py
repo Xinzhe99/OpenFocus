@@ -16,6 +16,7 @@ import struct
 import threading
 import tempfile
 import weakref
+import zlib
 
 import cv2
 import numpy as np
@@ -524,8 +525,8 @@ def _jpeg_full_buffer_bytes(width, height, components):
     return 2 * components * (width + 31) * (height + 31)
 
 
-def _png_preview(image, target, alpha, orientation, should_cancel):
-    """Decode an admitted 8-bit PNG raster with bounded native workspace."""
+def _decode_spng_stream(image, should_cancel, *, allow_color_types=(0, 2, 6), extra_bytes=0):
+    """Decode an 8-bit PNG stream via libspng within the bounded preview budget."""
     from core.resource_policy import require_memory
 
     stream = image.fp
@@ -536,13 +537,13 @@ def _png_preview(image, target, alpha, orientation, should_cancel):
         stream.seek(0)
         header = stream.read(33)
         if (len(header) != 33 or header[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
-                or header[24] != 8 or header[25] not in (0, 2, 6)
+                or header[24] != 8 or header[25] not in allow_color_types
                 or position < len(header) + 8):
             return None
         width, height = image.size
         if (int.from_bytes(header[16:20], 'big'), int.from_bytes(header[20:24], 'big')) != image.size:
             return None
-        channels = {0: 1, 2: 3, 6: 4}[header[25]]
+        channels = {0: 1, 2: 3, 4: 2, 6: 4}[header[25]]
         raster_bytes = width * height * channels
         if raster_bytes > PREVIEW_DECODE_BUDGET:
             return None
@@ -558,23 +559,7 @@ def _png_preview(image, target, alpha, orientation, should_cancel):
         # libspng uses two filter rows and a third row for interlaced input,
         # plus its decoder context, padding and zlib's inflate state/window.
         decode_bytes = encoded_bytes + raster_bytes + 3 * width * channels + 128 * 1024
-        target_width, target_height = target
-        reduced_bytes = target_width * target_height * channels
-        display_bytes = target_width * target_height * (4 if alpha else 3)
-        resize_bytes = 0
-        if target != image.size:
-            if width % target_width == height % target_height == 0:
-                resize_scratch = 4 * ((width // target_width) * (height // target_height)
-                                      + target_width * channels)
-            else:
-                # INTER_AREA uses two tables of 12-byte entries per source
-                # coordinate and two float rows per active output task.
-                tasks = min(target_height, max(1, cv2.getNumThreads()))
-                resize_scratch = (24 * (width + height) + 4 * (target_height + 1)
-                                  + 8 * target_width * channels * tasks)
-            resize_bytes = raster_bytes + reduced_bytes + resize_scratch
-        orientation_bytes = 2 * display_bytes if 2 <= orientation <= 8 else 0
-        working = max(decode_bytes, resize_bytes, reduced_bytes + display_bytes, orientation_bytes)
+        working = max(decode_bytes, extra_bytes)
         if working > _PREVIEW_WORKING_BYTES:
             return None
         require_memory(working)
@@ -602,14 +587,317 @@ def _png_preview(image, target, alpha, orientation, should_cancel):
     expected_shape = (height, width) if channels == 1 else (height, width, channels)
     if decoded is None or decoded.dtype != np.uint8 or decoded.shape != expected_shape:
         return None
+    return decoded, channels
+
+
+def _png_preview_extra_bytes(image, target, channels, alpha, orientation):
+    width, height = image.size
+    target_width, target_height = target
+    raster_bytes = width * height * channels
+    reduced_bytes = target_width * target_height * channels
+    display_bytes = target_width * target_height * (4 if alpha else 3)
+    resize_bytes = 0
     if target != image.size:
+        if width % target_width == height % target_height == 0:
+            resize_scratch = 4 * ((width // target_width) * (height // target_height)
+                                  + target_width * channels)
+        else:
+            # INTER_AREA uses two tables of 12-byte entries per source
+            # coordinate and two float rows per active output task.
+            tasks = min(target_height, max(1, cv2.getNumThreads()))
+            resize_scratch = (24 * (width + height) + 4 * (target_height + 1)
+                              + 8 * target_width * channels * tasks)
+        resize_bytes = raster_bytes + reduced_bytes + resize_scratch
+    orientation_bytes = 2 * display_bytes if 2 <= orientation <= 8 else 0
+    return max(resize_bytes, reduced_bytes + display_bytes, orientation_bytes)
+
+
+def _format_png_preview(decoded, channels, target, image_size, alpha, should_cancel):
+    if target != image_size:
         decoded = cv2.resize(decoded, target, interpolation=cv2.INTER_AREA)
         _check_preview_cancel(should_cancel)
+    if channels == 2:
+        gray = decoded[:, :, 0]
+        if alpha:
+            out = np.empty((decoded.shape[0], decoded.shape[1], 4), dtype=np.uint8)
+            out[:, :, :3] = gray[:, :, None]
+            out[:, :, 3] = decoded[:, :, 1]
+            return out
+        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     if alpha:
         convert = {1: cv2.COLOR_GRAY2BGRA, 3: cv2.COLOR_RGB2BGRA, 4: cv2.COLOR_RGBA2BGRA}
     else:
         convert = {1: cv2.COLOR_GRAY2BGR, 3: cv2.COLOR_RGB2BGR, 4: cv2.COLOR_RGBA2BGR}
     return cv2.cvtColor(decoded, convert[channels])
+
+
+def _png_preview(image, target, alpha, orientation, should_cancel):
+    """Decode an admitted 8-bit PNG raster with bounded native workspace."""
+    stream = image.fp
+    if stream is None:
+        return None
+    position = stream.tell()
+    try:
+        stream.seek(0)
+        header = stream.read(33)
+    finally:
+        stream.seek(position)
+    if (len(header) != 33 or header[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
+            or header[24] != 8 or header[25] not in (0, 2, 6)):
+        return None
+    channels = {0: 1, 2: 3, 6: 4}[header[25]]
+    extra = _png_preview_extra_bytes(image, target, channels, alpha, orientation)
+    result = _decode_spng_stream(image, should_cancel, allow_color_types=(0, 2, 6), extra_bytes=extra)
+    if result is None:
+        return None
+    decoded, decoded_channels = result
+    return _format_png_preview(decoded, decoded_channels, target, image.size, alpha, should_cancel)
+
+
+def _png_stream_has_transparency(path, expected_size, expected_dtype, should_cancel=None):
+    """Stream non-interlaced 8/16-bit LA/RGBA PNG IDAT rows in O(width) memory.
+
+    Returns ``True`` as soon as any pixel has alpha below full opacity,
+    ``False`` if the entire raster is proven opaque, or ``None`` when the PNG
+    uses a layout handled by another path (e.g., interlaced or APNG).
+    """
+    from core.resource_policy import ResourceLimitError, require_memory
+
+    expected_w, expected_h = expected_size
+    dtype = np.dtype(expected_dtype)
+    if expected_w <= 0 or expected_h <= 0 or dtype not in (np.dtype(np.uint8), np.dtype(np.uint16)):
+        return None
+    expected_depth = 8 if dtype == np.dtype(np.uint8) else 16
+    row_bytes = 0
+    height = 0
+    alpha_offsets = ()
+    bpp = 0
+    decomp = None
+    buf = bytearray()
+    offset = 0
+    row_idx = 0
+    saw_ihdr = False
+    saw_idat = False
+    saw_iend = False
+
+    def _consume_decompressed():
+        nonlocal offset, row_idx
+        while offset + row_bytes <= len(buf):
+            if row_idx >= height:
+                return False
+            flt = buf[offset]
+            if flt > 4:
+                return False
+            pixels = np.frombuffer(buf, dtype=np.uint8, count=row_bytes - 1, offset=offset + 1)
+            for off in alpha_offsets:
+                lane = pixels[off::bpp]
+                if row_idx == 0:
+                    if flt in (0, 2):
+                        opaque = bool(np.all(lane == 255))
+                    elif flt in (1, 4):
+                        opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
+                    else:  # flt == 3
+                        opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 128))
+                else:
+                    if flt == 0:
+                        opaque = bool(np.all(lane == 255))
+                    elif flt == 1:
+                        opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
+                    elif flt in (2, 4):
+                        opaque = bool(np.all(lane == 0))
+                    else:  # flt == 3
+                        opaque = int(lane[0]) == 128 and bool(np.all(lane[1:] == 0))
+                if not opaque:
+                    return True
+            row_idx += 1
+            offset += row_bytes
+            if row_idx & 63 == 0:
+                _check_preview_cancel(should_cancel)
+        if offset:
+            del buf[:offset]
+            offset = 0
+        return None
+
+    try:
+        with open(path, 'rb') as fh:
+            if fh.read(8) != b'\x89PNG\r\n\x1a\n':
+                return None
+            while True:
+                chunk_hdr = fh.read(8)
+                if len(chunk_hdr) != 8:
+                    return None
+                length = int.from_bytes(chunk_hdr[:4], 'big')
+                ctype = chunk_hdr[4:8]
+                if not saw_ihdr:
+                    if ctype != b'IHDR' or length != 13:
+                        return None
+                    ihdr = fh.read(13)
+                    if len(ihdr) != 13 or len(fh.read(4)) != 4:
+                        return None
+                    width = int.from_bytes(ihdr[0:4], 'big')
+                    height = int.from_bytes(ihdr[4:8], 'big')
+                    bit_depth, color_type, comp, flt_m, interlace = ihdr[8:13]
+                    if ((width, height) != (expected_w, expected_h)
+                            or bit_depth != expected_depth
+                            or color_type not in (4, 6)
+                            or comp != 0 or flt_m != 0 or interlace != 0):
+                        return None
+                    channels = 2 if color_type == 4 else 4
+                    sample_bytes = bit_depth // 8
+                    bpp = channels * sample_bytes
+                    row_bytes = 1 + width * bpp
+                    alpha_offsets = tuple(bpp - sample_bytes + i for i in range(sample_bytes))
+                    require_memory(row_bytes * 4 + 512 * 1024)
+                    decomp = zlib.decompressobj()
+                    saw_ihdr = True
+                    continue
+
+                if ctype in (b'acTL', b'tRNS'):
+                    return None
+                if ctype == b'IDAT':
+                    saw_idat = True
+                    remaining = length
+                    while remaining > 0:
+                        _check_preview_cancel(should_cancel)
+                        piece = fh.read(min(65536, remaining))
+                        if not piece:
+                            return None
+                        remaining -= len(piece)
+                        out = decomp.decompress(piece, 262144)
+                        if out:
+                            buf.extend(out)
+                            verdict = _consume_decompressed()
+                            if verdict is True:
+                                return True
+                            if verdict is False:
+                                return None
+                        while decomp.unconsumed_tail:
+                            _check_preview_cancel(should_cancel)
+                            out = decomp.decompress(decomp.unconsumed_tail, 262144)
+                            if not out:
+                                break
+                            buf.extend(out)
+                            verdict = _consume_decompressed()
+                            if verdict is True:
+                                return True
+                            if verdict is False:
+                                return None
+                    if len(fh.read(4)) != 4:
+                        return None
+                elif ctype == b'IEND':
+                    if length != 0 or len(fh.read(4)) != 4:
+                        return None
+                    saw_iend = True
+                    break
+                else:
+                    fh.seek(length + 4, os.SEEK_CUR)
+
+        if not (saw_ihdr and saw_idat and saw_iend):
+            return None
+        tail = decomp.flush(262144)
+        while tail:
+            buf.extend(tail)
+            verdict = _consume_decompressed()
+            if verdict is True:
+                return True
+            if verdict is False:
+                return None
+            tail = decomp.flush(262144)
+        return False if (row_idx == height and len(buf) == offset and decomp.eof) else None
+    except InterruptedError:
+        raise
+    except (ImportError, OSError, zlib.error, ValueError, ResourceLimitError):
+        return None
+
+
+def _inspect_pil_alpha(path, image, dtype, *, target=None, orientation=1, should_cancel=None):
+    """Return (has_transparency, optional_preview) for an alpha-capable PIL image.
+
+    Header metadata alone marks fully opaque RGBA/LA/tRNS files as having alpha.
+    Inspect pixels within the bounded preview budget so opaque frames stay on
+    the fast 3-channel path while genuinely transparent frames remain 4-channel.
+    """
+    from core.resource_policy import ResourceLimitError, require_memory
+
+    _check_preview_cancel(should_cancel)
+    info = getattr(image, 'info', {})
+    width, height = image.size
+    is_png = getattr(image, 'format', None) == 'PNG'
+    is_apng = getattr(image, 'custom_mimetype', None) == 'image/apng'
+    try:
+        if is_png and 'transparency' not in info and not is_apng:
+            if dtype == np.uint8 and target is not None:
+                stream = image.fp
+                channels = len(image.getbands())
+                extra = _png_preview_extra_bytes(image, target, channels, True, orientation)
+                spng = (_decode_spng_stream(image, should_cancel, allow_color_types=(4, 6), extra_bytes=extra)
+                        if stream is not None else None)
+                if spng is not None:
+                    decoded, decoded_channels = spng
+                    transparent = bool(decoded.size > 0 and np.min(decoded[..., -1]) != 255)
+                    preview = _format_png_preview(decoded, decoded_channels, target, image.size,
+                                                  transparent, should_cancel)
+                    return transparent, preview
+            streamed = _png_stream_has_transparency(path, image.size, dtype, should_cancel=should_cancel)
+            if streamed is not None:
+                return streamed, None
+            if dtype == np.uint16:
+                channels = len(image.getbands())
+                raster_bytes = width * height * channels * 2
+                encoded_bytes = os.path.getsize(path)
+                working = encoded_bytes + raster_bytes + 128 * 1024
+                if raster_bytes <= PREVIEW_DECODE_BUDGET and working <= _PREVIEW_WORKING_BYTES:
+                    require_memory(working)
+                    _check_preview_cancel(should_cancel)
+                    import imagecodecs
+                    with open(path, 'rb') as fh:
+                        raw_bytes = fh.read()
+                    _check_preview_cancel(should_cancel)
+                    decoded = imagecodecs.png_decode(raw_bytes)
+                    del raw_bytes
+                    _check_preview_cancel(should_cancel)
+                    if decoded is not None and decoded.ndim == 3 and decoded.shape[2] in (2, 4):
+                        top = np.iinfo(decoded.dtype).max
+                        return bool(decoded.size > 0 and np.min(decoded[..., -1]) != top), None
+
+        working = width * height * max(4, len(image.getbands())) * dtype.itemsize * 4
+        if working > PREVIEW_DECODE_BUDGET:
+            return True, None
+        require_memory(working)
+        _check_preview_cancel(should_cancel)
+
+        if is_png and type(info.get('transparency')) is int and image.mode in ('1', 'L', 'I', 'I;16', 'I;16B'):
+            key = info['transparency']
+            if image.mode == 'L' and image.fp is not None:
+                stream = image.fp
+                position = stream.tell()
+                try:
+                    stream.seek(24)
+                    bits = int.from_bytes(stream.read(1), 'big')
+                finally:
+                    stream.seek(position)
+                if bits in (2, 4):
+                    key *= 255 // ((1 << bits) - 1)
+            gray = np.asarray(image, dtype=np.uint16 if dtype == np.uint16 else np.uint8)
+            if image.mode == '1':
+                gray = gray * 255
+            return bool(np.any(gray == key)), None
+
+        if is_png and isinstance(info.get('transparency'), tuple) and image.mode == 'RGB':
+            arr = np.asarray(image)
+            key = np.asarray(info['transparency'][:3], dtype=arr.dtype)
+            return bool(np.any(np.all(arr[..., :3] == key, axis=-1))), None
+
+        if image.mode in ('RGBA', 'LA', 'RGBa', 'La'):
+            alpha_band = image.getchannel('A')
+        else:
+            alpha_band = image.convert('RGBA').getchannel('A')
+        lo, _hi = alpha_band.getextrema()
+        return bool(lo < 255), None
+    except InterruptedError:
+        raise
+    except (ImportError, OSError, RuntimeError, ValueError, ResourceLimitError):
+        return True, None
 
 
 def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orientation=1,
@@ -693,14 +981,20 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
         # Apply the key before resizing. Pillow expands packed grayscale samples
         # to bytes but reports the 2- and 4-bit keys in the original sample range.
         key = info['transparency']
-        if image.mode == 'L' and image.fp is not None:
-            stream = image.fp
-            position = stream.tell()
-            try:
-                stream.seek(24)
-                bits = int.from_bytes(stream.read(1), 'big')
-            finally:
-                stream.seek(position)
+        if image.mode == 'L':
+            bits = None
+            if image.fp is not None:
+                stream = image.fp
+                position = stream.tell()
+                try:
+                    stream.seek(24)
+                    bits = int.from_bytes(stream.read(1), 'big')
+                finally:
+                    stream.seek(position)
+            elif source_path:
+                with open(source_path, 'rb') as fh:
+                    fh.seek(24)
+                    bits = int.from_bytes(fh.read(1), 'big')
             if bits in (2, 4):
                 key *= 255 // ((1 << bits) - 1)
         gray = np.asarray(image, dtype=np.uint16 if itemsize == 2 else np.uint8)
@@ -2871,16 +3165,11 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
         with Image.open(path) as image:
             from core.image_loader import _JPEG_EXTENSIONS, _pil_source_dtype, validate_pil_header
             validate_pil_header(path, image)
-            width, height = image.size
+            raw_width, raw_height = image.size
+            width, height = raw_width, raw_height
             bands = image.getbands()
             alpha = 'A' in bands or 'transparency' in image.info
             dtype = _pil_source_dtype(image)
-            grayscale = image.mode in ('1', 'L', 'I', 'I;16', 'I;16B') and not alpha
-            jpeg_components = (len(bands)
-                               if image.format == 'JPEG' and image.mode in ('L', 'RGB') and not alpha
-                               and extension in _JPEG_EXTENSIONS else 0)
-            jpeg_single_scan = (_jpeg_header_is_single_scan(image, jpeg_components)
-                                if jpeg_components else None)
             parsed_exif = read_image_exif(image)
             orientation = int(parsed_exif.get(274, 1))
             if orientation in (5, 6, 7, 8):
@@ -2895,7 +3184,24 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
                 from core.image_loader import _pil_image_profile
                 profiles_out.append(_pil_image_profile(path, image))
             preview = None
-            if not header_only:
+            if alpha:
+                preview_target = None
+                if not header_only:
+                    factor = min(1, PREVIEW_EDGE / max(raw_width, raw_height))
+                    preview_target = (max(1, round(raw_width * factor)),
+                                      max(1, round(raw_height * factor)))
+                alpha, preview = _inspect_pil_alpha(
+                    path, image, dtype, target=preview_target,
+                    orientation=orientation, should_cancel=should_cancel)
+                if preview is not None:
+                    preview = _orient(preview, orientation)
+            grayscale = image.mode in ('1', 'L', 'I', 'I;16', 'I;16B') and not alpha
+            jpeg_components = (len(bands)
+                               if image.format == 'JPEG' and image.mode in ('L', 'RGB') and not alpha
+                               and extension in _JPEG_EXTENSIONS else 0)
+            jpeg_single_scan = (_jpeg_header_is_single_scan(image, jpeg_components)
+                                if jpeg_components else None)
+            if not header_only and preview is None:
                 preview = _orient(_pil_preview(image, itemsize=dtype.itemsize, alpha=alpha,
                                                jpeg_single_scan=jpeg_single_scan,
                                                orientation=orientation, should_cancel=should_cancel),

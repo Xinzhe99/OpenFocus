@@ -1252,9 +1252,18 @@ class SourceManager(QObject):
                 event.ignore()
             return
 
-        # If multiple directories were dropped, ask user how to import
-        elif all(os.path.isdir(p) for p in paths):
-            scale = self._ask_load_scale(folder=paths[0])
+        # If multiple directories and/or video files were dropped, open batch dialog
+        from core.video_import import is_video_file
+        if len(paths) > 1 and all(
+            os.path.isdir(p) or (os.path.isfile(p) and is_video_file(p))
+            for p in paths
+        ):
+            first = paths[0]
+            scale = (
+                self._ask_load_scale(video=first)
+                if os.path.isfile(first) and is_video_file(first)
+                else self._ask_load_scale(folder=first)
+            )
             if scale is None:
                 event.ignore()
                 return

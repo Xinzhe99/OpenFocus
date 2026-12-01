@@ -5597,7 +5597,7 @@ class OpenFocus(QMainWindow):
 
         try:
             if preload_folder_paths:
-                if len(preload_folder_paths) == 1:
+                if len(preload_folder_paths) == 1 and os.path.isdir(preload_folder_paths[0]):
                     dialog.preload_single_folder(preload_folder_paths[0], scale_factor)
                 else:
                     dialog.preload_multiple_folders(preload_folder_paths, scale_factor)
