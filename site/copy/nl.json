@@ -1,7 +1,7 @@
 {
   "skip": "Naar de inhoud",
   "title": "OpenFocus — focus stacking, pixel voor pixel",
-  "desc": "OpenFocus lijnt een focusstack uit en voegt de opnamen samen tot één overal scherp beeld. Voor elke pixel kiest het de scherpste bronopname. Met tien fusiealgoritmen, waaronder het neurale StackMFF V3, 16-bits verwerking van begin tot eind, dieptekaarten, retouche en een CLI zonder grafische interface.",
+  "desc": "OpenFocus lijnt een focusstack uit en voegt de opnamen samen tot één overal scherp beeld. Met 11 fusiealgoritmen waaronder het experimentele neurale StackMFF V4, 16-bits verwerking met OME-TIFF en ICC-kleurbeheer, dieptekaarten, hervatbare retouche en een CLI zonder grafische interface.",
   "nav": {
     "features": "Functies",
     "workflow": "Werkwijze",
@@ -19,7 +19,7 @@
     "title": "Voor elke pixel<br>de scherpste opname.",
     "lede": "In een focusstack is elke opname maar deels scherp. OpenFocus lijnt de opnamen uit, bepaalt voor elke pixel welke opname het scherpst is en voegt alles samen tot één beeld. Voor macrofotografie, microscopie en industriële inspectie.",
     "chips": [
-      "10 fusiemethoden",
+      "11 fusiemethoden",
       "5 uitlijnmodi",
       "16-bits van begin tot eind",
       "12 interfacetalen",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Waarom OpenFocus",
     "title": "Focus stacking zonder giswerk.",
-    "sub": "Tien fusiealgoritmen, uitlijning afgestemd op je opnameopstelling en een werkruimte waarin je het resultaat op elk zoomniveau kunt bekijken.",
+    "sub": "11 fusiealgoritmen, uitlijning afgestemd op je opnameopstelling en een werkruimte waarin je het resultaat op elk zoomniveau kunt bekijken.",
     "features": [
       {
         "title": "Beeldfusie met AI en klassieke methoden",
-        "body": "StackMFF V3 is het geavanceerdste AI-fusiemodel dat OpenFocus momenteel biedt. Het schat voor elke pixel welke bronopname het meest geschikt is. Naast V2 en V1 kun je ook Guided Filter, DCT, DTCWT, GFG-FGF en OpenFocus A/B/C gebruiken."
+        "body": "Zeven stabiele klassieke methoden (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), experimentele streaming neurale fusie en diepteschatting met StackMFF V4, en de verouderde modellen StackMFF V1–V3."
       },
       {
         "title": "Uitlijning afgestemd op je opstelling",
@@ -48,7 +48,7 @@
       },
       {
         "title": "16-bits van begin tot eind",
-        "body": "Laad, fuseer en exporteer zonder terug te vallen op 8 bits. De waarde in µm/px kan uit TIFF-metagegevens komen. Z-stacks in TIFF-bestanden met meerdere pagina’s blijven intact."
+        "body": "Laad, fuseer en exporteer zonder terug te vallen op 8 bits. Ondersteunt OME-TIFF-microscopie-Z-stacks, gekalibreerd stitchen van microscoopscans, µm/px-metagegevens, monitor-ICC-kleurbeheer en 16-bits fusie voor gemengde profielen."
       },
       {
         "title": "Vergelijk en kies",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Retoucheren vanuit de bronopname",
-        "body": "Schilder details terug vanuit de opname waarin ze scherp zijn. Zoomen en verschuiven gebeurt synchroon. Gebruik een zacht penseel of herstelpenseel en maak hele penseelstreken ongedaan."
+        "body": "Schilder details terug vanuit de scherpe bronopname: synchroon zoomen en verschuiven, zacht en herstelpenseel, hele streken ongedaan maken, Automatische achtergrond, uitsluitingsmaskers per frame en hervatbare retoucheerprojecten."
       },
       {
         "title": "Zonder grafische interface als dat nodig is",
-        "body": "Dezelfde verwerkingsketen is beschikbaar als <code>openfocus</code>, met batchmodus, <code>--dry-run</code>, <code>--resume</code> en JSON-uitvoer voor scripts."
+        "body": "Dezelfde verwerkingsketen als <code>openfocus</code>, met batchverwerking voor mappen en video’s, herbruikbare recepten, darktable-integratie, <code>--dry-run</code>, <code>--resume</code> en JSON-uitvoer."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Dieptekaart en 3D",
-        "t": "Zeven methoden die diepte berekenen, kleurkaarten, handmatige kalibratie van de Z-as in fysieke eenheden en export naar OBJ met textuur."
+        "t": "Acht methoden die diepte berekenen, kleurkaarten, fysieke Z-kalibratie, gekalibreerde lijnprofielen (CSV), 32-bits float-TIFF-diepte-export en export naar OBJ met textuur."
       },
       {
         "b": "Schaalbalken en labels",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Herstellen en ongedaan maken",
-        "t": "Een zacht penseel, een herstelpenseel, hele penseelstreken ongedaan maken en bescherming voor pixels die buiten de export vallen."
+        "t": "Een zacht penseel, een herstelpenseel, hele penseelstreken ongedaan maken, uitsluitingsmaskers per frame, hervatbare retoucheerprojecten en bescherming voor pixels buiten de export."
       },
       {
         "b": "Diepte en oppervlak",
-        "t": "Zeven methoden die diepte berekenen, kleurkaarten die in onderzoek worden gebruikt en een OBJ met textuur van het oppervlak."
+        "t": "Acht methoden die diepte berekenen, onderzoekskleurkaarten, gekalibreerde lijnprofielen, 32-bits float-TIFF-export en een OBJ met textuur van het oppervlak."
       }
     ],
     "img_alt": "De retouchewerkruimte met een bronopname naast het samengevoegde beeld."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Zonder grafische interface",
     "title": "Dezelfde verwerkingsketen in de terminal.",
-    "sub": "Het aparte PyPI-pakket bevat alleen de CLI zonder grafische interface. Installeer het op Windows, macOS of Linux. Eén wheel bevat het model, de gewichten en de decoders voor HEIC en RAW-bestanden van camera’s.",
+    "sub": "Het aparte PyPI-pakket bevat alleen de CLI zonder grafische interface. Installeer het op Windows, macOS of Linux. Eén wheel bevat de neurale modellen, de gewichten en de decoders voor HEIC en RAW-bestanden van camera’s.",
     "copy": "Kopiëren",
     "copied": "Gekopieerd",
     "note": "<code>--dry-run</code>, <code>--resume</code>, <code>--json</code> en alle parameters voor fusie en uitlijning zijn beschikbaar.",

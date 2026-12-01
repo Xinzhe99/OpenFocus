@@ -40,7 +40,7 @@ def load_locale(code: str, language: dict) -> dict:
     nav.update(github="GitHub", account_url=f"{ACCOUNT}/account?lang={account_lang}")
     copy["cli"].update(install="pip install openfocus", lines=[
         "openfocus -i ./stack -o fused.png",
-        "openfocus -i ./stackA ./stackB -d results -m stackmffv3",
+        "openfocus -i ./stackA ./stackB -d results -m openfocus_b",
         "openfocus -i ./stack -m dtcwt -a ecc --threads 8",
     ])
     formats = copy["download"]["formats"]

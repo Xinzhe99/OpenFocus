@@ -1,7 +1,7 @@
 {
   "skip": "Saltar al contenido",
   "title": "OpenFocus — apilado de enfoque, píxel a píxel",
-  "desc": "OpenFocus alinea una serie de tomas con distintos enfoques y las fusiona en una sola imagen totalmente enfocada. Para cada píxel, elige la toma donde se ve más nítido. Incluye diez algoritmos de fusión, entre ellos el modelo neuronal StackMFF V3, procesamiento de 16 bits de principio a fin, mapas de profundidad, retoque y una CLI sin interfaz gráfica.",
+  "desc": "OpenFocus alinea una serie de tomas con distintos enfoques y las fusiona en una sola imagen totalmente enfocada. Incluye 11 algoritmos de fusión (con el modelo neuronal experimental StackMFF V4 y los heredados V1–V3), procesamiento de 16 bits con OME-TIFF y gestión de color ICC, mapas de profundidad, retoque reanudable y una CLI sin interfaz gráfica.",
   "nav": {
     "features": "Funciones",
     "workflow": "Flujo de trabajo",
@@ -19,7 +19,7 @@
     "title": "La toma más nítida<br>para cada píxel.",
     "lede": "En una serie de enfoque, cada toma capta con nitidez solo una parte de la escena. OpenFocus alinea las tomas, determina cuál es la más nítida en cada píxel y las combina en una sola imagen. Para fotografía macro, microscopía e inspección industrial.",
     "chips": [
-      "10 métodos de fusión",
+      "11 métodos de fusión",
       "5 modos de alineación",
       "16 bits de principio a fin",
       "Interfaz en 12 idiomas",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Por qué OpenFocus",
     "title": "Apilado de enfoque sin tener que adivinar.",
-    "sub": "Diez algoritmos de fusión, una etapa de alineación que se adapta a tu equipo y un espacio de trabajo para ver el resultado a cualquier nivel de zoom.",
+    "sub": "11 algoritmos de fusión, una etapa de alineación que se adapta a tu equipo y un espacio de trabajo para ver el resultado a cualquier nivel de zoom.",
     "features": [
       {
         "title": "Fusión con IA y métodos clásicos",
-        "body": "StackMFF V3 es el modelo de fusión con IA más avanzado de OpenFocus y estima la mejor toma de origen para cada píxel. V2 y V1 se suman a Guided Filter, DCT, DTCWT, GFG-FGF y OpenFocus A/B/C."
+        "body": "Siete métodos clásicos estables (OpenFocus A/B/C, Filtro guiado, GFG-FGF, DCT, DTCWT), fusión neuronal en streaming experimental y estimación de profundidad con StackMFF V4, además de los modelos heredados StackMFF V1–V3."
       },
       {
         "title": "Alineación adaptada a tu equipo",
@@ -48,7 +48,7 @@
       },
       {
         "title": "16 bits de principio a fin",
-        "body": "Carga, fusiona y exporta sin bajar a 8 bits. El valor en µm/px se puede leer de los metadatos TIFF y las pilas Z en TIFF multipágina se conservan intactas."
+        "body": "Carga, fusiona y exporta sin bajar a 8 bits. Incluye pilas Z OME-TIFF de microscopía, unión calibrada de escaneos microscópicos, metadatos µm/px, gestión ICC de pantalla y fusión de 16 bits para perfiles mixtos."
       },
       {
         "title": "Compara antes de elegir",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Retoque desde la toma original",
-        "body": "Recupera detalle pintando desde la toma que lo captó. Usa el zoom y el desplazamiento sincronizados, el pincel suave y el de restauración, y deshaz pinceladas completas."
+        "body": "Recupera detalle pintando desde la toma que lo captó: zoom y desplazamiento sincronizados, pincel suave y de restauración, deshacer trazos completos, Fondo automático, máscaras de exclusión por fotograma y proyectos de retoque reanudables."
       },
       {
         "title": "Sin interfaz gráfica cuando lo necesites",
-        "body": "El mismo flujo de procesamiento con <code>openfocus</code>, con modo por lotes, <code>--dry-run</code>, <code>--resume</code> y salida JSON para scripts."
+        "body": "El mismo flujo de procesamiento con <code>openfocus</code>, compatible con lotes de carpetas y vídeos, recetas reutilizables, integración con darktable, <code>--dry-run</code>, <code>--resume</code> y salida JSON."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Mapa de profundidad y 3D",
-        "t": "Siete métodos que generan mapas de profundidad, mapas de color, calibración manual del eje Z en unidades físicas y exportación a OBJ con textura."
+        "t": "Ocho métodos que generan mapas de profundidad, mapas de color, calibración manual del eje Z, perfiles lineales calibrados (CSV), exportación TIFF float de 32 bits y OBJ con textura."
       },
       {
         "b": "Barras de escala y etiquetas",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Restaurar y deshacer",
-        "t": "Pincel suave, pincel de restauración, opción para deshacer pinceladas completas y protección para los píxeles que quedan fuera de la exportación."
+        "t": "Pincel suave, pincel de restauración, deshacer trazos completos, máscaras de exclusión por fotograma, proyectos de retoque reanudables y protección para píxeles fuera de exportación."
       },
       {
         "b": "Profundidad y superficie",
-        "t": "Siete métodos que generan mapas de profundidad, mapas de color para investigación y un modelo OBJ de la superficie con textura."
+        "t": "Ocho métodos que generan mapas de profundidad, mapas de color para investigación, perfiles lineales calibrados, exportación TIFF float de 32 bits y OBJ de superficie con textura."
       }
     ],
     "img_alt": "Espacio de retoque con una toma original junto al resultado de la fusión."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Línea de comandos",
     "title": "El mismo procesamiento, sin ventanas.",
-    "sub": "El paquete independiente de PyPI ofrece una interfaz de línea de comandos sin entorno gráfico, en lugar de la aplicación de escritorio. Instálalo en Windows, macOS o Linux. El modelo, sus pesos y la decodificación de HEIC y archivos RAW de cámara vienen en un solo paquete wheel.",
+    "sub": "El paquete independiente de PyPI ofrece una interfaz de línea de comandos sin entorno gráfico, en lugar de la aplicación de escritorio. Instálalo en Windows, macOS o Linux. Los modelos neuronales, sus pesos y la decodificación de HEIC y archivos RAW de cámara vienen en un solo paquete wheel.",
     "copy": "Copiar",
     "copied": "Copiado",
     "note": "Puedes usar <code>--dry-run</code>, <code>--resume</code>, <code>--json</code> y todos los parámetros de fusión y alineación.",

@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.0** adds experimental StackMFF V4 streaming fusion and depth estimation. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#210---2026-11-29)
+> **OpenFocus 2.1.1** adds per-frame fusion exclusion masks, OME-TIFF microscopy Z-stacks, calibrated microscope scan stitching, resumable retouch projects, calibrated depth line profiles and 32-bit float TIFF depth export, monitor ICC and mixed-profile 16-bit color management, per-channel RGB exposure balancing and automatic persistent defect repair, darktable CLI integration, Watch Folder arrival review, and the 12-language website (building on experimental StackMFF V4 introduced in 2.1.0). [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#211---2026-11-30)
 
 Earlier releases are in the [Changelog](./CHANGELOG.md).
 
@@ -120,7 +120,7 @@ Compare methods side by side and reuse the best result or settings.
 
 ### Depth map &amp; 3D
 
-Create depth maps, calibrate physical Z, and export textured 3D surfaces.
+Create depth maps across eight depth-capable methods, calibrate physical Z, measure calibrated line profiles and step heights (CSV), export color PNG or 32-bit float TIFF depth maps, and export textured 3D OBJ surfaces.
 
 </td>
 <td width="54%">
@@ -134,7 +134,7 @@ Create depth maps, calibrate physical Z, and export textured 3D surfaces.
 
 ### Source-locked retouch
 
-Paint details from contributing source frames onto the fused result. Auto background swaps a messy stacked background for one real frame and shows where no frame saw the scene clearly.
+Paint details from contributing source frames onto the fused result, mask out unwanted regions per frame before fusion, and save resumable retouch projects with full undo/redo history. Auto background swaps a messy stacked background for one real frame and shows where no frame saw the scene clearly.
 
 </td>
 <td width="54%">
@@ -148,7 +148,7 @@ Paint details from contributing source frames onto the fused result. Auto backgr
 
 ### Batch processing
 
-Process multiple stacks at once, with optional grouped fusion for large stacks.
+Process multiple stack folders and video files (MP4, AVI, MOV, MKV, WMV, FLV, WebM) at once, with optional grouped fusion for large stacks and Watch Folder arrival review.
 
 </td>
 <td width="54%">
@@ -207,11 +207,11 @@ Control the desktop app through a token-protected local channel.
 
 **Also in the box:**
 
-- **Workflow** — stack browser, sharpness curve, original-pixel zoom and loupe, ROI and reusable settings.
-- **Microscopy** — 16-bit processing, TIFF Z-stacks, calibration and dust correction.
-- **Image formats** — supported transparent PNG stacks and ICC profile preservation.
-- **Headless CLI** — batch processing, reusable recipes, EXIF focus ordering, auto background and JSON output.
-- **Projects and recovery** — session files, undo/redo and crash recovery.
+- **Workflow** — stack browser, sharpness curve, original-pixel zoom and loupe, ROI, per-frame exclusion masks, exposure reference selection, Watch Folder arrival review, and reusable settings.
+- **Microscopy** — 16-bit processing, TIFF &amp; OME-TIFF Z-stacks, calibrated microscope scan stitching (TIFF/BigTIFF), per-channel RGB exposure balancing, automatic persistent defect repair, calibration, and dust correction.
+- **Image formats** — monitor ICC display color management, wide-gamut 16-bit mixed-profile fusion, supported transparent &amp; opaque RGBA PNG stacks, RAW/HEIC, video files, and ICC profile preservation.
+- **Headless CLI** — batch folders and video files, darktable CLI export/re-import integration, reusable recipes, EXIF focus ordering, auto background, `--experimental` / `--legacy` tiers, and JSON output.
+- **Projects and recovery** — session files, resumable retouch projects, saved per-frame exclusion masks, undo/redo, and crash recovery.
 - **Languages** — twelve UI languages with automatic locale detection.
 - **Memory** — bounded frame/tile work, disk-backed intermediates and neural models loaded only when selected.
 
