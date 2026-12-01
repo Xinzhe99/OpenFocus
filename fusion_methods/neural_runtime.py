@@ -66,10 +66,12 @@ class RuntimeState:
     unadmitted: object = None
     neural_pool: object = None
     neural_pool_workers: int = 0
+    generation: int = 0
 
     def reset(self) -> None:
         """Atomically reset all mutable runtime state and retire active workers and pools."""
         with _LOCK:
+            self.generation += 1
             worker = self.worker
             self.worker = None
             idle = self.idle_v4_cuda
@@ -303,19 +305,30 @@ def prewarm_v4_cuda_worker(should_cancel) -> bool:
 
     if not _refresh_idle_v4_cuda(TILE_BLOCK_SIZE, prewarming=True):
         return False
-    if _STATE.idle_v4_cuda is not None:
-        return True
-    pack = _STATE.pack
+    with _LOCK:
+        if _STATE.idle_v4_cuda is not None:
+            return True
+        gen = _STATE.generation
+        pack = _STATE.pack
+    if not pack or not pack[1] or 'TORCH_CUDA' not in pack[0]:
+        return False
     try:
         worker = Worker(_worker_command_for_device(pack, 'TORCH_CUDA'), should_cancel)
     except (OSError, WorkerLost):
         _LOG.debug('Could not prewarm the StackMFF V4 CUDA worker', exc_info=True)
         return False
-    if 'TORCH_CUDA' in worker.backends:
-        _STATE.idle_v4_cuda = worker, pack
-        return True
-    worker.close()
-    return False
+    if 'TORCH_CUDA' not in worker.backends:
+        worker.close()
+        return False
+    published = False
+    with _LOCK:
+        if _STATE.generation == gen and _STATE.idle_v4_cuda is None and _STATE.pack == pack:
+            _STATE.idle_v4_cuda = worker, pack
+            published = True
+    if not published:
+        worker.close()
+        return False
+    return True
 
 
 @contextmanager
@@ -331,32 +344,58 @@ def reuse_v4_cuda_worker(should_cancel, block_size):
 
 def _checkout_v4_cuda_worker():
     with _LOCK:
-        idle, _STATE.idle_v4_cuda = _STATE.idle_v4_cuda, None
+        gen = _STATE.generation
+        idle = _STATE.idle_v4_cuda
     if idle is None:
         return
     worker, pack = idle
-    if worker.process.poll() is None:
-        _STATE.worker, _STATE.job_pack = worker, pack
-        _STATE.borrowed_v4_cuda = True
-    else:
-        worker.close()
+    alive = worker.process.poll() is None
+    stale_worker = None
+    with _LOCK:
+        if _STATE.generation != gen or _STATE.idle_v4_cuda is not idle:
+            return
+        _STATE.idle_v4_cuda = None
+        if alive and _STATE.worker is None:
+            _STATE.worker, _STATE.job_pack = worker, pack
+            _STATE.borrowed_v4_cuda = True
+        else:
+            stale_worker = worker
+    if stale_worker is not None:
+        stale_worker.close()
 
 
 def _park_v4_cuda_worker():
     from core.resource_policy import probe_memory
     from fusion_methods.inference_client import WorkerLost
 
+    with _LOCK:
+        gen = _STATE.generation
+        worker = _STATE.worker
+        cancel_fn = _STATE.v4_cuda_cancel
+        tile = _STATE.worker_cuda_tile
+        job_pack = _STATE.job_pack
+    if worker is None or cancel_fn is None or not tile or not _is_v4_checkpoint(tile[0]):
+        return
     try:
-        _STATE.worker.trim_cuda_cache(_STATE.v4_cuda_cancel)
+        worker.trim_cuda_cache(cancel_fn)
     except (OSError, WorkerLost):
         _LOG.debug('Could not retain the StackMFF V4 CUDA worker', exc_info=True)
-    else:
-        _, shape = _STATE.worker_cuda_tile
-        device_bytes = estimate_linear_device_bytes(*shape, 'TORCH_CUDA')
-        if not _v4_cuda_has_commit_headroom(probe_memory(), device_bytes):
+        return
+    _, shape = tile
+    device_bytes = estimate_linear_device_bytes(*shape, 'TORCH_CUDA')
+    if not _v4_cuda_has_commit_headroom(probe_memory(), device_bytes):
+        return
+    replaced_idle = None
+    with _LOCK:
+        if _STATE.generation != gen or _STATE.worker is not worker or _STATE.v4_cuda_cancel is None:
             return
-        _STATE.idle_v4_cuda = _STATE.worker, _STATE.job_pack
+        replaced_idle = _STATE.idle_v4_cuda
+        _STATE.idle_v4_cuda = worker, job_pack
         _STATE.worker = None
+        _STATE.worker_cuda_tile = None
+        _STATE.borrowed_v4_cuda = False
+    if replaced_idle is not None and replaced_idle[0] is not worker:
+        replaced_idle[0].close()
 
 
 @contextmanager
@@ -373,8 +412,7 @@ def inference_job(owned=True, *, on_cpu_fallback=None):
         if owned:
             _STATE.cpu_fallback_callback = None
             try:
-                if (completed and _STATE.v4_cuda_cancel is not None and _STATE.worker is not None
-                        and _STATE.worker_cuda_tile and _is_v4_checkpoint(_STATE.worker_cuda_tile[0])):
+                if completed:
                     _park_v4_cuda_worker()
             finally:
                 finish_inference_job()
@@ -792,7 +830,7 @@ def _lookup_session(key):
         cached = _STATE.sessions.get(key)
         if cached is not None:
             _STATE.sessions.move_to_end(key)
-        return cached
+        return cached, _STATE.generation
 
 
 def _session(path, shape, device, threads):
@@ -803,7 +841,7 @@ def _session(path, shape, device, threads):
     key = _session_key(path, shape, device, threads)
     adapter = key[5]
     profile = _profile()
-    cached = _lookup_session(key)
+    cached, gen = _lookup_session(key)
     if profile.enabled:
         profile.session_lookup(_describe_session(key), cached is not None)
     if cached is not None:
@@ -888,17 +926,20 @@ def _session(path, shape, device, threads):
         session = _CpuSession(session, run_options)
     extra_evicted = []
     with _LOCK:
-        while len(_STATE.sessions) >= 2 and key not in _STATE.sessions:
-            evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
-            evicted_traced = _STATE.traced.pop(evicted_key, None)
-            extra_evicted.append((evicted_key, evicted_sess, evicted_traced))
-        if raw_traced is not None:
-            old_traced = _STATE.traced.pop(key, None)
-            if old_traced is not None:
-                extra_evicted.append((key, None, old_traced))
-            _STATE.traced[key] = raw_traced
-        _STATE.sessions[key] = session
-        _STATE.sessions.move_to_end(key)
+        if _STATE.generation == gen:
+            while len(_STATE.sessions) >= 2 and key not in _STATE.sessions:
+                evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
+                evicted_traced = _STATE.traced.pop(evicted_key, None)
+                extra_evicted.append((evicted_key, evicted_sess, evicted_traced))
+            if raw_traced is not None:
+                old_traced = _STATE.traced.pop(key, None)
+                if old_traced is not None:
+                    extra_evicted.append((key, None, old_traced))
+                _STATE.traced[key] = raw_traced
+            _STATE.sessions[key] = session
+            _STATE.sessions.move_to_end(key)
+        elif raw_traced is not None:
+            extra_evicted.append((key, None, raw_traced))
     while extra_evicted:
         evicted_key, evicted_sess, evicted_traced = extra_evicted.pop(0)
         _finish_traced_session(evicted_key, evicted_traced)
@@ -1103,10 +1144,14 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
         raise FileNotFoundError(path)
     if _STATE.v4_cuda_cancel is not None and _STATE.idle_v4_cuda is not None and device == 'TORCH_CUDA' and _STATE.worker is None:
         _checkout_v4_cuda_worker()
-    worker = _STATE.worker
+    with _LOCK:
+        gen = _STATE.generation
+        worker = _STATE.worker
     if worker is not None and device == 'TENSORRT' and device not in worker.backends:
         finish_inference_job()
-        worker = _STATE.worker
+        with _LOCK:
+            gen = _STATE.generation
+            worker = _STATE.worker
     if worker is None:
         if device in VRAM_GATED_KINDS:
             # Leave physical/commit headroom for importing CUDA libraries.
@@ -1114,7 +1159,14 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
             require_memory(native_startup_bytes(device) + int(host_bytes), None, _STATE.job_ram_limit)
         command = _worker_command_for_device(job_pack, device)
         worker = Worker(command, should_cancel)
-        _STATE.worker = worker
+        published = False
+        with _LOCK:
+            if _STATE.generation == gen and _STATE.worker is None:
+                _STATE.worker = worker
+                published = True
+        if not published:
+            worker.close()
+            raise WorkerLost('Inference runtime was reset during worker startup')
         if shape is not None:
             refusal = _memory_refusal(path, shape, device, 1, reclaim=False)
             if refusal:
@@ -1134,10 +1186,12 @@ def _run_native(planes, path, device, should_cancel, profile):
             worker = _acquire_native_worker(path, device, planes.nbytes, planes.shape[1:], should_cancel, profile)
         with profile.stage('session.run'):
             result = worker.run(device, path, planes, pack_root() / 'engine-cache', should_cancel)
-        if device != 'TORCH_CUDA':
-            _STATE.worker_cuda_tile = None
-        elif not _worker_covers_cuda_tile(path, planes.shape[1:]):
-            _STATE.worker_cuda_tile = path, planes.shape[1:]
+        with _LOCK:
+            if _STATE.worker is worker:
+                if device != 'TORCH_CUDA':
+                    _STATE.worker_cuda_tile = None
+                elif not _worker_covers_cuda_tile(path, planes.shape[1:]):
+                    _STATE.worker_cuda_tile = path, planes.shape[1:]
         return result, device
     except FileNotFoundError:
         raise
