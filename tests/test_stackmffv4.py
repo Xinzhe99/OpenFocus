@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -436,6 +437,7 @@ def test_v4_torch_streaming_and_direct_fuse_parity():
         HalfScaleCrossPlane,
         StreamingCrossPlane,
         _choose_v4_cuda_strategy,
+        _pad_4d_to_align,
         load_checkpoint,
         smooth_probs_gpu,
     )
@@ -445,7 +447,7 @@ def test_v4_torch_streaming_and_direct_fuse_parity():
     assert _choose_v4_cuda_strategy(
         30, 1408, 1408, 1, int(7.5 * gib), total_bytes=8 * gib, extra_output_bytes=30 * 1408 * 1408 * 4,
     ) == (2, "e2_f4")
-    assert _choose_v4_cuda_strategy(29, 1104, 1608, 1, int(7.5 * gib), total_bytes=8 * gib) == (4, "e2_f4")
+    assert _choose_v4_cuda_strategy(29, 1104, 1608, 1, int(7.5 * gib), total_bytes=8 * gib) == (2, "e2_f4")
     assert _choose_v4_cuda_strategy(30, 1024, 1024, 1, int(7.5 * gib), total_bytes=8 * gib) == (4, "all")
 
     def _np_gaussian_smooth(probs_nhw: np.ndarray, sigma: float = 0.5) -> np.ndarray:
@@ -484,17 +486,28 @@ def test_v4_torch_streaming_and_direct_fuse_parity():
     torch.testing.assert_close(logits_e2, logits_none, rtol=1e-4, atol=2e-5)
     torch.testing.assert_close(logits_all, logits_none, rtol=1e-4, atol=2e-5)
 
-    probs_ref = logits_none.softmax(dim=1).numpy()[0]
+    x_pad64 = _pad_4d_to_align(x_cpu.squeeze(0).unsqueeze(1), 48, 64).squeeze(1).unsqueeze(0)
+    logits_pad64 = model.stream_logits(x_pad64, chunk_size=2, cache_features="none")[:, :, :48, :64]
+    probs_ref = logits_pad64.softmax(dim=1).numpy()[0]
     probs_ref_sm = _np_gaussian_smooth(probs_ref, sigma=0.5)
-    probs_gpu_sm = smooth_probs_gpu(logits_none.softmax(dim=1), sigma=0.5).numpy()[0]
+    probs_gpu_sm = smooth_probs_gpu(logits_pad64.softmax(dim=1), sigma=0.5).numpy()[0]
     np.testing.assert_allclose(probs_gpu_sm, probs_ref_sm, rtol=1e-4, atol=1e-4)
 
     frames_t = torch.from_numpy(frames_np)
-    # Soft sigma=0.5 (Path 3a) + want_focus
+    # Soft sigma=0.5 (Path 3a) + want_focus (uses reflect-64 padding parity)
     fused_a, focus_a = model.stream_fuse_v4(
         frames_t, mode="soft", sigma=0.5, bgr=True, want_focus=True,
         chunk_size=2, cache_features="all",
     )
+    # Must match pre-padded 64x64 stack cropped back to 48x64 closely.
+    pad_np = np.pad(frames_np, ((0, 0), (0, 16), (0, 0), (0, 0)), mode="reflect")
+    fused_p64, focus_p64 = model.stream_fuse_v4(
+        torch.from_numpy(pad_np), mode="soft", sigma=0.5, bgr=True, want_focus=True,
+        chunk_size=2, cache_features="all",
+    )
+    np.testing.assert_allclose(fused_a.numpy(), fused_p64[:48, :64].numpy(), rtol=1e-4, atol=0.05)
+    np.testing.assert_allclose(focus_a.numpy(), focus_p64[:48, :64].numpy(), rtol=1e-4, atol=0.02)
+
     ref_soft = np.einsum("nhw,nhwc->hwc", probs_ref_sm, frames_np.astype(np.float32))
     idx_arr = np.arange(len(frames_np), dtype=np.float32)[:, None, None]
     ref_focus = np.sum(probs_ref_sm * idx_arr, axis=0)
@@ -507,7 +520,7 @@ def test_v4_torch_streaming_and_direct_fuse_parity():
     ref_g = np.einsum("nhw,nhwc->hwc", probs_ref, gray_f32)
     np.testing.assert_allclose(fused_g.numpy(), ref_g, rtol=1e-3, atol=0.05)
 
-    # Hard mode + uint16 low-bit preservation
+    # Hard mode + uint16 low-bit preservation (use 64x64 and 32x48 shapes)
     u16_stack = np.stack(_synthetic_stack(n=3, h=32, w=48, dtype=np.uint16), axis=0)
     fused_u16, focus_u16 = model.stream_fuse_v4(
         torch.from_numpy(u16_stack), mode="hard", sigma=0.0, bgr=True, want_focus=True, chunk_size=2,
@@ -526,6 +539,15 @@ def test_v4_torch_streaming_and_direct_fuse_parity():
         assert torch.isfinite(f_cuda).all()
         assert float((f_cuda - fused_a).abs().mean()) < 0.25
         assert float((f_cuda - fused_a).abs().max()) < 2.5
+        # Verify 48x64 matches reflect-padded 64x64 under CUDA FP16 too.
+        f_cuda64, foc_cuda64 = m_fp16.stream_fuse_v4(
+            torch.from_numpy(pad_np), mode="soft", sigma=0.5, want_focus=True, chunk_size=2,
+        )
+        _, foc_cuda48 = m_fp16.stream_fuse_v4(
+            frames_t, mode="soft", sigma=0.5, want_focus=True, chunk_size=2,
+        )
+        assert float((f_cuda - f_cuda64[:48, :64]).abs().max()) < 0.05
+        assert float((foc_cuda48 - foc_cuda64[:48, :64]).abs().max()) < 0.01
         # Force Path 3b (O(1)-VRAM blurred streaming) by capping effective free VRAM below logits buffer size.
         orig_mem_info = torch.cuda.mem_get_info
         orig_mem_res = torch.cuda.memory_reserved
@@ -541,3 +563,46 @@ def test_v4_torch_streaming_and_direct_fuse_parity():
         assert torch.isfinite(f_3b).all()
         assert float((f_3b - f_cuda).abs().max()) < 0.05
         assert float((foc_3b - focus_a).abs().max()) < 0.15
+
+
+def test_v4_native_worker_error_and_resource_limit_keep_cuda_run_fallback(monkeypatch):
+    from types import SimpleNamespace
+    from core.resource_policy import ResourceLimitError
+    from fusion_methods import neural_runtime
+    from fusion_methods.inference_client import WorkerError
+    from fusion_methods.neural_common import attention_inference_bytes
+
+    assert attention_inference_bytes(
+        30, 1104, 1608, 3, "TORCH_CUDA", linear_layers=True
+    )[0] >= 1_218_560_000
+
+    frames = _synthetic_stack(n=3, h=64, w=64, dtype=np.uint8)
+    model_path = str(V4_PTH) if V4_PTH.is_file() else __file__
+    neural_runtime.start_inference_job()
+
+    class _FakeWorker:
+        ops = ("run", "fuse_v4")
+        backends = ("TORCH_CUDA",)
+        process = SimpleNamespace(pid=99999)
+
+        def fuse_v4(self, *_args, **_kwargs):
+            raise WorkerError("simulated fuse_v4 failure")
+
+    monkeypatch.setattr(neural_runtime, "can_use_v4_gpu_direct", lambda *_a: True)
+    monkeypatch.setattr(neural_runtime, "_memory_refusal", lambda *_a, **_kw: None)
+    monkeypatch.setattr(neural_runtime, "_acquire_native_worker", lambda *_a, **_kw: _FakeWorker())
+
+    try:
+        assert neural_runtime.fuse_v4_native(frames, model_path, "TORCH_CUDA", "soft", 0.5, None) is None
+        key = (os.path.abspath(model_path), (3, 64, 64), "TORCH_CUDA")
+        assert key in neural_runtime._FAILED_V4_FUSE_SHAPES
+        assert key not in neural_runtime._FAILED_SHAPES
+
+        def _raise_limit(*_args, **_kwargs):
+            raise ResourceLimitError("mapped allocation denied")
+
+        neural_runtime.start_inference_job()
+        monkeypatch.setattr(neural_runtime, "_acquire_native_worker", _raise_limit)
+        assert neural_runtime.fuse_v4_native(frames, model_path, "TORCH_CUDA", "soft", 0.5, None) is None
+    finally:
+        neural_runtime.start_inference_job()

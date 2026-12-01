@@ -493,7 +493,7 @@ def normalized_frames(frames, should_cancel=None):
 
 
 def attention_inference_bytes(frames, height, width, channels, device, result_count=1,
-                              *, linear_layers=False):
+                              *, linear_layers=False, itemsize=4):
     """Host working set and new VRAM requirement for a whole inference."""
     from fusion_methods.neural_runtime import (UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS,
                                                estimate_inference_bytes, estimate_linear_device_bytes,
@@ -502,7 +502,9 @@ def attention_inference_bytes(frames, height, width, channels, device, result_co
     wp = width + (-width) % ATTENTION_PAD_ALIGN
     inference = estimate_inference_bytes(frames, height, width, device, linear_layers=linear_layers)
     if linear_layers and device == 'TORCH_CUDA':
-        host = (frames * hp * wp * max(4, channels * 2)
+        in_bytes = frames * hp * wp * max(4, channels * max(1, int(itemsize)))
+        out_maps = height * width * (channels + 1) * 4
+        host = (in_bytes + out_maps
                 + result_count * height * width * channels * 4
                 + native_startup_bytes(device))
     else:
@@ -543,9 +545,12 @@ def plan_attention_inference(algorithm, frames, model_path, device,
     snapshot = probe_resources()
     requested = device
     linear_layers = (algorithm == 'stackmffv4')
+    dtype_count = len({np.dtype(frame.dtype) for frame in frames})
+    eff_itemsize = 4 if dtype_count > 1 else itemsize
     for device in candidate_devices(requested):
         host, _ = attention_inference_bytes(n, h, w, c, device, result_count,
-                                            linear_layers=linear_layers)
+                                            linear_layers=linear_layers,
+                                            itemsize=eff_itemsize)
         required_ram = host + fixed_bytes
         workload = Workload(algorithm=algorithm, frames=n, height=h, width=w,
                             channels=c, itemsize=itemsize, parallel_layer='native',

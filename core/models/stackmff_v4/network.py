@@ -307,6 +307,7 @@ class StreamingCrossPlane(nn.Module):
 
 _V4_CUDA_SAFETY_RESERVE = 1536 << 20
 _V4_MAX_ALL_CACHE_BYTES = 2800 << 20
+_V4_PAD_ALIGN = 64
 _U16_TO_255_SCALE = 255.0 / 65535.0
 
 
@@ -323,10 +324,12 @@ def _blur_2d_separable(x: torch.Tensor, r: int, k: torch.Tensor) -> torch.Tensor
     kx = k.view(1, 1, 1, -1).expand(n, 1, 1, -1)
     ky = k.view(1, 1, -1, 1).expand(n, 1, -1, 1)
     q = F.conv2d(F.pad(x, (r, r, 0, 0), mode='replicate'), kx, groups=n)
-    return F.conv2d(F.pad(q, (0, 0, r, r), mode='replicate'), ky, groups=n)
+    qp = F.pad(q, (0, 0, r, r), mode='replicate')
+    del q
+    return F.conv2d(qp, ky, groups=n)
 
 
-def smooth_probs_gpu(probs: torch.Tensor, sigma: float = 0.5, chunk_layers: int = 16) -> torch.Tensor:
+def smooth_probs_gpu(probs: torch.Tensor, sigma: float = 0.5, chunk_layers: int = 2) -> torch.Tensor:
     """Chunked separable Gaussian smoothing over [B, N, H, W] probabilities, normalized across N."""
     if sigma <= 0:
         return probs
@@ -354,8 +357,8 @@ def _choose_v4_cuda_strategy(num_layers: int, height: int, width: int, num_round
     vram_cap = free_bytes - _V4_CUDA_SAFETY_RESERVE
     if total_bytes is not None and total_bytes > 0:
         vram_cap = min(vram_cap, int(total_bytes * 0.58))
-    hp = height + (-height) % 16
-    wp = width + (-width) % 16
+    hp = height + (-height) % _V4_PAD_ALIGN
+    wp = width + (-width) % _V4_PAD_ALIGN
     pixels = hp * wp
     if pixels > 1_850_000:
         chunk_size = 2
@@ -378,10 +381,10 @@ def _choose_v4_cuda_strategy(num_layers: int, height: int, width: int, num_round
     return chunk_size, 'none'
 
 
-def _pad_4d_to_16(x_4d: torch.Tensor, H: int, W: int) -> torch.Tensor:
-    """Pad [b, C, H, W] to multiples of 16 using reflect/replicate edge semantics."""
-    ph = (-H) % 16
-    pw = (-W) % 16
+def _pad_4d_to_align(x_4d: torch.Tensor, H: int, W: int, align: int = _V4_PAD_ALIGN) -> torch.Tensor:
+    """Pad [b, C, H, W] to multiples of *align* using reflect/replicate edge semantics."""
+    ph = (-H) % align
+    pw = (-W) % align
     if not ph and not pw:
         return x_4d
     mode = 'reflect' if (ph < H and pw < W) else 'replicate'
@@ -403,7 +406,7 @@ def _gpu_luma_and_pixels(chunk_cpu: torch.Tensor, device: torch.device, luma_dty
         gray = (0.114 * raw[..., 0] + 0.587 * raw[..., 1] + 0.299 * raw[..., 2]) / scale
     else:
         gray = (0.299 * raw[..., 0] + 0.587 * raw[..., 1] + 0.114 * raw[..., 2]) / scale
-    luma_pad = _pad_4d_to_16(gray.unsqueeze(1), H, W).squeeze(1).to(dtype=luma_dtype).unsqueeze(0)
+    luma_pad = _pad_4d_to_align(gray.unsqueeze(1), H, W).squeeze(1).to(dtype=luma_dtype).unsqueeze(0)
     if not need_pixels:
         return luma_pad, None
     if chunk_cpu.dtype == torch.uint16:
@@ -759,8 +762,8 @@ class StreamFocusNet(nn.Module):
         param = self.enc1[0].weight
         device = param.device
         dtype = param.dtype
-        hp = H + (-H) % 16
-        wp = W + (-W) % 16
+        hp = H + (-H) % _V4_PAD_ALIGN
+        wp = W + (-W) % _V4_PAD_ALIGN
 
         free_bytes = total_bytes = None
         if device.type == 'cuda':
@@ -782,7 +785,7 @@ class StreamFocusNet(nn.Module):
         logits_gpu_bytes = N * H * W * 4
         keep_logits_gpu = (
             use_soft_sigma
-            and (vram_cap is None or int(logits_gpu_bytes * 1.15) + hp * wp * (2 * 210 + 480) + (384 << 20) <= vram_cap)
+            and (vram_cap is None or int(logits_gpu_bytes * 1.25) + hp * wp * (2 * 210 + 480) + (384 << 20) <= vram_cap)
         )
         if chunk_size is None or cache_features is None:
             auto_c, auto_cache = _choose_v4_cuda_strategy(
@@ -877,8 +880,14 @@ class StreamFocusNet(nn.Module):
             lo_gpu, hi_gpu = torch.aminmax(logits_gpu)
             if not (math.isfinite(float(lo_gpu.item())) and math.isfinite(float(hi_gpu.item()))):
                 raise ValueError('GPU inference returned non-finite logits')
-            probs = logits_gpu.softmax(dim=1)
-            del logits_gpu
+            peak = logits_gpu.amax(dim=1, keepdim=True)
+            logits_gpu.sub_(peak)
+            del peak
+            logits_gpu.exp_()
+            denom = logits_gpu.sum(dim=1, keepdim=True).clamp_min_(1e-12)
+            logits_gpu.div_(denom)
+            del denom
+            probs = logits_gpu
             smooth_probs_gpu(probs, sigma=sigma)
             p0 = probs[0]
             fused = torch.zeros((H, W, C), device=device, dtype=torch.float32)

@@ -46,6 +46,7 @@ _JOB_RAM_LIMIT = _JOB_VRAM_LIMIT = None
 _JOB_RETRY_BLOCK = None
 _WORKER_FAILURE = None
 _FAILED_SHAPES = {}
+_FAILED_V4_FUSE_SHAPES = {}
 _FALLBACK_REASONS = []
 _JOB_DEVICES = []
 _DEVICE = None
@@ -313,6 +314,7 @@ def start_inference_job():
     _JOB_RAM_LIMIT = _JOB_VRAM_LIMIT = None
     _JOB_RETRY_BLOCK = None
     _FAILED_SHAPES.clear()
+    _FAILED_V4_FUSE_SHAPES.clear()
     _FALLBACK_REASONS.clear()
     _JOB_DEVICES.clear()
     _ACTUAL_DEVICE = _JOB_ACCELERATOR = _ACTUAL_CHECKPOINT = None
@@ -1600,9 +1602,10 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
     global _WORKER_FAILURE
     from core.inference_pack import pack_root
     from core.registration import RegistrationCancelled
+    from core.resource_policy import ResourceLimitError
     from core.source_frames import resolve_frame
     from fusion_methods.inference_client import WorkerError, WorkerLost
-    from fusion_methods.neural_common import cancel
+    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, cancel
 
     cancel(should_cancel)
     if not can_use_v4_gpu_direct(model_path, device):
@@ -1613,10 +1616,10 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
     c = frames[0].shape[2] if frames[0].ndim == 3 else 1
     if c not in (1, 3):
         return None
-    hp = h + (-h) % 16
-    wp = w + (-w) % 16
+    hp = h + (-h) % ATTENTION_PAD_ALIGN
+    wp = w + (-w) % ATTENTION_PAD_ALIGN
     shape_p = (n, hp, wp)
-    if (model, shape_p, device) in _FAILED_SHAPES:
+    if (model, shape_p, device) in _FAILED_V4_FUSE_SHAPES or (model, shape_p, device) in _FAILED_SHAPES:
         return None
     dtypes = {np.dtype(f.dtype) for f in frames}
     if dtypes == {np.dtype(np.uint8)}:
@@ -1682,9 +1685,13 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
         _WORKER_FAILURE = str(exc)
         finish_inference_job()
         return None
+    except ResourceLimitError as exc:
+        _record_fallback(device, shape_p, str(exc))
+        _FAILED_V4_FUSE_SHAPES[(model, shape_p, device)] = str(exc)
+        return None
     except WorkerError as exc:
         _record_fallback(device, shape_p, str(exc))
-        _FAILED_SHAPES[(model, shape_p, device)] = str(exc)
+        _FAILED_V4_FUSE_SHAPES[(model, shape_p, device)] = str(exc)
         return None
 
     _record_v4_direct_success(model, shape_p, device, threads, profile)
