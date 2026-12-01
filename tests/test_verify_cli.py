@@ -55,8 +55,35 @@ def test_verify_arch_json_passes_and_cleans_run_dir():
     assert payload["exit_code"] == 0
     assert payload["run_dir"] == ""
     assert [s["name"] for s in payload["steps"]] == [
-        "git_whitespace", "ruff", "arch", "arch_ratchet", "manuals", "static_pytest",
+        "git_whitespace", "ruff", "mypy", "arch", "arch_ratchet", "manuals", "static_pytest",
     ]
+
+
+def test_verify_arch_runs_mypy_and_catches_type_error(tmp_path):
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "OpenFocus Test"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@openfocus.invalid"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "core").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "core" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "core" / "typed.py").write_text(
+        'def add(x: int) -> int:\n    return "bad"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.mypy]\npython_version = "3.10"\nfiles = ["core/typed.py"]\ncheck_untyped_defs = true\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    summary = verify.run_profile("arch", root=tmp_path, base="HEAD")
+    assert summary["status"] == "fail"
+    assert summary["exit_code"] == 1
+    assert summary["steps"][-1]["name"] == "mypy"
+    assert summary["steps"][-1]["exit_code"] == 1
+    assert summary["run_dir"] and Path(summary["run_dir"]).is_dir()
+    log_text = Path(summary["steps"][-1]["log_path"]).read_text(encoding="utf-8")
+    assert "error:" in log_text
 
 
 def test_run_step_handles_missing_executable(tmp_path):

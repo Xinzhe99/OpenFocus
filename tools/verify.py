@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import TypedDict
 import uuid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +65,24 @@ _GUI_SMOKE_TESTS = (
 )
 
 
+class StepSummaryDict(TypedDict):
+    name: str
+    exit_code: int
+    elapsed_s: float
+    log_path: str
+    tail: str
+
+
+class ProfileSummaryDict(TypedDict):
+    profile: str
+    status: str
+    exit_code: int
+    elapsed_s: float
+    run_dir: str
+    steps: list[StepSummaryDict]
+    artifacts: list[str]
+
+
 @dataclass
 class StepResult:
     name: str
@@ -73,7 +92,7 @@ class StepResult:
     log_path: str
     tail: str
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self) -> StepSummaryDict:
         return {
             "name": self.name,
             "exit_code": self.exit_code,
@@ -259,6 +278,27 @@ def _ruff_cmd(python_exe: str) -> list[str]:
     return [python_exe, "-m", "ruff", "check", "."]
 
 
+def _mypy_cmd(python_exe: str, config_path: Path, cache_dir: Path) -> list[str]:
+    base_args = ["--config-file", str(config_path), "--cache-dir", str(cache_dir)]
+    sibling = Path(python_exe).with_name("mypy.exe" if os.name == "nt" else "mypy")
+    if sibling.is_file():
+        return [str(sibling), *base_args]
+    which_mypy = shutil.which("mypy")
+    if which_mypy:
+        return [which_mypy, *base_args]
+    return [python_exe, "-m", "mypy", *base_args]
+
+
+def _has_mypy_config(root: Path) -> Path | None:
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return None
+    for line in pyproject.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip() == "[tool.mypy]":
+            return pyproject
+    return None
+
+
 def _extract_base_baseline(root: Path, base_sha: str, run_dir: Path) -> tuple[Path | None, str | None]:
     try:
         exists_proc = subprocess.run(
@@ -327,6 +367,9 @@ def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -
         ("git_whitespace", ["git", "-c", "core.whitespace=trailing-space,space-before-tab,cr-at-eol", "diff", "--check", base_sha, "--"]),
         ("ruff", _ruff_cmd(py)),
     ]
+    mypy_cfg = _has_mypy_config(root)
+    if mypy_cfg is not None:
+        steps_spec.append(("mypy", _mypy_cmd(py, mypy_cfg, run_dir / "mypy_cache")))
     if base_baseline is not None:
         steps_spec.append(("arch", [py, str(arch_script), "--root", str(root), "--baseline", str(base_baseline)]))
         steps_spec.append(("arch_ratchet", [py, str(arch_script), "--root", str(root), "--check-baseline-ratchet", str(base_baseline)]))
@@ -416,7 +459,7 @@ def run_profile(
     screenshots: bool = False,
     themes: list[str] | None = None,
     keep_artifacts: bool = False,
-) -> dict[str, object]:
+) -> ProfileSummaryDict:
     root = root.resolve()
     run_dir = create_run_dir(root, profile)
     # Keep TEMP/TMP/TMPDIR outside the repository install root so tests creating fake

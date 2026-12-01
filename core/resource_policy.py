@@ -22,7 +22,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -574,7 +574,7 @@ _ADMISSION_BYTE_FIELDS = frozenset((
 def _memory_rejection_details(required_bytes, snapshot, ceiling):
     # Diagnostics must never affect the admission decision.
     try:
-        details = {'resource_status': 'insufficient' if snapshot.ram_known else 'unknown'}
+        details: dict[str, Any] = {'resource_status': 'insufficient' if snapshot.ram_known else 'unknown'}
         values = {'required_bytes': required_bytes}
         if snapshot.available_ram > 0:
             values['available_ram_bytes'] = snapshot.available_ram
