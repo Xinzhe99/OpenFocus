@@ -1882,6 +1882,8 @@ class MultiFocusFusion:
         overlap = _effective_tile_overlap(overlap, block_size)
         if descriptor.tile_runner and focus_callback is not None:
             kwargs['focus_callback'] = focus_callback
+        if descriptor.tile_runner and live_preview is not None:
+            kwargs['live_preview'] = live_preview
         if descriptor.tile_runner in _NEURAL_TILE_RUNNERS:
             return resolve_runner(descriptor.tile_runner)(
                 self, imgs, img_dir, h, w, channels,
@@ -2217,8 +2219,8 @@ class MultiFocusFusion:
                 if patch.shape != (th, tw):
                     patch = cv2.resize(patch, (tw, th), interpolation=cv2.INTER_NEAREST)
                 tile_preview_canvas[py0:py1, px0:px1] = patch
-                live_preview.show_positions(
-                    tile_preview_canvas, completed_tiles, total_tiles, 255, sampled=True,
+                live_preview.show_tiles(
+                    tile_preview_canvas, completed_tiles + 1, total_tiles, sampled=True,
                 )
             if (native_tile is not None and acc.dtype == np.float32
                     and weight.dtype == np.float32 and weight2d.dtype == np.float32

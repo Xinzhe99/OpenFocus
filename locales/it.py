@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Fusione…",
     "render_live_preview": "Piani di fuoco · {done}/{total} fotogrammi",
     "render_live_blend": "Fusione dei piani · {done}/{total} fotogrammi",
+    "render_live_tiles": "Piani di fuoco · {done}/{total} tasselli",
     "render_stage_finalize": "Finalizzazione del risultato…",
     "render_stage_publish": "Visualizzazione del risultato…",
     "load_render_busy": "Attendi la fine del rendering o annullalo prima di importare un altro stack.",

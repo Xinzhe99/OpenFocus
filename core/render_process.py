@@ -175,8 +175,9 @@ class _LivePreviewMailbox:
         if not self._lock.acquire(False):
             return
         try:
+            mode = int(blending)
             memoryview(self._pixels).cast('B')[:width * height] = memoryview(gray).cast('B')
-            self._metadata[:] = (width, height, done, total, blending)
+            self._metadata[:] = (width, height, done, total, mode)
         finally:
             self._lock.release()
 
@@ -184,13 +185,13 @@ class _LivePreviewMailbox:
         if not self._lock.acquire(False):
             return None
         try:
-            width, height, done, total, blending = self._metadata[:]
-            position = (blending, done)
+            width, height, done, total, mode = self._metadata[:]
+            position = (mode, done)
             if position <= self._last_read:
                 return None
             gray = bytes(memoryview(self._pixels)[:width * height])
             self._last_read = position
-            return gray, width, height, done, total, bool(blending)
+            return gray, width, height, done, total, (mode if mode >= 2 else bool(mode))
         finally:
             self._lock.release()
 

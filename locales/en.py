@@ -849,6 +849,7 @@ EN = {
     "render_stage_fuse": "Fusing…",
     "render_live_preview": "Focus layers · {done}/{total} frames",
     "render_live_blend": "Blending layers · {done}/{total} frames",
+    "render_live_tiles": "Focus layers · {done}/{total} tiles",
     "render_stage_finalize": "Finalizing result…",
     "render_stage_publish": "Publishing result…",
     "load_render_busy": "Finish or cancel the render before importing another stack.",

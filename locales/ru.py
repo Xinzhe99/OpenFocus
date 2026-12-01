@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Объединение…",
     "render_live_preview": "Плоскости фокуса · {done}/{total} кадров",
     "render_live_blend": "Смешивание слоёв · {done}/{total} кадров",
+    "render_live_tiles": "Плоскости фокуса · {done}/{total} тайлов",
     "render_stage_finalize": "Завершение обработки результата…",
     "render_stage_publish": "Отображение результата…",
     "load_render_busy": "Дождитесь окончания обработки или отмените её, прежде чем импортировать новый стек.",

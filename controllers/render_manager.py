@@ -11,6 +11,7 @@ from utils import show_message_box, show_warning_box
 from utils.image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
+from core.fusion_live_preview import PREVIEW_MODE_TILES
 from core.multi_focus_fusion import is_ai_fusion_available
 from core.render_context import RegistrationDetails, build_render_context
 from utils.validators import intersect_roi
@@ -2323,18 +2324,19 @@ class RenderManager:
             page = window.live_preview_page
             page.show_frame(*frame)
             window.view_stack.setCurrentWidget(page)
-            # Fusion order follows the included, possibly reversed subset.
-            rows = context['live_source_rows']
-            index = frame[3] - 1
-            # Do not replace the pane's source during a held loupe or drag.
-            if (not self._live_preview_user_selected and 0 <= index < len(rows)
-                    and not QApplication.mouseButtons()):
-                row = rows[index]
-                item = source_list.item(row)
-                if item is not None and row != current_row:
-                    self._live_preview_row = row
-                    source_list.setCurrentRow(row)
-                    source_list.scrollToItem(item)
+            if frame[5] != PREVIEW_MODE_TILES:
+                # Fusion order follows the included, possibly reversed subset.
+                rows = context['live_source_rows']
+                index = frame[3] - 1
+                # Do not replace the pane's source during a held loupe or drag.
+                if (not self._live_preview_user_selected and 0 <= index < len(rows)
+                        and not QApplication.mouseButtons()):
+                    row = rows[index]
+                    item = source_list.item(row)
+                    if item is not None and row != current_row:
+                        self._live_preview_row = row
+                        source_list.setCurrentRow(row)
+                        source_list.scrollToItem(item)
 
     def inspect_previous_output(self, *_args):
         # History stays usable while preparing frames or aligning. Once the

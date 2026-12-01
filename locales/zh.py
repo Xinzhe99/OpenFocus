@@ -844,6 +844,7 @@ ZH = {
     "render_stage_fuse": "正在融合…",
     "render_live_preview": "正在分析焦层 · {done}/{total} 张",
     "render_live_blend": "正在混合焦层 · {done}/{total} 张",
+    "render_live_tiles": "正在分析焦层 · {done}/{total} 块",
     "render_stage_finalize": "正在生成结果…",
     "render_stage_publish": "正在显示结果…",
     "load_render_busy": "请等待渲染完成或取消渲染后再导入图像栈。",

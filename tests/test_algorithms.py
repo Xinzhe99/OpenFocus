@@ -508,6 +508,7 @@ def test_supports_live_preview_descriptor_forwards_callback_to_custom_runner(ext
 
 
 def test_supports_live_preview_forwards_and_assembles_tiled_snapshots(extension, monkeypatch):
+    from core.fusion_live_preview import PREVIEW_MODE_TILES
     from core.workers import RenderWorker
 
     received_callbacks = []
@@ -556,3 +557,60 @@ def test_supports_live_preview_forwards_and_assembles_tiled_snapshots(extension,
     assert all(cb is not None for cb in received_callbacks)
     assert len(snapshots) >= 1
     assert snapshots[0][0] == (64, 96)
+    assert snapshots[0][2] == 6
+    assert snapshots[0][3] == PREVIEW_MODE_TILES
+
+
+def test_supports_live_preview_forwards_callback_to_custom_tile_runner(extension, monkeypatch):
+    from core.workers import RenderWorker
+
+    received_callbacks = []
+
+    def _tile_runner(fusion, imgs, img_dir, tile_coords, h, w, channels, block_size, overlap,
+                     live_preview=None, **runtime):
+        received_callbacks.append((live_preview, len(tile_coords)))
+        if live_preview is not None:
+            live_preview.show_positions(
+                np.zeros((h, w), dtype=np.float32),
+                index=0,
+                total=len(imgs),
+                maximum=max(1, len(imgs) - 1),
+            )
+        return imgs[0].copy()
+
+    module = types.ModuleType('openfocus_test_custom_tile_runner')
+    module.render_tiles = _tile_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    algorithms.register_fusion(replace(
+        extension,
+        id='qa_custom_tile_runner_ext',
+        tile_runner='openfocus_test_custom_tile_runner:render_tiles',
+        supports_live_preview=True,
+        manual_tiling_supported=True,
+        external_tiling_supported=True,
+        external_tiling_default=True,
+    ))
+
+    snapshots = []
+    frames = [np.full((64, 96, 3), val, np.uint8) for val in (40, 120)]
+    worker = RenderWorker(
+        frames,
+        aligned_images=frames,
+        is_images_aligned=True,
+        algorithm='qa_custom_tile_runner_ext',
+        alignment='none',
+        tile_enabled=True,
+        tile_threshold=16,
+        tile_block_size=32,
+        tile_overlap=0,
+        use_gpu=False,
+        thread_count=1,
+    )
+    worker.live_preview_sink = lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending))
+    worker._run_fusion(list(frames))
+
+    assert len(received_callbacks) == 1
+    assert received_callbacks[0][0] is not None
+    assert received_callbacks[0][1] == 6
+    assert len(snapshots) == 1

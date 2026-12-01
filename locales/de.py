@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Fusion…",
     "render_live_preview": "Fokusebenen · {done}/{total} Bilder",
     "render_live_blend": "Ebenen werden gemischt · {done}/{total} Bilder",
+    "render_live_tiles": "Fokusebenen · {done}/{total} Kacheln",
     "render_stage_finalize": "Ergebnis wird fertiggestellt…",
     "render_stage_publish": "Ergebnis wird angezeigt…",
     "load_render_busy": "Vor dem Import eines neuen Stapels den Rendervorgang beenden oder abbrechen.",

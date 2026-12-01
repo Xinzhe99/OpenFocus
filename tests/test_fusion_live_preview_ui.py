@@ -239,3 +239,38 @@ def test_switching_to_wipe_dismisses_live_preview(live_view):
     assert panel.live_preview_page._image.isNull()
     manager._poll_live_preview()
     assert panel.view_stack.currentIndex() == 1
+
+
+def test_tiled_live_preview_mailbox_shows_tile_count_and_preserves_source_row(live_view, monkeypatch):
+    from core import fusion_live_preview
+    from core.render_process import _LivePreviewMailbox
+    from locales import trans
+
+    manager, panel, _ = live_view
+    window = manager.window
+    window.raw_images.append(window.raw_images[0].copy())
+    window.image_filenames.append('f2.png')
+    window.file_list.addItem('f2.png')
+    window.file_list.setCurrentRow(2)
+
+    clock = iter(range(1, 20))
+    monkeypatch.setattr(fusion_live_preview, 'monotonic', lambda: next(clock))
+
+    mailbox = _LivePreviewMailbox.create(multiprocessing.get_context('spawn'))
+    preview = fusion_live_preview.LiveFusionPreview(mailbox.publish)
+    assert manager.start_render() == 'started'
+    manager.worker.take_live_preview = mailbox.take
+
+    tile_gray = np.full((64, 96), 90, dtype=np.uint8)
+    preview.show_tiles(tile_gray, 1, 6, sampled=True)
+    manager._poll_live_preview()
+    assert panel.view_stack.currentWidget() is panel.live_preview_page
+    expected_1 = trans.t('render_live_tiles').format(done=1, total=6)
+    assert panel.live_preview_page.status.text() == expected_1
+    assert expected_1 != trans.t('render_live_preview').format(done=1, total=6)
+    assert window.file_list.currentRow() == 2
+
+    preview.show_tiles(tile_gray, 6, 6, sampled=True)
+    manager._poll_live_preview()
+    assert panel.live_preview_page.status.text() == trans.t('render_live_tiles').format(done=6, total=6)
+    assert window.file_list.currentRow() == 2

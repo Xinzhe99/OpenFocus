@@ -9,6 +9,9 @@ from utils.logging_setup import get_logger
 
 LIVE_PREVIEW_EDGE = 512
 _MIN_EMIT_INTERVAL = 0.25
+PREVIEW_MODE_FRAMES = 0
+PREVIEW_MODE_BLEND = 1
+PREVIEW_MODE_TILES = 2
 _LOG = get_logger(__name__)
 
 
@@ -43,6 +46,7 @@ class LiveFusionPreview:
         self._layers = None
         self._seen = -1
         self._blend_seen = -1
+        self._tile_seen = 0
         self._next_emit = -float('inf')
 
     def ready(self):
@@ -103,6 +107,20 @@ class LiveFusionPreview:
             np.rint(gray, out=gray)
             self._blend_seen = index
             self._publish(gray.astype(np.uint8), index, total, blending=True)
+        except MemoryError:
+            self.unavailable()
+
+    def show_tiles(self, gray, done, total, *, sampled=False):
+        """Publish a tiled assembly snapshot with tile progress instead of frame progress."""
+        if not self.ready() or done <= self._tile_seen:
+            return
+        try:
+            tile_map = gray if sampled else _sample(gray)
+            arr = np.asarray(tile_map)
+            if arr.dtype != np.uint8:
+                arr = np.clip(arr, 0, 255).astype(np.uint8)
+            self._tile_seen = done
+            self._publish(arr, done - 1, total, blending=PREVIEW_MODE_TILES)
         except MemoryError:
             self.unavailable()
 

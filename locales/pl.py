@@ -816,6 +816,7 @@ PACK = {
     "render_stage_fuse": "Fuzja…",
     "render_live_preview": "Płaszczyzny ostrości · {done}/{total} klatek",
     "render_live_blend": "Łączenie płaszczyzn · {done}/{total} klatek",
+    "render_live_tiles": "Płaszczyzny ostrości · {done}/{total} kafelków",
     "render_stage_finalize": "Finalizowanie wyniku…",
     "render_stage_publish": "Wyświetlanie wyniku…",
     "load_render_busy": "Zakończ lub anuluj renderowanie przed zaimportowaniem kolejnego stosu.",
