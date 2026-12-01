@@ -18,6 +18,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Mapping, Sequence
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QEventLoop, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
@@ -341,31 +342,46 @@ def _pixmap_from_any(source: Any, *, size: QSize | None = None) -> QPixmap:
     return QPixmap.fromImage(img) if not img.isNull() else QPixmap()
 
 
-def _wait_for_idle_signal(is_idle: Callable[[], bool], idle_signal, timeout: float = 5.0) -> bool:
-    """Wait via a local QEventLoop until an async helper reports idle."""
-    if is_idle() or QApplication.instance() is None:
+def _wait_for_idle_signal(
+    sender: QObject,
+    is_idle: Callable[[], bool],
+    idle_signal,
+    timeout: float = 5.0,
+) -> bool:
+    """Wait via a single QEventLoop until an async helper reports idle."""
+    if sip.isdeleted(sender) or is_idle():
         return is_idle()
-    deadline = time.monotonic() + timeout
-    while not is_idle():
-        remaining_ms = int((deadline - time.monotonic()) * 1000)
-        if remaining_ms <= 0:
-            break
-        loop = QEventLoop()
-        timer = QTimer(loop)
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-        idle_signal.connect(loop.quit)
-        try:
-            if is_idle():
-                break
+    app = QApplication.instance()
+    if app is None:
+        return is_idle()
+    remaining_ms = int(timeout * 1000)
+    if remaining_ms <= 0:
+        return is_idle()
+
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def _check_done() -> None:
+        if sip.isdeleted(sender) or is_idle():
+            loop.quit()
+
+    idle_conn = idle_signal.connect(_check_done)
+    destroyed_conn = sender.destroyed.connect(loop.quit)
+    quit_conn = app.aboutToQuit.connect(loop.quit)
+    try:
+        if not sip.isdeleted(sender) and not is_idle():
             timer.start(max(1, remaining_ms))
             loop.exec()
-        finally:
-            timer.stop()
-            try:
-                idle_signal.disconnect(loop.quit)
-            except TypeError:
-                pass
+    finally:
+        timer.stop()
+        if idle_conn:
+            QObject.disconnect(idle_conn)
+        if destroyed_conn:
+            QObject.disconnect(destroyed_conn)
+        if quit_conn:
+            QObject.disconnect(quit_conn)
     return is_idle()
 
 
@@ -399,7 +415,7 @@ class _DialogTaskRunner(QObject):
             return self._inflight == 0 and not self._callbacks
 
     def _notify_if_idle(self) -> None:
-        if self._is_idle():
+        if not sip.isdeleted(self) and self._is_idle():
             try:
                 self._idle.emit()
             except RuntimeError:
@@ -424,7 +440,7 @@ class _DialogTaskRunner(QObject):
 
     def wait_for_idle(self, timeout: float = 5.0) -> bool:
         """Wait via a local QEventLoop until all queued jobs settle."""
-        return _wait_for_idle_signal(self._is_idle, self._idle, timeout)
+        return _wait_for_idle_signal(self, self._is_idle, self._idle, timeout)
 
     def submit(
         self,
@@ -558,7 +574,7 @@ class _BoundedMediaLoader(QObject):
             return self._inflight == 0 and not self._pending
 
     def _notify_if_idle(self) -> None:
-        if self._is_idle():
+        if not sip.isdeleted(self) and self._is_idle():
             try:
                 self._idle.emit()
             except RuntimeError:
@@ -573,7 +589,7 @@ class _BoundedMediaLoader(QObject):
         self._notify_if_idle()
 
     def wait_for_idle(self, timeout: float = 5.0) -> bool:
-        return _wait_for_idle_signal(self._is_idle, self._idle, timeout)
+        return _wait_for_idle_signal(self, self._is_idle, self._idle, timeout)
 
     def _cache_get(self, key: tuple[str, int, int]) -> QImage | None:
         with self._lock:
