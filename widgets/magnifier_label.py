@@ -81,6 +81,7 @@ class MagnifierLabel(QLabel):
         self._last_mouse_pos = QPointF()
         self._right_press_pos: Optional[QPointF] = None
         self._right_drag_moved = False
+        self._right_drag_pan_enabled = True
         self._suppress_mouse_context_menu = False
         self.setToolTip(trans.t("magnifier_hint"))
         trans.languageChanged.connect(self._update_magnifier_hint)
@@ -168,6 +169,20 @@ class MagnifierLabel(QLabel):
         if had_rect:
             self.alignRoiCleared.emit()
         self.update()
+
+    @property
+    def right_drag_pan_enabled(self) -> bool:
+        """Whether dragging with the right mouse button pans the canvas."""
+        return self._right_drag_pan_enabled
+
+    @right_drag_pan_enabled.setter
+    def right_drag_pan_enabled(self, enabled: bool) -> None:
+        self._right_drag_pan_enabled = bool(enabled)
+        if not self._right_drag_pan_enabled and self._pan_button == Qt.MouseButton.RightButton:
+            self._right_press_pos = None
+            self._right_drag_moved = False
+            self._reset_interaction()
+            self._update_cursor()
 
     @property
     def roi_mode(self):
@@ -896,7 +911,11 @@ class MagnifierLabel(QLabel):
                     event.accept()
                     return
             
-            if self._base_pixmap is not None and not self._base_pixmap.isNull():
+            if (
+                self._right_drag_pan_enabled
+                and self._base_pixmap is not None
+                and not self._base_pixmap.isNull()
+            ):
                 self._is_panning = True
                 self._pan_button = Qt.MouseButton.RightButton
                 self._last_mouse_pos = event.position()
@@ -906,7 +925,7 @@ class MagnifierLabel(QLabel):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
-            self._suppress_mouse_context_menu = False
+            self._suppress_mouse_context_menu = bool(self._roi_mode or self._align_roi_mode)
 
         if (
             event.button() == Qt.MouseButton.LeftButton
