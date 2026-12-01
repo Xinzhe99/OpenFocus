@@ -321,9 +321,24 @@ class LivePreviewRequest:
         s_val = _fallback_val("smoothing", 4.0)
         f_val = _fallback_val("feather", 3)
 
-        object.__setattr__(self, "radius", int(r_val) if isinstance(r_val, (int, np.integer)) else r_val)
-        object.__setattr__(self, "smoothing", float(s_val))
-        object.__setattr__(self, "feather", int(f_val) if isinstance(f_val, (int, np.integer)) else f_val)
+        def _is_real_number(val: Any) -> bool:
+            return isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(val, bool)
+
+        object.__setattr__(
+            self,
+            "radius",
+            int(r_val) if isinstance(r_val, (int, np.integer)) and not isinstance(r_val, bool) else r_val,
+        )
+        object.__setattr__(
+            self,
+            "smoothing",
+            float(s_val) if _is_real_number(s_val) else s_val,
+        )
+        object.__setattr__(
+            self,
+            "feather",
+            int(f_val) if isinstance(f_val, (int, np.integer)) and not isinstance(f_val, bool) else f_val,
+        )
         object.__setattr__(self, "parameters", dict(resolved))
         object.__setattr__(self, "draft", bool(self.draft))
         if self.substack_range is not None:

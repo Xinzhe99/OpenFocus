@@ -58,6 +58,7 @@ from PyQt6.QtWidgets import (
 
 from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
 from locales import trans
+from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.styles import CURRENT_THEME, build_stylesheet
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
@@ -99,6 +100,20 @@ def _registered_live_preview_entries() -> list[tuple[str, Optional[str], str]]:
             spec = get_fusion(mid)
             entries.append((mid, None, spec.display_name))
     return entries
+
+
+def _uses_fast_sliders(method: str, spec) -> bool:
+    from core.live_preview import _resolve_fast_live_preview_engine
+    if _resolve_fast_live_preview_engine(method) is None:
+        return False
+    for p in spec.parameters:
+        if p.key not in ("radius", "smoothing", "feather"):
+            return False
+        if p.choices or p.minimum is None or p.maximum is None:
+            return False
+        if isinstance(p.default, bool) or not isinstance(p.default, (int, float)):
+            return False
+    return True
 
 # A closed dialog may still have a worker returning from a native decode.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
@@ -1692,6 +1707,11 @@ class LivePreviewDialog(QDialog):
         self.row_feather.slider.sliderReleased.connect(self._on_slider_drag_finished)
         params_lay.addWidget(self.row_feather)
 
+        self.generic_params_panel = AlgorithmParameterPanel(params_card)
+        self.generic_params_panel.setVisible(False)
+        self.generic_params_panel.valuesChanged.connect(self._on_generic_params_changed)
+        params_lay.addWidget(self.generic_params_panel)
+
         side_lay.addWidget(params_card)
 
         # Card 3: Stack Browser
@@ -1920,6 +1940,10 @@ class LivePreviewDialog(QDialog):
         self.row_radius.set_label(trans.t("label_of_radius"))
         self.row_smoothing.set_label(trans.t("label_of_smoothing"))
         self.row_feather.set_label(trans.t("label_of_feather"))
+        if self.generic_params_panel.isVisible():
+            self.generic_params_panel.set_parameters(
+                get_fusion(self._method).parameters, self._method_params[self._method]
+            )
         self.lbl_stack_title.setText(trans.t("live_preview_section_stack"))
         self.btn_view_fused.setText(trans.t("live_preview_view_fused"))
         self.chk_show_aligned.setText(trans.t("live_preview_show_aligned"))
@@ -1961,6 +1985,19 @@ class LivePreviewDialog(QDialog):
         params = self._method_params[self._method]
         spec = get_fusion(self._method)
         spec_by_key = {p.key: p for p in spec.parameters}
+
+        if not _uses_fast_sliders(self._method, spec):
+            self.row_radius.setVisible(False)
+            self.row_smoothing.setVisible(False)
+            self.row_feather.setVisible(False)
+            if spec.parameters:
+                self.generic_params_panel.set_parameters(spec.parameters, params)
+                self.generic_params_panel.setVisible(True)
+            else:
+                self.generic_params_panel.setVisible(False)
+            return
+
+        self.generic_params_panel.setVisible(False)
 
         # Radius: applies to OpenFocus A and B; hidden on C.
         has_radius = "radius" in spec_by_key
@@ -2196,6 +2233,16 @@ class LivePreviewDialog(QDialog):
         else:
             self._refine_timer.stop()
             self._submit_render(draft=False)
+
+    def _on_generic_params_changed(self, values: dict[str, Any]) -> None:
+        if self._method_params.get(self._method) == values:
+            return
+        self._method_params[self._method] = dict(values)
+        if self._view_mode != "fused":
+            self._view_mode = "fused"
+            self._update_stack_browser_ui()
+        self._refine_timer.stop()
+        self._submit_render(draft=False)
 
     def _unaligned_source_frame(self, index: int) -> Optional[np.ndarray]:
         """Request one unaligned proxy without blocking source browsing."""

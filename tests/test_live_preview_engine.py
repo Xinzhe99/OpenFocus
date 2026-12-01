@@ -592,3 +592,68 @@ def test_custom_preview_parameters_ranges_and_attached_depth_histogram(monkeypat
         LivePreviewRequest(method="qa_custom_radius", radius=20)
     with pytest.raises(ValueError):
         LivePreviewRequest(method="qa_custom_radius", parameters={"radius": 200})
+
+
+def test_choice_and_unbounded_parameter_specs_render_in_live_preview(monkeypatch):
+    import sys
+    import types
+    from core import algorithms
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+
+    def _choice_smoothing_runner(fusion, images, img_resize=None, smoothing="coarse", **kw):
+        h, w = images[0].shape[:2]
+        val = 180 if smoothing == "fine" else 60
+        return np.full((h, w, 3), val, dtype=np.uint8)
+
+    def _unbounded_radius_runner(fusion, images, img_resize=None, radius=8, **kw):
+        h, w = images[0].shape[:2]
+        return np.full((h, w, 3), int(radius), dtype=np.uint8)
+
+    module = types.ModuleType("openfocus_test_choice_unbounded")
+    module.choice_runner = _choice_smoothing_runner
+    module.unbounded_runner = _unbounded_radius_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_choice_smoothing",
+            label_key="qa_smoothing",
+            display_name="QA Choice Smoothing",
+            file_tag="QAChoice",
+            runner="openfocus_test_choice_unbounded:choice_runner",
+            parameters=(
+                algorithms.ParameterSpec(
+                    "smoothing", "qa_smoothing", "coarse", choices=("coarse", "fine")
+                ),
+            ),
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+        )
+    )
+    algorithms.register_fusion(
+        algorithms.FusionAlgorithm(
+            id="qa_unbounded_radius",
+            label_key="qa_radius",
+            display_name="QA Unbounded Radius",
+            file_tag="QAUnbounded",
+            runner="openfocus_test_choice_unbounded:unbounded_runner",
+            parameters=(algorithms.ParameterSpec("radius", "qa_radius", 8),),
+            supports_live_preview=True,
+            manual_tiling_supported=False,
+        )
+    )
+
+    stack = _make_synthetic_focus_stack(n_frames=2, height=48, width=64)
+    with LivePreviewSession(stack, size="small", align_method="none") as session:
+        res_choice = session.render(
+            LivePreviewRequest(method="qa_choice_smoothing", parameters={"smoothing": "fine"})
+        )
+        assert int(res_choice.image_bgr[0, 0, 0]) == 180
+
+        for req in (
+            LivePreviewRequest(method="qa_unbounded_radius", radius=64),
+            LivePreviewRequest(method="qa_unbounded_radius", parameters={"radius": 64}),
+        ):
+            res_unbounded = session.render(req)
+            assert int(res_unbounded.image_bgr[0, 0, 0]) == 64

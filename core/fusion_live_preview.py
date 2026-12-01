@@ -113,3 +113,17 @@ class LiveFusionPreview:
     def unavailable(self):
         _LOG.warning('Could not continue displaying the live focus map', exc_info=True)
         self._sink = self._best = self._layers = None
+
+
+class TileLivePreview(LiveFusionPreview):
+    """Capture the latest bounded preview map for a single fusion tile."""
+
+    def __init__(self) -> None:
+        super().__init__(self._capture)
+        self.latest_gray: np.ndarray | None = None
+
+    def ready(self) -> bool:
+        return self._sink is not None
+
+    def _capture(self, gray: np.ndarray, _index: int, _total: int, _blending: bool) -> None:
+        self.latest_gray = gray.copy()

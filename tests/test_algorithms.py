@@ -505,3 +505,54 @@ def test_supports_live_preview_descriptor_forwards_callback_to_custom_runner(ext
     assert len(received_callbacks) == 1
     assert received_callbacks[0] is not None
     assert len(snapshots) == 1
+
+
+def test_supports_live_preview_forwards_and_assembles_tiled_snapshots(extension, monkeypatch):
+    from core.workers import RenderWorker
+
+    received_callbacks = []
+
+    def _tiled_preview_runner(fusion, images, img_resize=None, live_preview=None, **runtime):
+        received_callbacks.append(live_preview)
+        if live_preview is not None:
+            h, w = images[0].shape[:2]
+            live_preview.show_positions(
+                np.zeros((h, w), dtype=np.float32),
+                index=0,
+                total=len(images),
+                maximum=max(1, len(images) - 1),
+            )
+        return images[0].copy()
+
+    monkeypatch.setattr(Extension, 'blend', staticmethod(_tiled_preview_runner))
+    algorithms.register_fusion(replace(
+        extension,
+        id='qa_tiled_live_preview_ext',
+        supports_live_preview=True,
+        manual_tiling_supported=True,
+        external_tiling_supported=True,
+        external_tiling_default=True,
+    ))
+
+    snapshots = []
+    frames = [np.full((64, 96, 3), val, np.uint8) for val in (40, 120)]
+    worker = RenderWorker(
+        frames,
+        aligned_images=frames,
+        is_images_aligned=True,
+        algorithm='qa_tiled_live_preview_ext',
+        alignment='none',
+        tile_enabled=True,
+        tile_threshold=16,
+        tile_block_size=32,
+        tile_overlap=0,
+        use_gpu=False,
+        thread_count=1,
+    )
+    worker.live_preview_sink = lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending))
+    worker._run_fusion(list(frames))
+
+    assert len(received_callbacks) == 6
+    assert all(cb is not None for cb in received_callbacks)
+    assert len(snapshots) >= 1
+    assert snapshots[0][0] == (64, 96)
