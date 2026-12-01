@@ -44,3 +44,14 @@ jobs:
 
       - name: Verify user manuals
         run: python tools/verify_manuals.py
+
+      - name: Install lightweight static guardrail tools
+        run: python -m pip install --quiet "ruff>=0.8" "pytest>=8.0" "packaging>=23.0"
+
+      - name: Run Ruff critical lint checks
+        run: ruff check .
+
+      - name: Run architecture and contract guardrails
+        run: |
+          python tools/check_arch.py
+          python -m pytest --noconftest -q tests/test_architecture.py tests/test_locale_duplicate_keys.py tests/test_packaging_contract.py
