@@ -1170,12 +1170,14 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
             _checkout_v4_cuda_worker()
         with _LOCK:
             if _STATE.generation != gen:
-                continue
-            if _STATE.job_pack is None:
-                _STATE.job_pack = job_pack
+                re_admit = True
             else:
-                job_pack = _STATE.job_pack
-            worker = _STATE.worker
+                worker = _STATE.worker
+                if worker is not None and _STATE.job_pack is None:
+                    _STATE.job_pack = _STATE.pack if _STATE.pack is not None else job_pack
+        if re_admit:
+            gen, job_pack = _admit_native_pack()
+            continue
         if worker is not None and device == 'TENSORRT' and device not in worker.backends:
             finish_inference_job()
             continue
@@ -1187,16 +1189,27 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
             with _LOCK:
                 ram_limit = _STATE.job_ram_limit
             require_memory(native_startup_bytes(device) + int(host_bytes), None, ram_limit)
+        re_admit = False
         with _LOCK:
             if _STATE.generation != gen:
-                continue
-            worker = _STATE.worker
-            if worker is not None:
-                break
-            if _STATE.job_pack is None:
-                _STATE.job_pack = job_pack
+                re_admit = True
             else:
-                job_pack = _STATE.job_pack
+                worker = _STATE.worker
+                if worker is None:
+                    if _STATE.job_pack is not None:
+                        job_pack = _STATE.job_pack
+                    elif _STATE.pack is None:
+                        re_admit = True
+                    elif not _STATE.pack[1]:
+                        raise WorkerLost('Optional accelerator pack is unavailable')
+                    else:
+                        job_pack = _STATE.pack
+                        _STATE.job_pack = job_pack
+        if re_admit:
+            gen, job_pack = _admit_native_pack()
+            continue
+        if worker is not None:
+            break
         command = _worker_command_for_device(job_pack, device)
         worker = Worker(command, should_cancel)
         published = False
@@ -1211,7 +1224,7 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
                 published = True
         if not published:
             worker.close()
-            raise WorkerLost('Inference runtime was reset during worker startup')
+            raise _RuntimeResetError('Inference runtime was reset during worker startup')
         if shape is not None:
             refusal = _memory_refusal(path, shape, device, 1, reclaim=False)
             if refusal:
@@ -1242,7 +1255,7 @@ def _run_native(planes, path, device, should_cancel, profile):
                 elif not _worker_covers_cuda_tile(path, planes.shape[1:]):
                     _STATE.worker_cuda_tile = path, planes.shape[1:]
         return result, device
-    except FileNotFoundError:
+    except (FileNotFoundError, _RuntimeResetError):
         raise
     except (WorkerLost, OSError) as exc:
         message = str(exc)
@@ -1267,6 +1280,10 @@ class NeuralTileMemoryError(MemoryError):
     def __init__(self, block_size, reason):
         super().__init__(reason)
         self.block_size = block_size
+
+
+class _RuntimeResetError(RuntimeError):
+    """Raised when runtime state resets concurrently during worker startup."""
 
 
 def _is_memory_failure(error):
@@ -1302,6 +1319,8 @@ def logits(planes, path, device, threads, should_cancel=None):
     memory_failure = None
     for device in candidate_devices(requested):
         cancel(should_cancel)
+        with _LOCK:
+            attempt_gen = _STATE.generation
         key = (model, shape, device)
         if key in _STATE.failed_shapes:
             continue
@@ -1333,6 +1352,7 @@ def logits(planes, path, device, threads, should_cancel=None):
             if requested != 'CPU':
                 _mark_cpu_fallback()
         reason = _memory_refusal(model, shape, device, threads)
+        reset_invalidated = False
         if reason is None:
             try:
                 if device in _NATIVE_ORDER:
@@ -1346,6 +1366,9 @@ def logits(planes, path, device, threads, should_cancel=None):
                 reason = 'all graph nodes were placed on CPU'
             except (RegistrationCancelled, FileNotFoundError, PermissionError):
                 raise
+            except _RuntimeResetError:
+                reason = 'inference runtime was reset during worker startup'
+                reset_invalidated = True
             except Exception as exc:
                 if device == 'CPU':
                     if linear_layers and _STATE.job_retry_block is not None and _is_memory_failure(exc):
@@ -1361,12 +1384,16 @@ def logits(planes, path, device, threads, should_cancel=None):
         if reason.startswith(('GPU memory', 'Host memory', 'inference ran out of memory')):
             memory_failure = f'{device} {tuple(shape)}: {reason}'
         cancel(should_cancel)
-        _record_fallback(device, shape, reason)
-        _STATE.failed_shapes[key] = reason
-        _clear_sessions()
-        if device in _NATIVE_ORDER and _STATE.worker is not None:
-            # Release native allocations before admission on another engine.
-            finish_inference_job()
+        with _LOCK:
+            same_gen = (not reset_invalidated) and (_STATE.generation == attempt_gen)
+            if same_gen:
+                _STATE.failed_shapes[key] = reason
+        if same_gen:
+            _record_fallback(device, shape, reason)
+            _clear_sessions()
+            if device in _NATIVE_ORDER and _STATE.worker is not None:
+                # Release native allocations before admission on another engine.
+                finish_inference_job()
     if device not in _STATE.job_devices:
         _STATE.job_devices.append(device)
     _STATE.actual_device = device
@@ -1928,6 +1955,8 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
         raise
     except FileNotFoundError:
         raise
+    except _RuntimeResetError:
+        return None
     except (WorkerLost, OSError) as exc:
         message = str(exc)
         with _LOCK:
