@@ -3,7 +3,25 @@ import importlib
 import os
 from importlib.util import find_spec
 
-from PyQt6.QtCore import QObject, pyqtSignal
+try:
+    from PyQt6.QtCore import QObject, pyqtSignal
+except ImportError:
+    class QObject:  # type: ignore[no-redef]
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    class _NoopSignal:
+        def connect(self, *_args, **_kwargs):
+            pass
+
+        def disconnect(self, *_args, **_kwargs):
+            pass
+
+        def emit(self, *_args, **_kwargs):
+            pass
+
+    def pyqtSignal(*_args, **_kwargs):  # type: ignore[misc]
+        return _NoopSignal()
 
 from .en import EN
 from .batch_ome_i18n import BATCH_OME_TRANSLATIONS

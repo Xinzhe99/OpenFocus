@@ -995,34 +995,3 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
     if device_callback is not None:
         device_callback('CPU')
     return out
-
-
-if __name__ == "__main__":
-    import sys
-    import time
-
-    if len(sys.argv) > 1:
-        folder = sys.argv[1]
-        t0 = time.time()
-        out = gfgfgf_impl(folder, None)
-        t1 = time.time()
-        print(f"Fusion done in {t1 - t0:.4f}s")
-        cv2.imwrite('gfg_fused_opt.png', out)
-    else:
-        print("Running synthesis test...")
-        h, w = 1024, 1024
-        img1 = np.zeros((h, w, 3), dtype=np.uint8)
-        img2 = np.zeros((h, w, 3), dtype=np.uint8)
-        cv2.circle(img1, (300, 300), 100, (255, 255, 255), -1)
-        cv2.rectangle(img2, (600, 600), (900, 900), (0, 255, 0), -1)
-        blur1 = cv2.GaussianBlur(img1, (51, 51), 0)
-        blur2 = cv2.GaussianBlur(img2, (51, 51), 0)
-        src1 = img1.copy()
-        src1[:, 512:] = blur1[:, 512:]
-        src2 = img2.copy()
-        src2[:, :512] = blur2[:, :512]
-        t0 = time.time()
-        fused = gfgfgf_impl([src1, src2], None)
-        t1 = time.time()
-        print(f"Optimization Fusion Time: {t1 - t0:.4f}s for size {w}x{h}")
-        cv2.imwrite("test_fused.png", fused)

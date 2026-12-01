@@ -2637,15 +2637,11 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
              if os.path.splitext(file)[1].lower() in ['.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.tif', '.tiff', '.webp']],
             key=_image_sort_key
         )
+        from utils.image_utils import imread_unicode
+
         images = []
         for path in img_paths:
-            if os.name == 'nt' and not path.isascii():
-                data = np.fromfile(path, dtype=np.uint8)
-                frame = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
-                del data
-            else:
-                frame = cv2.imread(path)
-            images.append(frame)
+            images.append(imread_unicode(path, cv2.IMREAD_COLOR))
         # Store original filenames with extensions
         img_filenames = [os.path.basename(path) for path in img_paths]
     else:

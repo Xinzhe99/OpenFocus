@@ -66,14 +66,8 @@ class AlignResult:
 
 def _imread_unicode(path: str):
     """Read an image file safely across non-ASCII Windows paths."""
-    path = os.fspath(path)
-    if os.name != 'nt' or path.isascii():
-        return cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    try:
-        data = np.fromfile(path, dtype=np.uint8)
-    except OSError:
-        return None
-    return cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size else None
+    from utils.image_utils import imread_unicode
+    return imread_unicode(path, cv2.IMREAD_UNCHANGED)
 
 
 class MosaicStitcher:
