@@ -61,6 +61,8 @@ DEFAULT_FUSION_IDS = frozenset({
     "dtcwt",
 })
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
+_INLINE_CODE_RE = re.compile(r"`([^`\r\n]+)`")
+_FEATURE_MAP_FILE_EXTS = (".py", ".md", ".json", ".yml", ".yaml", ".toml", ".ini")
 
 
 @dataclass(frozen=True)
@@ -228,6 +230,46 @@ def _walk_imports(node: ast.AST, pkg_parts: list[str], depth: int = 0):
             base, targets = _resolve_import_from(child, pkg_parts)
             yield child.lineno, base, targets, depth > 0, child
         yield from _walk_imports(child, pkg_parts, depth + (1 if in_fn else 0))
+
+
+def _is_repo_path_token(token: str) -> bool:
+    if not token or any(ch.isspace() for ch in token):
+        return False
+    if "://" in token or "*" in token or "?" in token or token.startswith("-"):
+        return False
+    return "/" in token or token.endswith(_FEATURE_MAP_FILE_EXTS)
+
+
+def _check_feature_map_paths(root: Path) -> list[Violation]:
+    fmap = root / "docs" / "FEATURE_MAP.md"
+    if not fmap.is_file():
+        return []
+    violations: list[Violation] = []
+    in_fence = False
+    for lineno, line in enumerate(fmap.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for match in _INLINE_CODE_RE.finditer(line):
+            tok = match.group(1).strip()
+            if not _is_repo_path_token(tok):
+                continue
+            rel = tok.rstrip("/")
+            rel_path = Path(rel)
+            missing = rel.startswith("/") or ".." in rel_path.parts or not (root / rel_path).exists()
+            if missing:
+                violations.append(Violation(
+                    "OF-DOCS-001",
+                    "docs/FEATURE_MAP.md",
+                    lineno,
+                    f"references missing repository path '{tok}'.",
+                    "docs/FEATURE_MAP.md is the authoritative repository map; broken paths mislead contributors and AI agents.",
+                    "Update or remove the stale path in docs/FEATURE_MAP.md so every mapped file or directory exists.",
+                ))
+    return violations
 
 
 def _scan_repo(root: Path):
@@ -416,6 +458,8 @@ def _scan_repo(root: Path):
             "Top-level import cycles make module import order fragile and break standalone submodule imports.",
             "Break the cycle with direct leaf submodule imports (e.g. 'import ui.styles as styles') or extract shared primitives.",
         ))
+
+    violations.extend(_check_feature_map_paths(root))
 
     baseline_data = {
         bucket: dict(sorted(counter.items()))

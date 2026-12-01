@@ -154,3 +154,35 @@ def test_baseline_ratchet_blocks_inflation_and_allows_shrinking(tmp_path):
     new_b.write_text(json.dumps({"prod_prints": {"core/a.py": 2, "core/probe.py": 1}}), encoding="utf-8")
     inflated = check_arch.check_baseline_ratchet(old_b, new_b)
     assert any(v.rule_id == "OF-BASELINE-RATCHET" and v.path == "core/probe.py" for v in inflated)
+
+
+def test_of_docs_001_validates_feature_map_paths_and_ignores_commands_and_fences(tmp_path):
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "core" / "ok.py").write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    fmap = tmp_path / "docs" / "FEATURE_MAP.md"
+    fmap.write_text(
+        "# OpenFocus Feature Map\n"
+        "- Valid: `core/ok.py`, `core/`\n"
+        "- Commands: `render.start`, `stack.load`, `version`\n"
+        "```text\n"
+        "`tools/not_checked_in_fence.py`\n"
+        "```\n"
+        "- Bad module: `dialogs/does_not_exist.py`\n"
+        "- Bad root file: `missing_root.py`\n"
+        "- Traversal: `../outside.py`\n",
+        encoding="utf-8",
+    )
+
+    _, violations = check_arch.run_check(tmp_path)
+    doc_violations = [v for v in violations if v.rule_id == "OF-DOCS-001"]
+    assert [(v.line, v.summary) for v in doc_violations] == [
+        (7, "references missing repository path 'dialogs/does_not_exist.py'."),
+        (8, "references missing repository path 'missing_root.py'."),
+        (9, "references missing repository path '../outside.py'."),
+    ]
+
+    fmap.write_text("# OpenFocus Feature Map\n- Valid: `core/ok.py`, `core/`, `render.start`\n", encoding="utf-8")
+    _, clean_violations = check_arch.run_check(tmp_path)
+    assert not [v for v in clean_violations if v.rule_id == "OF-DOCS-001"]

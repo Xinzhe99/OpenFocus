@@ -48,6 +48,7 @@ _EXPLICIT_TEST_MAP: dict[str, tuple[str, ...]] = {
     "ui/context_help.py": ("tests/test_context_help.py", "tests/test_arch_weeds_cleanup.py"),
     "tools/check_arch.py": ("tests/test_architecture.py",),
     "tools/verify.py": ("tests/test_verify_cli.py",),
+    "docs/FEATURE_MAP.md": ("tests/test_architecture.py",),
 }
 
 _FALLBACK_FAST_TESTS = ("tests/test_architecture.py", "tests/test_cli.py")
