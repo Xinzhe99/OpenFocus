@@ -1,7 +1,7 @@
 {
   "skip": "Zum Inhalt springen",
   "title": "OpenFocus — Focus Stacking, Pixel für Pixel",
-  "desc": "OpenFocus richtet einen Fokusstapel aus und fügt ihn zu einem durchgehend scharfen Bild zusammen. Für jedes Pixel wird die schärfste Aufnahme gewählt. Zehn Fusionsalgorithmen einschließlich des neuronalen StackMFF V3, durchgehend 16 Bit, Tiefenkarten, Retusche und eine CLI ohne grafische Oberfläche.",
+  "desc": "OpenFocus richtet einen Fokusstapel aus und fügt ihn zu einem durchgehend scharfen Bild zusammen. 11 Fusionsalgorithmen einschließlich des experimentellen neuronalen StackMFF V4, durchgehend 16 Bit mit OME-TIFF und ICC-Farbmanagement, Tiefenkarten, fortsetzbare Retusche und eine Headless-CLI.",
   "nav": {
     "features": "Funktionen",
     "workflow": "Ablauf",
@@ -19,7 +19,7 @@
     "title": "Für jedes Pixel<br>die schärfste Aufnahme.",
     "lede": "In einer Fokusreihe ist jede Aufnahme nur stellenweise scharf. OpenFocus richtet die Einzelbilder aus, ermittelt für jedes Pixel die schärfste Aufnahme und fügt alles zu einem Bild zusammen. Für Makrofotografie, Mikroskopie und industrielle Inspektion.",
     "chips": [
-      "10 Fusionsverfahren",
+      "11 Fusionsverfahren",
       "5 Ausrichtungsmodi",
       "Durchgehend 16 Bit",
       "12 Oberflächensprachen",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Warum OpenFocus",
     "title": "Focus Stacking ohne Rätselraten.",
-    "sub": "Zehn Fusionsalgorithmen, eine Ausrichtung passend zu deinem Aufnahmeaufbau und eine Arbeitsfläche, auf der du das Ergebnis in jeder Zoomstufe prüfen kannst.",
+    "sub": "11 Fusionsalgorithmen, eine Ausrichtung passend zu deinem Aufnahmeaufbau und eine Arbeitsfläche, auf der du das Ergebnis in jeder Zoomstufe prüfen kannst.",
     "features": [
       {
         "title": "KI-Fusion und klassische Verfahren",
-        "body": "StackMFF V3 ist das derzeit fortschrittlichste KI-Fusionsmodell in OpenFocus. Es schätzt für jedes Pixel, welche Aufnahme sich am besten eignet. Neben V2 und V1 stehen Guided Filter, DCT, DTCWT, GFG-FGF und OpenFocus A/B/C zur Verfügung."
+        "body": "Sieben stabile klassische Verfahren (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), experimentelle neuronale Streaming-Fusion und Tiefenschätzung mit StackMFF V4 sowie die älteren Modelle StackMFF V1–V3."
       },
       {
         "title": "Ausrichtung passend zum Aufnahmeaufbau",
@@ -48,7 +48,7 @@
       },
       {
         "title": "Durchgehend 16 Bit",
-        "body": "Laden, fusionieren und exportieren, ohne auf 8 Bit zu reduzieren. Der Wert in µm/px lässt sich aus TIFF-Metadaten übernehmen. Z-Stapel in mehrseitigen TIFF-Dateien bleiben erhalten."
+        "body": "Laden, fusionieren und exportieren, ohne auf 8 Bit zu reduzieren. Unterstützt OME-TIFF-Mikroskopie-Z-Stapel, kalibriertes Scan-Stitching, µm/px-Metadaten, Monitor-ICC-Vorschau und 16-Bit-Fusion gemischter Profile."
       },
       {
         "title": "Vergleichen und übernehmen",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Retusche mit Originalaufnahmen",
-        "body": "Übertrage scharfe Details mit dem Pinsel aus der passenden Aufnahme. Zoom und Bildausschnitt sind synchronisiert. Es gibt einen weichen Pinsel, einen Wiederherstellungspinsel und eine Rückgängig-Funktion für ganze Pinselstriche."
+        "body": "Übertrage scharfe Details aus der passenden Aufnahme: synchronisiertes Zoomen und Verschieben, weicher Pinsel und Wiederherstellungspinsel, Rückgängig pro Strich, automatischer Hintergrund, bildweise Ausschlussmasken und fortsetzbare Retusche-Projekte."
       },
       {
         "title": "Bei Bedarf ohne grafische Oberfläche",
-        "body": "Die gleiche Verarbeitungskette steht als <code>openfocus</code> zur Verfügung, mit Stapelverarbeitung, <code>--dry-run</code>, <code>--resume</code> und JSON-Ausgabe für Skripte."
+        "body": "Die gleiche Verarbeitungskette als <code>openfocus</code> — mit Stapelordnern und Videodateien, wiederverwendbaren Rezepten, darktable-Integration, <code>--dry-run</code>, <code>--resume</code> und JSON-Ausgabe."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Tiefenkarte und 3D",
-        "t": "Sieben Verfahren mit Tiefenberechnung, Farbskalen, manuelle Kalibrierung der Z-Achse in physikalischen Einheiten und Export als texturiertes OBJ."
+        "t": "Acht Verfahren mit Tiefenberechnung, Farbskalen, manuelle Z-Kalibrierung, kalibrierte Linienprofile (CSV), 32-Bit-Float-TIFF-Tiefenexport und Export als texturiertes OBJ."
       },
       {
         "b": "Maßstabsbalken und Beschriftungen",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Wiederherstellen und rückgängig machen",
-        "t": "Weicher Pinsel, Wiederherstellungspinsel, Rückgängig-Funktion für ganze Pinselstriche und ein Schutz für Pixel, die vom Export ausgeschlossen sind."
+        "t": "Weicher Pinsel, Wiederherstellungspinsel, Rückgängig pro Pinselstrich, bildweise Ausschlussmasken, fortsetzbare Retusche-Projekte und Schutz für vom Export ausgeschlossene Pixel."
       },
       {
         "b": "Tiefe und Oberfläche",
-        "t": "Sieben Verfahren mit Tiefenberechnung, in der Forschung gebräuchliche Farbskalen und die Oberfläche als texturiertes OBJ."
+        "t": "Acht Verfahren mit Tiefenberechnung, Forschungs-Farbskalen, kalibrierte Linienprofile, 32-Bit-Float-TIFF-Export und die Oberfläche als texturiertes OBJ."
       }
     ],
     "img_alt": "Die Retuscheansicht mit einer Originalaufnahme neben dem fusionierten Ergebnis."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Ohne grafische Oberfläche",
     "title": "Dieselbe Verarbeitungskette im Terminal.",
-    "sub": "Das separate PyPI-Paket enthält ausschließlich die CLI ohne grafische Oberfläche. Es lässt sich unter Windows, macOS und Linux installieren. Ein einziges Wheel enthält das Modell samt Gewichten sowie die Decoder für HEIC und Kamera-RAW.",
+    "sub": "Das separate PyPI-Paket enthält ausschließlich die CLI ohne grafische Oberfläche. Es lässt sich unter Windows, macOS und Linux installieren. Ein einziges Wheel enthält die neuronalen Modelle samt Gewichten sowie die Decoder für HEIC und Kamera-RAW.",
     "copy": "Kopieren",
     "copied": "Kopiert",
     "note": "<code>--dry-run</code>, <code>--resume</code>, <code>--json</code> und alle Parameter für Fusion und Ausrichtung stehen zur Verfügung.",

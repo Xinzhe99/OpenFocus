@@ -1,7 +1,7 @@
 {
   "skip": "Przejdź do treści",
   "title": "OpenFocus — składanie ostrości, piksel po pikselu",
-  "desc": "OpenFocus wyrównuje zdjęcia z serii i składa je w jeden ostry obraz, wybierając dla każdego piksela najostrzejsze ujęcie. Oferuje dziesięć algorytmów składania, w tym model neuronowy StackMFF V3, przetwarzanie 16-bitowe na każdym etapie, mapy głębi, retusz i CLI bez interfejsu graficznego.",
+  "desc": "OpenFocus wyrównuje zdjęcia z serii i składa je w jeden ostry obraz. Oferuje 11 algorytmów składania, w tym eksperymentalny model neuronowy StackMFF V4, przetwarzanie 16-bitowe z OME-TIFF i zarządzaniem barwą ICC, mapy głębi, wznawialny retusz oraz CLI bez interfejsu graficznego.",
   "nav": {
     "features": "Funkcje",
     "workflow": "Etapy pracy",
@@ -19,7 +19,7 @@
     "title": "Każdy piksel<br>z najostrzejszego ujęcia.",
     "lede": "W serii zdjęć z różnymi płaszczyznami ostrości każde ujęcie pokazuje ostro tylko część sceny. OpenFocus wyrównuje zdjęcia, wybiera najostrzejsze ujęcie dla każdego piksela i składa z nich jeden obraz. Przydaje się w makrofotografii, mikroskopii i inspekcji przemysłowej.",
     "chips": [
-      "10 metod składania",
+      "11 metod składania",
       "5 trybów wyrównywania",
       "16 bitów na każdym etapie",
       "12 języków interfejsu",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Dlaczego OpenFocus",
     "title": "Składanie ostrości bez zgadywania.",
-    "sub": "Dziesięć algorytmów składania, wyrównywanie dopasowane do stanowiska i podgląd wyniku w dowolnym powiększeniu.",
+    "sub": "11 algorytmów składania, wyrównywanie dopasowane do stanowiska i podgląd wyniku w dowolnym powiększeniu.",
     "features": [
       {
         "title": "Składanie z AI i metody klasyczne",
-        "body": "StackMFF V3 to obecnie najbardziej zaawansowany model AI OpenFocus do składania ostrości. Wskazuje najlepsze ujęcie źródłowe dla każdego piksela. Dostępne są też V2 i V1, Guided Filter, DCT, DTCWT, GFG-FGF oraz OpenFocus A/B/C."
+        "body": "Siedem stabilnych metod klasycznych (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), eksperymentalne strumieniowe składanie neuronowe i szacowanie głębi w StackMFF V4 oraz starsze modele StackMFF V1–V3."
       },
       {
         "title": "Wyrównywanie dopasowane do stanowiska",
@@ -48,7 +48,7 @@
       },
       {
         "title": "16 bitów na każdym etapie",
-        "body": "Wczytuj, składaj i eksportuj obrazy bez redukcji do 8 bitów. Skalę w µm/px można odczytać z metadanych TIFF, a wielostronicowe stosy Z w formacie TIFF pozostają w całości."
+        "body": "Wczytuj, składaj i eksportuj bez redukcji do 8 bitów. Obsługuje stosy Z OME-TIFF w mikroskopii, kalibrowane zszywanie skanów mikroskopowych, metadane µm/px, zarządzanie barwą ICC monitora i 16-bitową fuzję mieszanych profili."
       },
       {
         "title": "Porównaj i wybierz",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Retusz z ujęcia źródłowego",
-        "body": "Przywracaj pędzlem szczegóły z ujęcia, na którym są ostre. Powiększenie i przesuwanie widoku są zsynchronizowane. Do dyspozycji masz miękki pędzel, pędzel przywracający i cofanie całych pociągnięć."
+        "body": "Przywracaj szczegóły pędzlem z ostrego ujęcia: zsynchronizowane powiększenie i przesuwanie, miękki pędzel i pędzel przywracający, cofanie całych pociągnięć, Automatyczne tło, maski wykluczenia dla klatek oraz wznawialne projekty retuszu."
       },
       {
         "title": "Praca bez interfejsu graficznego",
-        "body": "Ten sam proces przetwarzania jest dostępny przez <code>openfocus</code>. Tryb wsadowy, opcje <code>--dry-run</code> i <code>--resume</code> oraz wyjście JSON ułatwiają automatyzację."
+        "body": "Ten sam proces przez <code>openfocus</code>: przetwarzanie wsadowe folderów i wideo, receptury wielokrotnego użytku, integracja z darktable, <code>--dry-run</code>, <code>--resume</code> i wyjście JSON."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Mapa głębi i 3D",
-        "t": "Siedem metod wyznaczania głębi, mapy kolorów, ręczna kalibracja fizycznej osi Z i eksport OBJ z teksturą."
+        "t": "Osiem metod wyznaczania głębi, mapy kolorów, kalibracja fizycznej osi Z, skalibrowane profile liniowe (CSV), eksport 32-bitowego float TIFF i eksport OBJ z teksturą."
       },
       {
         "b": "Podziałki i etykiety",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Przywracanie i cofanie",
-        "t": "Miękki pędzel, pędzel przywracający, cofanie całych pociągnięć i zabezpieczenie pikseli pomijanych przy eksporcie."
+        "t": "Miękki pędzel, pędzel przywracający, cofanie całych pociągnięć, maski wykluczenia dla klatek, wznawialne projekty retuszu i zabezpieczenie pikseli pomijanych przy eksporcie."
       },
       {
         "b": "Głębia i powierzchnia",
-        "t": "Siedem metod wyznaczania głębi, mapy kolorów do zastosowań badawczych i model powierzchni OBJ z teksturą."
+        "t": "Osiem metod wyznaczania głębi, mapy kolorów do zastosowań badawczych, skalibrowane profile liniowe, eksport 32-bitowego float TIFF i model powierzchni OBJ z teksturą."
       }
     ],
     "img_alt": "Obszar roboczy retuszu z ujęciem źródłowym obok złożonego obrazu."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Bez interfejsu graficznego",
     "title": "To samo przetwarzanie z poziomu terminala.",
-    "sub": "Osobny pakiet PyPI zawiera CLI bez interfejsu graficznego. Można go zainstalować w systemach Windows, macOS i Linux. Model, jego wagi oraz dekodery HEIC i plików RAW z aparatów mieszczą się w jednym pakiecie wheel.",
+    "sub": "Osobny pakiet PyPI zawiera CLI bez interfejsu graficznego. Można go zainstalować w systemach Windows, macOS i Linux. Modele neuronowe, ich wagi oraz dekodery HEIC i plików RAW z aparatów mieszczą się w jednym pakiecie wheel.",
     "copy": "Kopiuj",
     "copied": "Skopiowano",
     "note": "Dostępne są opcje <code>--dry-run</code>, <code>--resume</code> i <code>--json</code> oraz wszystkie parametry składania i wyrównywania.",

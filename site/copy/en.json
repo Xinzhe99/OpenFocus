@@ -1,7 +1,7 @@
 {
   "skip": "Skip to content",
   "title": "OpenFocus — focus stacking, pixel by pixel",
-  "desc": "OpenFocus aligns a focus stack and fuses it into one all-in-focus image, choosing each pixel from its sharpest source frame: ten fusion algorithms including neural StackMFF V3, 16-bit end to end, depth maps, retouch and a headless CLI.",
+  "desc": "OpenFocus aligns a focus stack and fuses it into one all-in-focus image, choosing each pixel from its sharpest source frame: 11 fusion algorithms including experimental neural StackMFF V4, 16-bit end to end with OME-TIFF and ICC color management, depth maps, resumable retouch and a headless CLI.",
   "nav": {
     "features": "Features",
     "workflow": "Workflow",
@@ -19,7 +19,7 @@
     "title": "Every pixel,<br>its sharpest frame.",
     "lede": "A focus stack is a pile of near-misses. OpenFocus aligns the frames, decides which one is sharpest at every pixel, and blends them into a single image — for macro, microscopy and industrial inspection.",
     "chips": [
-      "10 fusion methods",
+      "11 fusion methods",
       "5 alignment modes",
       "16-bit end to end",
       "12 UI languages",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Why OpenFocus",
     "title": "Focus stacking, without the guesswork.",
-    "sub": "Ten fusion algorithms, a registration step that fits your rig, and a workspace that shows you the result at every zoom.",
+    "sub": "11 fusion algorithms, a registration step that fits your rig, and a workspace that shows you the result at every zoom.",
     "features": [
       {
         "title": "AI fusion and classical methods",
-        "body": "StackMFF V3 is OpenFocus's current state-of-the-art AI fusion model, estimating the best source frame for each pixel. V2 and V1 join Guided Filter, DCT, DTCWT, GFG-FGF and OpenFocus A/B/C."
+        "body": "Seven stable classical methods (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), experimental streaming neural fusion and depth estimation with StackMFF V4, plus legacy StackMFF V1–V3."
       },
       {
         "title": "Alignment that matches the rig",
@@ -48,7 +48,7 @@
       },
       {
         "title": "16-bit, end to end",
-        "body": "Load, fuse and export without dropping to 8-bit. µm/px can come from TIFF metadata, and multi-page TIFF Z-stacks stay intact."
+        "body": "Load, fuse and export without dropping to 8-bit. Includes OME-TIFF microscopy Z-stacks, calibrated microscope scan stitching, µm/px metadata, monitor ICC preview management and mixed-profile 16-bit fusion."
       },
       {
         "title": "Compare, then commit",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Retouch from the source",
-        "body": "Paint detail back from the frame that actually had it: shared zoom and pan, soft and restore brushes, whole-stroke undo."
+        "body": "Paint detail back from the frame that actually had it: shared zoom and pan, soft and restore brushes, whole-stroke undo, Auto Background, per-frame exclusion masks and resumable retouch projects."
       },
       {
         "title": "Headless when you need it",
-        "body": "The same pipeline as <code>openfocus</code>, with batch mode, <code>--dry-run</code>, <code>--resume</code> and JSON output for scripting."
+        "body": "The same pipeline as <code>openfocus</code>, supporting batch folders and video files, reusable recipes, darktable integration, <code>--dry-run</code>, <code>--resume</code> and JSON output for scripting."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Depth map & 3D",
-        "t": "Seven depth-capable methods, colour maps, manual physical Z calibration and textured OBJ export."
+        "t": "Eight depth-capable methods, colour maps, manual physical Z calibration, calibrated line profiles (CSV), 32-bit float TIFF depth export and textured OBJ export."
       },
       {
         "b": "Scale bars and labels",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Restore and undo",
-        "t": "Soft brush, restore brush, whole-stroke undo, and a guard for pixels that will not be exported."
+        "t": "Soft brush, restore brush, whole-stroke undo, per-frame exclusion masks, resumable retouch projects, and a guard for pixels that will not be exported."
       },
       {
         "b": "Depth and surface",
-        "t": "Seven depth-capable methods, research colour maps, and a textured OBJ of the surface."
+        "t": "Eight depth-capable methods, research colour maps, calibrated line profiles, 32-bit float TIFF export and a textured OBJ of the surface."
       }
     ],
     "img_alt": "The retouch workspace with a source frame beside the fused result."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Headless",
     "title": "The same pipeline, without the window.",
-    "sub": "The separate PyPI package provides a headless CLI, not the desktop app. Install it on Windows, macOS or Linux; the model, its weights, HEIC and camera-RAW decoding are all in one wheel.",
+    "sub": "The separate PyPI package provides a headless CLI, not the desktop app. Install it on Windows, macOS or Linux; the neural models, their weights, HEIC and camera-RAW decoding are all in one wheel.",
     "copy": "Copy",
     "copied": "Copied",
     "note": "<code>--dry-run</code>, <code>--resume</code>, <code>--json</code> and every fusion and registration parameter are available.",

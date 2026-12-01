@@ -9,7 +9,7 @@
 <p align="center"><strong>Jedes Pixel aus seinem schärfsten Bild.</strong></p>
 
 <p align="center">
-  Zehn Fusionsverfahren, fünf Ausrichtungsoptionen (einschließlich keiner Ausrichtung) und eine quellengebundene Retusche für Makro-, Mikroskopie- und Industriestapel. 16 Bit durchgängig, eine Headless-CLI und eine Oberfläche in zwölf Sprachen.
+  Elf Fusionsverfahren, fünf Ausrichtungsoptionen (einschließlich keiner Ausrichtung) und eine quellengebundene Retusche für Makro-, Mikroskopie- und Industriestapel. 16 Bit durchgängig, eine Headless-CLI und eine Oberfläche in zwölf Sprachen.
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **[v2.0.0 ist als stabile Version verfügbar](https://github.com/Xinzhe99/OpenFocus/releases/tag/v2.0.0)** — Mit einem portablen Desktop-Archiv für Linux x86_64. Details im [Änderungsprotokoll](../../CHANGELOG.md).
+> **OpenFocus 2.1.1** ergänzt bildweise Ausschlussmasken für die Fusion, OME-TIFF-Mikroskopie-Z-Stapel, kalibriertes Mikroskop-Scan-Stitching, fortsetzbare Retusche-Projekte, kalibrierte Tiefen-Linienprofile und 32-Bit-Float-TIFF-Tiefenexport, Monitor-ICC- und 16-Bit-Farbmanagement für gemischte Profile, kanalweisen RGB-Belichtungsabgleich sowie automatische Defektreparatur, darktable-CLI-Integration, Prüffunktion im Überwachungsordner und die zwölfsprachige Website (aufbauend auf dem experimentellen StackMFF V4 aus 2.1.0). [Download](https://openfocus.top/#download) · [Änderungsprotokoll](../../CHANGELOG.md#211---2026-11-30)
 
 Ältere Versionen stehen im [Änderungsprotokoll](../../CHANGELOG.md).
 
@@ -72,11 +72,11 @@ Das ist nicht verpflichtend, aber sehr willkommen.
 <tr>
 <td width="46%" valign="middle">
 
-### KI-Fusion: StackMFF V3 (experimentell)
+### KI-Fusion
 
-StackMFF V3 kombiniert mit KI die scharfen Bereiche der Quellbilder.
+StackMFF V4 wählt oder mischt im Streaming-Verfahren scharfe Quellpixel und schätzt die Fokustiefe. Die Demo zeigt StackMFF V3.
 
-[StackMFF V3 →](https://github.com/Xinzhe99/StackMFF-V3) · [Benchmark →](../../tools/synthetic_benchmark.py)
+[Fusionsverfahren →](../../docs/FUSION_METHODS.md) · [Benchmark →](../../tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
@@ -108,8 +108,6 @@ Vergleichen Sie Quellbild und Fusionsergebnis mit einem verschiebbaren Trenner.
 
 Vergleichen Sie Verfahren nebeneinander und übernehmen Sie das Ergebnis oder seine Einstellungen.
 
-OpenFocus A, OpenFocus B und OpenFocus C sowie Guided Filter, GFG-FGF, DCT und DTCWT sind stabile Fusionsverfahren. Experimentelle Verfahren (StackMFF V1/V2/V3) lassen sich in der Desktop-App unter **Einstellungen → Erweiterte Einstellungen… → Experimentelle Funktionen aktivieren** freischalten. Für die Headless-CLI verwenden Sie `--experimental`.
-
 </td>
 <td width="54%">
 
@@ -122,7 +120,7 @@ OpenFocus A, OpenFocus B und OpenFocus C sowie Guided Filter, GFG-FGF, DCT und D
 
 ### Tiefenkarte &amp; 3D
 
-Erstellen Sie Tiefenkarten und exportieren Sie texturierte 3D-Oberflächen.
+Erstellen Sie Tiefenkarten mit acht tiefenfähigen Verfahren, kalibrieren Sie physisches Z, messen Sie kalibrierte Linienprofile und Stufenhöhen (CSV), exportieren Sie Farb-PNG- oder 32-Bit-Float-TIFF-Tiefenkarten sowie texturierte 3D-OBJ-Oberflächen.
 
 </td>
 <td width="54%">
@@ -136,7 +134,7 @@ Erstellen Sie Tiefenkarten und exportieren Sie texturierte 3D-Oberflächen.
 
 ### Quellengebundene Retusche
 
-Retuschieren Sie das Ergebnis mit Pixeln aus den Quellbildern. Der automatische Hintergrund ersetzt einen unruhigen gestackten Hintergrund durch ein echtes Einzelbild.
+Malen Sie Details aus Quellbildern direkt ins Ergebnis, maskieren Sie unerwünschte Bereiche pro Bild vor der Fusion und speichern Sie fortsetzbare Retusche-Projekte samt Rückgängig/Wiederholen-Verlauf. Der automatische Hintergrund ersetzt einen unruhigen gestackten Hintergrund durch ein echtes Einzelbild und markiert Bereiche ohne scharfes Quellbild.
 
 </td>
 <td width="54%">
@@ -150,7 +148,7 @@ Retuschieren Sie das Ergebnis mit Pixeln aus den Quellbildern. Der automatische 
 
 ### Stapelverarbeitung
 
-Verarbeiten Sie mehrere Stapel mit optionaler Gruppenfusion für begrenzten Speicherbedarf.
+Verarbeiten Sie mehrere Stapelordner und Videodateien (MP4, AVI, MOV, MKV, WMV, FLV, WebM) auf einmal — mit optionaler Gruppenfusion und Prüfung neuer Dateien im Überwachungsordner.
 
 </td>
 <td width="54%">
@@ -209,15 +207,17 @@ Steuern Sie die Desktop-App über einen token-geschützten lokalen Agent-Kanal.
 
 **Außerdem enthalten:**
 
-- **Fokus-Stacking-Workflow** — Stapelbrowser, Schärfekurve, Schnellvorschau, ROI-Rendern und gespeicherte Einstellungen.
-- **Mikroskopiebereit** — 16 Bit, TIFF-Kalibrierung, Flat-Field-Korrektur und mehrseitige Z-Stapel.
-- **Farbprofile** — Einzelbild-Exporte behalten gemeinsame RGB-ICC-Profile ohne Farbkonvertierung.
-- **Transparentes PNG** — kompatible Stapel mit rechteckigen Masken in voller Größe fusionieren und exportieren.
-- **Headless-CLI** — `openfocus` mit Batch-Modus, `--dry-run`, `--resume` und JSON-Ausgabe.
-- **Verarbeitungsvorlagen** — Einstellungen als `.oftemplate` speichern und erneut anwenden; Projekte und Rezepte werden unterstützt.
-- **Projekte und Wiederherstellung** — `.ofproj`-Sitzungen, Absturzwiederherstellung und Rückgängig/Wiederholen.
+- **Workflow** — Stapelbrowser, Schärfekurve, Originalpixel-Zoom und Lupe, ROI, bildweise Ausschlussmasken, Belichtungsreferenz-Auswahl, Prüfung im Überwachungsordner und wiederverwendbare Vorlagen.
+- **Mikroskopie** — 16-Bit-Verarbeitung, TIFF- und OME-TIFF-Z-Stapel, kalibriertes Mikroskop-Scan-Stitching (TIFF/BigTIFF), kanalweiser RGB-Belichtungsabgleich, automatische Reparatur persistenter Sensordefekte, Kalibrierung und Staubkorrektur.
+- **Bildformate &amp; Farbe** — Monitor-ICC-Farbmanagement, 16-Bit-Weitfarbraum-Fusion gemischter Profile, transparente und opake RGBA-PNG-Stapel, RAW/HEIC, Videodateien sowie ICC-Profilerhalt.
+- **Headless-CLI** — Stapelordner und Videodateien, darktable-CLI-Integration, wiederverwendbare Rezepte, EXIF-Fokussortierung, automatischer Hintergrund, `--experimental` / `--legacy` sowie JSON-Ausgabe.
+- **Projekte und Wiederherstellung** — `.ofproj`-Sitzungen, fortsetzbare Retusche-Projekte, gespeicherte Ausschlussmasken, Rückgängig/Wiederholen und Absturzwiederherstellung.
 - **Zwölf UI-Sprachen** — automatische Erkennung; neue Sprachen ergänzen Sie in `locales/<code>.py`.
-- **Speicherschonend** — das neuronale Netz wird nur bei Bedarf geladen.
+- **Speicher** — begrenzte Frame-/Kachel-Arbeit, datenträgergestützte Zwischenspeicher und Laden neuronaler Modelle erst bei Auswahl.
+
+OpenFocus A, B und C, Guided Filter, GFG-FGF, DCT und DTCWT sind die stabilen Fusionsverfahren. StackMFF V4 erfordert **Experimentelle Funktionen aktivieren** in den Erweiterten Einstellungen oder `--experimental` in der CLI; für StackMFF V1/V2/V3 wählen Sie **Legacy-Funktionen aktivieren** oder `--legacy`.
+
+StackMFF V1–V4 laufen mit der mitgelieferten ONNX Runtime. Über **Einstellungen → KI-Beschleunigungskomponenten** lassen sich TensorRT und PyTorch CUDA auf kompatiblen Windows-NVIDIA-Systemen, PyTorch CUDA unter Linux NVIDIA und PyTorch MPS auf Apple Silicon installieren. Bei aktivierter GPU-Beschleunigung testet OpenFocus zuerst die native Engine, dann verfügbare ONNX-Runtime-Beschleuniger und schließlich CPU; die Diagnose protokolliert die verwendete Engine. Siehe [GPU-Unterstützung](../GPU_SUPPORT.md).
 
 <a id="install"></a>
 ## ⬇️ Installation
