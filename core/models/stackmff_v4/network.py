@@ -1,7 +1,10 @@
 """StreamFocusNet: Unified O(1)-VRAM, O(N)-compute, order-invariant multi-focus stack fusion."""
+import math
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from core.models.attention_workspace import V4_TORCH_CHUNK_SIZE, v4_torch_workspace_bytes
 
 
 class LayerNorm2d(nn.Module):
@@ -126,9 +129,8 @@ class HalfScaleCrossPlane(nn.Module):
 
     def accumulate(self, state: dict, e2_chunk: torch.Tensor) -> None:
         with torch.autocast(device_type=e2_chunk.device.type, enabled=False):
-            f_fp32 = e2_chunk.float()
-            state['max_feat'] = torch.maximum(state['max_feat'], f_fp32.amax(dim=1))
-            state['sum_feat'] = state['sum_feat'] + f_fp32.sum(dim=1)
+            state['max_feat'] = torch.maximum(state['max_feat'], e2_chunk.amax(dim=1).float())
+            state['sum_feat'] = state['sum_feat'] + e2_chunk.sum(dim=1, dtype=torch.float32)
             state['count'] += e2_chunk.shape[1]
 
     def finalize_summary(self, state: dict):
@@ -221,16 +223,16 @@ class StreamingCrossPlane(nn.Module):
 
     def accumulate(self, state: dict, f_chunk: torch.Tensor) -> None:
         """Accumulate [B, b, C, h4, w4] into FP32 streaming statistics."""
-        B, b, _, _, _ = f_chunk.shape
+        B, b, _, h4, w4 = f_chunk.shape
         fn = self.in_norm(f_chunk.flatten(0, 1))
         q_raw = self.summary_q(fn).unflatten(0, (B, b))
         v_raw = self.summary_v(fn).unflatten(0, (B, b))
 
         with torch.autocast(device_type=f_chunk.device.type, enabled=False):
-            f_fp32 = f_chunk.float()
-            state['max_feat'] = torch.maximum(state['max_feat'], f_fp32.amax(dim=1))
-            state['sum_feat'] = state['sum_feat'] + f_fp32.sum(dim=1)
+            state['max_feat'] = torch.maximum(state['max_feat'], f_chunk.amax(dim=1).float())
+            state['sum_feat'] = state['sum_feat'] + f_chunk.sum(dim=1, dtype=torch.float32)
             if self.use_std:
+                f_fp32 = f_chunk.float()
                 state['sum_sq'] = state['sum_sq'] + (f_fp32 * f_fp32).sum(dim=1)
             state['count'] += b
 
@@ -241,10 +243,11 @@ class StreamingCrossPlane(nn.Module):
             w = torch.exp(q_logits - new_peak.unsqueeze(1))
             state['peak'] = new_peak
             state['mass'] = state['mass'] * old_scale + w.sum(dim=1)
-            state['proto_num'] = (
-                state['proto_num'] * old_scale.unsqueeze(2)
-                + torch.einsum('bnkhw,bnchw->bkchw', w, vals)
-            )
+            hw = h4 * w4
+            w_m = w.permute(0, 3, 4, 2, 1).reshape(B * hw, self.num_prototypes, b)
+            v_m = vals.permute(0, 3, 4, 1, 2).reshape(B * hw, b, self.dim)
+            prod = torch.bmm(w_m, v_m).reshape(B, h4, w4, self.num_prototypes, self.dim).permute(0, 3, 4, 1, 2)
+            state['proto_num'] = state['proto_num'] * old_scale.unsqueeze(2) + prod
 
     def finalize_summary(self, state: dict):
         """Run O(1)-in-N global spatial U-Net on the finalized stack summary."""
@@ -300,6 +303,126 @@ class StreamingCrossPlane(nn.Module):
                 F.interpolate(u8, size=f_updated.shape[-2:], mode='bilinear', align_corners=False)
             )
         return self.refine(f_updated).unflatten(0, (B, b))
+
+
+_V4_CUDA_SAFETY_RESERVE = 1536 << 20
+_V4_MAX_ALL_CACHE_BYTES = 2800 << 20
+_U16_TO_255_SCALE = 255.0 / 65535.0
+
+
+def _gaussian_1d(sigma: float, device: torch.device, dtype: torch.dtype) -> tuple[int, torch.Tensor]:
+    r = int(3 * sigma + 0.5)
+    t = torch.arange(-r, r + 1, dtype=dtype, device=device)
+    k = torch.exp(-(t * t) / (2.0 * sigma * sigma))
+    return r, (k / k.sum())
+
+
+def _blur_2d_separable(x: torch.Tensor, r: int, k: torch.Tensor) -> torch.Tensor:
+    """Separable replicate-border 2D Gaussian blur on [1, M, H, W] without renormalization."""
+    n = x.shape[1]
+    kx = k.view(1, 1, 1, -1).expand(n, 1, 1, -1)
+    ky = k.view(1, 1, -1, 1).expand(n, 1, -1, 1)
+    q = F.conv2d(F.pad(x, (r, r, 0, 0), mode='replicate'), kx, groups=n)
+    return F.conv2d(F.pad(q, (0, 0, r, r), mode='replicate'), ky, groups=n)
+
+
+def smooth_probs_gpu(probs: torch.Tensor, sigma: float = 0.5, chunk_layers: int = 16) -> torch.Tensor:
+    """Chunked separable Gaussian smoothing over [B, N, H, W] probabilities, normalized across N."""
+    if sigma <= 0:
+        return probs
+    r, k = _gaussian_1d(sigma, probs.device, probs.dtype)
+    n = probs.shape[1]
+    mass = torch.zeros((probs.shape[0], 1, probs.shape[2], probs.shape[3]),
+                       device=probs.device, dtype=probs.dtype)
+    for s in range(0, n, chunk_layers):
+        e = min(n, s + chunk_layers)
+        blurred = _blur_2d_separable(probs[:, s:e], r, k)
+        probs[:, s:e] = blurred
+        mass.add_(blurred.sum(dim=1, keepdim=True))
+    mass.clamp_min_(1e-12)
+    for s in range(0, n, chunk_layers):
+        probs[:, s:min(n, s + chunk_layers)].div_(mass)
+    return probs
+
+
+def _choose_v4_cuda_strategy(num_layers: int, height: int, width: int, num_rounds: int,
+                             free_bytes: int | None, *, total_bytes: int | None = None,
+                             extra_output_bytes: int = 0) -> tuple[int, str]:
+    """Select CUDA streaming chunk size and single-encode cache mode within a WDDM-safe VRAM cap."""
+    if free_bytes is None or free_bytes <= 0:
+        return V4_TORCH_CHUNK_SIZE, 'none'
+    vram_cap = free_bytes - _V4_CUDA_SAFETY_RESERVE
+    if total_bytes is not None and total_bytes > 0:
+        vram_cap = min(vram_cap, int(total_bytes * 0.58))
+    hp = height + (-height) % 16
+    wp = width + (-width) % 16
+    pixels = hp * wp
+    if pixels > 1_850_000:
+        chunk_size = 2
+    elif vram_cap >= (2 << 30):
+        chunk_size = 4
+    else:
+        chunk_size = 2
+    chunk_size = min(max(1, num_layers), chunk_size)
+    if num_rounds != 1:
+        return chunk_size, 'none'
+    ws_res = pixels * (chunk_size * 210 + 480) + (384 << 20)
+    out_res = int(max(0, int(extra_output_bytes)) * 1.15)
+    usable = vram_cap - ws_res - out_res
+    cache_all = int(num_layers * pixels * 54 * 1.15)
+    cache_e2_f4 = int(num_layers * pixels * 22 * 1.15)
+    if cache_all <= _V4_MAX_ALL_CACHE_BYTES and cache_all <= usable:
+        return chunk_size, 'all'
+    if cache_e2_f4 <= usable:
+        return chunk_size, 'e2_f4'
+    return chunk_size, 'none'
+
+
+def _pad_4d_to_16(x_4d: torch.Tensor, H: int, W: int) -> torch.Tensor:
+    """Pad [b, C, H, W] to multiples of 16 using reflect/replicate edge semantics."""
+    ph = (-H) % 16
+    pw = (-W) % 16
+    if not ph and not pw:
+        return x_4d
+    mode = 'reflect' if (ph < H and pw < W) else 'replicate'
+    return F.pad(x_4d, (0, pw, 0, ph), mode=mode)
+
+
+def _gpu_luma_and_pixels(chunk_cpu: torch.Tensor, device: torch.device, luma_dtype: torch.dtype,
+                         H: int, W: int, *, bgr: bool, need_pixels: bool = True):
+    """Transfer [b, H, W, C] chunk to GPU and return padded luma [1, b, Hp, Wp] and optional FP32 pixels."""
+    c = chunk_cpu.shape[-1]
+    scale = 65535.0 if chunk_cpu.dtype == torch.uint16 else 255.0
+    if chunk_cpu.dtype in (torch.uint8, torch.uint16):
+        raw = chunk_cpu.to(device=device, non_blocking=True).float()
+    else:
+        raw = chunk_cpu.to(device=device, dtype=torch.float32, non_blocking=True)
+    if c == 1:
+        gray = raw[..., 0] / scale
+    elif bgr:
+        gray = (0.114 * raw[..., 0] + 0.587 * raw[..., 1] + 0.299 * raw[..., 2]) / scale
+    else:
+        gray = (0.299 * raw[..., 0] + 0.587 * raw[..., 1] + 0.114 * raw[..., 2]) / scale
+    luma_pad = _pad_4d_to_16(gray.unsqueeze(1), H, W).squeeze(1).to(dtype=luma_dtype).unsqueeze(0)
+    if not need_pixels:
+        return luma_pad, None
+    if chunk_cpu.dtype == torch.uint16:
+        raw.mul_(_U16_TO_255_SCALE)
+    return luma_pad, raw
+
+
+def _online_softmax_update(scores: torch.Tensor, peak: torch.Tensor, mass: torch.Tensor,
+                           start_idx: int | None = None, winner: torch.Tensor | None = None):
+    """Numerically exact online max/log-sum-exp update for [c, H, W] chunk scores."""
+    c_peak, c_arg = scores.max(dim=0)
+    new_peak = torch.maximum(peak, c_peak)
+    old_scale = torch.exp(peak - new_peak)
+    w = torch.exp(scores - new_peak.unsqueeze(0))
+    if winner is not None and start_idx is not None:
+        wins = c_peak > peak
+        winner = torch.where(wins, start_idx + c_arg, winner)
+    mass = mass * old_scale + w.sum(dim=0)
+    return new_peak, old_scale, w, mass, winner
 
 
 class StreamFocusNet(nn.Module):
@@ -466,32 +589,40 @@ class StreamFocusNet(nn.Module):
         probs = logits.float().softmax(dim=1)
         return (probs * x.float()).sum(dim=1, keepdim=True), probs.argmax(dim=1)
 
-    @torch.inference_mode()
-    def stream_logits(self, x: torch.Tensor, chunk_size: int = 8, *,
-                      out: torch.Tensor | None = None) -> torch.Tensor:
-        """Score a stack into a matching FP32 tensor on the input device.
-
-        The summary passes read the entire input before scoring. A caller may
-        pass ``out=x`` for FP32 input so each scored chunk can reuse its storage.
-        """
-        B, N, H, W = x.shape
-        parameter = self.enc1[0].weight
-        device = parameter.device
-        dtype = parameter.dtype
+    def _accumulate_summaries(self, read_chunk, num_layers: int, H: int, W: int,
+                              chunk_size: int, device: torch.device,
+                              cache_features: str = 'none'):
+        """Run Pass 1..R summary accumulation with optional Flash encoder feature caching."""
         h2, w2 = (H + 1) // 2, (W + 1) // 2
         h4, w4 = (h2 + 1) // 2, (w2 + 1) // 2
-        half_state = self.half_cross_blk.init_state(B, h2, w2, device) if self.half_cross_blk is not None else None
+        half_state = self.half_cross_blk.init_state(1, h2, w2, device) if self.half_cross_blk is not None else None
         half_summary = None
+        if len(self.cross_layers) != 1 or self.skip_mode == 'competed':
+            cache_features = 'none'
+        cached = [] if cache_features in ('e2_f4', 'all') else None
 
         summaries = []
         for r_idx, layer_blk in enumerate(self.cross_layers):
-            state = layer_blk.init_state(B, h4, w4, device)
-            for s in range(0, N, chunk_size):
-                xc = x[:, s:s + chunk_size].to(device=device, dtype=dtype)
-                if r_idx == 0 and half_state is not None:
-                    e2_c, f4 = self.encode_e2_f4(xc)
-                    self.half_cross_blk.accumulate(half_state, e2_c)
-                    del e2_c
+            state = layer_blk.init_state(1, h4, w4, device)
+            for s in range(0, num_layers, chunk_size):
+                cnt = min(chunk_size, num_layers - s)
+                xc = read_chunk(s, cnt)
+                if r_idx == 0 and cache_features == 'all':
+                    e1, e2, f4 = self.encode_chunk(xc)
+                    e2_u = e2.unflatten(0, (1, cnt))
+                    if half_state is not None:
+                        self.half_cross_blk.accumulate(half_state, e2_u)
+                    cached.append((e1, e2, f4))
+                elif r_idx == 0 and half_state is not None:
+                    e2_u, f4 = self.encode_e2_f4(xc)
+                    self.half_cross_blk.accumulate(half_state, e2_u)
+                    if cache_features == 'e2_f4':
+                        cached.append((e2_u.flatten(0, 1), f4))
+                    del e2_u
+                elif r_idx == 0 and cache_features == 'e2_f4':
+                    e2_u, f4 = self.encode_e2_f4(xc)
+                    cached.append((e2_u.flatten(0, 1), f4))
+                    del e2_u
                 else:
                     f4 = self.encode_f4_only(xc)
                 for prev in range(r_idx):
@@ -503,21 +634,310 @@ class StreamFocusNet(nn.Module):
                 half_summary = self.half_cross_blk.finalize_summary(half_state)
                 del half_state
             del state
+        return summaries, half_summary, cached
 
-        if out is None:
-            out = torch.empty((B, N, H, W), device=x.device, dtype=torch.float32)
-        for s in range(0, N, chunk_size):
-            xc = x[:, s:s + chunk_size].to(device=device, dtype=dtype)
+    def _decode_chunk_with_cache(self, read_chunk, idx: int, start: int, cnt: int, H: int, W: int,
+                                 summaries, half_summary, cached):
+        """Decode one chunk using cached Pass-1 features or recomputing missing encoder stages."""
+        if cached is not None:
+            entry = cached[idx]
+            cached[idx] = None
+            if len(entry) == 3:
+                e1_arg, e2, f4 = entry
+            else:
+                e2, f4 = entry
+                xc = read_chunk(start, cnt)
+                x_flat = xc.reshape(cnt, 1, H, W)
+                e1_arg = self.enc1(torch.cat([x_flat, 4.0 * self._detail(x_flat)], dim=1))
+                del xc, x_flat
+        else:
+            xc = read_chunk(start, cnt)
             if self.skip_mode == 'competed':
                 e2_c, f4 = self.encode_e2_f4(xc)
                 e2, e1_arg = e2_c.flatten(0, 1), (H, W)
             else:
                 e1_arg, e2, f4 = self.encode_chunk(xc)
+            del xc
+        for r_idx, layer_blk in enumerate(self.cross_layers):
+            f4 = layer_blk.apply_chunk(f4, summaries[r_idx])
+        return self.decode_chunk(f4, e2, e1_arg, half_summary)
+
+    @torch.inference_mode()
+    def stream_logits(self, x: torch.Tensor, chunk_size: int = 8, *,
+                      out: torch.Tensor | None = None,
+                      cache_features: str = 'none',
+                      track_minmax: bool = False) -> torch.Tensor:
+        """Score a stack into a matching FP32 tensor on the input device.
+
+        The summary passes read the entire input before scoring. A caller may
+        pass ``out=x`` for FP32 input so each scored chunk can reuse its storage.
+        """
+        B, N, H, W = x.shape
+        parameter = self.enc1[0].weight
+        device = parameter.device
+        dtype = parameter.dtype
+
+        if B == 1:
+            read_chunk = lambda s, cnt: x[:, s:s + cnt].to(device=device, dtype=dtype, non_blocking=True)
+            summaries, half_summary, cached = self._accumulate_summaries(
+                read_chunk, N, H, W, chunk_size, device, cache_features=cache_features)
+        else:
+            h2, w2 = (H + 1) // 2, (W + 1) // 2
+            h4, w4 = (h2 + 1) // 2, (w2 + 1) // 2
+            half_state = self.half_cross_blk.init_state(B, h2, w2, device) if self.half_cross_blk is not None else None
+            half_summary = None
+            cached = None
+            summaries = []
             for r_idx, layer_blk in enumerate(self.cross_layers):
-                f4 = layer_blk.apply_chunk(f4, summaries[r_idx])
-            out[:, s:s + chunk_size].copy_(self.decode_chunk(f4, e2, e1_arg, half_summary))
-            del xc, f4, e1_arg, e2
+                state = layer_blk.init_state(B, h4, w4, device)
+                for s in range(0, N, chunk_size):
+                    xc = x[:, s:s + chunk_size].to(device=device, dtype=dtype)
+                    if r_idx == 0 and half_state is not None:
+                        e2_c, f4 = self.encode_e2_f4(xc)
+                        self.half_cross_blk.accumulate(half_state, e2_c)
+                        del e2_c
+                    else:
+                        f4 = self.encode_f4_only(xc)
+                    for prev in range(r_idx):
+                        f4 = self.cross_layers[prev].apply_chunk(f4, summaries[prev])
+                    layer_blk.accumulate(state, f4)
+                    del xc, f4
+                summaries.append(layer_blk.finalize_summary(state))
+                if r_idx == 0 and half_state is not None:
+                    half_summary = self.half_cross_blk.finalize_summary(half_state)
+                    del half_state
+                del state
+
+        if out is None:
+            out = torch.empty((B, N, H, W), device=x.device, dtype=torch.float32)
+        lo_gpu = hi_gpu = None
+        for idx, s in enumerate(range(0, N, chunk_size)):
+            cnt = min(chunk_size, N - s)
+            if B == 1:
+                decoded = self._decode_chunk_with_cache(
+                    read_chunk, idx, s, cnt, H, W, summaries, half_summary, cached)
+            else:
+                xc = x[:, s:s + cnt].to(device=device, dtype=dtype)
+                if self.skip_mode == 'competed':
+                    e2_c, f4 = self.encode_e2_f4(xc)
+                    e2, e1_arg = e2_c.flatten(0, 1), (H, W)
+                else:
+                    e1_arg, e2, f4 = self.encode_chunk(xc)
+                for r_idx, layer_blk in enumerate(self.cross_layers):
+                    f4 = layer_blk.apply_chunk(f4, summaries[r_idx])
+                decoded = self.decode_chunk(f4, e2, e1_arg, half_summary)
+                del xc, f4, e1_arg, e2
+            if track_minmax:
+                c_lo, c_hi = torch.aminmax(decoded)
+                lo_gpu = c_lo if lo_gpu is None else torch.minimum(lo_gpu, c_lo)
+                hi_gpu = c_hi if hi_gpu is None else torch.maximum(hi_gpu, c_hi)
+            out[:, s:s + cnt].copy_(decoded)
+            del decoded
+        if track_minmax and lo_gpu is not None:
+            if not (math.isfinite(float(lo_gpu.item())) and math.isfinite(float(hi_gpu.item()))):
+                raise ValueError('GPU inference returned non-finite logits')
         return out
+
+    @torch.inference_mode()
+    def stream_fuse_v4(
+        self,
+        frames_cpu: torch.Tensor,
+        *,
+        mode: str = 'soft',
+        sigma: float = 0.5,
+        bgr: bool = True,
+        want_focus: bool = False,
+        chunk_size: int | None = None,
+        cache_features: str | None = None,
+    ):
+        """End-to-end GPU luma conversion, V4 streaming, smoothing, and color fusion.
+
+        ``frames_cpu`` has shape ``[N, H, W, C]`` (`uint8`, `uint16`, or `float32`).
+        Returns ``(fused [H, W, C] float32 on CPU, focus [H, W] float32 on CPU or None)``.
+        """
+        N, H, W, C = frames_cpu.shape
+        param = self.enc1[0].weight
+        device = param.device
+        dtype = param.dtype
+        hp = H + (-H) % 16
+        wp = W + (-W) % 16
+
+        free_bytes = total_bytes = None
+        if device.type == 'cuda':
+            try:
+                free_b, total_bytes = torch.cuda.mem_get_info(device)
+                # Count cached-but-unused blocks inside PyTorch's allocator across tiles.
+                reclaimable = max(0, torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device))
+                free_bytes = free_b + reclaimable
+            except Exception:
+                free_bytes = total_bytes = None
+
+        vram_cap = None
+        if free_bytes is not None:
+            vram_cap = free_bytes - _V4_CUDA_SAFETY_RESERVE
+            if total_bytes is not None and total_bytes > 0:
+                vram_cap = min(vram_cap, int(total_bytes * 0.58))
+
+        use_soft_sigma = (mode == 'soft' and sigma > 0.0)
+        logits_gpu_bytes = N * H * W * 4
+        keep_logits_gpu = (
+            use_soft_sigma
+            and (vram_cap is None or int(logits_gpu_bytes * 1.15) + hp * wp * (2 * 210 + 480) + (384 << 20) <= vram_cap)
+        )
+        if chunk_size is None or cache_features is None:
+            auto_c, auto_cache = _choose_v4_cuda_strategy(
+                N, H, W, len(self.cross_layers), free_bytes,
+                total_bytes=total_bytes,
+                extra_output_bytes=logits_gpu_bytes if keep_logits_gpu else 0,
+            )
+            chunk_size = auto_c if chunk_size is None else int(chunk_size)
+            cache_features = auto_cache if cache_features is None else cache_features
+
+        def read_luma_only(s: int, cnt: int):
+            luma_pad, _ = _gpu_luma_and_pixels(
+                frames_cpu[s:s + cnt], device, dtype, H, W, bgr=bgr, need_pixels=False)
+            return luma_pad
+
+        summaries, half_summary, cached = self._accumulate_summaries(
+            read_luma_only, N, hp, wp, chunk_size, device, cache_features=cache_features)
+
+        idx_values = torch.arange(N, device=device, dtype=torch.float32) if want_focus else None
+
+        # Path 1: hard mode -> strictly O(1)-VRAM winner selection.
+        if mode == 'hard':
+            best = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
+            winner = torch.zeros((H, W), device=device, dtype=torch.int64)
+            fused = torch.zeros((H, W, C), device=device, dtype=torch.float32)
+            lo_gpu = hi_gpu = None
+            for idx, s in enumerate(range(0, N, chunk_size)):
+                cnt = min(chunk_size, N - s)
+                need_luma = (cached is None or len(cached[idx]) != 3)
+                luma_pad, pix = _gpu_luma_and_pixels(
+                    frames_cpu[s:s + cnt], device, dtype, H, W, bgr=bgr, need_pixels=True)
+                scores = self._decode_chunk_with_cache(
+                    (lambda _s, _c, _lp=luma_pad: _lp) if need_luma else read_luma_only,
+                    idx, s, cnt, hp, wp, summaries, half_summary, cached,
+                )[0, :, :H, :W].float()
+                del luma_pad
+                c_lo, c_hi = torch.aminmax(scores)
+                lo_gpu = c_lo if lo_gpu is None else torch.minimum(lo_gpu, c_lo)
+                hi_gpu = c_hi if hi_gpu is None else torch.maximum(hi_gpu, c_hi)
+                c_max, c_arg = scores.max(dim=0)
+                wins = c_max > best
+                best = torch.where(wins, c_max, best)
+                winner = torch.where(wins, s + c_arg, winner)
+                win_pix = pix.gather(0, c_arg.view(1, H, W, 1).expand(1, H, W, C))[0]
+                fused = torch.where(wins.unsqueeze(-1), win_pix, fused)
+                del pix, scores, c_max, c_arg, wins, win_pix
+            if lo_gpu is not None and not (math.isfinite(float(lo_gpu.item())) and math.isfinite(float(hi_gpu.item()))):
+                raise ValueError('GPU inference returned non-finite logits')
+            focus_out = winner.float().cpu() if want_focus else None
+            return fused.cpu(), focus_out
+
+        # Path 2: soft mode without smoothing (sigma == 0) -> strictly O(1)-VRAM online softmax.
+        if not use_soft_sigma:
+            peak = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
+            mass = torch.zeros((H, W), device=device, dtype=torch.float32)
+            rgb_acc = torch.zeros((H, W, C), device=device, dtype=torch.float32)
+            focus_acc = torch.zeros((H, W), device=device, dtype=torch.float32) if want_focus else None
+            lo_gpu = hi_gpu = None
+            for idx, s in enumerate(range(0, N, chunk_size)):
+                cnt = min(chunk_size, N - s)
+                luma_pad, pix = _gpu_luma_and_pixels(
+                    frames_cpu[s:s + cnt], device, dtype, H, W, bgr=bgr, need_pixels=True)
+                scores = self._decode_chunk_with_cache(
+                    (lambda _s, _c, _lp=luma_pad: _lp),
+                    idx, s, cnt, hp, wp, summaries, half_summary, cached,
+                )[0, :, :H, :W].float()
+                del luma_pad
+                c_lo, c_hi = torch.aminmax(scores)
+                lo_gpu = c_lo if lo_gpu is None else torch.minimum(lo_gpu, c_lo)
+                hi_gpu = c_hi if hi_gpu is None else torch.maximum(hi_gpu, c_hi)
+                peak, old_scale, w, mass, _ = _online_softmax_update(scores, peak, mass)
+                rgb_acc.mul_(old_scale.unsqueeze(-1)).add_(torch.einsum('nhw,nhwc->hwc', w, pix))
+                if focus_acc is not None:
+                    focus_acc.mul_(old_scale).add_((w * idx_values[s:s + cnt, None, None]).sum(dim=0))
+                del pix, scores, old_scale, w
+            if lo_gpu is not None and not (math.isfinite(float(lo_gpu.item())) and math.isfinite(float(hi_gpu.item()))):
+                raise ValueError('GPU inference returned non-finite logits')
+            mass.clamp_min_(1e-12)
+            fused = (rgb_acc / mass.unsqueeze(-1)).cpu()
+            focus_out = (focus_acc / mass).cpu() if focus_acc is not None else None
+            return fused, focus_out
+
+        # Path 3a: soft mode with sigma > 0 and GPU logits fit -> 2-pass decode + in-place softmax/blur/blend.
+        if keep_logits_gpu:
+            logits_gpu = torch.empty((1, N, H, W), device=device, dtype=torch.float32)
+            for idx, s in enumerate(range(0, N, chunk_size)):
+                cnt = min(chunk_size, N - s)
+                logits_gpu[:, s:s + cnt] = self._decode_chunk_with_cache(
+                    read_luma_only, idx, s, cnt, hp, wp, summaries, half_summary, cached,
+                )[:, :, :H, :W].float()
+            del summaries, half_summary, cached
+            lo_gpu, hi_gpu = torch.aminmax(logits_gpu)
+            if not (math.isfinite(float(lo_gpu.item())) and math.isfinite(float(hi_gpu.item()))):
+                raise ValueError('GPU inference returned non-finite logits')
+            probs = logits_gpu.softmax(dim=1)
+            del logits_gpu
+            smooth_probs_gpu(probs, sigma=sigma)
+            p0 = probs[0]
+            fused = torch.zeros((H, W, C), device=device, dtype=torch.float32)
+            focus_acc = torch.zeros((H, W), device=device, dtype=torch.float32) if want_focus else None
+            for s in range(0, N, chunk_size):
+                cnt = min(chunk_size, N - s)
+                raw = frames_cpu[s:s + cnt]
+                pix = raw.to(device=device, non_blocking=True).float() if raw.dtype in (torch.uint8, torch.uint16) else raw.to(device=device, dtype=torch.float32, non_blocking=True)
+                if raw.dtype == torch.uint16:
+                    pix.mul_(_U16_TO_255_SCALE)
+                fused.add_(torch.einsum('nhw,nhwc->hwc', p0[s:s + cnt], pix))
+                if focus_acc is not None:
+                    focus_acc.add_((p0[s:s + cnt] * idx_values[s:s + cnt, None, None]).sum(dim=0))
+                del pix
+            return fused.cpu(), (focus_acc.cpu() if focus_acc is not None else None)
+
+        # Path 3b: strict O(1)-VRAM soft mode with Gaussian smoothing for arbitrary N.
+        peak = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
+        mass = torch.zeros((H, W), device=device, dtype=torch.float32)
+        lo_gpu = hi_gpu = None
+        for s in range(0, N, chunk_size):
+            cnt = min(chunk_size, N - s)
+            scores = self._decode_chunk_with_cache(
+                read_luma_only, 0, s, cnt, hp, wp, summaries, half_summary, None,
+            )[0, :, :H, :W].float()
+            c_lo, c_hi = torch.aminmax(scores)
+            lo_gpu = c_lo if lo_gpu is None else torch.minimum(lo_gpu, c_lo)
+            hi_gpu = c_hi if hi_gpu is None else torch.maximum(hi_gpu, c_hi)
+            peak, _, _, mass, _ = _online_softmax_update(scores, peak, mass)
+            del scores
+        if lo_gpu is not None and not (math.isfinite(float(lo_gpu.item())) and math.isfinite(float(hi_gpu.item()))):
+            raise ValueError('GPU inference returned non-finite logits')
+        inv_mass = 1.0 / mass.clamp_min_(1e-12)
+        r, k = _gaussian_1d(sigma, device, torch.float32)
+        blur_mass = torch.zeros((H, W), device=device, dtype=torch.float32)
+        rgb_acc = torch.zeros((H, W, C), device=device, dtype=torch.float32)
+        focus_acc = torch.zeros((H, W), device=device, dtype=torch.float32) if want_focus else None
+        for idx, s in enumerate(range(0, N, chunk_size)):
+            cnt = min(chunk_size, N - s)
+            luma_pad, pix = _gpu_luma_and_pixels(
+                frames_cpu[s:s + cnt], device, dtype, H, W, bgr=bgr, need_pixels=True)
+            scores = self._decode_chunk_with_cache(
+                (lambda _s, _c, _lp=luma_pad: _lp),
+                idx, s, cnt, hp, wp, summaries, half_summary, cached,
+            )[0, :, :H, :W].float()
+            del luma_pad
+            p_chunk = torch.exp(scores - peak.unsqueeze(0)) * inv_mass.unsqueeze(0)
+            del scores
+            p_blur = _blur_2d_separable(p_chunk.unsqueeze(0), r, k)[0]
+            del p_chunk
+            blur_mass.add_(p_blur.sum(dim=0))
+            rgb_acc.add_(torch.einsum('nhw,nhwc->hwc', p_blur, pix))
+            if focus_acc is not None:
+                focus_acc.add_((p_blur * idx_values[s:s + cnt, None, None]).sum(dim=0))
+            del pix, p_blur
+        blur_mass.clamp_min_(1e-12)
+        fused = (rgb_acc / blur_mass.unsqueeze(-1)).cpu()
+        focus_out = (focus_acc / blur_mass).cpu() if focus_acc is not None else None
+        return fused, focus_out
 
     @torch.inference_mode()
     def stream_fuse(

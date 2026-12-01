@@ -2300,18 +2300,22 @@ class MultiFocusFusion:
             files = [f for f in sorted(os.listdir(img_dir), key=natural_sort_key)
                      if f.lower().endswith(exts)]
         count = len(imgs) if imgs is not None else len(files)
+        from core.models.attention_workspace import v4_cuda_target_block
         from core.resource_policy import plan_neural_tiles, require_memory
         from fusion_methods.neural_runtime import (apply_inference_budget,
                                                    estimate_inference_bytes,
                                                    estimate_linear_inference_bytes,
                                                    estimate_linear_device_bytes,
                                                    resolve_job_device)
-        from fusion_methods.neural_common import ATTENTION_PAD_ALIGN
+        from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, copy_tile_colors
         profile = _profile()
         linear_layers = self.algorithm == 'stackmffv4'
         model_path = kwargs.get('model_path') or weights_path(os.path.basename(default_weights))
         requested_device = resolve_job_device(self.use_gpu, linear_layers=linear_layers,
                                               model_path=model_path)
+        if linear_layers:
+            block_size = v4_cuda_target_block(block_size, h, w, requested_device)
+            requested_block = block_size
         if mode_normalizer is not None:
             kwargs['mode'] = mode_normalizer(
                 kwargs.get('mode', self.fusion_parameters.get('mode', 'soft')))
@@ -2429,6 +2433,7 @@ class MultiFocusFusion:
         def _consume_tile(tile_idx, coords, crops=None):
             nonlocal tile_focus
             tile_started = time.perf_counter()
+            x0, y0, x1, y1 = coords
             with profile.tile(tile_idx, coords, count):
                 if crops is None and streamed_crops:
                     crops = tile_sources(imgs, coords, exposure_gains=exposure_gains,
@@ -2449,7 +2454,6 @@ class MultiFocusFusion:
                     raise RuntimeError("Fusion returned None for a tile")
                 if fused_tile.ndim == 2:
                     fused_tile = fused_tile[:, :, np.newaxis]
-                x0, y0, x1, y1 = coords
                 fh, fw = fused_tile.shape[:2]
                 with profile.stage('accumulate'):
                     weight2d = self._compute_tile_weights(

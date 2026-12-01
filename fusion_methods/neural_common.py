@@ -148,13 +148,21 @@ def tile_sources(frames, coords, *, exposure_gains=None, should_cancel=None):
     x0, y0, x1, y1 = coords
     region = np.s_[y0:y1, x0:x1]
     normalize_stack = any(frame.dtype == np.uint16 for frame in frames)
+    expected_hw = (y1 - y0, x1 - x0)
     sources = []
     for index, frame in enumerate(frames):
         cancel(should_cancel)
         if frame.shape[0] < y1 or frame.shape[1] < x1:
             raise ValueError('All frames must have the same dimensions')
         gain = exposure_gains[index] if exposure_gains is not None else 1.0
-        shape = (y1 - y0, x1 - x0) + frame.shape[2:]
+        shape = expected_hw + frame.shape[2:]
+        if (isinstance(frame, np.ndarray) and not normalize_stack and gain == 1.0
+                and frame.dtype in (np.uint8, np.float32)):
+            view = frame[y0:y1, x0:x1]
+            if view.shape[:2] != expected_hw:
+                raise ValueError('All frames must have the same dimensions')
+            sources.append(view)
+            continue
         converted = normalize_stack or (gain != 1.0 and frame.dtype != np.uint8)
         dtype = np.dtype(np.float32) if converted else frame.dtype
         pack = partial(copy_tile_colors, normalize_stack=normalize_stack, gain=gain)
@@ -372,6 +380,49 @@ def write_luma_plane_fast(raw, dst_plane, normalize_stack, *, ph=0, pw=0,
                         _pad_plane_2d(dst_plane, h, wp, ph, 0, pad_mode)
                     return
 
+        if (not is_c and not is_rev and not normalize_stack
+                and raw.dtype in (np.uint8, np.float32)
+                and raw.strides[0] > 0
+                and raw.strides[1] == 3 * raw.dtype.itemsize
+                and raw.strides[2] == raw.dtype.itemsize):
+            band_rows = min(h, max(1, (256 * 1024) // max(1, wp * 4)))
+            is_f32 = raw.dtype == np.float32
+
+            def _strided_band(rng):
+                s_arr = np.empty((band_rows, wp, 3), dtype=raw.dtype) if pw else None
+                for y0 in range(rng[0], rng[1], band_rows):
+                    cancel(should_cancel)
+                    y1 = min(rng[1], y0 + band_rows)
+                    bh = y1 - y0
+                    band = np.ascontiguousarray(raw[y0:y1])
+                    if pw:
+                        s_view = s_arr[:bh]
+                        s_view[:, :w] = band
+                        _pad_band_width_3ch(s_view, bh, w, pw, pad_mode)
+                        src_band = s_view
+                        dst_slice = dst_plane[y0:y1, :wp]
+                    else:
+                        src_band = band
+                        dst_slice = dst_plane[y0:y1, :w]
+                    if is_f32:
+                        cv2.cvtColor(src_band, cv2.COLOR_BGR2GRAY, dst=dst_slice)
+                        np.divide(dst_slice, inv255, out=dst_slice, dtype=np.float32)
+                    else:
+                        gray_u8 = cv2.cvtColor(src_band, cv2.COLOR_BGR2GRAY)
+                        np.divide(gray_u8, inv255, out=dst_slice, dtype=np.float32)
+
+            if use_band_threads:
+                from fusion_methods.neural_runtime import run_neural_tasks
+                parts = min(workers, h)
+                step = (h + parts - 1) // parts
+                run_neural_tasks(parts, [(y0, min(h, y0 + step)) for y0 in range(0, h, step)],
+                                 _strided_band)
+            else:
+                _strided_band((0, h))
+            if ph:
+                _pad_plane_2d(dst_plane, h, wp, ph, 0, pad_mode)
+            return
+
     # Fallback: preserve exact padding before conversion
     work = working_frame(raw, normalize_stack)
     if ph or pw:
@@ -450,10 +501,15 @@ def attention_inference_bytes(frames, height, width, channels, device, result_co
     hp = height + (-height) % ATTENTION_PAD_ALIGN
     wp = width + (-width) % ATTENTION_PAD_ALIGN
     inference = estimate_inference_bytes(frames, height, width, device, linear_layers=linear_layers)
-    host = (frames * hp * wp * 4 * (2 * channels + 3)
-            + result_count * height * width * channels * 4 + inference)
-    if device in UNIFIED_MEMORY_KINDS or (linear_layers and device == 'TORCH_CUDA'):
-        host += native_startup_bytes(device)
+    if linear_layers and device == 'TORCH_CUDA':
+        host = (frames * hp * wp * max(4, channels * 2)
+                + result_count * height * width * channels * 4
+                + native_startup_bytes(device))
+    else:
+        host = (frames * hp * wp * 4 * (2 * channels + 3)
+                + result_count * height * width * channels * 4 + inference)
+        if device in UNIFIED_MEMORY_KINDS:
+            host += native_startup_bytes(device)
     vram = 0
     if device in VRAM_GATED_KINDS:
         vram = (estimate_linear_device_bytes(frames, height, width, device) if linear_layers else

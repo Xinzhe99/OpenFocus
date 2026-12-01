@@ -306,3 +306,238 @@ def test_legacy_features_toggle_is_product_and_series_generic():
         label = trans.translations[code].get("legacy_features", "")
         assert label
         assert "StackMFF" not in label, f"{code}: legacy_features should stay generic, got {label!r}"
+
+
+def test_v4_cuda_target_block_and_needs_tiles_admission(monkeypatch):
+    from core.algorithm_adapters import stackmffv4_needs_tiles
+    from core.models.attention_workspace import v4_cuda_target_block
+    from core import resource_policy as policy
+
+    assert v4_cuda_target_block(1024, 1104, 1608, "TORCH_CUDA") == 1024
+    assert v4_cuda_target_block(1024, 2160, 3840, "TORCH_CUDA") == 1408
+    assert v4_cuda_target_block(1024, 1800, 3000, "TORCH_CUDA") == 1408
+    assert v4_cuda_target_block(1024, 1200, 3000, "TORCH_CUDA") == 1200
+    assert v4_cuda_target_block(512, 2160, 3840, "TORCH_CUDA") == 512
+    assert v4_cuda_target_block(1024, 2160, 3840, "DIRECTML") == 1024
+
+    snap_cuda = policy.ResourceSnapshot(
+        available_ram=16 * 1024**3, total_ram=32 * 1024**3,
+        free_vram=6 * 1024**3, total_vram=8 * 1024**3, device_kind="TORCH_CUDA",
+    )
+    snap_dml = policy.ResourceSnapshot(
+        available_ram=16 * 1024**3, total_ram=32 * 1024**3,
+        free_vram=6 * 1024**3, total_vram=8 * 1024**3, device_kind="DIRECTML",
+    )
+    monkeypatch.setattr(policy, "probe_resources", lambda dev="CPU": snap_cuda if dev == "TORCH_CUDA" else snap_dml)
+
+    coral_frames = [
+        SimpleNamespace(shape=(1104, 1608, 3), ndim=3, dtype=np.dtype(np.uint8), nbytes=1104 * 1608 * 3)
+    ] * 29
+    uhd_frames = [
+        SimpleNamespace(shape=(2160, 3840, 3), ndim=3, dtype=np.dtype(np.uint8), nbytes=2160 * 3840 * 3)
+    ] * 30
+    assert stackmffv4_needs_tiles(coral_frames, 2048, device="TORCH_CUDA") is False
+    assert stackmffv4_needs_tiles(coral_frames, 2048, device="DIRECTML") is True
+    assert stackmffv4_needs_tiles(uhd_frames, 2048, device="TORCH_CUDA") is True
+
+
+def test_can_use_v4_gpu_direct_respects_monkeypatched_hooks(monkeypatch):
+    from fusion_methods import neural_runtime as rt
+
+    v4_path = str(V4_ONNX)
+    v3_path = str(ROOT / "weights" / "stackmff_v3_final.onnx")
+    assert rt.can_use_v4_gpu_direct(v4_path, "TORCH_CUDA") is True
+    assert rt.can_use_v4_gpu_direct(v4_path, "DIRECTML") is False
+    assert rt.can_use_v4_gpu_direct(v3_path, "TORCH_CUDA") is False
+    assert rt.can_use_v4_gpu_direct(None, "TORCH_CUDA") is False
+
+    for attr in ("logits", "_run_native", "softmax_inplace", "_run_softmax_inplace"):
+        monkeypatch.setattr(rt, attr, lambda *a, **k: None)
+        assert rt.can_use_v4_gpu_direct(v4_path, "TORCH_CUDA") is False
+        monkeypatch.undo()
+    assert rt.can_use_v4_gpu_direct(v4_path, "TORCH_CUDA") is True
+
+
+def test_tile_sources_zero_copy_strided_views_match_contiguous():
+    from fusion_methods import neural_common, stackmffv3
+
+    rng = np.random.default_rng(7)
+    full_u8 = [rng.integers(0, 256, (96, 128, 3), dtype=np.uint8) for _ in range(3)]
+    coords = (16, 12, 81, 75)
+    views = neural_common.tile_sources(full_u8, coords)
+    assert all(isinstance(v, np.ndarray) and not v.flags.c_contiguous for v in views)
+    contigs = [np.ascontiguousarray(v) for v in views]
+
+    dst_v = np.empty((1, len(views), 64, 80), dtype=np.float32)
+    dst_c = np.empty_like(dst_v)
+    for i, (v, c) in enumerate(zip(views, contigs)):
+        neural_common.write_luma_plane_fast(v, dst_v[0, i], False, ph=1, pw=15, pad_mode="reflect")
+        neural_common.write_luma_plane_fast(c, dst_c[0, i], False, ph=1, pw=15, pad_mode="reflect")
+    np.testing.assert_array_equal(dst_v, dst_c)
+
+    probs = np.full((3, 63, 65), 1.0 / 3.0, dtype=np.float32)
+    soft_v = stackmffv3._blend_tile(probs, views, "soft", threads=1)
+    soft_c = stackmffv3._blend_tile(probs, contigs, "soft", threads=1)
+    np.testing.assert_allclose(soft_v, soft_c, rtol=0, atol=1e-6)
+    hard_v = stackmffv3._blend_tile(probs, views, "hard", threads=1)
+    hard_c = stackmffv3._blend_tile(probs, contigs, "hard", threads=1)
+    np.testing.assert_array_equal(hard_v, hard_c)
+
+
+def test_fuse_v4_native_dispatch_and_fallback(monkeypatch):
+    from fusion_methods import neural_runtime as rt
+    from fusion_methods.inference_client import WorkerError
+
+    frames = _synthetic_stack(n=3, h=32, w=48, dtype=np.uint8)
+    calls = []
+
+    class _FakeWorker:
+        ops = ("run", "fuse_v4")
+
+        def fuse_v4(self, device, model, planes, cache, **kw):
+            buf = np.empty(kw["shape"], dtype=kw["dtype"])
+            kw["fill_fn"](buf)
+            calls.append((device, kw["mode"], kw["sigma"], kw["want_focus"], buf.copy()))
+            fused = np.full((32, 48, 3), 77.0, dtype=np.float32)
+            focus = np.full((32, 48), 5.0, dtype=np.float32) if kw["want_focus"] else None
+            return fused, focus
+
+    fake = _FakeWorker()
+    monkeypatch.setattr(rt, "_acquire_native_worker", lambda *a, **k: fake)
+    monkeypatch.setattr(rt, "_memory_refusal", lambda *a, **k: None)
+
+    out = rt.fuse_v4_native(
+        frames, str(V4_ONNX), "TORCH_CUDA", "soft", 0.5, None,
+        want_focus=True, threads=1,
+    )
+    assert out is not None
+    fused, focus = out
+    assert fused.shape == (32, 48, 3) and focus.shape == (32, 48)
+    assert calls[0][1:4] == ("soft", 0.5, True)
+    np.testing.assert_array_equal(calls[0][4], np.stack(frames, axis=0))
+
+    fake.ops = ("run",)
+    assert rt.fuse_v4_native(frames, str(V4_ONNX), "TORCH_CUDA", "soft", 0.5, None) is None
+
+    fake.ops = ("run", "fuse_v4")
+
+    def _raise_err(*a, **k):
+        raise WorkerError("mock failure")
+
+    fake.fuse_v4 = _raise_err
+    rt._FAILED_SHAPES.clear()
+    assert rt.fuse_v4_native(frames, str(V4_ONNX), "TORCH_CUDA", "soft", 0.5, None) is None
+    rt._FAILED_SHAPES.clear()
+
+
+def test_v4_torch_streaming_and_direct_fuse_parity():
+    torch = pytest.importorskip("torch")
+    from core.models.stackmff_v4.network import (
+        HalfScaleCrossPlane,
+        StreamingCrossPlane,
+        _choose_v4_cuda_strategy,
+        load_checkpoint,
+        smooth_probs_gpu,
+    )
+
+    # Strategy bounds stay within WDDM cap on 8 GiB cards while keeping e2_f4 cache for 1408 tiles.
+    gib = 1024**3
+    assert _choose_v4_cuda_strategy(
+        30, 1408, 1408, 1, int(7.5 * gib), total_bytes=8 * gib, extra_output_bytes=30 * 1408 * 1408 * 4,
+    ) == (2, "e2_f4")
+    assert _choose_v4_cuda_strategy(29, 1104, 1608, 1, int(7.5 * gib), total_bytes=8 * gib) == (4, "e2_f4")
+    assert _choose_v4_cuda_strategy(30, 1024, 1024, 1, int(7.5 * gib), total_bytes=8 * gib) == (4, "all")
+
+    def _np_gaussian_smooth(probs_nhw: np.ndarray, sigma: float = 0.5) -> np.ndarray:
+        r = max(1, int(round(3.0 * sigma)))
+        ax = np.arange(-r, r + 1, dtype=np.float32)
+        k = np.exp(-0.5 * (ax / sigma) ** 2)
+        k /= k.sum()
+        p = np.pad(probs_nhw, ((0, 0), (r, r), (r, r)), mode="edge")
+        tmp = sum(k[i] * p[:, i:i + probs_nhw.shape[1], :] for i in range(len(k)))
+        out = sum(k[i] * tmp[:, :, i:i + probs_nhw.shape[2]] for i in range(len(k)))
+        out /= np.maximum(out.sum(axis=0, keepdims=True), 1e-12)
+        return out.astype(np.float32)
+
+    torch.manual_seed(0)
+    model = load_checkpoint(str(V4_PTH), torch.device("cpu")).eval()
+    for mod, ch in ((model.half_cross_blk, model.half_cross_blk.dim),
+                    (model.cross_layers[0], model.cross_layers[0].dim)):
+        x = torch.randn(1, 4, ch, 16, 16)
+        st = mod.init_state(1, 16, 16, torch.device("cpu"))
+        mod.accumulate(st, x[:, :2])
+        mod.accumulate(st, x[:, 2:])
+        s = mod.finalize_summary(st)
+        y = mod.apply_chunk(x[:, :2], s)
+        assert y.shape == (1, 2, ch, 16, 16)
+        assert torch.isfinite(y).all()
+    frames_np = np.stack(_synthetic_stack(n=5, h=48, w=64, dtype=np.uint8), axis=0)
+    gray = np.stack([
+        (0.114 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.299 * f[:, :, 2]) / 255.0
+        for f in frames_np
+    ], axis=0).astype(np.float32)
+    x_cpu = torch.from_numpy(gray).unsqueeze(0)
+
+    logits_none = model.stream_logits(x_cpu, chunk_size=2, cache_features="none")
+    logits_e2 = model.stream_logits(x_cpu, chunk_size=2, cache_features="e2_f4")
+    logits_all = model.stream_logits(x_cpu, chunk_size=2, cache_features="all")
+    torch.testing.assert_close(logits_e2, logits_none, rtol=1e-4, atol=2e-5)
+    torch.testing.assert_close(logits_all, logits_none, rtol=1e-4, atol=2e-5)
+
+    probs_ref = logits_none.softmax(dim=1).numpy()[0]
+    probs_ref_sm = _np_gaussian_smooth(probs_ref, sigma=0.5)
+    probs_gpu_sm = smooth_probs_gpu(logits_none.softmax(dim=1), sigma=0.5).numpy()[0]
+    np.testing.assert_allclose(probs_gpu_sm, probs_ref_sm, rtol=1e-4, atol=1e-4)
+
+    frames_t = torch.from_numpy(frames_np)
+    # Soft sigma=0.5 (Path 3a) + want_focus
+    fused_a, focus_a = model.stream_fuse_v4(
+        frames_t, mode="soft", sigma=0.5, bgr=True, want_focus=True,
+        chunk_size=2, cache_features="all",
+    )
+    ref_soft = np.einsum("nhw,nhwc->hwc", probs_ref_sm, frames_np.astype(np.float32))
+    idx_arr = np.arange(len(frames_np), dtype=np.float32)[:, None, None]
+    ref_focus = np.sum(probs_ref_sm * idx_arr, axis=0)
+    np.testing.assert_allclose(fused_a.numpy(), ref_soft, rtol=1e-3, atol=0.15)
+    np.testing.assert_allclose(focus_a.numpy(), ref_focus, rtol=1e-3, atol=0.05)
+
+    # Grayscale [N, H, W, 1] + float32 path
+    gray_f32 = (gray * 255.0)[..., None].astype(np.float32)
+    fused_g, _ = model.stream_fuse_v4(torch.from_numpy(gray_f32), mode="soft", sigma=0.0, bgr=True, chunk_size=2)
+    ref_g = np.einsum("nhw,nhwc->hwc", probs_ref, gray_f32)
+    np.testing.assert_allclose(fused_g.numpy(), ref_g, rtol=1e-3, atol=0.05)
+
+    # Hard mode + uint16 low-bit preservation
+    u16_stack = np.stack(_synthetic_stack(n=3, h=32, w=48, dtype=np.uint16), axis=0)
+    fused_u16, focus_u16 = model.stream_fuse_v4(
+        torch.from_numpy(u16_stack), mode="hard", sigma=0.0, bgr=True, want_focus=True, chunk_size=2,
+    )
+    assert fused_u16.shape == (32, 48, 3) and focus_u16.shape == (32, 48)
+    assert float(fused_u16.max()) <= 255.0 + 1e-3
+
+    # Soft sigma=0.0 online path
+    fused_0, _ = model.stream_fuse_v4(frames_t, mode="soft", sigma=0.0, chunk_size=2)
+    ref_0 = np.einsum("nhw,nhwc->hwc", probs_ref, frames_np.astype(np.float32))
+    np.testing.assert_allclose(fused_0.numpy(), ref_0, rtol=1e-3, atol=0.05)
+
+    if torch.cuda.is_available():
+        m_fp16 = load_checkpoint(str(V4_PTH), torch.device("cuda"), dtype=torch.float16).eval()
+        f_cuda, _ = m_fp16.stream_fuse_v4(frames_t, mode="soft", sigma=0.5, chunk_size=2)
+        assert torch.isfinite(f_cuda).all()
+        assert float((f_cuda - fused_a).abs().mean()) < 0.25
+        assert float((f_cuda - fused_a).abs().max()) < 2.5
+        # Force Path 3b (O(1)-VRAM blurred streaming) by capping effective free VRAM below logits buffer size.
+        orig_mem_info = torch.cuda.mem_get_info
+        orig_mem_res = torch.cuda.memory_reserved
+        torch.cuda.mem_get_info = lambda *_a: (1 << 20, 8 << 30)
+        torch.cuda.memory_reserved = lambda *_a: 0
+        try:
+            f_3b, foc_3b = m_fp16.stream_fuse_v4(
+                frames_t, mode="soft", sigma=0.5, want_focus=True, chunk_size=2,
+            )
+        finally:
+            torch.cuda.mem_get_info = orig_mem_info
+            torch.cuda.memory_reserved = orig_mem_res
+        assert torch.isfinite(f_3b).all()
+        assert float((f_3b - f_cuda).abs().max()) < 0.05
+        assert float((foc_3b - focus_a).abs().max()) < 0.15
