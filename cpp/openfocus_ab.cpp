@@ -1268,7 +1268,7 @@ void of_depth_axis_iir_cpp(
     const bool allow_avx2 = simd::use_avx2() && !overlap_blocks_avx2;
 
     if (axis == 0) {
-        const int64_t band = 64;
+        const int64_t band = (guide == nullptr) ? 32 : 64;
         const int threads = (!overlap_blocks_avx2 && h * w >= 131072) ? num_threads : 1;
         openfocus::parallel_bands(w, band, threads, [&](int64_t left, int64_t right) {
             const int64_t cols = right - left;

@@ -77,9 +77,8 @@ def _axis_threads(pixels, axis, limit):
 
 
 def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
+    import sys
     from core._native import load_native
-    from fusion_methods import _depth_kernel
-    from fusion_methods._depth_kernel import axis_block, _pack_rows_T, _unpack_rows_T
     from fusion_methods._openfocus_execution import _current
     cancel = cancellation_check(cancel)
 
@@ -89,9 +88,12 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
     guide_arr = None if guide is None else np.asarray(guide)
     if guide_arr is not None and type(guide_arr) is not np.ndarray:
         guide_arr = guide_arr.view(np.ndarray)
-    native = (load_native()
-              if axis_block is getattr(_depth_kernel, '_DEFAULT_AXIS_BLOCK', axis_block)
-              else None)
+    dk_mod = sys.modules.get('fusion_methods._depth_kernel')
+    axis_is_default = (
+        dk_mod is None
+        or dk_mod.axis_block is getattr(dk_mod, '_DEFAULT_AXIS_BLOCK', dk_mod.axis_block)
+    )
+    native = load_native() if axis_is_default else None
     if (native is not None and hasattr(native, 'of_depth_axis_iir')
             and src_arr.ndim == 2 and src_arr.dtype == np.uint16 and src_arr.flags.c_contiguous
             and (guide_arr is None or (guide_arr.ndim == 2 and guide_arr.dtype == np.uint16
@@ -118,6 +120,7 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
             cancel()
             return out_arr
 
+    from fusion_methods._depth_kernel import axis_block, _pack_rows_T, _unpack_rows_T
     src = src_arr
     guide = guide_arr
     if axis:

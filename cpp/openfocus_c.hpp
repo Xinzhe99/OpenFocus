@@ -87,4 +87,75 @@ void of_pyr_output_f32_cpp(
     int64_t stop
 );
 
+int64_t of_pyr_worker_scratch_floats(int64_t height, int64_t width, int64_t channels);
+
+void of_pyr_normalize_parallel_cpp(
+    const ArrayView& source,
+    const ArrayView& output,
+    float factor,
+    int num_threads
+);
+
+void of_pyr_process_level0_raw_cpp(
+    const ArrayView& source,
+    const ArrayView& coarse0,
+    const ArrayView& accumulator0,
+    const ArrayView& best0,
+    const ArrayView* weight0,
+    uint16_t* winner,
+    int64_t winner_sy,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    float factor,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads
+);
+
+void of_pyr_process_level_f32_cpp(
+    const ArrayView& fine,
+    const ArrayView& coarse,
+    const ArrayView& accumulator,
+    const ArrayView& best,
+    const ArrayView* weight,
+    uint16_t* winner,
+    int64_t winner_sy,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads
+);
+
+void of_pyr_reconstruct_level_f32_cpp(
+    const ArrayView& coarse,
+    const ArrayView& target,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    int num_threads
+);
+
+void of_pyr_reconstruct_and_output_cpp(
+    const ArrayView& coarse,
+    const ArrayView& detail,
+    const ArrayView& output,
+    bool is_u8,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    int num_threads
+);
+
+void of_pyr_output_parallel_f32_cpp(
+    const ArrayView& source,
+    const ArrayView& output,
+    bool is_u8,
+    int num_threads
+);
+
 }  // namespace openfocus
