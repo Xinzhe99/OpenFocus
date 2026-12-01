@@ -274,3 +274,24 @@ def test_tiled_live_preview_mailbox_shows_tile_count_and_preserves_source_row(li
     manager._poll_live_preview()
     assert panel.live_preview_page.status.text() == trans.t('render_live_tiles').format(done=6, total=6)
     assert window.file_list.currentRow() == 2
+
+
+def test_preview_mailbox_and_show_tiles_accept_strided_uint8_views(monkeypatch):
+    from core import fusion_live_preview
+    from core.render_process import _LivePreviewMailbox
+
+    clock = iter(range(1, 10))
+    monkeypatch.setattr(fusion_live_preview, 'monotonic', lambda: next(clock))
+
+    rgb = np.arange(64 * 96 * 3, dtype=np.uint8).reshape(64, 96, 3)
+    strided = rgb[:, :, 0]
+    assert not strided.flags.c_contiguous
+    expected = np.ascontiguousarray(strided).tobytes()
+
+    mailbox = _LivePreviewMailbox.create(multiprocessing.get_context('spawn'))
+    mailbox.publish(strided, 1, 6, False)
+    assert mailbox.take() == (expected, 96, 64, 1, 6, False)
+
+    preview = fusion_live_preview.LiveFusionPreview(mailbox.publish)
+    preview.show_tiles(strided, 6, 6)
+    assert mailbox.take() == (expected, 96, 64, 6, 6, fusion_live_preview.PREVIEW_MODE_TILES)

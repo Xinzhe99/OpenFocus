@@ -614,3 +614,58 @@ def test_supports_live_preview_forwards_callback_to_custom_tile_runner(extension
     assert received_callbacks[0][0] is not None
     assert received_callbacks[0][1] == 6
     assert len(snapshots) == 1
+
+
+def test_custom_tile_runner_publishes_strided_uint8_view_to_real_mailbox(extension, monkeypatch):
+    import multiprocessing
+    from core.fusion_live_preview import PREVIEW_MODE_TILES
+    from core.render_process import _LivePreviewMailbox
+    from core.workers import RenderWorker
+
+    def _tile_runner(fusion, imgs, img_dir, tile_coords, h, w, channels, block_size, overlap,
+                     live_preview=None, **runtime):
+        if live_preview is not None:
+            gray = imgs[0][:, :, 0]
+            assert not gray.flags.c_contiguous
+            live_preview.show_tiles(gray, len(tile_coords), len(tile_coords))
+        return imgs[0].copy()
+
+    module = types.ModuleType('openfocus_test_strided_tile_runner')
+    module.render_tiles = _tile_runner
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    algorithms.register_fusion(replace(
+        extension,
+        id='qa_strided_tile_runner_ext',
+        tile_runner='openfocus_test_strided_tile_runner:render_tiles',
+        supports_live_preview=True,
+        manual_tiling_supported=True,
+        external_tiling_supported=True,
+        external_tiling_default=True,
+    ))
+
+    mailbox = _LivePreviewMailbox.create(multiprocessing.get_context('spawn'))
+    frames = [
+        np.arange(64 * 96 * 3, dtype=np.uint8).reshape(64, 96, 3),
+        np.full((64, 96, 3), 120, dtype=np.uint8),
+    ]
+    worker = RenderWorker(
+        frames,
+        aligned_images=frames,
+        is_images_aligned=True,
+        algorithm='qa_strided_tile_runner_ext',
+        alignment='none',
+        tile_enabled=True,
+        tile_threshold=16,
+        tile_block_size=32,
+        tile_overlap=0,
+        use_gpu=False,
+        thread_count=1,
+    )
+    worker.live_preview_sink = mailbox.publish
+    out, device, _elapsed = worker._run_fusion(list(frames))
+
+    assert device == 'CPU'
+    np.testing.assert_array_equal(out, frames[0])
+    expected_bytes = np.ascontiguousarray(frames[0][:, :, 0]).tobytes()
+    assert mailbox.take() == (expected_bytes, 96, 64, 6, 6, PREVIEW_MODE_TILES)

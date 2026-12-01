@@ -119,6 +119,8 @@ class LiveFusionPreview:
             arr = np.asarray(tile_map)
             if arr.dtype != np.uint8:
                 arr = np.clip(arr, 0, 255).astype(np.uint8)
+            if not arr.flags.c_contiguous:
+                arr = np.ascontiguousarray(arr)
             self._tile_seen = done
             self._publish(arr, done - 1, total, blending=PREVIEW_MODE_TILES)
         except MemoryError:

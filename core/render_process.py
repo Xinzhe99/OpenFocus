@@ -172,11 +172,13 @@ class _LivePreviewMailbox:
         if not (0 < width <= _LIVE_PREVIEW_EDGE and 0 < height <= _LIVE_PREVIEW_EDGE
                 and 0 < done <= total):
             return
+        view = memoryview(gray)
+        payload = view.cast('B') if view.c_contiguous else memoryview(view.tobytes())
         if not self._lock.acquire(False):
             return
         try:
             mode = int(blending)
-            memoryview(self._pixels).cast('B')[:width * height] = memoryview(gray).cast('B')
+            memoryview(self._pixels).cast('B')[:width * height] = payload
             self._metadata[:] = (width, height, done, total, mode)
         finally:
             self._lock.release()
