@@ -527,6 +527,27 @@ def test_alignment_control_translations_complete_in_all_12_languages():
             assert table.get(key), f"{code}: missing {key}"
 
 
+def test_aligned_preview_pixmap_handles_raw_ndarray_without_name_error(qapp, tmp_path, monkeypatch):
+    import numpy as np
+    from main import OpenFocus
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        frame = np.full((32, 48, 3), 90, dtype=np.uint8)
+        window.raw_images = [frame.copy(), frame.copy()]
+        window.image_filenames = ["a.png", "b.png"]
+        window.aligned_images = [frame.copy(), frame.copy()]
+        window.is_images_aligned = True
+        window.alignment_request_key = window.render_manager._alignment_key([0, 1])
+        window._aligned_preview_pixmaps = {}
+        monkeypatch.setattr("core.aligned_previews.can_preview", lambda _f: False)
+        pix = OpenFocus._get_aligned_source_pixmap(window, 1)
+        assert pix is not None and not pix.isNull()
+    finally:
+        _destroy_main_window(qapp, window)
+
+
 def test_alignment_area_button_uses_panel_toggle_consistent_theme(qapp):
     from ui.image_panels import _panel_qss, create_source_panel
 
