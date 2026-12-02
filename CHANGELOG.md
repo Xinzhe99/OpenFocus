@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Warp RGB frames with Lanczos4 interpolation about 1.8x faster on CPUs with
+  AVX2, with identical pixels. On a 110-frame 20-megapixel stack this cuts
+  OpenFocus C fusion from 100 s to 78 s and the OpenFocus B snapshot from
+  129 s to 108 s.
+
 ## [2.1.2] - 2026-12-02
 
 ### Added
