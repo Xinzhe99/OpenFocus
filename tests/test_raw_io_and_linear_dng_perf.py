@@ -757,3 +757,71 @@ def test_white_xy_dng16_export_preserves_white_balance_for_reimport(tmp_path):
         reopened, calibration = linear_dng.load_linear_raw(exported)
         np.testing.assert_array_equal(reopened, image)
         np.testing.assert_allclose(calibration.as_shot_neutral, metadata.as_shot_neutral, atol=1e-5)
+
+
+def test_monochrome_dng16_export_preserves_color_matrix_for_reimport(tmp_path):
+    path = tmp_path / "mono_16.dng"
+    tags = [
+        (50706, "B", 4, (1, 6, 0, 0), False),
+        (50707, "B", 4, (1, 1, 0, 0), False),
+        (50708, "s", 0, "Mono Model", False),
+        (50717, "I", 1, 65535, False),
+        (271, "s", 0, "Example", False),
+        (272, "s", 0, "Mono Model", False),
+    ]
+    mono = np.random.default_rng(17).integers(0, 65536, size=(48, 64), dtype=np.uint16)
+    tifffile.imwrite(path, mono, photometric="minisblack", extratags=tags)
+    with tifffile.TiffFile(path, mode="r+b") as tif:
+        tif.pages[0].tags[262].overwrite(34892)
+
+    image, metadata = linear_dng.load_linear_raw(path)
+    assert image.shape == (48, 64, 3)
+    for compression in (None, "deflate"):
+        exported = tmp_path / f"mono_export_{compression or 'raw'}.dng"
+        linear_dng.write_linear_dng(exported, image, metadata, compression=compression)
+        with tifffile.TiffFile(exported) as tif:
+            tag_codes = set(tif.pages[0].tags.keys())
+        assert 50721 in tag_codes
+        assert 50728 in tag_codes
+        reopened, _ = linear_dng.load_linear_raw(exported)
+        np.testing.assert_array_equal(reopened, image)
+        from core.image_loader import ImageStackLoader
+        ok, msg, frames, _ = ImageStackLoader().load_linear_raw_stack([str(exported)], thread_count=1)
+        assert ok, msg
+        assert len(frames) == 1
+
+
+def test_dng14_baseline_exposure_offset_and_default_black_render_preserved(tmp_path):
+    path = tmp_path / "exposure_offset_14.dng"
+    tags = [
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50707, "B", 4, (1, 1, 0, 0), False),
+        (50708, "s", 0, "Model Y", False),
+        (50717, "I", 3, (65535,) * 3, False),
+        (50721, "2i", 9, linear_dng._rationals(np.asarray(MATRIX).ravel(), signed=True), False),
+        (50728, "2I", 3, linear_dng._rationals((1.0, 1.0, 1.0)), False),
+        (50778, "H", 1, 21, False),
+        (51109, "2i", 1, (2, 1), False),
+        (51110, "H", 1, 1, False),
+        (271, "s", 0, "Example", False),
+        (272, "s", 0, "Model Y", False),
+    ]
+    rgb = np.random.default_rng(23).integers(0, 65536, size=(48, 64, 3), dtype=np.uint16)
+    tifffile.imwrite(path, rgb, photometric=34892, extratags=tags)
+
+    image, metadata = linear_dng.load_linear_raw(path)
+    retained_codes = {tag[0] for tag in metadata.profile_tags}
+    assert {51109, 51110} <= retained_codes
+    for compression in (None, "deflate"):
+        exported = tmp_path / f"exposure_offset_{compression or 'raw'}.dng"
+        linear_dng.write_linear_dng(exported, image, metadata, compression=compression)
+        with tifffile.TiffFile(exported) as tif:
+            exported_tags = tif.pages[0].tags
+            assert exported_tags[51109].value == (2, 1)
+            assert exported_tags[51110].value == 1
+        reopened, _ = linear_dng.load_linear_raw(exported)
+        np.testing.assert_array_equal(reopened, image)
+        from core.image_loader import ImageStackLoader
+        ok, msg, frames, _ = ImageStackLoader().load_linear_raw_stack([str(exported)], thread_count=1)
+        assert ok, msg
+        assert len(frames) == 1

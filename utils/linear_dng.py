@@ -293,7 +293,7 @@ _DNG_PROFILE_TYPES = {
     50778: 'H', 50779: 'H', 50931: 's', 50932: 's', 50934: 's', 50936: 's',
     50937: 'I', 50938: 'f', 50939: 'f', 50940: 'f', 50941: 'I',
     50942: 's', 50964: '2i', 50965: '2i', 50981: 'I', 50982: 'f',
-    51107: 'I', 51108: 'I',
+    51107: 'I', 51108: 'I', 51109: '2i', 51110: 'H',
 }
 _DNG_TYPE_NUMBERS = {'B': 1, 's': 2, '2i': 10, '2I': 5, 'H': 3, 'I': 4, 'f': 11}
 _DNG_ILLUMINANT_CCT = {
@@ -1109,7 +1109,12 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
         tags = [tag for tag in tags if tag[0] not in _DNG_PROFILE_TYPES]
         tags.extend((code, dtype, count, value, False)
                     for code, dtype, count, value in metadata.profile_tags)
-        if not any(code in (50728, 50729) for code, _, _, _ in metadata.profile_tags):
+        profile_codes = {code for code, _, _, _ in metadata.profile_tags}
+        if 50721 not in profile_codes and 50722 not in profile_codes:
+            tags.append((50721, '2i', 9, matrix_values, False))
+            if 50778 not in profile_codes:
+                tags.append((50778, 'H', 1, 21, False))
+        if not any(code in (50728, 50729) for code in profile_codes):
             tags.append((50728, '2I', 3, neutral_values, False))
     rows_per_strip = min(128, linear_bgr.shape[0])
     require_memory(rows_per_strip * linear_bgr.shape[1] * 12)
