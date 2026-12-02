@@ -177,11 +177,23 @@ class TransformManager:
         window = self.window
         try:
             if not window.raw_images:
+                window.source_revision = getattr(window, "source_revision", 0) + 1
                 self._update_sharpness_curve(window)
                 window.stack_images = []
                 window._source_pixmap_lru = []
-                if hasattr(window, "_bounded_source_previews"):
-                    window._bounded_source_previews.clear()
+                bounded_cache = getattr(window, "_bounded_source_previews", None)
+                if bounded_cache:
+                    bounded_cache.clear()
+                window._bounded_source_preview_bytes = 0
+                bounded_scores = getattr(window, "_bounded_source_scores", None)
+                if bounded_scores:
+                    bounded_scores.clear()
+                window._source_preview_pending = None
+                for w_dict_name in ("_source_preview_workers", "_source_decode_workers"):
+                    for worker in tuple(getattr(window, w_dict_name, {}).values()):
+                        worker.request_cancel()
+                window._source_region_pending = None
+                window._source_display_key = None
                 window.source_manager.update_file_list([], [])
                 window.source_manager.update_slider_range()
                 with block_signals(window.stack_slider):

@@ -3836,21 +3836,26 @@ class OpenFocus(QMainWindow):
                 self.statusBar().showMessage(message)
         def finished():
             workers.pop(request, None)
-            worker.deleteLater()
             pending = getattr(self, '_source_preview_pending', None)
             self._source_preview_pending = None
-            if getattr(self, '_shutting_down', False):
-                return
+            shutting_down = getattr(self, '_shutting_down', False)
             current = (getattr(self, 'source_revision', 0), id(self.raw_images))
-            if request[:2] == current:
+            if not shutting_down and self.raw_images and request[:2] == current:
                 bounded_results = getattr(worker, 'bounded_results', None)
                 if bounded_results:
                     for idx, (identity, preview_img, score) in bounded_results.items():
                         if 0 <= idx < len(self.raw_images) and id(self.raw_images[idx]) == identity:
                             self._remember_bounded_source_preview(
                                 self.raw_images[idx], preview_img, score)
-                    bounded_results.clear()
                 TransformManager._update_sharpness_curve(self)
+            bounded_results = getattr(worker, 'bounded_results', None)
+            if bounded_results:
+                bounded_results.clear()
+            if hasattr(worker, 'frames'):
+                worker.frames = ()
+            worker.deleteLater()
+            if shutting_down:
+                return
             if pending is not None and pending[:2] == current:
                 selected = pending[2]
                 if selected is not None and selected != getattr(self, 'current_display_index', -1):

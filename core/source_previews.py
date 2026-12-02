@@ -406,7 +406,15 @@ class SourceRegionWorker(QThread):
     cancel = request_cancel
 
     def _labels_active(self):
-        return bool(self.labels is not None and self.labels._labels.any_enabled(self.target))
+        if self.labels is None:
+            return False
+        store = getattr(self.labels, '_labels', None)
+        if store is not None:
+            return bool(store.any_enabled(self.target))
+        any_enabled = getattr(self.labels, 'any_enabled', None)
+        if callable(any_enabled):
+            return bool(any_enabled(self.target))
+        return True
 
     def _decorate(self, tile, rect, image):
         labels_active = self._labels_active()

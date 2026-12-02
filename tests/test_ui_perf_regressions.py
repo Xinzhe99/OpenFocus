@@ -255,7 +255,7 @@ def test_output_region_worker_matches_watermark_macros_and_transparent_bgra(
 ):
     from types import SimpleNamespace
     from PIL import Image
-    from controllers.output_manager import OutputRecord
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
     from utils import watermark
 
     window = control_window
@@ -279,6 +279,7 @@ def test_output_region_worker_matches_watermark_macros_and_transparent_bgra(
     window.fusion_result = image
     manager._records = [record]
     window.output_list.addItem("transparent_wm")
+    window.output_list.item(0).setData(OUTPUT_RECORD_ROLE, record)
     window.output_list.setCurrentRow(0)
 
     view = window.lbl_result_img
@@ -494,6 +495,196 @@ def test_activity_logs_nested_dialog_shortcut_and_menu_mnemonics(qapp, monkeypat
     QTest.keyClick(menu, Qt.Key.Key_T)
     qapp.processEvents()
     assert [kw["control"] for ev, kw in events if ev == "ui.action"] == ["QMainWindow.a_mnem"]
+
+    win._activity_logger.stop()
+    win.close()
+
+
+def test_clear_stack_releases_frames_and_scratch(control_window, tmp_path):  # noqa: F811
+    import gc
+    import weakref
+    from core.frame_storage import configure_storage_directory, scratch_directory, store_frame
+    import core.source_previews as source_previews
+
+    window = control_window
+    with scratch_directory(explicit_directory=tmp_path):
+        configure_storage_directory(str(tmp_path))
+        arr = np.full((768, 1024, 3), 64, dtype=np.uint8)
+        refs = []
+        frames = []
+        for _ in range(128):
+            mapped = store_frame(arr, prefer_ram=False)
+            refs.append(weakref.ref(mapped))
+            frames.append(mapped)
+
+        window.raw_images = frames
+        window.base_images = list(frames)
+        window.image_filenames = [f"v_{i:03d}.png" for i in range(128)]
+        assert window.transform_manager.reload_image_stack(initial_index=0)
+
+        app = QApplication.instance()
+        deadline = time.monotonic() + 10.0
+        while getattr(window, "_source_preview_workers", None) and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+
+        frames.clear()
+        del mapped
+        window.source_manager.clear_image_stack()
+        for _ in range(5):
+            app.processEvents()
+            gc.collect()
+
+        assert not getattr(window, "_bounded_source_previews", None)
+        assert getattr(window, "_bounded_source_preview_bytes", 0) == 0
+        assert not getattr(window, "_bounded_source_scores", None)
+        assert not getattr(window, "_source_pixmap_lru", None)
+        alive = sum(1 for r in refs if r() is not None)
+        assert alive == 0, f"Expected all 128 cleared frames released, {alive} still alive"
+
+
+def test_output_icc_preference_and_annotation_order(
+    control_window, monkeypatch  # noqa: F811
+):
+    codec = pytest.importorskip("imagecodecs")
+    from core import color_management as color
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
+    from tests.test_fusion_color import _p3
+    from utils.label_model import Label
+    from utils.validators import LabelConfig
+
+    window = control_window
+    manager = window.output_manager
+    p3_profile = _p3()
+    srgb_profile = codec.cms_profile("srgb")
+    monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
+
+    image = np.full((1200, 1400, 3), (40, 120, 210), dtype=np.uint8)
+    record = OutputRecord.create(image, "p3_labeled")
+    record.icc_profile = p3_profile
+    window.fusion_results = [image]
+    window.fusion_result = image
+    manager._records = [record]
+    window.output_list.addItem("p3_labeled")
+    window.output_list.item(0).setData(OUTPUT_RECORD_ROLE, record)
+    window.output_list.setCurrentRow(0)
+
+    # Configure a colored label on output target.
+    cfg = LabelConfig()
+    cfg.target = "output"
+    cfg.enabled = True
+    cfg.format = "LBL"
+    cfg.font_color = (20, 220, 240)
+    cfg.font_size = 36
+    cfg.x_location = 20
+    cfg.y_location = 80
+    window.label_manager._labels.add(Label(config=cfg))
+
+    view = window.lbl_result_img
+
+    # (a) ICC disabled: 1:1 tile must NOT alter pixels via p3_profile.
+    window.enable_ui_icc_preview = False
+    manager.display_specific_fusion_result(image)
+    captured = []
+    req = ("viewport", 1, (0, 0, 300, 300), (300, 300))
+    manager._request_registration_region(view._source_key, req)
+    worker = manager._registration_region_worker
+    worker.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
+
+    from PyQt6 import sip
+    app = QApplication.instance()
+    deadline = time.monotonic() + 5.0
+    while not captured and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    if not sip.isdeleted(worker):
+        worker.request_cancel()
+        worker.wait(1000)
+    app.processEvents()
+
+    assert captured
+    tile_off, _ = captured[-1]
+    expected_off = window.label_manager.display_bgr_image(
+        "output", image, 0, output_id=record.output_id, source_shape=image.shape
+    )[0:300, 0:300]
+    np.testing.assert_array_equal(tile_off, expected_off)
+
+    # (b) ICC enabled: pixels convert P3 -> sRGB BEFORE colored labels are drawn (0 diff).
+    window.enable_ui_icc_preview = True
+    manager.display_specific_fusion_result(image)
+    app.processEvents()
+    captured.clear()
+    req2 = ("viewport", 2, (0, 0, 300, 300), (300, 300))
+    manager._request_registration_region(view._source_key, req2)
+    worker2 = manager._registration_region_worker
+    worker2.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
+
+    deadline = time.monotonic() + 5.0
+    while not captured and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    if not sip.isdeleted(worker2):
+        worker2.request_cancel()
+        worker2.wait(1000)
+    app.processEvents()
+
+    assert captured
+    tile_on, _ = captured[-1]
+    converted = color.convert_bgr_for_display(image, p3_profile, srgb_profile)
+    expected_on = window.label_manager.display_bgr_image(
+        "output", converted, 0, output_id=record.output_id, source_shape=image.shape
+    )[0:300, 0:300]
+    np.testing.assert_array_equal(tile_on, expected_on)
+
+    # Also verify fit preview matches convert_bgr_for_display -> display_bgr_image at its bounded size.
+    fit_img = view._base_pixmap.toImage()
+    fit_color = fit_img.pixelColor(fit_img.width() - 10, fit_img.height() - 10)
+    converted_bgr = tuple(int(c) for c in converted[0, 0, ::-1])
+    assert (fit_color.red(), fit_color.green(), fit_color.blue()) == converted_bgr
+
+
+def test_activity_nested_dialog_inner_combo_preserves_outer_shortcut(qapp, monkeypatch):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QComboBox, QDialog, QMainWindow, QVBoxLayout
+    import ui.activity as activity
+
+    events = []
+    monkeypatch.setattr(activity, "log_action", lambda ev, **kw: events.append((ev, kw)))
+
+    win = QMainWindow()
+    a_open = QAction("&Open", win)
+    a_open.setShortcut("Ctrl+O")
+    win.a_open = a_open
+
+    def open_modal_with_combo():
+        dlg = QDialog(win)
+        dlg.combo = QComboBox(dlg)
+        dlg.combo.addItems(["one", "two"])
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(dlg.combo)
+        dlg.show()
+        dlg.combo.setFocus()
+        QTimer.singleShot(5, lambda: (
+            QTest.keyClick(dlg.combo, Qt.Key.Key_Down),
+            QTimer.singleShot(5, dlg.accept),
+        ))
+        dlg.exec()
+
+    a_open.triggered.connect(open_modal_with_combo)
+    win.addAction(a_open)
+    activity.install_activity_logging(win)
+    win.show()
+    qapp.processEvents()
+
+    QTest.keyClick(win, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)
+    qapp.processEvents()
+
+    controls = [kw["control"] for ev, kw in events if ev == "ui.action"]
+    assert any("combo" in c for c in controls), controls
+    assert "QMainWindow.a_open" in controls, controls
 
     win._activity_logger.stop()
     win.close()

@@ -2214,16 +2214,7 @@ class OutputManager:
             if need_linear:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, metadata)
-            from utils import watermark
-            baked = bool(record is not None and record.annotations_baked)
-            image = window.label_manager.display_bgr_image(
-                "output", image, 0,
-                output_id=record.output_id if record else None,
-                scale_cfg=scalebar.export_cfg(window, record=record),
-                source_shape=source_shape,
-                watermark_cfg=watermark.export_cfg(window, target='output', record=record),
-                watermark_canvas=source_shape,
-                annotations_baked=baked)
+            from core.color_management import convert_bgr_for_display
             from core.display_profiles import display_profile_for
 
             profile = b""
@@ -2235,9 +2226,20 @@ class OutputManager:
                 else:
                     profile = getattr(getattr(window, 'last_render_context', None), 'icc_profile', b'')
             apply_icc = bool(getattr(window, "enable_ui_icc_preview", True))
-            pixmap = cv2_to_pixmap(
-                image, icc_profile=profile, apply_icc=apply_icc,
-                display_profile=display_profile_for(window) if apply_icc else b'')
+            dsp = display_profile_for(window) if apply_icc else b''
+            if apply_icc and (profile or dsp):
+                image = convert_bgr_for_display(image, profile, dsp)
+            from utils import watermark
+            baked = bool(record is not None and record.annotations_baked)
+            image = window.label_manager.display_bgr_image(
+                "output", image, 0,
+                output_id=record.output_id if record else None,
+                scale_cfg=scalebar.export_cfg(window, record=record),
+                source_shape=source_shape,
+                watermark_cfg=watermark.export_cfg(window, target='output', record=record),
+                watermark_canvas=source_shape,
+                annotations_baked=baked)
+            pixmap = cv2_to_pixmap(image, apply_icc=False)
             if use_region_worker:
                 if not getattr(self, '_registration_region_connected', False):
                     view.sourceRegionRequested.connect(self._request_registration_region)
@@ -2570,7 +2572,7 @@ class OutputManager:
                 watermark_cfg=wm_cfg,
                 watermark_meta=wm_meta,
                 metadata=metadata,
-                icc_profile=reg_profile,
+                icc_profile=reg_profile if apply_icc else b'',
                 display_profile=display_profile_for(window) if apply_icc else b'',
             )
         else:
