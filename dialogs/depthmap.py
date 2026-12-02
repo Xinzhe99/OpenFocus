@@ -249,7 +249,9 @@ class DepthWorker(QThread):
         def _decode_sensor_proxy(root, regions):
             # Never read embedded JPEG previews for depth estimation: embedded
             # thumbs can diverge in sharpness/content from the real image data.
+            from core.depth_map import DepthMapCancelled
             from core.image_loader import is_raw_source
+            from core.resource_policy import ResourceLimitError, raw_decode_bytes, raw_sensor_shape, require_memory
 
             root_path = getattr(root, "path", None)
             if (
@@ -260,6 +262,7 @@ class DepthWorker(QThread):
                 and not getattr(root, "transforms", ())
                 and scale <= 0.5
             ):
+                import rawpy
                 from core.raw_develop import (
                     build_rawpy_postprocess_kwargs,
                     load_raw_develop_settings,
@@ -268,11 +271,25 @@ class DepthWorker(QThread):
 
                 cfg = load_raw_develop_settings()
                 try:
-                    with open_raw_with_dng_fallback(str(root_path), cfg) as (raw, _opened):
+                    with open_raw_with_dng_fallback(str(root_path), cfg, rawpy_module=rawpy) as (raw, opened):
+                        sizes = raw.sizes
+                        sensor_height, sensor_width = raw_sensor_shape(sizes)
+                        rw, rh = sizes.width, sizes.height
+                        aspect = float(getattr(sizes, "pixel_aspect", 1.0) or 1.0)
+                        if aspect < 1.0:
+                            rh = round(rh / aspect)
+                        elif aspect > 1.0:
+                            rw = round(rw * aspect)
+                        if sizes.flip in (4, 5, 6, 7):
+                            rw, rh = rh, rw
+                        out_bytes = max(1, int(rw * scale)) * max(1, int(rh * scale)) * 3
+                        require_memory(raw_decode_bytes(sensor_width, sensor_height, out_bytes, os.path.getsize(opened)))
+                        if self._cancelled:
+                            raise DepthMapCancelled()
                         raw.unpack()
-                        cam_wb = getattr(raw, "camera_whitebalance", None)
+                        cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None
                         kwargs = build_rawpy_postprocess_kwargs(
-                            cfg, bps=8, half_size=True, camera_wb=cam_wb
+                            cfg, bps=8, half_size=True, camera_wb=cam_wb, rawpy_module=rawpy
                         )
                         try:
                             rgb = raw.postprocess(**kwargs)
@@ -282,6 +299,8 @@ class DepthWorker(QThread):
                     pixels = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
                     del rgb
                     is_display = True
+                except (ResourceLimitError, DepthMapCancelled, InterruptedError):
+                    raise
                 except Exception:
                     pixels = resolve_frame(root, should_cancel=lambda: self._cancelled)
                     is_display = getattr(root, "linear_metadata", None) is None

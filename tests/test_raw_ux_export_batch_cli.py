@@ -1060,8 +1060,8 @@ def test_depth_worker_enters_half_size_developed_raw_sensor_branch(qapp, tmp_pat
     orig_open = crd.open_raw_with_dng_fallback
 
     @contextmanager
-    def spy_open(path, cfg):
-        with orig_open(path, cfg) as (raw, opened):
+    def spy_open(path, cfg, **_kw):
+        with orig_open(path, cfg, **_kw) as (raw, opened):
             orig_pp = raw.postprocess
 
             class ProxyRaw:
@@ -1088,3 +1088,206 @@ def test_depth_worker_enters_half_size_developed_raw_sensor_branch(qapp, tmp_pat
     assert len(outputs) == 1
     assert outputs[0].shape == (height, width)
     assert half_size_calls == [True, True]
+
+
+@pytest.mark.parametrize("linear_mode", [False, True])
+def test_raw_develop_apply_navigation_avoids_stale_embedded_preview(qapp, tmp_path, linear_mode):
+    from core.source_frames import ensure_display_preview, scan_source
+    from core.source_previews import SourcePreviewWorker
+    from dialogs.raw_develop import RawDevelopDialog
+    from utils.linear_dng import _write_linear_dng_atomic, load_linear_raw
+
+    meta = _camera_meta()
+    p0 = tmp_path / "nav0.dng"
+    p1 = tmp_path / "nav1.dng"
+    embedded_thumb = np.full((48, 64, 3), (45, 70, 100), dtype=np.uint8)
+    _write_linear_dng_atomic(p0, _linear_pattern(96, 128, 0), meta, display_preview=embedded_thumb)
+    _write_linear_dng_atomic(p1, _linear_pattern(96, 128, 0), meta, display_preview=embedded_thumb)
+
+    frames = [scan_source(str(p), linear=linear_mode)[0] for p in (p0, p1)]
+    embedded = ensure_display_preview(frames[1]).copy()
+    assert frames[1].preview_is_available and frames[1].preview_is_display
+
+    window = SimpleNamespace(
+        raw_images=frames,
+        base_images=frames,
+        current_display_index=0,
+        source_revision=0,
+        stack_images=[None, None],
+        _bounded_source_previews={},
+        _bounded_source_scores={},
+        _bounded_source_preview_bytes=0,
+        _source_pixmap_lru=[],
+        _source_display_key=None,
+    )
+    ev1 = RawDevelopSettings(exposure_ev=1.0)
+    RawDevelopDialog._refresh_parent_source_frames(None, window, ev1)
+    assert frames[1].preview is None
+    assert frames[1].preview_is_available is False
+    assert getattr(frames[1], "_raw_develop_dirty", False) is True
+
+    with override_raw_develop_settings(ev1):
+        active = ensure_display_preview(frames[0]).copy()
+        worker = SourcePreviewWorker(frames, 1, [1], selected_display=True)
+        ready, failed = [], []
+        worker.ready.connect(lambda _req, idx, _id, _thumb: ready.append(idx))
+        worker.failed.connect(lambda _req, err: failed.append(err))
+        worker.run()
+        assert ready == [1] and not failed
+        selected = ensure_display_preview(frames[1]).copy()
+
+    assert not np.array_equal(selected, embedded)
+    np.testing.assert_array_equal(active, selected)
+    if linear_mode:
+        pixels, lin_meta = load_linear_raw(str(p1))
+        expected = develop_linear(pixels, lin_meta, develop_settings=ev1)
+        np.testing.assert_array_equal(selected, expected)
+
+
+def test_batch_converter_dng_ram_admission_before_sensor_unpack(tmp_path, monkeypatch):
+    import rawpy
+    from core import batch_converter as converter
+    from utils.linear_dng import _rationals
+
+    height, width = 128, 160
+    matrix = (0.8293, -0.1611, -0.1132, -0.4759, 1.2711, 0.2275, -0.1013, 0.2415, 0.5509)
+    tags = [
+        (33421, "H", 2, (2, 2), False),
+        (33422, "B", 4, (0, 1, 1, 2), False),
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50707, "B", 4, (1, 1, 0, 0), False),
+        (50713, "H", 2, (1, 1), False),
+        (50714, "H", 1, 512, False),
+        (50717, "I", 1, 16383, False),
+        (50721, "2i", 9, _rationals(matrix, signed=True), False),
+        (50728, "2I", 3, _rationals((0.55, 1.0, 0.62)), False),
+        (50778, "H", 1, 21, False),
+    ]
+    sensor = np.full((height, width), 1024, dtype=np.uint16)
+    src = tmp_path / "bayer_src.cr2"
+    tifffile.imwrite(src, sensor, photometric=32803, extratags=tags)
+
+    native_raw = rawpy.RawPy
+    events = []
+
+    class TracedRaw(native_raw):
+        def unpack(self):
+            events.append("LibRaw.unpack")
+            return super().unpack()
+
+    def low_mem():
+        events.append("memory_check")
+        return 1
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    monkeypatch.setattr(rawpy, "RawPy", TracedRaw)
+    monkeypatch.setattr(converter, "available_memory_bytes", low_mem)
+    with pytest.raises(converter.InsufficientMemoryError):
+        converter.convert_one(str(src), str(out_dir), ".dng")
+    assert events == ["memory_check"]
+
+
+def test_compare_roi_cache_same_thread_gc_reentrancy():
+    import gc
+    import inspect
+    import sys
+    import weakref
+    from core import compare_worker as cw
+    from core.source_frames import process_frame
+
+    pixels = np.zeros((8, 8, 3), dtype=np.uint8)
+    box = (0, 0, 8, 8)
+
+    def make_cycle():
+        owners = []
+
+        def proc(img):
+            assert owners
+            return img
+
+        f = process_frame(pixels, proc)
+        owners.append(f)
+        cw._roi_cache_put(f, box, pixels)
+        return weakref.ref(f)
+
+    was_enabled = gc.isenabled()
+    gc.disable()
+    cw.clear_roi_crop_cache()
+    try:
+        dead_ref = make_cycle()
+        assert dead_ref() is not None and len(cw._ROI_CROP_CACHE) == 1
+        live = process_frame(pixels, lambda img: img)
+        src_lines, start_line = inspect.getsourcelines(cw._roi_cache_put)
+        target_line = next(start_line + i for i, ln in enumerate(src_lines) if "total = sum(" in ln)
+
+        def trace_fn(py_frame, event, _arg):
+            if event == "line" and py_frame.f_code is cw._roi_cache_put.__code__ and py_frame.f_lineno == target_line:
+                sys.settrace(None)
+                assert cw._ROI_CROP_CACHE_LOCK.locked()
+                gc.collect()
+            return trace_fn
+
+        sys.settrace(trace_fn)
+        try:
+            cw._roi_cache_put(live, box, pixels)
+        finally:
+            sys.settrace(None)
+        assert dead_ref() is None
+        assert len(cw._ROI_CROP_CACHE) == 1
+    finally:
+        cw.clear_roi_crop_cache()
+        if was_enabled:
+            gc.enable()
+
+
+def test_depth_worker_half_size_raw_checks_ram_admission_before_unpack(qapp, tmp_path, monkeypatch):
+    import rawpy
+    from core import resource_policy
+    from core.source_frames import scan_source
+    from dialogs.depthmap import DepthWorker
+    from utils.linear_dng import _rationals
+
+    height, width = 256, 3072
+    matrix = (0.8293, -0.1611, -0.1132, -0.4759, 1.2711, 0.2275, -0.1013, 0.2415, 0.5509)
+    tags = [
+        (33421, "H", 2, (2, 2), False),
+        (33422, "B", 4, (0, 1, 1, 2), False),
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50707, "B", 4, (1, 1, 0, 0), False),
+        (50713, "H", 2, (1, 1), False),
+        (50714, "H", 1, 512, False),
+        (50717, "I", 1, 16383, False),
+        (50721, "2i", 9, _rationals(matrix, signed=True), False),
+        (50728, "2I", 3, _rationals((0.55, 1.0, 0.62)), False),
+        (50778, "H", 1, 21, False),
+    ]
+    sensor = np.full((height, width), 1024, dtype=np.uint16)
+    files = []
+    for idx in range(2):
+        p = tmp_path / f"adm_{idx}.dng"
+        tifffile.imwrite(p, sensor, photometric=32803, extratags=tags)
+        files.append(p)
+    frames = [scan_source(str(p), header_only=True)[0] for p in files]
+
+    native_raw = rawpy.RawPy
+    events = []
+
+    class TracedRaw(native_raw):
+        def unpack(self):
+            events.append("LibRaw.unpack")
+            return super().unpack()
+
+    def deny_mem(_required, *_a, **_kw):
+        events.append("memory_check")
+        raise resource_policy.ResourceLimitError("denied in test")
+
+    monkeypatch.setattr(rawpy, "RawPy", TracedRaw)
+    monkeypatch.setattr(resource_policy, "require_memory", deny_mem)
+    worker = DepthWorker(frames, "dct", use_gpu=False)
+    worker.registration_settings = {"thread_count": 1}
+    errors = []
+    worker.failed.connect(errors.append)
+    worker.run()
+    assert events == ["memory_check"]
+    assert errors == ["denied in test"]

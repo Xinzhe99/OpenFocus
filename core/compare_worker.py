@@ -10,7 +10,7 @@ from collections import OrderedDict
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
-from threading import Event, Lock, Semaphore
+from threading import Event, RLock, Semaphore
 from typing import Any
 import weakref
 
@@ -129,9 +129,37 @@ class AlignmentWorker(_CancellableWorker):
                     self.failed.emit(str(exc) or type(exc).__name__)
 
 
+class _TrackingRLock:
+    """Reentrant cache lock exposing ``locked()`` alongside context-manager semantics."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self._depth = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        acquired = self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._depth += 1
+        return acquired
+
+    def release(self) -> None:
+        self._depth = max(0, self._depth - 1)
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._depth > 0
+
+    def __enter__(self) -> "_TrackingRLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
 _DISPLAY_TURN = Semaphore(1)
-_ROI_CROP_CACHE: OrderedDict[int, tuple[weakref.ref, tuple[int, int, int, int], np.ndarray]] = OrderedDict()
-_ROI_CROP_CACHE_LOCK = Lock()
+_ROI_CROP_CACHE: OrderedDict[int, tuple[weakref.ref, tuple[int, int, int, int], tuple[Any, ...], np.ndarray]] = OrderedDict()
+_ROI_CROP_CACHE_LOCK = _TrackingRLock()
 _ROI_CROP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -218,10 +246,10 @@ def _roi_cache_put(frame, box: tuple[int, int, int, int], arr: np.ndarray) -> No
     with _ROI_CROP_CACHE_LOCK:
         _ROI_CROP_CACHE.pop(fid, None)
         _ROI_CROP_CACHE[fid] = (ref, box, dev_key, arr)
-        total = sum(item[3].nbytes for item in _ROI_CROP_CACHE.values())
+        total = sum(item[3].nbytes for item in tuple(_ROI_CROP_CACHE.values()))
         while len(_ROI_CROP_CACHE) > 1 and total > _ROI_CROP_CACHE_MAX_BYTES:
-            _, (_, _, _, evicted) = _ROI_CROP_CACHE.popitem(last=False)
-            total -= int(evicted.nbytes)
+            _ROI_CROP_CACHE.popitem(last=False)
+            total = sum(item[3].nbytes for item in tuple(_ROI_CROP_CACHE.values()))
 
 
 class DisplayWorker(_CancellableWorker):

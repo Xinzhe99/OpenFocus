@@ -163,6 +163,15 @@ def _resize_pixels(pixels, max_edge, scale):
 
 
 
+def _require_raw_dng_budget(need_ram: int) -> None:
+    """Reject over-budget RAW DNG jobs before LibRaw unpacks sensor data."""
+    available = available_memory_bytes()
+    if not available:
+        raise InsufficientMemoryError(trans.t('converter_memory_unknown'))
+    if need_ram > available // 2:
+        raise InsufficientMemoryError(trans.t('converter_memory_error'))
+
+
 def estimate_job(path, page=0, ext=None):
     """Read headers only, including the full sensor bounds before RAW unpack."""
     if image_loader.is_raw_source(path):
@@ -185,22 +194,29 @@ def estimate_job(path, page=0, ext=None):
                 raise ValueError('Invalid image dimensions.')
             is_cfa = Path(path).suffix.lower() != '.x3f'
             if ext == '.dng' and is_cfa:
-                try:
-                    rt = getattr(raw, 'raw_type', None)
-                    rp = getattr(raw, 'raw_pattern', _missing)
-                    cdesc = getattr(raw, 'color_desc', None)
-                    ncolors = getattr(raw, 'num_colors', None)
-                except (image_loader.rawpy.LibRawError, OSError):
+                cdesc = getattr(raw, 'color_desc', None)
+                ncolors = getattr(raw, 'num_colors', None)
+                if cdesc is not None and not cdesc:
                     is_cfa = False
-                else:
-                    if rt is not None and rt != image_loader.rawpy.RawType.Flat:
+                elif ncolors is not None and int(ncolors) not in (1, 3, 4):
+                    is_cfa = False
+                if is_cfa:
+                    # Admit at least the smaller CFA RAW->DNG RAM budget using header
+                    # dimensions BEFORE reading raw_type/raw_pattern, which trigger unpack().
+                    pixels = width * height
+                    strip = width * min(height, 128) * 2
+                    min_cfa_ram = pixels * 4 + compressed + strip + 96 * 1024**2
+                    _require_raw_dng_budget(min_cfa_ram)
+                    try:
+                        rt = getattr(raw, 'raw_type', None)
+                        rp = getattr(raw, 'raw_pattern', _missing)
+                    except (image_loader.rawpy.LibRawError, OSError):
                         is_cfa = False
-                    elif rp is None:
-                        is_cfa = False
-                    elif cdesc is not None and not cdesc:
-                        is_cfa = False
-                    elif ncolors is not None and int(ncolors) not in (1, 3, 4):
-                        is_cfa = False
+                    else:
+                        if rt is not None and rt != image_loader.rawpy.RawType.Flat:
+                            is_cfa = False
+                        elif rp is None:
+                            is_cfa = False
         if ext == '.dng':
             pixels = width * height
             if is_cfa:

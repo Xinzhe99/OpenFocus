@@ -973,10 +973,12 @@ QLabel#rawStatusBadge[state="idle"] {{
                     if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
                         active_cursors.add(id(cursor))
                     if id(cursor) not in active_cursors:
-                        # Non-active frames drop stale previews without blocking the Qt thread.
+                        # Non-active frames drop stale previews without blocking the Qt thread,
+                        # and mark them dirty so navigation/SourcePreviewWorker won't reuse stale thumbs.
                         object.__setattr__(cursor, "preview", None)
                         object.__setattr__(cursor, "preview_is_display", False)
                         object.__setattr__(cursor, "preview_is_available", False)
+                        object.__setattr__(cursor, "_raw_develop_dirty", True)
                         continue
                     developed = None
                     try:
@@ -1015,10 +1017,12 @@ QLabel#rawStatusBadge[state="idle"] {{
                         object.__setattr__(cursor, "preview", store_preview(developed))
                         object.__setattr__(cursor, "preview_is_display", True)
                         object.__setattr__(cursor, "preview_is_available", True)
+                        object.__setattr__(cursor, "_raw_develop_dirty", False)
                     else:
                         object.__setattr__(cursor, "preview", None)
                         object.__setattr__(cursor, "preview_is_display", False)
                         object.__setattr__(cursor, "preview_is_available", False)
+                        object.__setattr__(cursor, "_raw_develop_dirty", True)
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             cache_obj = getattr(window, cache_attr, None)
