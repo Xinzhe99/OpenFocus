@@ -223,6 +223,11 @@ openfocus::ArrayView make_array_view(const NDArray& arr) {
 }
 
 using AnyCpuArray = nb::ndarray<nb::device::cpu>;
+
+template <typename T>
+bool naturally_aligned(const void* p) {
+    return reinterpret_cast<std::uintptr_t>(p) % alignof(T) == 0;
+}
 using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
 using U16_2D = nb::ndarray<uint16_t, nb::ndim<2>, nb::device::cpu>;
 using ConstU16_2D = nb::ndarray<const uint16_t, nb::ndim<2>, nb::device::cpu>;
@@ -765,6 +770,11 @@ void of_lanczos4_warp_u16_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
     if (wtab.dtype() != nb::dtype<float>() || wtab.ndim() != 2 || wtab.shape(0) != 1024 || wtab.shape(1) != 64
             || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
         throw std::invalid_argument("lanczos4 warp: wtab must be a contiguous 1024x64 float32 table");
+    }
+    // The kernel reads every array through typed pointers.
+    if (!naturally_aligned<uint16_t>(src.data()) || !naturally_aligned<uint16_t>(dst.data())
+            || !naturally_aligned<double>(minv.data()) || !naturally_aligned<float>(wtab.data())) {
+        throw std::invalid_argument("lanczos4 warp: arrays must be aligned to their element size");
     }
     const auto sv = make_array_view(src);
     const auto dv = make_array_view(dst);

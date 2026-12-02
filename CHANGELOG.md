@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Harden the native Lanczos4 warp: the scalar path no longer steps a pointer
+  past the end of the source image, and the native call rejects arrays that are
+  not aligned to their element size.
+
 ## [2.1.2] - 2026-12-02
 
 ### Added
