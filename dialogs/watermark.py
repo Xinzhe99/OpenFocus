@@ -326,6 +326,8 @@ class WatermarkDialog(QDialog):
         self.frame_index.valueChanged.connect(self._schedule_preview)
 
         self.text_edit.setFocus()
+        workspace.setStretchFactor(0, 0)
+        workspace.setStretchFactor(1, 1)
         workspace.fit_dialog(880, 670)
         self._initializing = False
         self._preview_target_changed()

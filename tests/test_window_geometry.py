@@ -252,3 +252,117 @@ def test_workspace_keeps_its_normal_size_and_restores_pane_proportions(qapp):
         dialog.close()
         dialog.deleteLater()
         qapp.processEvents()
+
+
+def test_workspace_splitter_stretch_prioritizes_preview_pane_on_fit_and_maximize(qapp):
+    from types import SimpleNamespace
+
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtWidgets import QDialog, QScrollArea, QVBoxLayout, QWidget
+    from widgets.workspace import WorkspaceSplitter
+
+    class Dialog(QDialog):
+        def screen(self):
+            return SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 1920, 1080))
+
+    for preview_first in (True, False):
+        dialog = Dialog()
+        splitter = WorkspaceSplitter()
+        QVBoxLayout(dialog).addWidget(splitter)
+        for width in ((420, 320) if preview_first else (320, 260)):
+            pane = QScrollArea()
+            content = QWidget()
+            content.setMinimumWidth(width)
+            pane.setWidget(content)
+            pane.setWidgetResizable(True)
+            splitter.addWidget(pane)
+        if preview_first:
+            splitter.setStretchFactor(0, 1)
+            splitter.setStretchFactor(1, 0)
+        else:
+            splitter.setStretchFactor(0, 0)
+            splitter.setStretchFactor(1, 1)
+        splitter.fit_dialog(1120, 740)
+        try:
+            dialog.show()
+            qapp.processEvents()
+            left, right = splitter.sizes()
+            if preview_first:
+                assert left > right
+                assert right <= 400
+            else:
+                assert right > left
+                assert left <= 400
+            dialog.resize(1920, 1080)
+            qapp.processEvents()
+            max_left, max_right = splitter.sizes()
+            if preview_first:
+                assert max_left > max_right
+                assert max_left > left + 500
+                assert max_right <= 440
+            else:
+                assert max_right > max_left
+                assert max_right > right + 500
+                assert max_left <= 440
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            qapp.processEvents()
+
+
+def test_workspace_window_fullscreen_round_trip_and_escape_exits_first(qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialog, QPushButton, QVBoxLayout
+    from locales import trans
+    from widgets.workspace import bind_fullscreen_button
+
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    btn = QPushButton()
+    layout.addWidget(btn)
+    ctl = bind_fullscreen_button(dialog, btn)
+    dialog.resize(600, 400)
+    try:
+        flags = dialog.windowFlags()
+        assert bool(flags & Qt.WindowType.WindowMaximizeButtonHint)
+        assert bool(flags & Qt.WindowType.WindowMinimizeButtonHint)
+        assert dialog.isSizeGripEnabled()
+        assert btn.text() == trans.t("compare_fullscreen")
+
+        dialog.show()
+        qapp.processEvents()
+        btn.click()
+        qapp.processEvents()
+        assert dialog.isFullScreen()
+        assert btn.text() == trans.t("compare_exit_fullscreen")
+
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        qapp.processEvents()
+        assert not dialog.isFullScreen()
+        assert dialog.isVisible()
+        assert (dialog.width(), dialog.height()) == (600, 400)
+        assert btn.text() == trans.t("compare_fullscreen")
+
+        QTest.keyClick(dialog, Qt.Key.Key_F11)
+        qapp.processEvents()
+        assert dialog.isFullScreen()
+        ctl.toggle_fullscreen()
+        qapp.processEvents()
+        assert not dialog.isFullScreen()
+        assert (dialog.width(), dialog.height()) == (600, 400)
+
+        dialog.showMaximized()
+        qapp.processEvents()
+        if dialog.isMaximized():
+            ctl.set_fullscreen(True)
+            qapp.processEvents()
+            assert dialog.isFullScreen()
+            ctl.set_fullscreen(False)
+            qapp.processEvents()
+            assert not dialog.isFullScreen()
+            assert dialog.isMaximized()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
