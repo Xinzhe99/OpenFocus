@@ -260,6 +260,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17,
             prepared_iter = _iter_prefetched(
                 frames, prepare_merge_source, enabled=slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, slots),
+                read_ahead_mask=active,
             )
             try:
                 for index, prepared in prepared_iter:
@@ -296,6 +297,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17,
         prepared_iter = _iter_prefetched(
             frames, prepare_merge_source, enabled=slots > 0,
             should_cancel=should_cancel, max_in_flight=max(1, slots),
+            read_ahead_mask=active,
         )
         try:
             for index, prepared in prepared_iter:

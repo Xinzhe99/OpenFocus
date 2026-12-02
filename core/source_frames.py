@@ -123,7 +123,13 @@ def observe_resolved_frames(observer):
     """Observe borrowed pixels inside a heavy-job lease, including producer threads."""
     global _resolution_observer
     previous = _resolution_observer
-    _resolution_observer = observer
+    if previous is None:
+        _resolution_observer = observer
+    else:
+        def notify(frame, pixels):
+            previous(frame, pixels)
+            observer(frame, pixels)
+        _resolution_observer = notify
     try:
         yield
     finally:
@@ -1817,6 +1823,15 @@ def frame_has_mapped_pixels(frame):
     if isinstance(frame, PreparedFrame):
         return is_mapped_frame(frame.source)
     return is_mapped_frame(frame.pixels if isinstance(frame, RetainedFrame) else frame)
+
+
+def mapped_pixels(frame):
+    """The mapped array behind a frame that needs no decoding, or None."""
+    if isinstance(frame, PreparedFrame):
+        frame = frame.source
+    elif isinstance(frame, RetainedFrame):
+        frame = frame.pixels
+    return frame if is_mapped_frame(frame) else None
 
 
 def without_retained_pixels(frame):

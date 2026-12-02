@@ -332,9 +332,16 @@ def _stored_tiff_layout(page):
 
 
 def _exchange_red_blue(image):
-    """Turn stored RGB samples into BGR in place, one band of rows at a time."""
+    """Turn stored RGB samples into BGR in place with bounded scratch."""
     if image.size == 0:
         return
+    if (image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
+            and image.flags.c_contiguous and image.flags.aligned and image.flags.writeable):
+        from core._native import load_native
+        swap = getattr(load_native(), 'of_align_swap_bgr_inplace_rows', None)
+        if swap is not None:
+            swap(image, 0, image.shape[0])
+            return
     rows = max(1, _TIFF_SWAP_BAND_BYTES // (image.shape[1] * 3 * image.dtype.itemsize))
     band = np.empty((min(rows, image.shape[0]),) + image.shape[1:], image.dtype)
     for start in range(0, image.shape[0], rows):
@@ -777,6 +784,8 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
         open_raw_with_dng_fallback,
     )
     from core.resource_policy import ResourceLimitError, raw_sensor_shape, raw_decode_bytes, require_memory
+    from utils.performance_profile import current as current_profile
+    profile = current_profile()
     cfg = (
         settings.normalized()
         if isinstance(settings, RawDevelopSettings)
@@ -799,13 +808,15 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
             output_scale = scale_factor if 0 < scale_factor < 1 else 1
             output = max(1, int(width * output_scale)) * max(1, int(height * output_scale)) * 6
             require_memory(raw_decode_bytes(sensor_width, sensor_height, output, os.path.getsize(opened_path)))
-            raw.unpack()
+            with profile.stage('raw.unpack'):
+                raw.unpack()
             half_size = _raw_half_size(raw, scale_factor)
             cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None
             post_kwargs = build_rawpy_postprocess_kwargs(
                 cfg, bps=16, half_size=half_size, camera_wb=cam_wb, rawpy_module=rawpy
             )
-            rgb = raw.postprocess(**post_kwargs)
+            with profile.stage('raw.postprocess'):
+                rgb = raw.postprocess(**post_kwargs)
         # Resize while still RGB to avoid a second full-size channel-swapped
         # copy. INTER_AREA treats each channel independently, so the result
         # is identical to resizing BGR after conversion.

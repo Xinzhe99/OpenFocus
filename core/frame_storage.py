@@ -2,6 +2,7 @@
 import errno
 import os
 import math
+import queue
 import operator
 import shutil
 import tempfile
@@ -1221,6 +1222,96 @@ def async_upload_view(image):
     if _owned_mappings.get(id(root)) is not root:
         return image
     return _reopen_mapped(image, root, write=False)[0]
+
+
+# Some filesystems (ntfs3, for one) read ahead only a few hundred KiB per
+# hint, so a frame is hinted in pieces of this size.
+_READ_AHEAD_PIECE = 256 << 10
+_read_ahead_queue = None
+_read_ahead_lock = threading.Lock()
+
+
+def read_ahead(image):
+    """Start reading a mapped frame from disk without waiting for it.
+
+    A pass over mapped frames otherwise waits on page faults for each frame
+    in turn, while the GPU waits on that thread. Hinting the next frame lets
+    the disk fill the page cache while the current one is processed. The
+    cached pages are reclaimable, but a hint is still given only while the
+    comfortable memory share holds the frame twice; otherwise the pass reads
+    as before. Returns whether a hint was queued.
+    """
+    if not hasattr(os, 'posix_fadvise'):
+        return False
+    extent = _mapped_extent(image)
+    if extent is None:
+        return False
+    from core.resource_policy import probe_memory, ram_budget
+    if ram_budget(probe_memory()) < 2 * extent[2]:
+        return False
+    try:
+        _read_ahead_worker().put_nowait(extent)
+    except queue.Full:
+        return False
+    return True
+
+
+def _mapped_extent(image):
+    """(path, file offset, length) of the bytes a mapped view spans, or None."""
+    if not isinstance(image, np.ndarray) or not image.size:
+        return None
+    mapped = _mapped_base(image)
+    if mapped is None:
+        return None
+    try:
+        path = os.fsdecode(os.fspath(mapped.filename))
+        pointer = int(image.__array_interface__['data'][0])
+        base_pointer = int(mapped.__array_interface__['data'][0])
+        base_offset = int(getattr(mapped, 'offset', 0) or 0)
+    except (TypeError, ValueError, KeyError):
+        return None
+    # The bytes spanned by a strided (possibly reversed) view; NumPy 2 moved
+    # byte_bounds out of the top-level namespace, so compute it here.
+    low = high = pointer
+    for size, stride in zip(image.shape, image.strides):
+        if stride < 0:
+            low += (size - 1) * stride
+        else:
+            high += (size - 1) * stride
+    high += image.dtype.itemsize
+    offset = base_offset + low - base_pointer
+    if offset < 0 or high <= low:
+        return None
+    return path, offset, high - low
+
+
+def _read_ahead_worker():
+    global _read_ahead_queue
+    with _read_ahead_lock:
+        if _read_ahead_queue is None:
+            hints = queue.Queue(maxsize=2)
+            threading.Thread(target=_read_ahead_loop, args=(hints,),
+                             name='frame-read-ahead', daemon=True).start()
+            _read_ahead_queue = hints
+        return _read_ahead_queue
+
+
+def _read_ahead_loop(hints):
+    while True:
+        path, offset, length = hints.get()
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue  # released meanwhile
+        try:
+            end = offset + length
+            for start in range(offset, end, _READ_AHEAD_PIECE):
+                os.posix_fadvise(fd, start, min(_READ_AHEAD_PIECE, end - start),
+                                 os.POSIX_FADV_WILLNEED)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
 
 def _mapped_base(image):
