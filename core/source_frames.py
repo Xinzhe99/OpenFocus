@@ -113,6 +113,7 @@ class FrameCache:
 SOURCE_CACHE = FrameCache()
 PREVIEW_CACHE = FrameCache(64 * 1024 * 1024)
 _retain_decoded_sources = ContextVar('retain_decoded_sources', default=True)
+_store_resolved_frame = ContextVar('_store_resolved_frame', default=True)
 _area_resizer = ContextVar('source_area_resizer', default=None)
 _tiff_workers = ContextVar('source_tiff_workers', default=None)
 _raw_develop_settings: ContextVar[object] = ContextVar('source_raw_develop_settings', default=None)
@@ -1462,15 +1463,24 @@ def _raw_preview(raw, orientation, path, should_cancel=None):
         else:
             raw_obj = raw
         _check_preview_cancel(should_cancel)
-        thumb = raw_obj.extract_thumb()
-        _check_preview_cancel(should_cancel)
-        if thumb.format == rawpy.ThumbFormat.JPEG and len(thumb.data) <= 32 * 1024 * 1024:
-            with Image.open(BytesIO(thumb.data)) as image:
-                preview = _pil_preview(image, should_cancel=should_cancel)
-            return _orient(preview, orientation)
-        if (thumb.format == rawpy.ThumbFormat.BITMAP and thumb.data.ndim == 3
-                and thumb.data.shape[2] == 3 and thumb.data.nbytes * 4 <= PREVIEW_DECODE_BUDGET):
-            return _orient(_small(cv2.cvtColor(thumb.data, cv2.COLOR_RGB2BGR)), orientation)
+        sizes = getattr(raw_obj, 'sizes', None)
+        raw_pixels = (
+            max(
+                int(getattr(sizes, 'width', 0) or 0) * int(getattr(sizes, 'height', 0) or 0),
+                int(getattr(sizes, 'raw_width', 0) or 0) * int(getattr(sizes, 'raw_height', 0) or 0),
+            )
+            if sizes is not None else 0
+        )
+        if raw_pixels <= 500_000_000:
+            thumb = raw_obj.extract_thumb()
+            _check_preview_cancel(should_cancel)
+            if thumb.format == rawpy.ThumbFormat.JPEG and len(thumb.data) <= 32 * 1024 * 1024:
+                with Image.open(BytesIO(thumb.data)) as image:
+                    preview = _pil_preview(image, should_cancel=should_cancel)
+                return _orient(preview, orientation)
+            if (thumb.format == rawpy.ThumbFormat.BITMAP and thumb.data.ndim == 3
+                    and thumb.data.shape[2] == 3 and thumb.data.nbytes * 4 <= PREVIEW_DECODE_BUDGET):
+                return _orient(_small(cv2.cvtColor(thumb.data, cv2.COLOR_RGB2BGR)), orientation)
     except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError, OSError):
         pass
     finally:
@@ -1619,7 +1629,7 @@ class SourceFrame:
         self.validate_source()
         return SOURCE_CACHE.get(self._source_cache_key())
 
-    def full_resolution(self, *, should_cancel=None, store_result=True):
+    def full_resolution(self, *, should_cancel=None):
         _check_resolution_cancel(should_cancel)
         if self._rgb_tiff_offset is not None:
             with self._open_direct_tiff() as stream:
@@ -1640,12 +1650,14 @@ class SourceFrame:
         if cached is not None:
             _check_resolution_cancel(should_cancel)
             return cached
+        store_result = _store_resolved_frame.get()
         if _retain_decoded_sources.get() and store_result and not getattr(cache, 'read_only', False):
             SOURCE_CACHE.make_room(self.nbytes)
         else:
             key = None
+        decode_cache = cache if store_result else None
         with _admit_source_decode(frame_resolution_bytes(self), should_cancel):
-            return self._decode(key, cache, should_cancel, store_result=store_result)
+            return self._decode(key, decode_cache, should_cancel)
 
     def _mapped_jpeg_pixels(self, should_cancel):
         from core import frame_resolution_cache
@@ -1675,7 +1687,7 @@ class SourceFrame:
             self.validate_source()
             return image if decoded else None
 
-    def _decode(self, key, cache, should_cancel=None, *, store_result=True):
+    def _decode(self, key, cache, should_cancel=None):
         from core.image_loader import decode_image, is_scaled_jpeg
         from core.registration import RegistrationCancelled
         from utils.logging_setup import log_operation
@@ -1747,6 +1759,7 @@ class SourceFrame:
             _check_resolution_cancel(should_cancel)
             if _fingerprint(self.path) != self.fingerprint:
                 raise OSError(f'Source changed while decoding; reopen the stack: {self.path}')
+            store_result = _store_resolved_frame.get()
             if cache is not None and store_result:
                 stored = cache.put(self, image, should_cancel=should_cancel)
                 if stored is not None:
@@ -1812,16 +1825,12 @@ class ProcessedFrame:
     def preview_is_available(self):
         return True
 
-    def full_resolution(self, *, should_cancel=None, cache_result=True, store_result=True):
+    def full_resolution(self, *, should_cancel=None, cache_result=True):
         """Resolve the processed pixels.
 
         ``cache_result=False`` neither looks up nor stores this frame in the
         render's resolution cache; its source still resolves through it. For
         a descriptor that is discarded after one use.
-
-        ``store_result=False`` still returns a cached copy, but stores neither
-        this frame nor its processed sources: for an intermediate whose only
-        later reader is a cached consumer.
         """
         from core.registration import RegistrationCancelled
         def cancelled():
@@ -1830,6 +1839,7 @@ class ProcessedFrame:
 
         if cancelled():
             raise RegistrationCancelled()
+        store_result = _store_resolved_frame.get()
         from core import frame_resolution_cache as _resolution_cache
         cache = _resolution_cache.current() if cache_result else None
         from core.frame_storage import scratch_directory
@@ -1885,7 +1895,7 @@ class ProcessedFrame:
                 mapped_exposure = mapped and jpeg_exposure
                 if required and not mapped_exposure:
                     require_memory(required, snapshot)
-                image = self._resolve_and_process(cancelled, store_result, mapped_exposure)
+                image = self._resolve_and_process(cancelled, mapped_exposure)
             if cancelled():
                 raise RegistrationCancelled()
             if image.shape != self.shape or image.dtype != self.dtype:
@@ -1898,17 +1908,20 @@ class ProcessedFrame:
         _check_resolution_cancel(cancelled)
         return image
 
-    def _resolve_and_process(self, cancelled, store_result, mapped_exposure):
+    def _resolve_and_process(self, cancelled, mapped_exposure):
         from core.resource_policy import ResourceLimitError, require_memory
 
-        if isinstance(self.source, (SourceFrame, ProcessedFrame)):
-            image = self.source.full_resolution(
-                should_cancel=cancelled, store_result=store_result and self.store_source)
-            observer = _resolution_observer
-            if observer is not None:
-                observer(self.source, image)
-        else:
-            image = resolve_frame(self.source, should_cancel=cancelled)
+        token = _store_resolved_frame.set(_store_resolved_frame.get() and self.store_source)
+        try:
+            if isinstance(self.source, (SourceFrame, ProcessedFrame)):
+                image = self.source.full_resolution(should_cancel=cancelled)
+                observer = _resolution_observer
+                if observer is not None:
+                    observer(self.source, image)
+            else:
+                image = resolve_frame(self.source, should_cancel=cancelled)
+        finally:
+            _store_resolved_frame.reset(token)
         _check_resolution_cancel(cancelled)
         if self.scratch_bytes and not mapped_exposure:
             try:
@@ -2051,7 +2064,7 @@ class PreparedFrame(ProcessedFrame):
     """
     original: SourceFrame | None = None
 
-    def full_resolution(self, *, should_cancel=None, cache_result=True, store_result=True):
+    def full_resolution(self, *, should_cancel=None, cache_result=True):
         _check_resolution_cancel(should_cancel)
         _check_resolution_cancel(self.should_cancel)
         validate_frame_source(self)
@@ -2072,7 +2085,7 @@ class RetainedFrame(ProcessedFrame):
     """
     pixels: object = None
 
-    def full_resolution(self, *, should_cancel=None, cache_result=True, store_result=True):
+    def full_resolution(self, *, should_cancel=None, cache_result=True):
         from core.registration import RegistrationCancelled
         if ((should_cancel is not None and should_cancel()) or
                 (self.should_cancel is not None and self.should_cancel())):

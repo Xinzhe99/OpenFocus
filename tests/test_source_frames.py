@@ -1526,3 +1526,101 @@ def test_fast_os_check_and_jpeg_single_pass_metadata(tmp_path):
     assert images[0].preview is not None and max(images[0].preview.shape[:2]) <= sources.PREVIEW_EDGE
     decoded = decode_image(paths[0])
     assert decoded.shape == (1200, 900, 3)
+
+
+def test_store_resolved_frame_monkeypatch_signatures_and_suppression(tmp_path, monkeypatch):
+    from core import frame_resolution_cache as cache_module
+    from core import frame_storage
+
+    path = tmp_path / 'sample.png'
+    pixels = np.full((12, 16, 3), 73, np.uint8)
+    assert cv2.imwrite(str(path), pixels)
+    frame = sources.scan_source(str(path))[0]
+
+    source_cache = sources.FrameCache()
+    monkeypatch.setattr(sources, 'SOURCE_CACHE', source_cache)
+
+    decode_calls = []
+    original_decode = sources.SourceFrame._decode
+
+    def wrapped_decode(self, key, cache, should_cancel=None):
+        decode_calls.append((key, cache, sources._store_resolved_frame.get()))
+        return original_decode(self, key, cache, should_cancel)
+
+    monkeypatch.setattr(sources.SourceFrame, '_decode', wrapped_decode)
+
+    inner = sources.process_frame(frame, lambda image: image.copy())
+    outer = sources.process_frame(inner, lambda image: image.copy(), store_source=False)
+
+    with cache_module.render_scope([outer]) as scope, frame_storage.scratch_directory():
+        sources.select_frame_scratch([outer])
+        resolved = outer.full_resolution()
+        np.testing.assert_array_equal(resolved, pixels)
+        assert scope.enabled is True
+        assert scope.get(frame) is None
+        assert scope.get(inner) is None
+        assert scope.get(outer) is not None
+
+    assert decode_calls == [(None, None, False)]
+    assert source_cache.bytes == 0
+    assert sources._store_resolved_frame.get() is True
+
+    # Direct _decode invocation also honors _store_resolved_frame=False.
+    with cache_module.render_scope([frame]) as scope, frame_storage.scratch_directory():
+        sources.select_frame_scratch([frame])
+        token = sources._store_resolved_frame.set(False)
+        try:
+            direct = original_decode(frame, frame._source_cache_key(), scope)
+        finally:
+            sources._store_resolved_frame.reset(token)
+        np.testing.assert_array_equal(direct, pixels)
+        assert scope.get(frame) is None
+        assert source_cache.bytes == 0
+
+    # Monkeypatched SourceFrame.full_resolution without store_result= works and resets context.
+    seen_flags = []
+
+    def patched_full_resolution(self, *, should_cancel=None):
+        seen_flags.append(sources._store_resolved_frame.get())
+        raise RuntimeError('stop')
+
+    monkeypatch.setattr(sources.SourceFrame, 'full_resolution', patched_full_resolution)
+    processed = sources.process_frame(frame, lambda image: image.copy(), store_source=False)
+    with pytest.raises(RuntimeError, match='stop'):
+        processed.full_resolution()
+    assert seen_flags == [False]
+    assert sources._store_resolved_frame.get() is True
+
+
+def test_raw_preview_extract_thumb_sensor_cap(tmp_path, monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import rawpy
+    from core import batch_converter
+
+    path = tmp_path / 'sample.cr3'
+    path.write_bytes(b'header')
+    monkeypatch.setattr(batch_converter, '_embedded_raw_jpegs', lambda *a, **kw: iter(()))
+    monkeypatch.setattr(sources, '_raw_rw2_preview', lambda *a, **kw: None)
+    monkeypatch.setattr(sources, '_raw_bitmap_preview', lambda *a, **kw: None)
+
+    giant_raw = SimpleNamespace(
+        sizes=SimpleNamespace(raw_width=100000, raw_height=100000, width=100000, height=100000, flip=0),
+        extract_thumb=lambda: pytest.fail('extract_thumb must not run for >500 MP headers'),
+    )
+    preview = sources._raw_preview(giant_raw, 1, str(path))
+    assert isinstance(preview, sources._UnavailablePreview)
+
+    buf = BytesIO()
+    Image.new('RGB', (16, 12), (10, 20, 30)).save(buf, format='JPEG')
+    thumb_calls = []
+    normal_raw = SimpleNamespace(
+        sizes=SimpleNamespace(raw_width=8256, raw_height=5504, width=8256, height=5504, flip=0),
+        extract_thumb=lambda: thumb_calls.append(True) or SimpleNamespace(
+            format=rawpy.ThumbFormat.JPEG, data=buf.getvalue()
+        ),
+    )
+    ok_preview = sources._raw_preview(normal_raw, 1, str(path))
+    assert thumb_calls == [True]
+    assert not isinstance(ok_preview, sources._UnavailablePreview)
+    assert ok_preview.shape == (12, 16, 3)
