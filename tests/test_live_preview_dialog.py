@@ -1273,6 +1273,7 @@ def test_live_preview_worker_paused_pool_chunk_stays_cancelled_across_new_render
             if cancel_check and cancel_check():
                 chunk0_cancelled.set()
         if getattr(chunk_tl, "resumed", False):
+            chunk_tl.resumed = False
             cancelled = bool(cancel_check and cancel_check())
             observed_after_resume.append(cancelled)
             chunk1_resumed_cancelled.set()
