@@ -300,7 +300,7 @@ from constants import (
 from core.algorithms import (
     FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion, get_registration,
     fusion_defaults, resolve_fusion_parameters, desktop_registration_parameters,
-    registration_parameter_specs,
+    registration_parameter_specs, live_preview_fusion_ids,
 )
 
 
@@ -325,6 +325,11 @@ def __getattr__(name: str):
 _ORPHAN_THREADS: list = []
 
 
+def _log_suppressed(context: str) -> None:
+    from utils.logging_setup import get_logger
+    get_logger(__name__).debug("%s suppressed", context, exc_info=True)
+
+
 def _capture_label_state(host):
     """Label set as plain data for an undo snapshot (None when absent)."""
     manager = getattr(host, "label_manager", None)
@@ -333,6 +338,7 @@ def _capture_label_state(host):
     try:
         return manager.export_state()
     except Exception:
+        _log_suppressed("label export_state")
         return None
 
 
@@ -364,6 +370,7 @@ def _capture_watermark_snapshot(host) -> dict:
     try:
         return watermark.capture_state(host)
     except Exception:
+        _log_suppressed("watermark capture_state")
         return {}
 
 
@@ -452,7 +459,7 @@ def _restore_label_state(host, label_state) -> None:
     try:
         manager.import_state(label_state)
     except Exception:
-        pass
+        _log_suppressed("label import_state")
 
 
 def _shutdown_worker(worker, timeout_ms=1500):
@@ -473,7 +480,7 @@ def _shutdown_worker(worker, timeout_ms=1500):
         try:
             cancel()
         except Exception:
-            pass
+            _log_suppressed("worker cancel callback")
     elif hasattr(worker, "is_cancelled"):
         worker.is_cancelled = True
     if worker.isRunning():
@@ -887,6 +894,9 @@ class OpenFocus(QMainWindow):
         self.result_slider.actionTriggered.connect(self.render_manager.inspect_previous_output)
         # 连接右侧面板的ROI模式退出请求信号
         self.lbl_result_img.roiModeExitRequested.connect(self._on_roi_mode_exit_requested)
+        self.lbl_result_img.customContextMenuRequested.connect(
+            self.output_manager.show_result_canvas_context_menu
+        )
         self.lbl_result_info = result_panel.info_label
         self.result_slider.valueChanged.connect(self.update_result_view)
 
@@ -1315,6 +1325,7 @@ class OpenFocus(QMainWindow):
             method = self.combo_fusion.currentData()
             return method != "none" and get_fusion(method).neural
         except Exception:
+            _log_suppressed("current fusion neural check")
             return False
 
     # --- 逻辑控制 ---
@@ -1396,7 +1407,7 @@ class OpenFocus(QMainWindow):
             from utils import recovery
             recovery.write_snapshot(self)
         except Exception:
-            pass
+            _log_suppressed("recovery write_snapshot")
 
     def _capture_label_state(self):
         """Label set as plain data, for undo snapshots.
@@ -1410,6 +1421,7 @@ class OpenFocus(QMainWindow):
         try:
             return manager.export_state()
         except Exception:
+            _log_suppressed("stack snapshot label export_state")
             return None
 
     def prepare_scalebar_undo(self, previous: dict) -> dict:
@@ -1507,7 +1519,7 @@ class OpenFocus(QMainWindow):
             try:
                 self.get_or_create_source_pixmap.cache_clear()
             except Exception:
-                pass
+                _log_suppressed("source pixmap cache_clear")
 
     def push_undo(self) -> None:
         """Snapshot the stack before a mutation.
@@ -1835,7 +1847,7 @@ class OpenFocus(QMainWindow):
             try:
                 is_ai_fusion_available()
             except Exception:
-                pass
+                _log_suppressed("ai fusion availability probe")
             finally:
                 done.set()
 
@@ -2054,6 +2066,7 @@ class OpenFocus(QMainWindow):
                                               get_settings)
             return str(get_settings().value(UPDATE_BANNER_DISMISSED_KEY, "") or "")
         except Exception:
+            _log_suppressed("read dismissed update banner setting")
             return ""
 
     def _set_banner_dismissed_tag(self, tag: str) -> None:
@@ -2066,7 +2079,7 @@ class OpenFocus(QMainWindow):
             else:
                 settings.remove(UPDATE_BANNER_DISMISSED_KEY)
         except Exception:
-            pass
+            _log_suppressed("persist dismissed update banner setting")
 
     def _on_banner_dismissed(self, tag: str) -> None:
         self._set_banner_dismissed_tag(tag or self.update_manager.tag)
@@ -3027,7 +3040,7 @@ class OpenFocus(QMainWindow):
             from utils import recovery
             recovery.write_snapshot(self)
         except Exception:
-            pass
+            _log_suppressed("recovery write_snapshot")
         self.refresh_annotation_views()
         if where == "all" and baked:
             message = trans.t("watermark_removed_all_baked")
@@ -3110,7 +3123,7 @@ class OpenFocus(QMainWindow):
             if self.current_display_index is not None and self.stack_images:
                 self.update_source_view(self.current_display_index)
         except Exception:
-            pass
+            _log_suppressed("refresh source annotation view")
         try:
             item = self.output_list.currentItem()
             if item is not None:
@@ -3121,7 +3134,7 @@ class OpenFocus(QMainWindow):
                 self.output_manager.show_registration_result(
                     getattr(self, "current_result_index", 0))
         except Exception:
-            pass
+            _log_suppressed("refresh output annotation view")
         if getattr(self, "wipe_active", False):
             self._update_wipe_images()
 
@@ -3264,9 +3277,10 @@ class OpenFocus(QMainWindow):
                 from utils import recovery
                 recovery.write_snapshot(self)
             except Exception:
-                pass
+                _log_suppressed("retouch recovery write_snapshot")
             return True, ""
         except Exception as exc:  # noqa: BLE001 - reported in the dialog
+            _log_suppressed("retouch output publish")
             return False, str(exc)
 
     def show_advanced_settings_dialog(self) -> None:
@@ -3412,12 +3426,13 @@ class OpenFocus(QMainWindow):
 
         from dialogs.live_preview import LivePreviewDialog
 
+        preview_methods = live_preview_fusion_ids()
         method = self.current_fusion_method()
-        if method not in ("openfocus_a", "openfocus_b", "openfocus_c"):
-            method = "openfocus_b"
+        if method not in preview_methods:
+            method = FUSION_DEFAULT if FUSION_DEFAULT in preview_methods else preview_methods[0]
         method_params = {
             m: self.fusion_parameters_for(m)
-            for m in ("openfocus_a", "openfocus_b", "openfocus_c")
+            for m in preview_methods
         }
         alignment = self.current_alignment_method()
         reg_params = self.registration_parameters_for(alignment)
@@ -5224,8 +5239,10 @@ class OpenFocus(QMainWindow):
                 if res is not None:
                     img, is_display = res
                     preview_img = img if is_display else display_image(img)
-            elif isinstance(frame, np.ndarray):
-                preview_img = display_image(_small(frame, PREVIEW_EDGE))
+            else:
+                import numpy as np
+                if isinstance(frame, np.ndarray):
+                    preview_img = display_image(_small(frame, PREVIEW_EDGE))
             if preview_img is not None:
                 pix = cv2_to_pixmap(preview_img, icc_profile=profile, apply_icc=apply_icc,
                                     display_profile=display_profile)
@@ -5375,7 +5392,7 @@ class OpenFocus(QMainWindow):
                         hwnd, attribute, ctypes.byref(value), 4) == 0:
                     break
         except Exception:
-            pass
+            _log_suppressed("DWM title bar theme update")
 
     def show_contact_info(self):
         """Open Contact Us without interrupting work in the main window."""
@@ -5597,7 +5614,7 @@ class OpenFocus(QMainWindow):
 
         try:
             if preload_folder_paths:
-                if len(preload_folder_paths) == 1:
+                if len(preload_folder_paths) == 1 and os.path.isdir(preload_folder_paths[0]):
                     dialog.preload_single_folder(preload_folder_paths[0], scale_factor)
                 else:
                     dialog.preload_multiple_folders(preload_folder_paths, scale_factor)
@@ -6205,6 +6222,8 @@ class OpenFocus(QMainWindow):
         self._update_dynamic_status()
         self._refresh_gpu_action()
         self.persist_settings()
+        if self.use_gpu and hasattr(self, "source_manager"):
+            self.source_manager.schedule_v4_prewarm()
 
     def set_ui_icc_preview(self, enabled: bool) -> None:
         """Toggle color-managed desktop previews without changing image data."""
@@ -6232,7 +6251,7 @@ class OpenFocus(QMainWindow):
             try:
                 self.refresh_annotation_views()
             except Exception:
-                pass
+                _log_suppressed("refresh annotation views after language switch")
 
     def set_restore_last_stack(self, enabled: bool) -> None:
         """Toggle auto-restoring the last opened stack on startup."""

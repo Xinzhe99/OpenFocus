@@ -172,11 +172,14 @@ class _LivePreviewMailbox:
         if not (0 < width <= _LIVE_PREVIEW_EDGE and 0 < height <= _LIVE_PREVIEW_EDGE
                 and 0 < done <= total):
             return
+        view = memoryview(gray)
+        payload = view.cast('B') if view.c_contiguous else memoryview(view.tobytes())
         if not self._lock.acquire(False):
             return
         try:
-            memoryview(self._pixels).cast('B')[:width * height] = memoryview(gray).cast('B')
-            self._metadata[:] = (width, height, done, total, blending)
+            mode = int(blending)
+            memoryview(self._pixels).cast('B')[:width * height] = payload
+            self._metadata[:] = (width, height, done, total, mode)
         finally:
             self._lock.release()
 
@@ -184,13 +187,13 @@ class _LivePreviewMailbox:
         if not self._lock.acquire(False):
             return None
         try:
-            width, height, done, total, blending = self._metadata[:]
-            position = (blending, done)
+            width, height, done, total, mode = self._metadata[:]
+            position = (mode, done)
             if position <= self._last_read:
                 return None
             gray = bytes(memoryview(self._pixels)[:width * height])
             self._last_read = position
-            return gray, width, height, done, total, bool(blending)
+            return gray, width, height, done, total, (mode if mode >= 2 else bool(mode))
         finally:
             self._lock.release()
 
@@ -318,9 +321,12 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
             gpu_scope = nullcontext()
             if persistent:
                 if worker.algorithm == 'stackmffv4' and worker.use_gpu:
+                    from constants import TILE_BLOCK_SIZE
                     from fusion_methods import neural_runtime
+                    block_size = (TILE_BLOCK_SIZE if worker.tile_block_size is None
+                                  else int(worker.tile_block_size))
                     gpu_scope = neural_runtime.reuse_v4_cuda_worker(cancel_event.is_set,
-                                                                  worker.tile_block_size)
+                                                                  block_size)
                 elif (runtime := sys.modules.get('fusion_methods.neural_runtime')) is not None:
                     runtime.release_idle_v4_cuda_worker()
             with gpu_scope:
@@ -401,6 +407,7 @@ _PERSISTENT_LOCK = threading.Lock()
 _PERSISTENT_HANDLE = None
 _PERSISTENT_GENERATION = 0
 _PREWARM = None
+_PREWARM_CANCEL = None
 
 
 class _PersistentWorkerHandle:
@@ -414,6 +421,26 @@ class _PersistentWorkerHandle:
         self.source_revision = source_revision
         self.mailbox = mailbox
         self.generation = generation
+        self.v4_cuda_warm = False
+        self.v4_cuda_warm_until = 0.0
+
+    def set_v4_cuda_warm(self, warm: bool, *, now: float | None = None) -> None:
+        self.v4_cuda_warm = bool(warm)
+        if self.v4_cuda_warm:
+            current = time.monotonic() if now is None else now
+            self.v4_cuda_warm_until = current + _V4_CUDA_IDLE_SECONDS
+        else:
+            self.v4_cuda_warm_until = 0.0
+
+    def is_v4_cuda_warm(self, *, now: float | None = None) -> bool:
+        if not self.v4_cuda_warm:
+            return False
+        current = time.monotonic() if now is None else now
+        if self.v4_cuda_warm_until > 0.0 and current >= self.v4_cuda_warm_until:
+            self.v4_cuda_warm = False
+            self.v4_cuda_warm_until = 0.0
+            return False
+        return True
 
     def compatible(self, directory, source_revision):
         return (self.process is not None
@@ -479,6 +506,19 @@ def _create_persistent_worker(context, directory, source_revision, generation):
         raise
 
 
+def cancel_prewarm(wait_timeout: float = 0.0) -> None:
+    """Ask any in-flight background prewarm to yield immediately."""
+    with _PERSISTENT_LOCK:
+        prewarm = _PREWARM
+        cancel = _PREWARM_CANCEL
+    if cancel is not None:
+        cancel.set()
+    if wait_timeout > 0 and prewarm is not None:
+        owner, finished = prewarm
+        if owner is not threading.current_thread():
+            finished.wait(wait_timeout)
+
+
 def shutdown_persistent_worker(*, background=False):
     """Retire the cached child and cancel any background warmup."""
     # The GUI can close while a detached child releases its native libraries.
@@ -489,6 +529,9 @@ def shutdown_persistent_worker(*, background=False):
         handle = _PERSISTENT_HANDLE
         _PERSISTENT_HANDLE = None
         prewarm = _PREWARM
+        cancel = _PREWARM_CANCEL
+    if cancel is not None:
+        cancel.set()
     if handle is None and prewarm is None:
         return
 
@@ -511,10 +554,33 @@ def shutdown_persistent_worker(*, background=False):
         retire()
 
 
+def _handle_v4_cuda_warm(handle) -> bool:
+    if handle is None:
+        return False
+    checker = getattr(handle, 'is_v4_cuda_warm', None)
+    if callable(checker):
+        return bool(checker())
+    return bool(getattr(handle, 'v4_cuda_warm', False))
+
+
+def _set_handle_v4_cuda_warm(handle, warm: bool) -> None:
+    setter = getattr(handle, 'set_v4_cuda_warm', None)
+    if callable(setter):
+        setter(warm)
+        return
+    handle.v4_cuda_warm = bool(warm)
+
+
+def _idle_v4_cuda_warm(message) -> bool:
+    return (isinstance(message, tuple) and len(message) >= 2
+            and isinstance(message[1], dict)
+            and bool(message[1].get('v4_cuda_warm', False)))
+
+
 def prewarm_persistent_worker(directory=None, *, min_ram_bytes=512 * 1024**2,
                               block: bool = False, warm_v4_cuda: bool = False) -> bool:
     """Schedule an idle render-child warmup, or report its result if blocking."""
-    global _PREWARM
+    global _PREWARM, _PREWARM_CANCEL
     if not _persistent_worker_enabled():
         return False
     scratch = storage.capture_scratch()
@@ -526,18 +592,22 @@ def prewarm_persistent_worker(directory=None, *, min_ram_bytes=512 * 1024**2,
     warmed = False
 
     def cancelled():
+        if cancel_event.is_set():
+            return True
         with _PERSISTENT_LOCK:
             return generation != _PERSISTENT_GENERATION
 
     def run():
-        global _PREWARM
+        global _PREWARM, _PREWARM_CANCEL
         nonlocal warmed
         try:
             # Share render/load admission so a user job cannot start a second
             # child while this one is warming and holding its RAM budget.
-            with heavy_job(cancelled):
+            with heavy_job(cancelled, preempt_background=False):
                 with _PERSISTENT_LOCK:
-                    if _PERSISTENT_HANDLE is not None and not warm_v4_cuda:
+                    if _PERSISTENT_HANDLE is not None and (
+                        not warm_v4_cuda or _handle_v4_cuda_warm(_PERSISTENT_HANDLE)
+                    ):
                         return
                 source_revision = None
                 if _windows_source_run():
@@ -560,22 +630,30 @@ def prewarm_persistent_worker(directory=None, *, min_ram_bytes=512 * 1024**2,
         finally:
             with _PERSISTENT_LOCK:
                 _PREWARM = None
+                _PREWARM_CANCEL = None
                 finished.set()
 
     with _PERSISTENT_LOCK:
-        if _PREWARM is not None or (_PERSISTENT_HANDLE is not None and not warm_v4_cuda):
+        if _PREWARM is not None or (
+            _PERSISTENT_HANDLE is not None
+            and (not warm_v4_cuda or _handle_v4_cuda_warm(_PERSISTENT_HANDLE))
+        ):
             return False
         generation = _PERSISTENT_GENERATION
         finished = threading.Event()
+        cancel_event = threading.Event()
         if block:
             _PREWARM = threading.current_thread(), finished
+            _PREWARM_CANCEL = cancel_event
         else:
             thread = threading.Thread(target=run, name='openfocus-render-prewarm', daemon=True)
             _PREWARM = thread, finished
+            _PREWARM_CANCEL = cancel_event
             try:
                 thread.start()
             except RuntimeError:
                 _PREWARM = None
+                _PREWARM_CANCEL = None
                 return False
     if block:
         run()
@@ -603,10 +681,13 @@ def _warm_persistent_worker(directory, source_revision, generation, cancelled, *
         deadline = time.monotonic() + (75.0 if warm_v4_cuda else 15.0)
         while not cancelled() and time.monotonic() < deadline and handle.process.is_alive():
             if parent.poll(0.1):
-                if parent.recv() == ('idle',):
+                reply = parent.recv()
+                if isinstance(reply, tuple) and reply and reply[0] == 'idle':
+                    v4_warmed = bool(warm_v4_cuda and _idle_v4_cuda_warm(reply))
+                    _set_handle_v4_cuda_warm(handle, _idle_v4_cuda_warm(reply))
                     checked_in = _checkin_persistent_worker(handle, bounded=True)
                     handle = None
-                    return checked_in
+                    return bool(checked_in and (not warm_v4_cuda or v4_warmed))
                 break
         return False
     finally:
@@ -674,6 +755,12 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
     install_exception_hooks()
     storage.restore_storage_directory(directory)
     mailbox = _LivePreviewMailbox(mailbox_shared) if mailbox_shared is not None else None
+    opencl_warmed = False
+
+    def _child_v4_cuda_warm() -> bool:
+        runtime_mod = sys.modules.get('fusion_methods.neural_runtime')
+        return bool(runtime_mod is not None and runtime_mod.has_idle_v4_cuda_worker())
+
     try:
         while True:
             try:
@@ -693,14 +780,15 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
                         prewarm_v4_cuda_worker(cancel_event.is_set)
                     except RegistrationCancelled:
                         break
-                else:
+                if not opencl_warmed and not cancel_event.is_set():
                     import core.openfocus_alignment  # noqa: F401
                     import fusion_methods.openfocus_bc  # noqa: F401
                     from fusion_methods._openfocus_gpu import warm_programs
                     # Build the OpenCL programs here, where no render is waiting.
                     warm_programs()
+                    opencl_warmed = True
                 try:
-                    connection.send(('idle',))
+                    connection.send(('idle', {'v4_cuda_warm': _child_v4_cuda_warm()}))
                 except (EOFError, OSError):
                     break
                 continue
@@ -718,7 +806,7 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
             if cancel_event.is_set():
                 break
             try:
-                connection.send(('idle',))
+                connection.send(('idle', {'v4_cuda_warm': _child_v4_cuda_warm()}))
             except (EOFError, OSError):
                 break
     finally:
@@ -755,6 +843,7 @@ class _RenderExchange:
         self.error = None
         self.error_metadata = None
         self.last_stage = 'prepare'
+        self.idle_v4_cuda_warm = False
 
     def restore_state(self, state, fields=_SUCCESS_STATE_FIELDS):
         for name in fields:
@@ -949,6 +1038,7 @@ class RenderProcessWorker(RenderWorker):
                 available = False
             if message is not None:
                 if stop_on_idle and message[0] == 'idle':
+                    exchange.idle_v4_cuda_warm = _idle_v4_cuda_warm(message)
                     idle_confirmed = True
                     break
                 exchange.receive(message, parent)
@@ -1113,6 +1203,7 @@ class RenderProcessWorker(RenderWorker):
             if not adopted:
                 exchange.packet = exchange.decoder = None
             if reusable:
+                _set_handle_v4_cuda_warm(handle, exchange.idle_v4_cuda_warm)
                 _checkin_persistent_worker(handle)
             else:
                 handle.close()

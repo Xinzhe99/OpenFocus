@@ -49,6 +49,20 @@ def test_opencl_device_handles_minimal_mock():
     assert _device(cl) is minimal
 
 
+def test_opencl_device_without_an_installed_platform():
+    from fusion_methods._openfocus_gpu import _device
+
+    class PlatformError(RuntimeError):
+        code = -1001
+
+    def no_platforms():
+        raise PlatformError('PLATFORM_NOT_FOUND_KHR')
+
+    cl = SimpleNamespace(get_platforms=no_platforms, Error=PlatformError,
+                         status_code=SimpleNamespace(PLATFORM_NOT_FOUND_KHR=-1001))
+    assert _device(cl) is None
+
+
 def _fake_opencl(*devices):
     return SimpleNamespace(
         get_platforms=lambda: [SimpleNamespace(get_devices=lambda device_type: list(devices))],

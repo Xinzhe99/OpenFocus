@@ -1,7 +1,7 @@
 {
   "skip": "Vai al contenuto",
   "title": "OpenFocus — focus stacking, pixel per pixel",
-  "desc": "OpenFocus allinea una serie di scatti con piani di messa a fuoco diversi e li fonde in un’unica immagine nitida in ogni punto, scegliendo per ciascun pixel lo scatto sorgente più nitido. Dieci algoritmi di fusione, fra cui il modello neurale StackMFF V3, elaborazione interamente a 16 bit, mappe di profondità, ritocco e interfaccia a riga di comando senza ambiente grafico.",
+  "desc": "OpenFocus allinea una serie di scatti con piani di messa a fuoco diversi e li fonde in un’unica immagine nitida. 11 algoritmi di fusione, incluso il modello neurale sperimentale StackMFF V4, elaborazione a 16 bit con OME-TIFF e gestione ICC, mappe di profondità, ritocco riprendibile e CLI senza interfaccia grafica.",
   "nav": {
     "features": "Funzionalità",
     "workflow": "Flusso di lavoro",
@@ -19,7 +19,7 @@
     "title": "A ogni pixel<br>il suo scatto più nitido.",
     "lede": "In una serie di scatti con piani di messa a fuoco diversi, ogni foto è nitida solo in parte. OpenFocus allinea gli scatti, individua quello più nitido per ogni pixel e li fonde in un’unica immagine, per la macrofotografia, la microscopia e l’ispezione industriale.",
     "chips": [
-      "10 metodi di fusione",
+      "11 metodi di fusione",
       "5 modalità di allineamento",
       "Elaborazione interamente a 16 bit",
       "Interfaccia in 12 lingue",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Perché OpenFocus",
     "title": "Focus stacking, senza andare a tentativi.",
-    "sub": "Dieci algoritmi di fusione, un allineamento adatto alla tua attrezzatura e un’area di lavoro in cui esaminare il risultato a qualsiasi ingrandimento.",
+    "sub": "11 algoritmi di fusione, un allineamento adatto alla tua attrezzatura e un’area di lavoro in cui esaminare il risultato a qualsiasi ingrandimento.",
     "features": [
       {
         "title": "Fusione con IA e metodi classici",
-        "body": "StackMFF V3 è il modello di fusione con IA più avanzato di OpenFocus. Stima lo scatto sorgente migliore per ogni pixel. V2 e V1 si affiancano a Guided Filter, DCT, DTCWT, GFG-FGF e OpenFocus A/B/C."
+        "body": "Sette metodi classici stabili (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), fusione neurale in streaming sperimentale e stima della profondità con StackMFF V4, oltre ai modelli legacy StackMFF V1–V3."
       },
       {
         "title": "Allineamento adatto alla tua attrezzatura",
@@ -48,7 +48,7 @@
       },
       {
         "title": "16 bit in ogni fase",
-        "body": "Carica, fondi ed esporta senza scendere a 8 bit. Puoi ricavare il valore in µm/px dai metadati TIFF e mantenere intatte le pile Z in formato TIFF multipagina."
+        "body": "Carica, fondi ed esporta senza scendere a 8 bit. Include stack Z OME-TIFF per microscopia, stitching calibrato di scansioni microscopiche, metadati µm/px, gestione colore ICC del monitor e fusione a 16 bit per profili misti."
       },
       {
         "title": "Confronta prima di scegliere",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Ritocco dagli scatti sorgente",
-        "body": "Passa il pennello per recuperare il dettaglio dallo scatto che lo contiene, con zoom e scorrimento sincronizzati, un pennello morbido, un pennello di ripristino e la possibilità di annullare un’intera pennellata."
+        "body": "Recupera il dettaglio dallo scatto che lo contiene: zoom e scorrimento sincronizzati, pennello morbido e di ripristino, annulla intera pennellata, Sfondo automatico, maschere di esclusione per fotogramma e progetti di ritocco riprendibili."
       },
       {
         "title": "Riga di comando quando serve",
-        "body": "Usa la stessa catena di elaborazione con <code>openfocus</code>, la modalità batch, <code>--dry-run</code>, <code>--resume</code> e l’output JSON per i tuoi script."
+        "body": "La stessa catena di elaborazione con <code>openfocus</code>: elaborazione batch di cartelle e video, ricette riutilizzabili, integrazione darktable, <code>--dry-run</code>, <code>--resume</code> e output JSON."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Mappa di profondità e 3D",
-        "t": "Sette metodi generano mappe di profondità. Mappe cromatiche, calibrazione manuale dell’asse Z in unità fisiche ed esportazione OBJ con texture."
+        "t": "Otto metodi generano mappe di profondità. Mappe cromatiche, calibrazione Z fisica, profili lineari calibrati (CSV), esportazione TIFF float a 32 bit ed esportazione OBJ con texture."
       },
       {
         "b": "Barre di scala ed etichette",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Ripristino e annullamento",
-        "t": "Pennello morbido, pennello di ripristino, annullamento di un’intera pennellata e protezione dei pixel esclusi dall’esportazione."
+        "t": "Pennello morbido, pennello di ripristino, annullamento di un’intera pennellata, maschere di esclusione per fotogramma, progetti di ritocco riprendibili e protezione dei pixel esclusi dall’esportazione."
       },
       {
         "b": "Profondità e superficie",
-        "t": "Sette metodi calcolano la profondità. Mappe cromatiche scientifiche ed esportazione della superficie in formato OBJ con texture."
+        "t": "Otto metodi calcolano la profondità. Mappe cromatiche scientifiche, profili lineari calibrati, esportazione TIFF float a 32 bit ed esportazione della superficie in OBJ con texture."
       }
     ],
     "img_alt": "Area di ritocco con uno scatto sorgente accanto al risultato della fusione."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Senza interfaccia grafica",
     "title": "La stessa elaborazione, da riga di comando.",
-    "sub": "Il pacchetto PyPI è distribuito separatamente e contiene la sola versione a riga di comando, utilizzabile senza interfaccia grafica. Installalo su Windows, macOS o Linux. Il modello, i pesi e la decodifica dei file HEIC e RAW delle fotocamere sono inclusi in un unico pacchetto wheel.",
+    "sub": "Il pacchetto PyPI è distribuito separatamente e contiene la sola versione a riga di comando, utilizzabile senza interfaccia grafica. Installalo su Windows, macOS o Linux. I modelli neurali, i pesi e la decodifica dei file HEIC e RAW delle fotocamere sono inclusi in un unico pacchetto wheel.",
     "copy": "Copia",
     "copied": "Copiato",
     "note": "Sono disponibili <code>--dry-run</code>, <code>--resume</code>, <code>--json</code> e tutti i parametri di fusione e registrazione delle immagini.",

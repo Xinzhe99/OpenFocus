@@ -8,7 +8,9 @@ import numpy as np
 from typing import Union, List, Tuple, Optional
 from utils import memory
 from utils.image_utils import apply_exposure_gain, normalize_fuse_input
-from utils.logging_setup import log_action, log_debug
+from utils.logging_setup import get_logger, log_action, log_debug
+
+logger = get_logger(__name__)
 from utils.performance_profile import current as _profile
 from utils.sorting import natural_sort_key
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
@@ -559,9 +561,9 @@ class MultiFocusFusion:
         else:
             return input_source
         if flipped:
-            print("Info: stack frames reversed per sort mode 'desc' "
-                  "(OpenFocus family: base reference / depth labels now "
-                  "anchor to the other end).")
+            logger.info("stack frames reversed per sort mode 'desc' "
+                        "(OpenFocus family: base reference / depth labels now "
+                        "anchor to the other end).")
         return frames
 
     def _exposure_gains_for_source(self, input_source, should_cancel=None,
@@ -647,7 +649,7 @@ class MultiFocusFusion:
             ) from exc
 
         if self.use_gpu and not self.descriptor.opencl:
-            print("Note: DCT fusion currently runs on CPU only; switching to CPU mode.")
+            logger.info("DCT fusion currently runs on CPU only; switching to CPU mode.")
             self.use_gpu = False
 
     def _validate_transform_environment(self) -> None:
@@ -669,7 +671,7 @@ class MultiFocusFusion:
     def _validate_spatial_environment(self) -> None:
         """验证空间域融合依赖"""
         if self.use_gpu and not self.descriptor.opencl:
-            print(f"Note: {self.descriptor.display_name} fusion runs on CPU only; switching to CPU mode.")
+            logger.info("%s fusion runs on CPU only; switching to CPU mode.", self.descriptor.display_name)
             self.use_gpu = False
 
     def _validate_ai_environment(self) -> None:
@@ -1243,7 +1245,9 @@ class MultiFocusFusion:
                     exposure_gains=exposure_gains_ if deferred_exposure else None,
                     deferred_exposure=deferred_exposure,
                     algorithm_block_size=algorithm_block if is_dct else None,
-                    source_all_uint8=all(dtype == np.uint8 for _, dtype in frame_specs), **kws)
+                    source_all_uint8=all(dtype == np.uint8 for _, dtype in frame_specs),
+                    live_preview=live_preview if spec.supports_live_preview else None,
+                    **kws)
         else:
             check_cancel()
             if not spec.neural:
@@ -1323,7 +1327,7 @@ class MultiFocusFusion:
                     kwargs['execution_plan'] = plan
             kwargs['should_cancel'] = should_cancel
             kwargs['progress_callback'] = progress_callback
-            if native_codes and live_preview is not None:
+            if spec.supports_live_preview and live_preview is not None:
                 kwargs['live_preview'] = live_preview
             from contextlib import nullcontext
             cache_access = nullcontext()
@@ -1670,7 +1674,7 @@ class MultiFocusFusion:
             ram_budget_override=memory_budget_bytes(),
         )
         for reason in plan.reasons:
-            print(f"Info: resource plan: {reason}")
+            logger.info("resource plan: %s", reason)
         return max(1, int(plan.workers))
 
     def _compute_tile_weights(self, x0: int, y0: int, x1: int, y1: int,
@@ -1801,6 +1805,7 @@ class MultiFocusFusion:
                     source_all_uint8=None,
                     algorithm_block_size=None,
                     focus_callback=None,
+                    live_preview=None,
                     **kwargs) -> np.ndarray:
         """
         分块（滑动窗口）融合：当单张图像尺寸过大时调用。
@@ -1877,6 +1882,8 @@ class MultiFocusFusion:
         overlap = _effective_tile_overlap(overlap, block_size)
         if descriptor.tile_runner and focus_callback is not None:
             kwargs['focus_callback'] = focus_callback
+        if descriptor.tile_runner and live_preview is not None:
+            kwargs['live_preview'] = live_preview
         if descriptor.tile_runner in _NEURAL_TILE_RUNNERS:
             return resolve_runner(descriptor.tile_runner)(
                 self, imgs, img_dir, h, w, channels,
@@ -2016,7 +2023,7 @@ class MultiFocusFusion:
             focus_sum[...] = 0
         focus_complete = focus_sum is not None
 
-        print(f"Tiled fusion: {optimal_threads} parallel workers (memory-optimized)")
+        logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
         if block_size < max(h, w):
             self._record_tile_grid(block_size, overlap, len(tile_coords))
         log_debug('fusion_tiling', method=algorithm, frames=num_images, shape=(h, w, channels),
@@ -2030,7 +2037,7 @@ class MultiFocusFusion:
                            block_requested=self.tile_block_size, block_effective=block_size)
             profile.set('threads', tile_workers=optimal_threads)
 
-        def call_algo(crops, coords, capture_focus):
+        def call_algo(crops, coords, capture_focus, tile_preview=None):
             # Share cancellation with the backend's frame/channel boundaries.
             algo_kwargs = {k: v for k, v in kwargs.items()
                            if k not in ('should_cancel', 'progress_callback')}
@@ -2041,6 +2048,8 @@ class MultiFocusFusion:
             algo_kwargs['should_cancel'] = should_cancel
             if capture_focus is not None:
                 algo_kwargs['focus_callback'] = capture_focus
+            if tile_preview is not None:
+                algo_kwargs['live_preview'] = tile_preview
             if global_depth is not None:
                 x0, y0, x1, y1 = coords
                 algo_kwargs['depth_override'] = global_depth[y0:y1, x0:x1]
@@ -2114,12 +2123,20 @@ class MultiFocusFusion:
                 crops = _crop_frames(coords)
 
             tile_focus = []
+            tile_preview = None
+            if live_preview is not None:
+                from core.fusion_live_preview import TileLivePreview
+                tile_preview = TileLivePreview()
 
             def capture_focus(positions, scale):
                 tile_focus[:] = [positions, scale]
 
             with profile.stage('tile.fuse'):
-                fused_tile = call_algo(crops, coords, capture_focus if focus_sum is not None else None)
+                fused_tile = call_algo(
+                    crops, coords, capture_focus if focus_sum is not None else None,
+                    tile_preview=tile_preview,
+                )
+            tile_gray = tile_preview.latest_gray if tile_preview is not None else None
             log_debug('fusion_tile', coords=coords,
                       elapsed_ms=round((time.perf_counter() - started) * 1000, 3))
             _check_cancel()
@@ -2146,7 +2163,7 @@ class MultiFocusFusion:
 
             weight2d = self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap)
 
-            return (x0, y0, fh, fw, fused_tile, weight2d, tile_focus)
+            return (x0, y0, fh, fw, fused_tile, weight2d, tile_focus, tile_gray)
 
         # Bounded submission with deterministic reduction.
         #
@@ -2173,9 +2190,12 @@ class MultiFocusFusion:
             if should_cancel is not None and should_cancel():
                 raise RegistrationCancelled()
 
+        tile_preview_canvas = None
+        tile_preview_shape = None
+
         def _reduce(result):
-            nonlocal focus_complete
-            x0, y0, fh, fw, fused_tile, weight2d, tile_focus = result
+            nonlocal focus_complete, tile_preview_canvas, tile_preview_shape
+            x0, y0, fh, fw, fused_tile, weight2d, tile_focus, tile_gray = result
             if focus_sum is not None:
                 if tile_focus and tile_focus[0].shape == weight2d.shape and tile_focus[1] > 0:
                     positions, scale = tile_focus
@@ -2183,6 +2203,25 @@ class MultiFocusFusion:
                         weight2d * ((num_images - 1) / scale))
                 else:
                     focus_complete = False
+            if live_preview is not None and tile_gray is not None:
+                import cv2
+                if tile_preview_canvas is None:
+                    from core.fusion_live_preview import preview_shape
+                    tile_preview_shape = preview_shape(h, w)
+                    tile_preview_canvas = np.zeros(tile_preview_shape, dtype=np.uint8)
+                ph, pw = tile_preview_shape
+                py0 = (y0 * ph) // h
+                py1 = max(py0 + 1, min(ph, ((y0 + fh) * ph) // h))
+                px0 = (x0 * pw) // w
+                px1 = max(px0 + 1, min(pw, ((x0 + fw) * pw) // w))
+                th, tw = py1 - py0, px1 - px0
+                patch = tile_gray
+                if patch.shape != (th, tw):
+                    patch = cv2.resize(patch, (tw, th), interpolation=cv2.INTER_NEAREST)
+                tile_preview_canvas[py0:py1, px0:px1] = patch
+                live_preview.show_tiles(
+                    tile_preview_canvas, completed_tiles + 1, total_tiles, sampled=True,
+                )
             if (native_tile is not None and acc.dtype == np.float32
                     and weight.dtype == np.float32 and weight2d.dtype == np.float32
                     and fused_tile.dtype in (np.uint8, np.uint16, np.float32)):
@@ -2300,18 +2339,22 @@ class MultiFocusFusion:
             files = [f for f in sorted(os.listdir(img_dir), key=natural_sort_key)
                      if f.lower().endswith(exts)]
         count = len(imgs) if imgs is not None else len(files)
+        from core.models.attention_workspace import v4_cuda_target_block
         from core.resource_policy import plan_neural_tiles, require_memory
         from fusion_methods.neural_runtime import (apply_inference_budget,
                                                    estimate_inference_bytes,
                                                    estimate_linear_inference_bytes,
                                                    estimate_linear_device_bytes,
                                                    resolve_job_device)
-        from fusion_methods.neural_common import ATTENTION_PAD_ALIGN
+        from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, copy_tile_colors
         profile = _profile()
         linear_layers = self.algorithm == 'stackmffv4'
         model_path = kwargs.get('model_path') or weights_path(os.path.basename(default_weights))
         requested_device = resolve_job_device(self.use_gpu, linear_layers=linear_layers,
                                               model_path=model_path)
+        if linear_layers:
+            block_size = v4_cuda_target_block(block_size, h, w, requested_device)
+            requested_block = block_size
         if mode_normalizer is not None:
             kwargs['mode'] = mode_normalizer(
                 kwargs.get('mode', self.fusion_parameters.get('mode', 'soft')))
@@ -2422,13 +2465,14 @@ class MultiFocusFusion:
                 nonlocal tile_focus
                 tile_focus = positions
         total = len(tile_coords)
-        print(f"{label} tiled fusion: {total} tiles, one per call ({tile_plan.device_kind})")
+        logger.info("%s tiled fusion: %d tiles, one per call (%s)", label, total, tile_plan.device_kind)
         if progress_callback is not None:
             progress_callback(0, total)
 
         def _consume_tile(tile_idx, coords, crops=None):
             nonlocal tile_focus
             tile_started = time.perf_counter()
+            x0, y0, x1, y1 = coords
             with profile.tile(tile_idx, coords, count):
                 if crops is None and streamed_crops:
                     crops = tile_sources(imgs, coords, exposure_gains=exposure_gains,
@@ -2449,7 +2493,6 @@ class MultiFocusFusion:
                     raise RuntimeError("Fusion returned None for a tile")
                 if fused_tile.ndim == 2:
                     fused_tile = fused_tile[:, :, np.newaxis]
-                x0, y0, x1, y1 = coords
                 fh, fw = fused_tile.shape[:2]
                 with profile.stage('accumulate'):
                     weight2d = self._compute_tile_weights(

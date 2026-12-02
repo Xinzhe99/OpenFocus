@@ -227,6 +227,18 @@ def batch_result_among_inputs(folders, stacks, output_type, output_path, extensi
         excluded = (exclude_paths if isinstance(exclude_paths, PathIdentitySet)
                     else PathIdentitySet(exclude_paths))
         for folder in folders:
+            if os.path.isfile(folder):
+                inputs.append(folder)
+                source_dir = os.path.dirname(os.path.abspath(folder))
+                name = os.path.splitext(os.path.basename(folder))[0]
+                try:
+                    output_dir = batch_output_dir(source_dir, output_type, output_path)
+                except ValueError:
+                    continue
+                if not output_dir:
+                    continue
+                planned.append(os.path.join(output_dir, f'{prefix_output_name(prefix, name)}.{extension}'))
+                continue
             try:
                 files = loader.folder_image_files(folder, excluded)
             except OSError as exc:

@@ -67,7 +67,7 @@ def _probabilities(batch_input, model, device, mode, should_cancel, threads,
                                   should_cancel, threads, inference_scale)
 
 
-def _select_v3_blend_kernel(kernels, image, channels, is_hard):
+def _select_v3_blend_kernel(kernels, image, channels, is_hard, *, allow_strided=False):
     """Return (kernel_fn, src_array) for an already-resolved image, or (None, None)."""
     if kernels is None:
         return None, None
@@ -77,7 +77,8 @@ def _select_v3_blend_kernel(kernels, image, channels, is_hard):
     )
     if not valid_shape:
         return None, None
-    if image.flags.c_contiguous:
+    row_c = (allow_strided and image.shape[0] > 0 and image[0].flags.c_contiguous)
+    if image.flags.c_contiguous or row_c:
         if not is_hard:
             if image.dtype == np.float32:
                 return kernels.v3_accumulate_soft_f32, image
@@ -91,7 +92,8 @@ def _select_v3_blend_kernel(kernels, image, channels, is_hard):
             return kernels.v3_scatter_hard_u16, image
         elif image.dtype == np.uint8:
             return kernels.v3_scatter_hard_u8, image
-    elif channels == 3 and common.is_bgr_rev_contiguous(image):
+    elif channels == 3 and (common.is_bgr_rev_contiguous(image)
+                            or (allow_strided and common.is_bgr_rev_strided(image))):
         rgb = image[:, :, ::-1]
         if not is_hard:
             if image.dtype == np.uint16:
@@ -183,7 +185,7 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
             if selected_counts is not None and not selected_counts[index]:
                 validate_frame_source(frame)
                 continue
-            blend, src = _select_v3_blend_kernel(kernels, frame, channels, is_hard)
+            blend, src = _select_v3_blend_kernel(kernels, frame, channels, is_hard, allow_strided=True)
             if blend is None:
                 all_supported = False
                 break
@@ -205,6 +207,8 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
                     for index, blend, src in entries:
                         _cancel(should_cancel)
                         img_band = src[row:stop]
+                        if not img_band.flags.c_contiguous:
+                            img_band = np.ascontiguousarray(img_band)
                         src_band = img_band[:, :, None] if img_band.ndim == 2 else img_band
                         if not is_hard:
                             p_band = probs[index, row:stop]
@@ -235,7 +239,7 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
             validate_frame_source(frame)
             continue
         image = resolve_frame(frame, should_cancel=should_cancel)
-        blend, src_view = _select_v3_blend_kernel(kernels, image, channels, is_hard)
+        blend, src_view = _select_v3_blend_kernel(kernels, image, channels, is_hard, allow_strided=True)
         remaining = ((0, height),)
         if blend is not None and result.flags.c_contiguous:
             def _run_frame_band(rng):
@@ -245,6 +249,8 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
                     stop = min(row + band_rows, y1)
                     output = result[row:stop]
                     img_band = src_view[row:stop]
+                    if not img_band.flags.c_contiguous:
+                        img_band = np.ascontiguousarray(img_band)
                     src_band = img_band[:, :, None] if img_band.ndim == 2 else img_band
                     try:
                         if not is_hard:

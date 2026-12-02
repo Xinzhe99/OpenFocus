@@ -81,3 +81,49 @@ sdist.include = [
 provider = "scikit_build_core.metadata.regex"
 input = "constants.py"
 regex = 'APP_VERSION\s*=\s*"(?P<value>[^"]+)"'
+
+[tool.ruff]
+target-version = "py310"
+exclude = ["site", "weights", "packaging", "build", ".tmp"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "E722"]
+
+[tool.ruff.lint.per-file-ignores]
+# Existing numerical kernels and tests with forward-assigned nested helper closures
+# and legacy undefined references frozen until individual cleanup.
+"core/background_fill.py" = ["F821"]
+"core/live_preview.py" = ["F821"]
+"fusion_methods/_dtcwt_native.py" = ["F821"]
+"fusion_methods/dct.py" = ["F821"]
+"fusion_methods/gff.py" = ["F821"]
+"fusion_methods/gfg_fgf.py" = ["F821"]
+"fusion_methods/openfocus_a.py" = ["F821"]
+"fusion_methods/openfocus_bc.py" = ["F821"]
+"fusion_methods/openfocus_depth.py" = ["F821"]
+"fusion_methods/stackmffv3.py" = ["F821"]
+"tests/test_danmaku_overlay.py" = ["F821"]
+"tests/test_debug_logging.py" = ["F821"]
+"tests/test_frame_transfer.py" = ["F821"]
+"tests/test_retained_frames.py" = ["F821"]
+
+[tool.mypy]
+python_version = "3.10"
+files = [
+    "core/algorithms.py",
+    "core/control/protocol.py",
+    "core/resource_policy.py",
+    "utils/app_paths.py",
+    "tools/check_arch.py",
+    "tools/verify.py",
+]
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+follow_imports = "skip"
+no_site_packages = true
+
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*", "cv2", "PIL", "PIL.*", "PyQt6", "PyQt6.*", "psutil", "tomli"]
+ignore_missing_imports = true

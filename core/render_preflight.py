@@ -1,9 +1,9 @@
 """Point-in-time render estimates from the descriptors already on hand."""
 from dataclasses import dataclass, replace
 
-from constants import TILE_BLOCK_SIZE, TILE_THRESHOLD
+from constants import REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_THRESHOLD
 from core import resource_policy as policy
-from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
+from core.algorithms import alignment_steps, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.source_frames import (PREVIEW_EDGE, SOURCE_CACHE, ProcessedFrame, SourceFrame,
                                 frame_resolution_bytes, frame_source_cache_bytes)
 
@@ -53,51 +53,58 @@ def _preview_geometry(frame):
     return max(1, round(height * scale)), max(1, round(width * scale)), resolves, sample
 
 
-def _estimate_registration_ram(frames, height, width, alignment, preview, source_ram, snapshot):
+def _estimate_ecc_ram(frames, downscale_width):
+    from core.registration import _ecc_resize_geometry, _ecc_solve_bytes, _plan_jpeg_ecc
+
+    max_pixels = prepare_bytes = 0
+    for frame in frames:
+        h_r, w_r, _ = _ecc_resize_geometry(frame.shape, downscale_width)
+        pixels = max(1, h_r) * max(1, w_r)
+        max_pixels = max(max_pixels, pixels)
+        jpeg = _plan_jpeg_ecc(frame, downscale_width, metadata_only=True)
+        if jpeg is not None:
+            prepare_bytes = max(prepare_bytes, jpeg.workspace_bytes, 2 * pixels + 64 * 1024)
+            continue
+        channels = frame.shape[2] if frame.ndim == 3 else 1
+        itemsize = frame.dtype.itemsize
+        req = (frame_resolution_bytes(frame, metadata_only=True)
+               + pixels * channels * itemsize
+               + 32 * (sum(frame.shape[:2]) + h_r + w_r * channels))
+        prepare_bytes = max(prepare_bytes, req)
+    gray_bytes = 6 * max_pixels
+    solve_bytes = _ecc_solve_bytes(max_pixels)
+    return 2 * gray_bytes + max(prepare_bytes, solve_bytes)
+
+
+def _estimate_registration_ram(frames, height, width, alignment, preview, source_ram, snapshot,
+                               downscale_width):
     """Estimate peak working memory for one registration pass without decoding."""
     if preview:
         worker = max(h * w * (sample.shape[2] if sample.ndim == 3 else 1) * 16
                      for h, w, _, sample in map(_preview_geometry, frames))
         return sum(policy.registration_working_set(height, width, worker))
-    if alignment == 'ecc':
-        from constants import ECC_DOWNSCALE_WIDTH
-        from core.registration import _ecc_resize_geometry, _ecc_solve_bytes, _ecc_width, _plan_jpeg_ecc
-
-        ecc_w = _ecc_width(frames[0].shape, ECC_DOWNSCALE_WIDTH)
-        max_pixels = prepare_bytes = 0
-        for frame in frames:
-            h_r, w_r, _ = _ecc_resize_geometry(frame.shape, ecc_w)
-            pixels = max(1, h_r) * max(1, w_r)
-            max_pixels = max(max_pixels, pixels)
-            jpeg = _plan_jpeg_ecc(frame, ecc_w, metadata_only=True)
-            if jpeg is not None:
-                prepare_bytes = max(prepare_bytes, jpeg.workspace_bytes, 2 * pixels + 64 * 1024)
-                continue
-            channels = frame.shape[2] if frame.ndim == 3 else 1
-            itemsize = frame.dtype.itemsize
-            req = (frame_resolution_bytes(frame, metadata_only=True)
-                   + pixels * channels * itemsize
-                   + 32 * (sum(frame.shape[:2]) + h_r + w_r * channels))
-            prepare_bytes = max(prepare_bytes, req)
-        gray_bytes = 6 * max_pixels
-        solve_bytes = _ecc_solve_bytes(max_pixels)
-        return 2 * gray_bytes + max(prepare_bytes, solve_bytes)
-    if alignment == 'openfocus':
+    steps = alignment_steps(alignment) if alignment is not None else ('homography',)
+    if steps == ('openfocus',):
         from core.openfocus_alignment import _alignment_memory
 
         plane_cap = policy.frame_ram_budget(snapshot) if snapshot.ram_known else None
         return _alignment_memory(height, width, source_ram, plane_cap)
-    # Homography / combined / unspecified alignment downscales to at most 1600px wide
-    # while holding one full-resolution source frame and reference gray plane.
-    scale = min(1.0, 1600.0 / max(1, width))
+    downscale_width = REG_DOWNSCALE_WIDTH if downscale_width is None else int(downscale_width)
+    if steps == ('ecc',):
+        return _estimate_ecc_ram(frames, downscale_width)
+    # Homography holds one full-resolution source frame and reference gray plane.
+    scale = min(1.0, downscale_width / max(1, width))
     scaled_px = max(1, round(height * scale) * round(width * scale))
     worker = source_ram + max(scaled_px * 32, height * width * 2) + 16 * 1024 * 1024
-    return sum(policy.registration_working_set(height, width, worker))
+    homography_ram = sum(policy.registration_working_set(height, width, worker))
+    if 'ecc' in steps:
+        return max(homography_ram, _estimate_ecc_ram(frames, downscale_width))
+    return homography_ram
 
 
 def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=None,
                            use_gpu=True, tile_enabled=None, tile_block=None,
-                           tile_threshold=None, register=False, alignment=None):
+                           tile_threshold=None, register=False, alignment=None, downscale_width=None):
     """Estimate source resolution, one registration worker and fusion allocations.
 
     The child re-plans with its own snapshot and the prepared geometry. Alignment
@@ -127,7 +134,8 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
     source_ram = max((frame_resolution_bytes(frame, metadata_only=True) for frame in frames
                       if not preview or _preview_geometry(frame)[2]), default=0)
     registration_ram = (
-        _estimate_registration_ram(frames, height, width, alignment, preview, source_ram, snapshot)
+        _estimate_registration_ram(frames, height, width, alignment, preview, source_ram, snapshot,
+                                   downscale_width)
         if register else 0
     )
     if roi is not None and spec is not None and spec.roi is not None:
@@ -191,6 +199,7 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
 
 def _estimate_neural(estimate, itemsize, channels, threshold, block, source_bytes,
                      requested, tiled):
+    from core.models.attention_workspace import v4_cuda_target_block
     from fusion_methods.neural_common import attention_inference_bytes
     from fusion_methods.neural_runtime import (UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS,
                                                candidate_devices, estimate_inference_bytes,
@@ -207,8 +216,10 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     whole, whole_vram = attention_inference_bytes(count, height, width, channels, device,
                                                   linear_layers=linear_layers)
     whole += source_bytes
+    footprint_tiles = (not (linear_layers and str(device).upper() == 'TORCH_CUDA')) and (
+        count * height * width * channels * itemsize > threshold**2 * 3)
     needs_tiles = (max(height, width) > threshold
-                   or count * height * width * channels * itemsize > threshold**2 * 3
+                   or footprint_tiles
                    or whole > policy.ram_ceiling(snapshot)
                    or (estimate.algorithm != 'stackmffv2' and whole_vram > policy.vram_budget(snapshot)))
     if not (tiled and needs_tiles):
@@ -239,6 +250,8 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
 
     # Tiled GUI neural renders attempt to stage prepared sources before inference.
     # The un-staged path still performs its own admission on actual source buffers.
+    if linear_layers:
+        block = v4_cuda_target_block(block, height, width, device)
     tile_channels = 3 if estimate.algorithm != 'stackmffv2' else channels
     streamed_crops = estimate.algorithm in ('stackmff', 'stackmffv3', 'stackmffv4')
     minimum = min(block, 64)

@@ -9,7 +9,7 @@
 <p align="center"><strong>Elke pixel uit zijn scherpste frame.</strong></p>
 
 <p align="center">
-  Tien fusiemethoden, vijf uitlijningsopties (inclusief geen uitlijning) en een bronvaste retoucheerwerkruimte voor macro-, microscopie- en industriële stapels. 16-bit van begin tot eind, een headless CLI en een interface in twaalf talen.
+  Elf fusiemethoden, vijf uitlijningsopties (inclusief geen uitlijning) en een bronvaste retoucheerwerkruimte voor macro-, microscopie- en industriële stapels. 16-bit van begin tot eind, een headless CLI en een interface in twaalf talen.
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **[v2.0.0 is beschikbaar als stabiele versie](https://github.com/Xinzhe99/OpenFocus/releases/tag/v2.0.0)** — Deze versie bevat een draagbaar archief van de desktopapp voor Linux x86_64. Zie het [wijzigingslogboek](../../CHANGELOG.md).
+> **OpenFocus 2.1.1** voegt uitsluitingsmaskers per frame, OME-TIFF-microscopie-Z-stapels, gekalibreerd stitchen van microscoopscans, hervatbare retoucheerprojecten, gekalibreerde dieptelijnprofielen en 32-bits float-TIFF-diepte-export, monitor-ICC- en 16-bits kleurbeheer voor gemengde profielen, RGB-belichtingsbalans per kanaal en automatisch herstel van blijvende defecten, darktable-CLI-integratie, controle van nieuwe bestanden in de bewaakte map en de website in 12 talen toe (voortbouwend op experimentele streaming StackMFF V4 uit 2.1.0). [Downloaden](https://openfocus.top/#download) · [Wijzigingslogboek](../../CHANGELOG.md#211---2026-11-30)
 
 Oudere versies staan in het [wijzigingslogboek](../../CHANGELOG.md).
 
@@ -72,11 +72,11 @@ Dit is niet verplicht, maar wel zeer gewaardeerd.
 <tr>
 <td width="46%" valign="middle">
 
-### AI-fusie: StackMFF V3 (experimenteel)
+### AI-fusie
 
-StackMFF V3 combineert met AI de scherpe delen van de bronframes.
+StackMFF V4 selecteert of mengt in streaming scherpe bronpixels en schat de focusdiepte. De demo toont StackMFF V3.
 
-[StackMFF V3 →](https://github.com/Xinzhe99/StackMFF-V3) · [Benchmark →](../../tools/synthetic_benchmark.py)
+[Fusiemethoden →](../../docs/FUSION_METHODS.md) · [Benchmark →](../../tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
@@ -108,8 +108,6 @@ Vergelijk een bronframe en het fusieresultaat met een versleepbare scheiding.
 
 Vergelijk methoden naast elkaar en neem het resultaat of de instellingen over.
 
-OpenFocus A, OpenFocus B, OpenFocus C, Guided Filter, GFG-FGF, DCT en DTCWT zijn de stabiele fusiemethoden. Experimentele methoden (StackMFF V1/V2/V3) activeer je in de desktopapp via **Instellingen → Geavanceerde instellingen… → Experimentele functies inschakelen**, of in de headless CLI met `--experimental`.
-
 </td>
 <td width="54%">
 
@@ -122,7 +120,7 @@ OpenFocus A, OpenFocus B, OpenFocus C, Guided Filter, GFG-FGF, DCT en DTCWT zijn
 
 ### Dieptekaart en 3D
 
-Maak dieptekaarten en exporteer getextureerde 3D-oppervlakken.
+Maak dieptekaarten met acht geschikte methoden, kalibreer fysieke Z-waarden, meet gekalibreerde lijnprofielen en hoogteverschillen (CSV), exporteer kleuren-PNG- of 32-bits float-TIFF-dieptekaarten en exporteer getextureerde 3D-OBJ-oppervlakken.
 
 </td>
 <td width="54%">
@@ -136,7 +134,7 @@ Maak dieptekaarten en exporteer getextureerde 3D-oppervlakken.
 
 ### Bronvaste retouche
 
-Retoucheer het resultaat met pixels uit de bronframes. De automatische achtergrond vervangt een onrustige gestapelde achtergrond door één echt frame.
+Schilder details uit bronframes op het resultaat, maskeer ongewenste delen per frame vóór de fusie en sla hervatbare retoucheerprojecten met volledige geschiedenis op. De automatische achtergrond vervangt een onrustige gestapelde achtergrond door één echt frame en toont waar geen enkel frame scherp was.
 
 </td>
 <td width="54%">
@@ -150,7 +148,7 @@ Retoucheer het resultaat met pixels uit de bronframes. De automatische achtergro
 
 ### Batchverwerking
 
-Verwerk meerdere stapels met optionele groepsfusie voor begrensd geheugengebruik.
+Verwerk meerdere stapelmappen en videobestanden (MP4, AVI, MOV, MKV, WMV, FLV, WebM) tegelijk, met optionele groepsfusie en controle van binnenkomende bestanden in de bewaakte map.
 
 </td>
 <td width="54%">
@@ -209,15 +207,17 @@ Bestuur de desktopapp via een tokenbeveiligd lokaal agentkanaal.
 
 **Ook inbegrepen:**
 
-- **Focus-stackingworkflow** — stapelbrowser, scherptecurve, snel voorbeeld, ROI-render en opgeslagen instellingen.
-- **Klaar voor microscopie** — 16-bit, TIFF-kalibratie, flat-fieldcorrectie en meerbladige Z-stapels.
-- **Kleurprofielen** — export van losse afbeeldingen behoudt gedeelde RGB-ICC-profielen zonder kleurconversie.
-- **Transparante PNG** — compatibele stapels met rechthoekige maskers op volledige grootte samenvoegen en exporteren.
-- **Headless CLI** — `openfocus` met batchmodus, `--dry-run`, `--resume` en JSON-uitvoer.
-- **Verwerkingssjablonen** — instellingen als `.oftemplate` opslaan en hergebruiken; projecten en recepten worden ondersteund.
-- **Projecten en herstel** — `.ofproj`-sessies, crashherstel en ongedaan maken/opnieuw uitvoeren.
+- **Workflow** — stapelbrowser, scherptecurve, zoom op originele pixels en loep, ROI, uitsluitingsmaskers per frame, keuze voor belichtingsreferentie, controle van de bewaakte map en herbruikbare instellingen.
+- **Microscopie** — 16-bits verwerking, TIFF- en OME-TIFF-Z-stapels, gekalibreerd stitchen van microscoopscans (TIFF/BigTIFF), RGB-belichtingsbalans per kanaal, automatisch herstel van blijvende defecten, kalibratie en stofcorrectie.
+- **Beeldformaten &amp; kleur** — monitor-ICC-kleurbeheer, 16-bits fusie met breed kleurbereik voor gemengde profielen, transparante en ondoorzichtige RGBA-PNG-stapels, RAW/HEIC, videobestanden en behoud van ICC-profielen.
+- **Headless CLI** — batchmappen en videobestanden, darktable-CLI-integratie, herbruikbare recepten, EXIF-focussortering, automatische achtergrond, `--experimental` / `--legacy` en JSON-uitvoer.
+- **Projecten en herstel** — `.ofproj`-sessies, hervatbare retoucheerprojecten, opgeslagen uitsluitingsmaskers, ongedaan maken/opnieuw en crashherstel.
 - **Twaalf UI-talen** — automatische detectie; voeg nieuwe talen toe in `locales/<code>.py`.
-- **Zuinig met geheugen** — het neurale netwerk wordt alleen geladen wanneer nodig.
+- **Geheugen** — begrensd frame-/tegelwerk, tussenopslag op schijf en neurale modellen pas geladen bij selectie.
+
+OpenFocus A, B en C, Guided Filter, GFG-FGF, DCT en DTCWT zijn de stabiele fusiemethoden. StackMFF V4 vereist **Experimentele functies inschakelen** in Geavanceerde instellingen of `--experimental` in de CLI; voor StackMFF V1/V2/V3 kies je **Verouderde functies inschakelen** of `--legacy`.
+
+StackMFF V1–V4 draaien op de meegeleverde ONNX Runtime. Via **Instellingen → AI-versnellingscomponenten** installeer je TensorRT en PyTorch CUDA op geschikte Windows NVIDIA-systemen, PyTorch CUDA op Linux NVIDIA en PyTorch MPS op Apple Silicon. Met GPU-versnelling aan probeert OpenFocus eerst de geïnstalleerde native engine, daarna een beschikbare ONNX Runtime-versneller en daarna CPU; de diagnostiek legt de gebruikte engine vast. Zie [GPU-ondersteuning](../GPU_SUPPORT.md).
 
 <a id="install"></a>
 ## ⬇️ Installatie

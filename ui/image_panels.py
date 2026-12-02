@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
 )
 
+from core.fusion_live_preview import PREVIEW_MODE_TILES
 from widgets.magnifier_label import MagnifierLabel
 from widgets.sharpness_curve import SharpnessCurveWidget
 from widgets.wipe_compare import WipeCompareWidget
@@ -246,8 +247,13 @@ class _LiveFusionPreviewPage(QWidget):
 
     def _update_status(self):
         if self._progress is not None:
-            done, total, blending = self._progress
-            key = 'render_live_blend' if blending else 'render_live_preview'
+            done, total, mode = self._progress
+            if mode == PREVIEW_MODE_TILES:
+                key = 'render_live_tiles'
+            elif mode:
+                key = 'render_live_blend'
+            else:
+                key = 'render_live_preview'
             self.status.setText(trans.t(key).format(done=done, total=total))
 
     def paintEvent(self, event):  # noqa: N802
@@ -763,6 +769,9 @@ def create_result_panel() -> ResultPanel:
     image_label = MagnifierLabel()
     image_label.setObjectName("panelCanvas")
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    # Result view reserves right-click for the output context menu instead of panning.
+    image_label.right_drag_pan_enabled = False
+    image_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     # Same reason as the source panel: "Press Start Render …" in a long
     # translation must re-break rather than be clipped.
     image_label.setWordWrap(True)

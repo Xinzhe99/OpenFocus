@@ -127,6 +127,7 @@ def _run_probe(app, args, width, height):
     from core.render_context import build_render_context
 
     win = app_main.OpenFocus()
+    win._force_quit = True
     win.resize(1600, 950)
     win.show()
     app.processEvents()

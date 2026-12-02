@@ -11,6 +11,9 @@ FOCUS_QUERY_LIMIT = 128
 V4_ONNX_SHA256 = '1623a4fd98ac75118bcbda7fb23391de2848f4b90d5654c1c8f6e0e633bb49db'
 V4_ONNX_SIZE = 1_750_818
 V4_TORCH_CHUNK_SIZE = 2
+V4_CUDA_MAX_AUTO_BLOCK = 1408
+_DEFAULT_TILE_BLOCK_SIZE = 1024
+_DEFAULT_TILE_THRESHOLD = 2048
 
 
 def released_attention_workspace_bytes(layers, padded_height, padded_width):
@@ -24,7 +27,16 @@ def released_attention_workspace_bytes(layers, padded_height, padded_width):
 def v4_torch_workspace_bytes(layers, padded_height, padded_width, *, mixed_precision):
     """Flash features, summaries and operator workspace for one scoring chunk."""
     active = min(layers, V4_TORCH_CHUNK_SIZE)
-    # The half-scale competition keeps FP32 normalization and difference
-    # tensors live even on CUDA. Also allow for convolution scratch and cache.
-    per_layer, fixed = (480, 512) if mixed_precision else (640, 640)
+    # Pure FP16 execution on CUDA avoids FP32 autocast upcasts while keeping
+    # streaming summary states and competition reductions in FP32.
+    per_layer, fixed = (280, 288) if mixed_precision else (640, 640)
     return padded_height * padded_width * (active * per_layer + fixed) + (64 << 20)
+
+
+def v4_cuda_target_block(requested_block, height, width, device):
+    """Expand the default 1024 tile block on native CUDA for >2K images."""
+    if (str(device).upper() == 'TORCH_CUDA'
+            and int(requested_block) == _DEFAULT_TILE_BLOCK_SIZE
+            and max(int(height), int(width)) > _DEFAULT_TILE_THRESHOLD):
+        return min(V4_CUDA_MAX_AUTO_BLOCK, int(height), int(width))
+    return int(requested_block)

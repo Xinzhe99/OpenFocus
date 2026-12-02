@@ -12,7 +12,9 @@ from utils import image_utils
 @pytest.fixture
 def monitor_profiles():
     codec = pytest.importorskip('imagecodecs')
-    return codec.cms_profile('displayp3'), codec.cms_profile('adobergb')
+    from tests.test_fusion_color import _p3
+
+    return _p3(), codec.cms_profile('adobergb')
 
 
 def test_two_monitors_use_distinct_cached_transforms(monkeypatch, monitor_profiles):
@@ -28,7 +30,7 @@ def test_two_monitors_use_distinct_cached_transforms(monkeypatch, monitor_profil
     monkeypatch.setattr(displays, '_read_screen_profile', read_profile)
     monkeypatch.setattr(displays, '_profiles', {})
     window = SimpleNamespace(screen=lambda: first)
-    source = codec.cms_profile('rec2020')
+    source = image_utils.srgb_icc_profile()
     bgr = np.array([[[32, 192, 93], [180, 102, 130], [217, 86, 42]]], np.uint8)
     original = bgr.copy()
     color.clear_transform_cache()
@@ -172,6 +174,32 @@ def test_window_watcher_refreshes_once_per_effective_change(qapp, monkeypatch, m
         monitor[0] = monitor_profiles[0]
         displays._observer.poll_profiles()
         assert calls == [monitor_profiles[1], monitor_profiles[0]]
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        displays.invalidate_display_profiles()
+        qapp.processEvents()
+
+
+def test_observer_pauses_polling_when_inactive(qapp, monkeypatch, monitor_profiles):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtWidgets import QWidget
+
+    monkeypatch.setattr(displays, '_read_screen_profile', lambda _: monitor_profiles[0])
+    displays.invalidate_display_profiles()
+    widget = QWidget()
+    try:
+        widget.show()
+        qapp.processEvents()
+        displays.watch_display_profile(widget, lambda: None)
+        observer = displays._observer
+        observer.app_state_changed(Qt.ApplicationState.ApplicationActive)
+        assert observer.poll.isActive()
+        observer.app_state_changed(Qt.ApplicationState.ApplicationInactive)
+        assert not observer.poll.isActive()
+        observer.app_state_changed(Qt.ApplicationState.ApplicationActive)
+        assert observer.poll.isActive()
     finally:
         widget.close()
         widget.deleteLater()

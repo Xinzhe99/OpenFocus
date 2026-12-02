@@ -50,7 +50,6 @@ def test_drag_selected_outputs_use_their_own_profiles(qapp, tmp_path, monkeypatc
     )
     widget.set_window(window)
     monkeypatch.setattr(scalebar, "export_cfg", lambda *args, **kwargs: None)
-    monkeypatch.setattr(scalebar, "burn", lambda pixels, cfg: pixels)
     paths = []
 
     class Drag:

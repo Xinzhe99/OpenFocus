@@ -9,6 +9,9 @@ from utils.logging_setup import get_logger
 
 LIVE_PREVIEW_EDGE = 512
 _MIN_EMIT_INTERVAL = 0.25
+PREVIEW_MODE_FRAMES = 0
+PREVIEW_MODE_BLEND = 1
+PREVIEW_MODE_TILES = 2
 _LOG = get_logger(__name__)
 
 
@@ -43,6 +46,7 @@ class LiveFusionPreview:
         self._layers = None
         self._seen = -1
         self._blend_seen = -1
+        self._tile_seen = 0
         self._next_emit = -float('inf')
 
     def ready(self):
@@ -106,6 +110,22 @@ class LiveFusionPreview:
         except MemoryError:
             self.unavailable()
 
+    def show_tiles(self, gray, done, total, *, sampled=False):
+        """Publish a tiled assembly snapshot with tile progress instead of frame progress."""
+        if not self.ready() or done <= self._tile_seen:
+            return
+        try:
+            tile_map = gray if sampled else _sample(gray)
+            arr = np.asarray(tile_map)
+            if arr.dtype != np.uint8:
+                arr = np.clip(arr, 0, 255).astype(np.uint8)
+            if not arr.flags.c_contiguous:
+                arr = np.ascontiguousarray(arr)
+            self._tile_seen = done
+            self._publish(arr, done - 1, total, blending=PREVIEW_MODE_TILES)
+        except MemoryError:
+            self.unavailable()
+
     def _publish(self, gray, index, total, *, blending=False):
         self._sink(gray, index + 1, total, blending)
         self._next_emit = monotonic() + _MIN_EMIT_INTERVAL
@@ -113,3 +133,17 @@ class LiveFusionPreview:
     def unavailable(self):
         _LOG.warning('Could not continue displaying the live focus map', exc_info=True)
         self._sink = self._best = self._layers = None
+
+
+class TileLivePreview(LiveFusionPreview):
+    """Capture the latest bounded preview map for a single fusion tile."""
+
+    def __init__(self) -> None:
+        super().__init__(self._capture)
+        self.latest_gray: np.ndarray | None = None
+
+    def ready(self) -> bool:
+        return self._sink is not None
+
+    def _capture(self, gray: np.ndarray, _index: int, _total: int, _blending: bool) -> None:
+        self.latest_gray = gray.copy()
