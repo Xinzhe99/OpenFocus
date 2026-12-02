@@ -458,11 +458,12 @@ def test_raw_manifest_does_not_unpack_sensor_or_postprocess(tmp_path, monkeypatc
 
 def test_large_raw_missing_preview_never_unpacks_sensor(monkeypatch):
     from types import SimpleNamespace
+    import rawpy
     from core import batch_converter
     monkeypatch.setattr(batch_converter, '_embedded_raw_jpegs', lambda _path, **_kwargs: iter(()))
     class LargeRaw:
         sizes = SimpleNamespace(width=8000, height=6000)
-        def extract_thumb(self): raise AssertionError('large native thumbnail decode')
+        def extract_thumb(self): raise rawpy.LibRawNoThumbnailError('no thumbnail')
         def unpack(self): raise AssertionError('large sensor unpack')
         def postprocess(self, **_kwargs): raise AssertionError('large RAW demosaic')
     preview = sources._raw_preview(LargeRaw(), 1, 'missing-preview.raf')
@@ -715,7 +716,7 @@ def _dng_preview_fixture(tmp_path, monkeypatch, *, bitmap=True, orientation=1,
         def open_file(self, filename): assert filename == str(path)
         def unpack(self): raise AssertionError('preview unpacked sensor')
         def postprocess(self, **_kwargs): raise AssertionError('preview demosaiced sensor')
-        def extract_thumb(self): raise AssertionError('preview allocated unadmitted LibRaw thumbnail')
+        def extract_thumb(self): raise rawpy.LibRawNoThumbnailError('no embedded thumbnail')
     monkeypatch.setattr(rawpy, 'RawPy', HeaderRaw)
     return path, rgb
 

@@ -355,7 +355,9 @@ class TransformManager:
                 preview = frame.preview if isinstance(frame, SourceFrame) else None
                 cacheable = isinstance(preview, PreviewPixels)
                 if cacheable:
-                    score = scores.get(preview)
+                    score = getattr(preview, 'sharpness', None)
+                    if score is None:
+                        score = scores.get(preview)
                     if score is not None:
                         values.append(score)
                         continue

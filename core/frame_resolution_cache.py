@@ -245,22 +245,22 @@ def mandatory_staging_bytes(frames, *, alignment_steps=0, exposure_match=False, 
     """Conservative disk reserve the pipeline itself may need while caching.
 
     Uses the pipeline's own estimators plus four per-frame resolution envelopes
-    (the bound ``select_frame_scratch`` already asks for). Deferred warps do not
-    allocate registration staging up front, so their estimator is skipped; the
-    per-frame envelope still covers later depth/merge mappings.
+    (the bound ``select_frame_scratch`` already asks for). Deferred warps and
+    streaming fusion do not stage full registration or float32 stacks on disk;
+    their per-frame envelope still covers bounded depth/output mappings.
     """
     from core.frame_storage import estimate_fusion_space, estimate_registration_space
-    from core.source_frames import frame_resolution_bytes
 
     frames = list(frames)
     if not frames:
         return 0
     peak = 0
     for frame in frames:
-        peak = max(peak, int(frame_resolution_bytes(frame)))
+        peak = max(peak, int(getattr(frame, 'nbytes', 0) or 0))
+    if deferred:
+        return max(4 * peak, 64 * 1024 ** 2)
     fusion = int(estimate_fusion_space(frames, exposure_match))
-    registration = (0 if deferred
-                    else int(estimate_registration_space(frames, int(alignment_steps or 0))))
+    registration = int(estimate_registration_space(frames, int(alignment_steps or 0)))
     # Phases can overlap (aligned frames stay live while fusion stages), so the
     # reserve sums the phase envelopes instead of taking a maximum.
     return registration + fusion + max(4 * peak, 64 * 1024 ** 2)

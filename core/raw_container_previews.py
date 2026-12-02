@@ -12,12 +12,14 @@ raises, except for cancellation.
 import struct
 
 ORF_MAGIC = {b'IIRO', b'IIRS', b'MMOR'}
+RW2_MAGIC = b'IIU\x00'
 # Box ids from the public CR3 format description.
 CR3_PREVIEW_UUID = bytes.fromhex('eaf42b5e1c984b88b9fbb7dc406e4d16')
 CR3_METADATA_UUID = bytes.fromhex('85c0b687820f11e08111f4ce462b6a48')
 
 _MAX_IFD_ENTRIES = 512
 _MAX_BOXES = 64
+_RW2_JPG_FROM_RAW_TAG = 0x002E
 
 
 class _Malformed(Exception):
@@ -212,3 +214,37 @@ def _jpeg_after_fields(reader, payload, box_end, length_at):
     length, = struct.unpack('>I', reader.read(payload + length_at, 4))
     start = payload + 16
     return [(start, length)] if 0 < length <= box_end - start else []
+
+
+def rw2_jpeg_ranges(stream, size, should_cancel=None):
+    """Preview ranges from a Panasonic RW2 container (IFD0 tag 0x002E).
+
+    Reads only the 8-byte header and IFD0 directory entries without touching
+    sensor data. Falls back to standard JPEG interchange tags (513/514) if
+    tag 0x002E is absent.
+    """
+    reader = _Reader(stream, size, should_cancel)
+    ranges: list[tuple[int, int]] = []
+    try:
+        header = reader.read(0, 8)
+        if header[:4] != RW2_MAGIC:
+            return ranges
+        ifd0_offset = struct.unpack('<I', header[4:8])[0]
+        if ifd0_offset < 8 or ifd0_offset >= size:
+            return ranges
+        ifd0 = reader.ifd(ifd0_offset, '<')
+        jpg_range = _undefined_range(ifd0.get(_RW2_JPG_FROM_RAW_TAG), '<')
+        if jpg_range is not None:
+            offset, length = jpg_range
+            if 8 <= offset < size and 16 < length <= size - offset:
+                ranges.append((offset, length))
+        jpeg_off = _scalar(ifd0.get(513), '<')
+        jpeg_len = _scalar(ifd0.get(514), '<')
+        if jpeg_off is not None and jpeg_len is not None:
+            if 8 <= jpeg_off < size and 16 < jpeg_len <= size - jpeg_off:
+                candidate = (jpeg_off, jpeg_len)
+                if candidate not in ranges:
+                    ranges.append(candidate)
+    except (_Malformed, struct.error):
+        pass
+    return ranges

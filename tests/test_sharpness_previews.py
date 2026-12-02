@@ -264,19 +264,6 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
         image[::2, ::2] = value
         return image
 
-    with scratch_directory(explicit_directory=tmp_path):
-        frames = [SourceFrame(name, 0, (16, 16, 3), np.dtype('uint8'),
-                              store_preview(pattern(value)), ())
-                  for name, value in zip(names, (10, 20, 30))]
-        replacement = store_preview(pattern(40))
-    window.raw_images = list(frames)
-    window.image_filenames = names.copy()
-    window.excluded_frames = {1}
-    window.exposure_reference_index = 2
-    manager._review_frames = tuple(frames)
-    manager._review_results = [{'index': 2, 'reference_index': 0, 'difference': 0.0}]
-    manager._review_status_key = 'stack_review_found'
-
     calls = []
     laplacian = cv2.Laplacian
 
@@ -285,9 +272,24 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
         return laplacian(gray, *args, **kwargs)
 
     monkeypatch.setattr(cv2, 'Laplacian', count_score)
+    with scratch_directory(explicit_directory=tmp_path):
+        frames = [SourceFrame(name, 0, (16, 16, 3), np.dtype('uint8'),
+                              store_preview(pattern(value)), ())
+                  for name, value in zip(names, (10, 20, 30))]
+        replacement = store_preview(pattern(40))
+    assert calls == [10, 20, 30, 40]
+    calls.clear()
+    window.raw_images = list(frames)
+    window.image_filenames = names.copy()
+    window.excluded_frames = {1}
+    window.exposure_reference_index = 2
+    manager._review_frames = tuple(frames)
+    manager._review_results = [{'index': 2, 'reference_index': 0, 'difference': 0.0}]
+    manager._review_status_key = 'stack_review_found'
+
     assert window.transform_manager.reload_image_stack(initial_index=1)
     original = list(curve._values)
-    assert calls == [10, 20, 30]
+    assert calls == []
     assert view.item(2).toolTip()
     assert view.item(1).checkState() == Qt.CheckState.Unchecked
 
@@ -308,12 +310,12 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     assert window.stack_slider.value() == view.currentRow() == curve._current == 0
     assert view.item(1).checkState() == Qt.CheckState.Unchecked
     assert window.exposure_reference_index == 0
-    assert calls == [10, 20, 30]
+    assert calls == []
 
     # Selected RAW decoding can replace a preview on the same descriptor.
     object.__setattr__(frames[1], 'preview', replacement)
     assert window.transform_manager.reload_image_stack(initial_index=1)
-    assert calls == [10, 20, 30, 40]
+    assert calls == []
     assert curve._values[1] > original[2]
 
 

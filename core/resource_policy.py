@@ -66,16 +66,21 @@ def raw_sensor_shape(sizes):
     return int(height), int(width)
 
 
-def raw_decode_bytes(sensor_width, sensor_height, output_nbytes=0, encoded_bytes=0):
-    """Conservative full-sensor LibRaw workspace plus output and encoded input.
+def raw_decode_bytes(sensor_width, sensor_height, output_nbytes=0, encoded_bytes=0,
+                     *, cfa=False, linear_direct=False):
+    """Conservative RAW decode workspace plus output and encoded input.
 
-    LibRaw unpacks raw samples (2 B/px for CFA, up to 8 B/px for 4-channel
-    stacked sensors) and processes in a 4-channel uint16 image buffer (8 B/px)
-    with tiled demosaic scratch, then copies into the output array. Opening by
-    pathname streams from disk, so 1x encoded input covers compressed-buffer
-    headroom without inflating multi-megapixel RAW admission by ~4.5x.
+    - ``linear_direct=True``: direct TIFF LinearRaw read without LibRaw sensor
+      buffers (at most ~2x output plus encoded container headroom).
+    - ``cfa=True``: 1-channel CFA sensor (2 B/px raw samples + 8 B/px 4-ch
+      LibRaw work buffer = 10 B/px) plus output and encoded input.
+    - Default (``cfa=False, linear_direct=False``): up to 16 B/px LibRaw
+      workspace for multi-channel stacked/unknown sensors plus output & input.
     """
-    return (int(sensor_width) * int(sensor_height) * 16
+    if linear_direct:
+        return int(output_nbytes) * 2 + int(encoded_bytes)
+    per_sensor_px = 10 if cfa else 16
+    return (int(sensor_width) * int(sensor_height) * per_sensor_px
             + int(output_nbytes) + int(encoded_bytes))
 
 
