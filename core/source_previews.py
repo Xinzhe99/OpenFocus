@@ -71,7 +71,11 @@ def _make_thumbnail(frame, cancelled):
     factor = min(1, 40 / max(h, w))
     thumb = cv2.resize(image, (max(1, round(w * factor)), max(1, round(h * factor))),
                        interpolation=cv2.INTER_AREA)
-    if getattr(frame, 'linear_metadata', None) is not None and not frame.preview_is_display:
+    if (
+        getattr(frame, 'linear_metadata', None) is not None
+        and not frame.preview_is_display
+        and getattr(frame, 'preview_is_available', True)
+    ):
         from utils.linear_dng import develop_linear
         thumb = develop_linear(thumb, frame.linear_metadata)
     return to_display_uint8(thumb)
@@ -171,7 +175,7 @@ class SourcePreviewWorker(QThread):
                             from core.resource_policy import ResourceLimitError, require_memory
                             index = self.indices[position]
                             frame = self.frames[index]
-                            if isinstance(frame, SourceFrame):
+                            if isinstance(frame, SourceFrame) and not getattr(frame, '_raw_develop_dirty', False):
                                 try:
                                     require_memory(_PREVIEW_WORKING_BYTES)
                                     thumb = _make_thumbnail(frame, cancelled)
@@ -223,7 +227,12 @@ class SourcePreviewWorker(QThread):
                                         identity = id(frame)
                                         if identity in in_flight_ids:
                                             break
-                                        future = executor.submit(make, frame, self._cancel_event.is_set)
+                                        frame_make = (
+                                            _make_display_thumbnail
+                                            if getattr(frame, '_raw_develop_dirty', False)
+                                            else make
+                                        )
+                                        future = executor.submit(frame_make, frame, self._cancel_event.is_set)
                                         futures[future] = index, identity
                                         in_flight_ids.add(identity)
                                         position += 1

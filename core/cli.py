@@ -107,6 +107,19 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Fuse compatible RAW files in camera-linear space; export DNG, 16-bit TIFF or PNG")
     parser.add_argument("--native-batch-format", choices=["dng", "tiff", "png"], default=None,
                         help="Native RAW batch output format (default: dng; requires --native-raw and --output-dir)")
+    parser.add_argument("--prefer-raw", action="store_true",
+                        help="Skip companion JPEG files (.jpg/.jpeg/.jpe/.jfif) in input folders when a "
+                             "matching RAW stem exists (always active with --native-raw)")
+    parser.add_argument("--raw-wb", choices=["camera", "auto", "daylight", "custom"], default=None,
+                        help="Camera RAW white balance mode override (camera, auto, daylight, custom)")
+    parser.add_argument("--raw-exposure", type=float, default=None, metavar="EV",
+                        help="Camera RAW exposure compensation override in stops (-2.0 to +2.0)")
+    parser.add_argument("--raw-demosaic", choices=["ahd", "dcb", "vng", "ppg", "linear"], default=None,
+                        help="Camera RAW demosaic algorithm override (ahd, dcb, vng, ppg, linear)")
+    parser.add_argument("--raw-highlights", choices=["clip", "unclip", "blend", "rebuild"], default=None,
+                        help="Camera RAW highlight handling override (clip, unclip, blend, rebuild)")
+    parser.add_argument("--raw-color-space", choices=["srgb", "adobe", "prophoto", "wide"], default=None,
+                        help="Camera RAW output color space override (srgb, adobe, prophoto, wide)")
     parser.add_argument("--group-size", type=int, default=0, metavar="FRAMES",
                         help="Fuse a folder in overlapping groups of at most FRAMES (0 disables; minimum 2). "
                              "Approximate; each round uses group-local registration and exposure references, "
@@ -300,18 +313,27 @@ def _validate_execution_args(args):
     for name in ('exposure_match', 'sharpen_output', 'cpu', 'keep_soft_parts'):
         if type(getattr(args, name)) is not bool:
             raise ValueError(f"{name} must be boolean")
-    for name in ('exposure_match_rgb', 'auto_defect_repair'):
+    for name in ('exposure_match_rgb', 'auto_defect_repair', 'prefer_raw'):
         if type(getattr(args, name, False)) is not bool:
             raise ValueError(f"{name} must be boolean")
     validate_sharpen_strength(getattr(args, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
     actions = {action.dest: action for action in build_parser()._actions}
     for name in ('method', 'align', 'base_frame', 'sort', 'frame_order', 'ai_mode',
-                 'resource_preference', 'auto_background', 'background_mode'):
-        value = getattr(args, name)
-        if value is None and name in ('ai_mode', 'auto_background'):
+                 'resource_preference', 'auto_background', 'background_mode',
+                 'raw_wb', 'raw_demosaic', 'raw_highlights', 'raw_color_space'):
+        value = getattr(args, name, None)
+        if value is None and name in (
+            'ai_mode', 'auto_background',
+            'raw_wb', 'raw_demosaic', 'raw_highlights', 'raw_color_space',
+        ):
             continue
         if not isinstance(value, str) or value not in actions[name].choices:
             raise ValueError(f"invalid {name}: {value!r}")
+    raw_exposure = getattr(args, 'raw_exposure', None)
+    if raw_exposure is not None:
+        if (isinstance(raw_exposure, bool) or not isinstance(raw_exposure, (int, float))
+                or not math.isfinite(raw_exposure) or not (-2.0 <= float(raw_exposure) <= 2.0)):
+            raise ValueError('raw_exposure must be a finite number between -2.0 and 2.0')
     for name in ('fusion_parameters', 'registration_parameters'):
         if not isinstance(getattr(args, name, {}), dict):
             raise ValueError(f"{name} must be an object")
@@ -406,12 +428,71 @@ def _require_fusion_opt_in(args):
                          "Pass --experimental to use it or choose OpenFocus A, B, or C.")
 
 
-def _list_folder_images(folder: str, loader) -> List[str]:
-    return sorted(
+_COMPANION_JPEG_EXTS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif"})
+
+
+def _cli_raw_develop_settings(args):
+    """Build explicit ``RawDevelopSettings`` when any ``--raw-*`` flag is supplied."""
+    wb = getattr(args, "raw_wb", None)
+    exposure = getattr(args, "raw_exposure", None)
+    demosaic = getattr(args, "raw_demosaic", None)
+    highlights = getattr(args, "raw_highlights", None)
+    color_space = getattr(args, "raw_color_space", None)
+    if wb is None and exposure is None and demosaic is None and highlights is None and color_space is None:
+        return None
+    from core.raw_develop import RawDevelopSettings
+
+    return RawDevelopSettings(
+        wb_mode=wb or "camera",
+        exposure_ev=0.0 if exposure is None else float(exposure),
+        demosaic=demosaic or "ahd",
+        highlight_mode=highlights or "clip",
+        output_color=color_space or "srgb",
+    ).normalized()
+
+
+def _filter_companion_jpegs(paths: List[str]) -> List[str]:
+    """Drop companion JPEGs whose stem matches a camera RAW file in the list."""
+    if not paths:
+        return paths
+    jpeg_stems = {
+        os.path.splitext(os.path.basename(p))[0].lower()
+        for p in paths
+        if os.path.splitext(p)[1].lower() in _COMPANION_JPEG_EXTS
+    }
+    if not jpeg_stems:
+        return paths
+    from core.image_loader import RAW_FORMATS, is_raw_source
+
+    raw_stems: set[str] = set()
+    for p in paths:
+        stem, ext = os.path.splitext(os.path.basename(p))
+        ext_low = ext.lower()
+        stem_low = stem.lower()
+        if ext_low in RAW_FORMATS:
+            raw_stems.add(stem_low)
+        elif ext_low in (".tif", ".tiff") and stem_low in jpeg_stems and is_raw_source(p):
+            raw_stems.add(stem_low)
+    if not raw_stems:
+        return paths
+    return [
+        p for p in paths
+        if not (
+            os.path.splitext(p)[1].lower() in _COMPANION_JPEG_EXTS
+            and os.path.splitext(os.path.basename(p))[0].lower() in raw_stems
+        )
+    ]
+
+
+def _list_folder_images(folder: str, loader, *, skip_companion_jpeg: bool = False) -> List[str]:
+    paths = sorted(
         (os.path.join(folder, f) for f in os.listdir(folder)
          if f.lower().endswith(tuple(loader.SUPPORTED_FORMATS))),
         key=natural_sort_key,
     )
+    if skip_companion_jpeg:
+        paths = _filter_companion_jpegs(paths)
+    return paths
 
 
 def _folder_stack_paths(folder: str, loader, args, paths=None) -> List[str]:
@@ -421,8 +502,11 @@ def _folder_stack_paths(folder: str, loader, args, paths=None) -> List[str]:
     are not stack frames.  Remove them before reading EXIF, otherwise their
     missing focus metadata silently disables the ordering for every frame.
     """
+    skip_companion = bool(getattr(args, "prefer_raw", False) or getattr(args, "native_raw", False))
     if paths is None:
-        paths = _list_folder_images(folder, loader)
+        paths = _list_folder_images(folder, loader, skip_companion_jpeg=skip_companion)
+    elif skip_companion:
+        paths = _filter_companion_jpegs(list(paths))
     for reference in (getattr(args, "dust_map", None),
                       getattr(args, "defect_mask_path", None)):
         paths = _filter_stack_paths(paths, reference)
@@ -551,10 +635,15 @@ def _load_images(paths: List[str], thread_count: int = 0,
 def _load_images_admitted(paths, thread_count, resource_preference,
                           should_cancel, registration_steps, exposure_match, lazy=False,
                           loaded_paths=None, stack_args=None, stack_folder=None):
-    from core.image_loader import iter_decoded_sources, _DecodeCancelled, _read_icc_profile
+    from core.image_loader import iter_decoded_sources, _DecodeCancelled, _read_icc_profile, is_raw_source
     from core.frame_storage import is_mapped_frame, store_frame
     from core.frame_storage import select_scratch, estimate_registration_space, estimate_fusion_space
     from core.source_frames import scan_source
+    raw_cfg = _cli_raw_develop_settings(stack_args) if stack_args is not None else None
+    raw_profile = None
+    if raw_cfg is not None and raw_cfg.output_color != "srgb":
+        from core.raw_develop import icc_profile_for_output_color
+        raw_profile = icc_profile_for_output_color(raw_cfg.output_color)
     # Admit known headers without consuming the decoder's streaming iterator.
     # Unknown formats remain subject to per-frame checks as they are decoded.
     manifest = []
@@ -575,6 +664,8 @@ def _load_images_admitted(paths, thread_count, resource_preference,
             continue
         manifest.extend(frames)
         if source_profiles is not None:
+            if raw_profile is not None and is_raw_source(path):
+                source_profiles = [raw_profile] * len(frames)
             if lazy:
                 profiles.extend(source_profiles)
             else:
@@ -611,7 +702,12 @@ def _load_images_admitted(paths, thread_count, resource_preference,
                 if stack_args is not None:
                     page_profiles = eager_profiles.get(item.path, ())
                     if len(page_profiles) != len(item.pages):
-                        page_profiles = [_read_icc_profile(item.path)] * len(item.pages)
+                        profile = (
+                            raw_profile
+                            if raw_profile is not None and is_raw_source(item.path)
+                            else _read_icc_profile(item.path)
+                        )
+                        page_profiles = [profile] * len(item.pages)
                     profiles.extend(page_profiles)
                 del item
         finally:
@@ -667,7 +763,7 @@ def _load_native_stack(paths, args):
 
 
 def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg=None,
-                 should_cancel=None):
+                 should_cancel=None, *, develop_settings=None):
     from utils.linear_dng import develop_linear, write_linear_dng
 
     if os.path.splitext(path)[1].lower() == ".dng":
@@ -681,15 +777,31 @@ def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg
         if getattr(metadata, "profile_tags", None):
             print("warning: developed TIFF/PNG color is approximate; profile "
                   "transforms and baseline exposure are not applied", file=sys.stderr)
+        import inspect
+        from core.raw_develop import load_raw_develop_settings
         from utils.image_utils import srgb_icc_profile
-        _save(path, develop_linear(fused, metadata), scale_cfg,
-              icc_profile=srgb_icc_profile(), exif=exif, watermark_cfg=watermark_cfg,
+        cfg = develop_settings if develop_settings is not None else load_raw_develop_settings()
+        # develop_linear always emits sRGB primaries and transfer curve; embed sRGB ICC
+        # so pixel color space and embedded profile always match.
+        icc_profile = srgb_icc_profile()
+        params = inspect.signature(develop_linear).parameters
+        dev_kwargs = {}
+        if "develop_settings" in params:
+            dev_kwargs["develop_settings"] = cfg
+        if "workers" in params:
+            dev_kwargs["workers"] = min(8, os.cpu_count() or 1)
+        if "should_cancel" in params:
+            dev_kwargs["should_cancel"] = should_cancel
+        developed = develop_linear(fused, metadata, **dev_kwargs)
+        _save(path, developed, scale_cfg,
+              icc_profile=icc_profile, exif=exif, watermark_cfg=watermark_cfg,
               should_cancel=should_cancel)
 
 
 def _suggest_duplicates(args):
     """Review ordered, single-frame files without changing the source stack."""
     from core.image_loader import ImageStackLoader, iter_decoded_sources
+    from core.raw_develop import override_raw_develop_settings
     from core.stack_review import analyze_frames
     from utils.path_identity import same_path
 
@@ -703,11 +815,12 @@ def _suggest_duplicates(args):
 
     try:
         loader = ImageStackLoader()
+        skip_companion = bool(getattr(args, "prefer_raw", False) or getattr(args, "native_raw", False))
         paths = []
         for source in args.input:
             source = os.path.abspath(source)
             if os.path.isdir(source):
-                paths.extend(_list_folder_images(source, loader))
+                paths.extend(_list_folder_images(source, loader, skip_companion_jpeg=skip_companion))
             elif os.path.isfile(source):
                 if not source.lower().endswith(tuple(loader.SUPPORTED_FORMATS)):
                     raise ValueError(f"Expected an image file: {source}")
@@ -740,11 +853,12 @@ def _suggest_duplicates(args):
             finally:
                 decoded.close()
 
-        source_frames = frames()
-        try:
-            suggestions = analyze_frames(source_frames)
-        finally:
-            source_frames.close()
+        with override_raw_develop_settings(_cli_raw_develop_settings(args)):
+            source_frames = frames()
+            try:
+                suggestions = analyze_frames(source_frames)
+            finally:
+                source_frames.close()
         if any(identity(path) != snapshot for path, snapshot in zip(paths, snapshots)):
             raise RuntimeError("Input files changed during review; run it again")
         payload = {"mode": "suggest-duplicates", "files": paths,
@@ -1312,7 +1426,7 @@ def _single_inputs(args, loader):
     for entry in args.input:
         info = os.stat(entry)
         if stat.S_ISDIR(info.st_mode):
-            candidates.extend(_list_folder_images(entry, loader))
+            candidates.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
         else:
             candidates.append(entry)
     return candidates, _admitted_input_keys(candidates)
@@ -1330,10 +1444,20 @@ def _first_input_overlap(outputs, keys, identities):
 
 def _output_over_inputs(args, fused_out: str, paths):
     """The first (flag, path) planned output that would overwrite an input."""
-    entries = [entry for entry in (getattr(args, "input", None) or ())
-               if isinstance(entry, str) and os.path.isfile(entry)]
+    from core.image_loader import ImageStackLoader
+    loader = ImageStackLoader()
+    folder_files = []
+    entries = []
+    for entry in (getattr(args, "input", None) or ()):
+        if not isinstance(entry, str):
+            continue
+        if os.path.isdir(entry):
+            folder_files.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
+        elif os.path.isfile(entry):
+            entries.append(entry)
     keys, identities = _input_key_sets([
         *paths,
+        *folder_files,
         getattr(args, "dust_map", None),
         getattr(args, "defect_mask_path", None),
         getattr(args, "config", None),
@@ -1361,8 +1485,10 @@ def _batch_inputs(args, folders, loader):
         else:
             name = os.path.basename(folder.rstrip("/\\")) or "stack"
             folder_args, _override = _folder_run_args(args, folder, name)
-            folder_paths[folder] = _list_folder_images(folder, loader)
-            candidates.extend(folder_paths[folder])
+            all_folder = _list_folder_images(folder, loader, skip_companion_jpeg=False)
+            skip_companion = bool(getattr(folder_args, "prefer_raw", False) or getattr(folder_args, "native_raw", False))
+            folder_paths[folder] = _filter_companion_jpegs(all_folder) if skip_companion else all_folder
+            candidates.extend(all_folder)
         candidates.append(getattr(folder_args, "dust_map", None))
         candidates.append(getattr(folder_args, "defect_mask_path", None))
         candidates.append(getattr(folder_args, "config", None))
@@ -1715,6 +1841,9 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                          total=len(folders))
             scratch_scope = scratch_directory(separate=True)
             scratch_scope.__enter__()
+            from core.raw_develop import override_raw_develop_settings
+            raw_scope = override_raw_develop_settings(_cli_raw_develop_settings(folder_args))
+            raw_scope.__enter__()
             try:
                 if is_video:
                     if args.native_raw:
@@ -1772,7 +1901,8 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                 if args.native_raw:
                     _save_native(out_path, fused, metadata, _resolve_scale_cfg(folder_args, paths),
                                  exif=source_exif, watermark_cfg=watermark_cfg,
-                                 should_cancel=folder_cancel)
+                                 should_cancel=folder_cancel,
+                                 develop_settings=_cli_raw_develop_settings(folder_args))
                 else:
                     scale_cfg = _resolve_scale_cfg(folder_args, paths)
                     icc_profile = getattr(folder_args, '_output_icc_profile', b'')
@@ -1806,6 +1936,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     holder._rendered_depth = None
                     holder._fusion_color_plan = None
                     holder._output_icc_profile = b''
+                raw_scope.__exit__(None, None, None)
                 scratch_scope.__exit__(None, None, None)
 
     summary = {
@@ -2333,7 +2464,8 @@ def _run_cli_parsed(args) -> int:
                 "resource_preference", "fusion_parameters", "registration_parameters",
                 "auto_background", "background_mode", "keep_soft_parts",
                 "watermark", "watermark_opacity", "watermark_size", "watermark_color",
-                "watermark_angle", "watermark_density", "watermark_copyright", "watermark_font"}
+                "watermark_angle", "watermark_density", "watermark_copyright", "watermark_font",
+                "prefer_raw", "raw_wb", "raw_exposure", "raw_demosaic", "raw_highlights", "raw_color_space"}
             if unknown:
                 raise ValueError(f"Unknown override keys for {folder}: {sorted(unknown)}")
             try:
@@ -2456,11 +2588,15 @@ def _run_cli_parsed(args) -> int:
         loader = ImageStackLoader()
         try:
             all_paths = []
+            protect_paths = []
             for entry in args.input:
                 if os.path.isdir(entry):
-                    paths = _list_folder_images(entry, loader)
+                    unfiltered = _list_folder_images(entry, loader, skip_companion_jpeg=False)
+                    protect_paths.extend(unfiltered)
+                    paths = _filter_companion_jpegs(unfiltered)
                 elif os.path.isfile(entry):
                     paths = [entry]
+                    protect_paths.extend(paths)
                 else:
                     raise FileNotFoundError(f"Input not found: {entry}")
                 all_paths.extend(paths)
@@ -2475,7 +2611,7 @@ def _run_cli_parsed(args) -> int:
             else:
                 destinations.append(args.output)
             for destination in destinations:
-                if destination and any(same_path(destination, path) for path in all_paths):
+                if destination and any(same_path(destination, path) for path in protect_paths):
                     raise ValueError(f"Output would overwrite an input image: {destination}")
         except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -2508,9 +2644,11 @@ def _run_cli_parsed(args) -> int:
 
         from core.multi_focus_fusion import MultiFocusFusion
         from core.frame_storage import storage_directory
+        from core.raw_develop import override_raw_develop_settings
 
+        raw_cfg = _cli_raw_develop_settings(args)
         # Video inputs are unpacked to a temp dir that is always cleaned up
-        with _video_directory(args, storage_directory()) as video_temp:
+        with _video_directory(args, storage_directory()) as video_temp, override_raw_develop_settings(raw_cfg):
             _src, paths = _resolve_stack(args, video_temp)
             # No output may replace one of the frames it is made from (or the
             # dust/defect inputs); checked before load, fusion and any write.
@@ -2587,7 +2725,8 @@ def _run_cli_parsed(args) -> int:
         with performance_profile.current().stage('save'):
             if args.native_raw:
                 _save_native(args.output, fused, native_metadata, scale_cfg,
-                             watermark_cfg=watermark_cfg, should_cancel=single_cancel)
+                             watermark_cfg=watermark_cfg, should_cancel=single_cancel,
+                             develop_settings=raw_cfg)
             else:
                 _save(args.output, fused, scale_cfg, source_icc_profile,
                       watermark_cfg=watermark_cfg, should_cancel=single_cancel)

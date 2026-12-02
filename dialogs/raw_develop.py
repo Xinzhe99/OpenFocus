@@ -6,6 +6,7 @@ Converter CLI path with non-blocking latest-wins preview rendering.
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Optional, Sequence
@@ -45,6 +46,7 @@ from core.raw_develop import (
     WB_SHIFT_MIN,
     RawDevelopSettings,
     detect_external_dng_converter,
+    has_cached_raw_develop_preview,
     load_raw_develop_settings,
     render_raw_develop_preview,
     save_raw_develop_settings,
@@ -54,6 +56,8 @@ from locales import trans
 from ui.styles import build_stylesheet
 from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette
 from utils.file_dialogs import FileDialog
+
+logger = logging.getLogger(__name__)
 
 # Keep detached workers alive until finished so closing the dialog mid-decode
 # never destroys a running QThread.
@@ -752,15 +756,20 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._closing or not self._sample_path:
             return
         self._preview_generation += 1
+        cfg = self.current_settings()
         self._pending_preview = (
             self._preview_generation,
             self._sample_path,
-            self.current_settings(),
+            cfg,
         )
         self._set_status_badge(trans.t("raw_develop_preview_rendering"), "active")
         self._preview_timer.stop()
         if immediate:
             self._dispatch_preview()
+        elif has_cached_raw_develop_preview(
+            self._sample_path, cfg, max_side=self._preview_max_side
+        ):
+            self._preview_timer.start(16)
         else:
             self._preview_timer.start(120)
 
@@ -883,6 +892,164 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._sample_path:
             self.schedule_preview(immediate=True)
 
+    @staticmethod
+    def _clear_compare_roi_cache() -> None:
+        """Invalidate Compare ROI crops when RAW Develop settings change."""
+        try:
+            from core.compare_worker import clear_roi_crop_cache
+
+            clear_roi_crop_cache()
+        except Exception:
+            logger.debug("Failed to clear Compare ROI crop cache", exc_info=True)
+
+    def _refresh_parent_source_frames(self, window, settings: Optional[RawDevelopSettings] = None) -> None:
+        """Invalidate stale RAW SourceFrame caches and refresh only the active preview."""
+        from core.raw_develop import load_raw_develop_settings, override_raw_develop_settings
+
+        saved = settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings(
+            getattr(self, "_qsettings", None)
+        )
+        RawDevelopDialog._clear_compare_roi_cache()
+
+        try:
+            from core.source_frames import (
+                PREVIEW_CACHE,
+                PREVIEW_EDGE,
+                SOURCE_CACHE,
+                ProcessedFrame,
+                SourceFrame,
+                _fingerprint,
+                _operation,
+                _small,
+                store_preview,
+            )
+
+            SOURCE_CACHE.clear()
+            PREVIEW_CACHE.clear()
+        except Exception:
+            PREVIEW_EDGE = 1600
+            ProcessedFrame = None  # type: ignore[assignment]
+            SourceFrame = None  # type: ignore[assignment]
+            _fingerprint = None
+            _operation = None
+            _small = None
+            store_preview = None
+
+        def _unwrap_raw_frame(item):
+            cursor = item
+            while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
+                cursor = cursor.source
+            if (
+                SourceFrame is not None
+                and isinstance(cursor, SourceFrame)
+                and is_raw_source(getattr(cursor, "path", ""))
+            ):
+                return cursor
+            return None
+
+        raw_images = getattr(window, "raw_images", None)
+        active_cursors: set[int] = set()
+        if isinstance(raw_images, (list, tuple)) and raw_images:
+            try:
+                cur_idx = int(getattr(window, "current_display_index", 0) or 0)
+            except (TypeError, ValueError):
+                cur_idx = 0
+            cur_idx = max(0, min(len(raw_images) - 1, cur_idx))
+            active = _unwrap_raw_frame(raw_images[cur_idx])
+            if active is not None:
+                active_cursors.add(id(active))
+
+        seen_frames: set[int] = set()
+        with override_raw_develop_settings(saved):
+            for attr in ("raw_images", "base_images"):
+                frames = getattr(window, attr, None)
+                if not isinstance(frames, (list, tuple)):
+                    continue
+                for item in frames:
+                    cursor = _unwrap_raw_frame(item)
+                    if cursor is None or id(cursor) in seen_frames:
+                        continue
+                    seen_frames.add(id(cursor))
+                    if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
+                        active_cursors.add(id(cursor))
+                    if id(cursor) not in active_cursors:
+                        # Non-active frames drop stale previews without blocking the Qt thread,
+                        # and mark them dirty so navigation/SourcePreviewWorker won't reuse stale thumbs.
+                        object.__setattr__(cursor, "preview", None)
+                        object.__setattr__(cursor, "preview_is_display", False)
+                        object.__setattr__(cursor, "preview_is_available", False)
+                        object.__setattr__(cursor, "_raw_develop_dirty", True)
+                        continue
+                    developed = None
+                    try:
+                        if _fingerprint is not None and _fingerprint(cursor.path) != cursor.fingerprint:
+                            raise OSError(f"Source changed since it was opened: {cursor.path}")
+                        if getattr(cursor, "linear_metadata", None) is not None and _small is not None:
+                            from core.image_loader import linear_raw_metadata_matches
+                            from utils.linear_dng import develop_linear, load_linear_raw
+
+                            native_shape = getattr(cursor, "native_shape", None) or cursor.shape
+                            scale = min(float(getattr(cursor, "scale", 1.0)), PREVIEW_EDGE / max(native_shape))
+                            lin_img, lin_meta = load_linear_raw(cursor.path, scale_factor=scale)
+                            if not linear_raw_metadata_matches(lin_meta, cursor.linear_metadata):
+                                raise ValueError(f"Camera calibration changed: {cursor.path}")
+                            developed = _small(develop_linear(_small(lin_img), lin_meta, develop_settings=saved))
+                        else:
+                            developed = render_raw_develop_preview(cursor.path, saved, max_side=PREVIEW_EDGE)
+                        if developed is not None and _small is not None and _operation is not None:
+                            developed = _small(developed)
+                            for operation in getattr(cursor, "transforms", ()):
+                                if operation["operation"] == "resize":
+                                    factor = min(
+                                        1.0,
+                                        PREVIEW_EDGE / max(operation["width"], operation["height"]),
+                                    )
+                                    operation = dict(
+                                        operation,
+                                        width=max(1, round(operation["width"] * factor)),
+                                        height=max(1, round(operation["height"] * factor)),
+                                    )
+                                developed = _small(_operation(developed, operation))
+                    except Exception:
+                        logger.debug("RAW apply preview refresh fell back to clear", exc_info=True)
+                        developed = None
+                    if developed is not None and store_preview is not None:
+                        object.__setattr__(cursor, "preview", store_preview(developed))
+                        object.__setattr__(cursor, "preview_is_display", True)
+                        object.__setattr__(cursor, "preview_is_available", True)
+                        object.__setattr__(cursor, "_raw_develop_dirty", False)
+                    else:
+                        object.__setattr__(cursor, "preview", None)
+                        object.__setattr__(cursor, "preview_is_display", False)
+                        object.__setattr__(cursor, "preview_is_available", False)
+                        object.__setattr__(cursor, "_raw_develop_dirty", True)
+
+        for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
+            cache_obj = getattr(window, cache_attr, None)
+            if isinstance(cache_obj, dict):
+                cache_obj.clear()
+        if hasattr(window, "_bounded_source_preview_bytes"):
+            window._bounded_source_preview_bytes = 0
+        if hasattr(window, "_source_pixmap_lru") and isinstance(window._source_pixmap_lru, list):
+            window._source_pixmap_lru.clear()
+        if hasattr(window, "_source_display_key"):
+            window._source_display_key = None
+        raw_images = getattr(window, "raw_images", None)
+        if isinstance(raw_images, list) and hasattr(window, "stack_images"):
+            window.stack_images = [None] * len(raw_images)
+        if hasattr(window, "source_revision"):
+            window.source_revision = int(getattr(window, "source_revision", 0) or 0) + 1
+
+        if raw_images:
+            tm = getattr(window, "transform_manager", None)
+            reload_fn = getattr(tm, "reload_image_stack", None)
+            if callable(reload_fn):
+                reload_fn(initial_index=getattr(window, "current_display_index", 0))
+            else:
+                update_view = getattr(window, "update_source_view", None)
+                if callable(update_view):
+                    update_view(max(0, int(getattr(window, "current_display_index", 0) or 0)))
+
     def _apply(self) -> None:
         cfg = self.current_settings()
         if cfg.external_dng_converter_path:
@@ -896,14 +1063,10 @@ QLabel#rawStatusBadge[state="idle"] {{
         self.lbl_error.hide()
         saved = save_raw_develop_settings(cfg, settings=self._qsettings)
         self.applied_settings = saved
+        RawDevelopDialog._clear_compare_roi_cache()
         if self._window is not None:
             self._window.raw_develop_settings = saved
-            try:
-                from core.source_frames import PREVIEW_CACHE, SOURCE_CACHE
-                SOURCE_CACHE.clear()
-                PREVIEW_CACHE.clear()
-            except Exception:
-                pass
+            self._refresh_parent_source_frames(self._window, saved)
         self.settingsApplied.emit(saved)
         self.accept()
 

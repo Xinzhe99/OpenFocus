@@ -6,10 +6,13 @@ adaptive algorithms can differ from a full-frame render. Native operations are
 allowed to finish when cancelled; their output is never published afterwards.
 """
 
+from collections import OrderedDict
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
-from threading import Event, Semaphore
+from threading import Event, RLock, Semaphore
+from typing import Any
+import weakref
 
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -126,7 +129,127 @@ class AlignmentWorker(_CancellableWorker):
                     self.failed.emit(str(exc) or type(exc).__name__)
 
 
+class _TrackingRLock:
+    """Reentrant cache lock exposing ``locked()`` alongside context-manager semantics."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self._depth = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        acquired = self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._depth += 1
+        return acquired
+
+    def release(self) -> None:
+        self._depth = max(0, self._depth - 1)
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._depth > 0
+
+    def __enter__(self) -> "_TrackingRLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
 _DISPLAY_TURN = Semaphore(1)
+_ROI_CROP_CACHE: OrderedDict[int, tuple[weakref.ref, tuple[int, int, int, int], tuple[Any, ...], np.ndarray]] = OrderedDict()
+_ROI_CROP_CACHE_LOCK = _TrackingRLock()
+_ROI_CROP_CACHE_MAX_BYTES = 64 * 1024 * 1024
+
+
+def clear_roi_crop_cache() -> None:
+    """Drop all cached comparison ROI crops (e.g. after RAW Develop settings change)."""
+    with _ROI_CROP_CACHE_LOCK:
+        _ROI_CROP_CACHE.clear()
+
+
+def _unwrap_lazy_source(frame):
+    from core.source_frames import ProcessedFrame
+
+    cursor = frame
+    while isinstance(cursor, ProcessedFrame):
+        cursor = cursor.source
+    return cursor
+
+
+def _validate_lazy_source(frame) -> None:
+    cursor = _unwrap_lazy_source(frame)
+    validate = getattr(cursor, "validate_source", None)
+    if callable(validate):
+        validate()
+
+
+def _roi_raw_develop_key(frame) -> tuple[Any, ...]:
+    """Return active RawDevelopSettings tuple for developed RAW frames."""
+    cursor = _unwrap_lazy_source(frame)
+    path = getattr(cursor, "path", None)
+    if not path or getattr(cursor, "linear_metadata", None) is not None:
+        return ()
+    from core.image_loader import is_raw_source
+
+    if not is_raw_source(path):
+        return ()
+    from dataclasses import astuple
+    from core.raw_develop import load_raw_develop_settings
+
+    return astuple(load_raw_develop_settings().normalized())
+
+
+def _evict_dead_roi_entry(dead_ref, key: int) -> None:
+    with _ROI_CROP_CACHE_LOCK:
+        entry = _ROI_CROP_CACHE.get(key)
+        if entry is not None and entry[0] is dead_ref:
+            _ROI_CROP_CACHE.pop(key, None)
+
+
+def _roi_cache_get(frame, box: tuple[int, int, int, int]) -> np.ndarray | None:
+    x0, y0, cw, ch = box
+    fid = id(frame)
+    try:
+        _validate_lazy_source(frame)
+    except Exception:
+        with _ROI_CROP_CACHE_LOCK:
+            _ROI_CROP_CACHE.pop(fid, None)
+        raise
+    dev_key = _roi_raw_develop_key(frame)
+    with _ROI_CROP_CACHE_LOCK:
+        entry = _ROI_CROP_CACHE.get(fid)
+        if entry is None:
+            return None
+        ref, cached_box, cached_dev_key, arr = entry
+        if ref() is not frame or cached_dev_key != dev_key:
+            _ROI_CROP_CACHE.pop(fid, None)
+            return None
+        cx0, cy0, ccw, cch = cached_box
+        if x0 < cx0 or y0 < cy0 or x0 + cw > cx0 + ccw or y0 + ch > cy0 + cch:
+            return None
+        _ROI_CROP_CACHE.move_to_end(fid)
+        sub = arr[y0 - cy0:y0 - cy0 + ch, x0 - cx0:x0 - cx0 + cw]
+        return np.ascontiguousarray(sub)
+
+
+def _roi_cache_put(frame, box: tuple[int, int, int, int], arr: np.ndarray) -> None:
+    if int(arr.nbytes) > _ROI_CROP_CACHE_MAX_BYTES // 2:
+        return
+    fid = id(frame)
+    dev_key = _roi_raw_develop_key(frame)
+    try:
+        ref = weakref.ref(frame, lambda dead, key=fid: _evict_dead_roi_entry(dead, key))
+    except TypeError:
+        return
+    with _ROI_CROP_CACHE_LOCK:
+        _ROI_CROP_CACHE.pop(fid, None)
+        _ROI_CROP_CACHE[fid] = (ref, box, dev_key, arr)
+        total = sum(item[3].nbytes for item in tuple(_ROI_CROP_CACHE.values()))
+        while len(_ROI_CROP_CACHE) > 1 and total > _ROI_CROP_CACHE_MAX_BYTES:
+            _ROI_CROP_CACHE.popitem(last=False)
+            total = sum(item[3].nbytes for item in tuple(_ROI_CROP_CACHE.values()))
 
 
 class DisplayWorker(_CancellableWorker):
@@ -169,8 +292,17 @@ class DisplayWorker(_CancellableWorker):
                 pixels = self.image[ry-y:ry-y+rh, rx-x:rx-x+rw]
                 scale = min(1.0, self.max_side / max(rw, rh))
                 size = (max(1, int(round(rw * scale))), max(1, int(round(rh * scale))))
-                require_memory(self.retained_bytes + pixels.nbytes * (12 if self.metadata is not None else 2)
-                               + size[0] * size[1] * 20)
+                if size != (rw, rh):
+                    channels = pixels.shape[2] if pixels.ndim == 3 else 1
+                    scaled_bytes = size[0] * size[1] * channels * pixels.dtype.itemsize
+                    require_memory(self.retained_bytes + scaled_bytes * (14 if self.metadata is not None else 3)
+                                   + size[0] * size[1] * 20)
+                    if self._should_cancel():
+                        return
+                    pixels = cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
+                else:
+                    require_memory(self.retained_bytes + pixels.nbytes * (12 if self.metadata is not None else 2)
+                                   + size[0] * size[1] * 20)
                 if self._should_cancel():
                     return
                 if self.metadata is not None:
@@ -178,8 +310,6 @@ class DisplayWorker(_CancellableWorker):
                     pixels = develop_linear(pixels, self.metadata)
                 if self._should_cancel():
                     return
-                if size != (rw, rh):
-                    pixels = cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
                 if self.apply_icc and (self.source_profile or self.display_profile):
                     from core.color_management import convert_bgr_for_display
 
@@ -299,10 +429,81 @@ class PreviewWorker(_CancellableWorker):
                     self._materialized_images = materialize_frames(self.images, self._should_cancel)
                 inputs = list(self._materialized_images)
         else:
-            from core.source_frames import crop_frame
-            cropped = [crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
-                       for frame in self.images]
-            inputs = cropped if streaming else materialize_frames(cropped, self._should_cancel)
+            from core.source_frames import ProcessedFrame, SourceFrame, crop_frame
+
+            lazy_sources = any(isinstance(f, (SourceFrame, ProcessedFrame)) for f in self.images)
+            if lazy_sources:
+                cached_crops = [_roi_cache_get(f, context) for f in self.images]
+                if all(c is not None for c in cached_crops):
+                    inputs = cached_crops
+                    cropped = ([crop_frame(f, x0, y0, cw, ch, should_cancel=self._should_cancel)
+                                for f in self.images] if source_masks else None)
+                else:
+                    channels = self.images[0].shape[2] if self.images[0].ndim == 3 else 1
+                    itemsize = np.dtype(self.images[0].dtype).itemsize
+                    ctx_bytes = cw * ch * channels * itemsize
+                    can_cache_ctx = (
+                        ctx_bytes <= _ROI_CROP_CACHE_MAX_BYTES // 2
+                        and ctx_bytes * len(self.images) <= _ROI_CROP_CACHE_MAX_BYTES
+                    )
+                    if streaming and not can_cache_ctx:
+                        # Oversized partial ROI for a streaming method: pass lazy crops
+                        # directly instead of materializing the whole ROI stack at once.
+                        cropped = [
+                            crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
+                            for frame in self.images
+                        ]
+                        inputs = cropped
+                    else:
+                        # Extract the union ROI box across all selected ROI methods once so
+                        # switching/running multiple methods never re-demosaics full RAWs.
+                        union_box = context
+                        if len(self.methods) > 1:
+                            boxes = [context]
+                            for other in self.methods:
+                                if other != method and get_fusion(other).roi is not None:
+                                    _oc, _op = self._settings(other)
+                                    octx, _ = self._input_bounds(other, _op, width, height)
+                                    if octx != (0, 0, width, height):
+                                        boxes.append(octx)
+                            ux0 = min(b[0] for b in boxes)
+                            uy0 = min(b[1] for b in boxes)
+                            ux1 = max(b[0] + b[2] for b in boxes)
+                            uy1 = max(b[1] + b[3] for b in boxes)
+                            uw, uh = ux1 - ux0, uy1 - uy0
+                            est_bytes = uw * uh * channels * itemsize
+                            if (
+                                est_bytes <= _ROI_CROP_CACHE_MAX_BYTES // 2
+                                and est_bytes * len(self.images) <= _ROI_CROP_CACHE_MAX_BYTES
+                            ):
+                                union_box = (ux0, uy0, uw, uh)
+                        ux0, uy0, uw, uh = union_box
+                        union_lazy = [
+                            crop_frame(frame, ux0, uy0, uw, uh, should_cancel=self._should_cancel)
+                            for frame in self.images
+                        ]
+                        union_crops = materialize_frames(union_lazy, self._should_cancel)
+                        union_bytes = uw * uh * channels * itemsize
+                        if (
+                            union_bytes <= _ROI_CROP_CACHE_MAX_BYTES // 2
+                            and union_bytes * len(self.images) <= _ROI_CROP_CACHE_MAX_BYTES
+                        ):
+                            for frame, crop_arr in zip(self.images, union_crops):
+                                if isinstance(frame, (SourceFrame, ProcessedFrame)):
+                                    _roi_cache_put(frame, union_box, crop_arr)
+                        if union_box == context:
+                            inputs = list(union_crops)
+                        else:
+                            inputs = [
+                                np.ascontiguousarray(c[y0 - uy0:y0 - uy0 + ch, x0 - ux0:x0 - ux0 + cw])
+                                for c in union_crops
+                            ]
+                        cropped = ([crop_frame(f, x0, y0, cw, ch, should_cancel=self._should_cancel)
+                                    for f in self.images] if source_masks else None)
+            else:
+                cropped = [crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
+                           for frame in self.images]
+                inputs = cropped if streaming else materialize_frames(cropped, self._should_cancel)
         if source_masks:
             from core.fusion_masks import mask_regions
 

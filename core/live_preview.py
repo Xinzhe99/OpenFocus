@@ -380,6 +380,7 @@ class _NormalizedTransforms:
     src_shape: tuple[int, int]  # (H, W) in the matrix source domain
     dst_size: tuple[int, int] | None = None  # (W, H) in the matrix destination domain, if pre-cropped
     pre_cropped: bool = False
+    exposure_gains: tuple[Any, ...] | None = None
 
 
 def _check_cancel(cancel_check: Callable[[], bool] | None) -> None:
@@ -451,6 +452,74 @@ def _unwrap_source_descriptor(frame: Any) -> Any:
     return current if isinstance(current, SourceFrame) else frame
 
 
+def _inspect_processed_frame(frame: Any) -> tuple[Any, list[tuple[str, Any]], list[Any], bool]:
+    """Peel outermost handled geometric/exposure wrappers (innermost-first).
+
+    Any inner non-geometric/non-exposure ``ProcessedFrame`` (for example
+    ``cleanup_sensor_image`` or custom processors) is kept intact on the
+    returned base descriptor so proxy building executes it faithfully instead
+    of dropping it.
+    """
+    from functools import partial
+    from core.openfocus_alignment import apply_alignment
+    from core.registration import PerspectiveWarp
+    from core.source_frames import ProcessedFrame, _ExposureGain, _crop_pixels
+
+    if not isinstance(frame, ProcessedFrame):
+        return frame, [], [], True
+
+    outer_chain: list[Any] = []
+    cursor: Any = frame
+    while isinstance(cursor, ProcessedFrame):
+        proc = cursor.processor
+        if isinstance(proc, (PerspectiveWarp, _ExposureGain)) or (
+            isinstance(proc, partial) and proc.func in (apply_alignment, _crop_pixels)
+        ):
+            outer_chain.append(proc)
+            cursor = cursor.source
+        else:
+            break
+
+    stages: list[tuple[str, Any]] = []
+    exposures: list[Any] = []
+    for proc in reversed(outer_chain):
+        if isinstance(proc, PerspectiveWarp):
+            stages.append(("perspective", proc))
+        elif isinstance(proc, partial) and proc.func is apply_alignment:
+            stages.append(("alignment", proc.keywords.get("transform")))
+        elif isinstance(proc, partial) and proc.func is _crop_pixels:
+            stages.append(("crop", dict(proc.keywords)))
+        elif isinstance(proc, _ExposureGain):
+            exposures.append(proc)
+
+    return cursor, stages, exposures, True
+
+
+def _apply_proxy_exposure(image: np.ndarray, exposure_proc: Any, *, is_linear: bool) -> np.ndarray:
+    """Apply an _ExposureGain descriptor directly at proxy resolution."""
+    if exposure_proc is None:
+        return image
+    gain = getattr(exposure_proc, "gain", None)
+    target = getattr(exposure_proc, "target", None)
+    if gain is None and target is not None:
+        from utils.image_utils import _exposure_gain_for_means, _exposure_mean
+
+        sample = image
+        if is_linear and image.dtype == np.uint8:
+            # Estimate linear domain mean when the preview is already sRGB uint8.
+            sample = np.power(image.astype(np.float32) * np.float32(1.0 / 255.0), 2.2)
+        mean = _exposure_mean(sample, None, normalize_uint16=(sample.dtype == np.uint16),
+                              match_rgb=isinstance(target, tuple))
+        gain = _exposure_gain_for_means(mean, target)
+    if gain is None or gain == 1.0:
+        return image
+    if not isinstance(gain, (int, float)) and not isinstance(gain, tuple):
+        gain = tuple(float(v) for v in gain)
+    from utils.image_utils import apply_exposure_gain
+
+    return apply_exposure_gain(image, gain)
+
+
 def _load_single_proxy(
     item: Any,
     target_edge: int,
@@ -458,6 +527,7 @@ def _load_single_proxy(
     cancel_check: Callable[[], bool] | None = None,
     unwrap_processed: bool = False,
     decode_lock: Any = None,
+    exposure_procs: Sequence[Any] = (),
 ) -> tuple[np.ndarray, tuple[int, int]]:
     """Acquire a compact uint8 BGR proxy and full-resolution (H, W) shape for one source."""
     _check_cancel(cancel_check)
@@ -467,25 +537,50 @@ def _load_single_proxy(
                                     without_source_cache_growth)
 
     if unwrap_processed and isinstance(item, ProcessedFrame):
-        item = _unwrap_source_descriptor(item)
+        item, _, _, _ = _inspect_processed_frame(item)
+    base = _unwrap_source_descriptor(item)
+    linear_meta = getattr(base, "linear_metadata", None) if isinstance(base, SourceFrame) else None
 
-    def compact(image):
+    def apply_exposures(img: np.ndarray, *, linear_domain: bool) -> np.ndarray:
+        out = img
+        for proc in exposure_procs:
+            out = _apply_proxy_exposure(out, proc, is_linear=linear_domain)
+        return out
+
+    def compact(image: np.ndarray, *, already_resized: bool = False) -> np.ndarray:
         # Downscale native 16-bit pixels before converting them, avoiding a
         # full-size uint8 copy in addition to the decoded original.
-        if image.dtype in (np.uint8, np.uint16):
-            return _to_bgr_u8(_resize_to_edge(image, target_edge))
-        return _resize_to_edge(_to_bgr_u8(image), target_edge)
+        if not already_resized:
+            image = _resize_to_edge(image, target_edge)
+        return _to_bgr_u8(image)
+
+    def finalize_proxy(
+        pixels: np.ndarray,
+        *,
+        is_display: bool,
+        meta: Any,
+    ) -> np.ndarray:
+        small = _resize_to_edge(pixels, target_edge)
+        if meta is not None and not is_display:
+            if exposure_procs:
+                small = apply_exposures(small, linear_domain=True)
+            from utils.linear_dng import develop_linear
+
+            small = develop_linear(small, meta, should_cancel=cancel_check)
+        elif exposure_procs:
+            small = apply_exposures(small, linear_domain=(meta is not None))
+        return compact(small, already_resized=True)
 
     if isinstance(item, np.ndarray):
-        return compact(item), item.shape[:2]
+        return finalize_proxy(item, is_display=(linear_meta is None), meta=linear_meta), item.shape[:2]
 
     if isinstance(item, SourceFrame) and item.preview is not None and item.preview_is_available:
         preview = item.preview.get() if isinstance(item.preview, PreviewPixels) else item.preview
-        if item.linear_metadata is not None and not item.preview_is_display:
-            from utils.linear_dng import develop_linear
-
-            preview = develop_linear(preview, item.linear_metadata)
-        return compact(preview), item.shape[:2]
+        return finalize_proxy(
+            preview,
+            is_display=bool(item.preview_is_display),
+            meta=item.linear_metadata,
+        ), item.shape[:2]
 
     # Native decoding (including a missing preview) runs one frame at a time.
     with decode_lock if decode_lock is not None else nullcontext():
@@ -495,10 +590,24 @@ def _load_single_proxy(
         if isinstance(item, SourceFrame):
             preview = ensure_display_preview(item, should_cancel=cancel_check)
             if item.preview_is_available:
-                return compact(preview), item.shape[:2]
+                return finalize_proxy(
+                    preview,
+                    is_display=bool(item.preview_is_display),
+                    meta=item.linear_metadata,
+                ), item.shape[:2]
         with without_source_cache_growth(), source_tiff_workers(1):
             resolved = resolve_frame(item, should_cancel=cancel_check)
-        return compact(resolved), resolved.shape[:2]
+        # If unwrap_processed was False, resolve_frame already applied exposures on ProcessedFrame.
+        if unwrap_processed:
+            out = finalize_proxy(resolved, is_display=(linear_meta is None), meta=linear_meta)
+        else:
+            small = _resize_to_edge(resolved, target_edge)
+            if linear_meta is not None:
+                from utils.linear_dng import develop_linear
+
+                small = develop_linear(small, linear_meta, should_cancel=cancel_check)
+            out = compact(small, already_resized=True)
+        return out, resolved.shape[:2]
 
 
 def _as_matrix_3x3(mat: Any) -> np.ndarray:
@@ -518,14 +627,16 @@ def extract_cached_transforms(aligned_frames: Sequence[Any] | None) -> Any:
     """Extract reusable full-resolution transforms from ``aligned_frames`` if present.
 
     Recognizes OpenFocus ``ProcessedFrame`` chains backed by ``PerspectiveWarp``
-    (including multi-stage Homography + ECC) as well as ``AlignmentPlan`` /
+    (including multi-stage Homography + ECC), ``openfocus_alignment``
+    ``apply_alignment`` / ``_crop_pixels`` wrappers, and chains containing
+    ``_ExposureGain`` or sensor cleanup wrappers, as well as ``AlignmentPlan`` /
     ``PerspectiveAlignmentPlan`` / ``TranslationPlan`` objects. Returns ``None``
     if the sequence does not expose extractable transform descriptors.
     """
     if not aligned_frames:
         return None
-    from core.openfocus_alignment import AlignmentPlan, TranslationPlan
-    from core.registration import PerspectiveAlignmentPlan, PerspectiveStage, PerspectiveWarp
+    from core.openfocus_alignment import AlignmentPlan, TranslationPlan, TranslationTransform
+    from core.registration import PerspectiveAlignmentPlan, PerspectiveStage
     from core.source_frames import ProcessedFrame
 
     if isinstance(aligned_frames, (PerspectiveAlignmentPlan, PerspectiveStage, AlignmentPlan, TranslationPlan)):
@@ -534,34 +645,73 @@ def extract_cached_transforms(aligned_frames: Sequence[Any] | None) -> Any:
     if not isinstance(aligned_frames, Sequence):
         return None
 
-    # Check if every frame is a ProcessedFrame chain composed of PerspectiveWarp stages.
     matrices: list[np.ndarray] = []
+    exposure_gains: list[tuple[Any, ...]] = []
     src_shape: tuple[int, int] | None = None
     dst_size: tuple[int, int] | None = None
-    for frame in aligned_frames:
-        if not isinstance(frame, ProcessedFrame) or not isinstance(frame.processor, PerspectiveWarp):
-            return None
-        chain: list[PerspectiveWarp] = []
-        cursor: Any = frame
-        while isinstance(cursor, ProcessedFrame) and isinstance(cursor.processor, PerspectiveWarp):
-            chain.append(cursor.processor)
-            cursor = cursor.source
-        # chain[0] is the outermost (last applied) warp; chain[-1] is the first applied warp.
-        total = np.eye(3, dtype=np.float64)
-        for warp in reversed(chain):
-            total = np.asarray(warp.matrix, dtype=np.float64).reshape(3, 3) @ total
-        if src_shape is None:
-            src_shape = (int(chain[-1].source.shape[0]), int(chain[-1].source.shape[1]))
-            dst_size = (int(chain[0].dsize[0]), int(chain[0].dsize[1]))
-        matrices.append(total)
+    pre_cropped = False
+    found_alignment = False
 
-    if not matrices or src_shape is None:
+    for frame in aligned_frames:
+        if not isinstance(frame, ProcessedFrame):
+            return None
+        base, stages, exposures, supported = _inspect_processed_frame(frame)
+        if not supported:
+            return None
+        total = np.eye(3, dtype=np.float64)
+        frame_dst: tuple[int, int] | None = None
+        frame_pre_cropped = False
+        for kind, payload in stages:
+            if kind == "perspective":
+                found_alignment = True
+                warp = payload
+                total = np.asarray(warp.matrix, dtype=np.float64).reshape(3, 3) @ total
+                if src_shape is None:
+                    src_shape = (int(warp.source.shape[0]), int(warp.source.shape[1]))
+                frame_dst = (int(warp.dsize[0]), int(warp.dsize[1]))
+                frame_pre_cropped = True
+            elif kind == "alignment":
+                found_alignment = True
+                tr = payload
+                if isinstance(tr, TranslationTransform):
+                    mat = np.array(
+                        [[1.0, 0.0, float(tr.dx)], [0.0, 1.0, float(tr.dy)], [0.0, 0.0, 1.0]],
+                        dtype=np.float64,
+                    )
+                else:
+                    mat = np.linalg.inv(np.asarray(tr.inverse_matrix, dtype=np.float64))
+                total = mat @ total
+                if src_shape is None and getattr(tr, "source", None) is not None:
+                    src_shape = (int(tr.source.shape[0]), int(tr.source.shape[1]))
+            elif kind == "crop":
+                x = float(payload.get("x", 0))
+                y = float(payload.get("y", 0))
+                width = int(payload["width"])
+                height = int(payload["height"])
+                if x != 0.0 or y != 0.0:
+                    crop_shift = np.array(
+                        [[1.0, 0.0, -x], [0.0, 1.0, -y], [0.0, 0.0, 1.0]],
+                        dtype=np.float64,
+                    )
+                    total = crop_shift @ total
+                frame_dst = (width, height)
+                frame_pre_cropped = True
+        if src_shape is None and hasattr(base, "shape"):
+            src_shape = (int(base.shape[0]), int(base.shape[1]))
+        if frame_dst is not None:
+            dst_size = frame_dst
+        pre_cropped = pre_cropped or frame_pre_cropped
+        matrices.append(total)
+        exposure_gains.append(tuple(exposures))
+
+    if not found_alignment or not matrices or src_shape is None:
         return None
     return _NormalizedTransforms(
         matrices=tuple(matrices),
         src_shape=src_shape,
         dst_size=dst_size,
-        pre_cropped=True,
+        pre_cropped=pre_cropped,
+        exposure_gains=tuple(exposure_gains) if any(exposure_gains) else None,
     )
 
 
@@ -1575,15 +1725,30 @@ class LivePreviewSession:
 
         load_items = aligned_frames if use_already_aligned_pixels else sources
         unwrap_processed = (cached_transforms is not None or extracted is not None)
+        exposure_gains: tuple[tuple[Any, ...], ...] | None = None
+        if isinstance(extracted, _NormalizedTransforms) and extracted.exposure_gains is not None:
+            exposure_gains = extracted.exposure_gains
+        else:
+            from core.source_frames import ProcessedFrame
+
+            if any(isinstance(item, ProcessedFrame) for item in load_items):
+                inspected = [_inspect_processed_frame(item) for item in load_items]
+                if unwrap_processed:
+                    exposure_gains = tuple(tuple(exp) for _, _, exp, _ in inspected)
+                elif (
+                    any(base is not itm for itm, (base, _stg, _exp, _ok) in zip(load_items, inspected))
+                    and all(ok and not stg for _, stg, _, ok in inspected)
+                ):
+                    unwrap_processed = True
+                    exposure_gains = tuple(tuple(exp) for _, _, exp, _ in inspected)
 
         from core.resource_policy import require_memory
         from core.source_frames import scan_source
 
-        first = load_items[0]
-        if isinstance(first, (str, os.PathLike)):
-            first = scan_source(first, header_only=True, page_index=0, should_cancel=cancel_check)[0]
-        if unwrap_processed:
-            first = _unwrap_source_descriptor(first)
+        first_item = load_items[0]
+        if isinstance(first_item, (str, os.PathLike)):
+            first_item = scan_source(first_item, header_only=True, page_index=0, should_cancel=cancel_check)[0]
+        first = _unwrap_source_descriptor(first_item) if unwrap_processed else first_item
         height, width = first.shape[:2]
         max_edge = max(height, width)
         edge = min(self._target_edge, max_edge)
@@ -1607,7 +1772,13 @@ class LivePreviewSession:
         # Fill the final-sized proxy stack directly instead of retaining every
         # decoded proxy and then stacking all of them into a second buffer.
         decode_lock = threading.Lock()
-        first_proxy, self._source_shape = _load_single_proxy(first, edge, cancel_check=cancel_check)
+        first_proxy, self._source_shape = _load_single_proxy(
+            first_item,
+            edge,
+            cancel_check=cancel_check,
+            unwrap_processed=unwrap_processed,
+            exposure_procs=exposure_gains[0] if exposure_gains else (),
+        )
         if progress_cb is not None:
             progress_cb(1, n, "load")
         base_h, base_w = first_proxy.shape[:2]
@@ -1619,8 +1790,13 @@ class LivePreviewSession:
 
         def _load_one(idx: int) -> None:
             img, _ = _load_single_proxy(
-                load_items[idx], edge, cancel_check=cancel_check, unwrap_processed=unwrap_processed,
-                decode_lock=decode_lock)
+                load_items[idx],
+                edge,
+                cancel_check=cancel_check,
+                unwrap_processed=unwrap_processed,
+                decode_lock=decode_lock,
+                exposure_procs=exposure_gains[idx] if exposure_gains else (),
+            )
             if img.shape[:2] == (base_h, base_w):
                 proxy_stack[idx] = img
             else:

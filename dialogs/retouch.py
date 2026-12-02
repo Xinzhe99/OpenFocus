@@ -12,6 +12,7 @@ dialog open.
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 from functools import partial
 from typing import Optional
 import weakref
@@ -87,7 +88,7 @@ class _SourceWorker(QThread):
     preview_ready = pyqtSignal(int, int, object)
 
     def __init__(self, frame, index, request, metadata, prepared, develop_threads=1, *,
-                 navigation_edge=0):
+                 navigation_edge=0, proxy_only: bool = False, display_edge: int = 0):
         super().__init__()
         configure_native_worker_stack(self)
         self.input_frame = frame
@@ -98,15 +99,18 @@ class _SourceWorker(QThread):
         self.develop_threads = develop_threads
         # Nonzero when the dialog has no bounded display for this frame yet.
         self.navigation_edge = max(0, int(navigation_edge or 0))
+        self.proxy_only = bool(proxy_only)
+        self.display_edge = max(0, int(display_edge or 0))
         self.navigation = None
         self.pixels = None
         self.display = None
         self.masked_display = None
         self.valid = None
+        self.display_valid = None
         self.error = None
 
-    def _bounded_preview(self):
-        """Registered display at most navigation_edge, or None when unavailable."""
+    def _bounded_preview(self, edge: int | None = None):
+        """Registered display at most ``edge`` (or navigation_edge), or None when unavailable."""
         from core.aligned_previews import can_preview, registered_preview
         from core.render_context import _SourceRegion, _sample_source_region
         from core.source_frames import ProcessedFrame, SourceFrame, _decode_raw_preview, ensure_preview
@@ -116,9 +120,10 @@ class _SourceWorker(QThread):
         image = self.input_frame.image
         if not can_preview(image):
             return None
+        target_edge = self.navigation_edge if edge is None else max(1, int(edge))
         cancelled = self.isInterruptionRequested
         replay = partial(registered_preview, image, should_cancel=cancelled,
-                         captured_only=True, edge=self.navigation_edge)
+                         captured_only=True, edge=target_edge)
         preview = replay()
         if preview is None:
             root = image
@@ -164,8 +169,42 @@ class _SourceWorker(QThread):
     def run(self):
         try:
             from core.registration import deferred_warp_threads
+            from core.render_context import _alignment_valid_mask
             from core.source_frames import _small, validate_frame_source, without_source_cache_growth
             cancelled = self.isInterruptionRequested
+            target_edge = max(self.navigation_edge, self.display_edge)
+            if self.prepared is None and self.proxy_only and target_edge > 0:
+                try:
+                    preview = self._bounded_preview(edge=target_edge)
+                except Exception:
+                    preview = None
+                if cancelled():
+                    return
+                if preview is not None:
+                    if preview.ndim == 2:
+                        preview = cv2.cvtColor(preview, cv2.COLOR_GRAY2BGR)
+                    elif preview.shape[2] == 4:
+                        preview = cv2.cvtColor(preview, cv2.COLOR_BGRA2BGR)
+                    display = np.ascontiguousarray(preview)
+                    if self.navigation_edge:
+                        self.navigation = _small(display, self.navigation_edge) if max(display.shape[:2]) > self.navigation_edge else display
+                        self.preview_ready.emit(self.request, self.index, self.navigation)
+                    valid = None
+                    masked = None
+                    if self.input_frame.aligned:
+                        valid = _alignment_valid_mask(display, should_cancel=cancelled)
+                        if valid is not None:
+                            if cancelled():
+                                return
+                            masked = display.copy()
+                            masked[~valid] = (80, 80, 160)
+                    if not cancelled():
+                        self.valid = None
+                        self.display_valid = valid
+                        self.display = display
+                        self.masked_display = masked
+                    return
+
             if self.prepared is None and self.navigation_edge:
                 try:
                     preview = self._bounded_preview()
@@ -192,6 +231,15 @@ class _SourceWorker(QThread):
             if cancelled():
                 return
             image = self.pixels
+            valid_for_display = self.valid
+            if self.display_edge > 0 and max(image.shape[:2]) > self.display_edge:
+                image = _small(image, self.display_edge)
+                if valid_for_display is not None:
+                    valid_for_display = cv2.resize(
+                        valid_for_display.astype(np.uint8),
+                        (image.shape[1], image.shape[0]),
+                        interpolation=cv2.INTER_NEAREST,
+                    ) > 0
             if self.metadata is not None:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, self.metadata, workers=self.develop_threads,
@@ -209,12 +257,13 @@ class _SourceWorker(QThread):
             if self.navigation_edge and self.navigation is None:
                 self.navigation = _small(display, self.navigation_edge)
             masked = None
-            if self.valid is not None:
+            if valid_for_display is not None:
                 if cancelled():
                     return
                 masked = display.copy()
-                masked[~self.valid] = (80, 80, 160)
+                masked[~valid_for_display] = (80, 80, 160)
             if not cancelled():
+                self.display_valid = valid_for_display
                 self.display = display
                 self.masked_display = masked
         except Exception as exc:
@@ -329,6 +378,9 @@ def _release_dialog_buffers(dialog_ref):
         setattr(dialog, name, None)
     dialog._display_previews = {}
     dialog._display_preview_bytes = 0
+    if hasattr(dialog, "_display_proxy_cache") and isinstance(dialog._display_proxy_cache, dict):
+        dialog._display_proxy_cache.clear()
+    dialog._display_proxy_cache_bytes = 0
     dialog._project_saved_operations = None
 
 
@@ -700,6 +752,38 @@ class _SharpnessWorker(QThread):
                     captured_only=True,
                     edge=self.preview_side,
                 )
+            if preview is None:
+                from core.aligned_previews import can_preview
+                from core.render_context import _SourceRegion, _sample_source_region
+                from core.source_frames import _decode_raw_preview
+
+                if can_preview(raw):
+                    root = raw
+                    while isinstance(root, ProcessedFrame):
+                        root = root.source
+                    regions = []
+                    while isinstance(root, _SourceRegion):
+                        regions.append(root)
+                        root = root.source
+                    if isinstance(root, SourceFrame):
+                        pixels = _decode_raw_preview(
+                            root, self.isInterruptionRequested, develop=False
+                        )
+                        if pixels is not None:
+                            is_display = root.linear_metadata is None
+                            for region in reversed(regions):
+                                if self.isInterruptionRequested():
+                                    return None
+                                pixels = _sample_source_region(
+                                    pixels, region.source.shape, *region.region
+                                )
+                            preview = registered_preview(
+                                raw,
+                                should_cancel=self.isInterruptionRequested,
+                                captured_only=True,
+                                edge=self.preview_side,
+                                source_capture=(pixels, is_display),
+                            )
             if preview is not None:
                 pixels, is_display = preview
                 if pixels is not None and pixels.size > 0:
@@ -1857,6 +1941,8 @@ class RetouchDialog(QDialog):
         # held within the document's navigation budget.
         self._display_previews = {}
         self._display_preview_bytes = 0
+        self._display_proxy_cache = OrderedDict()
+        self._display_proxy_cache_bytes = 0
         self._source_qimage = None
         self._pure_source_qimage = None
         self._source_display = None
@@ -2680,7 +2766,10 @@ class RetouchDialog(QDialog):
         self._update_controls()
         self._update_status()
         # Let continuous scrubbing settle before starting another native decode.
-        self._source_timer.start(0 if initial else 60)
+        if index in self._display_proxy_cache:
+            self._source_timer.start(0)
+        else:
+            self._source_timer.start(0 if initial else 30)
 
     def _on_frame_selected(self, row: int) -> None:
         if self._syncing_frames or row < 0:
@@ -2709,16 +2798,77 @@ class RetouchDialog(QDialog):
             metadata = getattr(self.record.context, 'linear_dng_metadata', None)
         return _display_retouch_image(image, metadata)
 
+    def _remember_display_proxy(self, index: int, display, valid, masked_display) -> None:
+        if display is None:
+            return
+        budget = 64 * 1024 * 1024
+        entry = (display, valid, masked_display)
+        entry_bytes = (
+            int(display.nbytes)
+            + (int(valid.nbytes) if valid is not None else 0)
+            + (int(masked_display.nbytes) if masked_display is not None else 0)
+        )
+        if entry_bytes > budget:
+            return
+        prev = self._display_proxy_cache.pop(index, None)
+        if prev is not None:
+            p_disp, p_val, p_mask = prev
+            self._display_proxy_cache_bytes -= (
+                int(p_disp.nbytes)
+                + (int(p_val.nbytes) if p_val is not None else 0)
+                + (int(p_mask.nbytes) if p_mask is not None else 0)
+            )
+        self._display_proxy_cache[index] = entry
+        self._display_proxy_cache_bytes += entry_bytes
+        while len(self._display_proxy_cache) > 1 and self._display_proxy_cache_bytes > budget:
+            _, (ev_disp, ev_val, ev_mask) = self._display_proxy_cache.popitem(last=False)
+            self._display_proxy_cache_bytes -= (
+                int(ev_disp.nbytes)
+                + (int(ev_val.nbytes) if ev_val is not None else 0)
+                + (int(ev_mask.nbytes) if ev_mask is not None else 0)
+            )
+
     def _finish_source_request(self) -> None:
         if self._closing or self._source_ready or self._source_worker is not None:
             return
+        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame
+
         index = self.doc.frame_index
         request = self._source_request
+        cached = self._display_proxy_cache.get(index)
+        if cached is not None:
+            self._display_proxy_cache.move_to_end(index)
+            display, valid, masked_display = cached
+            self._source_loading = False
+            self._set_source_display(display, valid, masked_display=masked_display)
+            self._source_ready = True
+            self._source_published = (index, request, self.doc.active_frame.frame_id, valid)
+            self.source_canvas.update()
+            self.result_canvas.update()
+            frame = self.doc.frames[index]
+            self.lbl_source_header.setText(trans.t("retouch_frame").format(
+                i=index + 1, n=self.doc.frame_count,
+                name=os.path.basename(frame.name)))
+            self._update_controls()
+            self._update_status()
+            return
+
         metadata = getattr(self.record.context, 'linear_dng_metadata', None)
+        frame = self.doc.frames[index]
+        is_lazy = isinstance(frame.image, (LazySourceFrame, ProcessedFrame))
+        large_lazy = is_lazy and (
+            int(getattr(frame.image, 'nbytes', 0) or 0) > 8 * 1024 * 1024
+            or max(frame.height, frame.width) > 2048
+        )
+        display_edge = max(1024, self._display_preview_edge()) if (
+            large_lazy or max(frame.height, frame.width) > 2048
+        ) else 0
         worker = _SourceWorker(self.doc.frames[index], index, request, metadata,
                                self.doc.prepared_source(index), self._source_develop_threads(metadata),
                                navigation_edge=(0 if self._navigation_preview(index) is not None
-                                                else self._display_preview_edge()))
+                                                else self._display_preview_edge()),
+                               proxy_only=large_lazy,
+                               display_edge=display_edge)
         self._source_worker = worker
         self._source_loading = True
         self._update_controls()
@@ -2809,13 +2959,16 @@ class RetouchDialog(QDialog):
                 self._set_notice(trans.t('retouch_source_failed').format(error=str(worker.error)))
             self._update_controls()
             return
-        self.doc.retain_prepared_source(worker.index, worker.pixels, worker.valid)
+        if worker.pixels is not None:
+            self.doc.retain_prepared_source(worker.index, worker.pixels, worker.valid)
+        display_valid = worker.display_valid if worker.display_valid is not None else worker.valid
+        self._remember_display_proxy(worker.index, worker.display, display_valid, worker.masked_display)
         if self.doc.source_previews[worker.index] is None:
             thumb = thumbnail_bgr(worker.display, 64)
             self.frame_list.item(worker.index).setIcon(QIcon(QPixmap.fromImage(_qimage_from_bgr(thumb))))
-        self._set_source_display(worker.display, worker.valid, masked_display=worker.masked_display)
+        self._set_source_display(worker.display, display_valid, masked_display=worker.masked_display)
         self._source_ready = True
-        self._source_published = (worker.index, worker.request, self.doc.active_frame.frame_id, worker.valid)
+        self._source_published = (worker.index, worker.request, self.doc.active_frame.frame_id, display_valid)
         self.source_canvas.update()
         self.result_canvas.update()
         frame = self.doc.frames[worker.index]
@@ -3124,6 +3277,11 @@ class RetouchDialog(QDialog):
         if mask is None:
             return True
         lx, ly = frame.local_point(sx, sy)
+        mh, mw = mask.shape[:2]
+        if (mh, mw) != (frame.height, frame.width):
+            mx = min(mw - 1, max(0, int(lx * mw / max(1, frame.width))))
+            my = min(mh - 1, max(0, int(ly * mh / max(1, frame.height))))
+            return bool(mask[my, mx])
         return bool(mask[int(ly), int(lx)])
 
     def _update_status(self) -> None:

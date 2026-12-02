@@ -344,19 +344,20 @@ def imwrite_float32_tiff(
     should_cancel=None,
 ) -> bool:
     """Atomically write an image as an uncompressed 32-bit IEEE float TIFF."""
-    values = to_normalized_float32(image)
-    if values.ndim not in (2, 3) or not values.size:
+    arr = np.asarray(image)
+    if arr.ndim not in (2, 3) or not arr.size:
         return False
-    if values.ndim == 3 and values.shape[2] not in (3, 4):
+    if arr.ndim == 3 and arr.shape[2] not in (3, 4):
         return False
     return imwrite_auto(
         path,
-        values,
+        arr,
         get_imwrite_params(".tif"),
         exif=b"" if strip_exif else exif,
         icc_profile=icc_profile,
         strip_exif=strip_exif,
         stream_tiff=True,
+        float32_output=True,
         should_cancel=should_cancel,
     )
 
@@ -832,29 +833,35 @@ def _write_row_count(shape, dtype):
 
 
 def _image_write_rows(image, *, scratch_factor=3, codec_scratch=0,
-                      metadata_bytes=0, strip_tables=False, allow_float_gray=False):
+                      metadata_bytes=0, strip_tables=False, allow_float_gray=False,
+                      out_dtype=None):
     """Admit conversion/codec scratch independently of the complete image size."""
     from core.resource_policy import require_memory
+    effective_dtype = np.dtype(out_dtype) if out_dtype is not None else np.dtype(image.dtype)
+    float_out_ok = (allow_float_gray and (
+        image.dtype == np.float32
+        or (effective_dtype == np.float32 and np.issubdtype(image.dtype, np.floating))
+    ))
     if (image.ndim not in (2, 3)
             or image.ndim == 3 and image.shape[2] not in (3, 4)
-            or (image.dtype not in (np.uint8, np.uint16)
-                and not (allow_float_gray and image.dtype == np.float32))
+            or (image.dtype not in (np.uint8, np.uint16) and not float_out_ok)
             or min(image.shape[:2]) < 1):
         raise ValueError('Unsupported pixel layout or sample type for bounded export')
     samples = image.shape[2] if image.ndim == 3 else 1
-    row_bytes = image.shape[1] * samples * image.dtype.itemsize
-    rows = _write_row_count(image.shape, image.dtype)
+    row_bytes = image.shape[1] * samples * effective_dtype.itemsize
+    rows = _write_row_count(image.shape, effective_dtype)
     tables = ((image.shape[0] + rows - 1) // rows * 256) if strip_tables else 0
     require_memory(row_bytes * rows * scratch_factor + codec_scratch + metadata_bytes * 6 + tables)
     return rows
 
 
-def _tiff_write_rows(image, exif, profile, options):
+def _tiff_write_rows(image, exif, profile, options, *, out_dtype=None):
     compressed = options.get(cv2.IMWRITE_TIFF_COMPRESSION, 1) != 1
     metadata_bytes = len(profile) + (len(exif.tobytes()) if exif is not None else 0)
     return _image_write_rows(image, scratch_factor=8 if compressed else 3,
                              codec_scratch=1024 ** 2 if compressed else 0,
-                             metadata_bytes=metadata_bytes, strip_tables=True, allow_float_gray=True)
+                             metadata_bytes=metadata_bytes, strip_tables=True, allow_float_gray=True,
+                             out_dtype=out_dtype)
 
 
 def _exif_tiff_entries(exif):
@@ -983,10 +990,12 @@ def _compressed_tiff_strip(strip, params):
         return bytes(memoryview(encoded)[start:start + length]), int(page.compression), int(page.predictor)
 
 
-def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtiff):
+def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtiff,
+                     *, float32_output: bool = False):
     from core.frame_storage import frame_region
     options = dict(zip(params[::2], params[1::2]))
-    rows = _tiff_write_rows(image, exif, profile, options)
+    out_dtype = np.dtype('float32') if float32_output else np.dtype(image.dtype)
+    rows = _tiff_write_rows(image, exif, profile, options, out_dtype=out_dtype)
     compression = options.get(cv2.IMWRITE_TIFF_COMPRESSION, 1)
     if compression not in (1, 5, 8, 32946, 32773):
         raise ValueError('Bounded TIFF supports uncompressed, LZW, Deflate and PackBits')
@@ -996,10 +1005,12 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
     predictor = 1
     if compression != 1:
         with frame_region(image, np.s_[:rows]) as first_strip:
+            if float32_output and first_strip.dtype != np.float32:
+                first_strip = to_normalized_float32(first_strip)
             first, actual, predictor = _compressed_tiff_strip(first_strip, params)
         if actual != compression:
             raise ValueError('TIFF codec changed the requested compression')
-    header, next_pointer = _tiff_header(image.shape, image.dtype, exif, profile, rows, bigtiff=bigtiff,
+    header, next_pointer = _tiff_header(image.shape, out_dtype, exif, profile, rows, bigtiff=bigtiff,
                                        offset=offset, compression=compression,
                                        predictor=predictor, options=options)
     handle.write(header)
@@ -1027,7 +1038,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
             from core.resource_policy import probe_memory, ram_budget
             from utils.platform_utils import cpu_limits
 
-            per_worker_bytes = image.shape[1] * samples * image.dtype.itemsize * rows * 8 + 1024 ** 2
+            per_worker_bytes = image.shape[1] * samples * out_dtype.itemsize * rows * 8 + 1024 ** 2
             metadata_bytes = len(profile) + (len(exif.tobytes()) if exif is not None else 0)
             fixed_bytes = (len(remaining_starts) + 1) * 256 + metadata_bytes * 6
             budget = ram_budget(probe_memory()) - fixed_bytes
@@ -1039,6 +1050,8 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
 
         def encode_strip(start):
             with frame_region(image, np.s_[start:start + rows]) as strip:
+                if float32_output and strip.dtype != np.float32:
+                    strip = to_normalized_float32(strip)
                 pixels, actual, strip_predictor = _compressed_tiff_strip(strip, params)
             if actual != compression or strip_predictor != predictor:
                 raise ValueError('TIFF codec changed strip layout')
@@ -1072,6 +1085,8 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
         for start in range(0, image.shape[0], rows):
             _check_write_cancelled(should_cancel)
             with frame_region(image, np.s_[start:start + rows]) as strip:
+                if float32_output and strip.dtype != np.float32:
+                    strip = to_normalized_float32(strip)
                 if samples > 1:
                     if samples == 3 and not strip.flags.c_contiguous and strip[..., ::-1].flags.c_contiguous:
                         strip = strip[..., ::-1]
@@ -1085,7 +1100,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
                     write_strip(pixels)
     _check_write_cancelled(should_cancel)
     end = handle.tell()
-    header, _ = _tiff_header(image.shape, image.dtype, exif, profile, rows, bigtiff=bigtiff, offset=offset,
+    header, _ = _tiff_header(image.shape, out_dtype, exif, profile, rows, bigtiff=bigtiff, offset=offset,
                              strip_offsets=offsets, strip_counts=counts,
                              compression=compression, predictor=predictor, options=options)
     handle.seek(offset)
@@ -1094,7 +1109,8 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
     return next_pointer
 
 
-def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_metadata):
+def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_metadata,
+                       *, float32_output: bool = False):
     """Bound the complete classic file using metadata only, before decoding pages."""
     from math import prod
     from core.resource_policy import require_memory
@@ -1108,29 +1124,31 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_me
     largest_table = 0
     for shape, dtype in page_specs:
         _check_write_cancelled(should_cancel)
+        eff_dtype = np.dtype('float32') if float32_output else dtype
         if (len(shape) not in (2, 3) or min(shape[:2]) < 1
                 or len(shape) == 3 and shape[2] not in (3, 4)
-                or dtype not in (np.dtype('uint8'), np.dtype('uint16'), np.dtype('float32'))):
+                or eff_dtype not in (np.dtype('uint8'), np.dtype('uint16'), np.dtype('float32'))):
             raise ValueError('Unsupported TIFF page specification')
-        rows = _write_row_count(shape, dtype)
+        rows = _write_row_count(shape, eff_dtype)
         largest_table = max(largest_table, (shape[0] + rows - 1) // rows * 256)
     require_memory(largest_table + metadata_bytes * 6)
     position = 0
     for index, (shape, dtype) in enumerate(page_specs):
         _check_write_cancelled(should_cancel)
-        rows = _write_row_count(shape, dtype)
+        eff_dtype = np.dtype('float32') if float32_output else dtype
+        rows = _write_row_count(shape, eff_dtype)
         strips = (shape[0] + rows - 1) // rows
         if page_metadata is not None:
             raw, profile = page_metadata[index]
             exif = export_exif(raw)
-        header, _ = _tiff_header(shape, dtype, exif, profile if len(shape) == 3 else b'', rows,
+        header, _ = _tiff_header(shape, eff_dtype, exif, profile if len(shape) == 3 else b'', rows,
                                  compression=compression,
                                  predictor=2 if compression != 1 else 1, options=options)
         # Subsequent IFDs omit the file header. Four extra bytes bound the
         # difference in auxiliary alignment at their eventual absolute offsets.
         position = (position + 1) // 2 * 2
         position += len(header) if index == 0 else len(header) - 8 + 4
-        raw_bytes = prod(shape) * dtype.itemsize
+        raw_bytes = prod(shape) * eff_dtype.itemsize
         position += raw_bytes if compression == 1 else raw_bytes * 2 + strips * 1024
         if position >= _CLASSIC_TIFF_LIMIT:
             return True
@@ -1139,7 +1157,8 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_me
 
 def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile=b'',
                          params=None, allow_transparency=False, page_specs=None,
-                         raise_on_error=False, page_metadata=None):
+                         raise_on_error=False, page_metadata=None,
+                         float32_output: bool = False):
     """Atomically write pages, using classic TIFF when a complete bound fits."""
     import struct
     import tempfile
@@ -1157,7 +1176,8 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
             raise ValueError('TIFF page metadata count differs from the declared layout')
     params = get_imwrite_params('.tif') if params is None else params
     _check_write_cancelled(should_cancel)
-    bigtiff = _tiff_uses_bigtiff(page_specs, exif, icc_profile, params, should_cancel, page_metadata)
+    bigtiff = _tiff_uses_bigtiff(page_specs, exif, icc_profile, params, should_cancel,
+                                 page_metadata, float32_output=float32_output)
     fd, temporary = tempfile.mkstemp(suffix='.tif', dir=os.path.dirname(os.path.abspath(path)))
     reading_page = False
     try:
@@ -1204,7 +1224,9 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
                     handle.write(struct.pack('<Q' if bigtiff else '<I', position))
                     handle.seek(position)
                 profile = page_profile if pixels.ndim == 3 else b''
-                previous = _write_tiff_page(handle, pixels, page_exif, profile, params, should_cancel, bigtiff)
+                previous = _write_tiff_page(handle, pixels, page_exif, profile, params,
+                                            should_cancel, bigtiff,
+                                            float32_output=float32_output)
                 del pixels
             if previous is None:
                 return False
@@ -1517,7 +1539,8 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
                  linear_dng_px_size_um=None, *, stream_tiff=False,
                  pages: Optional[Iterable[np.ndarray]] = None, page_specs=None,
                  page_metadata: Optional[Iterable[tuple[bytes, bytes]]] = None,
-                 raise_on_error=False, strip_exif: bool = False) -> bool:
+                 raise_on_error=False, strip_exif: bool = False,
+                 float32_output: bool = False) -> bool:
     """Atomically save pixels; large TIFF/PNG/baseline JPEG select bounded codecs.
 
     ``pages`` accepts a lazy TIFF page iterator instead of ``image``. Known lists
@@ -1575,15 +1598,16 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
     if ext in jpeg_exts:
         _validate_jpeg_metadata(meta, profile)
     bounded = image.nbytes >= _BOUNDED_WRITE_THRESHOLD or should_cancel is not None
-    if ext in ('.tif', '.tiff') and (bounded or stream_tiff or meta is not None or profile or image.dtype == np.float32):
+    if ext in ('.tif', '.tiff') and (bounded or stream_tiff or meta is not None or profile or image.dtype == np.float32 or float32_output):
         options = params
         if not options:
             # Retain OpenCV's ordinary LZW default and the existing uncompressed
             # metadata/explicit-stream default. Explicit parameters always win.
-            uncompressed = meta is not None or profile or stream_tiff or image.dtype == np.float32
+            uncompressed = meta is not None or profile or stream_tiff or image.dtype == np.float32 or float32_output
             options = get_imwrite_params('.tif') if uncompressed else [cv2.IMWRITE_TIFF_COMPRESSION, 5]
         return _write_streamed_tiff(path, image, should_cancel, meta, profile, options,
-                                    allow_transparency=True, raise_on_error=raise_on_error)
+                                    allow_transparency=True, raise_on_error=raise_on_error,
+                                    float32_output=float32_output)
     advanced_jpeg = (ext in jpeg_exts and bool(params)
                      and any(flag != cv2.IMWRITE_JPEG_QUALITY for flag in params[::2]))
     part = None

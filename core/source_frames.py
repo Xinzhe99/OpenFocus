@@ -357,6 +357,12 @@ def ensure_preview(frame, should_cancel=None):
         if _fingerprint(frame.path) != frame.fingerprint:
             raise OSError(f'Source changed since it was opened: {frame.path}')
         if is_raw_source(frame.path):
+            if getattr(frame, '_raw_develop_dirty', False):
+                h, w = (frame.native_shape[:2] if frame.native_shape else frame.shape[:2])
+                if frame.orientation in (5, 6, 7, 8):
+                    h, w = w, h
+                object.__setattr__(frame, 'preview_is_available', False)
+                return _unavailable_preview(w, h)
             return scan_raw_preview(frame, should_cancel=should_cancel)
         # The descriptor already owns verified linear calibration. A display
         # preview needs only the embedded image; asking for calibration again
@@ -393,6 +399,7 @@ def ensure_display_preview(frame, should_cancel=None):
     _check_preview_cancel(should_cancel)
     object.__setattr__(frame, 'preview_is_display', True)
     object.__setattr__(frame, 'preview_is_available', True)
+    object.__setattr__(frame, '_raw_develop_dirty', False)
     object.__setattr__(frame, 'preview', stored)
     return image
 
@@ -428,7 +435,21 @@ def _decode_raw_preview(frame, should_cancel, *, develop):
         if not linear_raw_metadata_matches(metadata, frame.linear_metadata):
             raise ValueError(f'Camera calibration changed: {frame.path}')
         if develop:
-            image = develop_linear(_small(image), metadata)
+            import inspect
+
+            if 'develop_settings' in inspect.signature(develop_linear).parameters:
+                image = develop_linear(
+                    _small(image), metadata, develop_settings=_active_raw_develop_settings()
+                )
+            else:
+                image = develop_linear(_small(image), metadata)
+    elif develop and getattr(frame, '_raw_develop_dirty', False):
+        from core.raw_develop import render_raw_develop_preview
+
+        image = render_raw_develop_preview(
+            frame.path, _active_raw_develop_settings(), max_side=PREVIEW_EDGE
+        )
+        _check_preview_cancel(should_cancel)
     else:
         image = decode_image(frame.path, allow_transparent_png=True, scale_factor=scale,
                              raw_develop_settings=_active_raw_develop_settings())
@@ -1570,6 +1591,7 @@ class SourceFrame:
     # Compressed bytes of a TIFF page the parallel strip decoder reads.
     _tiff_strip_bytes: int = 0
     _raw_kind: str = ""
+    _raw_develop_dirty: bool = False
 
     def __post_init__(self):
         path = _source_lifetime_key(self.path)

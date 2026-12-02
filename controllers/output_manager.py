@@ -148,6 +148,139 @@ class _StackThumbnailWorker(QThread):
             self.metadata = None
 
 
+def _develop_linear_fast(pixels, metadata, *, should_cancel=None):
+    """Develop camera-linear pixels using up to 8 threads when supported."""
+    import inspect
+    from utils.linear_dng import develop_linear
+
+    kwargs = {}
+    try:
+        sig_params = inspect.signature(develop_linear).parameters
+    except (TypeError, ValueError):
+        sig_params = {}
+    if 'workers' in sig_params:
+        kwargs['workers'] = min(8, os.cpu_count() or 1)
+    if should_cancel is not None and 'should_cancel' in sig_params:
+        kwargs['should_cancel'] = should_cancel
+    return develop_linear(pixels, metadata, **kwargs)
+
+
+def _merge_row_bands(bands, height: int) -> list[tuple[int, int]]:
+    if not bands:
+        return []
+    clipped = sorted(
+        (max(0, int(y0)), min(height, int(y1)))
+        for y0, y1 in bands
+        if int(y1) > 0 and int(y0) < height and int(y1) > int(y0)
+    )
+    if not clipped:
+        return []
+    merged = [clipped[0]]
+    for y0, y1 in clipped[1:]:
+        prev_y0, prev_y1 = merged[-1]
+        if y0 <= prev_y1:
+            merged[-1] = (prev_y0, max(prev_y1, y1))
+        else:
+            merged.append((y0, y1))
+    return merged
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    import inspect
+
+    params = inspect.signature(fn).parameters.values()
+    return any(p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _annotation_row_bands(image_shape, record, labels, state):
+    """Return (merged_bands, label_entries) for DNG annotations, or (None, ()) for full-frame fallback."""
+    height, width = int(image_shape[0]), int(image_shape[1])
+    bands: list[tuple[int, int]] = []
+    label_entries: list[tuple[int, int, object]] = []
+    shape_view = np.broadcast_to(np.zeros((1, 1, 3), dtype=np.uint8), (height, width, 3))
+
+    if state.get('labels'):
+        if not (hasattr(labels, 'applicable_labels') and hasattr(labels, '_draw_for') and hasattr(labels, '_exif_meta_for')):
+            return None, ()
+        from utils.validators import LabelAdder
+        applicable = labels.applicable_labels('output', 0, output_id=record.output_id)
+        if applicable:
+            exif_meta = None
+            for label in applicable:
+                adder = LabelAdder()
+                adder.config = label.config
+                if exif_meta is None:
+                    from core.exif_macros import has_exif_macros
+                    if has_exif_macros(adder.config.format) or has_exif_macros(adder.config.text):
+                        exif_meta = labels._exif_meta_for('output', 0, record.output_id)
+                adder.exif_meta = exif_meta
+                adder.add_label_to_image(shape_view, 0, validate_only=True)
+                if adder.last_error:
+                    raise ValueError(trans.t('msg_label_draw_failed_title') + ": " + adder.last_error)
+                if adder.last_bounds is not None:
+                    dx, dy, tw, th = adder.last_bounds
+                    font_size = max(1, int(round(float(adder.config.font_size))))
+                    pad = 0 if adder.config.transparent_bg else max(3, font_size // 10)
+                    by0 = max(0, int(dy - pad - 2))
+                    by1 = min(height, int(dy + th + pad + 2))
+                    bands.append((by0, by1))
+                    label_entries.append((by0, by1, label))
+
+    if state.get('scale'):
+        if not _accepts_kwarg(scalebar.burn, 'canvas_size'):
+            return None, ()
+        cfg = state['scale']
+        px_um = cfg.get('px_um')
+        if not (px_um and np.isfinite(px_um) and px_um > 0):
+            return None, ()
+        info = {}
+        layout = scalebar._scale_bar_layout(
+            shape_view,
+            px_um,
+            cfg.get('position', 'bottom-right'),
+            cfg.get('font_family'),
+            cfg.get('font_size', 0.0),
+            cfg.get('font_bold', False),
+            cfg.get('text_align', 'auto'),
+            cfg.get('custom_x'),
+            cfg.get('custom_y'),
+            info,
+            None,
+        )
+        if layout is None:
+            if info.get('too_small'):
+                raise ValueError(trans.t('scalebar_too_small'))
+            return None, ()
+        (_font, _label, _fsize, _left, _top, text_h, stroke_w, stroke, margin,
+         _thick, _bar_px, _bx1, _bx2, bar_y1, bar_y2, _tx, text_y) = layout
+        sy0 = min(bar_y1 - margin, bar_y1 - stroke, text_y - stroke_w - 4) - 4
+        sy1 = max(bar_y2 + margin, bar_y2 + stroke, text_y + text_h + stroke_w + 4) + 4
+        bands.append((sy0, sy1))
+
+    if state.get('watermark'):
+        import math
+        from utils import watermark
+        if not _accepts_kwarg(watermark.burn, 'canvas_size'):
+            return None, ()
+        wm_cfg = watermark._resolve_config_with_macros(state['watermark'], None, None)
+        base = watermark.plan(wm_cfg, width, height)
+        stroke = max(1, int(round(base.font_px * 0.035)))
+        fill, _ring, _actual, _sub = watermark._stamp(
+            watermark.effective_text(wm_cfg),
+            base.font_px,
+            wm_cfg.font_family,
+            wm_cfg.angle,
+            stroke,
+        )
+        stamp_h = int(fill.shape[0])
+        for _cx, cell_y in base.cells:
+            top = int(math.floor(cell_y - stamp_h / 2.0 + 0.5))
+            if top < height and top + stamp_h > 0:
+                bands.append((top - 2, top + stamp_h + 2))
+
+    return _merge_row_bands(bands, height), label_entries
+
+
 def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
     """Render annotations in display space, then map only changed pixels back.
 
@@ -156,7 +289,7 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
     """
     from core.registration import RegistrationCancelled
     from core.resource_policy import require_memory
-    from utils.linear_dng import _RGB_TO_XYZ, develop_linear
+    from utils.linear_dng import _RGB_TO_XYZ
 
     def check_cancel():
         if should_cancel is not None and should_cancel():
@@ -167,34 +300,86 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
     if getattr(metadata, 'profile_tags', None):
         raise ValueError(trans.t('linear_dng_complex_annotations'))
     check_cancel()
-    require_memory(image.nbytes * 4 + min(128, image.shape[0]) * image.shape[1] * 100)
-    display = develop_linear(image, metadata)
+
+    height, width = image.shape[:2]
+    bands, label_entries = _annotation_row_bands(image.shape, record, labels, state)
+    matrix = np.asarray(metadata.color_matrix, dtype=np.float64) @ _RGB_TO_XYZ
+    matrix /= matrix.sum(axis=1)[:, None]
+    wb = 1.0 / np.asarray(metadata.as_shot_neutral, dtype=np.float64)
+    wb /= wb.min()
+
+    def apply_band_diff(result_buf, y0: int, y1: int, original_band: np.ndarray, painted_band: np.ndarray) -> None:
+        for start in range(0, y1 - y0, 128):
+            check_cancel()
+            stop = min(start + 128, y1 - y0)
+            orig_sub = original_band[start:stop]
+            paint_sub = painted_band[start:stop]
+            changed = np.any(paint_sub != orig_sub, axis=2)
+            if not np.any(changed):
+                continue
+            rgb = paint_sub[changed, ::-1].astype(np.float64) / 65535.0
+            rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+            camera = (rgb @ matrix.T) / wb
+            if np.any(camera < -1e-7) or np.any(camera > 1.0 + 1e-7):
+                raise ValueError(trans.t('linear_dng_gamut_error'))
+            result_buf[y0 + start:y0 + stop][changed] = np.rint(
+                np.clip(camera[:, ::-1], 0, 1) * 65535
+            ).astype(np.uint16)
+
+    if bands is not None:
+        if not bands:
+            return image.copy()
+        max_band_rows = max(y1 - y0 for y0, y1 in bands)
+        require_memory(image.nbytes * 2 + max_band_rows * width * 80)
+        result = image.copy()
+        exif_meta = None
+        for y0, y1 in bands:
+            check_cancel()
+            original = _develop_linear_fast(image[y0:y1], metadata, should_cancel=check_cancel)
+            check_cancel()
+            painted = original
+            if state.get('labels') and label_entries:
+                from copy import copy as _copy_cfg
+                from core.exif_macros import has_exif_macros
+                from utils.validators import LabelAdder
+
+                band_labels = [lbl for by0, by1, lbl in label_entries if by1 > y0 and by0 < y1]
+                for lbl in band_labels:
+                    adder = LabelAdder()
+                    adder.config = _copy_cfg(lbl.config)
+                    adder.config.y_location -= y0
+                    if exif_meta is None and (has_exif_macros(adder.config.format) or has_exif_macros(adder.config.text)):
+                        exif_meta = labels._exif_meta_for('output', 0, record.output_id)
+                    adder.exif_meta = exif_meta
+                    painted = adder.add_label_to_image(painted, 0)
+                    if adder.last_error:
+                        raise ValueError(trans.t('msg_label_draw_failed_title') + ": " + adder.last_error)
+            if state.get('scale'):
+                painted = scalebar.burn(
+                    painted, state['scale'], strict=True,
+                    canvas_size=(width, height), origin=(0, y0),
+                )
+            if state.get('watermark'):
+                from utils import watermark
+                painted = watermark.burn(
+                    painted, state['watermark'],
+                    canvas_size=(width, height), origin=(0, y0),
+                    should_cancel=check_cancel,
+                )
+            apply_band_diff(result, y0, y1, original, painted)
+        return result
+
+    require_memory(image.nbytes * 4 + min(128, height) * width * 100)
+    display = _develop_linear_fast(image, metadata, should_cancel=check_cancel)
     check_cancel()
     annotated = labels.prepare_bgr_image('output', display, 0, output_id=record.output_id)
     annotated = scalebar.burn(annotated, state['scale'], strict=True)
     if state.get('watermark'):
         from utils import watermark
-        annotated = watermark.burn(annotated, state['watermark'])
+        annotated = watermark.burn(annotated, state['watermark'], should_cancel=check_cancel)
     check_cancel()
     result = image.copy()
-    matrix = np.asarray(metadata.color_matrix, dtype=np.float64) @ _RGB_TO_XYZ
-    matrix /= matrix.sum(axis=1)[:, None]
-    wb = 1.0 / np.asarray(metadata.as_shot_neutral, dtype=np.float64)
-    wb /= wb.min()
-    for start in range(0, image.shape[0], 128):
-        check_cancel()
-        stop = min(start + 128, image.shape[0])
-        original = develop_linear(image[start:stop], metadata)
-        painted = annotated[start:stop]
-        changed = np.any(painted != original, axis=2)
-        if not np.any(changed):
-            continue
-        rgb = painted[changed, ::-1].astype(np.float64) / 65535.0
-        rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-        camera = (rgb @ matrix.T) / wb
-        if np.any(camera < -1e-7) or np.any(camera > 1.0 + 1e-7):
-            raise ValueError(trans.t('linear_dng_gamut_error'))
-        result[start:stop][changed] = np.rint(np.clip(camera[:, ::-1], 0, 1) * 65535).astype(np.uint16)
+    apply_band_diff(result, 0, height, display, annotated)
     return result
 
 
@@ -940,12 +1125,24 @@ class OutputManager:
         progress = PixelProgress() if len(valid_paths) > 1 else None
 
         def scan_all():
-            from core.source_frames import scan_source
+            from core.source_frames import ensure_display_preview, scan_source
+            from utils.linear_dng import is_dng_file
             loaded = []
             total = len(valid_paths)
             for idx, path in enumerate(valid_paths):
                 try:
-                    loaded.append((path, scan_source(path, page_index=0)[0]))
+                    is_dng = os.path.splitext(path)[1].lower() == '.dng' or is_dng_file(path)
+                    frame = None
+                    if is_dng:
+                        try:
+                            frame = scan_source(path, page_index=0, linear=True)[0]
+                            if not getattr(frame, 'preview_is_available', True):
+                                ensure_display_preview(frame)
+                        except Exception:
+                            frame = None
+                    if frame is None:
+                        frame = scan_source(path, page_index=0)[0]
+                    loaded.append((path, frame))
                 except Exception:
                     pass
                 if progress is not None:
@@ -963,8 +1160,11 @@ class OutputManager:
                 label = os.path.basename(path)
                 # Batch files are already on disk and have no in-memory
                 # provenance; mark them as such instead of guessing frames.
+                linear_meta = getattr(image, 'linear_metadata', None)
                 record = OutputRecord.create(image, label, kind="batch",
                                              exported=True)
+                if linear_meta is not None:
+                    record.linear_dng_metadata = deepcopy(linear_meta)
                 record.annotations_baked = True
                 record.watermark_baked = bool(watermark_baked)
                 record.watermark_initialized = True
@@ -1321,8 +1521,7 @@ class OutputManager:
                 raise OSError(f"{trans.t('linear_dng_export_failed')}: {exc}") from exc
             return
         if metadata is not None:
-            from utils.linear_dng import develop_linear
-            image = develop_linear(image, metadata)
+            image = _develop_linear_fast(image, metadata, should_cancel=should_cancel)
         ext = os.path.splitext(path)[1].lower()
         if image.ndim == 3 and image.shape[2] == 4 and ext != '.png':
             raise ValueError(trans.t('transparent_desktop_unsupported').format(path=path))
@@ -1334,9 +1533,7 @@ class OutputManager:
             from utils import watermark
             wm_meta = watermark.context_exif_meta(self.window, target='output', record=record)
             image = watermark.burn(image, wm_cfg, exif_meta=wm_meta, value=1)
-        if float32_tiff and ext in ('.tif', '.tiff'):
-            from utils.image_utils import to_normalized_float32
-            image = to_normalized_float32(image)
+        stream_float32 = bool(float32_tiff and ext in ('.tif', '.tiff'))
         strip_exif = bool(getattr(self.window, 'strip_exif_on_export', False))
         from core.image_loader import _read_exif_bytes, _read_icc_profile
         baked_path = record.export_path if record.annotations_baked else ""
@@ -1355,7 +1552,8 @@ class OutputManager:
             from utils.image_utils import srgb_icc_profile
             profile = srgb_icc_profile()
         if not imwrite_auto(path, image, get_imwrite_params(ext),
-                            exif=exif, icc_profile=profile, strip_exif=strip_exif):
+                            exif=exif, icc_profile=profile, strip_exif=strip_exif,
+                            float32_output=stream_float32):
             raise OSError(trans.t('msg_save_failed_info_write'))
 
     def _mark_record_exported(self, record, image, path, annotations=None):
@@ -1523,8 +1721,7 @@ class OutputManager:
             raise ValueError(trans.t("msg_no_valid_image_text"))
         metadata = record.linear_dng_metadata
         if metadata is not None:
-            from utils.linear_dng import develop_linear
-            image = develop_linear(image, metadata)
+            image = _develop_linear_fast(image, metadata)
         wm_cfg = watermark.export_cfg(self.window, target="output", record=record)
         alpha = None
         if image.ndim == 3 and image.shape[2] == 4:
@@ -2207,7 +2404,8 @@ class OutputManager:
                 else:
                     active_context = getattr(getattr(window, 'render_manager', None), '_render_context', None) or {}
             metadata = (color_record.linear_dng_metadata if color_record is not None else
-                        linear_dng_metadata or active_context.get('linear_dng_metadata'))
+                        linear_dng_metadata or active_context.get('linear_dng_metadata')
+                        or getattr(fusion_image, 'linear_metadata', None))
             need_linear = bool(metadata is not None and not getattr(fusion_image, "preview_is_display", False))
             from core.display_profiles import display_profile_for
             from utils import watermark
@@ -2234,8 +2432,7 @@ class OutputManager:
             image = (self._bounded_result_preview(fusion_image, raw_display, preserve_depth=preserve_depth)
                      if use_region_worker else raw_display)
             if need_linear:
-                from utils.linear_dng import develop_linear
-                image = develop_linear(image, metadata)
+                image = _develop_linear_fast(image, metadata)
             if (image.ndim == 3 and image.shape[2] == 4
                     and has_decorations and apply_icc and (profile or dsp)):
                 bgra = np.array(image, copy=True)

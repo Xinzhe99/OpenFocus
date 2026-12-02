@@ -228,8 +228,136 @@ class DepthWorker(QThread):
                 operation.fail()
                 self.failed.emit(str(exc))
 
+    def _build_proxy_frames(self, frames, shape, edge=1536):
+        """Build bounded display/depth proxy frames from true sensor/image pixels."""
+        from core.aligned_previews import can_preview, registered_preview
+        from core.render_context import _SourceRegion, _sample_source_region
+        from core.source_frames import (
+            ProcessedFrame,
+            SourceFrame as LazySourceFrame,
+            _small,
+            resolve_frame,
+            validate_frame_source,
+            without_source_cache_growth,
+        )
+
+        proxies = []
+        h, w = shape
+        scale = min(1.0, float(edge) / float(max(h, w, 1)))
+        target_size = (max(2, int(round(w * scale))), max(2, int(round(h * scale))))
+
+        def _decode_sensor_proxy(root, regions):
+            # Never read embedded JPEG previews for depth estimation: embedded
+            # thumbs can diverge in sharpness/content from the real image data.
+            from core.depth_map import DepthMapCancelled
+            from core.image_loader import is_raw_source
+            from core.resource_policy import ResourceLimitError, raw_decode_bytes, raw_sensor_shape, require_memory
+
+            root_path = getattr(root, "path", None)
+            if (
+                root_path is not None
+                and is_raw_source(root_path)
+                and getattr(root, "linear_metadata", None) is None
+                and not getattr(root, "page", 0)
+                and not getattr(root, "transforms", ())
+                and scale <= 0.5
+            ):
+                import rawpy
+                from core.raw_develop import (
+                    build_rawpy_postprocess_kwargs,
+                    load_raw_develop_settings,
+                    open_raw_with_dng_fallback,
+                )
+
+                cfg = load_raw_develop_settings()
+                try:
+                    with open_raw_with_dng_fallback(str(root_path), cfg, rawpy_module=rawpy) as (raw, opened):
+                        sizes = raw.sizes
+                        sensor_height, sensor_width = raw_sensor_shape(sizes)
+                        rw, rh = sizes.width, sizes.height
+                        aspect = float(getattr(sizes, "pixel_aspect", 1.0) or 1.0)
+                        if aspect < 1.0:
+                            rh = round(rh / aspect)
+                        elif aspect > 1.0:
+                            rw = round(rw * aspect)
+                        if sizes.flip in (4, 5, 6, 7):
+                            rw, rh = rh, rw
+                        out_bytes = max(1, int(rw * scale)) * max(1, int(rh * scale)) * 3
+                        require_memory(raw_decode_bytes(sensor_width, sensor_height, out_bytes, os.path.getsize(opened)))
+                        if self._cancelled:
+                            raise DepthMapCancelled()
+                        raw.unpack()
+                        cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None
+                        kwargs = build_rawpy_postprocess_kwargs(
+                            cfg, bps=8, half_size=True, camera_wb=cam_wb, rawpy_module=rawpy
+                        )
+                        try:
+                            rgb = raw.postprocess(**kwargs)
+                        except Exception:
+                            kwargs["half_size"] = False
+                            rgb = raw.postprocess(**kwargs)
+                    pixels = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                    del rgb
+                    is_display = True
+                except (ResourceLimitError, DepthMapCancelled, InterruptedError):
+                    raise
+                except Exception:
+                    pixels = resolve_frame(root, should_cancel=lambda: self._cancelled)
+                    is_display = getattr(root, "linear_metadata", None) is None
+            else:
+                pixels = resolve_frame(root, should_cancel=lambda: self._cancelled)
+                is_display = getattr(root, "linear_metadata", None) is None
+            for region in reversed(regions):
+                pixels = _sample_source_region(
+                    pixels, region.source.shape, *region.region
+                )
+            small = _small(pixels, edge)
+            del pixels
+            return small, is_display
+
+        with without_source_cache_growth():
+            for item in frames:
+                if self._cancelled:
+                    from core.depth_map import DepthMapCancelled
+                    raise DepthMapCancelled()
+                img = None
+                root = item
+                while isinstance(root, ProcessedFrame):
+                    root = root.source
+                regions = []
+                while isinstance(root, _SourceRegion):
+                    regions.append(root)
+                    root = root.source
+                if isinstance(root, LazySourceFrame) and (
+                    not isinstance(item, ProcessedFrame) or can_preview(item)
+                ):
+                    validate_frame_source(item)
+                    source_capture = _decode_sensor_proxy(root, regions)
+                    if isinstance(item, ProcessedFrame):
+                        preview = registered_preview(
+                            item,
+                            should_cancel=lambda: self._cancelled,
+                            captured_only=True,
+                            edge=edge,
+                            source_capture=source_capture,
+                        )
+                        if preview is not None:
+                            img, _ = preview
+                    else:
+                        img, _ = source_capture
+                if img is None:
+                    resolved = resolve_frame(item, should_cancel=lambda: self._cancelled)
+                    img = _small(resolved, edge)
+                    del resolved
+                if img.shape[1] != target_size[0] or img.shape[0] != target_size[1]:
+                    img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
+                proxies.append(np.ascontiguousarray(img))
+        return proxies
+
     def _run_admitted(self):
+        from core.algorithms import get_fusion
         from core.depth_map import DepthMapCancelled, compute_focus_index
+        from core.render_context import _alignment_valid_mask
         from core.source_frames import materialize_frames
         frames = self._images
         source_frames = self.source_frames
@@ -247,35 +375,107 @@ class DepthWorker(QThread):
         if self.reverse_order:
             frames = list(reversed(frames))
             source_frames = tuple(reversed(source_frames))
-        snapshots = materialize_frames(frames, should_cancel=lambda: self._cancelled,
-            thread_count=self.registration_settings.get('thread_count', 0),
-            resource_preference=self.registration_settings.get('resource_preference', 'balanced'))
-        if len(snapshots) != len(frames) or not snapshots:
+        if not frames:
             raise ValueError('Depth input frames are incomplete')
-        shape = snapshots[0].shape[:2]
-        for original, image in zip(frames, snapshots):
-            if (not isinstance(image, np.ndarray) or image.shape != original.shape
-                    or image.dtype != original.dtype or image.shape[:2] != shape):
+        shape = frames[0].shape[:2]
+        dtype0 = frames[0].dtype
+        for frame in frames:
+            if frame.shape[:2] != shape or frame.dtype != dtype0:
                 raise ValueError('Depth input frame shape or bit depth changed')
-        if source_frames:
-            if len(source_frames) != len(snapshots):
+
+        has_alpha = any(len(getattr(f, 'shape', ())) == 3 and f.shape[2] == 4 for f in frames)
+        has_lazy = any(not isinstance(f, np.ndarray) for f in frames)
+        total_bytes = sum(int(getattr(f, 'nbytes', 0)) for f in frames)
+        use_proxy = has_lazy and not has_alpha and (max(shape) > 1536 or total_bytes > 256 * 1024 * 1024)
+        if use_proxy:
+            proxy_images = self._build_proxy_frames(frames, shape, edge=1536)
+            if source_frames and len(source_frames) != len(proxy_images):
                 raise ValueError('Depth input frame metadata is incomplete')
-            from dataclasses import replace
-            source_frames = tuple(replace(frame, image=image)
-                                  for frame, image in zip(source_frames, snapshots))
-        elif self.alignment != 'none':
-            from core.render_context import SourceFrame
-            source_frames = tuple(SourceFrame(str(len(snapshots) - 1 - i if self.reverse_order else i),
-                                              '', image, aligned=True)
-                                  for i, image in enumerate(snapshots))
-        for attribute in ('source_indices', 'source_names'):
-            values = getattr(self, attribute, None)
-            if values is not None and len(values) != len(snapshots):
-                raise ValueError('Depth input frame metadata is incomplete')
-        self._images = snapshots
-        self.source_frames = source_frames
-        from core.transparency import crop_transparent_stack
-        images, transparent = crop_transparent_stack(snapshots, lambda: self._cancelled)
+            for attribute in ('source_indices', 'source_names'):
+                values = getattr(self, attribute, None)
+                if values is not None and len(values) != len(proxy_images):
+                    raise ValueError('Depth input frame metadata is incomplete')
+            mask_flags = (
+                [bool(getattr(sf, 'aligned', False)) for sf in source_frames]
+                if source_frames
+                else [self.alignment != 'none'] * len(proxy_images)
+            )
+            for need_mask, proxy in zip(mask_flags, proxy_images):
+                if need_mask:
+                    vm = _alignment_valid_mask(proxy, should_cancel=lambda: self._cancelled)
+                    if vm is not None:
+                        full_vm = cv2.resize(
+                            vm.astype(np.uint8), (shape[1], shape[0]),
+                            interpolation=cv2.INTER_NEAREST,
+                        ) > 0
+                        if self.valid_mask is None:
+                            self.valid_mask = full_vm
+                        else:
+                            np.logical_and(self.valid_mask, full_vm, out=self.valid_mask)
+            if not source_frames and self.alignment != 'none':
+                from core.render_context import SourceFrame as CtxSourceFrame
+                source_frames = tuple(
+                    CtxSourceFrame(
+                        str(len(proxy_images) - 1 - i if self.reverse_order else i),
+                        '', proxy, aligned=True,
+                    )
+                    for i, proxy in enumerate(proxy_images)
+                )
+            m_proxy = compute_focus_index(
+                proxy_images, self._method,
+                parameters=self.parameters, use_gpu=self._use_gpu,
+                progress_callback=lambda i, n: self.progress.emit(i, n),
+                should_cancel=lambda: self._cancelled,
+                thread_count=self.registration_settings.get("thread_count", 0),
+                resource_preference=self.registration_settings.get("resource_preference", "balanced"),
+            )
+            if m_proxy.shape[:2] != shape:
+                m = cv2.resize(
+                    np.asarray(m_proxy, dtype=np.float32),
+                    (shape[1], shape[0]),
+                    interpolation=cv2.INTER_LINEAR,
+                )
+            else:
+                m = m_proxy
+            rect = (0, 0, shape[1], shape[0])
+            self._images = frames
+            self.source_frames = source_frames
+            self._emit_map(m, rect, ())
+            return
+
+        spec = get_fusion(self._method)
+        if spec.depth is not None and spec.depth.streaming_sources and not has_alpha and self.alignment == 'none':
+            images = list(frames)
+            transparent = None
+        else:
+            snapshots = materialize_frames(frames, should_cancel=lambda: self._cancelled,
+                thread_count=self.registration_settings.get('thread_count', 0),
+                resource_preference=self.registration_settings.get('resource_preference', 'balanced'))
+            if len(snapshots) != len(frames) or not snapshots:
+                raise ValueError('Depth input frames are incomplete')
+            for original, image in zip(frames, snapshots):
+                if (not isinstance(image, np.ndarray) or image.shape != original.shape
+                        or image.dtype != original.dtype or image.shape[:2] != shape):
+                    raise ValueError('Depth input frame shape or bit depth changed')
+            if source_frames:
+                if len(source_frames) != len(snapshots):
+                    raise ValueError('Depth input frame metadata is incomplete')
+                from dataclasses import replace
+                source_frames = tuple(replace(frame, image=image)
+                                      for frame, image in zip(source_frames, snapshots))
+            elif self.alignment != 'none':
+                from core.render_context import SourceFrame
+                source_frames = tuple(SourceFrame(str(len(snapshots) - 1 - i if self.reverse_order else i),
+                                                  '', image, aligned=True)
+                                      for i, image in enumerate(snapshots))
+            for attribute in ('source_indices', 'source_names'):
+                values = getattr(self, attribute, None)
+                if values is not None and len(values) != len(snapshots):
+                    raise ValueError('Depth input frame metadata is incomplete')
+            self._images = snapshots
+            self.source_frames = source_frames
+            from core.transparency import crop_transparent_stack
+            images, transparent = crop_transparent_stack(snapshots, lambda: self._cancelled)
         m = compute_focus_index(
             images, self._method,
             parameters=self.parameters, use_gpu=self._use_gpu,
@@ -800,8 +1000,9 @@ class DepthVisualWorker(QThread):
                             texture = resolve_frame(texture, should_cancel=self.isInterruptionRequested)
                         if texture is None or texture.shape[:2] != (height, width):
                             raise ValueError(trans.t('depth_texture_unavailable'))
-                        if max(texture.shape[:2]) > 4096:
-                            tex_scale = 4096.0 / float(max(texture.shape[:2]))
+                        tex_cap = max(512, int(s['mesh_size']))
+                        if max(texture.shape[:2]) > tex_cap:
+                            tex_scale = float(tex_cap) / float(max(texture.shape[:2]))
                             texture = cv2.resize(
                                 texture,
                                 (max(2, int(round(texture.shape[1] * tex_scale))),

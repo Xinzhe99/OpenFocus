@@ -22,6 +22,9 @@ import cv2
 import numpy as np
 
 from core.render_context import RenderContext, SourceFrame
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 # auto_background(): read the focus direction from the source files.
 _FROM_SOURCES = object()
@@ -117,6 +120,58 @@ def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=F
 TILE = 128  # undo granularity (pixels)
 DEFAULT_MAX_STROKES = 100
 DEFAULT_MAX_BYTES = 512 * 1024 * 1024
+
+
+class _LazyRegionSource:
+    """On-demand region reader for brush compositing without eager full-frame pinning."""
+
+    def __init__(self, lazy_frame, document: "RetouchDocument", index: int):
+        self._frame = lazy_frame
+        self._doc = document
+        self._index = index
+        self._resolved = None
+        self.shape = tuple(lazy_frame.shape)
+        self.dtype = np.dtype(lazy_frame.dtype)
+        self.ndim = len(self.shape)
+
+    def __getitem__(self, key):
+        if self._resolved is not None:
+            return self._resolved[key]
+        from core.frame_storage import frame_region
+        from core.source_frames import (
+            PreparedFrame,
+            ProcessedFrame,
+            RetainedFrame,
+            _try_resolve_region_direct,
+        )
+
+        if (isinstance(self._frame, ProcessedFrame)
+                and not isinstance(self._frame, (PreparedFrame, RetainedFrame))
+                and isinstance(key, tuple) and len(key) == 2
+                and all(isinstance(s, slice) and s.step in (None, 1)
+                        and s.start is not None and s.stop is not None for s in key)):
+            sy, sx = key
+            try:
+                direct = _try_resolve_region_direct(
+                    self._frame,
+                    int(sx.start),
+                    int(sy.start),
+                    int(sx.stop) - int(sx.start),
+                    int(sy.stop) - int(sy.start),
+                    borrow=True,
+                )
+            except Exception:
+                _logger.debug("Retouch direct region read fell back to source_pixels", exc_info=True)
+                direct = None
+            if direct is not None:
+                with frame_region(direct) as region:
+                    return np.array(region, copy=True)
+
+        # Avoid repeating full-frame resolves on every dab when direct region
+        # reads are unsupported (e.g. SourceFrame / RAW / compressed TIFF / PNG).
+        pixels = self._doc.source_pixels(self._index)
+        self._resolved = pixels
+        return pixels[key]
 
 
 def _dtype_max(dtype) -> float:
@@ -1080,18 +1135,28 @@ class RetouchDocument:
 
     def _remember_pixels(self, index, pixels):
         from constants import FRAME_RAM_BUDGET_BYTES
+        from core.frame_storage import is_mapped_frame
+
         prev = self._source_cache.pop(index, None)
-        if prev is not None:
+        if prev is not None and not is_mapped_frame(prev):
             self._source_cache_bytes -= int(prev.nbytes)
         self._source_cache[index] = pixels
-        self._source_cache_bytes += int(pixels.nbytes)
-        while len(self._source_cache) > 1 and self._source_cache_bytes > FRAME_RAM_BUDGET_BYTES:
+        if not is_mapped_frame(pixels):
+            self._source_cache_bytes += int(pixels.nbytes)
+        max_mapped = max(4, min(16, len(self.frames)))
+        while len(self._source_cache) > 1 and (
+            self._source_cache_bytes > FRAME_RAM_BUDGET_BYTES
+            or len(self._source_cache) > max_mapped
+        ):
             _, evicted = self._source_cache.popitem(last=False)
-            self._source_cache_bytes -= int(evicted.nbytes)
+            if not is_mapped_frame(evicted):
+                self._source_cache_bytes -= int(evicted.nbytes)
 
     def source_pixels(self, index: int):
         """Resolve the selected captured frame, retaining recent frames within budget."""
+        from core.frame_storage import is_mapped_frame, store_frame
         from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
+
         image = self.frames[index].image
         if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
             return image
@@ -1103,8 +1168,24 @@ class RetouchDocument:
             from core.image_loader import _has_transparency, UnsupportedTransparency
             if _has_transparency(pixels):
                 raise UnsupportedTransparency("Retouching transparent images is unsupported")
+            if not is_mapped_frame(pixels) and int(pixels.nbytes) >= 4 * 1024 * 1024:
+                pixels = store_frame(pixels)
             self._remember_pixels(index, pixels)
             return pixels
+
+    def _source_reader(self, index: int):
+        """Return cached pixels or an on-demand region reader for brush compositing."""
+        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame
+
+        image = self.frames[index].image
+        if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
+            return image
+        with self._source_lock:
+            cached = self._source_cache.get(index)
+            if cached is not None:
+                self._source_cache.move_to_end(index)
+                return cached
+        return _LazyRegionSource(image, self, index)
 
     @property
     def stroke_active(self) -> bool:
@@ -1786,7 +1867,7 @@ class RetouchDocument:
 
     def _estimate_auto_brightness_gain(self, frame_index: int, x: float, y: float,
                                        offset: Tuple[int, int], diameter: int) -> float:
-        source = self.source_pixels(frame_index)
+        source = self._source_reader(frame_index)
         valid = self.mask_for(frame_index)
         sh, sw = source.shape[:2]
         r = max(4, min(64, int(diameter) // 2))
@@ -1860,7 +1941,7 @@ class RetouchDocument:
         pattern_spec = None
         if locked["tool"] == "source":
             frame = self.frames[locked["frame"]]
-            source = self.source_pixels(locked["frame"])
+            source = self._source_reader(locked["frame"])
             sox, soy = locked.get("source_offset", (0, 0))
             offset = (frame.offset_x + int(sox), frame.offset_y + int(soy))
             valid = self.mask_for(locked["frame"])
