@@ -452,26 +452,14 @@ def _unwrap_source_descriptor(frame: Any) -> Any:
     return current if isinstance(current, SourceFrame) else frame
 
 
-def _is_passthrough_proxy_processor(proc: Any) -> bool:
-    """Return True for sensor/channel wrappers that preserve proxy geometry."""
-    mod = getattr(proc, "__module__", "") or ""
-    if mod in ("utils.sensor_cleanup", "core.fusion_color", "core.multi_focus_fusion"):
-        return True
-    name = getattr(proc, "__name__", "") or ""
-    if name in ("clean", "cleanup_image", "repair", "validate_alpha", "<lambda>"):
-        # Lambdas from cli/workers flat-field or BGRA->BGR conversion.
-        if mod in ("core.cli", "core.workers", "core.registration", "core.watch_folder"):
-            return True
-    func = getattr(proc, "func", None)
-    if func is not None:
-        f_mod = getattr(func, "__module__", "") or ""
-        if f_mod in ("utils.sensor_cleanup", "core.fusion_color"):
-            return True
-    return False
-
-
 def _inspect_processed_frame(frame: Any) -> tuple[Any, list[tuple[str, Any]], list[Any], bool]:
-    """Walk a ProcessedFrame chain (innermost-first stages) and check proxy safety."""
+    """Peel outermost handled geometric/exposure wrappers (innermost-first).
+
+    Any inner non-geometric/non-exposure ``ProcessedFrame`` (for example
+    ``cleanup_sensor_image`` or custom processors) is kept intact on the
+    returned base descriptor so proxy building executes it faithfully instead
+    of dropping it.
+    """
     from functools import partial
     from core.openfocus_alignment import apply_alignment
     from core.registration import PerspectiveWarp
@@ -480,15 +468,21 @@ def _inspect_processed_frame(frame: Any) -> tuple[Any, list[tuple[str, Any]], li
     if not isinstance(frame, ProcessedFrame):
         return frame, [], [], True
 
-    stages: list[tuple[str, Any]] = []
-    exposures: list[Any] = []
-    chain: list[Any] = []
+    outer_chain: list[Any] = []
     cursor: Any = frame
     while isinstance(cursor, ProcessedFrame):
-        chain.append(cursor.processor)
-        cursor = cursor.source
+        proc = cursor.processor
+        if isinstance(proc, (PerspectiveWarp, _ExposureGain)) or (
+            isinstance(proc, partial) and proc.func in (apply_alignment, _crop_pixels)
+        ):
+            outer_chain.append(proc)
+            cursor = cursor.source
+        else:
+            break
 
-    for proc in reversed(chain):
+    stages: list[tuple[str, Any]] = []
+    exposures: list[Any] = []
+    for proc in reversed(outer_chain):
         if isinstance(proc, PerspectiveWarp):
             stages.append(("perspective", proc))
         elif isinstance(proc, partial) and proc.func is apply_alignment:
@@ -497,10 +491,6 @@ def _inspect_processed_frame(frame: Any) -> tuple[Any, list[tuple[str, Any]], li
             stages.append(("crop", dict(proc.keywords)))
         elif isinstance(proc, _ExposureGain):
             exposures.append(proc)
-        elif _is_passthrough_proxy_processor(proc):
-            continue
-        else:
-            return frame, [], [], False
 
     return cursor, stages, exposures, True
 
@@ -523,14 +513,10 @@ def _apply_proxy_exposure(image: np.ndarray, exposure_proc: Any, *, is_linear: b
         gain = _exposure_gain_for_means(mean, target)
     if gain is None or gain == 1.0:
         return image
+    if not isinstance(gain, (int, float)) and not isinstance(gain, tuple):
+        gain = tuple(float(v) for v in gain)
     from utils.image_utils import apply_exposure_gain
 
-    if image.dtype == np.uint16:
-        arr = image.astype(np.float32) * np.float32(gain)
-        if not isinstance(gain, (int, float)):
-            pass
-        np.clip(arr, 0.0, 65535.0, out=arr)
-        return np.rint(arr).astype(np.uint16)
     return apply_exposure_gain(image, gain)
 
 
@@ -550,11 +536,10 @@ def _load_single_proxy(
                                     resolve_frame, scan_source, source_tiff_workers,
                                     without_source_cache_growth)
 
+    if unwrap_processed and isinstance(item, ProcessedFrame):
+        item, _, _, _ = _inspect_processed_frame(item)
     base = _unwrap_source_descriptor(item)
     linear_meta = getattr(base, "linear_metadata", None) if isinstance(base, SourceFrame) else None
-
-    if unwrap_processed and isinstance(item, ProcessedFrame):
-        item = base
 
     def apply_exposures(img: np.ndarray, *, linear_domain: bool) -> np.ndarray:
         out = img
@@ -1750,7 +1735,10 @@ class LivePreviewSession:
                 inspected = [_inspect_processed_frame(item) for item in load_items]
                 if unwrap_processed:
                     exposure_gains = tuple(tuple(exp) for _, _, exp, _ in inspected)
-                elif all(ok and not stg for _, stg, _, ok in inspected):
+                elif (
+                    any(base is not itm for itm, (base, _stg, _exp, _ok) in zip(load_items, inspected))
+                    and all(ok and not stg for _, stg, _, ok in inspected)
+                ):
                     unwrap_processed = True
                     exposure_gains = tuple(tuple(exp) for _, _, exp, _ in inspected)
 

@@ -134,9 +134,26 @@ _ROI_CROP_CACHE_LOCK = Lock()
 _ROI_CROP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 
+def _validate_lazy_source(frame) -> None:
+    from core.source_frames import ProcessedFrame
+
+    cursor = frame
+    while isinstance(cursor, ProcessedFrame):
+        cursor = cursor.source
+    validate = getattr(cursor, "validate_source", None)
+    if callable(validate):
+        validate()
+
+
 def _roi_cache_get(frame, box: tuple[int, int, int, int]) -> np.ndarray | None:
     x0, y0, cw, ch = box
     fid = id(frame)
+    try:
+        _validate_lazy_source(frame)
+    except Exception:
+        with _ROI_CROP_CACHE_LOCK:
+            _ROI_CROP_CACHE.pop(fid, None)
+        raise
     with _ROI_CROP_CACHE_LOCK:
         entry = _ROI_CROP_CACHE.get(fid)
         if entry is None:

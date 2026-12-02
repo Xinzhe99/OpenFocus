@@ -778,9 +778,12 @@ def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg
             print("warning: developed TIFF/PNG color is approximate; profile "
                   "transforms and baseline exposure are not applied", file=sys.stderr)
         import inspect
-        from core.raw_develop import icc_profile_for_output_color, load_raw_develop_settings
+        from core.raw_develop import load_raw_develop_settings
+        from utils.image_utils import srgb_icc_profile
         cfg = develop_settings if develop_settings is not None else load_raw_develop_settings()
-        icc_profile = icc_profile_for_output_color(cfg.output_color)
+        # develop_linear always emits sRGB primaries and transfer curve; embed sRGB ICC
+        # so pixel color space and embedded profile always match.
+        icc_profile = srgb_icc_profile()
         params = inspect.signature(develop_linear).parameters
         dev_kwargs = {}
         if "develop_settings" in params:
@@ -1420,11 +1423,10 @@ def _single_inputs(args, loader):
     candidates = [getattr(args, "dust_map", None),
                   getattr(args, "defect_mask_path", None),
                   getattr(args, "config", None)]
-    skip_companion = bool(getattr(args, "prefer_raw", False) or getattr(args, "native_raw", False))
     for entry in args.input:
         info = os.stat(entry)
         if stat.S_ISDIR(info.st_mode):
-            candidates.extend(_list_folder_images(entry, loader, skip_companion_jpeg=skip_companion))
+            candidates.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
         else:
             candidates.append(entry)
     return candidates, _admitted_input_keys(candidates)
@@ -1442,10 +1444,20 @@ def _first_input_overlap(outputs, keys, identities):
 
 def _output_over_inputs(args, fused_out: str, paths):
     """The first (flag, path) planned output that would overwrite an input."""
-    entries = [entry for entry in (getattr(args, "input", None) or ())
-               if isinstance(entry, str) and os.path.isfile(entry)]
+    from core.image_loader import ImageStackLoader
+    loader = ImageStackLoader()
+    folder_files = []
+    entries = []
+    for entry in (getattr(args, "input", None) or ()):
+        if not isinstance(entry, str):
+            continue
+        if os.path.isdir(entry):
+            folder_files.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
+        elif os.path.isfile(entry):
+            entries.append(entry)
     keys, identities = _input_key_sets([
         *paths,
+        *folder_files,
         getattr(args, "dust_map", None),
         getattr(args, "defect_mask_path", None),
         getattr(args, "config", None),
@@ -1473,9 +1485,10 @@ def _batch_inputs(args, folders, loader):
         else:
             name = os.path.basename(folder.rstrip("/\\")) or "stack"
             folder_args, _override = _folder_run_args(args, folder, name)
+            all_folder = _list_folder_images(folder, loader, skip_companion_jpeg=False)
             skip_companion = bool(getattr(folder_args, "prefer_raw", False) or getattr(folder_args, "native_raw", False))
-            folder_paths[folder] = _list_folder_images(folder, loader, skip_companion_jpeg=skip_companion)
-            candidates.extend(folder_paths[folder])
+            folder_paths[folder] = _filter_companion_jpegs(all_folder) if skip_companion else all_folder
+            candidates.extend(all_folder)
         candidates.append(getattr(folder_args, "dust_map", None))
         candidates.append(getattr(folder_args, "defect_mask_path", None))
         candidates.append(getattr(folder_args, "config", None))
@@ -2575,11 +2588,15 @@ def _run_cli_parsed(args) -> int:
         loader = ImageStackLoader()
         try:
             all_paths = []
+            protect_paths = []
             for entry in args.input:
                 if os.path.isdir(entry):
-                    paths = _list_folder_images(entry, loader, skip_companion_jpeg=True)
+                    unfiltered = _list_folder_images(entry, loader, skip_companion_jpeg=False)
+                    protect_paths.extend(unfiltered)
+                    paths = _filter_companion_jpegs(unfiltered)
                 elif os.path.isfile(entry):
                     paths = [entry]
+                    protect_paths.extend(paths)
                 else:
                     raise FileNotFoundError(f"Input not found: {entry}")
                 all_paths.extend(paths)
@@ -2594,7 +2611,7 @@ def _run_cli_parsed(args) -> int:
             else:
                 destinations.append(args.output)
             for destination in destinations:
-                if destination and any(same_path(destination, path) for path in all_paths):
+                if destination and any(same_path(destination, path) for path in protect_paths):
                     raise ValueError(f"Output would overwrite an input image: {destination}")
         except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)

@@ -67,18 +67,17 @@ def test_raw_develop_linear_preview_cache_avoids_reopen(tmp_path, monkeypatch):
 
 
 def test_raw_develop_apply_refreshes_parent_source_frames(qapp, tmp_path):
-    from core.source_frames import SourceFrame
+    from dataclasses import replace
+
+    from core.source_frames import scan_source
     from dialogs.raw_develop import RawDevelopDialog
 
     dng = tmp_path / "frame.dng"
     write_linear_dng(dng, _linear_pattern(64, 64), _camera_meta())
-    frame = SourceFrame(
-        path=str(dng),
-        page=0,
-        shape=(64, 64, 3),
-        dtype=np.dtype(np.uint16),
-        preview=np.zeros((32, 32, 3), dtype=np.uint8),
-        fingerprint=(1, 1),
+    old_preview = np.zeros((32, 32, 3), dtype=np.uint8)
+    frame = replace(
+        scan_source(str(dng), header_only=True, linear=True)[0],
+        preview=old_preview,
         preview_is_display=True,
         preview_is_available=True,
     )
@@ -104,10 +103,11 @@ def test_raw_develop_apply_refreshes_parent_source_frames(qapp, tmp_path):
         transform_manager=DummyTransformManager(),
     )
 
-    RawDevelopDialog._refresh_parent_source_frames(None, window)
-    assert frame.preview is None
-    assert frame.preview_is_display is False
-    assert frame.preview_is_available is False
+    RawDevelopDialog._refresh_parent_source_frames(None, window, RawDevelopSettings(exposure_ev=1.5))
+    assert frame.preview is not None
+    assert frame.preview is not old_preview
+    assert frame.preview_is_display is True
+    assert frame.preview_is_available is True
     assert window.source_revision == 4
     assert window._bounded_source_previews == {}
     assert len(reloaded) == 1
@@ -476,6 +476,11 @@ def test_cli_raw_flags_and_companion_jpeg_filtering(tmp_path):
     Image.new("RGB", (64, 64)).save(native_folder / "A.JPG")
     Image.new("RGB", (64, 64)).save(native_folder / "B.jpeg")
 
+    # Overwriting a companion JPEG suppressed by --prefer-raw must still be blocked.
+    assert run_cli(["--input", str(folder), "--output", str(jpg1), "--prefer-raw"]) == 2
+
+    from utils.image_utils import srgb_icc_profile
+
     out_tif = tmp_path / "native_adobe.tif"
     rc = run_cli([
         "--native-raw",
@@ -488,7 +493,7 @@ def test_cli_raw_flags_and_companion_jpeg_filtering(tmp_path):
     ])
     assert rc == 0
     with tifffile.TiffFile(out_tif) as tif:
-        assert tif.pages[0].tags[34675].value == icc_profile_for_output_color("adobe")
+        assert tif.pages[0].tags[34675].value == srgb_icc_profile()
     assert load_raw_develop_settings().exposure_ev == 0.0
 
     assert run_cli([
@@ -566,3 +571,314 @@ def test_linear_dng_annotated_falls_back_when_scale_lacks_px_um(monkeypatch):
     )
     assert burned == [(32, 32, 3)]
     assert not np.array_equal(res[2, 2], linear[2, 2])
+
+
+def test_raw_develop_linear_dng_tags_active_area_and_highlight_clip(tmp_path):
+    from core.raw_develop import _render_from_linear_entry, _try_extract_linear_dng_preview_entry
+
+    clear_raw_develop_preview_cache()
+    h, w = 96, 128
+    raw_img = np.full((h, w, 3), 2400, dtype=np.uint16)
+    # Place distinct non-zero values inside ActiveArea [8:88, 12:120], BlackLevel=1000.
+    raw_img[8:88, 12:120] = np.array([1500, 3500, 5500], dtype=np.uint16)
+    dng_path = tmp_path / "tagged_linear.dng"
+    tags = [
+        (50706, 1, 4, (1, 4, 0, 0)),
+        (50714, 5, 3, (1000, 1, 1000, 1, 1000, 1)),   # Rational BlackLevel
+        (50717, 4, 1, 4095),                          # Scalar WhiteLevel
+        (50721, 10, 9, (1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1)),
+        (50728, 5, 3, (1, 2, 1, 1, 2, 3)),
+        (50829, 4, 4, (8, 12, 88, 120)),              # ActiveArea
+        (50719, 5, 2, (4, 1, 4, 1)),                  # DefaultCropOrigin
+        (50720, 5, 2, (100, 1, 72, 1)),               # DefaultCropSize (width=100, height=72)
+    ]
+    with tifffile.TiffWriter(dng_path) as tw:
+        tw.write(
+            raw_img,
+            photometric=34892,
+            subfiletype=0,
+            extratags=tags,
+        )
+
+    entry = _try_extract_linear_dng_preview_entry(str(dng_path), max_edge=64)
+    assert entry is not None
+    # Active crop height=72, width=100 -> scaled to max_edge=64 -> (46, 64, 3).
+    assert entry.linear_rgb.shape == (46, 64, 3)
+    # Channel 0 after subtracting BlackLevel 1000 from 1500 over (4095-1000)=3095.
+    assert float(entry.linear_rgb[0, 0, 0]) == pytest.approx(500.0 / 3095.0, abs=1e-3)
+
+    # Highlight clipping must clamp camera channels at [0, 1] before color matrix.
+    clip_img = _render_from_linear_entry(
+        entry, RawDevelopSettings(exposure_ev=2.5, highlight_mode="clip")
+    )
+    unclip_img = _render_from_linear_entry(
+        entry, RawDevelopSettings(exposure_ev=2.5, highlight_mode="unclip")
+    )
+    assert clip_img.shape == unclip_img.shape
+    assert np.all(clip_img <= 255)
+
+    # Non-unity DefaultScale must safely fall back to full rawpy decode (None).
+    scaled_path = tmp_path / "non_unit_scale.dng"
+    tags_scaled = tags + [(50718, 5, 2, (2, 1, 1, 1))]
+    with tifffile.TiffWriter(scaled_path) as tw:
+        tw.write(
+            raw_img,
+            photometric=34892,
+            subfiletype=0,
+            extratags=tags_scaled,
+        )
+    assert _try_extract_linear_dng_preview_entry(str(scaled_path), max_edge=64) is None
+
+
+def test_compare_roi_cache_validates_lazy_source_on_stale_file(qapp, tmp_path):
+    from core.compare_worker import PreviewWorker, _ROI_CROP_CACHE
+    from core.source_frames import scan_source
+
+    _ROI_CROP_CACHE.clear()
+    meta = _camera_meta()
+    dng1 = tmp_path / "c1.dng"
+    dng2 = tmp_path / "c2.dng"
+    write_linear_dng(dng1, _linear_pattern(256, 320, 0), meta)
+    write_linear_dng(dng2, _linear_pattern(256, 320, 300), meta)
+    stack = [
+        scan_source(str(dng1), header_only=True, linear=True)[0],
+        scan_source(str(dng2), header_only=True, linear=True)[0],
+    ]
+    worker = PreviewWorker(
+        images=stack,
+        methods=("openfocus_a", "dct"),
+        per_method={"openfocus_a": {"radius": 3}, "dct": {}},
+        shared={"thread_count": 1, "use_gpu": False, "alignment": "none"},
+        region=(16, 16, 80, 80),
+        roi_only=True,
+    )
+    assert worker._fuse("openfocus_a") is not None
+    assert len(_ROI_CROP_CACHE) == 2
+
+    dng1.unlink()
+    with pytest.raises(OSError):
+        worker._fuse("dct")
+    assert id(stack[0]) not in _ROI_CROP_CACHE
+    assert len(_ROI_CROP_CACHE) == 1
+
+
+def test_retouch_display_proxy_keeps_full_valid_mask_and_clears_on_release(qapp):
+    from core.render_context import SourceFrame as CtxSourceFrame
+    from dialogs.retouch import _SourceWorker, _release_dialog_buffers
+
+    src0 = np.full((128, 128, 3), 120, dtype=np.uint8)
+    src0[:10, :] = 0
+    ctx_frame = CtxSourceFrame("f0", "", src0, aligned=True)
+
+    proxy_worker = _SourceWorker(ctx_frame, 0, 1, None, None, display_edge=32, proxy_only=True)
+    proxy_worker.run()
+    assert proxy_worker.valid is None
+    assert proxy_worker.display_valid is not None
+    assert max(proxy_worker.display_valid.shape[:2]) == 32
+
+    full_worker = _SourceWorker(ctx_frame, 0, 2, None, None, display_edge=32, proxy_only=False)
+    full_worker.run()
+    assert full_worker.pixels.shape == (128, 128, 3)
+    assert full_worker.valid is not None and full_worker.valid.shape == (128, 128)
+    assert full_worker.display_valid is not None and max(full_worker.display_valid.shape[:2]) == 32
+
+    stub = SimpleNamespace(
+        _closing=False,
+        _source_worker=None,
+        doc=None,
+        record=None,
+        _display_proxy_cache={0: (src0, None)},
+        _display_proxy_cache_bytes=src0.nbytes,
+    )
+    _release_dialog_buffers(lambda: stub)
+    assert stub._display_proxy_cache == {}
+    assert stub._display_proxy_cache_bytes == 0
+
+
+def test_depth_worker_proxy_ignores_embedded_thumb_and_builds_alignment_mask(qapp, tmp_path):
+    from core.source_frames import scan_source
+    from dialogs.depthmap import DepthWorker
+    from utils.linear_dng import _write_linear_dng_atomic
+
+    meta = _camera_meta()
+    pixels = np.broadcast_to(np.array([[[2500, 4900, 8100]]], np.uint16), (96, 1600, 3))
+    thumb_flat = np.full((48, 800, 3), 96, np.uint8)
+    y, x = np.indices(thumb_flat.shape[:2])
+    thumb_checker = np.where(((x // 3 + y // 3) % 2) == 0, 15, 230)[..., None]
+    thumb_checker = np.broadcast_to(thumb_checker, thumb_flat.shape).astype(np.uint8)
+
+    p1 = tmp_path / "a.dng"
+    p2 = tmp_path / "b.dng"
+    _write_linear_dng_atomic(p1, pixels, meta, display_preview=thumb_flat)
+    _write_linear_dng_atomic(p2, pixels, meta, display_preview=thumb_checker)
+
+    frames = [scan_source(str(p), linear=True, header_only=True)[0] for p in (p1, p2)]
+    worker = DepthWorker(frames, "dct", use_gpu=False)
+    worker.registration_settings = {"thread_count": 1}
+    outputs = []
+    worker.ok.connect(outputs.append)
+    worker.run()
+    assert len(outputs) == 1
+    assert int(np.count_nonzero(outputs[0] > 0.5)) == 0
+
+    t1 = tmp_path / "t1.dng"
+    t2 = tmp_path / "t2.dng"
+    _write_linear_dng_atomic(t1, _linear_pattern(96, 1600, 0), meta)
+    _write_linear_dng_atomic(t2, np.roll(_linear_pattern(96, 1600, 150), 12, axis=1), meta)
+    tex_frames = [scan_source(str(p), linear=True, header_only=True)[0] for p in (t1, t2)]
+    worker_ecc = DepthWorker(tex_frames, "dct", use_gpu=False)
+    worker_ecc.alignment = "ecc"
+    worker_ecc.registration_settings = {
+        "thread_count": 1,
+        "registration_parameters": {"auto_crop": False},
+    }
+    ecc_out = []
+    worker_ecc.ok.connect(ecc_out.append)
+    worker_ecc.run()
+    assert len(ecc_out) == 1
+    assert worker_ecc.valid_mask is not None
+    assert worker_ecc.valid_mask.shape == (96, 1600)
+
+
+def test_linear_dng_annotated_multiband_labels_and_scalebar_kwarg(monkeypatch):
+    from controllers import output_manager as om
+    from controllers.label_manager import LabelManager
+    from utils import linear_dng as ldng
+    from utils.label_model import Label
+    from utils.linear_dng import _RGB_TO_XYZ
+
+    linear = np.full((512, 640, 3), 16000, dtype=np.uint16)
+    mat = np.linalg.inv(_RGB_TO_XYZ)
+    meta = LinearDNGMetadata(tuple(map(tuple, mat)), (1.0, 1.0, 1.0), "QA", "QA Camera")
+    record = om.OutputRecord.create(linear, "multiband.dng", kind="fusion")
+    record.linear_dng_metadata = meta
+
+    labels = LabelManager(SimpleNamespace())
+    for text, y in (("Top label", 90), ("Bottom label", 410)):
+        label = Label.from_dict({
+            "target": "output",
+            "output_id": record.output_id,
+            "format": text,
+            "text": text,
+            "x_location": 40,
+            "y_location": y,
+            "font_size": 22,
+            "transparent_bg": True,
+        })
+        labels.labels.add(label)
+    state = {
+        "labels": [label.to_dict() for label in labels.labels],
+        "scale": {"px_um": 2.0, "position": "bottom-right", "color": "white"},
+        "watermark": None,
+    }
+
+    develop_calls = []
+    orig_dev = ldng.develop_linear
+
+    def spy_dev(arr, m, **kwargs):
+        develop_calls.append(arr.shape[:2])
+        return orig_dev(arr, m, **kwargs)
+
+    monkeypatch.setattr("utils.linear_dng.develop_linear", spy_dev)
+    res = om._linear_dng_annotated_image(record, labels, state)
+    assert develop_calls and all(h < 512 for h, _w in develop_calls)
+    changed = np.any(res != linear, axis=2)
+    assert changed[:150].any() and changed[350:].any()
+
+
+def test_live_preview_preserves_cleanup_and_handles_four_channel_exposure(tmp_path):
+    from PIL import Image
+
+    from core.live_preview import (
+        LivePreviewRequest,
+        LivePreviewSession,
+        _apply_proxy_exposure,
+        _inspect_processed_frame,
+        extract_cached_transforms,
+    )
+    from core.registration import PerspectiveWarp
+    from core.source_frames import _ExposureGain, process_frame, scan_source
+
+    p1 = tmp_path / "c1.png"
+    p2 = tmp_path / "c2.png"
+
+    arr = np.full((64, 64, 3), 200, dtype=np.uint8)
+    Image.fromarray(arr).save(p1)
+    Image.fromarray(arr).save(p2)
+    f1 = scan_source(str(p1), header_only=True)[0]
+    f2 = scan_source(str(p2), header_only=True)[0]
+
+    calls = [0]
+
+    def custom_cleanup(img):
+        calls[0] += 1
+        out = img.copy()
+        out[:, :] = (10, 220, 30)
+        return out
+
+    c1 = process_frame(f1, custom_cleanup)
+    c2 = process_frame(f2, custom_cleanup)
+    warp2 = PerspectiveWarp(
+        matrix=tuple(np.eye(3, dtype=np.float64).ravel()),
+        matrix_dtype="float64",
+        dsize=(64, 64),
+        source=c2,
+    )
+    w2 = process_frame(c2, warp2)
+
+    base2, stages2, _exp2, ok2 = _inspect_processed_frame(w2)
+    assert ok2 is True
+    assert base2 is c2
+    assert len(stages2) == 1 and stages2[0][0] == "perspective"
+    assert extract_cached_transforms([c1, w2]) is not None
+
+    session = LivePreviewSession([c1, c2], size=64, align_method="none")
+    rendered = session.render(LivePreviewRequest(method="openfocus_a"))
+    assert rendered.image_bgr.size > 0
+    assert calls[0] >= 2
+
+    # 4-channel tuple gain must preserve alpha across uint8 and uint16.
+    for dtype, val in ((np.uint8, 100), (np.uint16, 10000)):
+        rgba = np.full((16, 16, 4), val, dtype=dtype)
+        rgba[:, :, 3] = 77 if dtype == np.uint8 else 12345
+        proc = _ExposureGain((1.5, 1.0, 0.5), None, None)
+        scaled = _apply_proxy_exposure(rgba, proc, is_linear=False)
+        assert np.all(scaled[:, :, 3] == rgba[:, :, 3])
+        assert int(scaled[0, 0, 0]) > int(rgba[0, 0, 0])
+        assert int(scaled[0, 0, 2]) < int(rgba[0, 0, 2])
+
+
+def test_batch_converter_non_cfa_dng_estimate_and_streamed_float_tiff_dtypes(tmp_path, monkeypatch):
+    from core import batch_converter as converter
+    from utils.image_utils import imwrite_float32_tiff
+
+    class NonCfaRaw:
+        sizes = SimpleNamespace(raw_width=4000, raw_height=3000)
+        raw_type = converter.image_loader.rawpy.RawType.Stack
+        num_colors = 3
+        color_desc = b"RGB"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def open_file(self, _p):
+            pass
+
+    monkeypatch.setattr(converter.image_loader.rawpy, "RawPy", NonCfaRaw)
+    fake_dng = tmp_path / "non_cfa.dng"
+    fake_dng.write_bytes(b"DNGDATA")
+    ram, disk = converter.estimate_job(str(fake_dng), ext=".jpg")
+    assert ram >= 4000 * 3000 * 20
+    assert disk >= 4000 * 3000 * 6
+
+    for dtype in (np.float16, np.float64):
+        src = np.linspace(0.0, 1.0, 64 * 48 * 3, dtype=dtype).reshape(64, 48, 3)
+        out = tmp_path / f"stream_{dtype.__name__}.tif"
+        assert imwrite_float32_tiff(str(out), src)
+        with tifffile.TiffFile(out) as tif:
+            loaded = tif.asarray()
+        assert loaded.dtype == np.float32
+        np.testing.assert_allclose(loaded, src.astype(np.float32)[..., ::-1], atol=1e-3)

@@ -185,15 +185,23 @@ def _merge_row_bands(bands, height: int) -> list[tuple[int, int]]:
     return merged
 
 
-def _annotation_row_bands(image_shape, record, labels, state) -> Optional[list[tuple[int, int]]]:
-    """Return merged dirty row bands for DNG annotations, or None for full-frame fallback."""
+def _accepts_kwarg(fn, name: str) -> bool:
+    import inspect
+
+    params = inspect.signature(fn).parameters.values()
+    return any(p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _annotation_row_bands(image_shape, record, labels, state):
+    """Return (merged_bands, label_entries) for DNG annotations, or (None, ()) for full-frame fallback."""
     height, width = int(image_shape[0]), int(image_shape[1])
     bands: list[tuple[int, int]] = []
+    label_entries: list[tuple[int, int, object]] = []
     shape_view = np.broadcast_to(np.zeros((1, 1, 3), dtype=np.uint8), (height, width, 3))
 
     if state.get('labels'):
-        if not (hasattr(labels, 'applicable_labels') and hasattr(labels, '_draw_for')):
-            return None
+        if not (hasattr(labels, 'applicable_labels') and hasattr(labels, '_draw_for') and hasattr(labels, '_exif_meta_for')):
+            return None, ()
         from utils.validators import LabelAdder
         applicable = labels.applicable_labels('output', 0, output_id=record.output_id)
         if applicable:
@@ -213,16 +221,18 @@ def _annotation_row_bands(image_shape, record, labels, state) -> Optional[list[t
                     dx, dy, tw, th = adder.last_bounds
                     font_size = max(1, int(round(float(adder.config.font_size))))
                     pad = 0 if adder.config.transparent_bg else max(3, font_size // 10)
-                    bands.append((dy - pad - 2, dy + th + pad + 2))
+                    by0 = max(0, int(dy - pad - 2))
+                    by1 = min(height, int(dy + th + pad + 2))
+                    bands.append((by0, by1))
+                    label_entries.append((by0, by1, label))
 
     if state.get('scale'):
-        import inspect
-        if 'canvas_size' not in inspect.signature(scalebar.burn).parameters:
-            return None
+        if not _accepts_kwarg(scalebar.burn, 'canvas_size'):
+            return None, ()
         cfg = state['scale']
         px_um = cfg.get('px_um')
         if not (px_um and np.isfinite(px_um) and px_um > 0):
-            return None
+            return None, ()
         info = {}
         layout = scalebar._scale_bar_layout(
             shape_view,
@@ -240,7 +250,7 @@ def _annotation_row_bands(image_shape, record, labels, state) -> Optional[list[t
         if layout is None:
             if info.get('too_small'):
                 raise ValueError(trans.t('scalebar_too_small'))
-            return None
+            return None, ()
         (_font, _label, _fsize, _left, _top, text_h, stroke_w, stroke, margin,
          _thick, _bar_px, _bx1, _bx2, bar_y1, bar_y2, _tx, text_y) = layout
         sy0 = min(bar_y1 - margin, bar_y1 - stroke, text_y - stroke_w - 4) - 4
@@ -248,11 +258,10 @@ def _annotation_row_bands(image_shape, record, labels, state) -> Optional[list[t
         bands.append((sy0, sy1))
 
     if state.get('watermark'):
-        import inspect
         import math
         from utils import watermark
-        if 'canvas_size' not in inspect.signature(watermark.burn).parameters:
-            return None
+        if not _accepts_kwarg(watermark.burn, 'canvas_size'):
+            return None, ()
         wm_cfg = watermark._resolve_config_with_macros(state['watermark'], None, None)
         base = watermark.plan(wm_cfg, width, height)
         stroke = max(1, int(round(base.font_px * 0.035)))
@@ -269,7 +278,7 @@ def _annotation_row_bands(image_shape, record, labels, state) -> Optional[list[t
             if top < height and top + stamp_h > 0:
                 bands.append((top - 2, top + stamp_h + 2))
 
-    return _merge_row_bands(bands, height)
+    return _merge_row_bands(bands, height), label_entries
 
 
 def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
@@ -293,7 +302,7 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
     check_cancel()
 
     height, width = image.shape[:2]
-    bands = _annotation_row_bands(image.shape, record, labels, state)
+    bands, label_entries = _annotation_row_bands(image.shape, record, labels, state)
     matrix = np.asarray(metadata.color_matrix, dtype=np.float64) @ _RGB_TO_XYZ
     matrix /= matrix.sum(axis=1)[:, None]
     wb = 1.0 / np.asarray(metadata.as_shot_neutral, dtype=np.float64)
@@ -323,18 +332,28 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
         max_band_rows = max(y1 - y0 for y0, y1 in bands)
         require_memory(image.nbytes * 2 + max_band_rows * width * 80)
         result = image.copy()
+        exif_meta = None
         for y0, y1 in bands:
             check_cancel()
             original = _develop_linear_fast(image[y0:y1], metadata, should_cancel=check_cancel)
             check_cancel()
             painted = original
-            if state.get('labels'):
-                painted, err = labels._draw_for(
-                    painted, 'output', 0, output_id=record.output_id,
-                    source_rect=(0, y0, width, y1 - y0),
-                )
-                if err:
-                    raise ValueError(trans.t('msg_label_draw_failed_title') + ": " + err)
+            if state.get('labels') and label_entries:
+                from copy import copy as _copy_cfg
+                from core.exif_macros import has_exif_macros
+                from utils.validators import LabelAdder
+
+                band_labels = [lbl for by0, by1, lbl in label_entries if by1 > y0 and by0 < y1]
+                for lbl in band_labels:
+                    adder = LabelAdder()
+                    adder.config = _copy_cfg(lbl.config)
+                    adder.config.y_location -= y0
+                    if exif_meta is None and (has_exif_macros(adder.config.format) or has_exif_macros(adder.config.text)):
+                        exif_meta = labels._exif_meta_for('output', 0, record.output_id)
+                    adder.exif_meta = exif_meta
+                    painted = adder.add_label_to_image(painted, 0)
+                    if adder.last_error:
+                        raise ValueError(trans.t('msg_label_draw_failed_title') + ": " + adder.last_error)
             if state.get('scale'):
                 painted = scalebar.burn(
                     painted, state['scale'], strict=True,

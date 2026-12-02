@@ -171,6 +171,13 @@ def estimate_job(path, page=0, ext=None):
             width, height = raw.sizes.raw_width, raw.sizes.raw_height
             if width <= 0 or height <= 0:
                 raise ValueError('Invalid image dimensions.')
+            is_cfa = Path(path).suffix.lower() != '.x3f'
+            if type(raw).__module__ != 'rawpy._rawpy':
+                rt = getattr(raw, 'raw_type', None)
+                if rt is not None and rt != image_loader.rawpy.RawType.Flat:
+                    is_cfa = False
+            elif not getattr(raw, 'color_desc', b'') or int(getattr(raw, 'num_colors', 3) or 3) not in (1, 3, 4):
+                is_cfa = False
         compressed = os.path.getsize(path)
         if ext == '.dng':
             try:
@@ -182,17 +189,15 @@ def estimate_job(path, page=0, ext=None):
                 # Original DNGs are copied in 1 MiB chunks. Sensor dimensions
                 # must not reserve demosaic buffers for that validated copy.
                 return 64 * 1024**2, compressed + 1024**2
-            # Converting any sensor RAW (Bayer or X-Trans) to CFA DNG keeps one
-            # uint16 sensor plane rather than expanding a full RGB demosaic buffer.
             pixels = width * height
-            # One uint16 sensor plus a second plane's worth of LibRaw
-            # workspace, the encoded input, and bounded preview/metadata.
-            # The uncompressed TIFF writer holds one 128-row strip.
-            strip = width * min(height, 128) * 2
-            ram = pixels * 4 + compressed + strip + 96 * 1024**2
-            # The staged output is renamed on the destination filesystem:
-            # one CFA plane plus the 768px RGB preview and TIFF headers.
-            return ram, pixels * 2 + 4 * 1024**2
+            if is_cfa:
+                # Converting CFA RAW (Bayer or X-Trans) to CFA DNG keeps one
+                # uint16 sensor plane rather than expanding a full RGB demosaic buffer.
+                strip = width * min(height, 128) * 2
+                ram = pixels * 4 + compressed + strip + 96 * 1024**2
+                return ram, pixels * 2 + 4 * 1024**2
+            # Non-CFA RAWs convert to 3-channel uncompressed uint16 LinearRaw DNG (6 bytes/px).
+            return pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2
     elif Path(path).suffix.lower() in ('.tif', '.tiff'):
         with tifffile.TiffFile(path) as tif:
             _, entry = next(islice(image_loader.tiff_source_pages(tif), page, None))

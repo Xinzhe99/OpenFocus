@@ -799,6 +799,38 @@ def _read_dng_rationals(tag_value: Any, count: int, signed: bool = False) -> Opt
     return out
 
 
+def _read_dng_tag_floats(tag, *, signed: bool = False) -> Optional[np.ndarray]:
+    if tag is None:
+        return None
+    dtype_name = str(getattr(getattr(tag, "dtype", None), "name", "") or "").upper()
+    arr = np.asarray(tag.value, dtype=np.float64).reshape(-1)
+    if arr.size == 0:
+        return None
+    if "RATIONAL" in dtype_name:
+        if arr.size % 2 != 0:
+            return None
+        num = arr[::2]
+        den = arr[1::2]
+        if np.any(den <= 0):
+            return None
+        out = num / den
+    else:
+        count = int(getattr(tag, "count", arr.size) or arr.size)
+        if arr.size == count * 2 and count > 0:
+            num = arr[::2]
+            den = arr[1::2]
+            if np.any(den <= 0):
+                return None
+            out = num / den
+        else:
+            out = arr
+    if not np.isfinite(out).all():
+        return None
+    if not signed and np.any(out < 0):
+        return None
+    return out
+
+
 def _try_extract_linear_dng_preview_entry(
     path: str,
     max_edge: int,
@@ -823,8 +855,8 @@ def _try_extract_linear_dng_preview_entry(
             root = tif.pages[0]
             tags = root.tags
             pages = [root] + (list(root.pages) if root.pages else [])
-            # Skip complex profile tags (HueSatMap/LookTable/opcodes) so LibRaw handles them.
-            complex_tags = (50934, 50937, 50938, 50939, 50981, 50982, 51008, 51009, 51022)
+            # Skip complex profile tags (LinearizationTable/HueSatMap/LookTable/opcodes).
+            complex_tags = (50712, 50934, 50937, 50938, 50939, 50981, 50982, 51008, 51009, 51022)
             if any(code in directory.tags for directory in pages for code in complex_tags):
                 return None
             raw_pages = [
@@ -836,6 +868,18 @@ def _try_extract_linear_dng_preview_entry(
             raw_page = raw_pages[0]
             if raw_page.dtype != np.uint16 or raw_page.ndim != 3:
                 return None
+
+            scale_tag = raw_page.tags.get(50718) or tags.get(50718)
+            if scale_tag is not None:
+                dscale = _read_dng_tag_floats(scale_tag, signed=False)
+                if dscale is None or dscale.size < 2 or not np.allclose(dscale[:2], (1.0, 1.0), atol=1e-4):
+                    return None
+
+            repeat_tag = raw_page.tags.get(50713) or tags.get(50713)
+            if repeat_tag is not None:
+                rdim = tuple(int(v) for v in np.asarray(repeat_tag.value).reshape(-1))
+                if rdim != (1, 1):
+                    return None
 
             illuminant1 = tags.get(50778)
             illuminant2 = tags.get(50779)
@@ -859,44 +903,98 @@ def _try_extract_linear_dng_preview_entry(
             if neutral is None or np.any(neutral <= 0):
                 return None
             camera_wb = 1.0 / neutral
-            camera_wb /= camera_wb[1]
+            camera_wb /= camera_wb.min()
 
-            black = 0.0
+            black = np.zeros(3, dtype=np.float32)
             black_tag = raw_page.tags.get(50714) or tags.get(50714)
             if black_tag is not None:
-                b_vals = np.asarray(black_tag.value, dtype=np.float64).reshape(-1)
-                if b_vals.size > 0 and np.isfinite(b_vals).all():
-                    black = float(b_vals.min())
-            white = 65535.0
+                b_vals = _read_dng_tag_floats(black_tag, signed=True)
+                if b_vals is None:
+                    return None
+                if b_vals.size == 1:
+                    black[:] = float(b_vals[0])
+                elif b_vals.size >= 3:
+                    black[:] = b_vals[:3].astype(np.float32)
+                else:
+                    return None
+
+            white = np.full(3, 65535.0, dtype=np.float32)
             white_tag = raw_page.tags.get(50717) or tags.get(50717)
             if white_tag is not None:
-                w_vals = np.asarray(white_tag.value, dtype=np.float64).reshape(-1)
-                if w_vals.size > 0 and np.isfinite(w_vals[0]) and w_vals[0] > black:
-                    white = float(w_vals[0])
-            scale = 1.0 / max(1.0, white - black)
+                w_vals = _read_dng_tag_floats(white_tag, signed=False)
+                if w_vals is None:
+                    return None
+                if w_vals.size == 1:
+                    white[:] = float(w_vals[0])
+                elif w_vals.size >= 3:
+                    white[:] = w_vals[:3].astype(np.float32)
+                else:
+                    return None
+            span = white - black
+            if np.any(span <= 0.0):
+                return None
+            inv_span = (1.0 / span).astype(np.float32)
 
             orientation_tag = raw_page.tags.get("Orientation") or tags.get("Orientation")
             orientation = int(orientation_tag.value) if orientation_tag is not None else 1
 
             h, w = int(raw_page.shape[0]), int(raw_page.shape[1])
-            step = max(1, max(h, w) // (max_edge * 2))
+            y0, x0, y1, x1 = 0, 0, h, w
+            area_tag = raw_page.tags.get(50829) or tags.get(50829)
+            if area_tag is not None:
+                aa = [int(v) for v in np.asarray(area_tag.value).reshape(-1)]
+                if len(aa) != 4:
+                    return None
+                top, left, bottom, right = aa
+                if not (0 <= top < bottom <= h and 0 <= left < right <= w):
+                    return None
+                y0, x0, y1, x1 = top, left, bottom, right
+
+            origin_tag = raw_page.tags.get(50719) or tags.get(50719)
+            size_tag = raw_page.tags.get(50720) or tags.get(50720)
+            if origin_tag is not None or size_tag is not None:
+                ox = oy = 0
+                if origin_tag is not None:
+                    ov = _read_dng_tag_floats(origin_tag, signed=False)
+                    if ov is None or ov.size < 2:
+                        return None
+                    ox, oy = int(round(float(ov[0]))), int(round(float(ov[1])))
+                cw, ch = (x1 - x0) - ox, (y1 - y0) - oy
+                if size_tag is not None:
+                    sv = _read_dng_tag_floats(size_tag, signed=False)
+                    if sv is None or sv.size < 2:
+                        return None
+                    cw, ch = int(round(float(sv[0]))), int(round(float(sv[1])))
+                nx0, ny0 = x0 + ox, y0 + oy
+                nx1, ny1 = nx0 + cw, ny0 + ch
+                if not (x0 <= nx0 < nx1 <= x1 and y0 <= ny0 < ny1 <= y1):
+                    return None
+                x0, y0, x1, y1 = nx0, ny0, nx1, ny1
+
+            ch, cw = y1 - y0, x1 - x0
             if raw_page.is_memmappable:
                 mapped = raw_page.asarray(out="memmap")
-                sampled = np.ascontiguousarray(mapped[::step, ::step])
-                del mapped
+                view = mapped[y0:y1, x0:x1]
+                # Downscale in contiguous chunks if cropped or huge to preserve INTER_AREA accuracy cleanly.
+                if (x0, y0, x1, y1) != (0, 0, w, h) or max(ch, cw) <= max_edge:
+                    sampled = np.ascontiguousarray(view)
+                else:
+                    sampled = _resize_rgb_to_max_edge(view, max_edge)
+                del view, mapped
             else:
                 full = raw_page.asarray(maxworkers=4)
-                sampled = np.ascontiguousarray(full[::step, ::step])
+                sampled = np.ascontiguousarray(full[y0:y1, x0:x1])
                 del full
     except Exception:
         return None
 
     sampled = _apply_exif_orientation(sampled, orientation)
     sampled = _resize_rgb_to_max_edge(sampled, max_edge)
-    if black != 0.0:
-        linear_rgb = np.maximum(sampled.astype(np.float32) - np.float32(black), 0.0) * np.float32(scale)
-    else:
-        linear_rgb = sampled.astype(np.float32) * np.float32(scale)
+    linear_rgb = sampled.astype(np.float32)
+    if np.any(black != 0.0):
+        linear_rgb -= black[None, None, :]
+        np.maximum(linear_rgb, 0.0, out=linear_rgb)
+    linear_rgb *= inv_span[None, None, :]
     linear_rgb = np.ascontiguousarray(linear_rgb, dtype=np.float32)
     return _LinearPreviewEntry(
         linear_rgb=linear_rgb,
@@ -998,8 +1096,11 @@ def _render_from_linear_entry(entry: _LinearPreviewEntry, cfg: RawDevelopSetting
         cam_to_out = np.eye(3, dtype=np.float64)
 
     gain = float(2.0 ** cfg.exposure_ev) if abs(cfg.exposure_ev) > 1e-6 else 1.0
-    fused = (cam_to_out * (wb * gain)[None, :]).astype(np.float32)
-    out = cv2.transform(entry.linear_rgb, fused)
+    cam_scale = (wb * gain).astype(np.float32)
+    cam = entry.linear_rgb * cam_scale[None, None, :]
+    if cfg.highlight_mode == "clip":
+        np.clip(cam, 0.0, 1.0, out=cam)
+    out = cv2.transform(cam, cam_to_out.astype(np.float32))
     np.maximum(out, 0.0, out=out)
 
     if cfg.auto_bright and out.size:

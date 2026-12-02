@@ -837,13 +837,16 @@ def _image_write_rows(image, *, scratch_factor=3, codec_scratch=0,
                       out_dtype=None):
     """Admit conversion/codec scratch independently of the complete image size."""
     from core.resource_policy import require_memory
+    effective_dtype = np.dtype(out_dtype) if out_dtype is not None else np.dtype(image.dtype)
+    float_out_ok = (allow_float_gray and (
+        image.dtype == np.float32
+        or (effective_dtype == np.float32 and np.issubdtype(image.dtype, np.floating))
+    ))
     if (image.ndim not in (2, 3)
             or image.ndim == 3 and image.shape[2] not in (3, 4)
-            or (image.dtype not in (np.uint8, np.uint16)
-                and not (allow_float_gray and image.dtype == np.float32))
+            or (image.dtype not in (np.uint8, np.uint16) and not float_out_ok)
             or min(image.shape[:2]) < 1):
         raise ValueError('Unsupported pixel layout or sample type for bounded export')
-    effective_dtype = np.dtype(out_dtype) if out_dtype is not None else np.dtype(image.dtype)
     samples = image.shape[2] if image.ndim == 3 else 1
     row_bytes = image.shape[1] * samples * effective_dtype.itemsize
     rows = _write_row_count(image.shape, effective_dtype)
@@ -1082,14 +1085,14 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
         for start in range(0, image.shape[0], rows):
             _check_write_cancelled(should_cancel)
             with frame_region(image, np.s_[start:start + rows]) as strip:
+                if float32_output and strip.dtype != np.float32:
+                    strip = to_normalized_float32(strip)
                 if samples > 1:
                     if samples == 3 and not strip.flags.c_contiguous and strip[..., ::-1].flags.c_contiguous:
                         strip = strip[..., ::-1]
                     else:
                         code = cv2.COLOR_BGRA2RGBA if samples == 4 else cv2.COLOR_BGR2RGB
                         strip = cv2.cvtColor(strip, code)
-                if float32_output and strip.dtype != np.float32:
-                    strip = to_normalized_float32(strip)
                 strip = np.ascontiguousarray(strip, dtype=strip.dtype.newbyteorder('<'))
                 # A contiguous grayscale or reversed RGB strip can still borrow
                 # the mmap owned by frame_region. Write and release it in the lease.

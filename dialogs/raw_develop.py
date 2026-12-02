@@ -6,6 +6,7 @@ Converter CLI path with non-blocking latest-wins preview rendering.
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Optional, Sequence
@@ -55,6 +56,8 @@ from locales import trans
 from ui.styles import build_stylesheet
 from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette
 from utils.file_dialogs import FileDialog
+
+logger = logging.getLogger(__name__)
 
 # Keep detached workers alive until finished so closing the dialog mid-decode
 # never destroys a running QThread.
@@ -889,32 +892,56 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._sample_path:
             self.schedule_preview(immediate=True)
 
-    def _refresh_parent_source_frames(self, window) -> None:
-        """Invalidate cached RAW SourceFrame previews/thumbnails and refresh open views."""
+    def _refresh_parent_source_frames(self, window, settings: Optional[RawDevelopSettings] = None) -> None:
+        """Re-render cached RAW SourceFrame previews using newly applied develop settings."""
+        from core.raw_develop import override_raw_develop_settings
+
         try:
-            from core.source_frames import PREVIEW_CACHE, SOURCE_CACHE, ProcessedFrame, SourceFrame
+            from core.source_frames import (
+                PREVIEW_CACHE,
+                SOURCE_CACHE,
+                ProcessedFrame,
+                SourceFrame,
+                _decode_raw_preview,
+                store_preview,
+            )
 
             SOURCE_CACHE.clear()
             PREVIEW_CACHE.clear()
         except Exception:
             ProcessedFrame = None  # type: ignore[assignment]
             SourceFrame = None  # type: ignore[assignment]
+            _decode_raw_preview = None
+            store_preview = None
 
         seen_frames: set[int] = set()
-        for attr in ("raw_images", "base_images"):
-            frames = getattr(window, attr, None)
-            if not isinstance(frames, (list, tuple)):
-                continue
-            for item in frames:
-                cursor = item
-                while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
-                    cursor = cursor.source
-                if SourceFrame is not None and isinstance(cursor, SourceFrame) and id(cursor) not in seen_frames:
-                    seen_frames.add(id(cursor))
-                    if is_raw_source(getattr(cursor, "path", "")):
-                        object.__setattr__(cursor, "preview", None)
-                        object.__setattr__(cursor, "preview_is_display", False)
-                        object.__setattr__(cursor, "preview_is_available", False)
+        with override_raw_develop_settings(settings):
+            for attr in ("raw_images", "base_images"):
+                frames = getattr(window, attr, None)
+                if not isinstance(frames, (list, tuple)):
+                    continue
+                for item in frames:
+                    cursor = item
+                    while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
+                        cursor = cursor.source
+                    if SourceFrame is not None and isinstance(cursor, SourceFrame) and id(cursor) not in seen_frames:
+                        seen_frames.add(id(cursor))
+                        if is_raw_source(getattr(cursor, "path", "")):
+                            developed = None
+                            if _decode_raw_preview is not None and store_preview is not None:
+                                try:
+                                    developed = _decode_raw_preview(cursor, None, develop=True)
+                                except Exception:
+                                    logger.debug("RAW apply preview re-decode fell back to clear", exc_info=True)
+                                    developed = None
+                            if developed is not None and store_preview is not None:
+                                object.__setattr__(cursor, "preview", store_preview(developed))
+                                object.__setattr__(cursor, "preview_is_display", True)
+                                object.__setattr__(cursor, "preview_is_available", True)
+                            else:
+                                object.__setattr__(cursor, "preview", None)
+                                object.__setattr__(cursor, "preview_is_display", False)
+                                object.__setattr__(cursor, "preview_is_available", False)
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             cache_obj = getattr(window, cache_attr, None)
@@ -957,7 +984,7 @@ QLabel#rawStatusBadge[state="idle"] {{
         self.applied_settings = saved
         if self._window is not None:
             self._window.raw_develop_settings = saved
-            self._refresh_parent_source_frames(self._window)
+            self._refresh_parent_source_frames(self._window, saved)
         self.settingsApplied.emit(saved)
         self.accept()
 

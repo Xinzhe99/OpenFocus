@@ -106,6 +106,7 @@ class _SourceWorker(QThread):
         self.display = None
         self.masked_display = None
         self.valid = None
+        self.display_valid = None
         self.error = None
 
     def _bounded_preview(self, edge: int | None = None):
@@ -198,7 +199,8 @@ class _SourceWorker(QThread):
                             masked = display.copy()
                             masked[~valid] = (80, 80, 160)
                     if not cancelled():
-                        self.valid = valid
+                        self.valid = None
+                        self.display_valid = valid
                         self.display = display
                         self.masked_display = masked
                     return
@@ -260,9 +262,8 @@ class _SourceWorker(QThread):
                     return
                 masked = display.copy()
                 masked[~valid_for_display] = (80, 80, 160)
-                if self.display_edge > 0 and max(self.pixels.shape[:2]) > self.display_edge:
-                    self.valid = valid_for_display
             if not cancelled():
+                self.display_valid = valid_for_display
                 self.display = display
                 self.masked_display = masked
         except Exception as exc:
@@ -377,6 +378,9 @@ def _release_dialog_buffers(dialog_ref):
         setattr(dialog, name, None)
     dialog._display_previews = {}
     dialog._display_preview_bytes = 0
+    if hasattr(dialog, "_display_proxy_cache") and isinstance(dialog._display_proxy_cache, dict):
+        dialog._display_proxy_cache.clear()
+    dialog._display_proxy_cache_bytes = 0
     dialog._project_saved_operations = None
 
 
@@ -2957,13 +2961,14 @@ class RetouchDialog(QDialog):
             return
         if worker.pixels is not None:
             self.doc.retain_prepared_source(worker.index, worker.pixels, worker.valid)
-        self._remember_display_proxy(worker.index, worker.display, worker.valid, worker.masked_display)
+        display_valid = worker.display_valid if worker.display_valid is not None else worker.valid
+        self._remember_display_proxy(worker.index, worker.display, display_valid, worker.masked_display)
         if self.doc.source_previews[worker.index] is None:
             thumb = thumbnail_bgr(worker.display, 64)
             self.frame_list.item(worker.index).setIcon(QIcon(QPixmap.fromImage(_qimage_from_bgr(thumb))))
-        self._set_source_display(worker.display, worker.valid, masked_display=worker.masked_display)
+        self._set_source_display(worker.display, display_valid, masked_display=worker.masked_display)
         self._source_ready = True
-        self._source_published = (worker.index, worker.request, self.doc.active_frame.frame_id, worker.valid)
+        self._source_published = (worker.index, worker.request, self.doc.active_frame.frame_id, display_valid)
         self.source_canvas.update()
         self.result_canvas.update()
         frame = self.doc.frames[worker.index]
