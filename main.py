@@ -561,6 +561,13 @@ def update_manager_for(window) -> 'UpdateManager':
     return manager
 
 
+def _peek_lazy_attr(window, attr: str, private_attr: str):
+    """Return a lazily initialized OpenFocus attribute without forcing creation."""
+    if getattr(type(window), attr, None) is getattr(OpenFocus, attr, None):
+        return window.__dict__.get(private_attr)
+    return getattr(window, attr, None)
+
+
 def _restore_storage_directory(window):
     try:
         configure_storage_directory(window.storage_directory)
@@ -2249,7 +2256,7 @@ class OpenFocus(QMainWindow):
         """Render the manager's current state into the status bar + menu."""
         if not hasattr(self, '_update_indicator'):
             return
-        manager = self.__dict__.get('_update_manager_instance')
+        manager = _peek_lazy_attr(self, 'update_manager', '_update_manager_instance')
         if manager is None:
             self._update_indicator.setVisible(False)
             bar = self.statusBar()
@@ -2471,7 +2478,7 @@ class OpenFocus(QMainWindow):
             progress = getattr(output, 'linear_dng_progress', None)
             if progress is not None:
                 progress.setLabelText(trans.t('depth_cancelling'))
-        batch = self.__dict__.get('_batch_manager_instance')
+        batch = _peek_lazy_attr(self, 'batch_manager', '_batch_manager_instance')
         if batch is not None:
             cancel(batch._cancel_running_batch)
         roi = getattr(self, 'roi_alignment_worker', None)
@@ -3376,7 +3383,7 @@ class OpenFocus(QMainWindow):
 
     def _settings_reset_busy(self) -> bool:
         render = self.render_manager
-        update_mgr = self.__dict__.get('_update_manager_instance')
+        update_mgr = _peek_lazy_attr(self, 'update_manager', '_update_manager_instance')
         return (self._has_work_in_flight() or self.source_manager._reset_busy()
                 or self.source_manager._review_worker is not None
                 or bool(getattr(render, '_render_pending', False))
@@ -5922,7 +5929,7 @@ class OpenFocus(QMainWindow):
         render_queue = getattr(self, 'render_queue', None)
         if render_queue is not None:
             running.append(bool(render_queue.is_running() or render_queue.pending_count() > 0))
-        batch_manager = self.__dict__.get('_batch_manager_instance')
+        batch_manager = _peek_lazy_attr(self, 'batch_manager', '_batch_manager_instance')
         if batch_manager is not None and getattr(batch_manager, '_thread', None):
             running.append(batch_manager._thread.isRunning())
         roi_worker = getattr(self, 'roi_alignment_worker', None)
@@ -6113,7 +6120,7 @@ class OpenFocus(QMainWindow):
         if render_worker is not None and render_worker.isRunning():
             render_worker.cancel()
             shutdown_running = True
-        batch_manager = self.__dict__.get('_batch_manager_instance')
+        batch_manager = _peek_lazy_attr(self, 'batch_manager', '_batch_manager_instance')
         batch_thread = getattr(batch_manager, '_thread', None)
         if batch_thread is not None and batch_thread.isRunning():
             batch_manager._teardown_worker()
@@ -6298,7 +6305,7 @@ class OpenFocus(QMainWindow):
         # Stop update download/stage workers if running. The background
         # update download is not "work in flight" — it is cancelled here
         # instead of nagging the user with the quit confirmation.
-        manager = self.__dict__.get('_update_manager_instance')
+        manager = _peek_lazy_attr(self, 'update_manager', '_update_manager_instance')
         if manager is not None:
             manager.shutdown()
 

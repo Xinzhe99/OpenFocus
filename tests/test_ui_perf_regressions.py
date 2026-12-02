@@ -863,3 +863,23 @@ def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
     # Cache isolation: preserve_depth=False keeps uint8 fast cache distinct from preserve_depth=True.
     fit_u8 = manager._bounded_result_preview(image, image, preserve_depth=False)
     assert fit_u8.dtype == np.uint8
+
+
+def test_lazy_manager_peek_preserves_laziness_and_unbound_hosts(control_window):  # noqa: F811
+    from types import SimpleNamespace
+    import main
+
+    window = control_window
+    window._update_manager_instance = None
+    window._batch_manager_instance = None
+
+    assert main._peek_lazy_attr(window, "update_manager", "_update_manager_instance") is None
+    assert main._peek_lazy_attr(window, "batch_manager", "_batch_manager_instance") is None
+    assert window.__dict__.get("_update_manager_instance") is None
+    assert window.__dict__.get("_batch_manager_instance") is None
+
+    sentinel_u = object()
+    sentinel_b = object()
+    host = SimpleNamespace(update_manager=sentinel_u, batch_manager=sentinel_b)
+    assert main._peek_lazy_attr(host, "update_manager", "_update_manager_instance") is sentinel_u
+    assert main._peek_lazy_attr(host, "batch_manager", "_batch_manager_instance") is sentinel_b
