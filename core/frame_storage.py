@@ -1246,11 +1246,8 @@ def read_ahead(image):
     extent = _mapped_extent(image)
     if extent is None:
         return False
-    try:
-        from core.resource_policy import probe_memory, ram_budget
-        if ram_budget(probe_memory()) < 2 * extent[2]:
-            return False
-    except Exception:
+    from core.resource_policy import probe_memory, ram_budget
+    if ram_budget(probe_memory()) < 2 * extent[2]:
         return False
     try:
         _read_ahead_worker().put_nowait(extent)
