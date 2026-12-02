@@ -57,11 +57,11 @@ def within_retention_limit(frames, limit_bytes=None):
 
 
 def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
-    """Keep only existing mapped alignment results for a bounded GUI stack.
+    """Keep existing mapped alignment results for a bounded stack.
 
     Never decode or copy to populate this optional cache. Large stacks, disabled
     caches and cache misses retain their normal lazy descriptors. Mappings are
-    released when the GUI drops its aligned stack and any borrowed views.
+    released when the consumer drops its aligned stack and any borrowed views.
     """
     from core.source_frames import ProcessedFrame, RetainedFrame, without_retained_pixels
     from core.frame_storage import is_mapped_frame
@@ -78,7 +78,7 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
         if isinstance(frame, RetainedFrame):
             retained.append(frame)
             continue
-        # Only file-backed, aligned descriptors have immutable provenance.
+        # File-backed descriptors can validate their original source on reuse.
         if not isinstance(frame, ProcessedFrame) or not _source_paths([frame]):
             retained.append(frame)
             continue
@@ -101,6 +101,36 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
         count += 1
     logger.info('retained aligned frames=%d/%d', count, len(frames))
     return retained
+
+
+@contextlib.contextmanager
+def capture_background_frames(frames, should_cancel=None):
+    """Yield a list populated at exit with the pre-exposure samples fusion visited.
+
+    Misses keep their lazy descriptors. Capture uses the render cache's disk
+    admission and can retain a requested source during a read-only fusion pass.
+    """
+    from core.source_frames import PreparedFrame, ProcessedFrame, RetainedFrame, observe_resolved_frames
+
+    scope = current()
+    if not isinstance(scope, ScopedCache) or not within_retention_limit(
+            frames, NATIVE_PREPARED_FRAME_LIMIT_BYTES):
+        yield frames
+        return
+    targets = {id(frame) for frame in frames if isinstance(frame, ProcessedFrame)
+               and not isinstance(frame, (PreparedFrame, RetainedFrame)) and _source_paths([frame])}
+    if not targets:
+        yield frames
+        return
+
+    def capture(frame, pixels):
+        if id(frame) in targets:
+            scope.put(frame, pixels, should_cancel=should_cancel, retain=True)
+
+    result = list(frames)
+    with observe_resolved_frames(capture):
+        yield result
+    result[:] = retain_aligned_frames(frames, should_cancel, limit_bytes=NATIVE_PREPARED_FRAME_LIMIT_BYTES)
 
 
 @contextlib.contextmanager
@@ -556,9 +586,9 @@ class ScopedCache:
         self._check_cancel(should_cancel)
         return None if cache is None else cache.get(frame, should_cancel=should_cancel)
 
-    def put(self, frame, image, *, should_cancel=None):
+    def put(self, frame, image, *, should_cancel=None, retain=False):
         self._check_cancel(should_cancel)
-        if self.read_only:
+        if self.read_only and not retain:
             return None
         cache = self._plan()
         self._check_cancel(should_cancel)

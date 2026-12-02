@@ -9,6 +9,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Support video files (MP4, AVI, MOV, MKV, WMV, FLV, WebM) alongside stack folders in Batch Processing (desktop file picker, path input, drag-and-drop, progressive thumbnails, and CLI `--input ... --output-dir`), using a reusable out-of-process `VideoDecodeSession` with reduced startup overhead and batched scratch space checks.
 
 ### Changed
+- Reuse pre-exposure aligned pixels from CLI fusion for Auto Background cleaning
+  when scratch space permits. Limit outline color estimation to candidate edges.
+- Reduce temporary memory for packed 16-bit RGB channel exchange with the native
+  extension. Render profiles report RAW unpacking and postprocessing separately.
 - Optimize StackMFF V4 (`StreamFocusNet` Flash) CUDA inference and fusion: run the FP16 checkpoint directly in pure FP16 with FP32 summary states (`bmm` streaming cross-plane accumulation), add end-to-end GPU luma conversion / fusion (`stream_fuse_v4`) avoiding CPU logits round-trips, enable single-encode feature caching (`all` / `e2_f4`) bounded by WDDM-safe effective free VRAM, expand auto CUDA tile blocks up to `1408` for `>2K` images, allow sub-`2048` whole-frame admission for deep linear-layer CUDA stacks, and avoid redundant crop copies on resident contiguous/strided tiles.
 - Scale camera RAW sensor values and store them as BGR in one compiled pass
   while decoding, about 0.2 s less CPU per 20-megapixel frame with identical
