@@ -1425,7 +1425,10 @@ def test_retouch_navigation_keeps_lazy_descriptors_and_copies_exact_pixels(qapp,
             dlg.frame_slider.setValue(index)
             _wait_for_source(qapp, dlg)
             assert dlg.doc.active_frame.image is sources[index]
-            assert len(dlg.doc._source_cache) <= 2 and len(dlg.doc._mask_cache) <= 2
+            from constants import FRAME_RAM_BUDGET_BYTES
+            assert sum(f.nbytes for f in dlg.doc._source_cache.values()) <= FRAME_RAM_BUDGET_BYTES
+            assert sum(m.nbytes for m in dlg.doc._mask_cache.values() if m is not None) <= max(1, FRAME_RAM_BUDGET_BYTES // 3)
+        assert len(dlg.doc._source_cache) == 4 and len(dlg.doc._mask_cache) == 4
         assert not dlg.begin_stroke(0, 48)  # Border-connected registration fill.
         assert dlg.begin_stroke(60, 48)
         dlg.end_stroke()
@@ -1839,3 +1842,58 @@ def test_sharpness_worker_uses_bounded_preview_and_emits_progress(qapp, monkeypa
     assert set(seen_maps[0][1]) == {0, 1}
     for m in seen_maps[0][1].values():
         assert max(m.shape[:2]) <= 96
+
+
+def test_retouch_source_cache_evicts_by_ram_budget(monkeypatch):
+    import constants
+    from utils.retouch import RetouchDocument
+
+    frames = [np.full((64, 64, 3), i, np.uint8) for i in range(4)]
+    context = build_render_context(frames, frames[0], aligned=True)
+    doc = RetouchDocument(frames[0].copy(), context)
+    frame_bytes = frames[0].nbytes
+    monkeypatch.setattr(constants, "FRAME_RAM_BUDGET_BYTES", frame_bytes * 2)
+    for i, f in enumerate(frames):
+        doc._remember_pixels(i, f)
+    assert list(doc._source_cache.keys()) == [2, 3]
+    assert sum(f.nbytes for f in doc._source_cache.values()) <= frame_bytes * 2
+
+    mask = np.ones((64, 64), dtype=bool)
+    monkeypatch.setattr(constants, "FRAME_RAM_BUDGET_BYTES", mask.nbytes * 6)
+    for i in range(4):
+        doc._remember_mask(i, mask.copy())
+    assert list(doc._mask_cache.keys()) == [2, 3]
+
+
+def test_retouch_cache_incremental_bytes_and_caps_none_masks(monkeypatch):
+    import time
+    import constants
+    from utils.retouch import RetouchDocument
+
+    base = np.zeros((16, 16, 3), np.uint8)
+    context = build_render_context([base.copy()], base.copy(), aligned=True)
+    doc = RetouchDocument(base.copy(), context)
+    tiny = np.ones((2, 2, 3), dtype=np.uint8)
+    monkeypatch.setattr(constants, "FRAME_RAM_BUDGET_BYTES", 1024 * 1024)
+
+    t0 = time.perf_counter()
+    for i in range(4096):
+        doc._remember_pixels(i, tiny)
+    for i in range(1000):
+        doc._remember_mask(i, None)
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 0.5
+    assert doc._source_cache_bytes == sum(f.nbytes for f in doc._source_cache.values())
+    assert len(doc._mask_cache) == doc._MAX_MASK_CACHE_ENTRIES
+    assert doc._mask_cache_bytes == 0
+
+    # Overwriting an existing key updates incremental byte counters cleanly.
+    bigger = np.ones((8, 8, 3), dtype=np.uint8)
+    doc._remember_pixels(4095, bigger)
+    assert doc._source_cache_bytes == sum(f.nbytes for f in doc._source_cache.values())
+    mask_arr = np.ones((8, 8), dtype=bool)
+    doc._remember_mask(999, mask_arr)
+    assert doc._mask_cache_bytes == mask_arr.nbytes
+    doc._remember_mask(999, None)
+    assert doc._mask_cache_bytes == 0

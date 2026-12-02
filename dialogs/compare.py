@@ -1,5 +1,6 @@
 """Interactive comparison using one aligned stack and one inspection region."""
 import os
+from collections import OrderedDict
 from collections.abc import Mapping
 
 from PyQt6.QtCore import QEvent, QSize, QSignalBlocker, Qt, QTimer
@@ -13,10 +14,11 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.compare_worker import AlignmentWorker, PreviewWorker, DisplayWorker
 from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourcePreviewWorker, SourceRegionWorker
-from core.source_frames import PREVIEW_EDGE, ProcessedFrame, SourceFrame, display_image, preview_ready
+from core.source_frames import (PREVIEW_EDGE, ProcessedFrame, SourceFrame,
+                                display_image, preview_ready, validate_frame_source)
 from locales import trans
 from ui.context_help import register_help_target
-from utils.frame_pixels import BoundedPreviewWorker
+from utils.frame_pixels import PREVIEW_MAX_SIDE, BoundedPreviewWorker
 from utils.image_utils import cv2_to_pixmap
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.settings_store import get_settings
@@ -111,6 +113,8 @@ class CompareDialog(QDialog):
         self._worker = None
         self._source_preview_workers = {}
         self._display_workers = {}
+        self._frame_preview_cache = OrderedDict()
+        self._frame_preview_bytes = 0
         self._source_preview_generation = 0
         self._reference_worker = None
         self._viewport_tiles = ()
@@ -711,6 +715,7 @@ class CompareDialog(QDialog):
         self._defect_repair = None
         self._frames = self._raw_frames
         self._working_inputs = False
+        self._clear_frame_preview_cache()
         self._reused_full.clear()
         self._clear_compare_results()
         self._show_frame(self._ref_index)
@@ -770,6 +775,55 @@ class CompareDialog(QDialog):
             self.btn_run.setEnabled(len(self._raw_frames) >= 2 and bool(selected))
             self._set_idle()
 
+    _MAX_FRAME_PREVIEW_ENTRIES = 16
+    _MAX_FRAME_PREVIEW_BYTES = 64 * 1024 * 1024
+
+    def _clear_frame_preview_cache(self):
+        self._frame_preview_cache.clear()
+        self._frame_preview_bytes = 0
+
+    def _frame_preview_key(self, frame):
+        return (
+            id(frame),
+            getattr(frame, "shape", None),
+            self._source_revision,
+            self._epoch,
+            self._working_inputs,
+            bool(self._calibration.get("linear_dng_metadata") is not None),
+            PREVIEW_MAX_SIDE,
+        )
+
+    def _get_cached_frame_preview(self, key):
+        pixels = self._frame_preview_cache.get(key)
+        if pixels is not None:
+            self._frame_preview_cache.move_to_end(key)
+        return pixels
+
+    def _evict_frame_preview(self, key):
+        if key is None:
+            return
+        evicted = self._frame_preview_cache.pop(key, None)
+        if evicted is not None:
+            self._frame_preview_bytes -= int(getattr(evicted, "nbytes", 0))
+
+    def _remember_frame_preview(self, key, pixels):
+        if key is None or pixels is None:
+            return
+        nbytes = int(getattr(pixels, "nbytes", 0))
+        if nbytes <= 0 or nbytes > self._MAX_FRAME_PREVIEW_BYTES:
+            return
+        existing = self._frame_preview_cache.pop(key, None)
+        if existing is not None:
+            self._frame_preview_bytes -= int(getattr(existing, "nbytes", 0))
+        self._frame_preview_cache[key] = pixels
+        self._frame_preview_bytes += nbytes
+        while (
+            len(self._frame_preview_cache) > self._MAX_FRAME_PREVIEW_ENTRIES
+            or self._frame_preview_bytes > self._MAX_FRAME_PREVIEW_BYTES
+        ):
+            _, evicted = self._frame_preview_cache.popitem(last=False)
+            self._frame_preview_bytes -= int(getattr(evicted, "nbytes", 0))
+
     def _show_frame(self, index):
         self._cancel_source_previews()
         if self._closing or not self._frames:
@@ -781,8 +835,18 @@ class CompareDialog(QDialog):
                   and frame.preview_is_available)
         small_array = (not isinstance(frame, (SourceFrame, ProcessedFrame))
                        and max(frame.shape[:2]) <= PREVIEW_EDGE)
+        cache_key = None if (cached or small_array or isinstance(frame, SourceFrame)) else self._frame_preview_key(frame)
+        cached_pixels = self._get_cached_frame_preview(cache_key) if cache_key is not None else None
+        if cached_pixels is not None and isinstance(frame, ProcessedFrame):
+            try:
+                validate_frame_source(frame)
+            except OSError:
+                self._evict_frame_preview(cache_key)
+                cached_pixels = None
         if cached or small_array:
             self._set_reference_image(frame, display_image(frame), getattr(frame, 'preview_is_display', False))
+        elif cached_pixels is not None:
+            self._set_reference_image(frame, cached_pixels, True)
         else:
             with QSignalBlocker(self.ref_canvas):
                 # Geometry is known before the reference pixels arrive.
@@ -796,6 +860,7 @@ class CompareDialog(QDialog):
                 self._source_preview_workers[worker] = worker.request_cancel
             else:
                 worker = BoundedPreviewWorker(frame, self._calibration['linear_dng_metadata'], request)
+                worker._preview_cache_key = cache_key
                 self._source_preview_workers[worker] = worker.requestInterruption
             worker.finished.connect(self._source_preview_finished)
             worker.start()
@@ -887,7 +952,8 @@ class CompareDialog(QDialog):
                 and 0 <= self._ref_index < len(self._frames)):
             if worker.error:
                 self._source_preview_failed(worker.key, worker.error)
-            else:
+            elif worker.pixels is not None:
+                self._remember_frame_preview(getattr(worker, "_preview_cache_key", None), worker.pixels)
                 self._set_reference_image(self._frames[self._ref_index], worker.pixels, True)
                 self._reference_preview_published()
         worker.deleteLater()
@@ -1630,6 +1696,7 @@ class CompareDialog(QDialog):
     def _alignment_ready(self, frames):
         if not self._current_worker():
             return
+        self._clear_frame_preview_cache()
         self._aligned_frames = list(frames)
         self._defect_repair = self._worker.defect_repair
         self._frames = self._aligned_frames
@@ -2060,6 +2127,7 @@ class CompareDialog(QDialog):
         self._results.clear()
         self._full_results.clear()
         self._reused_full.clear()
+        self._clear_frame_preview_cache()
         self._errors.clear()
         self._active_keys.clear()
         for canvas in self._canvases.values():
