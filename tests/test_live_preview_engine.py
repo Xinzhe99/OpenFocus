@@ -657,3 +657,71 @@ def test_choice_and_unbounded_parameter_specs_render_in_live_preview(monkeypatch
         ):
             res_unbounded = session.render(req)
             assert int(res_unbounded.image_bgr[0, 0, 0]) == 64
+
+
+def test_cached_transform_warp_emits_midstage_progress_before_frame16_finishes(monkeypatch):
+    import threading
+    import cv2
+
+    n = 16
+    stack = _make_synthetic_focus_stack(n_frames=n, height=64, width=96)
+    cached_mats = [
+        np.array([[1.0, 0.0, -float(i + 1)], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        for i in range(n)
+    ]
+
+    frame16_paused = threading.Event()
+    release_frame16 = threading.Event()
+    mid_warp_seen = threading.Event()
+    orig_warp_affine = cv2.warpAffine
+
+    def hook_warp_affine(src, mat, dsize, *args, **kwargs):
+        # Frame index 15 (16th frame) has horizontal shift -16.0.
+        if abs(float(mat[0, 2]) + 16.0) < 0.01:
+            frame16_paused.set()
+            release_frame16.wait(5.0)
+        return orig_warp_affine(src, mat, dsize, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "warpAffine", hook_warp_affine)
+
+    events: list[tuple[int, int, str]] = []
+
+    def on_progress(done, total, stage):
+        evt = (done, total, stage)
+        events.append(evt)
+        if evt == (8, 16, "warp"):
+            mid_warp_seen.set()
+
+    holder: list[LivePreviewSession] = []
+    err: list[BaseException] = []
+
+    def _run():
+        try:
+            holder.append(
+                LivePreviewSession(
+                    stack,
+                    size="small",
+                    align_method="ecc",
+                    cached_transforms=cached_mats,
+                    max_workers=2,
+                    progress_cb=on_progress,
+                )
+            )
+        except BaseException as exc:  # pragma: no cover
+            err.append(exc)
+
+    t = threading.Thread(target=_run)
+    t.start()
+    try:
+        assert frame16_paused.wait(3.0), "Frame 16 warp did not reach pause gate"
+        assert mid_warp_seen.wait(3.0), "(8, 16, 'warp') was not emitted while frame 16 paused"
+        assert (16, 16, "warp") not in events
+    finally:
+        release_frame16.set()
+        t.join(timeout=5.0)
+        for s in holder:
+            s.close()
+
+    assert not err
+    assert (8, 16, "warp") in events
+    assert (16, 16, "warp") in events

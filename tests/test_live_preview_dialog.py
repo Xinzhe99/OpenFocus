@@ -1185,3 +1185,189 @@ def test_dialog_renders_choice_and_unbounded_specs_via_generic_panel(qapp, tmp_p
             _wait_until(qapp, lambda: not dlg.isVisible())
         finally:
             _destroy_main_window(qapp, window)
+
+
+def test_live_preview_worker_cancels_inflight_render_on_newer_request(qapp):
+    from dialogs.live_preview import _LivePreviewWorker
+
+    started = threading.Event()
+    saw_cancel = threading.Event()
+    release = threading.Event()
+    rendered = []
+
+    class CancellableSession:
+        proxy_size = (64, 48)
+
+        def prepare(self, **_kw):
+            pass
+
+        def render(self, req, cancel_check=None):
+            if req.radius == 5:
+                started.set()
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if cancel_check and cancel_check():
+                        saw_cancel.set()
+                        return None
+                    time.sleep(0.005)
+                release.set()
+            rendered.append((req.radius, bool(req.draft)))
+            return SimpleNamespace(
+                image=np.zeros((48, 64, 3), dtype=np.uint8),
+                depth_histogram=np.ones(2, dtype=np.float32) / 2,
+                elapsed_ms=1.0,
+                is_draft=bool(req.draft),
+            )
+
+        def close(self):
+            pass
+
+    worker = _LivePreviewWorker(lambda _sz: CancellableSession())
+    frames = []
+    worker.frameReady.connect(lambda *args: frames.append(args[0]))
+    worker.start()
+    try:
+        worker.request_prepare(1, "medium")
+        assert _wait_until(qapp, lambda: worker._session is not None)
+        worker.request_render(1, "openfocus_b", {"radius": 5, "smoothing": 4.0, "feather": 3}, draft=True)
+        assert started.wait(3.0)
+        worker.request_render(2, "openfocus_b", {"radius": 18, "smoothing": 4.0, "feather": 3}, draft=True)
+        assert saw_cancel.wait(3.0), "In-flight render should see cancel_check() == True"
+        assert _wait_until(qapp, lambda: 2 in frames)
+        assert 1 not in frames
+        assert (18, True) in rendered
+    finally:
+        worker.stop_and_close()
+
+
+def test_live_preview_worker_paused_pool_chunk_stays_cancelled_across_new_render(qapp, monkeypatch):
+    from core import live_preview as lp
+    from dialogs.live_preview import _LivePreviewWorker
+
+    frames_data = [np.full((48, 64, 3), 20 + i * 20, dtype=np.uint8) for i in range(8)]
+    chunk1_paused = threading.Event()
+    req2_sent = threading.Event()
+    chunk0_cancelled = threading.Event()
+    resume_chunk1 = threading.Event()
+    chunk1_resumed_cancelled = threading.Event()
+    observed_after_resume = []
+    orig_bgr_mean = lp._bgr_mean_gray_u8
+    orig_check_cancel = lp._check_cancel
+    chunk_tl = threading.local()
+
+    def hook_bgr_mean(bgr):
+        val = int(bgr[0, 0, 0])
+        if not req2_sent.is_set():
+            if val < 100:
+                chunk_tl.is_chunk0 = True
+                req2_sent.wait(3.0)
+            elif not chunk1_paused.is_set():
+                chunk_tl.is_chunk1 = True
+                chunk1_paused.set()
+                resume_chunk1.wait(5.0)
+                chunk_tl.resumed = True
+        return orig_bgr_mean(bgr)
+
+    def hook_check_cancel(cancel_check):
+        if getattr(chunk_tl, "is_chunk0", False) and req2_sent.is_set():
+            if cancel_check and cancel_check():
+                chunk0_cancelled.set()
+        if getattr(chunk_tl, "resumed", False):
+            chunk_tl.resumed = False
+            cancelled = bool(cancel_check and cancel_check())
+            observed_after_resume.append(cancelled)
+            chunk1_resumed_cancelled.set()
+        return orig_check_cancel(cancel_check)
+
+    monkeypatch.setattr(lp, "_bgr_mean_gray_u8", hook_bgr_mean)
+    monkeypatch.setattr(lp, "_check_cancel", hook_check_cancel)
+
+    worker = _LivePreviewWorker(
+        lambda sz: lp.LivePreviewSession(frames_data, size=sz, align_method="none", max_workers=2)
+    )
+    ready_ids = []
+    errors = []
+    worker.frameReady.connect(lambda *args: ready_ids.append(args[0]))
+    worker.failed.connect(errors.append)
+    worker.start()
+    try:
+        worker.request_prepare(1, "small")
+        assert _wait_until(qapp, lambda: worker._session is not None)
+        worker.request_render(1, "openfocus_a", {"radius": 10}, draft=False)
+        assert chunk1_paused.wait(3.0), "Chunk 1 of render 1 did not enter pause gate"
+
+        worker.request_render(2, "openfocus_a", {"radius": 10}, draft=False)
+        req2_sent.set()
+        assert chunk0_cancelled.wait(3.0), "Chunk 0 did not observe cancel after render 2 requested"
+
+        resume_chunk1.set()
+        assert chunk1_resumed_cancelled.wait(3.0), "Paused chunk 1 never reached cancellation check"
+        assert observed_after_resume and all(observed_after_resume)
+        assert _wait_until(qapp, lambda: 2 in ready_ids)
+        assert 1 not in ready_ids
+        assert errors == []
+    finally:
+        resume_chunk1.set()
+        req2_sent.set()
+        worker.stop_and_close()
+    assert not [t for t in threading.enumerate() if t.name.startswith("live-preview-fuse") and t.is_alive()]
+
+
+def test_live_preview_worker_5_cancellations_keep_bounded_pool_cache_and_zero_threads(qapp, monkeypatch):
+    from core import live_preview as lp
+    from dialogs.live_preview import _LivePreviewWorker
+
+    rng = np.random.default_rng(11)
+    frames_data = [rng.integers(0, 255, size=(384, 512, 3), dtype=np.uint8) for _ in range(24)]
+    budget = 32 * 1024 * 1024
+
+    entered_build = threading.Event()
+    allow_finish = threading.Event()
+    orig_bgr_mean = lp._bgr_mean_gray_u8
+    max_pool_threads = 0
+
+    def _count_fuse_threads():
+        return sum(1 for t in threading.enumerate() if t.name.startswith("live-preview-fuse") and t.is_alive())
+
+    def hook_bgr_mean(bgr):
+        nonlocal max_pool_threads
+        max_pool_threads = max(max_pool_threads, _count_fuse_threads())
+        entered_build.set()
+        if not allow_finish.is_set():
+            time.sleep(0.06)
+        return orig_bgr_mean(bgr)
+
+    monkeypatch.setattr(lp, "_bgr_mean_gray_u8", hook_bgr_mean)
+
+    worker = _LivePreviewWorker(
+        lambda sz: lp.LivePreviewSession(
+            frames_data, size=sz, align_method="none", max_workers=2, max_cache_bytes=budget
+        )
+    )
+    ready_ids = []
+    errors = []
+    worker.frameReady.connect(lambda *args: ready_ids.append(args[0]))
+    worker.failed.connect(errors.append)
+    worker.start()
+    try:
+        worker.request_prepare(1, "small")
+        assert _wait_until(qapp, lambda: worker._session is not None)
+        for req_id in range(1, 6):
+            entered_build.clear()
+            worker.request_render(req_id, "openfocus_a", {"radius": 8 + req_id}, draft=False)
+            assert entered_build.wait(3.0), (
+                f"req_id={req_id} ready={ready_ids} errors={errors} "
+                f"has_burt={worker._session._a_burt_levels is not None}"
+            )
+            max_pool_threads = max(max_pool_threads, _count_fuse_threads())
+        allow_finish.set()
+        worker.request_render(6, "openfocus_a", {"radius": 15}, draft=False)
+        assert _wait_until(qapp, lambda: 6 in ready_ids, timeout_s=10.0)
+        assert worker._session.approx_memory_bytes <= budget
+        assert max_pool_threads <= 2
+        assert all(i not in ready_ids for i in range(1, 6))
+        assert errors == []
+    finally:
+        allow_finish.set()
+        worker.stop_and_close()
+    assert _count_fuse_threads() == 0

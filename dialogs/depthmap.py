@@ -670,18 +670,39 @@ class DepthVisualWorker(QThread):
         target_w, target_h = s['preview_size']
         scale = min(target_w / width, target_h / height, 1.)
         w, h = max(1, int(width * scale)), max(1, int(height * scale))
-        require_memory(w * h * 96 + (index.nbytes * 6 if opts['smooth'] else 0))
-        if opts['smooth']:
-            index = smooth_index_map(index, opts['smooth'])
-        # Nearest samples preserve the actual frame positions, also at ROI edges.
-        grid = np.ix_(np.arange(h) * height // h, np.arange(w) * width // w)
-        values = index[grid]
-        if mask is not None:
-            mask = mask[grid]
-            values[~mask] = np.nan
-        if opts['overlay'] is not None:
-            opts['overlay'] = opts['overlay'][grid]
-        return _depth_color_pixels(values, mask, opts, values)
+        retained = sum(value.nbytes for value in self.cache.values() if isinstance(value, np.ndarray))
+        require_memory(retained + w * h * 96)
+        if self.isInterruptionRequested():
+            return None
+        # Downsample nearest samples before smoothing so interactive 2D previews
+        # stay bounded to viewport pixels while exports keep full resolution.
+        if (h, w) != (height, width):
+            grid = np.ix_(np.arange(h) * height // h, np.arange(w) * width // w)
+            work_index = np.asarray(index[grid], dtype=np.float32)
+            work_mask = mask[grid] if mask is not None else None
+            if opts['overlay'] is not None:
+                opts['overlay'] = opts['overlay'][grid]
+        else:
+            work_index = index
+            work_mask = mask
+        # Scale smoothing radius proportionally to preview resolution so thin
+        # structures visible in full-res smoothing are preserved at preview scale.
+        smooth_strength = int(opts['smooth'])
+        if smooth_strength > 0 and scale < 1.0:
+            smooth_strength = max(1, int(smooth_strength * scale))
+        smooth_key = (s.get('map_key'), id(mask), w, h, smooth_strength)
+        if self.cache.get('map_smooth_key') == smooth_key:
+            values = self.cache['map_smooth']
+        else:
+            if self.isInterruptionRequested():
+                return None
+            smoothed = smooth_index_map(work_index, smooth_strength)
+            values = np.where(work_mask, smoothed, np.nan) if work_mask is not None else smoothed
+            self.cache['map_smooth'] = values
+            self.cache['map_smooth_key'] = smooth_key
+        if self.isInterruptionRequested():
+            return None
+        return _depth_color_pixels(values, work_mask, opts, values)
 
     def run(self):
         from core.resource_policy import heavy_job, require_memory
@@ -695,8 +716,8 @@ class DepthVisualWorker(QThread):
                         preview = self._map_preview()
                 else:
                     preview = self._map_preview()
-                if not self.isInterruptionRequested():
-                    self.ok.emit({'preview': preview, 'cache': {}})
+                if preview is not None and not self.isInterruptionRequested():
+                    self.ok.emit({'preview': preview, 'cache': self.cache})
                 return
             with heavy_job(self.isInterruptionRequested):
                 s, cache = self.snapshot, self.cache

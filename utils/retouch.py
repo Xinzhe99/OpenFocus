@@ -966,12 +966,15 @@ class RetouchDocument:
         replay.frames = list(document.frames)
         return replay
 
+    _MAX_MASK_CACHE_ENTRIES = 256
+
     def _initialize(self, base, working, context, max_strokes, max_bytes, *, frame_index=None):
         self.base = base
         self.working = working
         self.context = context
         self.frames: list[SourceFrame] = list(context.frames)
         self._source_cache = OrderedDict()
+        self._source_cache_bytes = 0
         self._source_lock = threading.Lock()
         self.frame_index = self._first_usable_frame() if frame_index is None else frame_index
         self.tool = "source"
@@ -999,6 +1002,7 @@ class RetouchDocument:
         self._stroke_failure = None
         self._stroke_start_rect = None
         self._mask_cache: OrderedDict[int, Optional[np.ndarray]] = OrderedDict()
+        self._mask_cache_bytes = 0
         self._checkpoint_lock = threading.Lock()
         self._provenance = None
         self._operations = []
@@ -1076,15 +1080,17 @@ class RetouchDocument:
 
     def _remember_pixels(self, index, pixels):
         from constants import FRAME_RAM_BUDGET_BYTES
+        prev = self._source_cache.pop(index, None)
+        if prev is not None:
+            self._source_cache_bytes -= int(prev.nbytes)
         self._source_cache[index] = pixels
-        self._source_cache.move_to_end(index)
-        while len(self._source_cache) > 1 and (
-                len(self._source_cache) > 2 or
-                sum(frame.nbytes for frame in self._source_cache.values()) > FRAME_RAM_BUDGET_BYTES):
-            self._source_cache.popitem(last=False)
+        self._source_cache_bytes += int(pixels.nbytes)
+        while len(self._source_cache) > 1 and self._source_cache_bytes > FRAME_RAM_BUDGET_BYTES:
+            _, evicted = self._source_cache.popitem(last=False)
+            self._source_cache_bytes -= int(evicted.nbytes)
 
     def source_pixels(self, index: int):
-        """Resolve the selected captured frame, keeping at most two lazy frames."""
+        """Resolve the selected captured frame, retaining recent frames within budget."""
         from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
         image = self.frames[index].image
         if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
@@ -1735,10 +1741,21 @@ class RetouchDocument:
         return mask
 
     def _remember_mask(self, index, mask):
+        from constants import FRAME_RAM_BUDGET_BYTES
+        prev = self._mask_cache.pop(index, None)
+        if prev is not None:
+            self._mask_cache_bytes -= int(prev.nbytes)
         self._mask_cache[index] = mask
-        self._mask_cache.move_to_end(index)
-        while len(self._mask_cache) > 2:
-            self._mask_cache.popitem(last=False)
+        if mask is not None:
+            self._mask_cache_bytes += int(mask.nbytes)
+        mask_budget = max(1, FRAME_RAM_BUDGET_BYTES // 3)
+        while len(self._mask_cache) > 1 and (
+            self._mask_cache_bytes > mask_budget
+            or len(self._mask_cache) > self._MAX_MASK_CACHE_ENTRIES
+        ):
+            _, evicted = self._mask_cache.popitem(last=False)
+            if evicted is not None:
+                self._mask_cache_bytes -= int(evicted.nbytes)
 
     def source_valid_at(self, x: float, y: float) -> bool:
         if not (0 <= x < self.width and 0 <= y < self.height):
