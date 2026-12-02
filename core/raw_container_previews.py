@@ -49,7 +49,7 @@ class _Reader:
         if count > _MAX_IFD_ENTRIES:
             raise _Malformed
         data = self.read(offset + 2, 12 * count)
-        entries = {}
+        entries: dict[int, tuple[int, int, bytes]] = {}
         for index in range(count):
             tag, kind, items = struct.unpack_from(bo + 'HHI', data, 12 * index)
             entries.setdefault(tag, (kind, items, data[12 * index + 8:12 * index + 12]))
@@ -89,7 +89,7 @@ def orf_jpeg_ranges(stream, size, should_cancel=None):
     Older MakerNote layouts yield nothing.
     """
     reader = _Reader(stream, size, should_cancel)
-    ranges = []
+    ranges: list[tuple[int, int]] = []
     try:
         header = reader.read(0, 8)
         if header[:4] not in ORF_MAGIC:
@@ -169,8 +169,8 @@ def cr3_jpeg_ranges(stream, size, should_cancel=None):
     a 16-byte payload prefix before the JPEG data.
     """
     reader = _Reader(stream, size, should_cancel)
-    ranges = []
-    thumbnails = []
+    ranges: list[tuple[int, int]] = []
+    thumbnails: list[tuple[int, int]] = []
     try:
         if reader.read(4, 8) != b'ftypcrx ':
             return ranges
@@ -181,7 +181,7 @@ def cr3_jpeg_ranges(stream, size, should_cancel=None):
                 for gap in (8, 0):
                     found = _child_at(reader, payload + 16 + gap, box_end, b'PRVW')
                     if found is not None:
-                        ranges.extend(_jpeg_after_fields(reader, *found, length_at=12))
+                        ranges.extend(_jpeg_after_fields(reader, found[0], found[1], length_at=12))
                         break
             elif kind == b'moov':
                 for child, child_payload, child_end in _boxes(reader, payload, box_end):
@@ -189,7 +189,7 @@ def cr3_jpeg_ranges(stream, size, should_cancel=None):
                             and reader.read(child_payload, 16) == CR3_METADATA_UUID):
                         found = _child(reader, child_payload + 16, child_end, b'THMB')
                         if found is not None:
-                            thumbnails.extend(_jpeg_after_fields(reader, *found, length_at=8))
+                            thumbnails.extend(_jpeg_after_fields(reader, found[0], found[1], length_at=8))
     except (_Malformed, struct.error):
         pass
     return ranges + thumbnails

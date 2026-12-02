@@ -1383,34 +1383,6 @@ def _raw_tiff_jpeg_preview(tif, path, orientation, should_cancel=None):
         total = int(sum(int(c) for c in page.databytecounts))
         if not (0 < total <= 32 * 1024 * 1024):
             continue
-        if page.tags.get(347) is None:
-            if any(off < 0 or cnt <= 0 or off > file_size - cnt
-                   for off, cnt in zip(page.dataoffsets, page.databytecounts)):
-                continue
-            try:
-                resource_policy.require_memory(total * 2)
-            except MemoryError:
-                continue
-            chunks = []
-            for off, cnt in zip(page.dataoffsets, page.databytecounts):
-                _check_preview_cancel(should_cancel)
-                fh.seek(int(off))
-                chunks.append(fh.read(int(cnt)))
-            encoded = b''.join(chunks)
-            del chunks
-            if len(encoded) == total and encoded.startswith(b'\xff\xd8'):
-                try:
-                    with Image.open(BytesIO(encoded)) as image:
-                        preview = _pil_preview(image, should_cancel=should_cancel)
-                    if not isinstance(preview, _UnavailablePreview):
-                        _check_preview_cancel(should_cancel)
-                        return _orient(preview, orientation)
-                except InterruptedError:
-                    raise
-                except (OSError, ValueError, MemoryError, Image.DecompressionBombError):
-                    pass
-                finally:
-                    del encoded
         if max(page.imagewidth, page.imagelength) <= 4096 and page.imagewidth * page.imagelength <= 12_000_000:
             try:
                 preview = _tiff_preview(page, should_cancel=should_cancel)
@@ -1588,7 +1560,6 @@ class SourceFrame:
     # Compressed bytes of a TIFF page the parallel strip decoder reads.
     _tiff_strip_bytes: int = 0
     _raw_kind: str = ""
-    _linear_dng_bw: tuple[float, float] | None = None
 
     def __post_init__(self):
         path = _source_lifetime_key(self.path)
@@ -1651,25 +1622,11 @@ class SourceFrame:
     def full_resolution(self, *, should_cancel=None, store_result=True):
         _check_resolution_cancel(should_cancel)
         if self._rgb_tiff_offset is not None:
-            bw = self._linear_dng_bw
             with self._open_direct_tiff() as stream:
-                mapped = np.memmap(stream, mode='r', offset=self._rgb_tiff_offset,
-                                   dtype=self.dtype, shape=self.shape)
-                if bw is None or bw == (0.0, 65535.0):
-                    image = mapped[..., ::-1]
-                    _check_resolution_cancel(should_cancel)
-                    return image
-                from utils.linear_dng import _apply_lut_as_bgr, _build_linear_lut
-                lut = _build_linear_lut(bw[0], bw[1])
-                output = np.empty(self.shape, dtype=np.uint16)
-                src_copy = np.ascontiguousarray(mapped)
-                if _apply_lut_as_bgr(src_copy, lut):
-                    image = src_copy
-                else:
-                    output[...] = lut[src_copy[..., ::-1]]
-                    image = output
-                _check_resolution_cancel(should_cancel)
-                return image
+                image = np.memmap(stream, mode='r', offset=self._rgb_tiff_offset,
+                                  dtype=self.dtype, shape=self.shape)[..., ::-1]
+            _check_resolution_cancel(should_cancel)
+            return image
         self.validate_source()
         from core import frame_resolution_cache as _resolution_cache
         cache = _resolution_cache.current()
@@ -2215,24 +2172,11 @@ def _read_direct_rgb_tiff_region(frame, x, y, width, height, *, channels=None, s
     out_bytes = height * width * out_ch * dtype.itemsize
     require_memory(out_bytes)
     output = np.empty(out_shape, dtype=dtype)
-    bw = getattr(frame, '_linear_dng_bw', None)
-    needs_lut = bw is not None and bw != (0.0, 65535.0)
     with frame._open_direct_tiff() as stream:
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
             rgb_full = np.ndarray(frame.shape, dtype=dtype, buffer=mm, offset=frame._rgb_tiff_offset)
             try:
-                if needs_lut and frame.ndim == 3 and src_ch == 3 and out_ch == 3 and dtype == np.uint16:
-                    from utils.linear_dng import _build_linear_lut
-                    from core import _native
-                    lut = _build_linear_lut(bw[0], bw[1])
-                    rgb_crop = rgb_full[y:y + height, x:x + width]
-                    mod = _native.load_native()
-                    if mod is not None and hasattr(mod, 'of_lut_swap_bgr_u16'):
-                        mod.of_lut_swap_bgr_u16(rgb_crop, output, lut, 0, -1, max(1, int(_warp_thread_budget())))
-                    else:
-                        output[...] = lut[rgb_crop[..., ::-1]]
-                    del rgb_crop
-                elif (frame.ndim == 3 and src_ch == 3 and out_ch == 3
+                if (frame.ndim == 3 and src_ch == 3 and out_ch == 3
                         and _native_kernels.available() and dtype in (np.uint8, np.uint16)):
                     rgb_crop = rgb_full[y:y + height, x:x + width]
                     swap_fn = (_native_kernels.swap_rgb_to_bgr_rows_u8 if dtype == np.uint8
@@ -2244,10 +2188,6 @@ def _read_direct_rgb_tiff_region(frame, x, y, width, height, *, channels=None, s
                     del rgb_crop
                 else:
                     bgr_crop = rgb_full[y:y + height, x:x + width, ::-1]
-                    if needs_lut and dtype == np.uint16:
-                        from utils.linear_dng import _build_linear_lut
-                        lut = _build_linear_lut(bw[0], bw[1])
-                        bgr_crop = lut[bgr_crop]
                     if channels is not None and bgr_crop.ndim == 3:
                         bgr_crop = bgr_crop[:, :, :channels]
                     output[...] = bgr_crop
@@ -2274,10 +2214,9 @@ def _is_uncompressed_contiguous_linear_dng(frame):
 
 
 def _read_direct_linear_dng_region(frame, x, y, width, height, *, channels=None, should_cancel=None):
-    """Read a BGR region directly from an unmapped uncompressed LinearRaw DNG."""
+    """Read a BGR region directly from an identity-level uncompressed LinearRaw DNG."""
     import tifffile
-    from utils.linear_dng import _build_linear_lut, _read_linear_dng_header_from_tif
-    from core import _native
+    from utils.linear_dng import _read_linear_dng_header_from_tif
     from core import _alignment_kernels as _native_kernels
     from core.image_loader import linear_raw_metadata_matches
     from core.openfocus_alignment import _run_row_bands
@@ -2311,28 +2250,17 @@ def _read_direct_linear_dng_region(frame, x, y, width, height, *, channels=None,
         out_bytes = height * width * out_ch * 2
         require_memory(out_bytes)
         output = np.empty(out_shape, dtype=np.uint16)
-        bw = (direct_info.black, direct_info.white)
-        needs_lut = bw != (0.0, 65535.0)
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
             rgb_full = np.ndarray(frame.shape, dtype=np.uint16, buffer=mm, offset=direct_info.dataoffsets[0])
             try:
                 rgb_crop = rgb_full[y:y + height, x:x + width]
-                if needs_lut and out_ch == 3:
-                    lut = _build_linear_lut(bw[0], bw[1])
-                    mod = _native.load_native()
-                    if mod is not None and hasattr(mod, 'of_lut_swap_bgr_u16'):
-                        mod.of_lut_swap_bgr_u16(rgb_crop, output, lut, 0, -1, max(1, int(_warp_thread_budget())))
-                    else:
-                        output[...] = lut[rgb_crop[..., ::-1]]
-                elif out_ch == 3 and _native_kernels.available():
+                if out_ch == 3 and _native_kernels.available():
                     _run_row_bands(
                         height, 128, should_cancel, _native_kernels.swap_rgb_to_bgr_rows_u16,
                         rgb_crop, output, parallel_pixels=height * width, workers=_warp_thread_budget(),
                     )
                 else:
                     bgr_crop = rgb_crop[..., ::-1]
-                    if needs_lut:
-                        bgr_crop = _build_linear_lut(bw[0], bw[1])[bgr_crop]
                     if channels is not None:
                         bgr_crop = bgr_crop[:, :, :channels]
                     output[...] = bgr_crop
@@ -3182,7 +3110,6 @@ def map_native_rgb_tiffs(frames, should_cancel=None):
                                     frame,
                                     _rgb_tiff_offset=direct_info.dataoffsets[0],
                                     _rgb_tiff_generation=generation,
-                                    _linear_dng_bw=(direct_info.black, direct_info.white),
                                 )
                         if _file_generation(stream) != generation:
                             raise OSError(f'Source changed while opening the DNG: {frame.path}')
@@ -3599,9 +3526,8 @@ def _raw_file_generation(path):
         return None
 
 
-def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_cancel,
-                                 *, linear_metadata_hint=None):
-    from utils.linear_dng import (_camera_identity, _camera_raw_calibration,
+def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_cancel):
+    from utils.linear_dng import (_camera_raw_calibration,
                                  _linear_dng_calibration, _validate_metadata)
 
     if tiff_source:
@@ -3623,13 +3549,6 @@ def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_canc
             metadata = _linear_dng_calibration(path)
             _validate_metadata(metadata)
             return metadata
-        if linear_metadata_hint is not None:
-            make, model = _camera_identity(path)
-            if make and model and (make, model) == (
-                linear_metadata_hint.camera_make,
-                linear_metadata_hint.camera_model,
-            ):
-                return linear_metadata_hint
         # The public LibRaw header getters cannot establish the unpacked
         # camera matrix or white balance for a different file.
         metadata = _camera_raw_calibration(path, raw)
@@ -3647,7 +3566,7 @@ def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_canc
 
 
 def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=None, should_cancel=None,
-                metadata_out=None, px_size_out=None, profiles_out=None, linear_metadata_hint=None):
+                metadata_out=None, px_size_out=None, profiles_out=None):
     """Read headers and bounded previews; linear RAW calibration may unpack the sensor."""
     from contextlib import nullcontext
     from core.image_loader import is_raw_source
@@ -3703,7 +3622,6 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
                 if linear and metadata is None:
                     metadata = _scan_linear_raw_calibration(
                         path, raw, generation, tiff_source, should_cancel,
-                        linear_metadata_hint=linear_metadata_hint,
                     )
                 _check_preview_cancel(should_cancel)
                 if header_only:
@@ -3740,7 +3658,8 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
                         from utils.raw_exif import read_tiff_raw_exif_from_stream
                         fh = tif.filehandle
                         fh.seek(0)
-                        raw_exif = _safe_exif_bytes(path, read_tiff_raw_exif_from_stream(fh, fh.size))
+                        magic = fh.read(4)
+                        raw_exif = _safe_exif_bytes(path, read_tiff_raw_exif_from_stream(fh, magic))
                     except SourceExifTooLarge:
                         raise
                     except Exception:

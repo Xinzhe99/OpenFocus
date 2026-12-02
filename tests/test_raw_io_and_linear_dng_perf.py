@@ -202,10 +202,13 @@ def test_linear_dng_direct_fastpath_skips_rawpy_and_supports_deflate(tmp_path, m
     np.testing.assert_array_equal(loaded, bgr)
 
 
-def test_linear_dng_direct_custom_black_white_and_memmap_roi(tmp_path, monkeypatch):
+def test_linear_dng_custom_levels_not_direct_mapped_and_identity_memmap_roi(tmp_path, monkeypatch):
+    from core.registration import PerspectiveWarp, _perspective_source
+
     rng = np.random.default_rng(17)
+    # 1) Custom black=512 / white=16383 must NOT direct-map so full decode + PerspectiveWarp match with 0 LSB diff.
     rgb = rng.integers(512, 16384, size=(96, 128, 3), dtype=np.uint16)
-    path = tmp_path / "bw_linear.dng"
+    custom_path = tmp_path / "bw_linear.dng"
     tags = [
         (50706, "B", 4, (1, 4, 0, 0), False),
         (50707, "B", 4, (1, 4, 0, 0), False),
@@ -218,25 +221,43 @@ def test_linear_dng_direct_custom_black_white_and_memmap_roi(tmp_path, monkeypat
         (271, "s", 8, "Example", False),
         (272, "s", 8, "Model X", False),
     ]
-    with tifffile.TiffWriter(path) as writer:
-        writer.write(rgb, photometric=34892, extratags=tags)
+    with tifffile.TiffWriter(custom_path) as writer:
+        writer.write(rgb, photometric=34892, rowsperstrip=96, extratags=tags)
 
-    frame = sources.scan_source(path, linear=True, header_only=True)[0]
+    frame = sources.scan_source(custom_path, linear=True, header_only=True)[0]
     assert frame._raw_kind == "linear_direct"
     mapped = sources.map_native_rgb_tiffs([frame])[0]
-    assert sources.is_direct_rgb_tiff(mapped)
+    assert not sources.is_direct_rgb_tiff(mapped)
 
     lut = linear_dng._build_linear_lut(512.0, 16383.0)
     expected_full = np.ascontiguousarray(lut[rgb[:, :, ::-1]])
+    resolved = sources.resolve_frame(mapped)
+    np.testing.assert_array_equal(resolved, expected_full)
 
-    # Direct full-res + ROI with native kernels
-    roi = sources.resolve_region(mapped, 16, 12, 40, 32)
-    np.testing.assert_array_equal(roi, expected_full[12:44, 16:56])
+    m = np.array([[1.0, 0.008, -2.3], [-0.006, 1.0, -1.7], [0.0, 0.0, 1.0]])
+    fp = _perspective_source(mapped, resolved, None)
+    warp = PerspectiveWarp(fp, tuple(m.flat), m.dtype.str, (128, 96))
+    np.testing.assert_array_equal(
+        warp.warp_region(mapped, 16, 12, 40, 32),
+        warp(resolved)[12:44, 16:56],
+    )
 
-    # Direct ROI without prior map_native_rgb_tiffs AND with native mocked None
+    # 2) Identity levels (black=0, white=65535) DO direct-map cleanly with zero-copy ROI parity.
+    id_bgr = rng.integers(0, 65536, size=(96, 128, 3), dtype=np.uint16)
+    id_path = tmp_path / "identity_linear.dng"
+    linear_dng.write_linear_dng(id_path, id_bgr, _sample_metadata())
+    id_frame = sources.scan_source(id_path, linear=True, header_only=True)[0]
+    id_mapped = sources.map_native_rgb_tiffs([id_frame])[0]
+    assert sources.is_direct_rgb_tiff(id_mapped)
+    np.testing.assert_array_equal(
+        sources.resolve_region(id_mapped, 16, 12, 40, 32),
+        id_bgr[12:44, 16:56],
+    )
     monkeypatch.setattr(_native, "load_native", lambda: None)
-    roi_unmapped = sources.resolve_region(frame, 16, 12, 40, 32)
-    np.testing.assert_array_equal(roi_unmapped, expected_full[12:44, 16:56])
+    np.testing.assert_array_equal(
+        sources.resolve_region(id_frame, 16, 12, 40, 32),
+        id_bgr[12:44, 16:56],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -336,32 +357,79 @@ def test_linear_raw_stack_single_pass_avoids_duplicate_px_size_and_unpack(tmp_pa
     assert loader.linear_dng_metadata == meta
 
 
-def test_non_dng_hint_skips_rgb_xyz_matrix_on_matching_camera(tmp_path, monkeypatch):
-    p = tmp_path / "shot.orf"
-    p.write_bytes(b"IIRO\x08\x00\x00\x00dummy")
+def test_same_model_different_wb_rejected_at_import_admission(tmp_path, monkeypatch):
+    paths = [tmp_path / f"cam_{i}.arw" for i in range(2)]
+    for p in paths:
+        tifffile.imwrite(
+            p,
+            np.full((48, 64), 1000, dtype=np.uint16),
+            extratags=[(271, "s", 0, "Example", False), (272, "s", 0, "Model X", False)],
+        )
 
-    class NoUnpackRaw:
+    class DiffWbRaw:
         sizes = SimpleNamespace(width=64, height=48, raw_width=64, raw_height=48, pixel_aspect=1.0, flip=0)
+        num_colors = 3
+        rgb_xyz_matrix = np.array(MATRIX, dtype=np.float32)
+        raw_type = rawpy.RawType.Flat
+        raw_pattern = np.array(((0, 1), (1, 2)))
+        black_level_per_channel = (0, 0, 0, 0)
+        white_level = 65535
 
         def __enter__(self):
             return self
 
-        def __exit__(self, *_args):
+        def __exit__(self, *_a):
             pass
 
-        def open_file(self, _path):
+        def open_file(self, p):
+            self.camera_whitebalance = (2.0 if os.path.basename(p) == paths[0].name else 4.0, 1.0, 1.5, 1.0)
+
+        def unpack(self):
             pass
 
-        @property
-        def rgb_xyz_matrix(self):
-            raise AssertionError("rgb_xyz_matrix triggered implicit raw.unpack during hinted manifest")
+        def extract_thumb(self):
+            return SimpleNamespace(format=rawpy.ThumbFormat.BITMAP, data=np.full((12, 16, 3), 60, np.uint8))
 
-    monkeypatch.setattr(rawpy, "RawPy", NoUnpackRaw)
-    monkeypatch.setattr(linear_dng, "_camera_identity", lambda *_a: ("Example", "Model X"))
+    monkeypatch.setattr(rawpy, "RawPy", DiffWbRaw)
+    ok, _msg, frames, _names = il.ImageStackLoader().load_linear_raw_stack(
+        [str(p) for p in paths], thread_count=1
+    )
+    assert not ok and frames == []
 
-    hint = _sample_metadata(make="Example", model="Model X")
-    scanned = sources.scan_source(str(p), linear=True, header_only=True, linear_metadata_hint=hint)[0]
-    assert scanned.linear_metadata == hint
+
+def test_linear_stack_import_retains_full_dng_exif_and_handles_default_scale(tmp_path, monkeypatch):
+    meta = _sample_metadata()
+    bgr = np.full((72, 96, 3), 9000, np.uint16)
+    path = tmp_path / "with_exif.dng"
+    tags = [
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50708, "s", 0, "Model X", False),
+        (50721, "2i", 9, linear_dng._rationals(np.asarray(MATRIX).ravel(), signed=True), False),
+        (50728, "2I", 3, linear_dng._rationals((0.55, 1.0, 0.62)), False),
+        (50778, "H", 1, 21, False),
+        (271, "s", 0, "Example", False),
+        (272, "s", 0, "Model X", False),
+    ]
+    tifffile.imwrite(
+        path,
+        bgr[:, :, ::-1],
+        photometric=34892,
+        datetime="2026:12:03 01:02:03",
+        extratags=tags,
+    )
+    loader = il.ImageStackLoader()
+    ok, msg, _frames, _names = loader.load_linear_raw_stack([str(path)], thread_count=1)
+    assert ok, msg
+    assert loader.source_exif == il._read_safe_exif(str(path))
+    assert len(loader.source_exif) > 0
+
+    # Non-unit DefaultScale (tag 50718) must fall back cleanly instead of returning unscaled direct pixels.
+    scale_path = tmp_path / "scaled_2_1.dng"
+    scaled_tags = tags + [(50718, "2I", 2, (2, 1, 1, 1), False)]
+    tifffile.imwrite(scale_path, bgr[:, :, ::-1], photometric=34892, extratags=scaled_tags)
+    with tifffile.TiffFile(scale_path) as tif:
+        _dng_meta, direct_info = linear_dng._read_linear_dng_header_from_tif(tif)
+    assert direct_info is None
 
 
 # ---------------------------------------------------------------------------
@@ -401,50 +469,37 @@ def test_rw2_preview_extraction_and_source_preview(tmp_path, monkeypatch):
     assert sources.display_image(frame).shape[:2] == (60, 80)
 
 
-def test_multistrip_jpeg_subifd_preview_extracted(tmp_path, monkeypatch):
-    jpeg = _jpeg_bytes((15, 60, 200), (64, 48))
-    split = len(jpeg) // 2
-    path = tmp_path / "multistrip.nef"
-    # Build minimal two-IFD TIFF: IFD 0 small dummy CFA + SubIFD (or IFD 1) with multi-strip YCbCr JPEG (comp=7)
-    # Write a real multi-strip JPEG raw payload directly using struct.
-    strip0, strip1 = jpeg[:split], jpeg[split:]
-    buf = bytearray(8)
-    buf[0:4] = b"II*\x00"
-    struct.pack_into("<I", buf, 4, 8)
-    # Minimal IFD0 with ImageWidth=64, ImageLength=48, Compression=7, Photometric=6 (YCbCr),
-    # StripOffsets=[...], StripByteCounts=[...]
-    entries = [
-        (256, 4, 1, 64),
-        (257, 4, 1, 48),
-        (259, 3, 1, 7),
-        (262, 3, 1, 6),
-        (273, 4, 2, 0),  # placeholder StripOffsets offset
-        (278, 4, 1, 24), # RowsPerStrip = 24 -> 2 strips for 48 rows
-        (279, 4, 2, 0),  # placeholder StripByteCounts offset
+def test_multistrip_jpeg_subifd_preview_extracted(tmp_path):
+    raw = np.full((320, 384, 3), 9000, np.uint16)
+    expected_preview = np.zeros((80, 96, 3), np.uint8)
+    for i in range(5):
+        expected_preview[16 * i:16 * (i + 1)] = (i * 50, i * 30, i * 10)
+    path = tmp_path / "multistrip.dng"
+    tags = [
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50708, "s", 0, "Model X", False),
+        (50721, "2i", 9, linear_dng._rationals(np.asarray(MATRIX).ravel(), signed=True), False),
+        (50728, "2I", 3, linear_dng._rationals((0.55, 1.0, 0.62)), False),
+        (50778, "H", 1, 21, False),
+        (271, "s", 0, "Example", False),
+        (272, "s", 0, "Model X", False),
     ]
-    ifd_off = 8
-    ifd_len = 2 + len(entries) * 12 + 4
-    arr_off = ifd_off + ifd_len
-    s0_off = arr_off + 16
-    s1_off = s0_off + len(strip0)
-    entries[4] = (273, 4, 2, arr_off)
-    entries[6] = (279, 4, 2, arr_off + 8)
-    ifd = bytearray(ifd_len)
-    struct.pack_into("<H", ifd, 0, len(entries))
-    for idx, (tag, ftype, cnt, val) in enumerate(entries):
-        struct.pack_into("<HHII", ifd, 2 + idx * 12, tag, ftype, cnt, val)
-    arrays = struct.pack("<IIII", s0_off, s1_off, len(strip0), len(strip1))
-    path.write_bytes(bytes(buf) + bytes(ifd) + arrays + strip0 + strip1)
+    with tifffile.TiffWriter(path) as tif:
+        tif.write(raw, photometric=34892, subifds=1, extratags=tags)
+        tif.write(expected_preview, photometric="rgb", compression="jpeg", rowsperstrip=16, subfiletype=1)
+
+    with tifffile.TiffFile(path) as tif:
+        assert len(tif.pages[0].pages[0].dataoffsets) == 5
 
     class RawMock:
-        sizes = SimpleNamespace(width=8000, height=6000)
+        sizes = SimpleNamespace(width=384, height=320)
 
         def extract_thumb(self):
             raise AssertionError("multi-strip JPEG SubIFD should avoid extract_thumb")
 
     preview = sources._raw_preview(RawMock(), 1, str(path))
     assert not isinstance(preview, sources._UnavailablePreview)
-    assert preview.shape[:2] == (48, 64)
+    assert preview.shape == (80, 96, 3)
 
 
 def test_large_sensor_extract_thumb_bounded_works_without_unpack():
@@ -678,3 +733,27 @@ def test_companion_jpegs_dropped_alongside_raws_only_for_matching_stems(tmp_path
     assert "IMG_0001.JPG" not in listed
     assert "standalone.jpg" in listed
     assert "other.png" in listed
+
+
+def test_white_xy_dng16_export_preserves_white_balance_for_reimport(tmp_path):
+    path = tmp_path / "white_xy_16.dng"
+    tags = [
+        (50706, "B", 4, (1, 6, 0, 0), False),
+        (50707, "B", 4, (1, 1, 0, 0), False),
+        (50708, "s", 0, "Model X", False),
+        (50717, "I", 3, (65535,) * 3, False),
+        (50721, "2i", 9, linear_dng._rationals(np.asarray(MATRIX).ravel(), signed=True), False),
+        (50729, "2I", 2, linear_dng._rationals((0.34, 0.35)), False),
+        (50778, "H", 1, 23, False),
+        (271, "s", 0, "Example", False),
+        (272, "s", 0, "Model X", False),
+    ]
+    rgb = np.random.default_rng(11).integers(0, 65536, size=(48, 64, 3), dtype=np.uint16)
+    tifffile.imwrite(path, rgb, photometric=34892, extratags=tags)
+    image, metadata = linear_dng.load_linear_raw(path)
+    for compression in (None, "deflate"):
+        exported = tmp_path / f"reexport_{compression or 'raw'}.dng"
+        linear_dng.write_linear_dng(exported, image, metadata, compression=compression)
+        reopened, calibration = linear_dng.load_linear_raw(exported)
+        np.testing.assert_array_equal(reopened, image)
+        np.testing.assert_allclose(calibration.as_shot_neutral, metadata.as_shot_neutral, atol=1e-5)

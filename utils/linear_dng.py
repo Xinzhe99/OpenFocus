@@ -373,6 +373,21 @@ def _tags_match_full_size(tag, width: int, height: int) -> bool:
             and math.isclose(float(vals[1]), float(height), abs_tol=1e-6))
 
 
+def _tags_match_unit_scale(tag) -> bool:
+    if tag is None:
+        return True
+    val = tag.value
+    if isinstance(val, np.ndarray):
+        val = val.reshape(-1).tolist()
+    vals = list(val) if isinstance(val, (tuple, list)) else [val]
+    if int(tag.dtype) in (5, 10) and len(vals) == 4:
+        return (vals[1] > 0 and vals[3] > 0
+                and math.isclose(vals[0] / vals[1], 1.0, abs_tol=1e-6)
+                and math.isclose(vals[2] / vals[3], 1.0, abs_tol=1e-6))
+    return (len(vals) == 2 and math.isclose(float(vals[0]), 1.0, abs_tol=1e-6)
+            and math.isclose(float(vals[1]), 1.0, abs_tol=1e-6))
+
+
 def _extract_direct_linear_info(tif, root_page, raw_page):
     if raw_page.photometric.value != 34892 or raw_page.samplesperpixel not in (1, 3):
         return None
@@ -390,6 +405,8 @@ def _extract_direct_linear_info(tif, root_page, raw_page):
     for forbidden_tag in (50712, 50715, 50716, 50830):
         if forbidden_tag in raw_tags or forbidden_tag in root_tags:
             return None
+    if not _tags_match_unit_scale(raw_tags.get(50718) or root_tags.get(50718)):
+        return None
     w, h = int(raw_page.imagewidth), int(raw_page.imagelength)
     active = raw_tags.get(50829) or root_tags.get(50829)
     if active is not None and tuple(active.value) != (0, 0, h, w):
@@ -415,6 +432,8 @@ def _extract_direct_linear_info(tif, root_page, raw_page):
         and compression == 1
         and orientation == 1
         and raw_page.samplesperpixel == 3
+        and float(black) == 0.0
+        and float(white) == 65535.0
         and len(dataoffsets) == 1
         and getattr(raw_page, 'axes', '') == 'YXS'
         and np.dtype(np.uint16).newbyteorder(tif.byteorder).isnative
@@ -506,7 +525,7 @@ def _read_linear_dng_header_from_tif(tif):
         value = tag.value
         if isinstance(value, np.ndarray):
             value = tuple(value.reshape(-1).tolist())
-        elif isinstance(value, (list, tuple)):
+        elif isinstance(value, (list, tuple, bytes, bytearray)):
             value = tuple(value)
         if dtype == 'f' and not np.isfinite(np.asarray(value)).all():
             raise ValueError(f"Invalid DNG profile tag {code}")
@@ -1090,6 +1109,8 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
         tags = [tag for tag in tags if tag[0] not in _DNG_PROFILE_TYPES]
         tags.extend((code, dtype, count, value, False)
                     for code, dtype, count, value in metadata.profile_tags)
+        if not any(code in (50728, 50729) for code, _, _, _ in metadata.profile_tags):
+            tags.append((50728, '2I', 3, neutral_values, False))
     rows_per_strip = min(128, linear_bgr.shape[0])
     require_memory(rows_per_strip * linear_bgr.shape[1] * 12)
     def check_cancel():

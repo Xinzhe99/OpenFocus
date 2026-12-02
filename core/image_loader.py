@@ -1839,9 +1839,8 @@ class ImageStackLoader:
 
         sig_params = py_inspect.signature(scan_source).parameters
         pass_manifest_outs = 'metadata_out' in sig_params and 'px_size_out' in sig_params
-        pass_hint = 'linear_metadata_hint' in sig_params
 
-        def inspect_one(path, hint=None):
+        def inspect_one(path):
             if self.should_cancel():
                 raise InterruptedError('Source manifest cancelled')
             if not is_raw_source(path):
@@ -1852,8 +1851,6 @@ class ImageStackLoader:
             if pass_manifest_outs:
                 kwargs['metadata_out'] = meta_holder
                 kwargs['px_size_out'] = px_holder
-            if pass_hint and hint is not None:
-                kwargs['linear_metadata_hint'] = hint
             scanned = scan_source(path, scale_factor, **kwargs)[0]
             if self.should_cancel():
                 raise InterruptedError('Source manifest cancelled')
@@ -1863,7 +1860,7 @@ class ImageStackLoader:
 
         if len(paths) == 1:
             try:
-                scanned, exif_bytes, px_um = inspect_one(paths[0], metadata)
+                scanned, exif_bytes, px_um = inspect_one(paths[0])
             except InterruptedError:
                 return False, 'CANCELLED', [], []
             except MemoryError:
@@ -1898,7 +1895,7 @@ class ImageStackLoader:
                 pending = deque()
                 next_index = 0
                 while next_index < min(len(paths), plan.workers):
-                    pending.append(pool.submit(inspect_one, paths[next_index], metadata))
+                    pending.append(pool.submit(inspect_one, paths[next_index]))
                     next_index += 1
                 for index, path in enumerate(paths):
                     try:
@@ -1927,7 +1924,7 @@ class ImageStackLoader:
                     if self.progress_callback is not None:
                         self.progress_callback(index + 1, len(paths))
                     if next_index < len(paths) and not self.should_cancel():
-                        pending.append(pool.submit(inspect_one, paths[next_index], metadata))
+                        pending.append(pool.submit(inspect_one, paths[next_index]))
                         next_index += 1
         if self.should_cancel():
             return False, 'CANCELLED', [], []
