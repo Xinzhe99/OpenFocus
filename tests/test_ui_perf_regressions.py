@@ -545,12 +545,14 @@ def test_clear_stack_releases_frames_and_scratch(control_window, tmp_path):  # n
 
 
 def test_output_icc_preference_and_annotation_order(
-    control_window, monkeypatch  # noqa: F811
+    control_window, monkeypatch, tmp_path  # noqa: F811
 ):
     codec = pytest.importorskip("imagecodecs")
+    from PIL import Image
     from core import color_management as color
     from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
     from tests.test_fusion_color import _p3
+    from utils.image_utils import pixmap_to_cv2
     from utils.label_model import Label
     from utils.validators import LabelConfig
 
@@ -560,7 +562,7 @@ def test_output_icc_preference_and_annotation_order(
     srgb_profile = codec.cms_profile("srgb")
     monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
 
-    image = np.full((1200, 1400, 3), (40, 120, 210), dtype=np.uint8)
+    image = np.full((1200, 1400, 3), (50, 93, 150), dtype=np.uint8)
     record = OutputRecord.create(image, "p3_labeled")
     record.icc_profile = p3_profile
     window.fusion_results = [image]
@@ -575,8 +577,8 @@ def test_output_icc_preference_and_annotation_order(
     cfg.target = "output"
     cfg.enabled = True
     cfg.format = "LBL"
-    cfg.font_color = (20, 220, 240)
-    cfg.font_size = 36
+    cfg.font_color = (208, 57, 96)
+    cfg.font_size = 46
     cfg.x_location = 20
     cfg.y_location = 80
     window.label_manager._labels.add(Label(config=cfg))
@@ -610,7 +612,16 @@ def test_output_icc_preference_and_annotation_order(
     )[0:300, 0:300]
     np.testing.assert_array_equal(tile_off, expected_off)
 
-    # (b) ICC enabled: pixels convert P3 -> sRGB BEFORE colored labels are drawn (0 diff).
+    # (b) ICC enabled: save PNG via _write_record and reload with embedded ICC -> convert_bgr_for_display.
+    # Both 1:1 SourceRegionWorker tile and <= 1024 px fitted preview must match saved+ICC-converted PNG
+    # with 0 differing pixels across both colored label and background pixels.
+    saved_path = tmp_path / "saved_p3.png"
+    manager._write_record(record, str(saved_path), window.label_manager.snapshot())
+    with Image.open(saved_path) as saved:
+        embedded_icc = saved.info.get("icc_profile", b"")
+        saved_bgr = np.asarray(saved.convert("RGB"), dtype=np.uint8)[..., ::-1]
+    expected_saved_display = color.convert_bgr_for_display(saved_bgr, embedded_icc, srgb_profile)
+
     window.enable_ui_icc_preview = True
     manager.display_specific_fusion_result(image)
     app.processEvents()
@@ -631,17 +642,69 @@ def test_output_icc_preference_and_annotation_order(
 
     assert captured
     tile_on, _ = captured[-1]
-    converted = color.convert_bgr_for_display(image, p3_profile, srgb_profile)
-    expected_on = window.label_manager.display_bgr_image(
-        "output", converted, 0, output_id=record.output_id, source_shape=image.shape
-    )[0:300, 0:300]
-    np.testing.assert_array_equal(tile_on, expected_on)
+    np.testing.assert_array_equal(tile_on, expected_saved_display[0:300, 0:300])
 
-    # Also verify fit preview matches convert_bgr_for_display -> display_bgr_image at its bounded size.
-    fit_img = view._base_pixmap.toImage()
-    fit_color = fit_img.pixelColor(fit_img.width() - 10, fit_img.height() - 10)
-    converted_bgr = tuple(int(c) for c in converted[0, 0, ::-1])
-    assert (fit_color.red(), fit_color.green(), fit_color.blue()) == converted_bgr
+    # Also verify <= 1024 px fitted preview (below region bypass cap) matches saved PNG pixel-for-pixel.
+    small_img = np.full((480, 640, 3), (50, 93, 150), dtype=np.uint8)
+    small_rec = OutputRecord.create(small_img, "small_p3")
+    small_rec.icc_profile = p3_profile
+    window.fusion_results = [small_img]
+    window.fusion_result = small_img
+    manager._records = [small_rec]
+    window.output_list.clear()
+    window.output_list.addItem("small_p3")
+    window.output_list.item(0).setData(OUTPUT_RECORD_ROLE, small_rec)
+    window.output_list.setCurrentRow(0)
+
+    small_path = tmp_path / "small_p3.png"
+    manager._write_record(small_rec, str(small_path), window.label_manager.snapshot())
+    with Image.open(small_path) as saved_small:
+        small_icc = saved_small.info.get("icc_profile", b"")
+        small_bgr = np.asarray(saved_small.convert("RGB"), dtype=np.uint8)[..., ::-1]
+    expected_small_display = color.convert_bgr_for_display(small_bgr, small_icc, srgb_profile)
+
+    manager.display_specific_fusion_result(small_img)
+    fit_bgr = pixmap_to_cv2(view._base_pixmap)
+    np.testing.assert_array_equal(fit_bgr, expected_small_display)
+
+    # (c) Transparent BGRA + colored label + P3 ICC keeps checkerboard un-ICC-converted and matches 1:1 == fit.
+    bgra = np.zeros((1200, 1400, 4), dtype=np.uint8)
+    bgra[80:200, 80:220] = (50, 93, 150, 255)
+    bgra_rec = OutputRecord.create(bgra, "bgra_p3")
+    bgra_rec.icc_profile = p3_profile
+    window.fusion_results = [bgra]
+    window.fusion_result = bgra
+    manager._records = [bgra_rec]
+    window.output_list.clear()
+    window.output_list.addItem("bgra_p3")
+    window.output_list.item(0).setData(OUTPUT_RECORD_ROLE, bgra_rec)
+    window.output_list.setCurrentRow(0)
+
+    manager.display_specific_fusion_result(bgra)
+    app.processEvents()
+    fit_bgra = pixmap_to_cv2(view._base_pixmap)
+    from utils.image_utils import composite_transparent_for_display
+    expected_fit_checker = composite_transparent_for_display(np.zeros(fit_bgra.shape[:2] + (4,), dtype=np.uint8))
+    np.testing.assert_array_equal(fit_bgra[-60:, -120:], expected_fit_checker[-60:, -120:])
+    expected_checker = composite_transparent_for_display(bgra)
+
+    captured.clear()
+    req3 = ("viewport", 3, (0, 0, 300, 300), (300, 300))
+    manager._request_registration_region(view._source_key, req3)
+    worker3 = manager._registration_region_worker
+    worker3.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
+    deadline = time.monotonic() + 5.0
+    while not captured and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    if not sip.isdeleted(worker3):
+        worker3.request_cancel()
+        worker3.wait(1000)
+    app.processEvents()
+    assert captured
+    tile_bgra, _ = captured[-1]
+    # Transparent alpha=0 corner in 1:1 tile matches source-space checkerboard (never ICC-converted).
+    np.testing.assert_array_equal(tile_bgra[240:300, 240:300], expected_checker[240:300, 240:300])
 
 
 def test_activity_nested_dialog_inner_combo_preserves_outer_shortcut(qapp, monkeypatch):

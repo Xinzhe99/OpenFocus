@@ -2214,8 +2214,8 @@ class OutputManager:
             if need_linear:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, metadata)
-            from core.color_management import convert_bgr_for_display
             from core.display_profiles import display_profile_for
+            from utils import watermark
 
             profile = b""
             if metadata is None:
@@ -2227,19 +2227,41 @@ class OutputManager:
                     profile = getattr(getattr(window, 'last_render_context', None), 'icc_profile', b'')
             apply_icc = bool(getattr(window, "enable_ui_icc_preview", True))
             dsp = display_profile_for(window) if apply_icc else b''
-            if apply_icc and (profile or dsp):
-                image = convert_bgr_for_display(image, profile, dsp)
-            from utils import watermark
             baked = bool(record is not None and record.annotations_baked)
-            image = window.label_manager.display_bgr_image(
-                "output", image, 0,
-                output_id=record.output_id if record else None,
-                scale_cfg=scalebar.export_cfg(window, record=record),
-                source_shape=source_shape,
-                watermark_cfg=watermark.export_cfg(window, target='output', record=record),
-                watermark_canvas=source_shape,
-                annotations_baked=baked)
-            pixmap = cv2_to_pixmap(image, apply_icc=False)
+            sc_cfg = scalebar.export_cfg(window, record=record)
+            wm_cfg = watermark.export_cfg(window, target='output', record=record)
+            labels_enabled = (not baked and window.label_manager._labels.any_enabled("output"))
+            if (image.ndim == 3 and image.shape[2] == 4
+                    and (labels_enabled or (sc_cfg and not baked) or wm_cfg)
+                    and apply_icc and (profile or dsp)):
+                from utils.frame_pixels import preview_pixels
+
+                bgra = preview_pixels(image).copy()
+                bgra[..., :3] = window.label_manager.display_bgr_image(
+                    "output", bgra[..., :3], 0,
+                    output_id=record.output_id if record else None,
+                    scale_cfg=sc_cfg,
+                    source_shape=source_shape,
+                    watermark_cfg=None,
+                    annotations_baked=baked)
+                if wm_cfg:
+                    wm_meta = watermark.context_exif_meta(window, target='output', record=record, frame_index=0)
+                    bgra = watermark.burn(
+                        bgra, wm_cfg,
+                        canvas_size=(source_shape[1], source_shape[0]),
+                        exif_meta=wm_meta, value=1)
+                image = bgra
+            else:
+                image = window.label_manager.display_bgr_image(
+                    "output", image, 0,
+                    output_id=record.output_id if record else None,
+                    scale_cfg=sc_cfg,
+                    source_shape=source_shape,
+                    watermark_cfg=wm_cfg,
+                    watermark_canvas=source_shape,
+                    annotations_baked=baked)
+            pixmap = cv2_to_pixmap(
+                image, icc_profile=profile, apply_icc=apply_icc, display_profile=dsp)
             if use_region_worker:
                 if not getattr(self, '_registration_region_connected', False):
                     view.sourceRegionRequested.connect(self._request_registration_region)

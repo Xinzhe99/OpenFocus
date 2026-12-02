@@ -569,15 +569,18 @@ class SourceRegionWorker(QThread):
                                 self._pending[kind] = request
                                 continue
                         _, _, rect, size = request
-                        keep_alpha = bool(
-                            (self._labels_active() or self.scale_cfg or self.watermark_cfg)
-                            and image.ndim == 3 and image.shape[2] == 4
-                        )
+                        has_decorations = bool(self._labels_active() or self.scale_cfg or self.watermark_cfg)
+                        apply_icc_after = bool(has_decorations and (self.icc_profile or self.display_profile))
+                        keep_alpha = bool(has_decorations and image.ndim == 3 and image.shape[2] == 4)
                         tile, sampled = render_source_region(
                             image, rect, size, self.metadata, preserve_alpha=keep_alpha,
-                            icc_profile=self.icc_profile, display_profile=self.display_profile,
+                            icc_profile=b'' if apply_icc_after else self.icc_profile,
+                            display_profile=b'' if apply_icc_after else self.display_profile,
                             should_cancel=cancelled)
                         tile = self._decorate(tile, sampled, image)
+                        if apply_icc_after and tile is not None:
+                            from core.color_management import convert_bgr_for_display
+                            tile = convert_bgr_for_display(tile, self.icc_profile, self.display_profile)
                         if keep_alpha and tile is not None:
                             tile = _composite_region(tile, sampled)
                         validate_frame_source(source)
