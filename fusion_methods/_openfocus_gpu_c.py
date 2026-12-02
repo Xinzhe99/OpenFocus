@@ -483,6 +483,7 @@ class GpuC:
         if config is None:
             return
         count_h, count_v, q, t = config
+        # filt reads src[y,x] before writing that cell, so src==dst is safe.
         # Reuse the inactive plane as forward history on each sweep so only one
         # auxiliary ushort buffer is required instead of two.
         self._transpose(weight, scratch, w, h)
