@@ -3014,7 +3014,9 @@ class MultiFocusFusion:
                         del crops
                     pos = chunk_end
             del worker_u16, worker_u8
-        if pos < total and imgs is not None and total - pos > 1 and _MAX_NEURAL_CHUNK_BYTES > 1:
+        if (pos < total and imgs is not None and total - pos > 1 and _MAX_NEURAL_CHUNK_BYTES > 1
+                and self.algorithm != 'stackmff'
+                and any(not isinstance(frame, np.ndarray) for frame in imgs)):
             # Reuse one horizontal band read per frame across consecutive tiles
             # sharing identical (y0, y1) coordinates, avoiding O(tiles * frames)
             # per-tile borrow/decode calls.
