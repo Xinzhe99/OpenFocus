@@ -163,36 +163,59 @@ def _resize_pixels(pixels, max_edge, scale):
 
 
 
-def _require_raw_dng_budget(need_ram: int) -> None:
-    """Reject over-budget RAW DNG jobs before LibRaw unpacks sensor data."""
-    available = available_memory_bytes()
-    if not available:
-        raise InsufficientMemoryError(trans.t('converter_memory_unknown'))
-    if need_ram > available // 2:
-        raise InsufficientMemoryError(trans.t('converter_memory_error'))
+def _iter_tiff_ifds(tif):
+    """Yield all top-level TIFF IFDs and SubIFDs without decoding pixels."""
+    stack = list(reversed(tif.pages))
+    while stack:
+        ifd = stack.pop()
+        yield ifd
+        subpages = getattr(ifd, 'pages', None)
+        if subpages:
+            stack.extend(reversed(subpages))
+
+
+def _probe_raw_dng_header(path) -> tuple[bool, bool]:
+    """Return ``(existing_dng, header_proves_cfa)`` strictly from file headers."""
+    if Path(path).suffix.lower() == '.x3f':
+        return False, False
+    try:
+        with tifffile.TiffFile(path) as tif:
+            if tif.is_dng:
+                return True, False
+            has_cfa = False
+            for ifd in _iter_tiff_ifds(tif):
+                photometric = getattr(getattr(ifd, 'photometric', None), 'value', None)
+                if photometric == 34892:
+                    return False, False
+                tags = getattr(ifd, 'tags', None)
+                samples = int(getattr(ifd, 'samplesperpixel', 1) or 1)
+                if samples == 1 and (
+                    photometric == 32803
+                    or (tags is not None and 33421 in tags)
+                ):
+                    has_cfa = True
+            return False, has_cfa
+    except (OSError, ValueError, tifffile.TiffFileError):
+        return False, False
 
 
 def estimate_job(path, page=0, ext=None):
     """Read headers only, including the full sensor bounds before RAW unpack."""
     if image_loader.is_raw_source(path):
         compressed = os.path.getsize(path)
+        existing_dng = False
+        is_cfa = False
         if ext == '.dng':
-            try:
-                with tifffile.TiffFile(path) as tif:
-                    existing_dng = bool(tif.is_dng)
-            except (OSError, ValueError, tifffile.TiffFileError):
-                existing_dng = False
+            existing_dng, is_cfa = _probe_raw_dng_header(path)
             if existing_dng:
                 # Original DNGs are copied in 1 MiB chunks. Sensor dimensions
                 # must not reserve demosaic buffers for that validated copy.
                 return 64 * 1024**2, compressed + 1024**2
-        _missing = object()
         with image_loader.rawpy.RawPy() as raw:
             raw.open_file(os.fspath(path))
             width, height = raw.sizes.raw_width, raw.sizes.raw_height
             if width <= 0 or height <= 0:
                 raise ValueError('Invalid image dimensions.')
-            is_cfa = Path(path).suffix.lower() != '.x3f'
             if ext == '.dng' and is_cfa:
                 cdesc = getattr(raw, 'color_desc', None)
                 ncolors = getattr(raw, 'num_colors', None)
@@ -200,33 +223,16 @@ def estimate_job(path, page=0, ext=None):
                     is_cfa = False
                 elif ncolors is not None and int(ncolors) not in (1, 3, 4):
                     is_cfa = False
-                if is_cfa:
-                    # Admit at least the smaller CFA RAW->DNG RAM budget using header
-                    # dimensions BEFORE reading raw_type/raw_pattern, which trigger unpack().
-                    pixels = width * height
-                    strip = width * min(height, 128) * 2
-                    min_cfa_ram = pixels * 4 + compressed + strip + 96 * 1024**2
-                    _require_raw_dng_budget(min_cfa_ram)
-                    try:
-                        rt = getattr(raw, 'raw_type', None)
-                        rp = getattr(raw, 'raw_pattern', _missing)
-                    except (image_loader.rawpy.LibRawError, OSError):
-                        is_cfa = False
-                    else:
-                        if rt is not None and rt != image_loader.rawpy.RawType.Flat:
-                            is_cfa = False
-                        elif rp is None:
-                            is_cfa = False
         if ext == '.dng':
             pixels = width * height
             if is_cfa:
-                # Converting CFA RAW (Bayer or X-Trans) to CFA DNG keeps one
-                # uint16 sensor plane rather than expanding a full RGB demosaic buffer.
+                # Converting header-verified CFA RAWs keeps one uint16 sensor
+                # plane rather than expanding a full RGB demosaic buffer.
                 strip = width * min(height, 128) * 2
                 ram = pixels * 4 + compressed + strip + 96 * 1024**2
                 return ram, pixels * 2 + 4 * 1024**2
-            # Non-CFA RAWs (e.g. RawType.Stack sRAW / Foveon) convert to
-            # 3-channel uncompressed uint16 LinearRaw DNG (6 bytes/px).
+            # Unknown or non-CFA RAW layouts (e.g. sRAW CR2, Foveon, opaque
+            # containers) reserve 3-channel LinearRaw capacity conservatively.
             return pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2
     elif Path(path).suffix.lower() in ('.tif', '.tiff'):
         with tifffile.TiffFile(path) as tif:

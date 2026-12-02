@@ -345,12 +345,19 @@ def test_batch_converter_raw_develop_half_size_icc_and_cfa_estimate(tmp_path, mo
             pass
 
     monkeypatch.setattr(converter.image_loader.rawpy, "RawPy", FakeHeader)
-    for ext_raw in (".arw", ".cr2", ".nef", ".raf"):
-        fake_raw = tmp_path / f"shot{ext_raw}"
-        fake_raw.write_bytes(b"RAWDATA")
-        ram_dng, disk_dng = converter.estimate_job(str(fake_raw), ext=".dng")
+    cfa_tags = [(33421, "H", 2, (2, 2), False), (33422, "B", 4, (0, 1, 1, 2), False)]
+    for ext_raw in (".arw", ".nef"):
+        cfa_raw = tmp_path / f"shot{ext_raw}"
+        tifffile.imwrite(cfa_raw, np.zeros((4, 4), dtype=np.uint16), photometric=32803, extratags=cfa_tags)
+        ram_dng, disk_dng = converter.estimate_job(str(cfa_raw), ext=".dng")
         assert ram_dng < 250 * 1024**2
         assert disk_dng < 60 * 1024**2
+    for ext_opaque in (".cr2", ".raf"):
+        opaque_raw = tmp_path / f"opaque{ext_opaque}"
+        opaque_raw.write_bytes(b"RAWDATA")
+        ram_lin, disk_lin = converter.estimate_job(str(opaque_raw), ext=".dng")
+        assert ram_lin >= 6000 * 4000 * 20
+        assert disk_lin >= 6000 * 4000 * 6 + 16 * 1024**2
 
     seen_postprocess = []
 
@@ -852,12 +859,21 @@ def test_batch_converter_non_cfa_dng_estimate_and_streamed_float_tiff_dtypes(tmp
     from core import batch_converter as converter
     from utils.image_utils import imwrite_float32_tiff
 
-    class NonCfaStackRaw:
+    class HeaderOnlyRaw:
         sizes = SimpleNamespace(raw_width=1944, raw_height=1296)
-        raw_type = converter.image_loader.rawpy.RawType.Stack
         num_colors = 3
         color_desc = b"RGBG"
-        raw_pattern = np.array([[0, 1], [3, 2]], dtype=np.uint8)
+
+        @property
+        def raw_type(self):
+            raise AssertionError("estimate_job must never access raw_type (unpacks sensor)")
+
+        @property
+        def raw_pattern(self):
+            raise AssertionError("estimate_job must never access raw_pattern (unpacks sensor)")
+
+        def unpack(self):
+            raise AssertionError("estimate_job must never unpack sensor")
 
         def __enter__(self):
             return self
@@ -868,14 +884,14 @@ def test_batch_converter_non_cfa_dng_estimate_and_streamed_float_tiff_dtypes(tmp
         def open_file(self, _p):
             pass
 
-    monkeypatch.setattr(converter.image_loader.rawpy, "RawPy", NonCfaStackRaw)
+    monkeypatch.setattr(converter.image_loader.rawpy, "RawPy", HeaderOnlyRaw)
     fake_sraw = tmp_path / "non_cfa_sraw.cr2"
     fake_sraw.write_bytes(b"RAWDATA")
     ram_sraw, disk_sraw = converter.estimate_job(str(fake_sraw), ext=".dng")
     assert ram_sraw >= 1944 * 1296 * 20
     assert disk_sraw >= 1944 * 1296 * 6 + 16 * 1024**2
 
-    NonCfaStackRaw.sizes = SimpleNamespace(raw_width=6000, raw_height=4000)
+    HeaderOnlyRaw.sizes = SimpleNamespace(raw_width=6000, raw_height=4000)
     ram_24m, disk_24m = converter.estimate_job(str(fake_sraw), ext=".dng")
     assert ram_24m >= 6000 * 4000 * 20
     assert disk_24m >= 144_000_000
@@ -1145,8 +1161,10 @@ def test_raw_develop_apply_navigation_avoids_stale_embedded_preview(qapp, tmp_pa
 
 
 def test_batch_converter_dng_ram_admission_before_sensor_unpack(tmp_path, monkeypatch):
+    from collections import namedtuple
     import rawpy
     from core import batch_converter as converter
+    from core import resource_policy
     from utils.linear_dng import _rationals
 
     height, width = 128, 160
@@ -1164,7 +1182,7 @@ def test_batch_converter_dng_ram_admission_before_sensor_unpack(tmp_path, monkey
         (50778, "H", 1, 21, False),
     ]
     sensor = np.full((height, width), 1024, dtype=np.uint16)
-    src = tmp_path / "bayer_src.cr2"
+    src = tmp_path / "bayer_src.nef"
     tifffile.imwrite(src, sensor, photometric=32803, extratags=tags)
 
     native_raw = rawpy.RawPy
@@ -1175,17 +1193,54 @@ def test_batch_converter_dng_ram_admission_before_sensor_unpack(tmp_path, monkey
             events.append("LibRaw.unpack")
             return super().unpack()
 
+        @property
+        def raw_type(self):
+            events.append("raw_type")
+            return super().raw_type
+
+        @property
+        def raw_pattern(self):
+            events.append("raw_pattern")
+            return super().raw_pattern
+
     def low_mem():
         events.append("memory_check")
         return 1
 
+    def low_disk(_path):
+        events.append("disk_check")
+        return namedtuple("Usage", "total used free")(10**9, 10**9 - 1, 1)
+
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     monkeypatch.setattr(rawpy, "RawPy", TracedRaw)
-    monkeypatch.setattr(converter, "available_memory_bytes", low_mem)
-    with pytest.raises(converter.InsufficientMemoryError):
-        converter.convert_one(str(src), str(out_dir), ".dng")
+
+    # 1. One-byte available RAM rejects before unpack.
+    with monkeypatch.context() as mp:
+        mp.setattr(converter, "available_memory_bytes", low_mem)
+        with pytest.raises(converter.InsufficientMemoryError):
+            converter.convert_one(str(src), str(out_dir), ".dng")
     assert events == ["memory_check"]
+
+    # 2. Scheduler ProcessBudget (8 MiB max) rejects before unpack.
+    events.clear()
+    envelope = resource_policy.ProcessBudget(comfortable_ram=4 << 20, maximum_ram=8 << 20)
+    with resource_policy.process_budget(envelope):
+        res_mem = converter.convert_batch(
+            [str(src)], str(out_dir), ".dng", lambda: False, lambda _i: None, lambda _p: None
+        )
+    assert res_mem["items"][0]["status"] == "failed"
+    assert events == []
+
+    # 3. One-byte destination disk rejects before unpack via convert_batch.
+    events.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(converter, "disk_usage", low_disk)
+        res_disk = converter.convert_batch(
+            [str(src)], str(out_dir), ".dng", lambda: False, lambda _i: None, lambda _p: None
+        )
+    assert res_disk["items"][0]["status"] == "failed"
+    assert events == ["disk_check"]
 
 
 def test_compare_roi_cache_same_thread_gc_reentrancy():
