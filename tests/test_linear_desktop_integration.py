@@ -62,11 +62,13 @@ def test_linear_stack_cancel_does_not_replace_previous_stack(monkeypatch):
     assert loader.images[0] is old and calls == ['a.cr3']
 
 
-def test_linear_stack_cancel_during_last_header_skips_resource_admission(monkeypatch):
+def test_linear_stack_cancel_during_last_header_skips_resource_admission(monkeypatch, tmp_path):
     import rawpy
     from core import resource_policy
 
     cancelled = False
+    path = tmp_path / 'last.cr3'
+    path.write_bytes(b'raw')
 
     class RawHeader:
         sizes = SimpleNamespace(raw_width=10, raw_height=10, width=10, height=10)
@@ -89,7 +91,7 @@ def test_linear_stack_cancel_during_last_header_skips_resource_admission(monkeyp
     loader.images = [previous]
     loader.should_cancel = lambda: cancelled
 
-    ok, message, frames, names = loader.load_linear_raw_stack(['last.cr3'])
+    ok, message, frames, names = loader.load_linear_raw_stack([str(path)])
 
     assert not ok and message == 'CANCELLED' and frames == [] and names == []
     assert loader.images == [previous]

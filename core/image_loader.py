@@ -830,6 +830,10 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
                 rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
         # Swap channels in place on the owned buffer to avoid a second full-size
         # 16-bit allocation after LibRaw closes.
+        if rgb.ndim == 2:
+            return cv2.cvtColor(rgb, cv2.COLOR_GRAY2BGR)
+        if rgb.ndim == 3 and rgb.shape[2] == 1:
+            return cv2.cvtColor(rgb[:, :, 0], cv2.COLOR_GRAY2BGR)
         if (rgb.ndim == 3 and rgb.shape[2] == 3
                 and rgb.dtype in (np.uint8, np.uint16)
                 and rgb.flags.c_contiguous and rgb.flags.writeable):
@@ -838,7 +842,19 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
         return rgb_to_bgr(rgb)
     except ResourceLimitError:
         raise
-    except Exception:
+    except Exception as exc:
+        from utils.linear_dng import develop_linear, is_dng_file, load_linear_raw
+        if is_dng_file(path):
+            try:
+                linear_bgr, meta = load_linear_raw(path, scale_factor=scale_factor, develop_settings=cfg)
+                return develop_linear(linear_bgr, meta, develop_settings=cfg)
+            except Exception as dng_exc:
+                if isinstance(exc, (rawpy.LibRawFileUnsupportedError, rawpy.LibRawDataError)):
+                    logger.warning('Unsupported compressed or unreadable DNG %s: %s', path, exc)
+                    raise ValueError(
+                        f"Unsupported compressed or unreadable DNG ({path}): {exc}"
+                    ) from exc
+                logger.warning('Failed to read DNG %s: %s', path, dng_exc)
         return None
 
 
@@ -1213,13 +1229,50 @@ def _pil_image_profile(path, image):
     return _display_profile(path, image.info.get('icc_profile', b''), image.mode == 'CMYK')
 
 
+def _raw_output_icc_profile(output_color: Optional[str] = None) -> bytes:
+    """Return the ICC profile matching ``RawDevelopSettings.output_color``."""
+    from functools import lru_cache
+    if output_color is None:
+        from core.raw_develop import load_raw_develop_settings
+        output_color = load_raw_develop_settings().output_color
+    key = str(output_color or "srgb").strip().lower()
+
+    @lru_cache(maxsize=8)
+    def _build(color_key: str) -> bytes:
+        if color_key == "srgb":
+            from utils.image_utils import srgb_icc_profile
+            return srgb_icc_profile()
+        try:
+            import imagecodecs
+            if color_key == "adobe":
+                return bytes(imagecodecs.cms_profile("adobergb"))
+            if color_key == "prophoto":
+                return bytes(imagecodecs.cms_profile(
+                    "rgb",
+                    whitepoint=(0.3457, 0.3585),
+                    primaries=(0.7347, 0.2653, 0.1596, 0.8404, 0.0366, 0.0001),
+                    gamma=1.8,
+                ))
+            if color_key == "wide":
+                return bytes(imagecodecs.cms_profile(
+                    "rgb",
+                    whitepoint=(0.3457, 0.3585),
+                    primaries=(0.735, 0.265, 0.115, 0.826, 0.157, 0.018),
+                    gamma=2.2,
+                ))
+        except Exception:
+            return b""
+        return b""
+
+    return _build(key)
+
+
 def _read_icc_profile(path: str, page: Optional[int] = None) -> bytes:
     """Read one physical page, or the common profile of a TIFF container."""
     if not PIL_AVAILABLE:
         return b''
     if is_raw_source(path):
-        from utils.image_utils import srgb_icc_profile
-        return srgb_icc_profile()
+        return _raw_output_icc_profile()
     try:
         if os.path.splitext(path)[1].lower() in ('.tif', '.tiff'):
             import tifffile
@@ -1674,6 +1727,34 @@ def iter_decoded_sources(sources, scale_factor: float = 1.0, *,
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+def drop_companion_jpegs(image_files: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Drop companion JPEGs that share a directory+stem with a RAW file."""
+    raw_stems = set()
+    for name, path in image_files:
+        if is_raw_source(path):
+            directory = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+            stem = os.path.splitext(name)[0].lower()
+            raw_stems.add((directory, stem))
+    if not raw_stems:
+        return image_files
+    kept = []
+    for name, path in image_files:
+        ext = os.path.splitext(name)[1].lower()
+        if ext in _JPEG_EXTENSIONS:
+            directory = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+            stem = os.path.splitext(name)[0].lower()
+            if (directory, stem) in raw_stems:
+                continue
+        kept.append((name, path))
+    return kept
+
+
+def drop_companion_jpeg_paths(paths: List[str]) -> List[str]:
+    """Drop companion JPEG filepaths alongside RAWs with the same stem."""
+    pairs = [(os.path.basename(p), p) for p in paths]
+    return [p for _, p in drop_companion_jpegs(pairs)]
+
+
 class ImageStackLoader:
     """图像栈加载器"""
 
@@ -1727,6 +1808,7 @@ class ImageStackLoader:
     def load_linear_raw_stack(self, filepaths, scale_factor=1.0, *,
                               thread_count=0, resource_preference="balanced", expected_metadata=None):
         """Load a complete camera-linear stack, committing state only on success."""
+        import inspect as py_inspect
         from collections import deque
         from concurrent.futures import ThreadPoolExecutor
         from core.resource_policy import Workload, plan_execution
@@ -1743,6 +1825,7 @@ class ImageStackLoader:
         px_sizes = []
         exifs = []
         metadata = expected_metadata
+
         def unknown_camera(profile):
             return (not profile.camera_make or not profile.camera_model
                     or (profile.camera_make, profile.camera_model) == ("OpenFocus", "Linear RAW"))
@@ -1754,82 +1837,95 @@ class ImageStackLoader:
         if self.progress_callback is not None:
             self.progress_callback(0, len(paths))
 
-        # rawpy unpacks the sensor when reading camera calibration. Inspect
-        # only cheap headers first so parallel admission accounts for that
-        # native allocation, not just the embedded JPEG and parser buffers.
-        import rawpy
-        sensor_pixels = 0
-        for path in paths:
-            if self.should_cancel():
-                return False, 'CANCELLED', [], []
-            if not is_raw_source(path):
-                continue
-            try:
-                with rawpy.RawPy() as raw:
-                    raw.open_file(os.fspath(path))
-                    sizes = raw.sizes
-                    width = max(getattr(sizes, 'raw_width', 0), sizes.width)
-                    height = max(getattr(sizes, 'raw_height', 0), sizes.height)
-                    sensor_pixels = max(sensor_pixels, width * height)
-            except (OSError, ValueError, rawpy.LibRawError):
-                # The ordered scan reports the original file error below.
-                continue
-        if self.should_cancel():
-            return False, 'CANCELLED', [], []
-        per_worker = 64 * 1024 * 1024 + sensor_pixels * 4
-        plan = plan_execution(Workload(algorithm='source_manifest', frames=len(paths),
-                                       fixed_bytes=0, per_worker_bytes=per_worker,
-                                       outer_tasks=len(paths)),
-                              preference=resource_preference,
-                              user_threads=min(4, max(1, int(thread_count or 4))))
+        sig_params = py_inspect.signature(scan_source).parameters
+        pass_manifest_outs = 'metadata_out' in sig_params and 'px_size_out' in sig_params
 
-        def inspect(path):
+        def inspect_one(path):
             if self.should_cancel():
                 raise InterruptedError('Source manifest cancelled')
             if not is_raw_source(path):
-                return None
-            return scan_source(path, scale_factor, linear=True, header_only=True,
-                               should_cancel=self.should_cancel)[0]
+                return None, b"", None
+            meta_holder = [] if pass_manifest_outs else None
+            px_holder = [] if pass_manifest_outs else None
+            kwargs = {'linear': True, 'header_only': True, 'should_cancel': self.should_cancel}
+            if pass_manifest_outs:
+                kwargs['metadata_out'] = meta_holder
+                kwargs['px_size_out'] = px_holder
+            scanned = scan_source(path, scale_factor, **kwargs)[0]
+            if self.should_cancel():
+                raise InterruptedError('Source manifest cancelled')
+            exif_bytes = meta_holder[0][0] if meta_holder else _read_safe_exif(path)
+            px_um = px_holder[0] if px_holder else detect_px_size_um(path)
+            return scanned, exif_bytes, px_um
 
-        with log_operation('linear_source_manifest', count=len(paths), workers=plan.workers), \
-                ThreadPoolExecutor(max_workers=plan.workers) as pool:
-            pending = deque()
-            next_index = 0
-            while next_index < min(len(paths), plan.workers):
-                pending.append(pool.submit(inspect, paths[next_index]))
-                next_index += 1
-            while pending:
-                index = len(images)
-                path = paths[index]
-                try:
-                    image = pending.popleft().result()
-                except InterruptedError:
-                    return False, 'CANCELLED', [], []
-                except MemoryError:
-                    raise
-                except Exception as exc:
-                    if self.should_cancel():
-                        return False, 'CANCELLED', [], []
-                    return False, f"{trans.t('linear_raw_invalid')}\n{path}: {exc}", [], []
+        if len(paths) == 1:
+            try:
+                scanned, exif_bytes, px_um = inspect_one(paths[0])
+            except InterruptedError:
+                return False, 'CANCELLED', [], []
+            except MemoryError:
+                raise
+            except Exception as exc:
                 if self.should_cancel():
                     return False, 'CANCELLED', [], []
-                if image is None:
-                    return False, trans.t("linear_raw_invalid"), [], []
-                profile = image.linear_metadata
-                if (expected_metadata is not None or len(paths) > 1) and unknown_camera(profile):
-                    return False, f"{trans.t('linear_raw_unknown_camera')}\n{path}", [], []
-                if metadata is not None and not linear_raw_metadata_matches(metadata, profile):
-                    return False, f"{trans.t('linear_raw_mismatch')}\n{path}", [], []
-                metadata = profile if metadata is None else metadata
-                # Preserve native calibration; source_manager applies the load scale.
-                px_sizes.append(detect_px_size_um(path))
-                exifs.append(_read_safe_exif(path))
-                images.append(image)
-                if self.progress_callback is not None:
-                    self.progress_callback(index + 1, len(paths))
-                if next_index < len(paths) and not self.should_cancel():
-                    pending.append(pool.submit(inspect, paths[next_index]))
+                return False, f"{trans.t('linear_raw_invalid')}\n{paths[0]}: {exc}", [], []
+            if self.should_cancel():
+                return False, 'CANCELLED', [], []
+            if scanned is None:
+                return False, trans.t("linear_raw_invalid"), [], []
+            profile = scanned.linear_metadata
+            if expected_metadata is not None and unknown_camera(profile):
+                return False, f"{trans.t('linear_raw_unknown_camera')}\n{paths[0]}", [], []
+            if metadata is not None and not linear_raw_metadata_matches(metadata, profile):
+                return False, f"{trans.t('linear_raw_mismatch')}\n{paths[0]}", [], []
+            metadata = profile if metadata is None else metadata
+            px_sizes.append(px_um)
+            exifs.append(exif_bytes)
+            images.append(scanned)
+            if self.progress_callback is not None:
+                self.progress_callback(1, 1)
+        else:
+            plan = plan_execution(Workload(algorithm='source_manifest', frames=len(paths),
+                                           fixed_bytes=0, per_worker_bytes=64 * 1024 * 1024,
+                                           outer_tasks=min(4, len(paths))),
+                                  preference=resource_preference,
+                                  user_threads=thread_count)
+            with log_operation('linear_source_manifest', count=len(paths), workers=plan.workers), \
+                    ThreadPoolExecutor(max_workers=plan.workers) as pool:
+                pending = deque()
+                next_index = 0
+                while next_index < min(len(paths), plan.workers):
+                    pending.append(pool.submit(inspect_one, paths[next_index]))
                     next_index += 1
+                for index, path in enumerate(paths):
+                    try:
+                        image, exif_bytes, px_um = pending.popleft().result()
+                    except InterruptedError:
+                        return False, 'CANCELLED', [], []
+                    except MemoryError:
+                        raise
+                    except Exception as exc:
+                        if self.should_cancel():
+                            return False, 'CANCELLED', [], []
+                        return False, f"{trans.t('linear_raw_invalid')}\n{path}: {exc}", [], []
+                    if self.should_cancel():
+                        return False, 'CANCELLED', [], []
+                    if image is None:
+                        return False, trans.t("linear_raw_invalid"), [], []
+                    profile = image.linear_metadata
+                    if (expected_metadata is not None or len(paths) > 1) and unknown_camera(profile):
+                        return False, f"{trans.t('linear_raw_unknown_camera')}\n{path}", [], []
+                    if metadata is not None and not linear_raw_metadata_matches(metadata, profile):
+                        return False, f"{trans.t('linear_raw_mismatch')}\n{path}", [], []
+                    metadata = profile if metadata is None else metadata
+                    px_sizes.append(px_um)
+                    exifs.append(exif_bytes)
+                    images.append(image)
+                    if self.progress_callback is not None:
+                        self.progress_callback(index + 1, len(paths))
+                    if next_index < len(paths) and not self.should_cancel():
+                        pending.append(pool.submit(inspect_one, paths[next_index]))
+                        next_index += 1
         if self.should_cancel():
             return False, 'CANCELLED', [], []
         try:
@@ -1863,7 +1959,7 @@ class ImageStackLoader:
                 ext = os.path.splitext(entry.name)[1].lower()
                 if ext in self.SUPPORTED_FORMATS and not entry.is_dir() and entry.path not in excluded:
                     image_files.append((entry.name, entry.path))
-        return self._drop_derived_aligned_copies(image_files)
+        return drop_companion_jpegs(self._drop_derived_aligned_copies(image_files))
 
     def load_from_folder(self, folder_path: str, scale_factor: float = 1.0, *,
                          thread_count: int = 0,
@@ -2191,6 +2287,11 @@ class ImageStackLoader:
     def get_image_timestamp(self, filepath: str) -> Optional[float]:
         if not PIL_AVAILABLE:
             return None
+        if is_raw_source(filepath):
+            from utils.raw_exif import read_raw_timestamp
+            ts = read_raw_timestamp(filepath)
+            if ts is not None:
+                return ts
 
         try:
             with PILImage.open(filepath) as img:
@@ -2201,6 +2302,8 @@ class ImageStackLoader:
         except (OSError, ValueError, TypeError, AttributeError, KeyError, EOFError):
             pass
 
+        if not is_raw_source(filepath):
+            return None
         return None
 
     def load_images_with_timestamps(self, folder_path: str, sort_by: str = 'filename',

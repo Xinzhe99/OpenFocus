@@ -497,26 +497,29 @@ class SourceManager(QObject):
                 reject_start(trans.t("linear_raw_mismatch"))
                 return
         if linear_raw and folder and append:
-            from core.image_loader import ImageStackLoader, is_raw_source
+            from core.image_loader import ImageStackLoader, drop_companion_jpegs, is_raw_source
             from utils.path_identity import same_path
             excluded = getattr(window, "defect_mask_path", "") if prepare_options is None else ""
             try:
                 with os.scandir(folder) as entries:
-                    mixed = any(
-                        entry.is_file()
+                    candidates = [
+                        (entry.name, entry.path)
+                        for entry in entries
+                        if entry.is_file()
                         and os.path.splitext(entry.name)[1].lower() in ImageStackLoader.SUPPORTED_FORMATS
                         and not (excluded and same_path(entry.path, excluded))
-                        and not is_raw_source(entry.path)
-                        for entry in entries
-                    )
+                    ]
+                candidates = drop_companion_jpegs(candidates)
+                mixed = any(not is_raw_source(entry_path) for _, entry_path in candidates)
             except OSError:
                 mixed = False  # The worker reports directory errors without changing the stack.
             if mixed:
                 reject_start(trans.t("linear_raw_invalid"))
                 return
         if linear_raw and filepaths:
-            from core.image_loader import is_raw_source
-            if not all(is_raw_source(path) for path in filepaths):
+            from core.image_loader import drop_companion_jpeg_paths, is_raw_source
+            filepaths = drop_companion_jpeg_paths(list(filepaths))
+            if not filepaths or not all(is_raw_source(path) for path in filepaths):
                 reject_start(trans.t("linear_raw_invalid"))
                 return
         working_scale = scale
@@ -1025,8 +1028,9 @@ class SourceManager(QObject):
         """Return the import mode, or None when the user cancels."""
         if append and getattr(self.window, "raw_images", None):
             return getattr(self.window, "linear_dng_metadata", None) is not None
-        from core.image_loader import is_raw_source
-        if not paths or not all(is_raw_source(path) for path in paths):
+        from core.image_loader import drop_companion_jpeg_paths, is_raw_source
+        filtered = drop_companion_jpeg_paths(list(paths)) if paths else []
+        if not filtered or not all(is_raw_source(path) for path in filtered):
             return False
         from utils.ui_utils import style_message_box
         box = QMessageBox(self.window)
@@ -1048,7 +1052,7 @@ class SourceManager(QObject):
 
     def _folder_import_paths(self, folder, *, strict=False):
         """Match the ordinary folder loader's supported and excluded sources."""
-        from core.image_loader import ImageStackLoader
+        from core.image_loader import ImageStackLoader, drop_companion_jpegs
         from utils.path_identity import same_path
         loader = ImageStackLoader()
         excluded = getattr(self.window, "defect_mask_path", "")
@@ -1058,7 +1062,7 @@ class SourceManager(QObject):
                          if entry.is_file()
                          and os.path.splitext(entry.name)[1].lower() in loader.SUPPORTED_FORMATS
                          and not (excluded and same_path(entry.path, excluded))]
-            return [path for _, path in loader._drop_derived_aligned_copies(files)]
+            return [path for _, path in drop_companion_jpegs(loader._drop_derived_aligned_copies(files))]
         except OSError:
             if strict:
                 raise

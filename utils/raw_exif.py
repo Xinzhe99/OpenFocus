@@ -755,12 +755,12 @@ def read_container_raw_exif(path: str | os.PathLike, magic: bytes = b"") -> byte
 def read_raw_exif_bytes(path_or_bytes) -> bytes:
     """Read export-safe EXIF bytes from any supported RAW file path or buffer."""
     if isinstance(path_or_bytes, (bytes, bytearray, memoryview)):
-        stream = io.BytesIO(bytes(path_or_bytes))
-        return _read_raw_exif_from_stream(stream)
+        mem_stream = io.BytesIO(bytes(path_or_bytes))
+        return _read_raw_exif_from_stream(mem_stream)
     try:
-        with open(os.fspath(path_or_bytes), "rb") as stream:
-            return _read_raw_exif_from_stream(stream)
-    except Exception:
+        with open(os.fspath(path_or_bytes), "rb") as file_stream:
+            return _read_raw_exif_from_stream(file_stream)
+    except OSError:
         return b""
 
 
@@ -776,3 +776,39 @@ def _read_raw_exif_from_stream(stream) -> bytes:
     if box_type == b"ftyp":
         return read_cr3_exif_from_stream(stream)
     return b""
+
+
+def read_raw_timestamp(path_or_bytes) -> Optional[float]:
+    """Extract capture timestamp (DateTimeOriginal / DateTimeDigitized / DateTime) from RAW EXIF."""
+    from datetime import datetime
+
+    raw_bytes = read_raw_exif_bytes(path_or_bytes)
+    if not raw_bytes:
+        return None
+    try:
+        exif = PILImage.Exif()
+        exif.load(raw_bytes)
+    except Exception:
+        return None
+    exif_ifd = _get_sub_ifd(exif, _EXIF_IFD)
+    candidates = (
+        exif_ifd.get(36867),
+        exif.get(36867),
+        exif_ifd.get(36868),
+        exif.get(36868),
+        exif.get(306),
+    )
+    for raw_val in candidates:
+        if isinstance(raw_val, bytes):
+            raw_val = raw_val.decode("ascii", errors="ignore")
+        if not isinstance(raw_val, str):
+            continue
+        text = raw_val.strip("\x00 ").strip()
+        if not text:
+            continue
+        for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y:%m:%d %H:%M:%S.%f"):
+            try:
+                return datetime.strptime(text, fmt).timestamp()
+            except ValueError:
+                continue
+    return None

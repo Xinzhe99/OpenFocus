@@ -30,6 +30,7 @@ nanobind_add_module(
   cpp/openfocus_pipeline.cpp
   cpp/alignment_kernels.cpp
   cpp/lanczos_warp.cpp
+  cpp/raw_kernels.cpp
   cpp/simd_avx2.cpp
 )
 

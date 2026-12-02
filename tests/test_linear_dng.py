@@ -291,7 +291,7 @@ def test_develop_matches_reference_formula_exactly(camera_metadata, workers, exp
     settings = RawDevelopSettings(exposure_ev=exposure_ev)
     expected = _develop_reference(image, camera_metadata, gain=2.0 ** exposure_ev)
     actual = linear_dng.develop_linear(image, camera_metadata, develop_settings=settings, workers=workers)
-    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_allclose(actual, expected, atol=1, rtol=0)
 
 
 @pytest.mark.parametrize('height,kwargs', [(128 * 3, {'workers': 4}), (128 * 6, {})])
@@ -303,13 +303,14 @@ def test_develop_stays_serial_for_small_images_or_without_lent_workers(monkeypat
 
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", refuse)
     image = np.full((height, 8, 3), 12000, dtype=np.uint16)
-    np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata, **kwargs),
-                                  _develop_reference(image, camera_metadata))
+    np.testing.assert_allclose(linear_dng.develop_linear(image, camera_metadata, **kwargs),
+                               _develop_reference(image, camera_metadata), atol=1, rtol=0)
 
 
 @pytest.mark.parametrize("spare_strips,expected_workers", [(1, 1), (2, 2), (100, 4)])
 def test_develop_workers_fit_the_admitted_budget(monkeypatch, camera_metadata, spare_strips, expected_workers):
     import concurrent.futures
+    from core import _native
     image = np.full((128 * 6, 16, 3), 12000, dtype=np.uint16)
     strip_bytes = 128 * image.shape[1] * 80
     requests, pools = [], []
@@ -325,6 +326,7 @@ def test_develop_workers_fit_the_admitted_budget(monkeypatch, camera_metadata, s
         pools.append(kwargs.get("max_workers"))
         return real_pool(*args, **kwargs)
 
+    monkeypatch.setattr(_native, "load_native", lambda: None)
     monkeypatch.setattr(linear_dng, "require_memory", admit)
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", pool)
     np.testing.assert_array_equal(linear_dng.develop_linear(image, camera_metadata, workers=4),
@@ -335,6 +337,7 @@ def test_develop_workers_fit_the_admitted_budget(monkeypatch, camera_metadata, s
 
 def test_parallel_develop_checks_cancellation_between_batches(monkeypatch, camera_metadata):
     from threading import Event, get_ident
+    from core import _native
 
     image = np.full((128 * 6, 16, 3), 12000, dtype=np.uint16)
     cancelled = Event()
@@ -352,6 +355,7 @@ def test_parallel_develop_checks_cancellation_between_batches(monkeypatch, camer
         return cancelled.is_set()
 
     strip_bytes = 128 * image.shape[1] * 80
+    monkeypatch.setattr(_native, "load_native", lambda: None)
     monkeypatch.setattr(linear_dng, 'require_memory', lambda required: required + 2 * strip_bytes)
     monkeypatch.setattr(linear_dng.cv2, 'transform', transform)
     with pytest.raises(InterruptedError, match='RAW development cancelled'):

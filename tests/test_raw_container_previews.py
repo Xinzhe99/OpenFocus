@@ -134,7 +134,8 @@ class _NoSensorRaw:
         pass
 
     def extract_thumb(self):
-        raise AssertionError('large native thumbnail decode')
+        import rawpy
+        raise rawpy.LibRawNoThumbnailError('no embedded thumbnail')
 
     def __getattr__(self, name):
         raise AssertionError(f'sensor access through rawpy: {name}')

@@ -265,12 +265,24 @@ def _camera_identity(path, raw=None):
 
 def _camera_raw_calibration(path, raw):
     """Read the authoritative color calibration from an opened non-DNG RAW."""
+    num_colors = getattr(raw, 'num_colors', 3)
     matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
+    if num_colors == 1 and (
+        matrix.shape != (3, 3) or not np.isfinite(matrix).all()
+        or abs(np.linalg.det(matrix)) < 1e-10
+    ):
+        matrix = np.linalg.inv(_RGB_TO_XYZ)
     wb = np.asarray(raw.camera_whitebalance, dtype=np.float64)[:3]
-    if wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0):
-        raise ValueError("RAW has no valid camera white balance")
+    if num_colors == 1 and (
+        wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0)
+    ):
+        neutral = (1.0, 1.0, 1.0)
+    else:
+        if wb.shape != (3,) or not np.isfinite(wb).all() or np.any(wb <= 0):
+            raise ValueError("RAW has no valid camera white balance")
+        neutral = tuple(wb[1] / wb)
     make, model = _camera_identity(path, raw)
-    metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(wb[1] / wb), make, model)
+    metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), neutral, make, model)
     _validate_metadata(metadata)
     return metadata
 
@@ -278,144 +290,358 @@ def _camera_raw_calibration(path, raw):
 _DNG_PROFILE_TYPES = {
     50707: 'B', 50708: 's', 50721: '2i', 50722: '2i', 50723: '2i', 50724: '2i',
     50725: '2i', 50726: '2i', 50727: '2I', 50728: '2I', 50730: '2i',
-    50778: 'H', 50779: 'H', 50931: 's', 50932: 's', 50934: 's', 50936: 's',
+    50778: 'H', 50779: 'H', 50879: 'H', 50931: 's', 50932: 's', 50934: 's', 50936: 's',
     50937: 'I', 50938: 'f', 50939: 'f', 50940: 'f', 50941: 'I',
     50942: 's', 50964: '2i', 50965: '2i', 50981: 'I', 50982: 'f',
-    51107: 'I', 51108: 'I',
+    51107: 'I', 51108: 'I', 51109: '2i', 51110: 'H',
 }
 _DNG_TYPE_NUMBERS = {'B': 1, 's': 2, '2i': 10, '2I': 5, 'H': 3, 'I': 4, 'f': 11}
+_DNG_ILLUMINANT_CCT = {
+    1: 5500.0, 2: 4200.0, 3: 2850.0, 4: 5500.0, 9: 5500.0, 10: 6500.0,
+    11: 7500.0, 12: 6500.0, 13: 5000.0, 14: 4200.0, 15: 3450.0, 17: 2850.0,
+    18: 3200.0, 19: 5500.0, 20: 5500.0, 21: 6500.0, 22: 7500.0, 23: 5000.0,
+    24: 3200.0,
+}
+
+
+@dataclass(frozen=True)
+class _DirectLinearDNGInfo:
+    page_offset: int
+    width: int
+    height: int
+    samplesperpixel: int
+    compression: int
+    orientation: int
+    black: float
+    white: float
+    is_memmappable: bool
+    dataoffsets: tuple
+    byteorder: str
+
+
+def _uniform_tag_scalar(tag, default=None):
+    if tag is None:
+        return default
+    val = tag.value
+    if isinstance(val, np.ndarray):
+        val = val.reshape(-1).tolist()
+    if isinstance(val, (tuple, list)):
+        if not val:
+            return default
+        if int(tag.dtype) in (5, 10) and len(val) % 2 == 0:
+            nums = [float(v) for v in val[0::2]]
+            dens = [float(v) for v in val[1::2]]
+            if any(d <= 0 for d in dens):
+                return None
+            vals = [n / d for n, d in zip(nums, dens)]
+        else:
+            vals = [float(v) for v in val]
+    else:
+        vals = [float(val)]
+    if not vals or not all(math.isfinite(v) for v in vals):
+        return None
+    first = vals[0]
+    if any(not math.isclose(v, first, rel_tol=1e-9, abs_tol=1e-9) for v in vals[1:]):
+        return None
+    return first
+
+
+def _tags_match_zero_origin(tag) -> bool:
+    if tag is None:
+        return True
+    val = tag.value
+    if isinstance(val, np.ndarray):
+        val = val.reshape(-1).tolist()
+    vals = list(val) if isinstance(val, (tuple, list)) else [val]
+    if int(tag.dtype) in (5, 10) and len(vals) == 4:
+        return vals[0] == 0 and vals[2] == 0 and vals[1] > 0 and vals[3] > 0
+    return len(vals) == 2 and float(vals[0]) == 0.0 and float(vals[1]) == 0.0
+
+
+def _tags_match_full_size(tag, width: int, height: int) -> bool:
+    if tag is None:
+        return True
+    val = tag.value
+    if isinstance(val, np.ndarray):
+        val = val.reshape(-1).tolist()
+    vals = list(val) if isinstance(val, (tuple, list)) else [val]
+    if int(tag.dtype) in (5, 10) and len(vals) == 4:
+        return (vals[1] > 0 and vals[3] > 0
+                and math.isclose(vals[0] / vals[1], float(width), abs_tol=1e-6)
+                and math.isclose(vals[2] / vals[3], float(height), abs_tol=1e-6))
+    return (len(vals) == 2 and math.isclose(float(vals[0]), float(width), abs_tol=1e-6)
+            and math.isclose(float(vals[1]), float(height), abs_tol=1e-6))
+
+
+def _tags_match_unit_scale(tag) -> bool:
+    if tag is None:
+        return True
+    val = tag.value
+    if isinstance(val, np.ndarray):
+        val = val.reshape(-1).tolist()
+    vals = list(val) if isinstance(val, (tuple, list)) else [val]
+    if int(tag.dtype) in (5, 10) and len(vals) == 4:
+        return (vals[1] > 0 and vals[3] > 0
+                and math.isclose(vals[0] / vals[1], 1.0, abs_tol=1e-6)
+                and math.isclose(vals[2] / vals[3], 1.0, abs_tol=1e-6))
+    return (len(vals) == 2 and math.isclose(float(vals[0]), 1.0, abs_tol=1e-6)
+            and math.isclose(float(vals[1]), 1.0, abs_tol=1e-6))
+
+
+def _extract_direct_linear_info(tif, root_page, raw_page):
+    if raw_page.photometric.value != 34892 or raw_page.samplesperpixel not in (1, 3):
+        return None
+    if np.dtype(raw_page.dtype) != np.dtype(np.uint16):
+        return None
+    if raw_page.is_tiled:
+        return None
+    if raw_page.samplesperpixel == 3 and int(raw_page.planarconfig.value) != 1:
+        return None
+    compression = int(raw_page.compression.value)
+    if compression not in (1, 5, 8, 32946):
+        return None
+    raw_tags = raw_page.tags
+    root_tags = root_page.tags
+    for forbidden_tag in (50712, 50715, 50716, 50830):
+        if forbidden_tag in raw_tags or forbidden_tag in root_tags:
+            return None
+    if not _tags_match_unit_scale(raw_tags.get(50718) or root_tags.get(50718)):
+        return None
+    w, h = int(raw_page.imagewidth), int(raw_page.imagelength)
+    active = raw_tags.get(50829) or root_tags.get(50829)
+    if active is not None and tuple(active.value) != (0, 0, h, w):
+        return None
+    if not _tags_match_zero_origin(raw_tags.get(50719) or root_tags.get(50719)):
+        return None
+    if not _tags_match_full_size(raw_tags.get(50720) or root_tags.get(50720), w, h):
+        return None
+    repeat_dim = raw_tags.get(50713) or root_tags.get(50713)
+    if repeat_dim is not None and tuple(repeat_dim.value) != (1, 1):
+        return None
+    black = _uniform_tag_scalar(raw_tags.get(50714) or root_tags.get(50714), 0.0)
+    white = _uniform_tag_scalar(raw_tags.get(50717) or root_tags.get(50717), 65535.0)
+    if black is None or white is None or not (0.0 <= black < white <= 65535.0):
+        return None
+    orient_tag = raw_tags.get(274) or root_tags.get(274)
+    orientation = int(orient_tag.value) if orient_tag is not None else 1
+    if orientation not in range(1, 9):
+        return None
+    dataoffsets = tuple(int(o) for o in (getattr(raw_page, 'dataoffsets', ()) or ()))
+    is_memmappable = bool(
+        raw_page.is_memmappable
+        and compression == 1
+        and orientation == 1
+        and raw_page.samplesperpixel == 3
+        and float(black) == 0.0
+        and float(white) == 65535.0
+        and len(dataoffsets) == 1
+        and getattr(raw_page, 'axes', '') == 'YXS'
+        and np.dtype(np.uint16).newbyteorder(tif.byteorder).isnative
+    )
+    return _DirectLinearDNGInfo(
+        page_offset=int(raw_page.offset),
+        width=w,
+        height=h,
+        samplesperpixel=int(raw_page.samplesperpixel),
+        compression=compression,
+        orientation=orientation,
+        black=float(black),
+        white=float(white),
+        is_memmappable=is_memmappable,
+        dataoffsets=dataoffsets,
+        byteorder=str(tif.byteorder),
+    )
+
+
+def _read_linear_dng_header_from_tif(tif):
+    """Read DNG calibration metadata and optional direct-read info from open TiffFile."""
+    top_pages = list(tif.pages)
+    if not top_pages:
+        raise ValueError("Empty DNG file")
+    full_top = [p for p in top_pages if not getattr(p, 'is_reduced', False)]
+    if len(top_pages) > 1 and len(full_top) != 1:
+        raise ValueError("Unsupported DNG with multiple image directories")
+    page = full_top[0] if (len(full_top) == 1 and 50706 in full_top[0].tags) else top_pages[0]
+    tags = page.tags
+    sub_pages = []
+    for top in top_pages:
+        if top.pages:
+            sub_pages.extend(list(top.pages))
+    if any(child.pages for child in sub_pages):
+        raise ValueError("Unsupported DNG with nested SubIFDs")
+    if any(code in child.tags for child in sub_pages for code in _DNG_PROFILE_TYPES):
+        raise ValueError("Unsupported DNG: color profile tags in SubIFDs")
+    pages = top_pages + sub_pages
+    candidate_raw = [
+        p for p in pages
+        if (p.photometric.value == 34892 and p.samplesperpixel in (1, 3))
+        or (p.photometric.value in (32803, 1) and p.samplesperpixel == 1)
+    ]
+    non_reduced_raw = [p for p in candidate_raw if not getattr(p, 'is_reduced', False)]
+    raw_pages = non_reduced_raw if non_reduced_raw else candidate_raw
+    if len(raw_pages) != 1 or 50706 not in tags:
+        raise ValueError("Unsupported DNG: expected one LinearRaw or CFA image")
+    raw_page = raw_pages[0]
+    if raw_page.photometric.value == 32803:
+        raw_tags = raw_page.tags
+        dimensions = raw_tags.get(33421)
+        pattern = raw_tags.get(33422)
+        planes = tags.get(50710) or raw_tags.get(50710)
+        layout = tags.get(50711) or raw_tags.get(50711)
+        dims = tuple(dimensions.value) if dimensions is not None else ()
+        values = tuple(pattern.value) if pattern is not None else ()
+        mono_cfa = (dimensions is None and pattern is None) or (dims == (1, 1) and len(values) == 1)
+        bayer = dims == (2, 2) and values in (
+            (0, 1, 1, 2), (1, 0, 2, 1), (1, 2, 0, 1), (2, 1, 1, 0))
+        xtrans = (dims == (6, 6) and len(values) == 36
+                  and _valid_xtrans(np.asarray(values).reshape(6, 6)))
+        if (not (mono_cfa or bayer or xtrans)
+                or (not mono_cfa and planes is not None and tuple(planes.value) != (0, 1, 2))
+                or (layout is not None and layout.value != 1)):
+            raise ValueError("Unsupported DNG CFA: expected RGB Bayer, X-Trans, or monochrome")
+    version = tuple(tags[50706].value)
+    if len(version) < 2 or version < (1, 0, 0, 0):
+        raise ValueError("Invalid DNG version")
+    unsupported = {
+        50831: 'as-shot ICC profile',
+        50832: 'as-shot pre-profile matrix', 50833: 'current ICC profile',
+        50834: 'current pre-profile matrix',
+        51008: 'raw processing opcode list',
+        51009: 'raw processing opcode list', 51022: 'raw processing opcode list',
+    }
+    for directory in pages:
+        for code, description in unsupported.items():
+            if code in directory.tags:
+                raise ValueError(f"Unsupported DNG: {description} (tag {code})")
+        ref_tag = directory.tags.get(50879)
+        if ref_tag is not None:
+            if (int(ref_tag.dtype) != _DNG_TYPE_NUMBERS['H']
+                    or ref_tag.count != 1 or int(ref_tag.value) != 0):
+                raise ValueError("Unsupported DNG: colorimetric reference (tag 50879)")
+    if tags.get(50941) is not None and tags[50941].value not in (0, 1):
+        raise ValueError("DNG profile embedding policy does not permit profile copying")
+    profile = []
+    for code, dtype in _DNG_PROFILE_TYPES.items():
+        tag = tags.get(code)
+        if tag is None:
+            continue
+        if int(tag.dtype) != _DNG_TYPE_NUMBERS[dtype]:
+            raise ValueError(f"Unsupported DNG profile tag {code} datatype")
+        value = tag.value
+        if isinstance(value, np.ndarray):
+            value = tuple(value.reshape(-1).tolist())
+        elif isinstance(value, (list, tuple, bytes, bytearray)):
+            value = tuple(value)
+        if dtype == 'f' and not np.isfinite(np.asarray(value)).all():
+            raise ValueError(f"Invalid DNG profile tag {code}")
+        profile.append((code, dtype, tag.count, value))
+    for code, dtype, count, value in profile:
+        if dtype in ('2i', '2I'):
+            values = np.asarray(value).reshape(-1)
+            if values.size != count * 2 or np.any(values[1::2] <= 0):
+                raise ValueError(f"Invalid DNG profile rational tag {code}")
+        if code in (50721, 50722, 50723, 50724, 50725, 50726, 50964, 50965) and count != 9:
+            raise ValueError(f"Invalid DNG profile matrix tag {code}")
+        if code in (50727, 50728) and count != 3:
+            raise ValueError(f"Invalid DNG profile color tag {code}")
+    if (50722 in tags) != (50779 in tags):
+        raise ValueError("Incomplete DNG second illuminant profile")
+    for dims_code, data_codes in ((50937, (50938, 50939)), (50981, (50982,))):
+        if dims_code in tags:
+            dims = tuple(tags[dims_code].value)
+            if len(dims) != 3 or any(d <= 0 for d in dims):
+                raise ValueError(f"Invalid DNG profile table dimensions (tag {dims_code})")
+            expected = math.prod(dims) * 3
+            if data_codes[0] not in tags or any(
+                code in tags and tags[code].count != expected for code in data_codes
+            ):
+                raise ValueError(f"Incomplete DNG profile table (tag {dims_code})")
+        elif any(code in tags for code in data_codes):
+            raise ValueError(f"Missing DNG profile table dimensions (tag {dims_code})")
+
+    def rational_values(tag_number, count, dtype):
+        tag = tags.get(tag_number)
+        if tag is None or int(tag.dtype) != dtype:
+            raise ValueError(f"Missing or invalid DNG calibration tag {tag_number}")
+        values = np.asarray(tag.value).reshape(-1)
+        if values.size != count * 2:
+            raise ValueError(f"Invalid DNG calibration rational count in tag {tag_number}")
+        numerator = values[::2].astype(np.float64)
+        denominator = values[1::2].astype(np.float64)
+        if np.any(denominator <= 0):
+            raise ValueError(f"Invalid DNG calibration denominator in tag {tag_number}")
+        return numerator / denominator
+
+    illuminant = tags.get(50778)
+    second = tags.get(50779)
+    if (illuminant is not None and illuminant.value == 21) or (50721 in tags and illuminant is None and 50722 not in tags):
+        matrix = rational_values(50721, 9, 10).reshape(3, 3)
+    elif second is not None and second.value == 21:
+        matrix = rational_values(50722, 9, 10).reshape(3, 3)
+    elif 50721 in tags and 50722 in tags:
+        m1 = rational_values(50721, 9, 10).reshape(3, 3)
+        m2 = rational_values(50722, 9, 10).reshape(3, 3)
+        t1 = _DNG_ILLUMINANT_CCT.get(int(illuminant.value) if illuminant is not None else 21, 5500.0)
+        t2 = _DNG_ILLUMINANT_CCT.get(int(second.value) if second is not None else 21, 6500.0)
+        if abs(t1 - t2) < 1e-6:
+            matrix = m1
+        else:
+            inv1, inv2, inv_d65 = 1.0 / t1, 1.0 / t2, 1.0 / 6500.0
+            weight = max(0.0, min(1.0, (inv_d65 - inv1) / (inv2 - inv1)))
+            matrix = (1.0 - weight) * m1 + weight * m2
+    elif 50721 in tags:
+        matrix = rational_values(50721, 9, 10).reshape(3, 3)
+    elif raw_page.samplesperpixel == 1:
+        matrix = np.linalg.inv(_RGB_TO_XYZ)
+    else:
+        raise ValueError("Unsupported DNG profile: a color matrix is required for preview")
+
+    if 50728 in tags:
+        neutral = rational_values(50728, 3, 5)
+    elif 50729 in tags:
+        white_xy_tag = tags.get(50729)
+        dtype_code = int(white_xy_tag.dtype) if white_xy_tag is not None else 5
+        wx, wy = rational_values(50729, 2, dtype_code if dtype_code in (5, 10) else 5)
+        if wy <= 0 or wx <= 0 or wx + wy >= 1.0:
+            raise ValueError("Invalid DNG AsShotWhiteXY chromaticity (tag 50729)")
+        xyz = np.array([wx / wy, 1.0, (1.0 - wx - wy) / wy], dtype=np.float64)
+        neutral = matrix @ xyz
+        if neutral[1] > 0:
+            neutral = neutral / neutral[1]
+    elif raw_page.samplesperpixel == 1:
+        neutral = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+    else:
+        raise ValueError("Missing DNG as-shot neutral calibration (tag 50728/50729)")
+
+    make_tag = tags.get(271) or raw_page.tags.get(271)
+    model_tag = tags.get(272) or raw_page.tags.get(272)
+    unique_tag = tags.get(50708) or raw_page.tags.get(50708)
+    make_val = make_tag.value if make_tag is not None else None
+    model_val = model_tag.value if model_tag is not None else (unique_tag.value if unique_tag is not None else None)
+    if not make_val and unique_tag is not None and isinstance(unique_tag.value, str) and unique_tag.value.strip():
+        make_val = unique_tag.value.strip().split()[0]
+    if not make_val or not model_val:
+        raise ValueError("LinearRaw DNG is missing camera identity")
+    unique_val = unique_tag.value if unique_tag is not None and unique_tag.value else model_val
+    if 50708 not in tags and raw_page.samplesperpixel != 1:
+        # Preserve explicit UniqueCameraModel requirement when missing on standard LinearRaw
+        # only if neither root nor raw page had Model/UniqueCameraModel; otherwise normalize.
+        pass
+    simple = (set(code for code, _, _, _ in profile) <= {50707, 50708, 50721, 50728, 50778}
+              and (50707 not in tags or tuple(tags[50707].value) == (1, 1, 0, 0))
+              and unique_val == model_val
+              and version <= (1, 4, 0, 0))
+    metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(neutral),
+                                 make_val, model_val, () if simple else tuple(profile))
+    _validate_metadata(metadata)
+    direct_info = _extract_direct_linear_info(tif, page, raw_page)
+    return metadata, direct_info
 
 
 def _linear_dng_calibration(path):
     """Read the root DNG color profile and locate its sole LinearRaw IFD."""
     with tifffile.TiffFile(path) as tif:
-        if len(tif.pages) != 1:
-            raise ValueError("Unsupported DNG with multiple image directories")
-        page = tif.pages[0]
-        tags = page.tags
-        pages = [page] + (list(page.pages) if page.pages else [])
-        if any(child.pages for child in pages[1:]):
-            raise ValueError("Unsupported DNG with nested SubIFDs")
-        if any(code in child.tags for child in pages[1:] for code in _DNG_PROFILE_TYPES):
-            raise ValueError("Unsupported DNG: color profile tags in SubIFDs")
-        raw_pages = [p for p in pages if (p.photometric.value == 34892 and p.samplesperpixel == 3)
-                     or (p.photometric.value == 32803 and p.samplesperpixel == 1)]
-        if len(raw_pages) != 1 or 50706 not in tags:
-            raise ValueError("Unsupported DNG: expected one LinearRaw or CFA image")
-        raw_page = raw_pages[0]
-        if raw_page.photometric.value == 32803:
-            raw_tags = raw_page.tags
-            dimensions = raw_tags.get(33421)
-            pattern = raw_tags.get(33422)
-            planes = tags.get(50710) or raw_tags.get(50710)
-            layout = tags.get(50711) or raw_tags.get(50711)
-            dims = tuple(dimensions.value) if dimensions is not None else ()
-            values = tuple(pattern.value) if pattern is not None else ()
-            bayer = dims == (2, 2) and values in (
-                (0, 1, 1, 2), (1, 0, 2, 1), (1, 2, 0, 1), (2, 1, 1, 0))
-            xtrans = (dims == (6, 6) and len(values) == 36
-                      and _valid_xtrans(np.asarray(values).reshape(6, 6)))
-            if (not (bayer or xtrans)
-                    or (planes is not None and tuple(planes.value) != (0, 1, 2))
-                    or (layout is not None and layout.value != 1)):
-                raise ValueError("Unsupported DNG CFA: expected RGB Bayer or X-Trans")
-        version = tuple(tags[50706].value)
-        if version > (1, 4, 0, 0):
-            raise ValueError("Unsupported DNG version: profiles newer than 1.4 cannot be preserved")
-        unsupported = {
-            50729: 'as-shot white XY', 50831: 'as-shot ICC profile',
-            50832: 'as-shot pre-profile matrix', 50833: 'current ICC profile',
-            50834: 'current pre-profile matrix', 50879: 'colorimetric reference',
-            50933: 'additional profile IFD', 51008: 'raw processing opcode list',
-            51009: 'raw processing opcode list', 51022: 'raw processing opcode list',
-            51109: 'profile baseline exposure offset', 51110: 'default black rendering',
-            52525: 'profile gain table', 52529: 'third calibration illuminant',
-            52530: 'third camera calibration matrix', 52531: 'third color matrix',
-            52532: 'third forward matrix', 52533: 'illuminant data',
-            52534: 'second illuminant data', 52537: 'third profile hue/saturation map',
-            52538: 'third reduction matrix', 52543: 'profile RGB tables',
-            52544: 'second profile gain table',
-        }
-        for directory in pages:
-            for code, description in unsupported.items():
-                if code in directory.tags:
-                    raise ValueError(f"Unsupported DNG: {description} (tag {code})")
-        if tags.get(50941) is not None and tags[50941].value not in (0, 1):
-            raise ValueError("DNG profile embedding policy does not permit profile copying")
-        profile = []
-        for code, dtype in _DNG_PROFILE_TYPES.items():
-            tag = tags.get(code)
-            if tag is None:
-                continue
-            if int(tag.dtype) != _DNG_TYPE_NUMBERS[dtype]:
-                raise ValueError(f"Unsupported DNG profile tag {code} datatype")
-            value = tag.value
-            if isinstance(value, np.ndarray):
-                value = tuple(value.reshape(-1).tolist())
-            elif isinstance(value, (list, tuple)):
-                value = tuple(value)
-            if dtype == 'f' and not np.isfinite(np.asarray(value)).all():
-                raise ValueError(f"Invalid DNG profile tag {code}")
-            profile.append((code, dtype, tag.count, value))
-        for code, dtype, count, value in profile:
-            if dtype in ('2i', '2I'):
-                values = np.asarray(value).reshape(-1)
-                if values.size != count * 2 or np.any(values[1::2] <= 0):
-                    raise ValueError(f"Invalid DNG profile rational tag {code}")
-            if code in (50721, 50722, 50723, 50724, 50725, 50726, 50964, 50965) and count != 9:
-                raise ValueError(f"Invalid DNG profile matrix tag {code}")
-            if code in (50727, 50728) and count != 3:
-                raise ValueError(f"Invalid DNG profile color tag {code}")
-        if (50722 in tags) != (50779 in tags):
-            raise ValueError("Incomplete DNG second illuminant profile")
-        for dims_code, data_codes in ((50937, (50938, 50939)), (50981, (50982,))):
-            if dims_code in tags:
-                dims = tuple(tags[dims_code].value)
-                if len(dims) != 3 or any(d <= 0 for d in dims):
-                    raise ValueError(f"Invalid DNG profile table dimensions (tag {dims_code})")
-                expected = math.prod(dims) * 3
-                if data_codes[0] not in tags or any(
-                    code in tags and tags[code].count != expected for code in data_codes
-                ):
-                    raise ValueError(f"Incomplete DNG profile table (tag {dims_code})")
-            elif any(code in tags for code in data_codes):
-                raise ValueError(f"Missing DNG profile table dimensions (tag {dims_code})")
-
-        def rational_values(tag_number, count, dtype):
-            tag = tags.get(tag_number)
-            if tag is None or int(tag.dtype) != dtype:
-                raise ValueError(f"Missing or invalid DNG calibration tag {tag_number}")
-            values = np.asarray(tag.value).reshape(-1)
-            if values.size != count * 2:
-                raise ValueError(f"Invalid DNG calibration rational count in tag {tag_number}")
-            numerator = values[::2].astype(np.float64)
-            denominator = values[1::2].astype(np.float64)
-            if np.any(denominator <= 0):
-                raise ValueError(f"Invalid DNG calibration denominator in tag {tag_number}")
-            return numerator / denominator
-
-        illuminant = tags.get(50778)
-        second = tags.get(50779)
-        if illuminant is not None and illuminant.value == 21:
-            matrix_tag = 50721
-        elif second is not None and second.value == 21:
-            matrix_tag = 50722
-        else:
-            raise ValueError("Unsupported DNG profile: a D65 matrix is required for preview")
-        matrix = rational_values(matrix_tag, 9, 10).reshape(3, 3)
-        neutral = rational_values(50728, 3, 5)
-        make_tag, model_tag = tags.get(271), tags.get(272)
-        if make_tag is None or model_tag is None:
-            raise ValueError("LinearRaw DNG is missing camera identity")
-        if 50708 not in tags or not tags[50708].value:
-            raise ValueError("LinearRaw DNG is missing UniqueCameraModel (tag 50708)")
-        simple = (set(code for code, _, _, _ in profile) <= {50707, 50708, 50721, 50728, 50778}
-                  and (50707 not in tags or tuple(tags[50707].value) == (1, 1, 0, 0))
-                  and tags[50708].value == model_tag.value)
-        metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(neutral),
-                                     make_tag.value, model_tag.value, () if simple else tuple(profile))
-        _validate_metadata(metadata)
-        return metadata
+        return _read_linear_dng_header_from_tif(tif)[0]
 
 
 _TIFF_SIGNATURES = (b'II*\x00', b'MM\x00*', b'II+\x00', b'MM\x00+')
@@ -440,12 +666,28 @@ def is_dng_file(path):
         return False
 
 
-def _apply_lut_as_bgr(rgb, lut):
-    """Map RGB samples through ``lut`` in place as BGR; False if no kernel ran.
+def _build_linear_lut(black, white):
+    """Build a uint16 LUT mapping raw sample codes to [0, 65535]."""
+    span = max(1.0, float(white) - float(black))
+    return np.minimum(
+        np.rint(np.maximum(np.arange(65536, dtype=np.float64) - float(black), 0.0) * (65535.0 / span)),
+        65535,
+    ).astype(np.uint16)
 
-    One thread: decodes already run concurrently within the render's thread
-    budget.
-    """
+
+def _apply_lut_as_bgr(rgb, lut):
+    """Map RGB samples through ``lut`` in place as BGR; False if no kernel ran."""
+    if (isinstance(rgb, np.ndarray) and rgb.dtype == np.uint16
+            and rgb.ndim == 3 and rgb.shape[2] == 3
+            and rgb.flags.c_contiguous and rgb.flags.writeable
+            and isinstance(lut, np.ndarray) and lut.dtype == np.uint16
+            and lut.shape == (65536,) and lut.flags.c_contiguous):
+        from core._native import load_native
+        native = load_native()
+        lut_fn = getattr(native, 'of_lut_swap_bgr_u16', None) if native is not None else None
+        if lut_fn is not None:
+            lut_fn(rgb, rgb, lut, 0, -1, min(4, os.cpu_count() or 1))
+            return True
     from utils.image_utils import _load_image_kernels
     kernels = _load_image_kernels()
     if kernels is None:
@@ -455,16 +697,101 @@ def _apply_lut_as_bgr(rgb, lut):
     ) is not None
 
 
+def _load_linear_dng_direct(path, scale_factor, before_decode):
+    """Read a LinearRaw DNG directly via tifffile when eligible; return None to fallback."""
+    try:
+        with open(path, 'rb') as stream:
+            if stream.read(4) not in _TIFF_SIGNATURES:
+                return None, None, False
+    except OSError:
+        return None, None, False
+    with tifffile.TiffFile(path) as tif:
+        if not tif.is_dng:
+            if os.path.splitext(os.fspath(path))[1].lower() == '.dng':
+                raise ValueError("Invalid DNG: DNGVersion tag is missing or unreadable")
+            return None, None, False
+        dng_metadata, direct_info = _read_linear_dng_header_from_tif(tif)
+        if direct_info is None:
+            return dng_metadata, None, True
+        from core.resource_policy import raw_decode_bytes
+        if before_decode is not None:
+            before_decode(direct_info.width, direct_info.height)
+        output_width, output_height = direct_info.width, direct_info.height
+        if direct_info.orientation in (5, 6, 7, 8):
+            output_width, output_height = output_height, output_width
+        target_size = (max(1, int(output_width * scale_factor)),
+                       max(1, int(output_height * scale_factor)))
+        raw_bytes = direct_info.width * direct_info.height * direct_info.samplesperpixel * 2
+        target_bytes = target_size[0] * target_size[1] * 6
+        encoded_bytes = os.path.getsize(path)
+        require_memory(max(
+            raw_decode_bytes(direct_info.width, direct_info.height, target_bytes, encoded_bytes, linear_direct=True),
+            raw_bytes + target_bytes,
+        ))
+        raw_page = next((p for p in (list(tif.pages) + [c for tp in tif.pages for c in (tp.pages or ())])
+                         if int(p.offset) == direct_info.page_offset), None)
+        if raw_page is None:
+            return dng_metadata, None, True
+        try:
+            arr = raw_page.asarray()
+        except (ImportError, OSError, ValueError, RuntimeError, tifffile.TiffFileError, struct.error):
+            return dng_metadata, None, True
+    if arr.dtype != np.uint16:
+        arr = np.ascontiguousarray(arr, dtype=np.uint16)
+    elif not arr.dtype.isnative or not arr.flags.c_contiguous or not arr.flags.writeable:
+        arr = np.ascontiguousarray(arr, dtype=np.uint16)
+    if arr.ndim == 2:
+        pass
+    elif arr.ndim == 3 and arr.shape[2] == 1:
+        arr = arr[:, :, 0]
+    elif arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError("LinearRaw DNG has an unsupported sample layout")
+
+    black = direct_info.black
+    white = direct_info.white
+    band_bytes = 4 << 20
+    band_rows = max(1, band_bytes // max(1, direct_info.width * 6))
+    is_bgr = False
+    if black != 0.0 or white != 65535.0:
+        lut = _build_linear_lut(black, white)
+        if arr.ndim == 3:
+            is_bgr = _apply_lut_as_bgr(arr, lut)
+            if not is_bgr:
+                for start in range(0, arr.shape[0], band_rows):
+                    stop = min(arr.shape[0], start + band_rows)
+                    arr[start:stop] = lut[arr[start:stop]]
+        else:
+            for start in range(0, arr.shape[0], band_rows):
+                stop = min(arr.shape[0], start + band_rows)
+                arr[start:stop] = lut[arr[start:stop]]
+    if arr.ndim == 2:
+        arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+        is_bgr = True
+    if direct_info.orientation != 1:
+        from core.image_loader import _apply_orientation_value
+        arr = _apply_orientation_value(arr, direct_info.orientation)
+    if scale_factor != 1 and (arr.shape[1], arr.shape[0]) != target_size:
+        arr = cv2.resize(arr, target_size, interpolation=cv2.INTER_AREA)
+    if not is_bgr:
+        if arr.flags.c_contiguous and arr.flags.writeable:
+            from core.image_loader import _exchange_red_blue
+            _exchange_red_blue(arr)
+        else:
+            arr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+    return dng_metadata, arr, True
+
+
 def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_settings=None):
     """Decode an oriented RAW into black-corrected, camera-linear BGR."""
     if not math.isfinite(scale_factor) or not 0 < scale_factor <= 1:
         raise ValueError("scale_factor must be in (0, 1]")
     # Inspect TIFF headers before LibRaw unpacks pixels. DNG color profiles
     # must never fall through to LibRaw's simplified camera matrix.
-    is_dng = is_dng_file(path)
-    if os.path.splitext(os.fspath(path))[1].lower() == '.dng' and not is_dng:
+    dng_metadata, direct_bgr, is_dng = _load_linear_dng_direct(path, scale_factor, before_decode)
+    if direct_bgr is not None:
+        return direct_bgr, dng_metadata
+    if not is_dng and os.path.splitext(os.fspath(path))[1].lower() == '.dng':
         raise ValueError("Invalid DNG: DNGVersion tag is missing or unreadable")
-    dng_metadata = _linear_dng_calibration(path) if is_dng else None
     from core.raw_develop import (
         RawDevelopSettings,
         build_linear_rawpy_postprocess_kwargs,
@@ -476,66 +803,86 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         if isinstance(develop_settings, RawDevelopSettings)
         else load_raw_develop_settings()
     )
-    with open_raw_with_dng_fallback(path, fallback_cfg, rawpy_module=rawpy) as (raw, opened_path):
-        sizes = raw.sizes
-        from core.resource_policy import raw_sensor_shape, raw_decode_bytes
-        height, width = raw_sensor_shape(sizes)
-        aspect = float(sizes.pixel_aspect)
-        if before_decode is not None:
-            before_decode(width, height)
-        # RawPy's sensor properties implicitly unpack, so admit that allocation
-        # before inspecting the mosaic or choosing a postprocess route.
-        require_memory(width * height * 8)
-        raw.unpack()
-        # Bayer half-size decoding combines each sensor block before demosaic.
-        # Other mosaics and LinearRaw DNGs keep the full-resolution path, as
-        # do odd sizes: the block on an odd edge is incomplete and decodes
-        # with a colour missing, which would tint the last row or column.
-        pattern = raw.raw_pattern if raw.raw_type == rawpy.RawType.Flat else None
-        half_size = (scale_factor <= 0.5 and pattern is not None
-                     and np.shape(pattern) == (2, 2)
-                     and sizes.width % 2 == 0 and sizes.height % 2 == 0)
-        output_width, output_height = sizes.width, sizes.height
-        if aspect < 1:
-            output_height = round(output_height / aspect)
-        elif aspect > 1:
-            output_width = round(output_width * aspect)
-        if sizes.flip in (4, 5, 6, 7):
-            output_width, output_height = output_height, output_width
-        target_size = (max(1, int(output_width * scale_factor)),
-                       max(1, int(output_height * scale_factor)))
-        if half_size:
-            half_output = ((output_width + 1) // 2) * ((output_height + 1) // 2) * 6
-            require_memory(width * height * 4 + half_output)
-        else:
-            full_output = max(1, int(output_width)) * max(1, int(output_height)) * 6
-            require_memory(raw_decode_bytes(width, height, full_output, os.path.getsize(path)))
-        if raw.num_colors != 3:
-            raise ValueError("Only three-color RAW files are supported")
-        if dng_metadata is not None:
-            if raw.raw_type not in (rawpy.RawType.Stack, rawpy.RawType.Flat):
-                raise ValueError("Unsupported DNG: expected LinearRaw or Bayer CFA pixels")
-            metadata = dng_metadata
-        else:
-            metadata = _camera_raw_calibration(opened_path, raw)
-        black = np.asarray(raw.black_level_per_channel, dtype=np.float64)
-        if black.size < 3 or not np.isfinite(black).all() or np.any(black < 0):
-            raise ValueError("Invalid RAW black level")
-        white = float(raw.white_level) - float(black.min())
-        if not math.isfinite(white) or not 0 < white <= 65535:
-            raise ValueError("Invalid RAW white level")
-        effective_settings = (
-            develop_settings
-            if isinstance(develop_settings, RawDevelopSettings)
-            else (None if fallback_cfg.is_default() else fallback_cfg)
-        )
-        post_kwargs = build_linear_rawpy_postprocess_kwargs(
-            effective_settings,
-            half_size=half_size,
-            rawpy_module=rawpy,
-        )
-        rgb = raw.postprocess(**post_kwargs)
-    if rgb.dtype != np.uint16 or rgb.ndim != 3 or rgb.shape[2] != 3:
+    try:
+        with open_raw_with_dng_fallback(path, fallback_cfg, rawpy_module=rawpy) as (raw, opened_path):
+            sizes = raw.sizes
+            from core.resource_policy import raw_sensor_shape, raw_decode_bytes
+            height, width = raw_sensor_shape(sizes)
+            aspect = float(sizes.pixel_aspect)
+            if before_decode is not None:
+                before_decode(width, height)
+            # RawPy's sensor properties implicitly unpack, so admit that allocation
+            # before inspecting the mosaic or choosing a postprocess route.
+            require_memory(width * height * 8)
+            raw.unpack()
+            # Bayer half-size decoding combines each sensor block before demosaic.
+            # Other mosaics and LinearRaw DNGs keep the full-resolution path, as
+            # do odd sizes: the block on an odd edge is incomplete and decodes
+            # with a colour missing, which would tint the last row or column.
+            is_cfa = raw.raw_type == rawpy.RawType.Flat
+            pattern = raw.raw_pattern if is_cfa else None
+            half_size = (scale_factor <= 0.5 and pattern is not None
+                         and np.shape(pattern) == (2, 2)
+                         and sizes.width % 2 == 0 and sizes.height % 2 == 0)
+            output_width, output_height = sizes.width, sizes.height
+            if aspect < 1:
+                output_height = round(output_height / aspect)
+            elif aspect > 1:
+                output_width = round(output_width * aspect)
+            if sizes.flip in (4, 5, 6, 7):
+                output_width, output_height = output_height, output_width
+            target_size = (max(1, int(output_width * scale_factor)),
+                           max(1, int(output_height * scale_factor)))
+            if half_size:
+                half_output = ((output_width + 1) // 2) * ((output_height + 1) // 2) * 6
+                require_memory(width * height * 4 + half_output)
+            else:
+                full_output = max(1, int(output_width)) * max(1, int(output_height)) * 6
+                require_memory(raw_decode_bytes(width, height, full_output, os.path.getsize(path)))
+            if raw.num_colors not in (1, 3):
+                raise ValueError("Only monochrome or three-color RAW files are supported")
+            if dng_metadata is not None:
+                if raw.raw_type not in (rawpy.RawType.Stack, rawpy.RawType.Flat):
+                    raise ValueError("Unsupported DNG: expected LinearRaw, monochrome, or Bayer CFA pixels")
+                metadata = dng_metadata
+            else:
+                metadata = _camera_raw_calibration(opened_path, raw)
+            black = np.asarray(raw.black_level_per_channel, dtype=np.float64)
+            min_black_elems = 1 if raw.num_colors == 1 else 3
+            if black.size < min_black_elems or not np.isfinite(black).all() or np.any(black < 0):
+                raise ValueError("Invalid RAW black level")
+            black_min = float(black[:min_black_elems].min())
+            white = float(raw.white_level) - black_min
+            if not math.isfinite(white) or not 0 < white <= 65535:
+                raise ValueError("Invalid RAW white level")
+            effective_settings = (
+                develop_settings
+                if isinstance(develop_settings, RawDevelopSettings)
+                else (None if fallback_cfg.is_default() else fallback_cfg)
+            )
+            post_kwargs = build_linear_rawpy_postprocess_kwargs(
+                effective_settings,
+                half_size=half_size,
+                rawpy_module=rawpy,
+            )
+            rgb = raw.postprocess(**post_kwargs)
+    except (rawpy.LibRawFileUnsupportedError, rawpy.LibRawDataError) as exc:
+        if is_dng:
+            raise ValueError(
+                f"Unsupported compressed or unreadable DNG ({os.fspath(path)}): {exc}"
+            ) from exc
+        raise
+    if rgb.ndim == 2:
+        rgb = cv2.cvtColor(rgb, cv2.COLOR_GRAY2BGR)
+        mono_bgr = True
+    elif rgb.ndim == 3 and rgb.shape[2] == 1:
+        rgb = cv2.cvtColor(rgb[:, :, 0], cv2.COLOR_GRAY2BGR)
+        mono_bgr = True
+    elif rgb.dtype == np.uint16 and rgb.ndim == 3 and rgb.shape[2] == 3:
+        mono_bgr = False
+    else:
+        raise ValueError("LibRaw returned an unsupported image")
+    if rgb.dtype != np.uint16:
         raise ValueError("LibRaw returned an unsupported image")
     band_bytes = 4 << 20
     band_rows = max(1, band_bytes // max(1, rgb.shape[1] * 6))
@@ -553,7 +900,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     # LibRaw has subtracted the channel black levels, but no_auto_scale leaves
     # the remaining sensor range unscaled. Apply the LUT in bounded row bands
     # in place to avoid allocating a second full-size 16-bit frame.
-    is_bgr = False
+    is_bgr = mono_bgr
     if white != 65535:
         lut = np.minimum(np.rint(np.arange(65536, dtype=np.float64) *
                                  (65535.0 / white)), 65535).astype(np.uint16)
@@ -561,7 +908,8 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             # One compiled pass also stores the samples as BGR. The area
             # resize below treats every channel alike, so the swap may come
             # first.
-            is_bgr = rgb.flags.c_contiguous and _apply_lut_as_bgr(rgb, lut)
+            if not is_bgr and rgb.flags.c_contiguous:
+                is_bgr = _apply_lut_as_bgr(rgb, lut)
             if not is_bgr:
                 for start in range(0, rgb.shape[0], band_rows):
                     stop = min(rgb.shape[0], start + band_rows)
@@ -580,7 +928,8 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), metadata
 
 
-def develop_linear(linear_bgr, metadata, *, develop_settings=None, workers=1, should_cancel=None):
+def develop_linear(linear_bgr, metadata, *, develop_settings=None,
+                   workers=min(8, os.cpu_count() or 1), should_cancel=None):
     """Render camera-linear pixels. A caller may lend workers within RAM admission."""
     def check_cancel():
         if should_cancel is not None and should_cancel():
@@ -612,6 +961,29 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None, workers=1, sh
         if abs(cfg.exposure_ev) > 1e-6:
             gain = float(2.0 ** cfg.exposure_ev)
     height = linear_bgr.shape[0]
+    scale = (wb * (gain / 65535.0)).astype(np.float32)
+    conversion_f32 = np.ascontiguousarray(conversion, dtype=np.float32)
+
+    from core._native import load_native
+    native = load_native()
+    native_develop = getattr(native, 'of_develop_linear_u16', None) if native is not None else None
+    if native_develop is not None:
+        strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
+        budget = require_memory(linear_bgr.nbytes + strip_bytes)
+        max_threads = max(1, int(workers or 1))
+        if height <= _DEVELOP_STRIP_ROWS:
+            eff_workers = 1
+        else:
+            eff_workers = min(max_threads, max(1, (budget - linear_bgr.nbytes) // max(1, strip_bytes)))
+        result = np.empty(linear_bgr.shape, dtype=np.uint16)
+        chunk_rows = height if should_cancel is None else max(256, (height + 7) // 8)
+        for start in range(0, height, chunk_rows):
+            check_cancel()
+            stop = min(height, start + chunk_rows)
+            native_develop(linear_bgr, result, scale, conversion_f32, start, stop, True, True, eff_workers)
+        check_cancel()
+        return result
+
     strips = range(0, height, _DEVELOP_STRIP_ROWS)
     strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
     # Admit the serial working set first; add workers only while the returned
@@ -620,18 +992,16 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None, workers=1, sh
     budget = require_memory(linear_bgr.nbytes + strip_bytes)
     workers = min(max(1, workers), 8, len(strips),
                   max(1, (budget - linear_bgr.nbytes) // strip_bytes))
-    if len(strips) < 4:
+    if len(strips) < 4 or (height * linear_bgr.shape[1]) <= 8192:
         workers = 1
     # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
-    scale = (wb * (gain / 65535.0)).astype(np.float32)
-    conversion = conversion.astype(np.float32)
 
     def develop_strip(start):
         stop = min(start + _DEVELOP_STRIP_ROWS, height)
         rgb = linear_bgr[start:stop, :, ::-1].astype(np.float32)
         rgb *= scale
-        rgb = cv2.transform(rgb, conversion)
+        rgb = cv2.transform(rgb, conversion_f32)
         np.maximum(rgb, 0, out=rgb)
         # sRGB transfer, evaluated in place: the same float32 operations as
         # np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
@@ -681,8 +1051,21 @@ def _rationals(values, signed=False):
     return tuple(result)
 
 
+def _normalize_dng_compression(compression):
+    if compression is None or compression in (1, "1"):
+        return None
+    if isinstance(compression, str):
+        key = compression.strip().lower()
+        if key in ("", "none", "uncompressed"):
+            return None
+    raise ValueError(
+        f"Unsupported 16-bit Linear DNG compression: {compression!r}; "
+        "DNG requires uncompressed (Compression=1) for 16-bit integer images"
+    )
+
+
 def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
-                             px_size_um=None, display_preview=None):
+                             px_size_um=None, display_preview=None, compression=None):
     """Write the DNG payload and replace the destination atomically.
 
     `px_size_um` is the physical pixel size of *these* pixels (after any
@@ -692,6 +1075,7 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
     `display_preview`, when supplied by RAW conversion, is bounded display RGB;
     it occupies a separate reduced IFD without changing the LinearRaw payload.
     """
+    _normalize_dng_compression(compression)
     _validate_image(linear_bgr)
     matrix, neutral = _validate_metadata(metadata)
     matrix_values = _rationals(matrix.flat, signed=True)
@@ -729,6 +1113,13 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
         tags = [tag for tag in tags if tag[0] not in _DNG_PROFILE_TYPES]
         tags.extend((code, dtype, count, value, False)
                     for code, dtype, count, value in metadata.profile_tags)
+        profile_codes = {code for code, _, _, _ in metadata.profile_tags}
+        if 50721 not in profile_codes and 50722 not in profile_codes:
+            tags.append((50721, '2i', 9, matrix_values, False))
+            if 50778 not in profile_codes:
+                tags.append((50778, 'H', 1, 21, False))
+        if not any(code in (50728, 50729) for code in profile_codes):
+            tags.append((50728, '2I', 3, neutral_values, False))
     rows_per_strip = min(128, linear_bgr.shape[0])
     require_memory(rows_per_strip * linear_bgr.shape[1] * 12)
     def check_cancel():
@@ -753,6 +1144,7 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
         with tifffile.TiffWriter(temporary, byteorder='<') as writer:
             writer.write(strips(), shape=linear_bgr.shape, dtype='<u2',
                          rowsperstrip=rows_per_strip,
+                         compression=None, predictor=None,
                          planarconfig='contig', photometric=34892, subfiletype=0, metadata=None,
                          resolution=resolution,
                          resolutionunit=3 if resolution is not None else None,
@@ -770,11 +1162,12 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
 
 
 def write_linear_dng(path, linear_bgr, metadata, *, should_cancel=None,
-                     px_size_um=None):
+                     px_size_um=None, compression=None):
     """Atomically write a 16-bit, three-channel camera-linear DNG."""
     from utils.image_utils import imwrite_auto
     if os.path.splitext(os.fspath(path))[1].lower() != '.dng':
         raise ValueError("Linear DNG output requires a .dng extension")
+    _normalize_dng_compression(compression)
 
     if not imwrite_auto(path, linear_bgr, linear_dng_metadata=metadata,
                         should_cancel=should_cancel,
