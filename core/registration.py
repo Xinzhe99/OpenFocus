@@ -83,7 +83,7 @@ alignment_report = ContextVar('alignment_report', default=None)
 
 # OpenCV's thread setting is process-wide. All temporary exchanges share this
 # lock; the owner budget is local to the source-producing context.
-_warp_threads_lock = threading.Lock()
+_warp_threads_lock = threading.RLock()
 _deferred_warp_threads = ContextVar('deferred_warp_threads', default=None)
 _deferred_ecc_gpu = ContextVar('deferred_ecc_gpu', default=None)
 
@@ -658,7 +658,7 @@ def _registration_gray(image, *, is_rgb=False):
     if _is_bgr_rev(image):
         image = image[..., ::-1]
         is_rgb = True
-    if image.dtype == np.float64:
+    if image.dtype in (np.float16, np.float64):
         image = image.astype(np.float32)
     return cv2.cvtColor(image, cv2.COLOR_RGB2GRAY if is_rgb else cv2.COLOR_BGR2GRAY)
 
@@ -711,7 +711,7 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         use_file_digest = _can_use_file_digest(source)
         identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
         cache_scope = without_source_cache_growth() if large_stack else nullcontext()
-        with cache_scope:
+        with cache_scope, deferred_warp_threads(1):
             img = resolve_frame(img, should_cancel=should_cancel)
         if identity is None:
             identity = _perspective_source(source, img, should_cancel)
@@ -720,6 +720,9 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             img = img[ry:ry + rh, rx:rx + rw]
         # 在线程中创建独立的检测器，确保线程安全
         local_detector = cv2.SIFT_create()
+        # Promote float16 before OpenCV resize/cvtColor (CV_16F unsupported).
+        if img.dtype == np.float16:
+            img = img.astype(np.float32)
         h, w = img.shape[:2]
         scale = downscale_width / float(w) if w > downscale_width else 1.0
         if scale < 1.0:
@@ -729,24 +732,29 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             del img
         else:
             img_small = img
-        if img_small.dtype != np.uint8:
+        # Determine floating-point domain on the full-channel image before gray
+        # conversion so single-channel colors (e.g. blue 0..3) are not mistaken
+        # for 0..1 inputs.
+        float_divisor = None
+        if np.issubdtype(img_small.dtype, np.floating):
+            maximum = float(np.max(img_small))
+            float_divisor = (maximum if maximum > 255.0 else
+                             1.0 if maximum <= 1.0 else 255.0)
+        # Convert to gray before byte scaling so uint16/float scaling touches
+        # 1 channel instead of 3.
+        gray = _registration_gray(img_small)
+        del img_small
+        if gray.dtype != np.uint8:
             # SIFT expects 8-bit input. Scale by dynamic range: uint16 by
-            # 65535, float inputs (already 0-255 from normalize_fuse_input)
-            # by 1 — the old dtype-based branch multiplied floats by 255
-            # again and the uint8 cast wrapped them mod 256.
-            if img_small.dtype == np.uint16:
+            # 65535, float inputs by the domain detected above.
+            if gray.dtype == np.uint16:
                 divisor = 65535.0
-            elif np.issubdtype(img_small.dtype, np.floating):
-                maximum = float(np.max(img_small))
-                # Keep legacy 0-1 float inputs scaled to the SIFT byte domain.
-                # Floats already in 0-255 need no additional gain.
-                divisor = (maximum if maximum > 255.0 else
-                           1.0 if maximum <= 1.0 else 255.0)
+            elif float_divisor is not None:
+                divisor = float_divisor
             else:
                 divisor = 1.0
-            img_small = (img_small.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
-        # SIFT converts to gray after resize and byte quantization.
-        kps, des = local_detector.detectAndCompute(_registration_gray(img_small), None)
+            gray = (gray.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
+        kps, des = local_detector.detectAndCompute(gray, None)
         return kps, des, scale, identity
 
     # 使用线程池并行提取特征
@@ -756,96 +764,192 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     except Exception:
         max_workers = min(8, os.cpu_count() or 1)
 
-    # Matching retains its last accepted reference, including failed frames.
-    bf = cv2.BFMatcher(cv2.NORM_L2)
     flann_index_params = {'algorithm': 1, 'trees': 4}
     flann_search_params = {'checks': 64}
-    with _bounded_registration_map(get_features_task, images, max_workers,
-                                   should_cancel, stage='registration.features') as features:
-        last_kps, last_des, last_scale, identity = next(features)
-        source_identities = [identity]
-        last_index = 0
-        trajectory_failed = False
-        for idx, (curr_kps, curr_des, curr_scale, identity) in enumerate(features, 1):
-            source_identities.append(identity)
-            _check_cancel(should_cancel)
-            if curr_des is None or len(curr_kps) < 4 or last_des is None:
-                if failure_policy == 'fail':
-                    _report_alignment(idx, 'homography', 'failed', reason='insufficient features', reference_index=last_index)
-                    raise RejectedAlignmentFrame('Homography', idx, 'insufficient features')
-                logger.warning("Frame %d features insufficient. Keeping original position.", idx)
-                _report_alignment(idx, 'homography', 'fallback', reason='insufficient features',
-                                  reference_index=last_index, transform=H_global)
-                H_matrices.append(H_global.copy())
-                continue
+    knn_chunk_rows = 1536
+    aborted = threading.Event()
+    match_pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) if max_workers > 1 else None
 
-            if len(curr_des) < 2 or len(last_des) < 2:
-                matches = ()
-            elif len(curr_des) * len(last_des) > 400_000_000:
-                try:
-                    matcher = cv2.FlannBasedMatcher(flann_index_params, flann_search_params)
-                    matches = matcher.knnMatch(curr_des, last_des, k=2)
-                except cv2.error:
-                    matches = bf.knnMatch(curr_des, last_des, k=2)
-            else:
-                matches = bf.knnMatch(curr_des, last_des, k=2)
-            good_matches = []
-            for match_pair in matches:
-                if len(match_pair) == 2:
-                    m, n = match_pair
-                    if m.distance < 0.70 * n.distance:
-                        good_matches.append(m)
-            if len(good_matches) < 6:
-                if failure_policy == 'fail':
-                    _report_alignment(idx, 'homography', 'failed', reason='insufficient matches', reference_index=last_index, match_count=len(good_matches))
-                    raise RejectedAlignmentFrame('Homography', idx, 'insufficient matches')
-                logger.warning("Frame %d poor matches (%d). Keeping previous trajectory.", idx, len(good_matches))
-                _report_alignment(idx, 'homography', 'fallback', reason='insufficient matches',
-                                  reference_index=last_index, transform=H_global,
-                                  match_count=len(good_matches))
-                H_matrices.append(H_global.copy())
-                continue
+    def _filter_chunk_pairs(chunk, offset):
+        kept = []
+        for match_pair in chunk:
+            if len(match_pair) == 2:
+                m, n = match_pair
+                if m.distance < 0.70 * n.distance:
+                    if offset:
+                        m.queryIdx += offset
+                    kept.append(match_pair)
+        return kept
 
-            pts_curr = np.float32([curr_kps[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2) / curr_scale
-            pts_last = np.float32([last_kps[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2) / last_scale
-            H_local, mask = cv2.findHomography(pts_curr, pts_last, cv2.RANSAC, 5.0)
+    def _match_chunk(query_slice, offset, train_des):
+        if aborted.is_set() or (should_cancel is not None and should_cancel()):
+            return ()
+        chunk = cv2.BFMatcher(cv2.NORM_L2).knnMatch(query_slice, train_des, k=2)
+        return _filter_chunk_pairs(chunk, offset)
+
+    def match_descriptors(curr_des, train_des):
+        _check_cancel(should_cancel)
+        if aborted.is_set():
+            return ()
+        if curr_des is None or train_des is None or len(curr_des) < 2 or len(train_des) < 2:
+            return ()
+        n_query = len(curr_des)
+        if n_query * len(train_des) > 400_000_000:
+            try:
+                matcher = cv2.FlannBasedMatcher(flann_index_params, flann_search_params)
+                flann_matches = matcher.knnMatch(curr_des, train_des, k=2)
+                _check_cancel(should_cancel)
+                return flann_matches
+            except cv2.error:
+                _check_cancel(should_cancel)
+                if aborted.is_set():
+                    return ()
+                # Fall through to the bounded chunked BFMatcher path so large
+                # fallbacks remain cancellable in <= 1536-row slices.
+        if n_query <= knn_chunk_rows:
+            chunk_matches = _match_chunk(curr_des, 0, train_des)
             _check_cancel(should_cancel)
-            if H_local is not None and roi is not None:
-                H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
-            bound_reason = (
-                validate_transform_bounds(
-                    H_local, (h_orig, w_orig),
-                    max_shift_x_ratio=max_shift_x_ratio,
-                    max_shift_y_ratio=max_shift_y_ratio,
-                    max_rotation_deg=max_rotation_deg,
-                    max_scale_change=max_scale_change,
-                    center=roi_center,
+            return chunk_matches
+        if match_pool is None:
+            all_matches = []
+            bf_local = cv2.BFMatcher(cv2.NORM_L2)
+            for start in range(0, n_query, knn_chunk_rows):
+                _check_cancel(should_cancel)
+                chunk = bf_local.knnMatch(curr_des[start:start + knn_chunk_rows], train_des, k=2)
+                all_matches.extend(_filter_chunk_pairs(chunk, start))
+                _check_cancel(should_cancel)
+            _check_cancel(should_cancel)
+            return all_matches
+        # Parallelize bounded query chunks across match_pool so every started
+        # chunk completes quickly and drains inside _clamped_opencv_threads.
+        futures = []
+        for start in range(0, n_query, knn_chunk_rows):
+            if aborted.is_set():
+                break
+            _check_cancel(should_cancel)
+            futures.append(match_pool.submit(
+                _match_chunk, curr_des[start:start + knn_chunk_rows], start, train_des))
+        all_matches = []
+        try:
+            for fut in futures:
+                _check_cancel(should_cancel)
+                while True:
+                    try:
+                        chunk = fut.result(timeout=0.05)
+                        break
+                    except concurrent.futures.TimeoutError:
+                        _check_cancel(should_cancel)
+                _check_cancel(should_cancel)
+                all_matches.extend(chunk)
+            _check_cancel(should_cancel)
+        except BaseException:
+            aborted.set()
+            for pending_fut in futures:
+                pending_fut.cancel()
+            raise
+        return all_matches
+
+    @contextmanager
+    def _clamped_opencv_threads():
+        if max_workers <= 1:
+            yield
+            return
+        with _warp_threads_lock:
+            previous = cv2.getNumThreads()
+            cv2.setNumThreads(1)
+            try:
+                yield
+            finally:
+                cv2.setNumThreads(previous)
+
+    # Matching retains its last accepted reference, including failed frames.
+    with _clamped_opencv_threads(), _bounded_registration_map(
+            get_features_task, images, max_workers, should_cancel,
+            stage='registration.features') as features:
+        try:
+            last_kps, last_des, last_scale, identity = next(features)
+            source_identities = [identity]
+            last_index = 0
+            trajectory_failed = False
+
+            for idx, (curr_kps, curr_des, curr_scale, identity) in enumerate(features, 1):
+                source_identities.append(identity)
+                _check_cancel(should_cancel)
+                if curr_des is None or len(curr_kps) < 4 or last_des is None:
+                    if failure_policy == 'fail':
+                        _report_alignment(idx, 'homography', 'failed', reason='insufficient features', reference_index=last_index)
+                        raise RejectedAlignmentFrame('Homography', idx, 'insufficient features')
+                    logger.warning("Frame %d features insufficient. Keeping original position.", idx)
+                    _report_alignment(idx, 'homography', 'fallback', reason='insufficient features',
+                                      reference_index=last_index, transform=H_global)
+                    H_matrices.append(H_global.copy())
+                    continue
+
+                matches = match_descriptors(curr_des, last_des)
+                _check_cancel(should_cancel)
+                good_matches = []
+                for match_pair in matches:
+                    if len(match_pair) == 2:
+                        m, n = match_pair
+                        if m.distance < 0.70 * n.distance:
+                            good_matches.append(m)
+                if len(good_matches) < 6:
+                    if failure_policy == 'fail':
+                        _report_alignment(idx, 'homography', 'failed', reason='insufficient matches', reference_index=last_index, match_count=len(good_matches))
+                        raise RejectedAlignmentFrame('Homography', idx, 'insufficient matches')
+                    logger.warning("Frame %d poor matches (%d). Keeping previous trajectory.", idx, len(good_matches))
+                    _report_alignment(idx, 'homography', 'fallback', reason='insufficient matches',
+                                      reference_index=last_index, transform=H_global,
+                                      match_count=len(good_matches))
+                    H_matrices.append(H_global.copy())
+                    continue
+
+                pts_curr = np.float32([curr_kps[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2) / curr_scale
+                pts_last = np.float32([last_kps[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2) / last_scale
+                H_local, mask = cv2.findHomography(pts_curr, pts_last, cv2.RANSAC, 5.0)
+                _check_cancel(should_cancel)
+                if H_local is not None and roi is not None:
+                    H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
+                bound_reason = (
+                    validate_transform_bounds(
+                        H_local, (h_orig, w_orig),
+                        max_shift_x_ratio=max_shift_x_ratio,
+                        max_shift_y_ratio=max_shift_y_ratio,
+                        max_rotation_deg=max_rotation_deg,
+                        max_scale_change=max_scale_change,
+                        center=roi_center,
+                    )
+                    if H_local is not None else 'homography estimation failed'
                 )
-                if H_local is not None else 'homography estimation failed'
-            )
-            estimated = bound_reason is None
-            if not estimated:
-                logger.warning("Frame %d alignment rejected (%s).", idx, bound_reason)
-                if failure_policy == 'fail':
-                    _report_alignment(idx, 'homography', 'failed', reason=bound_reason, reference_index=last_index, match_count=len(good_matches))
-                    raise RejectedAlignmentFrame('Homography', idx, bound_reason)
-                _report_alignment(idx, 'homography', 'fallback', reason=bound_reason,
-                                  reference_index=last_index, transform=H_global,
-                                  match_count=len(good_matches))
-                trajectory_failed = True
-                H_local = np.eye(3, dtype=np.float32)
-            H_global = np.matmul(H_global, H_local)
-            H_matrices.append(H_global.copy())
-            if estimated:
-                details = {'match_count': len(good_matches)}
-                if mask is not None:
-                    details['inlier_count'] = int(np.count_nonzero(mask))
-                if trajectory_failed:
-                    details['reason'] = 'reference alignment fell back'
-                _report_alignment(idx, 'homography', 'fallback' if trajectory_failed else 'aligned',
-                                  reference_index=last_index, transform=H_global, **details)
-            last_kps, last_des, last_scale = curr_kps, curr_des, curr_scale
-            last_index = idx
+                estimated = bound_reason is None
+                if not estimated:
+                    logger.warning("Frame %d alignment rejected (%s).", idx, bound_reason)
+                    if failure_policy == 'fail':
+                        _report_alignment(idx, 'homography', 'failed', reason=bound_reason, reference_index=last_index, match_count=len(good_matches))
+                        raise RejectedAlignmentFrame('Homography', idx, bound_reason)
+                    _report_alignment(idx, 'homography', 'fallback', reason=bound_reason,
+                                      reference_index=last_index, transform=H_global,
+                                      match_count=len(good_matches))
+                    trajectory_failed = True
+                    H_local = np.eye(3, dtype=np.float32)
+                H_global = np.matmul(H_global, H_local)
+                H_matrices.append(H_global.copy())
+                if estimated:
+                    details = {'match_count': len(good_matches)}
+                    if mask is not None:
+                        details['inlier_count'] = int(np.count_nonzero(mask))
+                    if trajectory_failed:
+                        details['reason'] = 'reference alignment fell back'
+                    _report_alignment(idx, 'homography', 'fallback' if trajectory_failed else 'aligned',
+                                      reference_index=last_index, transform=H_global, **details)
+                last_kps, last_des, last_scale = curr_kps, curr_des, curr_scale
+                last_index = idx
+        except BaseException:
+            aborted.set()
+            raise
+        finally:
+            if match_pool is not None:
+                match_pool.shutdown(wait=True, cancel_futures=True)
     del last_kps, last_des, curr_kps, curr_des
 
     # --- 4. 并行应用变换与裁切 ---
@@ -1102,16 +1206,29 @@ class PerspectiveWarp:
                                     destination=destination, should_cancel=should_cancel)
         if warped is not None:
             return warped
-        args = (src, M, dsize) if destination is None else (src, M, dsize, destination)
+        if src.dtype == np.float16:
+            cv_src = src.astype(np.float32)
+            out_f16 = True
+            args = (cv_src, M, dsize) if (destination is None or destination.dtype == np.float16) else (cv_src, M, dsize, destination)
+        else:
+            out_f16 = False
+            args = (src, M, dsize) if destination is None else (src, M, dsize, destination)
         if threads <= 1:
-            return cv2.warpPerspective(*args, flags=flags, borderMode=cv2.BORDER_CONSTANT)
-        with _warp_threads_lock:
-            previous = cv2.getNumThreads()
-            cv2.setNumThreads(threads)
-            try:
-                return cv2.warpPerspective(*args, flags=flags, borderMode=cv2.BORDER_CONSTANT)
-            finally:
-                cv2.setNumThreads(0 if previous == 1 else previous)
+            warped = cv2.warpPerspective(*args, flags=flags, borderMode=cv2.BORDER_CONSTANT)
+        else:
+            with _warp_threads_lock:
+                previous = cv2.getNumThreads()
+                cv2.setNumThreads(threads)
+                try:
+                    warped = cv2.warpPerspective(*args, flags=flags, borderMode=cv2.BORDER_CONSTANT)
+                finally:
+                    cv2.setNumThreads(0 if previous == 1 else previous)
+        if out_f16:
+            if destination is not None and destination.dtype == np.float16:
+                destination[...] = warped.astype(np.float16)
+                return destination
+            return warped.astype(np.float16)
+        return warped
 
     def _apply_to_image(self, image, *, should_cancel=None, destination=None):
         # At an integer sampling location Lanczos returns the source code
@@ -1147,7 +1264,7 @@ class PerspectiveWarp:
             return crop.copy(order='C')
         matrix = np.asarray(self.matrix, dtype=self.matrix_dtype).reshape(3, 3)
         backend = _deferred_ecc_gpu.get()
-        if backend is not None and self.interpolation == 'lanczos':
+        if backend is not None and self.interpolation == 'lanczos' and image.dtype != np.float16:
             # Direct RGB TIFF frames arrive as a reversed view of contiguous storage.
             bgr_rev = _is_bgr_rev(image)
             warp_src = image[..., ::-1] if bgr_rev else image
@@ -1343,7 +1460,7 @@ class PerspectiveWarp:
             require_memory(math.prod(out_shape) * src_dtype.itemsize)
             return np.zeros(out_shape, dtype=src_dtype)
         backend = _deferred_ecc_gpu.get()
-        if backend is not None and self.interpolation == 'lanczos':
+        if backend is not None and self.interpolation == 'lanczos' and src_dtype != np.float16:
             if direct_tiff:
                 with source_or_image._open_direct_tiff() as stream:
                     with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
@@ -2267,6 +2384,8 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                     is_rgb = _is_bgr_rev(pixels)
                     if is_rgb:
                         pixels = pixels[..., ::-1]
+                    if pixels.dtype == np.float16:
+                        pixels = pixels.astype(np.float32)
                     # Resize color first to preserve exact integer rounding in the ECC inputs.
                     pixels = cv2.resize(pixels, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                 del resized

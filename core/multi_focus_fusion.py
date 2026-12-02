@@ -986,7 +986,14 @@ class MultiFocusFusion:
             and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
         # Retain prepared pixels on disk; color conversion/gain scratch is
         # bounded by rows and cancellation is checked between strips.
-        normalize_sources = not deferred_exposure and not native_codes and has_uint16
+        native_u16_algo = (
+            self.algorithm in ('dct', 'guided_filter', 'gfgfgf', 'dtcwt')
+            and img_resize is None
+            and all(frame.dtype in (np.uint8, np.uint16, np.float32)
+                    for frame in input_source)
+        )
+        native_u16_backend = native_codes or (native_u16_algo and not self.exposure_match)
+        normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
         # Exposure matching converts a streamed frame to float32 in the strips
         # it scales, and measures its gains on the same normalized strips, so
         # a matched stack never stores a normalized intermediate.
@@ -1013,7 +1020,8 @@ class MultiFocusFusion:
             and needs_tiles and streaming_sources and (tile_raw_exposure or not native_neural_tiles))
         before_snapshot = input_source
         large_native_stack = native_codes and sum(frame.nbytes for frame in input_source) > _PREPARED_CACHE_BYTES
-        if not reuse_preparation and (native_neural_tiles or large_native_stack):
+        if not reuse_preparation and (native_neural_tiles or large_native_stack
+                                      or (streaming_sources and not native_codes)):
             from core.source_frames import map_native_rgb_tiffs
             with _profile().stage('prepare_tile_sources'):
                 input_source = map_native_rgb_tiffs(input_source, should_cancel)
@@ -1077,12 +1085,13 @@ class MultiFocusFusion:
                     policy.native_thread_ceiling(self.resource_preference, kwargs.get('thread_count'))):
                 exposure_gains_ = self._exposure_gains_for_source(
                     input_source, should_cancel, reference_index=processed_reference,
-                    normalize_uint16=deferred_exposure or native_codes or normalize_with_gain)
+                    normalize_uint16=deferred_exposure or native_u16_backend or normalize_with_gain)
             check_cancel()
             if streaming_sources and not deferred_exposure:
                 from core.source_frames import exposure_frames
+                skip_gain_norm = native_u16_algo and all(g == 1.0 for g in exposure_gains_)
                 input_source = exposure_frames(input_source, exposure_gains_, should_cancel,
-                                               normalize=normalize_with_gain)
+                                               normalize=normalize_with_gain and not skip_gain_norm)
             elif exposure_gains_ is not None and isinstance(input_source, list) and not deferred_exposure:
                 matched = []
                 for frame, gain in zip(input_source, exposure_gains_):
@@ -1914,11 +1923,21 @@ class MultiFocusFusion:
                 out_dtype=out_dtype, exposure_gains=exposure_gains)
 
         native_codes = algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
+        has_active_gain = (
+            deferred_exposure and exposure_gains is not None
+            and any(g != 1.0 for g in exposure_gains)
+        )
+        native_u16_backend = native_codes or (
+            algorithm in ('dct', 'guided_filter', 'gfgfgf', 'dtcwt')
+            and not has_active_gain
+            and (imgs is None
+                 or all(frame.dtype in (np.uint8, np.uint16, np.float32) for frame in imgs))
+        )
         if native_codes:
             from fusion_methods._openfocus_execution import (
                 native_execution_scope, serial_execution_scope, _worker_native_limit,
             )
-        normalize_16bit = (not native_codes and (any(frame.dtype == np.uint16 for frame in imgs)
+        normalize_16bit = (not native_u16_backend and (any(frame.dtype == np.uint16 for frame in imgs)
                            if imgs is not None else src_dtype == np.uint16))
 
         def prepare_tile_frame(frame, gain=None):

@@ -455,10 +455,14 @@ def test_homography_falls_back_to_exact_matching_on_flann_error(monkeypatch):
             self.approximate = approximate
 
         def knnMatch(self, query, train, k):
-            assert query is train is descriptors and k == 2
+            assert train is descriptors and k == 2
             calls.append(self.approximate)
             if self.approximate:
+                assert query is descriptors
                 raise cv2.error('injected FLANN index error')
+            assert len(query) <= 1536
+            if len(calls) > 2:
+                return []
             return [(cv2.DMatch(i, i, 1.0), cv2.DMatch(i, (i + 1) % len(keypoints), 2.0))
                     for i in range(len(keypoints))]
 
@@ -468,7 +472,7 @@ def test_homography_falls_back_to_exact_matching_on_flann_error(monkeypatch):
     result = registration._align_homography_impl(
         frames, failure_policy='fail', thread_count=1, defer_warps=True)
     assert len(result) == 2
-    assert calls == [True, False]
+    assert calls[0] is True and len(calls) > 1 and all(c is False for c in calls[1:])
 
 
 @pytest.mark.parametrize('method', ['homography', 'ecc', 'both'])
@@ -587,3 +591,320 @@ def test_empty_registration_does_not_create_output(tmp_path):
     destination = tmp_path / 'output'
     assert ImageRegistration('ecc').process([], output_path=str(destination)) == []
     assert not destination.exists()
+
+
+def test_homography_clamps_opencv_threads_and_keeps_fallback_chain(monkeypatch):
+    import core.registration as registration
+
+    frames, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
+    frames = [frames[0], np.zeros_like(frames[0]), frames[1]]
+    observed_threads = []
+    orig_detect = cv2.SIFT.detectAndCompute
+
+    def spy_detect(self, image, mask):
+        assert image.ndim == 2 and image.dtype == np.uint8
+        observed_threads.append(cv2.getNumThreads())
+        return orig_detect(self, image, mask)
+
+    monkeypatch.setattr(cv2.SIFT, 'detectAndCompute', spy_detect)
+    previous = cv2.getNumThreads()
+    aligned = registration._align_homography_impl(
+        [frame.astype(np.uint16) * 257 for frame in frames],
+        failure_policy='continue',
+        thread_count=2,
+        defer_warps=True,
+    )
+    assert len(aligned) == 3
+    assert observed_threads and all(count == 1 for count in observed_threads)
+    assert cv2.getNumThreads() == previous
+
+
+def test_homography_strict_failure_and_cancel_drain_chunks_before_exit(monkeypatch):
+    import threading
+    import time
+    import core.registration as registration
+    from utils.memory import scoped_opencv_threads
+
+    frames = [np.full((48, 64, 3), i * 10, dtype=np.uint8) for i in range(4)]
+    n_kps = 4096
+    keypoints = tuple(cv2.KeyPoint(float((i % 48) + 8), float(((i // 48) % 32) + 8), 1.0)
+                      for i in range(n_kps))
+    descriptors = [np.full((n_kps, 8), float(i + 1), dtype=np.float32) for i in range(4)]
+
+    class Sift:
+        def detectAndCompute(self, image, mask):
+            idx = int(round(float(image[0, 0]) / 10.0))
+            return keypoints, descriptors[idx]
+
+    lock = threading.Lock()
+    active_matchers = 0
+    seen_pairs = []
+    cancel_flag = False
+    chunk_delay_s = 0.02
+
+    class Matcher:
+        def knnMatch(self, query, train, k):
+            nonlocal active_matchers
+            q_id = int(round(float(query[0, 0]))) - 1
+            t_id = int(round(float(train[0, 0]))) - 1
+            with lock:
+                active_matchers += 1
+                seen_pairs.append((q_id, t_id))
+            try:
+                time.sleep(chunk_delay_s)
+                return []
+            finally:
+                with lock:
+                    active_matchers -= 1
+
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    monkeypatch.setattr(cv2, 'BFMatcher', lambda *_: Matcher())
+
+    # (a) Strict failure on pair (1, 0) never starts pairs (2, 1) or (3, 2), and
+    # drains all started chunks before exiting.
+    with pytest.raises(registration.RejectedAlignmentFrame):
+        registration._align_homography_impl(
+            frames, failure_policy='fail', thread_count=4, defer_warps=True)
+    assert active_matchers == 0
+    assert all(pair == (1, 0) for pair in seen_pairs)
+    with scoped_opencv_threads(2):
+        pass
+
+    # (b) 4-frame cancellation drains within <150 ms with 0 active background chunks.
+    seen_pairs.clear()
+    chunk_delay_s = 0.03
+    cancel_calls = 0
+
+    def cancel_after_first_chunk():
+        nonlocal cancel_calls
+        cancel_calls += 1
+        return len(seen_pairs) >= 1 and cancel_calls >= 2
+
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames, failure_policy='continue', thread_count=4,
+            defer_warps=True, should_cancel=cancel_after_first_chunk)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.15
+    assert active_matchers == 0
+
+    # (c) 2-frame matching & non-strict last_des fallback cancel cleanly <150 ms.
+    seen_pairs.clear()
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames[:2], failure_policy='continue', thread_count=1,
+            defer_warps=True, should_cancel=lambda: len(seen_pairs) >= 1)
+    assert time.perf_counter() - t0 < 0.15
+    assert active_matchers == 0
+
+    seen_pairs.clear()
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames[:3], failure_policy='continue', thread_count=4,
+            defer_warps=True, should_cancel=lambda: (2, 0) in seen_pairs)
+    assert time.perf_counter() - t0 < 0.15
+    assert active_matchers == 0
+
+
+def test_homography_blue_only_float32_domain_and_float16(monkeypatch):
+    import core.registration as registration
+    from core.source_frames import resolve_frame
+
+    blue = np.zeros((80, 100, 3), dtype=np.float32)
+    blue[:, :, 0] = 3.0
+    seen_max = []
+    orig_detect = cv2.SIFT.detectAndCompute
+
+    def spy_detect(self, image, mask):
+        seen_max.append(int(image.max()))
+        return orig_detect(self, image, mask)
+
+    monkeypatch.setattr(cv2.SIFT, 'detectAndCompute', spy_detect)
+    registration._align_homography_impl(
+        [blue, blue.copy()], failure_policy='continue', thread_count=1, defer_warps=True)
+    # 0.114 * 3.0 = 0.342 in 0..255 domain rounds to 0, never 87 from 0..1 scaling.
+    assert seen_max == [0, 0]
+
+    monkeypatch.undo()
+    # Large (> downscale_width) float16 registration + reading deferred float16 warps.
+    large, _ = _shifted_stack(dx=6, dy=3, size=(918, 1800))
+    large_f16 = [frame.astype(np.float16) for frame in large]
+    eager = ImageRegistration('homography', defer_warps=False,
+                              parameters={'failure_policy': 'fail'}).process(
+        large_f16, thread_count=2)
+    assert len(eager) == 2 and all(out.dtype == np.float16 for out in eager)
+
+    small, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
+    small_f16 = [frame.astype(np.float16) for frame in small]
+    deferred = ImageRegistration('homography', defer_warps=True,
+                                 parameters={'failure_policy': 'fail'}).process(
+        small_f16, thread_count=1)
+    assert len(deferred) == 2
+    warped_pixels = [resolve_frame(frame) for frame in deferred]
+    assert all(px.dtype == np.float16 and px.shape == warped_pixels[0].shape for px in warped_pixels)
+
+
+def test_homography_sift_thread_clamp_blocks_concurrent_scoped_opencv_threads(monkeypatch):
+    import threading
+    import core.registration as registration
+    from utils.memory import scoped_opencv_threads
+
+    frames, _ = _shifted_stack(dx=3, dy=2, size=(120, 160))
+    in_sift = threading.Event()
+    helper_started = threading.Event()
+    helper_entered = threading.Event()
+    observed_during_sift = []
+    orig_detect = cv2.SIFT.detectAndCompute
+
+    def spy_detect(self, image, mask):
+        if not in_sift.is_set():
+            in_sift.set()
+            helper_started.wait(timeout=1.0)
+            threading.Event().wait(0.05)
+        observed_during_sift.append(cv2.getNumThreads())
+        return orig_detect(self, image, mask)
+
+    def try_raise_threads():
+        in_sift.wait(timeout=1.0)
+        helper_started.set()
+        with scoped_opencv_threads(2):
+            helper_entered.set()
+
+    monkeypatch.setattr(cv2.SIFT, 'detectAndCompute', spy_detect)
+    t = threading.Thread(target=try_raise_threads, daemon=True)
+    t.start()
+    previous = cv2.getNumThreads()
+    try:
+        registration._align_homography_impl(
+            frames, failure_policy='continue', thread_count=2, defer_warps=True)
+    finally:
+        t.join(timeout=2.0)
+    assert helper_entered.is_set()
+    assert observed_during_sift and all(count == 1 for count in observed_during_sift)
+    assert cv2.getNumThreads() == previous
+
+
+def test_homography_flann_error_fallback_uses_chunked_cancellable_bfmatcher(monkeypatch):
+    import threading
+    import time
+    import core.registration as registration
+
+    frames = [np.full((48, 64, 3), i * 10, dtype=np.uint8) for i in range(2)]
+    n_des = 20_001
+    keypoints = tuple(cv2.KeyPoint(float((i % 48) + 8), float(((i // 48) % 32) + 8), 1.0)
+                      for i in range(16))
+    descriptors = np.broadcast_to(np.zeros(128, np.float32), (n_des, 128))
+
+    class Sift:
+        def detectAndCompute(self, image, mask):
+            return keypoints, descriptors
+
+    class FailingFlann:
+        def knnMatch(self, query, train, k):
+            raise cv2.error('injected FLANN index error')
+
+    lock = threading.Lock()
+    active_matchers = 0
+    chunk_sizes = []
+
+    class ChunkedBf:
+        def knnMatch(self, query, train, k):
+            nonlocal active_matchers
+            with lock:
+                active_matchers += 1
+                chunk_sizes.append(len(query))
+            try:
+                assert len(query) <= 1536
+                time.sleep(0.025)
+                return []
+            finally:
+                with lock:
+                    active_matchers -= 1
+
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    monkeypatch.setattr(cv2, 'FlannBasedMatcher', lambda *_: FailingFlann())
+    monkeypatch.setattr(cv2, 'BFMatcher', lambda *_: ChunkedBf())
+
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames, failure_policy='continue', thread_count=4,
+            defer_warps=True, should_cancel=lambda: len(chunk_sizes) >= 1)
+    assert time.perf_counter() - t0 < 0.15
+    assert chunk_sizes and all(sz <= 1536 for sz in chunk_sizes)
+    assert active_matchers == 0
+
+
+def test_homography_strict_cancel_during_fast_flann_fallback_raises_cancelled(monkeypatch):
+    import threading
+    import time
+    import core.registration as registration
+
+    frames, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
+    n_des = 20_001
+    tail_start = (n_des // 1536) * 1536
+    # Place valid correspondences strictly in the final chunk [tail_start:n_des].
+    tail_kps = [cv2.KeyPoint(float(x), float(y), 1.0)
+                for y in (20, 45, 70, 95) for x in (20, 55, 90, 125)]
+    filler = cv2.KeyPoint(10.0, 10.0, 1.0)
+    keypoints = tuple([filler] * tail_start + tail_kps + [filler] * (n_des - tail_start - len(tail_kps)))
+    descriptors = np.broadcast_to(np.zeros(128, np.float32), (n_des, 128))
+
+    class Sift:
+        def detectAndCompute(self, image, mask):
+            return keypoints, descriptors
+
+    class FailingFlann:
+        def knnMatch(self, query, train, k):
+            raise cv2.error('injected FLANN index error')
+
+    lock = threading.Lock()
+    active_matchers = 0
+    chunk_calls = 0
+    cancel_requested = threading.Event()
+
+    class FastTailBf:
+        def knnMatch(self, query, train, k):
+            nonlocal active_matchers, chunk_calls
+            with lock:
+                active_matchers += 1
+                chunk_calls += 1
+                call_num = chunk_calls
+            try:
+                assert len(query) <= 1536
+                if call_num == 1:
+                    cancel_requested.set()
+                # Fast (< 50 ms) so fut.result(timeout=0.05) never raises TimeoutError.
+                time.sleep(0.01)
+                if len(query) == n_des - tail_start:
+                    return [(cv2.DMatch(i, tail_start + i, 1.0),
+                             cv2.DMatch(i, (tail_start + i + 1) % n_des, 2.0))
+                            for i in range(len(tail_kps))]
+                return []
+            finally:
+                with lock:
+                    active_matchers -= 1
+
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    monkeypatch.setattr(cv2, 'FlannBasedMatcher', lambda *_: FailingFlann())
+    monkeypatch.setattr(cv2, 'BFMatcher', lambda *_: FastTailBf())
+
+    prev_threads = cv2.getNumThreads()
+    with pytest.raises(registration.RegistrationCancelled):
+        ImageRegistration('homography', defer_warps=True,
+                          parameters={'failure_policy': 'fail'}).process(
+            frames, thread_count=4, should_cancel=cancel_requested.is_set)
+    assert active_matchers == 0
+    assert cv2.getNumThreads() == prev_threads
+
+    # Same inputs without cancellation complete and accept the final-chunk matches.
+    chunk_calls = 0
+    aligned = ImageRegistration('homography', defer_warps=True,
+                                parameters={'failure_policy': 'fail'}).process(
+        frames, thread_count=4)
+    assert len(aligned) == 2
+    assert active_matchers == 0
+    assert cv2.getNumThreads() == prev_threads
