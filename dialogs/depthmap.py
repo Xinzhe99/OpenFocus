@@ -685,13 +685,18 @@ class DepthVisualWorker(QThread):
         else:
             work_index = index
             work_mask = mask
-        smooth_key = (s.get('map_key'), id(mask), w, h, opts['smooth'])
+        # Scale smoothing radius proportionally to preview resolution so thin
+        # structures visible in full-res smoothing are preserved at preview scale.
+        smooth_strength = int(opts['smooth'])
+        if smooth_strength > 0 and scale < 1.0:
+            smooth_strength = int(round(smooth_strength * scale))
+        smooth_key = (s.get('map_key'), id(mask), w, h, smooth_strength)
         if self.cache.get('map_smooth_key') == smooth_key:
             values = self.cache['map_smooth']
         else:
             if self.isInterruptionRequested():
                 return None
-            smoothed = smooth_index_map(work_index, opts['smooth'])
+            smoothed = smooth_index_map(work_index, smooth_strength)
             values = np.where(work_mask, smoothed, np.nan) if work_mask is not None else smoothed
             self.cache['map_smooth'] = values
             self.cache['map_smooth_key'] = smooth_key

@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.compare_worker import AlignmentWorker, PreviewWorker, DisplayWorker
 from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourcePreviewWorker, SourceRegionWorker
-from core.source_frames import PREVIEW_EDGE, ProcessedFrame, SourceFrame, display_image, preview_ready
+from core.source_frames import (PREVIEW_EDGE, ProcessedFrame, SourceFrame,
+                                display_image, preview_ready, validate_frame_source)
 from locales import trans
 from ui.context_help import register_help_target
 from utils.frame_pixels import PREVIEW_MAX_SIDE, BoundedPreviewWorker
@@ -798,6 +799,13 @@ class CompareDialog(QDialog):
             self._frame_preview_cache.move_to_end(key)
         return pixels
 
+    def _evict_frame_preview(self, key):
+        if key is None:
+            return
+        evicted = self._frame_preview_cache.pop(key, None)
+        if evicted is not None:
+            self._frame_preview_bytes -= int(getattr(evicted, "nbytes", 0))
+
     def _remember_frame_preview(self, key, pixels):
         if key is None or pixels is None:
             return
@@ -829,6 +837,12 @@ class CompareDialog(QDialog):
                        and max(frame.shape[:2]) <= PREVIEW_EDGE)
         cache_key = None if (cached or small_array or isinstance(frame, SourceFrame)) else self._frame_preview_key(frame)
         cached_pixels = self._get_cached_frame_preview(cache_key) if cache_key is not None else None
+        if cached_pixels is not None and isinstance(frame, ProcessedFrame):
+            try:
+                validate_frame_source(frame)
+            except OSError:
+                self._evict_frame_preview(cache_key)
+                cached_pixels = None
         if cached or small_array:
             self._set_reference_image(frame, display_image(frame), getattr(frame, 'preview_is_display', False))
         elif cached_pixels is not None:

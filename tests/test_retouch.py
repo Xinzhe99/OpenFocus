@@ -1863,3 +1863,37 @@ def test_retouch_source_cache_evicts_by_ram_budget(monkeypatch):
     for i in range(4):
         doc._remember_mask(i, mask.copy())
     assert list(doc._mask_cache.keys()) == [2, 3]
+
+
+def test_retouch_cache_incremental_bytes_and_caps_none_masks(monkeypatch):
+    import time
+    import constants
+    from utils.retouch import RetouchDocument
+
+    base = np.zeros((16, 16, 3), np.uint8)
+    context = build_render_context([base.copy()], base.copy(), aligned=True)
+    doc = RetouchDocument(base.copy(), context)
+    tiny = np.ones((2, 2, 3), dtype=np.uint8)
+    monkeypatch.setattr(constants, "FRAME_RAM_BUDGET_BYTES", 1024 * 1024)
+
+    t0 = time.perf_counter()
+    for i in range(4096):
+        doc._remember_pixels(i, tiny)
+    for i in range(1000):
+        doc._remember_mask(i, None)
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 0.5
+    assert doc._source_cache_bytes == sum(f.nbytes for f in doc._source_cache.values())
+    assert len(doc._mask_cache) == doc._MAX_MASK_CACHE_ENTRIES
+    assert doc._mask_cache_bytes == 0
+
+    # Overwriting an existing key updates incremental byte counters cleanly.
+    bigger = np.ones((8, 8, 3), dtype=np.uint8)
+    doc._remember_pixels(4095, bigger)
+    assert doc._source_cache_bytes == sum(f.nbytes for f in doc._source_cache.values())
+    mask_arr = np.ones((8, 8), dtype=bool)
+    doc._remember_mask(999, mask_arr)
+    assert doc._mask_cache_bytes == mask_arr.nbytes
+    doc._remember_mask(999, None)
+    assert doc._mask_cache_bytes == 0

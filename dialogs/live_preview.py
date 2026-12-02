@@ -1043,7 +1043,9 @@ class _LivePreviewWorker(QThread):
         self._cond = threading.Condition()
         self._stop_flag = False
         self._cancel_prepare = threading.Event()
-        self._cancel_render = threading.Event()
+        # Each render receives its own monotonic cancel Event that is never
+        # cleared once set, so superseded worker-pool chunks cannot reset to False.
+        self._active_render_cancel: Optional[threading.Event] = None
         self._pending_prepare: Optional[tuple[int, str]] = None
         self._pending_source = None
         self._pending_render: Optional[tuple[int, str, dict, Optional[tuple[int, int]], bool]] = None
@@ -1059,7 +1061,8 @@ class _LivePreviewWorker(QThread):
             self._pending_source = None
             self._pending_render = None
             self._cancel_prepare.set()
-            self._cancel_render.set()
+            if self._active_render_cancel is not None:
+                self._active_render_cancel.set()
             self._cond.notify_all()
 
     def request_render(
@@ -1080,7 +1083,8 @@ class _LivePreviewWorker(QThread):
                 tuple(substack_range) if substack_range is not None else None,
                 bool(draft),
             )
-            self._cancel_render.set()
+            if self._active_render_cancel is not None:
+                self._active_render_cancel.set()
             self._cond.notify_all()
 
     def request_source(self, generation: int, index: int, frame: Any, edge: int) -> None:
@@ -1106,7 +1110,8 @@ class _LivePreviewWorker(QThread):
             self._pending_render = None
             self._pending_source = None
             self._cancel_prepare.set()
-            self._cancel_render.set()
+            if self._active_render_cancel is not None:
+                self._active_render_cancel.set()
             self._cond.notify_all()
 
         finished = True
@@ -1144,17 +1149,18 @@ class _LivePreviewWorker(QThread):
                         break
                     prep = self._pending_prepare
                     source_req = None
+                    render_cancel: Optional[threading.Event] = None
                     if prep is not None:
                         self._pending_prepare = None
                         self._cancel_prepare.clear()
-                        self._cancel_render.clear()
                     elif self._pending_source is not None:
                         source_req = self._pending_source
                         self._pending_source = None
                     else:
                         render_req = self._pending_render
                         self._pending_render = None
-                        self._cancel_render.clear()
+                        render_cancel = threading.Event()
+                        self._active_render_cancel = render_cancel
 
                 if prep is not None:
                     gen, size_key = prep
@@ -1162,7 +1168,8 @@ class _LivePreviewWorker(QThread):
                 elif source_req is not None:
                     self._run_source(*source_req)
                 else:
-                    self._run_render(*render_req)
+                    assert render_cancel is not None
+                    self._run_render(*render_req, cancel_event=render_cancel)
         finally:
             self._close_session()
 
@@ -1238,23 +1245,20 @@ class _LivePreviewWorker(QThread):
         params: dict,
         substack_range: Optional[tuple[int, int]],
         draft: bool = False,
+        *,
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
         with self._session_lock:
             session = self._session
-        if (
-            session is None
-            or self._stop_flag
+        cancel_fn = (
+            lambda: self._stop_flag
             or self._cancel_prepare.is_set()
-            or self._cancel_render.is_set()
-        ):
+            or (cancel_event is not None and cancel_event.is_set())
+        )
+        if session is None or cancel_fn():
             return
         try:
             t0 = time.perf_counter()
-            cancel_fn = (
-                lambda: self._stop_flag
-                or self._cancel_prepare.is_set()
-                or self._cancel_render.is_set()
-            )
             result = _session_render(
                 session,
                 method=method,
@@ -1272,11 +1276,7 @@ class _LivePreviewWorker(QThread):
             h, w = bgr.shape[:2]
             self.frameReady.emit(request_id, bgr, hist, res_ms, w, h, method, is_draft)
         except Exception as exc:
-            if (
-                not self._stop_flag
-                and not self._cancel_prepare.is_set()
-                and not self._cancel_render.is_set()
-            ):
+            if not cancel_fn():
                 msg = str(exc)
                 if "cancel" not in msg.lower():
                     self.failed.emit(msg)

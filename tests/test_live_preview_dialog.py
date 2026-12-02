@@ -1238,3 +1238,70 @@ def test_live_preview_worker_cancels_inflight_render_on_newer_request(qapp):
         assert (18, True) in rendered
     finally:
         worker.stop_and_close()
+
+
+def test_live_preview_worker_paused_pool_chunk_stays_cancelled_across_new_render(qapp, monkeypatch):
+    from core import live_preview as lp
+    from dialogs.live_preview import _LivePreviewWorker
+
+    frames_data = [np.full((48, 64, 3), 20 + i * 20, dtype=np.uint8) for i in range(8)]
+    chunk1_paused = threading.Event()
+    req2_sent = threading.Event()
+    resume_chunk1 = threading.Event()
+    chunk1_resumed_cancelled = threading.Event()
+    observed_after_resume = []
+    orig_bgr_mean = lp._bgr_mean_gray_u8
+    orig_check_cancel = lp._check_cancel
+    chunk_tl = threading.local()
+
+    def hook_bgr_mean(bgr):
+        val = int(bgr[0, 0, 0])
+        if not req2_sent.is_set():
+            if val < 100:
+                chunk_tl.is_chunk1 = False
+                req2_sent.wait(3.0)
+            elif not chunk1_paused.is_set():
+                chunk_tl.is_chunk1 = True
+                chunk_tl.was_paused = True
+                chunk1_paused.set()
+                resume_chunk1.wait(5.0)
+                chunk_tl.resumed = True
+        return orig_bgr_mean(bgr)
+
+    def hook_check_cancel(cancel_check):
+        if getattr(chunk_tl, "resumed", False):
+            cancelled = bool(cancel_check and cancel_check())
+            observed_after_resume.append(cancelled)
+            chunk1_resumed_cancelled.set()
+        return orig_check_cancel(cancel_check)
+
+    monkeypatch.setattr(lp, "_bgr_mean_gray_u8", hook_bgr_mean)
+    monkeypatch.setattr(lp, "_check_cancel", hook_check_cancel)
+
+    worker = _LivePreviewWorker(
+        lambda sz: lp.LivePreviewSession(frames_data, size=sz, align_method="none", max_workers=2)
+    )
+    ready_ids = []
+    errors = []
+    worker.frameReady.connect(lambda *args: ready_ids.append(args[0]))
+    worker.failed.connect(errors.append)
+    worker.start()
+    try:
+        worker.request_prepare(1, "small")
+        assert _wait_until(qapp, lambda: worker._session is not None)
+        worker.request_render(1, "openfocus_a", {"radius": 10}, draft=False)
+        assert chunk1_paused.wait(3.0), "Chunk 1 of render 1 did not enter pause gate"
+
+        worker.request_render(2, "openfocus_a", {"radius": 10}, draft=False)
+        req2_sent.set()
+        assert _wait_until(qapp, lambda: 2 in ready_ids)
+
+        resume_chunk1.set()
+        assert chunk1_resumed_cancelled.wait(3.0), "Paused chunk 1 never reached cancellation check"
+        assert observed_after_resume and all(observed_after_resume)
+        assert 1 not in ready_ids
+        assert errors == []
+    finally:
+        resume_chunk1.set()
+        req2_sent.set()
+        worker.stop_and_close()
