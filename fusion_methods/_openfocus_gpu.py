@@ -381,8 +381,8 @@ def _read_ahead_item(items, index):
 
 
 def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None,
-                     max_in_flight: int = 1):
-    """Yield (index, prepare_fn(index, item, cancelled)) with bounded background prefetch."""
+                     max_in_flight: int = 1, read_ahead_mask=None):
+    """Prepare all items in order and hint only frames the caller expects to read."""
     from core.registration import deferred_alignment_pipeline
     from fusion_methods.openfocus_ab import _check_cancel
     from fusion_methods._openfocus_execution import _current, _worker_native_limit
@@ -390,6 +390,18 @@ def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None,
     total = len(items)
     if total == 0:
         return
+    next_hint = 0
+
+    def hint_next(index):
+        nonlocal next_hint
+        if next_hint > index:
+            return
+        next_hint = index + 1
+        if read_ahead_mask is not None:
+            while next_hint < total and not read_ahead_mask[next_hint]:
+                next_hint += 1
+        _read_ahead_item(items, next_hint)
+
     job = _current.get() if enabled else None
     if job is not None and job.thread_count == 1:
         enabled = False
@@ -399,7 +411,7 @@ def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None,
             _check_cancel(should_cancel)
             result = prepare_fn(index, item, should_cancel)
             _check_cancel(should_cancel)
-            _read_ahead_item(items, index + 1)
+            hint_next(index)
             yield index, result
             del result
         return
@@ -434,10 +446,10 @@ def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None,
                     _check_cancel(should_cancel)
                     pending.popleft()
                     result = future.result()
+                    hint_next(index)
                     while next_submit < total and len(pending) < slots:
                         pending.append(submit_wrapped(pool, next_submit))
                         next_submit += 1
-                    _read_ahead_item(items, index + 1)
                     yield index, result
                     del result
             finally:
