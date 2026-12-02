@@ -216,36 +216,43 @@ def _annotation_row_bands(image_shape, record, labels, state) -> Optional[list[t
                     bands.append((dy - pad - 2, dy + th + pad + 2))
 
     if state.get('scale'):
+        import inspect
+        if 'canvas_size' not in inspect.signature(scalebar.burn).parameters:
+            return None
         cfg = state['scale']
         px_um = cfg.get('px_um')
-        if px_um and np.isfinite(px_um) and px_um > 0:
-            info = {}
-            layout = scalebar._scale_bar_layout(
-                shape_view,
-                px_um,
-                cfg.get('position', 'bottom-right'),
-                cfg.get('font_family'),
-                cfg.get('font_size', 0.0),
-                cfg.get('font_bold', False),
-                cfg.get('text_align', 'auto'),
-                cfg.get('custom_x'),
-                cfg.get('custom_y'),
-                info,
-                None,
-            )
-            if layout is None:
-                if info.get('too_small'):
-                    raise ValueError(trans.t('scalebar_too_small'))
-            else:
-                (_font, _label, _fsize, _left, _top, text_h, stroke_w, stroke, margin,
-                 _thick, _bar_px, _bx1, _bx2, bar_y1, bar_y2, _tx, text_y) = layout
-                sy0 = min(bar_y1 - margin, bar_y1 - stroke, text_y - stroke_w - 4) - 4
-                sy1 = max(bar_y2 + margin, bar_y2 + stroke, text_y + text_h + stroke_w + 4) + 4
-                bands.append((sy0, sy1))
+        if not (px_um and np.isfinite(px_um) and px_um > 0):
+            return None
+        info = {}
+        layout = scalebar._scale_bar_layout(
+            shape_view,
+            px_um,
+            cfg.get('position', 'bottom-right'),
+            cfg.get('font_family'),
+            cfg.get('font_size', 0.0),
+            cfg.get('font_bold', False),
+            cfg.get('text_align', 'auto'),
+            cfg.get('custom_x'),
+            cfg.get('custom_y'),
+            info,
+            None,
+        )
+        if layout is None:
+            if info.get('too_small'):
+                raise ValueError(trans.t('scalebar_too_small'))
+            return None
+        (_font, _label, _fsize, _left, _top, text_h, stroke_w, stroke, margin,
+         _thick, _bar_px, _bx1, _bx2, bar_y1, bar_y2, _tx, text_y) = layout
+        sy0 = min(bar_y1 - margin, bar_y1 - stroke, text_y - stroke_w - 4) - 4
+        sy1 = max(bar_y2 + margin, bar_y2 + stroke, text_y + text_h + stroke_w + 4) + 4
+        bands.append((sy0, sy1))
 
     if state.get('watermark'):
+        import inspect
         import math
         from utils import watermark
+        if 'canvas_size' not in inspect.signature(watermark.burn).parameters:
+            return None
         wm_cfg = watermark._resolve_config_with_macros(state['watermark'], None, None)
         base = watermark.plan(wm_cfg, width, height)
         stroke = max(1, int(round(base.font_px * 0.035)))

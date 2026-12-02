@@ -504,3 +504,65 @@ def test_cli_raw_flags_and_companion_jpeg_filtering(tmp_path):
         assert active.wb_mode == "daylight"
         assert active.exposure_ev == -0.5
     assert load_raw_develop_settings().is_default()
+
+
+def test_retouch_stroke_resolves_lazy_source_at_most_once(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from core.render_context import build_render_context
+    from core.source_frames import SourceFrame, scan_source
+    from utils.retouch import RetouchDocument
+
+    src_path = tmp_path / "frame_00.tif"
+    src_arr = np.full((256, 256, 3), 190, dtype=np.uint8)
+    Image.fromarray(src_arr).save(src_path)
+    frame = scan_source(str(src_path), header_only=True)[0]
+    base = np.full((256, 256, 3), 40, dtype=np.uint8)
+    ctx = build_render_context([frame], base, filenames=["frame_00.tif"], algorithm="test")
+    doc = RetouchDocument(base, ctx)
+
+    calls = [0]
+    orig_full = SourceFrame.full_resolution
+
+    def spy_full(self, *args, **kwargs):
+        calls[0] += 1
+        return orig_full(self, *args, **kwargs)
+
+    monkeypatch.setattr(SourceFrame, "full_resolution", spy_full)
+
+    doc.set_frame(0)
+    doc.set_brush(diameter=40, hardness=0.8, opacity=1.0)
+    assert doc.begin_stroke(40, 40)
+    doc.stroke_to(160, 140)
+    doc.end_stroke()
+
+    assert calls[0] <= 1
+    assert np.any(doc.working[140, 160] > 40)
+
+
+def test_linear_dng_annotated_falls_back_when_scale_lacks_px_um(monkeypatch):
+    from controllers import output_manager as om
+
+    linear = _linear_pattern(32, 32)
+    meta = _camera_meta()
+    record = om.OutputRecord.create(linear, "fallback.dng", kind="fusion")
+    record.linear_dng_metadata = meta
+
+    class NoLabels:
+        def prepare_bgr_image(self, _target, img, *_a, **_kw):
+            return img.copy()
+
+    burned = []
+
+    def fake_burn(img, cfg, *, strict=False):
+        burned.append(img.shape)
+        out = img.copy()
+        out[2, 2] = (65535, 65535, 65535)
+        return out
+
+    monkeypatch.setattr(om.scalebar, "burn", fake_burn)
+    res = om._linear_dng_annotated_image(
+        record, NoLabels(), {"labels": False, "scale": {"color": "auto"}}
+    )
+    assert burned == [(32, 32, 3)]
+    assert not np.array_equal(res[2, 2], linear[2, 2])

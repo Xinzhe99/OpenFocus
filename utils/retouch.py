@@ -129,22 +129,49 @@ class _LazyRegionSource:
         self._frame = lazy_frame
         self._doc = document
         self._index = index
+        self._resolved = None
         self.shape = tuple(lazy_frame.shape)
         self.dtype = np.dtype(lazy_frame.dtype)
         self.ndim = len(self.shape)
 
     def __getitem__(self, key):
-        from core.source_frames import borrow_frame_region
+        if self._resolved is not None:
+            return self._resolved[key]
+        from core.frame_storage import frame_region
+        from core.source_frames import (
+            PreparedFrame,
+            ProcessedFrame,
+            RetainedFrame,
+            _try_resolve_region_direct,
+        )
 
-        if (isinstance(key, tuple) and len(key) == 2
+        if (isinstance(self._frame, ProcessedFrame)
+                and not isinstance(self._frame, (PreparedFrame, RetainedFrame))
+                and isinstance(key, tuple) and len(key) == 2
                 and all(isinstance(s, slice) and s.step in (None, 1)
                         and s.start is not None and s.stop is not None for s in key)):
+            sy, sx = key
             try:
-                with borrow_frame_region(self._frame, key) as region:
-                    return np.array(region, copy=True)
+                direct = _try_resolve_region_direct(
+                    self._frame,
+                    int(sx.start),
+                    int(sy.start),
+                    int(sx.stop) - int(sx.start),
+                    int(sy.stop) - int(sy.start),
+                    borrow=True,
+                )
             except Exception:
-                _logger.debug("Retouch region read fell back to source_pixels", exc_info=True)
-        return self._doc.source_pixels(self._index)[key]
+                _logger.debug("Retouch direct region read fell back to source_pixels", exc_info=True)
+                direct = None
+            if direct is not None:
+                with frame_region(direct) as region:
+                    return np.array(region, copy=True)
+
+        # Avoid repeating full-frame resolves on every dab when direct region
+        # reads are unsupported (e.g. SourceFrame / RAW / compressed TIFF / PNG).
+        pixels = self._doc.source_pixels(self._index)
+        self._resolved = pixels
+        return pixels[key]
 
 
 def _dtype_max(dtype) -> float:
@@ -1116,7 +1143,7 @@ class RetouchDocument:
         self._source_cache[index] = pixels
         if not is_mapped_frame(pixels):
             self._source_cache_bytes += int(pixels.nbytes)
-        max_mapped = max(32, len(self.frames))
+        max_mapped = max(4, min(16, len(self.frames)))
         while len(self._source_cache) > 1 and (
             self._source_cache_bytes > FRAME_RAM_BUDGET_BYTES
             or len(self._source_cache) > max_mapped
