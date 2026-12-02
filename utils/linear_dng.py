@@ -290,7 +290,7 @@ def _camera_raw_calibration(path, raw):
 _DNG_PROFILE_TYPES = {
     50707: 'B', 50708: 's', 50721: '2i', 50722: '2i', 50723: '2i', 50724: '2i',
     50725: '2i', 50726: '2i', 50727: '2I', 50728: '2I', 50730: '2i',
-    50778: 'H', 50779: 'H', 50931: 's', 50932: 's', 50934: 's', 50936: 's',
+    50778: 'H', 50779: 'H', 50879: 'H', 50931: 's', 50932: 's', 50934: 's', 50936: 's',
     50937: 'I', 50938: 'f', 50939: 'f', 50940: 'f', 50941: 'I',
     50942: 's', 50964: '2i', 50965: '2i', 50981: 'I', 50982: 'f',
     51107: 'I', 51108: 'I', 51109: '2i', 51110: 'H',
@@ -398,7 +398,7 @@ def _extract_direct_linear_info(tif, root_page, raw_page):
     if raw_page.samplesperpixel == 3 and int(raw_page.planarconfig.value) != 1:
         return None
     compression = int(raw_page.compression.value)
-    if compression not in (1, 5, 8):
+    if compression not in (1, 5, 8, 32946):
         return None
     raw_tags = raw_page.tags
     root_tags = root_page.tags
@@ -513,6 +513,11 @@ def _read_linear_dng_header_from_tif(tif):
         for code, description in unsupported.items():
             if code in directory.tags:
                 raise ValueError(f"Unsupported DNG: {description} (tag {code})")
+        ref_tag = directory.tags.get(50879)
+        if ref_tag is not None:
+            if (int(ref_tag.dtype) != _DNG_TYPE_NUMBERS['H']
+                    or ref_tag.count != 1 or int(ref_tag.value) != 0):
+                raise ValueError("Unsupported DNG: colorimetric reference (tag 50879)")
     if tags.get(50941) is not None and tags[50941].value not in (0, 1):
         raise ValueError("DNG profile embedding policy does not permit profile copying")
     profile = []
@@ -1053,11 +1058,10 @@ def _normalize_dng_compression(compression):
         key = compression.strip().lower()
         if key in ("", "none", "uncompressed"):
             return None
-        if key in ("deflate", "adobe_deflate", "zlib", "8"):
-            return "deflate"
-    if compression == 8:
-        return "deflate"
-    raise ValueError(f"Unsupported Linear DNG compression: {compression!r}")
+    raise ValueError(
+        f"Unsupported 16-bit Linear DNG compression: {compression!r}; "
+        "DNG requires uncompressed (Compression=1) for 16-bit integer images"
+    )
 
 
 def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
@@ -1071,7 +1075,7 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
     `display_preview`, when supplied by RAW conversion, is bounded display RGB;
     it occupies a separate reduced IFD without changing the LinearRaw payload.
     """
-    comp_mode = _normalize_dng_compression(compression)
+    _normalize_dng_compression(compression)
     _validate_image(linear_bgr)
     matrix, neutral = _validate_metadata(metadata)
     matrix_values = _rationals(matrix.flat, signed=True)
@@ -1125,43 +1129,12 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
 
     check_cancel()
 
-    tiff_comp = None
-    tiff_pred = None
-    if comp_mode == "deflate":
-        try:
-            import imagecodecs as _imagecodecs
-            delta_encode = getattr(_imagecodecs, 'delta_encode', None)
-            deflate_encode = getattr(_imagecodecs, 'deflate_encode', None)
-        except ImportError:
-            delta_encode = deflate_encode = None
-        if delta_encode is not None and deflate_encode is not None:
-            tiff_comp = 8
-            tiff_pred = 2
-
-            def strips():
-                for start in range(0, linear_bgr.shape[0], rows_per_strip):
-                    check_cancel()
-                    rgb = np.ascontiguousarray(linear_bgr[start:start + rows_per_strip, :, ::-1],
-                                               dtype='<u2')
-                    yield deflate_encode(delta_encode(rgb, axis=1))
-        else:
-            import zlib
-            tiff_comp = 8
-            tiff_pred = 1
-
-            def strips():
-                for start in range(0, linear_bgr.shape[0], rows_per_strip):
-                    check_cancel()
-                    rgb = np.ascontiguousarray(linear_bgr[start:start + rows_per_strip, :, ::-1],
-                                               dtype='<u2')
-                    yield zlib.compress(rgb.tobytes())
-    else:
-        def strips():
-            for start in range(0, linear_bgr.shape[0], rows_per_strip):
-                check_cancel()
-                rgb = np.ascontiguousarray(linear_bgr[start:start + rows_per_strip, :, ::-1],
-                                           dtype='<u2')
-                yield rgb.tobytes()
+    def strips():
+        for start in range(0, linear_bgr.shape[0], rows_per_strip):
+            check_cancel()
+            rgb = np.ascontiguousarray(linear_bgr[start:start + rows_per_strip, :, ::-1],
+                                       dtype='<u2')
+            yield rgb.tobytes()
 
     destination = os.path.abspath(os.fspath(path))
     directory = os.path.dirname(destination)
@@ -1171,7 +1144,7 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
         with tifffile.TiffWriter(temporary, byteorder='<') as writer:
             writer.write(strips(), shape=linear_bgr.shape, dtype='<u2',
                          rowsperstrip=rows_per_strip,
-                         compression=tiff_comp, predictor=tiff_pred,
+                         compression=None, predictor=None,
                          planarconfig='contig', photometric=34892, subfiletype=0, metadata=None,
                          resolution=resolution,
                          resolutionunit=3 if resolution is not None else None,
@@ -1194,13 +1167,7 @@ def write_linear_dng(path, linear_bgr, metadata, *, should_cancel=None,
     from utils.image_utils import imwrite_auto
     if os.path.splitext(os.fspath(path))[1].lower() != '.dng':
         raise ValueError("Linear DNG output requires a .dng extension")
-    comp_mode = _normalize_dng_compression(compression)
-    if comp_mode is not None:
-        _write_linear_dng_atomic(
-            path, linear_bgr, metadata, should_cancel=should_cancel,
-            px_size_um=px_size_um, compression=comp_mode,
-        )
-        return
+    _normalize_dng_compression(compression)
 
     if not imwrite_auto(path, linear_bgr, linear_dng_metadata=metadata,
                         should_cancel=should_cancel,

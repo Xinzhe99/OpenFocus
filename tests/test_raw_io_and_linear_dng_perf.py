@@ -184,21 +184,51 @@ def test_linear_dng_direct_fastpath_skips_rawpy_and_supports_deflate(tmp_path, m
     meta = _sample_metadata()
     path = tmp_path / f"linear_{compression or 'raw'}.dng"
 
-    linear_dng.write_linear_dng(path, bgr, meta, compression=compression)
-    assert path.is_file()
-    with tifffile.TiffFile(path) as tif:
-        page = tif.pages[0]
-        if compression in ("deflate", 8):
-            assert int(page.compression) == 8
+    if compression in ("deflate", 8):
+        with pytest.raises(ValueError, match="Compression=1"):
+            linear_dng.write_linear_dng(path, bgr, meta, compression=compression)
+        extratags = [
+            (271, "s", 0, meta.camera_make, False),
+            (272, "s", 0, meta.camera_model, False),
+            (274, "H", 1, 1, False),
+            (50706, "B", 4, (1, 4, 0, 0), False),
+            (50707, "B", 4, (1, 4, 0, 0), False),
+            (50708, "s", 0, meta.camera_model, False),
+            (50713, "H", 2, (1, 1), False),
+            (50714, "2I", 3, (0, 1, 0, 1, 0, 1), False),
+            (50717, "I", 3, (65535, 65535, 65535), False),
+            (50721, "2i", 9, linear_dng._rationals(np.asarray(meta.color_matrix).ravel(), signed=True), False),
+            (50728, "2I", 3, linear_dng._rationals(meta.as_shot_neutral), False),
+            (50778, "H", 1, 21, False),
+        ]
+        tifffile.imwrite(
+            path,
+            np.ascontiguousarray(bgr[:, :, ::-1]),
+            photometric=34892,
+            compression="adobe_deflate" if compression == 8 else "deflate",
+            predictor=2,
+            rowsperstrip=64,
+            metadata=None,
+            extratags=extratags,
+        )
+        with tifffile.TiffFile(path) as tif:
+            page = tif.pages[0]
+            assert int(page.compression) == (8 if compression == 8 else 32946)
             assert int(page.predictor) == 2
-        else:
-            assert int(page.compression) == 1
+    else:
+        linear_dng.write_linear_dng(path, bgr, meta, compression=compression)
+        assert path.is_file()
+        with tifffile.TiffFile(path) as tif:
+            assert int(tif.pages[0].compression) == 1
+        with rawpy.imread(str(path)) as raw:
+            raw.unpack()
 
     # Direct fast-path must not invoke rawpy at all
     monkeypatch.setattr(rawpy, "RawPy", lambda: pytest.fail("direct DNG load invoked rawpy.RawPy"))
 
     loaded, recovered_meta = linear_dng.load_linear_raw(path, scale_factor=1.0)
-    assert recovered_meta == meta
+    if compression is None:
+        assert recovered_meta == meta
     np.testing.assert_array_equal(loaded, bgr)
 
 
@@ -663,8 +693,8 @@ def test_broadened_dng_calibration_v16_multi_ifd_white_xy_and_interpolated_illum
         (50779, "H", 1, 20, False),
         # AsShotWhiteXY (tag 50729) instead of AsShotNeutral (50728)
         (50729, "2I", 2, linear_dng._rationals((0.3127, 0.3290)), False),
-        # Optional DNG tag 50879 (DefaultUserCrop) tolerated
-        (50879, "2I", 4, (0, 1, 0, 1, 1, 1, 1, 1), False),
+        # Scene-referred ColorimetricReference (tag 50879 == 0) allowed and preserved
+        (50879, "H", 1, 0, False),
         (271, "s", 8, "Example", False),
         (272, "s", 8, "Model X", False),
     ]
@@ -675,6 +705,7 @@ def test_broadened_dng_calibration_v16_multi_ifd_white_xy_and_interpolated_illum
     meta = linear_dng._linear_dng_calibration(path)
     assert meta.camera_make == "Example" and meta.camera_model == "Model X"
     assert len(meta.as_shot_neutral) == 3 and all(v > 0 for v in meta.as_shot_neutral)
+    assert (50879, "H", 1, 0) in meta.profile_tags
 
 
 def test_raw_output_icc_profile_matches_output_color(tmp_path, monkeypatch):
@@ -751,12 +782,13 @@ def test_white_xy_dng16_export_preserves_white_balance_for_reimport(tmp_path):
     rgb = np.random.default_rng(11).integers(0, 65536, size=(48, 64, 3), dtype=np.uint16)
     tifffile.imwrite(path, rgb, photometric=34892, extratags=tags)
     image, metadata = linear_dng.load_linear_raw(path)
-    for compression in (None, "deflate"):
-        exported = tmp_path / f"reexport_{compression or 'raw'}.dng"
-        linear_dng.write_linear_dng(exported, image, metadata, compression=compression)
-        reopened, calibration = linear_dng.load_linear_raw(exported)
-        np.testing.assert_array_equal(reopened, image)
-        np.testing.assert_allclose(calibration.as_shot_neutral, metadata.as_shot_neutral, atol=1e-5)
+    exported = tmp_path / "reexport.dng"
+    linear_dng.write_linear_dng(exported, image, metadata)
+    with rawpy.imread(str(exported)) as raw:
+        raw.unpack()
+    reopened, calibration = linear_dng.load_linear_raw(exported)
+    np.testing.assert_array_equal(reopened, image)
+    np.testing.assert_allclose(calibration.as_shot_neutral, metadata.as_shot_neutral, atol=1e-5)
 
 
 def test_monochrome_dng16_export_preserves_color_matrix_for_reimport(tmp_path):
@@ -776,19 +808,20 @@ def test_monochrome_dng16_export_preserves_color_matrix_for_reimport(tmp_path):
 
     image, metadata = linear_dng.load_linear_raw(path)
     assert image.shape == (48, 64, 3)
-    for compression in (None, "deflate"):
-        exported = tmp_path / f"mono_export_{compression or 'raw'}.dng"
-        linear_dng.write_linear_dng(exported, image, metadata, compression=compression)
-        with tifffile.TiffFile(exported) as tif:
-            tag_codes = set(tif.pages[0].tags.keys())
-        assert 50721 in tag_codes
-        assert 50728 in tag_codes
-        reopened, _ = linear_dng.load_linear_raw(exported)
-        np.testing.assert_array_equal(reopened, image)
-        from core.image_loader import ImageStackLoader
-        ok, msg, frames, _ = ImageStackLoader().load_linear_raw_stack([str(exported)], thread_count=1)
-        assert ok, msg
-        assert len(frames) == 1
+    exported = tmp_path / "mono_export.dng"
+    linear_dng.write_linear_dng(exported, image, metadata)
+    with tifffile.TiffFile(exported) as tif:
+        tag_codes = set(tif.pages[0].tags.keys())
+        assert int(tif.pages[0].compression) == 1
+    assert 50721 in tag_codes
+    assert 50728 in tag_codes
+    with rawpy.imread(str(exported)) as raw:
+        raw.unpack()
+    reopened, _ = linear_dng.load_linear_raw(exported)
+    np.testing.assert_array_equal(reopened, image)
+    ok, msg, frames, _ = il.ImageStackLoader().load_linear_raw_stack([str(exported)], thread_count=1)
+    assert ok, msg
+    assert len(frames) == 1
 
 
 def test_dng14_baseline_exposure_offset_and_default_black_render_preserved(tmp_path):
@@ -812,16 +845,60 @@ def test_dng14_baseline_exposure_offset_and_default_black_render_preserved(tmp_p
     image, metadata = linear_dng.load_linear_raw(path)
     retained_codes = {tag[0] for tag in metadata.profile_tags}
     assert {51109, 51110} <= retained_codes
-    for compression in (None, "deflate"):
-        exported = tmp_path / f"exposure_offset_{compression or 'raw'}.dng"
-        linear_dng.write_linear_dng(exported, image, metadata, compression=compression)
-        with tifffile.TiffFile(exported) as tif:
-            exported_tags = tif.pages[0].tags
-            assert exported_tags[51109].value == (2, 1)
-            assert exported_tags[51110].value == 1
-        reopened, _ = linear_dng.load_linear_raw(exported)
-        np.testing.assert_array_equal(reopened, image)
-        from core.image_loader import ImageStackLoader
-        ok, msg, frames, _ = ImageStackLoader().load_linear_raw_stack([str(exported)], thread_count=1)
-        assert ok, msg
-        assert len(frames) == 1
+    exported = tmp_path / "exposure_offset_export.dng"
+    linear_dng.write_linear_dng(exported, image, metadata)
+    with tifffile.TiffFile(exported) as tif:
+        exported_tags = tif.pages[0].tags
+        assert int(tif.pages[0].compression) == 1
+        assert exported_tags[51109].value == (2, 1)
+        assert exported_tags[51110].value == 1
+    with rawpy.imread(str(exported)) as raw:
+        raw.unpack()
+    reopened, _ = linear_dng.load_linear_raw(exported)
+    np.testing.assert_array_equal(reopened, image)
+    ok, msg, frames, _ = il.ImageStackLoader().load_linear_raw_stack([str(exported)], thread_count=1)
+    assert ok, msg
+    assert len(frames) == 1
+
+
+def test_colorimetric_reference_output_referred_rejected_and_scene_referred_preserved(tmp_path):
+    base_tags = [
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50707, "B", 4, (1, 2, 0, 0), False),
+        (50708, "s", 0, "Model Y", False),
+        (50717, "I", 3, (65535,) * 3, False),
+        (50721, "2i", 9, linear_dng._rationals(np.asarray(MATRIX).ravel(), signed=True), False),
+        (50728, "2I", 3, linear_dng._rationals((1.0, 1.0, 1.0)), False),
+        (50778, "H", 1, 21, False),
+        (271, "s", 0, "Example", False),
+        (272, "s", 0, "Model Y", False),
+    ]
+    rgb = np.random.default_rng(29).integers(0, 65536, size=(48, 64, 3), dtype=np.uint16)
+
+    output_referred = tmp_path / "output_referred.dng"
+    tifffile.imwrite(
+        output_referred, rgb, photometric=34892,
+        extratags=[*base_tags, (50879, "H", 1, 1, False)],
+    )
+    with pytest.raises(ValueError, match="50879"):
+        linear_dng._linear_dng_calibration(output_referred)
+    ok, msg, frames, _ = il.ImageStackLoader().load_linear_raw_stack([str(output_referred)], thread_count=1)
+    assert not ok and frames == []
+    assert "50879" in msg
+
+    scene_referred = tmp_path / "scene_referred.dng"
+    tifffile.imwrite(
+        scene_referred, rgb, photometric=34892,
+        extratags=[*base_tags, (50879, "H", 1, 0, False)],
+    )
+    image, metadata = linear_dng.load_linear_raw(scene_referred)
+    assert (50879, "H", 1, 0) in metadata.profile_tags
+    exported = tmp_path / "scene_referred_export.dng"
+    linear_dng.write_linear_dng(exported, image, metadata)
+    with tifffile.TiffFile(exported) as tif:
+        assert tif.pages[0].tags[50879].value == 0
+        assert int(tif.pages[0].compression) == 1
+    with rawpy.imread(str(exported)) as raw:
+        raw.unpack()
+    reopened, _ = linear_dng.load_linear_raw(exported)
+    np.testing.assert_array_equal(reopened, image)
