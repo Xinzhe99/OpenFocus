@@ -4,7 +4,6 @@ These mirror the row-wise definitions in core.openfocus_alignment exactly:
 uint32 accumulation, truncating integer division, edge replication and the
 float32 sampler clamp order. Numba is optional; callers fall back to NumPy.
 """
-import importlib.util
 import threading
 
 import numpy as np
@@ -65,17 +64,16 @@ def _as_ndarray(arr):
     return arr if type(arr) is np.ndarray else arr.view(np.ndarray)
 
 
-def _numba_available():
-    global _NUMBA_AVAILABLE
-    if _NUMBA_READY:
-        return True
-    if _NUMBA_AVAILABLE is None:
-        _NUMBA_AVAILABLE = importlib.util.find_spec("numba") is not None
-    return _NUMBA_AVAILABLE
-
-
 def available():
-    return (_native() is not None) or _numba_available()
+    if _native() is not None:
+        return True
+    if _NUMBA_AVAILABLE is False:
+        return False
+    try:
+        _check_numba()
+    except (ImportError, OSError, RuntimeError):
+        return False
+    return True
 
 
 @njit(cache=True, nogil=True)
@@ -1110,14 +1108,14 @@ def _check_numba():
             return
         try:
             from numba import njit as _numba_njit, prange as _numba_prange
+            mod_globals = globals()
+            for name, kw, fn in _LAZY_NUMBA_TARGETS:
+                mod_globals[name] = _numba_njit(**kw)(fn)
+            njit = _numba_njit
+            prange = _numba_prange
         except Exception as exc:
             _NUMBA_AVAILABLE = False
             raise RuntimeError("Neither native C++ alignment kernels nor Numba are available") from exc
-        njit = _numba_njit
-        prange = _numba_prange
-        mod_globals = globals()
-        for name, kw, fn in _LAZY_NUMBA_TARGETS:
-            mod_globals[name] = _numba_njit(**kw)(fn)
         _NUMBA_AVAILABLE = True
         _NUMBA_READY = True
 

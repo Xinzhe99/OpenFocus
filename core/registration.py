@@ -83,7 +83,7 @@ alignment_report = ContextVar('alignment_report', default=None)
 
 # OpenCV's thread setting is process-wide. All temporary exchanges share this
 # lock; the owner budget is local to the source-producing context.
-_warp_threads_lock = threading.Lock()
+_warp_threads_lock = threading.RLock()
 _deferred_warp_threads = ContextVar('deferred_warp_threads', default=None)
 _deferred_ecc_gpu = ContextVar('deferred_ecc_gpu', default=None)
 
@@ -711,7 +711,7 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         use_file_digest = _can_use_file_digest(source)
         identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
         cache_scope = without_source_cache_growth() if large_stack else nullcontext()
-        with cache_scope:
+        with cache_scope, deferred_warp_threads(1):
             img = resolve_frame(img, should_cancel=should_cancel)
         if identity is None:
             identity = _perspective_source(source, img, should_cancel)
@@ -729,23 +729,27 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             del img
         else:
             img_small = img
+        # Determine floating-point domain on the full-channel image before gray
+        # conversion so single-channel colors (e.g. blue 0..3) are not mistaken
+        # for 0..1 inputs, and promote float16 because cvtColor lacks CV_16F.
+        float_divisor = None
+        if np.issubdtype(img_small.dtype, np.floating):
+            if img_small.dtype == np.float16:
+                img_small = img_small.astype(np.float32)
+            maximum = float(np.max(img_small))
+            float_divisor = (maximum if maximum > 255.0 else
+                             1.0 if maximum <= 1.0 else 255.0)
         # Convert to gray before byte scaling so uint16/float scaling touches
         # 1 channel instead of 3.
         gray = _registration_gray(img_small)
         del img_small
         if gray.dtype != np.uint8:
             # SIFT expects 8-bit input. Scale by dynamic range: uint16 by
-            # 65535, float inputs (already 0-255 from normalize_fuse_input)
-            # by 1 — the old dtype-based branch multiplied floats by 255
-            # again and the uint8 cast wrapped them mod 256.
+            # 65535, float inputs by the domain detected above.
             if gray.dtype == np.uint16:
                 divisor = 65535.0
-            elif np.issubdtype(gray.dtype, np.floating):
-                maximum = float(np.max(gray))
-                # Keep legacy 0-1 float inputs scaled to the SIFT byte domain.
-                # Floats already in 0-255 need no additional gain.
-                divisor = (maximum if maximum > 255.0 else
-                           1.0 if maximum <= 1.0 else 255.0)
+            elif float_divisor is not None:
+                divisor = float_divisor
             else:
                 divisor = 1.0
             gray = (gray.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
@@ -761,8 +765,11 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
 
     flann_index_params = {'algorithm': 1, 'trees': 4}
     flann_search_params = {'checks': 64}
+    aborted = threading.Event()
 
     def match_descriptors(curr_des, train_des):
+        if aborted.is_set() or (should_cancel is not None and should_cancel()):
+            return ()
         if curr_des is None or train_des is None or len(curr_des) < 2 or len(train_des) < 2:
             return ()
         if len(curr_des) * len(train_des) > 400_000_000:
@@ -770,7 +777,8 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                 matcher = cv2.FlannBasedMatcher(flann_index_params, flann_search_params)
                 return matcher.knnMatch(curr_des, train_des, k=2)
             except cv2.error:
-                pass
+                if aborted.is_set() or (should_cancel is not None and should_cancel()):
+                    return ()
         return cv2.BFMatcher(cv2.NORM_L2).knnMatch(curr_des, train_des, k=2)
 
     @contextmanager
@@ -778,15 +786,18 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         if max_workers <= 1:
             yield
             return
-        previous = exchange_opencv_threads(1)
-        try:
-            yield
-        finally:
-            exchange_opencv_threads(previous)
+        with _warp_threads_lock:
+            previous = cv2.getNumThreads()
+            cv2.setNumThreads(1)
+            try:
+                yield
+            finally:
+                cv2.setNumThreads(previous)
 
     # Matching retains its last accepted reference, including failed frames.
     parallel_match = max_workers > 1 and num_images > 2
     match_pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) if parallel_match else None
+    lookahead = deque()
     with _clamped_opencv_threads(), _bounded_registration_map(
             get_features_task, images, max_workers, should_cancel,
             stage='registration.features') as features:
@@ -801,12 +812,13 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                     for idx, (curr_kps, curr_des, curr_scale, item_id) in enumerate(features, 1):
                         yield idx, curr_kps, curr_des, curr_scale, item_id, None, idx - 1
                     return
-                lookahead = deque()
                 prev_des = initial_des
                 prev_idx = 0
 
                 def _pull_next():
                     nonlocal prev_des, prev_idx
+                    if aborted.is_set():
+                        return False
                     try:
                         curr_kps, curr_des, curr_scale, item_id = next(features)
                     except StopIteration:
@@ -815,7 +827,8 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                     # Speculatively match adjacent frames while upcoming SIFT
                     # tasks continue running across the worker pool.
                     fut = (match_pool.submit(match_descriptors, curr_des, prev_des)
-                           if curr_des is not None and len(curr_kps) >= 4
+                           if not aborted.is_set()
+                           and curr_des is not None and len(curr_kps) >= 4
                            and prev_des is not None and len(curr_des) >= 2 and len(prev_des) >= 2
                            else None)
                     lookahead.append((next_idx, curr_kps, curr_des, curr_scale, item_id, fut, prev_idx))
@@ -845,7 +858,15 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                     continue
 
                 if match_fut is not None and matched_ref_idx == last_index:
-                    matches = match_fut.result()
+                    if should_cancel is None:
+                        matches = match_fut.result()
+                    else:
+                        while True:
+                            try:
+                                matches = match_fut.result(timeout=0.05)
+                                break
+                            except concurrent.futures.TimeoutError:
+                                _check_cancel(should_cancel)
                 else:
                     matches = match_descriptors(curr_des, last_des)
                 good_matches = []
@@ -905,9 +926,17 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                                       reference_index=last_index, transform=H_global, **details)
                 last_kps, last_des, last_scale = curr_kps, curr_des, curr_scale
                 last_index = idx
-        finally:
+        except BaseException:
+            aborted.set()
+            for _, _, _, _, _, fut, _ in lookahead:
+                if fut is not None:
+                    fut.cancel()
+            lookahead.clear()
             if match_pool is not None:
-                match_pool.shutdown(wait=True, cancel_futures=True)
+                match_pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        if match_pool is not None:
+            match_pool.shutdown(wait=True, cancel_futures=True)
     del last_kps, last_des, curr_kps, curr_des
 
     # --- 4. 并行应用变换与裁切 ---

@@ -613,3 +613,128 @@ def test_homography_clamps_opencv_threads_and_keeps_fallback_chain(monkeypatch):
     assert len(aligned) == 3
     assert observed_threads and all(count == 1 for count in observed_threads)
     assert cv2.getNumThreads() == previous
+
+
+def test_homography_strict_failure_and_cancel_short_circuit_lookahead(monkeypatch):
+    import threading
+    import time
+    import core.registration as registration
+
+    frames = [np.full((48, 64, 3), i * 10, dtype=np.uint8) for i in range(4)]
+    keypoints = tuple(cv2.KeyPoint(float(x), float(y), 1.0)
+                      for y in (10, 25) for x in (10, 25, 40))
+    descriptors = [np.full((len(keypoints), 8), float(i + 1), dtype=np.float32) for i in range(4)]
+
+    class Sift:
+        def detectAndCompute(self, image, mask):
+            idx = int(round(float(image[0, 0]) / 10.0))
+            return keypoints, descriptors[idx]
+
+    release_heavy = threading.Event()
+    heavy_entered = threading.Event()
+    cancelled = False
+
+    class Matcher:
+        def knnMatch(self, query, train, k):
+            idx = int(round(float(query[0, 0]))) - 1
+            if idx == 1 and not cancelled:
+                # Reject pair (1, 0) immediately while later pairs stay blocked.
+                return []
+            heavy_entered.set()
+            release_heavy.wait(timeout=3.0)
+            return []
+
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    monkeypatch.setattr(cv2, 'BFMatcher', lambda *_: Matcher())
+
+    try:
+        t0 = time.perf_counter()
+        with pytest.raises(registration.RejectedAlignmentFrame):
+            registration._align_homography_impl(
+                frames, failure_policy='fail', thread_count=4, defer_warps=True)
+        assert time.perf_counter() - t0 < 0.75
+    finally:
+        release_heavy.set()
+
+    release_heavy.clear()
+    heavy_entered.clear()
+    cancelled = True
+
+    def cancel_once_heavy():
+        return heavy_entered.is_set()
+
+    try:
+        t0 = time.perf_counter()
+        with pytest.raises(registration.RegistrationCancelled):
+            registration._align_homography_impl(
+                frames, failure_policy='continue', thread_count=4,
+                defer_warps=True, should_cancel=cancel_once_heavy)
+        assert time.perf_counter() - t0 < 0.75
+    finally:
+        release_heavy.set()
+
+
+def test_homography_blue_only_float32_domain_and_float16(monkeypatch):
+    import core.registration as registration
+
+    blue = np.zeros((80, 100, 3), dtype=np.float32)
+    blue[:, :, 0] = 3.0
+    seen_max = []
+    orig_detect = cv2.SIFT.detectAndCompute
+
+    def spy_detect(self, image, mask):
+        seen_max.append(int(image.max()))
+        return orig_detect(self, image, mask)
+
+    monkeypatch.setattr(cv2.SIFT, 'detectAndCompute', spy_detect)
+    registration._align_homography_impl(
+        [blue, blue.copy()], failure_policy='continue', thread_count=1, defer_warps=True)
+    # 0.114 * 3.0 = 0.342 in 0..255 domain rounds to 0, never 87 from 0..1 scaling.
+    assert seen_max == [0, 0]
+
+    frames, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
+    f16_frames = [frame.astype(np.float16) for frame in frames]
+    aligned = ImageRegistration('homography', defer_warps=True,
+                                parameters={'failure_policy': 'fail'}).process(
+        f16_frames, thread_count=1)
+    assert len(aligned) == 2
+
+
+def test_homography_sift_thread_clamp_blocks_concurrent_scoped_opencv_threads(monkeypatch):
+    import threading
+    import core.registration as registration
+    from utils.memory import scoped_opencv_threads
+
+    frames, _ = _shifted_stack(dx=3, dy=2, size=(120, 160))
+    in_sift = threading.Event()
+    helper_started = threading.Event()
+    helper_entered = threading.Event()
+    observed_during_sift = []
+    orig_detect = cv2.SIFT.detectAndCompute
+
+    def spy_detect(self, image, mask):
+        if not in_sift.is_set():
+            in_sift.set()
+            helper_started.wait(timeout=1.0)
+            threading.Event().wait(0.05)
+        observed_during_sift.append(cv2.getNumThreads())
+        return orig_detect(self, image, mask)
+
+    def try_raise_threads():
+        in_sift.wait(timeout=1.0)
+        helper_started.set()
+        with scoped_opencv_threads(2):
+            helper_entered.set()
+
+    monkeypatch.setattr(cv2.SIFT, 'detectAndCompute', spy_detect)
+    t = threading.Thread(target=try_raise_threads, daemon=True)
+    t.start()
+    previous = cv2.getNumThreads()
+    try:
+        registration._align_homography_impl(
+            frames, failure_policy='continue', thread_count=2, defer_warps=True)
+    finally:
+        t.join(timeout=2.0)
+    assert helper_entered.is_set()
+    assert observed_during_sift and all(count == 1 for count in observed_during_sift)
+    assert cv2.getNumThreads() == previous
