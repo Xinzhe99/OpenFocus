@@ -170,17 +170,35 @@ def _active_sources(depth, count, should_cancel, *, tiles=None):
     return active
 
 
-def _depth_proxy_frames(frames, shape, should_cancel):
+class _DepthProxyList(list):
+    """List of half-res depth proxies carrying an optional sliding prefetcher."""
+
+    def __init__(self, items, prefetcher=None):
+        super().__init__(items)
+        self._prefetcher = prefetcher
+
+    def start(self) -> None:
+        if self._prefetcher is not None:
+            self._prefetcher.start()
+
+    def close(self) -> None:
+        if self._prefetcher is not None:
+            self._prefetcher.close()
+
+
+def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     """Build half-resolution uint16 luma proxies for RAW OpenFocus B depth maps."""
     if min(shape[:2]) < 256:
         return None
     from core import frame_resolution_cache as _frc
+    from core.multi_focus_fusion import _SlidingRawPrefetcher, memory_budget_bytes
     from core.raw_proxy import (
         apply_proxy_geometry_ops,
         decode_raw_luma_proxy,
         decode_raw_rgb_proxy,
         unwrap_raw_geometry_chain,
     )
+    from core.resource_policy import ResourceLimitError, require_memory
     from core.source_frames import ProcessedFrame, _matched_strip
     from utils.image_utils import _exposure_gain_for_means, _exposure_mean, apply_exposure_gain
 
@@ -198,7 +216,7 @@ def _depth_proxy_frames(frames, shape, should_cancel):
 
     half_h, half_w = max(1, shape[0] // 2), max(1, shape[1] // 2)
     dummy = np.empty((0,), dtype=np.uint16)
-    result = []
+    inner_frames = []
 
     for frame, (root_source, ops) in zip(frames, chains):
         def _resolve_proxy(_unused, *, _frame=frame, _root=root_source, _ops=ops):
@@ -260,7 +278,7 @@ def _depth_proxy_frames(frames, shape, should_cancel):
                 return cv2.resize(gray, (half_w, half_h), interpolation=cv2.INTER_AREA)
             return _run
 
-        result.append(ProcessedFrame(
+        inner_frames.append(ProcessedFrame(
             source=dummy,
             processor=_make_processor(),
             shape=(half_h, half_w),
@@ -269,7 +287,42 @@ def _depth_proxy_frames(frames, shape, should_cancel):
             scratch_bytes=half_h * half_w * 8,
             store_source=False,
         ))
-    return result
+
+    if len(inner_frames) < 2 or thread_count == 1:
+        return _DepthProxyList(inner_frames)
+
+    budget = memory_budget_bytes()
+    per_proxy_bytes = max(1, half_h * half_w * 8)
+    depth = min(4, len(inner_frames), max(1, int(thread_count or 4)))
+    while depth > 1:
+        try:
+            require_memory(depth * per_proxy_bytes, user_limit=budget)
+            break
+        except ResourceLimitError:
+            depth -= 1
+
+    if depth < 2:
+        return _DepthProxyList(inner_frames)
+
+    targets = list(enumerate(inner_frames))
+    prefetcher = _SlidingRawPrefetcher(
+        targets, depth, should_cancel, omp_workers=depth,
+    )
+    wrapped = []
+    for idx, inner in enumerate(inner_frames):
+        def _take_proxy(_unused, *, _i=idx, _orig=inner):
+            return prefetcher.take(_i, _orig)
+
+        wrapped.append(ProcessedFrame(
+            source=dummy,
+            processor=_take_proxy,
+            shape=(half_h, half_w),
+            dtype=np.dtype(np.uint16),
+            should_cancel=should_cancel,
+            scratch_bytes=per_proxy_bytes,
+            store_source=False,
+        ))
+    return _DepthProxyList(wrapped, prefetcher=prefetcher)
 
 
 @execution_job
@@ -304,20 +357,25 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17,
         if progress_callback is not None:
             progress_callback(index + 1, total)
     depth_proxies = (
-        _depth_proxy_frames(frames, shape, should_cancel)
+        _depth_proxy_frames(frames, shape, should_cancel, thread_count=thread_count)
         if depth_override is None and img_resize is None
         else None
     )
     if depth_proxies is not None:
         from fusion_methods._openfocus_resample import expand_depth
-        half_depth = _depth(depth_proxies, depth_proxies[0].shape, None, kernel_size,
-                            smoothing * (5.0 / 1.2), should_cancel, None,
-                            thread_count, depth_progress, return_codes=True,
-                            half_resolution=False, preserve_detail=False, feather=feather,
-                            use_gpu=use_gpu, gpu=None, live_preview=live_preview,
-                            depth_override_is_codes=False)
-        depth = expand_depth(half_depth, shape[:2], should_cancel)
-        del half_depth, depth_proxies
+        try:
+            depth_proxies.start()
+            half_depth = _depth(depth_proxies, depth_proxies[0].shape, None, kernel_size,
+                                smoothing * (5.0 / 1.2), should_cancel, None,
+                                thread_count, depth_progress, return_codes=True,
+                                half_resolution=False, preserve_detail=False, feather=feather,
+                                use_gpu=use_gpu, gpu=None, live_preview=live_preview,
+                                depth_override_is_codes=False)
+            depth = expand_depth(half_depth, shape[:2], should_cancel)
+            del half_depth
+        finally:
+            depth_proxies.close()
+            del depth_proxies
     else:
         depth = _depth(frames, shape, img_resize, kernel_size,
                        smoothing * (5.0 / 1.2), should_cancel, depth_override,
@@ -498,7 +556,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17,
             fixed_host += tiles.nbytes
         slots = _prefetch_window(
             host_budget, fixed_host, per_slot, count,
-            max_slots=2, thread_count=thread_count,
+            max_slots=3 if per_slot <= 1024 * 1024 * 1024 else 2,
+            thread_count=thread_count,
         )
         prepared_iter = _iter_active_sources(slots)
         try:

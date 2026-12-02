@@ -1,4 +1,5 @@
 import concurrent.futures
+import contextvars
 import importlib
 import os
 import threading
@@ -263,44 +264,202 @@ def _has_lazy_raw_source(frame) -> bool:
     )
 
 
-def _wrap_raw_openmp_sources(frames, active_workers: int, should_cancel):
-    """Wrap uncached RAW frames so pool threads keep bounded OpenMP decoding."""
+class _SlidingRawPrefetcher:
+    """Bounded sliding-window RAW decode pool for sequential fusion consumers."""
+
+    def __init__(self, targets, depth: int, should_cancel, *, omp_workers: int):
+        from core.registration import carry_warp_accelerator
+
+        self._targets = list(targets)
+        self._depth = max(1, int(depth))
+        self._should_cancel = should_cancel
+        self._omp_workers = max(1, int(omp_workers))
+        self._scratch = capture_scratch()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._futures: dict[int, concurrent.futures.Future] = {}
+        self._submitted: set[int] = set()
+        self._next_pos = 0
+        self._max_in_flight = 0
+        self._wrapped_resolve = carry_warp_accelerator(self._decode_one)
+
+    def _cancelled(self) -> bool:
+        return self._stop.is_set() or (
+            self._should_cancel is not None and self._should_cancel()
+        )
+
+    def _decode_one(self, orig_frame):
+        from core.raw_proxy import raw_decode_openmp_scope
+        from core.source_frames import resolve_frame
+
+        def _run():
+            with raw_decode_openmp_scope(self._omp_workers):
+                return resolve_frame(orig_frame, should_cancel=self._cancelled)
+
+        return run_with_scratch(self._scratch, _run)
+
+    def _fill_locked(self) -> None:
+        if self._stop.is_set() or self._pool is None:
+            return
+        while self._next_pos < len(self._targets) and len(self._futures) < self._depth:
+            idx, orig_frame = self._targets[self._next_pos]
+            self._next_pos += 1
+            if idx in self._submitted:
+                continue
+            self._submitted.add(idx)
+            ctx = contextvars.copy_context()
+            self._futures[idx] = self._pool.submit(
+                ctx.run, self._wrapped_resolve, orig_frame
+            )
+            if len(self._futures) > self._max_in_flight:
+                self._max_in_flight = len(self._futures)
+
+    def start(self) -> None:
+        with self._lock:
+            if self._stop.is_set() or self._pool is not None:
+                return
+            self._pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=self._depth,
+                thread_name_prefix="raw-prefetch",
+            )
+            self._fill_locked()
+
+    def take(self, idx: int, orig_frame):
+        from core.raw_proxy import raw_decode_openmp_scope
+        from core.registration import _check_cancel
+        from core.source_frames import resolve_frame
+
+        _check_cancel(self._should_cancel)
+        with self._lock:
+            fut = self._futures.pop(idx, None)
+            if fut is None:
+                self._submitted.add(idx)
+                self._fill_locked()
+
+        if fut is None:
+            with raw_decode_openmp_scope(self._omp_workers):
+                return resolve_frame(orig_frame, should_cancel=self._should_cancel)
+
+        while not fut.done():
+            if self._should_cancel is not None and self._should_cancel():
+                self.close()
+                _check_cancel(self._should_cancel)
+            concurrent.futures.wait((fut,), timeout=0.05)
+
+        result = fut.result()
+        with self._lock:
+            self._fill_locked()
+        return result
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._lock:
+            pending = list(self._futures.values())
+            self._futures.clear()
+            pool = self._pool
+            self._pool = None
+        for fut in pending:
+            fut.cancel()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _prepare_raw_prefetch_sources(
+    frames,
+    should_cancel,
+    *,
+    image_shape: Tuple[int, int],
+    use_gpu: bool,
+    allow_pool: bool = True,
+    requested_thread_count: Optional[int],
+):
+    """Wrap uncached RAW frames with bounded lookahead prefetch + OpenMP scaling."""
     from core.frame_resolution_cache import current as _current_cache
     from core.raw_proxy import raw_decode_openmp_scope
+    from core.resource_policy import ResourceLimitError, require_memory
     from core.source_frames import (
-        frame_has_mapped_pixels, frame_resolution_bytes,
-        is_direct_rgb_tiff, process_frame, resolve_frame,
+        frame_has_mapped_pixels,
+        frame_resolution_bytes,
+        is_direct_rgb_tiff,
+        process_frame,
+        resolve_frame,
     )
 
     scope = _current_cache()
-    workers = max(1, int(active_workers))
+    targets: List[Tuple[int, Any]] = []
+    target_indices: set[int] = set()
+    per_slot = 0
+    for idx, frame in enumerate(frames):
+        if (
+            not frame_has_mapped_pixels(frame)
+            and not is_direct_rgb_tiff(frame)
+            and _has_lazy_raw_source(frame)
+            and (scope is None or scope.get(frame, should_cancel=should_cancel) is None)
+        ):
+            targets.append((idx, frame))
+            target_indices.add(idx)
+            per_slot = max(per_slot, frame_resolution_bytes(frame, metadata_only=True))
+
+    if not targets:
+        return frames, None
+
+    h, w = image_shape
+    if not allow_pool:
+        depth = 1
+        omp_single = 2 if (h * w >= 30_000_000 and use_gpu) else 3 if use_gpu else 4
+    else:
+        max_depth = 2 if (h * w >= 30_000_000 and use_gpu) else 3
+        if requested_thread_count is not None:
+            max_depth = min(max_depth, max(1, int(requested_thread_count)))
+
+        budget = memory_budget_bytes()
+        slot_cost = max(per_slot, 64 * 1024 * 1024) * 2
+        avail = max(0, budget - 512 * 1024 * 1024)
+        depth = min(max_depth, len(targets), max(1, avail // slot_cost))
+        while depth > 1:
+            try:
+                require_memory(depth * max(per_slot, 1), user_limit=budget)
+                break
+            except ResourceLimitError:
+                depth -= 1
+        omp_single = min(4, max(1, int(requested_thread_count or 4)))
+
+    prefetcher = (
+        _SlidingRawPrefetcher(targets, depth, should_cancel, omp_workers=depth)
+        if depth >= 2
+        else None
+    )
+
     wrapped = []
-    changed = False
-    for frame in frames:
-        cached = scope is not None and scope.get(frame, should_cancel=should_cancel) is not None
-        if (not cached and not frame_has_mapped_pixels(frame)
-                and not is_direct_rgb_tiff(frame) and _has_lazy_raw_source(frame)):
+    for idx, frame in enumerate(frames):
+        if idx in target_indices:
             true_bytes = frame_resolution_bytes(frame, metadata_only=True)
             dummy = np.empty((0,), dtype=frame.dtype)
 
-            def _make_resolver(orig=frame):
+            def _make_resolver(i=idx, orig=frame):
                 def _run(_unused):
-                    with raw_decode_openmp_scope(workers):
+                    if prefetcher is not None:
+                        return prefetcher.take(i, orig)
+                    with raw_decode_openmp_scope(omp_single):
                         return resolve_frame(orig, should_cancel=should_cancel)
+
                 return _run
 
-            wrapped.append(process_frame(
-                dummy,
-                _make_resolver(),
-                shape=frame.shape,
-                should_cancel=should_cancel,
-                scratch_bytes=true_bytes,
-                store_source=False,
-            ))
-            changed = True
+            wrapped.append(
+                process_frame(
+                    dummy,
+                    _make_resolver(),
+                    shape=frame.shape,
+                    should_cancel=should_cancel,
+                    scratch_bytes=true_bytes,
+                    store_source=False,
+                )
+            )
         else:
             wrapped.append(frame)
-    return wrapped if changed else frames
+
+    return wrapped, prefetcher
 
 
 def _materialize_streaming_stack(frames, should_cancel):
@@ -1696,16 +1855,29 @@ class MultiFocusFusion:
                 if isinstance(scope, ScopedCache):
                     cache_access = scope.reuse_only()
             run_input = input_source
+            prefetcher = None
             if (streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c')
                     and not mask_regions and requested_thread_count != 1):
-                active_workers = (
-                    2 if (h * w >= 30_000_000 and self.use_gpu)
-                    else 3 if self.use_gpu
-                    else min(4, max(1, int(requested_thread_count or 4)))
+                gpu_active = bool(self.use_gpu) and not (
+                    self.algorithm == 'openfocus_a'
+                    and kwargs.get('blend_mode') in ('soft', 'feather')
                 )
-                run_input = _wrap_raw_openmp_sources(input_source, active_workers, should_cancel)
+                run_input, prefetcher = _prepare_raw_prefetch_sources(
+                    input_source,
+                    should_cancel,
+                    image_shape=(h, w),
+                    use_gpu=bool(self.use_gpu),
+                    allow_pool=not gpu_active,
+                    requested_thread_count=requested_thread_count,
+                )
             with cache_access, _profile().stage('full_frame'):
-                result = resolve_runner(spec.runner)(self, run_input, img_resize, **kwargs)
+                if prefetcher is not None:
+                    prefetcher.start()
+                try:
+                    result = resolve_runner(spec.runner)(self, run_input, img_resize, **kwargs)
+                finally:
+                    if prefetcher is not None:
+                        prefetcher.close()
 
         check_cancel()
         from contextlib import nullcontext as _nullcontext

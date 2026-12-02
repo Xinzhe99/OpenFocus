@@ -378,21 +378,22 @@ def test_ecc_and_homography_raw_proxy_and_strict_cancellation(tmp_path: Path, mo
     assert len(aligned_ecc) == 3
     assert len(pp_calls) == 0
 
+    pp_calls.clear()
     homog = ImageRegistration(method="homography", downscale_width=200, defer_warps=True)
     aligned_homog = homog.process(frames, thread_count=2)
     assert len(aligned_homog) == 3
-    assert len(pp_calls) == 0
+    assert [c for c in pp_calls if not c.get("half_size")] == []
 
     cv2.setNumThreads(3)
     seen = 0
-    orig_proxy = raw_proxy.decode_raw_luma_proxy
+    orig_proxy = raw_proxy.decode_raw_rgb_proxy
 
     def cancel_on_second(frame, target_width, *, dtype=np.uint8, should_cancel=None):
         nonlocal seen
         seen += 1
         return orig_proxy(frame, target_width, dtype=dtype, should_cancel=should_cancel)
 
-    monkeypatch.setattr(raw_proxy, "decode_raw_luma_proxy", cancel_on_second)
+    monkeypatch.setattr(raw_proxy, "decode_raw_rgb_proxy", cancel_on_second)
     with pytest.raises(RegistrationCancelled):
         ImageRegistration(method="homography", downscale_width=200, defer_warps=True).process(
             frames,
@@ -614,3 +615,84 @@ def test_gff_skips_zero_win_resolve_and_dct_gfg_u16_parity() -> None:
     out_gfg_f32 = gfg_fgf.gfgfgf_impl([arr0_f, arr1_f], kernel_size=7, thread_count=1)
     diff = np.abs(out_gfg_u16.astype(np.float32) - out_gfg_f32)
     assert float(np.max(diff)) <= 0.5
+
+
+def test_sliding_raw_prefetcher_bounds_depth_and_cancels_cleanly() -> None:
+    import threading
+    from core.multi_focus_fusion import _SlidingRawPrefetcher
+
+    active = 0
+    peak_active = 0
+    lock = threading.Lock()
+    started = threading.Event()
+    release = threading.Event()
+    tokens = [object() for _ in range(5)]
+
+    def fake_resolve(frame, should_cancel=None):
+        nonlocal active, peak_active
+        idx = tokens.index(frame)
+        with lock:
+            active += 1
+            if active > peak_active:
+                peak_active = active
+        try:
+            if should_cancel is not None and should_cancel():
+                raise RegistrationCancelled("cancelled")
+            if idx == 0:
+                started.set()
+                release.wait(timeout=1.0)
+            return np.full((8, 8, 3), idx + 1, dtype=np.uint16)
+        finally:
+            with lock:
+                active -= 1
+
+    with mock.patch("core.source_frames.resolve_frame", side_effect=fake_resolve):
+        prefetcher = _SlidingRawPrefetcher(
+            list(enumerate(tokens)), depth=2, should_cancel=None, omp_workers=2,
+        )
+        prefetcher.start()
+        try:
+            assert started.wait(timeout=1.0)
+            assert prefetcher._max_in_flight <= 2
+            release.set()
+            for idx, tok in enumerate(tokens):
+                out = prefetcher.take(idx, tok)
+                assert out.shape == (8, 8, 3)
+                assert int(out[0, 0, 0]) == idx + 1
+            # Re-requesting an already-consumed frame falls back directly.
+            retry = prefetcher.take(0, tokens[0])
+            assert int(retry[0, 0, 0]) == 1
+        finally:
+            prefetcher.close()
+        assert prefetcher._pool is None
+        assert prefetcher._stop.is_set()
+        assert peak_active <= 2
+
+        cancelled = threading.Event()
+        gate = threading.Event()
+
+        def blocking_resolve(frame, should_cancel=None):
+            started.set()
+            gate.wait(timeout=1.0)
+            if should_cancel is not None and should_cancel():
+                raise RegistrationCancelled("cancelled")
+            return np.zeros((4, 4, 3), dtype=np.uint16)
+
+        started.clear()
+        with mock.patch("core.source_frames.resolve_frame", side_effect=blocking_resolve):
+            cancel_prefetcher = _SlidingRawPrefetcher(
+                list(enumerate(tokens[:3])),
+                depth=2,
+                should_cancel=cancelled.is_set,
+                omp_workers=2,
+            )
+            cancel_prefetcher.start()
+            try:
+                assert started.wait(timeout=1.0)
+                cancelled.set()
+                gate.set()
+                with pytest.raises(RegistrationCancelled):
+                    cancel_prefetcher.take(0, tokens[0])
+            finally:
+                cancel_prefetcher.close()
+            assert cancel_prefetcher._pool is None

@@ -706,7 +706,7 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     large_stack = not within_retention_limit(images)
 
     def get_features_task(img):
-        from core.raw_proxy import decode_raw_luma_proxy
+        from core.raw_proxy import decode_raw_rgb_proxy
         from core.source_frames import resolve_frame, without_source_cache_growth
         from core.openfocus_alignment import _can_use_file_digest
         source = img
@@ -717,9 +717,12 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             proxy_target_w = (downscale_width if roi is None
                               else max(1, int(round(w_orig * downscale_width / float(roi[2])))))
             if w_orig > proxy_target_w:
-                proxy_gray = decode_raw_luma_proxy(
+                proxy_rgb = decode_raw_rgb_proxy(
                     source, proxy_target_w, dtype=np.uint8, should_cancel=should_cancel,
                 )
+                if proxy_rgb is not None:
+                    proxy_gray = _registration_gray(proxy_rgb)
+                    del proxy_rgb
         if proxy_gray is not None:
             if identity is None:
                 cache_scope = without_source_cache_growth() if large_stack else nullcontext()
