@@ -800,7 +800,8 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             except cv2.error:
                 if aborted.is_set() or (should_cancel is not None and should_cancel()):
                     return ()
-                return cv2.BFMatcher(cv2.NORM_L2).knnMatch(curr_des, train_des, k=2)
+                # Fall through to the bounded chunked BFMatcher path so large
+                # fallbacks remain cancellable in <= 1536-row slices.
         if n_query <= knn_chunk_rows:
             return _match_chunk(curr_des, 0, train_des)
         if match_pool is None:
@@ -1447,7 +1448,7 @@ class PerspectiveWarp:
             require_memory(math.prod(out_shape) * src_dtype.itemsize)
             return np.zeros(out_shape, dtype=src_dtype)
         backend = _deferred_ecc_gpu.get()
-        if backend is not None and self.interpolation == 'lanczos' and image.dtype != np.float16:
+        if backend is not None and self.interpolation == 'lanczos' and src_dtype != np.float16:
             if direct_tiff:
                 with source_or_image._open_direct_tiff() as stream:
                     with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:

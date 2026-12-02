@@ -455,10 +455,14 @@ def test_homography_falls_back_to_exact_matching_on_flann_error(monkeypatch):
             self.approximate = approximate
 
         def knnMatch(self, query, train, k):
-            assert query is train is descriptors and k == 2
+            assert train is descriptors and k == 2
             calls.append(self.approximate)
             if self.approximate:
+                assert query is descriptors
                 raise cv2.error('injected FLANN index error')
+            assert len(query) <= 1536
+            if len(calls) > 2:
+                return []
             return [(cv2.DMatch(i, i, 1.0), cv2.DMatch(i, (i + 1) % len(keypoints), 2.0))
                     for i in range(len(keypoints))]
 
@@ -468,7 +472,7 @@ def test_homography_falls_back_to_exact_matching_on_flann_error(monkeypatch):
     result = registration._align_homography_impl(
         frames, failure_policy='fail', thread_count=1, defer_warps=True)
     assert len(result) == 2
-    assert calls == [True, False]
+    assert calls[0] is True and len(calls) > 1 and all(c is False for c in calls[1:])
 
 
 @pytest.mark.parametrize('method', ['homography', 'ecc', 'both'])
@@ -781,3 +785,54 @@ def test_homography_sift_thread_clamp_blocks_concurrent_scoped_opencv_threads(mo
     assert helper_entered.is_set()
     assert observed_during_sift and all(count == 1 for count in observed_during_sift)
     assert cv2.getNumThreads() == previous
+
+
+def test_homography_flann_error_fallback_uses_chunked_cancellable_bfmatcher(monkeypatch):
+    import threading
+    import time
+    import core.registration as registration
+
+    frames = [np.full((48, 64, 3), i * 10, dtype=np.uint8) for i in range(2)]
+    n_des = 20_001
+    keypoints = tuple(cv2.KeyPoint(float((i % 48) + 8), float(((i // 48) % 32) + 8), 1.0)
+                      for i in range(16))
+    descriptors = np.broadcast_to(np.zeros(128, np.float32), (n_des, 128))
+
+    class Sift:
+        def detectAndCompute(self, image, mask):
+            return keypoints, descriptors
+
+    class FailingFlann:
+        def knnMatch(self, query, train, k):
+            raise cv2.error('injected FLANN index error')
+
+    lock = threading.Lock()
+    active_matchers = 0
+    chunk_sizes = []
+
+    class ChunkedBf:
+        def knnMatch(self, query, train, k):
+            nonlocal active_matchers
+            with lock:
+                active_matchers += 1
+                chunk_sizes.append(len(query))
+            try:
+                assert len(query) <= 1536
+                time.sleep(0.025)
+                return []
+            finally:
+                with lock:
+                    active_matchers -= 1
+
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    monkeypatch.setattr(cv2, 'FlannBasedMatcher', lambda *_: FailingFlann())
+    monkeypatch.setattr(cv2, 'BFMatcher', lambda *_: ChunkedBf())
+
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames, failure_policy='continue', thread_count=4,
+            defer_warps=True, should_cancel=lambda: len(chunk_sizes) >= 1)
+    assert time.perf_counter() - t0 < 0.15
+    assert chunk_sizes and all(sz <= 1536 for sz in chunk_sizes)
+    assert active_matchers == 0

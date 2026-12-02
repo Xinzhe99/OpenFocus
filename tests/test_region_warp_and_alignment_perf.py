@@ -549,3 +549,32 @@ def test_region_dispatch_borrow_cache_and_preview_contracts(tmp_path, monkeypatc
         np.testing.assert_array_equal(resolve_frame(d_fr), e_img)
         if isinstance(d_fr, ProcessedFrame) and isinstance(d_fr.source, ProcessedFrame):
             assert d_fr.store_source is False
+
+
+def test_perspective_warp_render_region_direct_tiff_with_ecc_accelerator(tmp_path, monkeypatch):
+    from core.registration import PerspectiveStage, deferred_ecc_warp_accelerator
+    from core.source_frames import scan_source
+
+    rgb = _textured_rgb(180, 240, dtype=np.uint16, seed=91)
+    path = tmp_path / "direct.tif"
+    tifffile.imwrite(str(path), np.ascontiguousarray(rgb), photometric="rgb", compression=None, rowsperstrip=rgb.shape[0])
+    mapped = map_native_rgb_tiffs(scan_source(str(path), header_only=True, page_index=0))
+    assert len(mapped) == 1 and is_direct_rgb_tiff(mapped[0])
+    frame = mapped[0]
+
+    matrix = np.array([[1.0, 0.008, -2.3], [-0.006, 1.0, -1.7], [0.0, 0.0, 1.0]], dtype=np.float64)
+    fp = _perspective_source(frame, resolve_frame(frame), None)
+    warp = PerspectiveWarp(fp, tuple(matrix.flat), matrix.dtype.str, (240, 180))
+    expected = warp(resolve_frame(frame))
+    stage = PerspectiveStage(
+        "ecc", (fp, fp),
+        (tuple(matrix.flat), tuple(matrix.flat)),
+        (matrix.dtype.str, matrix.dtype.str),
+        (0, 180, 0, 240), (240, 180),
+    )
+    _, processed = stage.apply([frame, frame], defer_warps=True)
+
+    monkeypatch.setattr(PerspectiveWarp, "_apply_to_image", lambda *a, **k: pytest.fail("region borrow resolved full TIFF"))
+    with deferred_ecc_warp_accelerator(True):
+        with borrow_frame_region(processed, np.s_[30:110, 40:160]) as tile:
+            np.testing.assert_array_equal(tile, expected[30:110, 40:160])
