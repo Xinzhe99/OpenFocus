@@ -230,7 +230,9 @@ def test_live_preview_stops_hijacking_source_row_after_user_selection(qapp, sele
     page.clear = lambda: None
     stack = SimpleNamespace(setCurrentWidget=lambda _w: None, currentWidget=lambda: None, setCurrentIndex=lambda _i: None)
     raw = [object()] * 5
-    frames = [(None, 0, 5, 1), (None, 0, 5, 2), (None, 0, 5, 3)]
+    from core.fusion_live_preview import PREVIEW_MODE_FRAMES
+    # (gray, width, height, done, total, mode), as the render worker publishes them.
+    frames = [(None, 0, 0, done, 5, PREVIEW_MODE_FRAMES) for done in (1, 2, 3)]
     worker = SimpleNamespace(
         is_cancelled=False,
         take_live_preview=lambda: frames.pop(0) if frames else None,
