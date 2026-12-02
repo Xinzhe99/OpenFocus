@@ -426,6 +426,8 @@ def test_event_filter_ignores_space_in_text_input_and_inactive_window(qapp):
 
     line_edit = QLineEdit()
     host = SimpleNamespace(
+        _KEY_PRESS=OpenFocus._KEY_PRESS,
+        _KEY_RELEASE=OpenFocus._KEY_RELEASE,
         lbl_source_img=_FakeCanvas(),
         lbl_result_img=_FakeCanvas(),
         isActiveWindow=lambda: True,
