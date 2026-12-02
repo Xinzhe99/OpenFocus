@@ -1210,10 +1210,14 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
         and hasattr(native, 'of_pyr_down_from_raw')
         and hooks_default
     )
+    # The fused passes are only faster with their AVX2 rows for RGB, and their
+    # generic row handles at most four channels; otherwise keep the band path.
     use_fused_native = (
         use_native_pyr
         and hasattr(native, 'of_pyr_process_level0_raw')
         and depth_hooks_default
+        and channels <= 4
+        and (channels != 3 or native.simd_info() != 'Scalar')
     )
     use_raw_pyr = use_native_pyr or (native is None and hooks_default)
     stream_raw_l0 = bool(
@@ -1325,7 +1329,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
         planes = [*accumulators, *maxima, coarsest, *unique_rolling, workspace, winner]
         fixed_host = per_slot + sum(plane.nbytes for plane in planes if plane is not None)
         del planes, unique_rolling
-        slots = _prefetch_window(host_budget, fixed_host, per_slot, len(frames), max_slots=1)
+        slots = _prefetch_window(host_budget, fixed_host, per_slot, len(frames), max_slots=2)
 
     def prepare_pyramid_source(_index, frame, cancelled):
         _check_cancel(cancelled)
