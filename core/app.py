@@ -15,7 +15,7 @@ from urllib.parse import unquote
 from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QSystemTrayIcon, QWidget
 from PyQt6.QtGui import QWheelEvent
-from PyQt6.QtCore import QEvent, QPointF, QTimer, Qt, QUrl
+from PyQt6.QtCore import QEvent, QObject, QPointF, QTimer, Qt, QUrl
 
 
 class PlatformFileHandler:
@@ -166,6 +166,50 @@ def _dispatch_external_import(window, paths):
                          trans.t('msg_no_valid_files_text'))
 
 
+_WHEEL_EVENT = QEvent.Type.Wheel
+
+
+class _WheelGuardFilter(QObject):
+    """Redirect accidental wheel scrolls over spin boxes and combos to ancestors."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._forwarding = False
+
+    def eventFilter(self, receiver, event):  # noqa: N802
+        if self._forwarding or event.type() != _WHEEL_EVENT or not isinstance(receiver, QWidget):
+            return False
+        return self._guard_wheel(receiver, event)
+
+    def _guard_wheel(self, receiver, event):
+        widget = receiver
+        window = receiver.window()
+        while widget is not None and widget.window() == window:
+            if isinstance(widget, (QAbstractSpinBox, QComboBox)):
+                # sendEvent does not propagate ignored wheel events, so
+                # deliver a copy to each ancestor until one handles it.
+                parent = widget.parentWidget()
+                self._forwarding = True
+                try:
+                    while parent is not None:
+                        forwarded = QWheelEvent(
+                            QPointF(parent.mapFromGlobal(event.globalPosition().toPoint())),
+                            event.globalPosition(), event.pixelDelta(), event.angleDelta(),
+                            event.buttons(), event.modifiers(), event.phase(),
+                            event.inverted(), device=event.pointingDevice(),
+                        )
+                        QApplication.sendEvent(parent, forwarded)
+                        if forwarded.isAccepted() or parent.isWindow():
+                            break
+                        parent = parent.parentWidget()
+                finally:
+                    self._forwarding = False
+                event.accept()
+                return True
+            widget = widget.parentWidget()
+        return False
+
+
 class OpenFocusApplication(QApplication):
     """QApplication subclass handling file open events from platform sources."""
 
@@ -179,42 +223,8 @@ class OpenFocusApplication(QApplication):
         self._import_timer = QTimer(self)
         self._import_timer.setSingleShot(True)
         self._import_timer.timeout.connect(self._drain_import_queue)
-
-    def notify(self, receiver, event):
-        window = getattr(self, 'main_window', None)
-        logger = (getattr(window, '_activity_logger', None)
-                  if window is not None and not sip.isdeleted(window) else None)
-        active = logger is not None and logger.begin_input(event)
-        try:
-            return self._notify(receiver, event)
-        finally:
-            if active:
-                logger.end_input()
-
-    def _notify(self, receiver, event):
-        if event.type() == QEvent.Type.Wheel and isinstance(receiver, QWidget):
-            widget = receiver
-            window = receiver.window()
-            while widget is not None and widget.window() == window:
-                if isinstance(widget, (QAbstractSpinBox, QComboBox)):
-                    # sendEvent does not propagate ignored wheel events, so
-                    # deliver a copy to each ancestor until one handles it.
-                    parent = widget.parentWidget()
-                    while parent is not None:
-                        forwarded = QWheelEvent(
-                            QPointF(parent.mapFromGlobal(event.globalPosition().toPoint())),
-                            event.globalPosition(), event.pixelDelta(), event.angleDelta(),
-                            event.buttons(), event.modifiers(), event.phase(),
-                            event.inverted(), device=event.pointingDevice(),
-                        )
-                        QApplication.sendEvent(parent, forwarded)
-                        if forwarded.isAccepted() or parent.isWindow():
-                            break
-                        parent = parent.parentWidget()
-                    event.accept()
-                    return True
-                widget = widget.parentWidget()
-        return super().notify(receiver, event)
+        self._wheel_guard = _WheelGuardFilter(self)
+        self.installEventFilter(self._wheel_guard)
 
     def set_main_window(self, window):
         self.main_window = window

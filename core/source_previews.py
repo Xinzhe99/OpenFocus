@@ -1,6 +1,7 @@
 """Incremental bounded previews; never decode original pixels on the GUI thread."""
-import threading
+from collections import deque
 import math
+import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 
@@ -76,10 +77,47 @@ def _make_thumbnail(frame, cancelled):
     return to_display_uint8(thumb)
 
 
+def _make_thumbnail_with_preview(frame, cancelled):
+    """Build a 40px thumbnail, plus a bounded 768px preview and sharpness for large arrays."""
+    from core.source_frames import PREVIEW_EDGE, SourceFrame
+    if isinstance(frame, SourceFrame) or not hasattr(frame, 'shape') or max(frame.shape[:2]) <= PREVIEW_EDGE:
+        return _make_thumbnail(frame, cancelled), None, None
+    image = ensure_preview(frame, should_cancel=cancelled)
+    h, w = image.shape[:2]
+    if max(h, w) > PREVIEW_EDGE:
+        p_factor = PREVIEW_EDGE / max(h, w)
+        preview = cv2.resize(
+            image, (max(1, round(w * p_factor)), max(1, round(h * p_factor))),
+            interpolation=cv2.INTER_AREA)
+    else:
+        preview = image
+    ph, pw = preview.shape[:2]
+    t_factor = min(1.0, 40 / max(ph, pw))
+    thumb = cv2.resize(
+        preview, (max(1, round(pw * t_factor)), max(1, round(ph * t_factor))),
+        interpolation=cv2.INTER_AREA)
+    if getattr(frame, 'linear_metadata', None) is not None and not getattr(frame, 'preview_is_display', False):
+        from utils.linear_dng import develop_linear
+        thumb = develop_linear(thumb, frame.linear_metadata)
+    score = None
+    if not (preview.ndim == 3 and preview.shape[2] == 4):
+        s_scale = 320.0 / max(ph, pw)
+        small = (cv2.resize(preview, (max(1, int(pw * s_scale)), max(1, int(ph * s_scale))),
+                            interpolation=cv2.INTER_AREA)
+                 if s_scale < 1.0 else preview)
+        gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return to_display_uint8(thumb), preview, score
+
+
 def _make_display_thumbnail(frame, cancelled):
     from core.source_frames import ensure_display_preview
     ensure_display_preview(frame, should_cancel=cancelled)
     return _make_thumbnail(frame, cancelled)
+
+
+_BOUNDED_PREVIEW_MAX_ENTRIES = 16
+_BOUNDED_PREVIEW_MAX_BYTES = 24 * 1024 * 1024
 
 
 class SourcePreviewWorker(QThread):
@@ -95,6 +133,9 @@ class SourcePreviewWorker(QThread):
         self.cancelled = False
         self._cancel_event = threading.Event()
         self.selected_display = selected_display
+        self.bounded_results = {}
+        self._bounded_preview_order = deque()
+        self._bounded_preview_bytes = 0
 
     def request_cancel(self):
         with _PREVIEW_CONDITION:
@@ -168,7 +209,7 @@ class SourcePreviewWorker(QThread):
                                 executor = ThreadPoolExecutor(
                                     max_workers=1 if priority or self.selected_display else _MAX_PREVIEW_WORKERS,
                                     thread_name_prefix='source-preview')
-                            make = _make_display_thumbnail if self.selected_display else _make_thumbnail
+                            make = _make_display_thumbnail if self.selected_display else _make_thumbnail_with_preview
 
                             def submit_available():
                                 nonlocal position
@@ -199,7 +240,25 @@ class SourcePreviewWorker(QThread):
                                         index, identity = futures.pop(future)
                                         in_flight_ids.discard(identity)
                                         try:
-                                            thumb = future.result()
+                                            outcome = future.result()
+                                            if isinstance(outcome, tuple) and len(outcome) == 3:
+                                                thumb, preview_img, score = outcome
+                                                if preview_img is not None:
+                                                    self.bounded_results[index] = (identity, preview_img, score)
+                                                    self._bounded_preview_order.append(index)
+                                                    self._bounded_preview_bytes += preview_img.nbytes
+                                                    while (len(self._bounded_preview_order) > _BOUNDED_PREVIEW_MAX_ENTRIES
+                                                           or self._bounded_preview_bytes > _BOUNDED_PREVIEW_MAX_BYTES):
+                                                        evict_idx = self._bounded_preview_order.popleft()
+                                                        old = self.bounded_results.get(evict_idx)
+                                                        if old is not None and old[1] is not None:
+                                                            self._bounded_preview_bytes = max(
+                                                                0, self._bounded_preview_bytes - old[1].nbytes)
+                                                            self.bounded_results[evict_idx] = (old[0], None, old[2])
+                                                elif score is not None:
+                                                    self.bounded_results[index] = (identity, None, score)
+                                            else:
+                                                thumb = outcome
                                             if not cancelled():
                                                 self.ready.emit(self.request, index, identity, thumb)
                                         except Exception as exc:
@@ -232,7 +291,8 @@ _SOURCE_DISPLAY = threading.Semaphore(1)
 
 
 def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=False,
-                         icc_profile=b'', display_profile=b'', should_cancel=None):
+                         preserve_depth=False, icc_profile=b'', display_profile=b'',
+                         should_cancel=None):
     """Sample an original-pixel rectangle without copying its full pixel domain.
 
     The returned rectangle includes integer edge pixels; the consumer maps it
@@ -288,7 +348,8 @@ def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=Fal
             tile = crop
         if tile is crop:
             # The tile must outlive the borrowed mapping independently.
-            tile = np.array(to_display_uint8(crop), copy=True, order='C')
+            tile = np.array(crop if preserve_depth else to_display_uint8(crop),
+                            copy=True, order='C')
     if not preserve_alpha and tile.ndim == 3 and tile.shape[2] == 4:
         tile = _composite_region(tile, (left, top, right - left, bottom - top))
     return tile, (left, top, right - left, bottom - top)
@@ -311,8 +372,8 @@ class SourceRegionWorker(QThread):
     failed = pyqtSignal(object, str)
 
     def __init__(self, frame, key, *, labels=None, index=0, scale_cfg=None,
-                 watermark_cfg=None, metadata=None, target='input', develop=True,
-                 icc_profile=b"", display_profile=b""):
+                 watermark_cfg=None, watermark_meta=None, metadata=None, target='input',
+                 develop=True, icc_profile=b"", display_profile=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.frame = frame
@@ -322,6 +383,7 @@ class SourceRegionWorker(QThread):
         self.index = index
         self.scale_cfg = scale_cfg
         self.watermark_cfg = watermark_cfg
+        self.watermark_meta = watermark_meta
         self.metadata = (getattr(frame, 'linear_metadata', None) if metadata is None else metadata) if develop else None
         self.icc_profile = icc_profile or b""
         self.display_profile = display_profile
@@ -345,13 +407,29 @@ class SourceRegionWorker(QThread):
 
     cancel = request_cancel
 
+    def _labels_active(self):
+        if self.labels is None:
+            return False
+        store = getattr(self.labels, '_labels', None)
+        if store is not None:
+            return bool(store.any_enabled(self.target))
+        any_enabled = getattr(self.labels, 'any_enabled', None)
+        if callable(any_enabled):
+            return bool(any_enabled(self.target))
+        return True
+
     def _decorate(self, tile, rect, image):
-        if tile is None or (self.labels is None and not self.scale_cfg
+        labels_active = self._labels_active()
+        if tile is None or (not labels_active and not self.scale_cfg
                             and not self.watermark_cfg):
             return tile
-        if tile.ndim == 2:
+        if tile.ndim == 2 and self.target != 'output':
             tile = cv2.cvtColor(tile, cv2.COLOR_GRAY2BGR)
-        if self.labels is not None:
+        transparent = tile.ndim == 3 and tile.shape[2] == 4
+        alpha_tile = tile if transparent and (labels_active or self.scale_cfg) else None
+        if alpha_tile is not None:
+            tile = tile[..., :3].copy()
+        if labels_active:
             tile, _ = self.labels._draw_for(tile, self.target, self.index, source_rect=rect)
         if self.scale_cfg:
             from utils import scalebar
@@ -373,8 +451,8 @@ class SourceRegionWorker(QThread):
                         pixels, sampled = render_source_region(
                             image, subrect, (1024, 128), self.metadata,
                             should_cancel=lambda: self.cancelled)
-                        if self.labels is not None:
-                            if pixels.ndim == 2:
+                        if labels_active:
+                            if pixels.ndim == 2 and self.target != 'output':
                                 pixels = cv2.cvtColor(pixels, cv2.COLOR_GRAY2BGR)
                             pixels, _ = self.labels._draw_for(pixels, self.target, self.index, source_rect=sampled)
                         total += float(pixels.sum(dtype=np.float64))
@@ -390,13 +468,23 @@ class SourceRegionWorker(QThread):
                 custom_x=cfg.get('custom_x'), custom_y=cfg.get('custom_y'),
                 canvas_size=(image.shape[1], image.shape[0]), origin=(rect[0], rect[1]),
                 render_scale=sx, region_mean=region_mean)
+        if alpha_tile is not None:
+            combined = alpha_tile.copy()
+            combined[..., :3] = tile
+            tile = combined
         if self.watermark_cfg:
             from utils import watermark
+            wm_meta = self.watermark_meta
+            if wm_meta is None and self.labels is not None:
+                wm_meta = self.labels._exif_meta_for(
+                    self.target, self.index, getattr(self.labels, '_snapshot_output_id', None))
             tile = watermark.burn(
                 tile, self.watermark_cfg,
                 canvas_size=(image.shape[1], image.shape[0]),
                 origin=(rect[0], rect[1]),
-                scale=tile.shape[1] / max(1, rect[2]))
+                scale=tile.shape[1] / max(1, rect[2]),
+                exif_meta=wm_meta,
+                value=self.index + 1)
         return tile
 
     def _resolve_original(self, *, exclusive):
@@ -483,13 +571,22 @@ class SourceRegionWorker(QThread):
                                 self._pending[kind] = request
                                 continue
                         _, _, rect, size = request
-                        keep_alpha = bool(self.watermark_cfg and self.labels is None and not self.scale_cfg
-                                          and image.ndim == 3 and image.shape[2] == 4)
+                        has_decorations = bool(self._labels_active() or self.scale_cfg or self.watermark_cfg)
+                        apply_icc_after = bool(has_decorations and (self.icc_profile or self.display_profile))
+                        keep_alpha = bool(has_decorations and image.ndim == 3 and image.shape[2] == 4)
+                        preserve_depth = bool(has_decorations and image.dtype != np.uint8)
                         tile, sampled = render_source_region(
                             image, rect, size, self.metadata, preserve_alpha=keep_alpha,
-                            icc_profile=self.icc_profile, display_profile=self.display_profile,
+                            preserve_depth=preserve_depth,
+                            icc_profile=b'' if apply_icc_after else self.icc_profile,
+                            display_profile=b'' if apply_icc_after else self.display_profile,
                             should_cancel=cancelled)
                         tile = self._decorate(tile, sampled, image)
+                        if apply_icc_after and tile is not None:
+                            from core.color_management import convert_bgr_for_display
+                            tile = convert_bgr_for_display(tile, self.icc_profile, self.display_profile)
+                        if tile is not None and tile.dtype != np.uint8:
+                            tile = np.array(to_display_uint8(tile), copy=True, order='C')
                         if keep_alpha and tile is not None:
                             tile = _composite_region(tile, sampled)
                         validate_frame_source(source)

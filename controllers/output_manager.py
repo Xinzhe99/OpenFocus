@@ -24,7 +24,7 @@ from utils import (show_error_box, show_message_box, show_success_box,
 from utils.settings_store import get_drag_export_format, set_drag_export_format
 from utils import scalebar, watermark
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
-from utils.image_utils import ImageWriteError, to_display_uint8, cv2_to_pixmap
+from utils.image_utils import ImageWriteError, thumbnail_bgr, to_display_uint8, cv2_to_pixmap
 from utils.image_utils import imwrite_auto
 from locales import trans
 from utils.export_paths import unique_path
@@ -503,20 +503,7 @@ def _thumbnail_bgr(image, size: int):
     Resampling first keeps the colour conversion and the pixmap upload
     proportional to the icon instead of to the full-resolution frame.
     """
-    display = to_display_uint8(source_display_image(image))
-    if display.ndim == 3 and display.shape[2] == 4:
-        from utils.image_utils import composite_transparent_for_display
-        display = composite_transparent_for_display(display)
-    if display.ndim == 2:
-        display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
-    h, w = display.shape[:2]
-    if h <= 0 or w <= 0:
-        return display
-    scale = min(size / float(w), size / float(h))
-    if scale >= 1.0:
-        return display
-    return cv2.resize(display, (max(1, int(w * scale)), max(1, int(h * scale))),
-                      interpolation=cv2.INTER_AREA)
+    return thumbnail_bgr(source_display_image(image), size)
 
 
 class OutputManager:
@@ -524,6 +511,7 @@ class OutputManager:
     # Every entry keeps a full-resolution copy; unbounded history plus
     # compare-all (8 results per run) exhausted memory on large stacks.
     MAX_HISTORY = 20
+    _RESULT_PREVIEW_MAX_EDGE = 1024
 
     def __init__(self, window: Any):
         self.window = window
@@ -541,9 +529,58 @@ class OutputManager:
         self._registration_region_pending = {}
         self._registration_region_key = None
         self._registration_region_connected = False
+        self._result_preview_cache = OrderedDict()
+        self._result_region_target = None
         self._share_preview_active = False
         self._share_temp_dir = None
         self._share_temp_cache = {}
+
+    def _bounded_result_preview(self, fusion_image, image, *, max_edge: int = _RESULT_PREVIEW_MAX_EDGE,
+                                preserve_depth: bool = False):
+        """Return a bounded INTER_AREA preview for large results, cached per image identity."""
+        h, w = image.shape[:2]
+        if max(h, w) <= max_edge:
+            return image
+        cache = self.__dict__.setdefault("_result_preview_cache", OrderedDict())
+        key = (id(fusion_image), image.shape, str(image.dtype), max_edge, preserve_depth)
+        cached = cache.get(key)
+        if cached is not None and cached[0] is fusion_image and cached[1] is image:
+            cache.move_to_end(key)
+            return cached[2]
+        raw_ref = image
+        if image.dtype not in (np.uint8, np.uint16, np.float32):
+            image = to_display_uint8(image)
+        step = max(1, max(h, w) // (max_edge * 2))
+        if step > 1 and h >= step * 2 and w >= step * 2:
+            # Exact integer decimation hits OpenCV's SIMD resizeAreaFast path cleanly.
+            sub_w, sub_h = w // step, h // step
+            cropped = image[:sub_h * step, :sub_w * step]
+            image = cv2.resize(cropped, (sub_w, sub_h), interpolation=cv2.INTER_AREA)
+            h, w = image.shape[:2]
+        factor = max_edge / float(max(h, w))
+        if factor < 1.0:
+            target_w, target_h = max(1, round(w * factor)), max(1, round(h * factor))
+            preview = cv2.resize(image, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        else:
+            preview = image
+        if not preserve_depth:
+            if preview.dtype == np.uint16:
+                preview = cv2.convertScaleAbs(preview, alpha=1.0 / 257.0).reshape(preview.shape)
+            elif preview.dtype.kind == "f":
+                preview = to_display_uint8(preview)
+        cache[key] = (fusion_image, raw_ref, preview)
+        cache.move_to_end(key)
+        while len(cache) > self.MAX_HISTORY:
+            cache.popitem(last=False)
+        return preview
+
+    def _evict_result_preview(self, image) -> None:
+        cache = getattr(self, "_result_preview_cache", None)
+        if not cache or image is None:
+            return
+        target_id = id(image)
+        for key in [k for k in cache if k[0] == target_id]:
+            cache.pop(key, None)
 
     # ------------------------------------------------------------------
     # UI helpers
@@ -781,12 +818,15 @@ class OutputManager:
             item.setToolTip(tooltip)
         if image is not None:
             try:
-                # Thumbnail from a 40 px resample, not from the full frame:
-                # converting 12 MP just to fill a 40x40 icon cost ~35 ms of
-                # copy + colour convert + pixmap upload per render.
-                thumbnail = source_display_image(image)
-                if (record is not None and record.linear_dng_metadata is not None
-                        and not getattr(image, "preview_is_display", False)):
+                # Resample before uint16/float conversion and pixmap upload so
+                # large results never pay full-frame conversion for a 40px icon.
+                preserve_depth = bool(
+                    record is not None and record.linear_dng_metadata is not None
+                    and not getattr(image, "preview_is_display", False)
+                )
+                thumbnail = self._bounded_result_preview(
+                    image, source_display_image(image), preserve_depth=preserve_depth)
+                if preserve_depth and record is not None and record.linear_dng_metadata is not None:
                     from utils.linear_dng import develop_linear
                     h, w = thumbnail.shape[:2]
                     factor = min(1.0, 40 / max(h, w))
@@ -819,9 +859,11 @@ class OutputManager:
         record = self.record_for_row(row)
         if record is not None:
             self._forget_registration_previews(record)
+            self._evict_result_preview(record.image)
         window.output_list.takeItem(row)
         if 0 <= row < len(window.fusion_results):
-            window.fusion_results.pop(row)
+            removed = window.fusion_results.pop(row)
+            self._evict_result_preview(removed)
         self.update_output_count()
 
     def _trim_history(self) -> None:
@@ -2141,9 +2183,17 @@ class OutputManager:
         window = self.window
 
         try:
+            self._release_registration_regions(getattr(self, '_registration_region_key', None))
+            self._result_region_target = None
             record = self.record_for_image(fusion_image)
             source_shape = fusion_image.shape
-            image = source_display_image(fusion_image)
+            raw_display = source_display_image(fusion_image)
+            view = window.lbl_result_img
+            use_region_worker = (
+                max(source_shape[:2]) > self._RESULT_PREVIEW_MAX_EDGE
+                and hasattr(view, 'sourceRegionRequested')
+                and hasattr(view, 'sourceRegionsReleased')
+            )
             color_record = record
             if color_record is None:
                 preview_record = getattr(window, '_wipe_preview_record', None)
@@ -2158,19 +2208,9 @@ class OutputManager:
                     active_context = getattr(getattr(window, 'render_manager', None), '_render_context', None) or {}
             metadata = (color_record.linear_dng_metadata if color_record is not None else
                         linear_dng_metadata or active_context.get('linear_dng_metadata'))
-            if metadata is not None and not getattr(fusion_image, "preview_is_display", False):
-                from utils.linear_dng import develop_linear
-                image = develop_linear(image, metadata)
-            from utils import watermark
-            image = window.label_manager.display_bgr_image(
-                "output", image, 0,
-                output_id=record.output_id if record else None,
-                scale_cfg=scalebar.export_cfg(window, record=record),
-                source_shape=source_shape,
-                watermark_cfg=watermark.export_cfg(window, target='output', record=record),
-                watermark_canvas=source_shape,
-                annotations_baked=bool(record is not None and record.annotations_baked))
+            need_linear = bool(metadata is not None and not getattr(fusion_image, "preview_is_display", False))
             from core.display_profiles import display_profile_for
+            from utils import watermark
 
             profile = b""
             if metadata is None:
@@ -2181,10 +2221,66 @@ class OutputManager:
                 else:
                     profile = getattr(getattr(window, 'last_render_context', None), 'icc_profile', b'')
             apply_icc = bool(getattr(window, "enable_ui_icc_preview", True))
-            window.lbl_result_img.set_display_pixmap(
-                cv2_to_pixmap(image, icc_profile=profile, apply_icc=apply_icc,
-                              display_profile=display_profile_for(window) if apply_icc else b'')
+            dsp = display_profile_for(window) if apply_icc else b''
+            baked = bool(record is not None and record.annotations_baked)
+            sc_cfg = scalebar.export_cfg(window, record=record)
+            wm_cfg = watermark.export_cfg(window, target='output', record=record)
+            labels_enabled = (not baked and window.label_manager._labels.any_enabled("output"))
+            has_decorations = bool(labels_enabled or (sc_cfg and not baked) or wm_cfg)
+            preserve_depth = bool(
+                need_linear
+                or (raw_display.dtype != np.uint8 and (has_decorations or (apply_icc and (profile or dsp))))
             )
+            image = (self._bounded_result_preview(fusion_image, raw_display, preserve_depth=preserve_depth)
+                     if use_region_worker else raw_display)
+            if need_linear:
+                from utils.linear_dng import develop_linear
+                image = develop_linear(image, metadata)
+            if (image.ndim == 3 and image.shape[2] == 4
+                    and has_decorations and apply_icc and (profile or dsp)):
+                bgra = np.array(image, copy=True)
+                bgra[..., :3] = window.label_manager.display_bgr_image(
+                    "output", bgra[..., :3], 0,
+                    output_id=record.output_id if record else None,
+                    scale_cfg=sc_cfg,
+                    source_shape=source_shape,
+                    watermark_cfg=None,
+                    annotations_baked=baked)
+                if wm_cfg:
+                    wm_meta = watermark.context_exif_meta(window, target='output', record=record, frame_index=0)
+                    bgra = watermark.burn(
+                        bgra, wm_cfg,
+                        canvas_size=(source_shape[1], source_shape[0]),
+                        exif_meta=wm_meta, value=1)
+                image = bgra
+            else:
+                image = window.label_manager.display_bgr_image(
+                    "output", image, 0,
+                    output_id=record.output_id if record else None,
+                    scale_cfg=sc_cfg,
+                    source_shape=source_shape,
+                    watermark_cfg=wm_cfg,
+                    watermark_canvas=source_shape,
+                    annotations_baked=baked)
+            pixmap = cv2_to_pixmap(
+                image, icc_profile=profile, apply_icc=apply_icc, display_profile=dsp)
+            if use_region_worker:
+                if not getattr(self, '_registration_region_connected', False):
+                    view.sourceRegionRequested.connect(self._request_registration_region)
+                    view.sourceRegionsReleased.connect(self._release_registration_regions)
+                    self._registration_region_connected = True
+                self._registration_preview_generation = getattr(self, '_registration_preview_generation', 0) + 1
+                key = ('output', getattr(record, 'output_id', None), id(fusion_image),
+                       self._registration_preview_generation)
+                self._registration_region_key = key
+                self._result_region_target = (fusion_image, record, metadata, profile, apply_icc)
+                view.set_display_pixmap(
+                    pixmap,
+                    source_size=(source_shape[1], source_shape[0]),
+                    source_key=key,
+                )
+            else:
+                view.set_display_pixmap(pixmap)
             window.result_control_bar.setVisible(False)
             window.lbl_result_info.setText("-- / --")
 
@@ -2305,6 +2401,10 @@ class OutputManager:
         self._registration_previews.clear()
         self._registration_preview_bytes = 0
         self._registration_prefetched.clear()
+        cache = getattr(self, "_result_preview_cache", None)
+        if cache is not None:
+            cache.clear()
+        self._result_region_target = None
 
     def _prefetch_registration_preview(self):
         window = self.window
@@ -2450,51 +2550,83 @@ class OutputManager:
             return False
 
     def _release_registration_regions(self, key):
-        if key is None or key != self._registration_region_key:
+        if key is None or key != getattr(self, '_registration_region_key', None):
             return
         self._registration_region_key = None
-        self._registration_region_pending.clear()
-        worker = self._registration_region_worker
+        self._result_region_target = None
+        pending = getattr(self, '_registration_region_pending', None)
+        if pending is not None:
+            pending.clear()
+        worker = getattr(self, '_registration_region_worker', None)
         if worker is not None and worker.key == key:
             worker.request_cancel()
 
     def _request_registration_region(self, key, request):
         window = self.window
-        if key != self._registration_region_key or getattr(window, '_shutting_down', False):
+        if key != getattr(self, '_registration_region_key', None) or getattr(window, '_shutting_down', False):
             return
-        worker = self._registration_region_worker
+        worker = getattr(self, '_registration_region_worker', None)
         if worker is not None:
             if worker.key == key and not worker.cancelled:
                 worker.submit(request)
             else:
-                self._registration_region_pending[request[0]] = (key, request)
-            return
-        index = window.current_result_index
-        if not 0 <= index < len(window.registration_results):
-            return
-        frame = window.registration_results[index]
-        record = self.record_for_item(window.output_list.currentItem())
-        if id(frame) != key[2] or getattr(record, 'output_id', None) != key[1]:
+                self.__dict__.setdefault('_registration_region_pending', {})[request[0]] = (key, request)
             return
         from core.source_previews import SourceRegionWorker
         from core.display_profiles import display_profile_for
 
-        baked = bool(record is not None and record.annotations_baked)
-        metadata = (record.linear_dng_metadata if record is not None and record.kind == 'aligned'
-                    else getattr(window, 'linear_dng_metadata', None))
-        reg_profile = b""
-        apply_icc = bool(getattr(window, 'enable_ui_icc_preview', True))
-        if metadata is None and record is not None and apply_icc:
-            frame_iccs = getattr(record, "frame_icc_profiles", ()) or ()
-            reg_profile = (
-                frame_iccs[index] if 0 <= index < len(frame_iccs) else b""
-            ) or getattr(record, "icc_profile", b"") or b""
-        worker = SourceRegionWorker(frame, key, target='registered', index=index,
-            labels=None if baked else window.label_manager.snapshot(),
-            scale_cfg=None if baked else scalebar.export_cfg(window, target='registered', record=record),
-            watermark_cfg=watermark.export_cfg(window, target='registered', record=record),
-            metadata=metadata,
-            icc_profile=reg_profile, display_profile=display_profile_for(window) if apply_icc else b'')
+        if key[0] == 'output':
+            target_info = getattr(self, '_result_region_target', None)
+            if target_info is None:
+                return
+            frame, record, metadata, reg_profile, apply_icc = target_info
+            if id(frame) != key[2] or getattr(record, 'output_id', None) != key[1]:
+                return
+            baked = bool(record is not None and record.annotations_baked)
+            labels = None if baked else window.label_manager.snapshot()
+            if labels is not None and record is not None:
+                labels._snapshot_output_id = record.output_id
+            wm_cfg = watermark.export_cfg(window, target='output', record=record)
+            wm_meta = (watermark.context_exif_meta(
+                window, target='output', record=record, frame_index=0) if wm_cfg else None)
+            worker = SourceRegionWorker(
+                frame, key, target='output', index=0,
+                labels=labels,
+                scale_cfg=None if baked else scalebar.export_cfg(window, record=record),
+                watermark_cfg=wm_cfg,
+                watermark_meta=wm_meta,
+                metadata=metadata,
+                icc_profile=reg_profile if apply_icc else b'',
+                display_profile=display_profile_for(window) if apply_icc else b'',
+            )
+        else:
+            index = window.current_result_index
+            if not 0 <= index < len(window.registration_results):
+                return
+            frame = window.registration_results[index]
+            record = self.record_for_item(window.output_list.currentItem())
+            if id(frame) != key[2] or getattr(record, 'output_id', None) != key[1]:
+                return
+            baked = bool(record is not None and record.annotations_baked)
+            metadata = (record.linear_dng_metadata if record is not None and record.kind == 'aligned'
+                        else getattr(window, 'linear_dng_metadata', None))
+            reg_profile = b""
+            apply_icc = bool(getattr(window, 'enable_ui_icc_preview', True))
+            if metadata is None and record is not None and apply_icc:
+                frame_iccs = getattr(record, "frame_icc_profiles", ()) or ()
+                reg_profile = (
+                    frame_iccs[index] if 0 <= index < len(frame_iccs) else b""
+                ) or getattr(record, "icc_profile", b"") or b""
+            wm_cfg = watermark.export_cfg(window, target='registered', record=record)
+            wm_meta = (watermark.context_exif_meta(
+                window, target='registered', record=record, frame_index=index) if wm_cfg else None)
+            worker = SourceRegionWorker(frame, key, target='registered', index=index,
+                labels=None if baked else window.label_manager.snapshot(),
+                scale_cfg=None if baked else scalebar.export_cfg(window, target='registered', record=record),
+                watermark_cfg=wm_cfg,
+                watermark_meta=wm_meta,
+                metadata=metadata,
+                icc_profile=reg_profile, display_profile=display_profile_for(window) if apply_icc else b'')
         self._registration_region_worker = worker
         _ACTIVE_REGISTRATION_REGION_WORKERS.add(worker)
 
@@ -2505,6 +2637,8 @@ class OutputManager:
 
         def failed(decoded_key, message):
             if not _window_unavailable(window) and decoded_key == self._registration_region_key:
+                if hasattr(window.lbl_result_img, 'set_source_region_failed'):
+                    window.lbl_result_img.set_source_region_failed(decoded_key)
                 window.statusBar().showMessage(message)
 
         def finished():
@@ -2513,8 +2647,9 @@ class OutputManager:
                 self._registration_region_worker = None
             worker.deleteLater()
             if not _window_unavailable(window):
-                pending = list(self._registration_region_pending.values())
-                self._registration_region_pending.clear()
+                pending_map = getattr(self, '_registration_region_pending', None) or {}
+                pending = list(pending_map.values())
+                pending_map.clear()
                 for pending_key, pending_request in pending:
                     self._request_registration_region(pending_key, pending_request)
 
