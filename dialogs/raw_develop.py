@@ -45,6 +45,7 @@ from core.raw_develop import (
     WB_SHIFT_MIN,
     RawDevelopSettings,
     detect_external_dng_converter,
+    has_cached_raw_develop_preview,
     load_raw_develop_settings,
     render_raw_develop_preview,
     save_raw_develop_settings,
@@ -752,15 +753,20 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._closing or not self._sample_path:
             return
         self._preview_generation += 1
+        cfg = self.current_settings()
         self._pending_preview = (
             self._preview_generation,
             self._sample_path,
-            self.current_settings(),
+            cfg,
         )
         self._set_status_badge(trans.t("raw_develop_preview_rendering"), "active")
         self._preview_timer.stop()
         if immediate:
             self._dispatch_preview()
+        elif has_cached_raw_develop_preview(
+            self._sample_path, cfg, max_side=self._preview_max_side
+        ):
+            self._preview_timer.start(16)
         else:
             self._preview_timer.start(120)
 
@@ -883,6 +889,59 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._sample_path:
             self.schedule_preview(immediate=True)
 
+    def _refresh_parent_source_frames(self, window) -> None:
+        """Invalidate cached RAW SourceFrame previews/thumbnails and refresh open views."""
+        try:
+            from core.source_frames import PREVIEW_CACHE, SOURCE_CACHE, ProcessedFrame, SourceFrame
+
+            SOURCE_CACHE.clear()
+            PREVIEW_CACHE.clear()
+        except Exception:
+            ProcessedFrame = None  # type: ignore[assignment]
+            SourceFrame = None  # type: ignore[assignment]
+
+        seen_frames: set[int] = set()
+        for attr in ("raw_images", "base_images"):
+            frames = getattr(window, attr, None)
+            if not isinstance(frames, (list, tuple)):
+                continue
+            for item in frames:
+                cursor = item
+                while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
+                    cursor = cursor.source
+                if SourceFrame is not None and isinstance(cursor, SourceFrame) and id(cursor) not in seen_frames:
+                    seen_frames.add(id(cursor))
+                    if is_raw_source(getattr(cursor, "path", "")):
+                        object.__setattr__(cursor, "preview", None)
+                        object.__setattr__(cursor, "preview_is_display", False)
+                        object.__setattr__(cursor, "preview_is_available", False)
+
+        for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
+            cache_obj = getattr(window, cache_attr, None)
+            if isinstance(cache_obj, dict):
+                cache_obj.clear()
+        if hasattr(window, "_bounded_source_preview_bytes"):
+            window._bounded_source_preview_bytes = 0
+        if hasattr(window, "_source_pixmap_lru") and isinstance(window._source_pixmap_lru, list):
+            window._source_pixmap_lru.clear()
+        if hasattr(window, "_source_display_key"):
+            window._source_display_key = None
+        raw_images = getattr(window, "raw_images", None)
+        if isinstance(raw_images, list) and hasattr(window, "stack_images"):
+            window.stack_images = [None] * len(raw_images)
+        if hasattr(window, "source_revision"):
+            window.source_revision = int(getattr(window, "source_revision", 0) or 0) + 1
+
+        if raw_images:
+            tm = getattr(window, "transform_manager", None)
+            reload_fn = getattr(tm, "reload_image_stack", None)
+            if callable(reload_fn):
+                reload_fn(initial_index=getattr(window, "current_display_index", 0))
+            else:
+                update_view = getattr(window, "update_source_view", None)
+                if callable(update_view):
+                    update_view(max(0, int(getattr(window, "current_display_index", 0) or 0)))
+
     def _apply(self) -> None:
         cfg = self.current_settings()
         if cfg.external_dng_converter_path:
@@ -898,12 +957,7 @@ QLabel#rawStatusBadge[state="idle"] {{
         self.applied_settings = saved
         if self._window is not None:
             self._window.raw_develop_settings = saved
-            try:
-                from core.source_frames import PREVIEW_CACHE, SOURCE_CACHE
-                SOURCE_CACHE.clear()
-                PREVIEW_CACHE.clear()
-            except Exception:
-                pass
+            self._refresh_parent_source_frames(self._window)
         self.settingsApplied.emit(saved)
         self.accept()
 

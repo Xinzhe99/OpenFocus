@@ -2076,12 +2076,17 @@ class BatchWorker(QThread):
                                 raise listing_errors[source_path]
                             with heavy_job(lambda: self.is_cancelled), scratch_directory(separate=True):
                                 if split:
-                                    from core.image_loader import common_icc_profile, _consistent_px_size_um
-                                    from utils.scalebar import detect_px_size_um
-                                    paths = list(dict.fromkeys(item[0] for item in data))
-                                    self._source_icc_profile = common_icc_profile(paths)
-                                    self.image_loader.px_size_um = _consistent_px_size_um(
-                                        [detect_px_size_um(path) for path in paths])
+                                    output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
+                                    if output_format == 'dng':
+                                        # load_linear_raw_stack scans camera metadata, EXIF, and px_size_um directly.
+                                        self._source_icc_profile = b''
+                                    else:
+                                        from core.image_loader import common_icc_profile, _consistent_px_size_um
+                                        from utils.scalebar import detect_px_size_um
+                                        paths = list(dict.fromkeys(item[0] for item in data))
+                                        self._source_icc_profile = common_icc_profile(paths)
+                                        self.image_loader.px_size_um = _consistent_px_size_um(
+                                            [detect_px_size_um(path) for path in paths])
                                     self._process_single_stack(data, self._get_output_path_for_single_folder(source), name, index)
                                 elif group is not None:
                                     if source_path != ome_reader_path:
@@ -2259,13 +2264,15 @@ class BatchWorker(QThread):
         """
         stack_images_with_times = [item for item in stack_images_with_times
                                    if not self._is_correction_reference(item[0])]
-        images = [item[1] for item in stack_images_with_times]
+        output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
+        needs_linear_reload = (output_format == 'dng' and self._linear_dng_metadata is None)
+        images = ([] if needs_linear_reload else [item[1] for item in stack_images_with_times])
         with log_operation("batch_stack", stack_name=stack_name, stack_index=stack_index,
                            method=self.processing_settings.get('fusion_method'),
                            parameters=self.processing_settings.get('fusion_params'),
                            registration=self.processing_settings.get('alignment', self.processing_settings.get('reg_methods', ())),
                            registration_parameters=self.registration_parameters,
-                           **frame_details(images)) as operation:
+                           **(frame_details(images) if not needs_linear_reload else {"frame_count": len(stack_images_with_times)})) as operation:
             try:
                 original_paths = [item[0] for item in stack_images_with_times]
                 export_names = [item[3] if len(item) > 3 else item[0] for item in stack_images_with_times]
@@ -2274,14 +2281,13 @@ class BatchWorker(QThread):
                 result_profile = self._source_icc_profile
                 if self.is_cancelled:
                     raise RegistrationCancelled()
-                if not images:
+                if not stack_images_with_times:
                     raise ValueError('No frames to process')
                 method = self.processing_settings.get('fusion_method')
-                single_ome_plane = ome_group is not None and len(images) == 1
-                if method and method != 'none' and len(images) < 2 and not single_ome_plane:
+                single_ome_plane = ome_group is not None and len(stack_images_with_times) == 1
+                if method and method != 'none' and len(stack_images_with_times) < 2 and not single_ome_plane:
                     raise ValueError('Fusion requires at least two frames')
-                output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
-                if output_format == 'dng' and self._linear_dng_metadata is None:
+                if needs_linear_reload:
                     if not original_paths or any(not p for p in original_paths):
                         raise ValueError('Linear DNG export requires matching camera RAW source files')
                     self.image_loader.should_cancel = lambda: self.is_cancelled
@@ -2297,6 +2303,9 @@ class BatchWorker(QThread):
                     images = linear_images
                     if linear_names and len(linear_names) == len(export_names):
                         export_names = linear_names
+                    loader_exifs = tuple(getattr(self.image_loader, 'source_exifs', ()) or ())
+                    if len(loader_exifs) == len(images):
+                        frame_exifs = [ex if ex is not None else lex for ex, lex in zip(frame_exifs, loader_exifs)]
                     self._linear_dng_metadata = self.image_loader.linear_dng_metadata
                     self._source_icc_profile = b''
                     frame_profiles = [b''] * len(images)

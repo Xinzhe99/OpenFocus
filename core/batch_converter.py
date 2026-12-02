@@ -1,6 +1,7 @@
 """Source-safe conversion with bounded resource admission and atomic outputs."""
 import os
 import errno
+import inspect
 import operator
 from shutil import disk_usage
 from pathlib import Path
@@ -181,19 +182,17 @@ def estimate_job(path, page=0, ext=None):
                 # Original DNGs are copied in 1 MiB chunks. Sensor dimensions
                 # must not reserve demosaic buffers for that validated copy.
                 return 64 * 1024**2, compressed + 1024**2
-            # Native Fujifilm RAF stores a sensor mosaic. RawPy.raw_type and
-            # raw_pattern would unpack it here, before the job is admitted.
-            from utils.linear_dng import _raf_header_identity
-            if _raf_header_identity(path) is not None:
-                pixels = width * height
-                # One uint16 sensor plus a second plane's worth of LibRaw
-                # workspace, the encoded input, and bounded preview/metadata.
-                # The uncompressed TIFF writer holds one 128-row strip.
-                strip = width * min(height, 128) * 2
-                ram = pixels * 4 + compressed + strip + 96 * 1024**2
-                # The staged output is renamed on the destination filesystem:
-                # one CFA plane plus the 768px RGB preview and TIFF headers.
-                return ram, pixels * 2 + 4 * 1024**2
+            # Converting any sensor RAW (Bayer or X-Trans) to CFA DNG keeps one
+            # uint16 sensor plane rather than expanding a full RGB demosaic buffer.
+            pixels = width * height
+            # One uint16 sensor plus a second plane's worth of LibRaw
+            # workspace, the encoded input, and bounded preview/metadata.
+            # The uncompressed TIFF writer holds one 128-row strip.
+            strip = width * min(height, 128) * 2
+            ram = pixels * 4 + compressed + strip + 96 * 1024**2
+            # The staged output is renamed on the destination filesystem:
+            # one CFA plane plus the 768px RGB preview and TIFF headers.
+            return ram, pixels * 2 + 4 * 1024**2
     elif Path(path).suffix.lower() in ('.tif', '.tiff'):
         with tifffile.TiffFile(path) as tif:
             _, entry = next(islice(image_loader.tiff_source_pages(tif), page, None))
@@ -339,7 +338,7 @@ def _decode_fallback(header, data):
     return cv2.cvtColor(image, cv2.COLOR_RGBA2BGRA if alpha else cv2.COLOR_RGB2BGR)
 
 
-def _decode(path, page, tiff_page=None):
+def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_settings=None):
     ext = Path(path).suffix.lower()
     if tiff_page is not None:
         return _decode_tiff(path, page, *tiff_page)
@@ -348,12 +347,65 @@ def _decode(path, page, tiff_page=None):
             physical, entry = next(islice(image_loader.tiff_source_pages(tif), page, None))
             return _decode_tiff(path, page, physical, entry)
     if ext in image_loader.RAW_FORMATS or image_loader._is_dng_tiff(path):
+        from core.raw_develop import (
+            RawDevelopSettings,
+            build_rawpy_postprocess_kwargs,
+            load_raw_develop_settings,
+            open_raw_with_dng_fallback,
+        )
+
+        cfg = (
+            raw_settings.normalized()
+            if isinstance(raw_settings, RawDevelopSettings)
+            else load_raw_develop_settings()
+        )
         # Admission already opens this native path, including Unicode names.
         # open_buffer(file) otherwise reads the entire RAW into a Python bytes.
-        with image_loader.rawpy.imread(os.fspath(path)) as raw:
-            rgb = raw.postprocess(use_camera_wb=True, output_bps=16, no_auto_bright=True,
-                                  gamma=(2.4, 12.92))
-        image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        with open_raw_with_dng_fallback(path, cfg, rawpy_module=image_loader.rawpy) as (raw, _opened):
+            sizes = getattr(raw, 'sizes', None)
+            width = int(getattr(sizes, 'width', 0) or 0)
+            height = int(getattr(sizes, 'height', 0) or 0)
+            aspect = float(getattr(sizes, 'pixel_aspect', 1.0) or 1.0)
+            if aspect < 1:
+                height = round(height / aspect)
+            elif aspect > 1:
+                width = round(width * aspect)
+            if getattr(sizes, 'flip', 0) in (4, 5, 6, 7):
+                width, height = height, width
+            target = (
+                _target_size(width, height, max_edge, scale)
+                if width > 0 and height > 0 and (max_edge is not None or scale != 1)
+                else None
+            )
+            eff_scale = (
+                min(target[0] / width, target[1] / height)
+                if target is not None and width > 0 and height > 0
+                else float(scale)
+            )
+            half_size = False
+            try:
+                half_size = bool(image_loader._raw_half_size(raw, eff_scale))
+            except Exception:
+                half_size = False
+            cam_wb = getattr(raw, 'camera_whitebalance', None) if cfg.wb_mode == 'custom' else None
+            post_kwargs = build_rawpy_postprocess_kwargs(
+                cfg,
+                bps=16,
+                half_size=half_size,
+                camera_wb=cam_wb,
+                rawpy_module=image_loader.rawpy,
+            )
+            rgb = raw.postprocess(**post_kwargs)
+        if target is not None and (rgb.shape[1], rgb.shape[0]) != target:
+            rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
+        if (rgb.ndim == 3 and rgb.shape[2] == 3
+                and rgb.dtype in (np.uint8, np.uint16)
+                and rgb.flags.c_contiguous and rgb.flags.writeable
+                and hasattr(image_loader, '_exchange_red_blue')):
+            image_loader._exchange_red_blue(rgb)
+            image = rgb
+        else:
+            image = image_loader.rgb_to_bgr(rgb)
     elif ext in ('.heic', '.heif'):
         import pillow_heif
         heif = pillow_heif.open_heif(path, convert_hdr_to_8bit=False, bgr_mode=True)
@@ -384,12 +436,29 @@ def _decode(path, page, tiff_page=None):
 
 
 
-def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None):
+def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None, *, raw_settings=None):
     if pixels.dtype == np.uint16 and ext not in ('.jpg', '.png', '.tif'):
         pixels = to_display_uint8(pixels)
+    is_raw = tiff_page is None and image_loader.is_raw_source(source)
+    raw_output_color = 'srgb'
     if tiff_page is None:
         exif = image_loader._read_exif_bytes(source) if page == 0 else b''
-        profile = image_loader._read_icc_profile(source)
+        if is_raw:
+            from core.raw_develop import (
+                RawDevelopSettings,
+                icc_profile_for_output_color,
+                load_raw_develop_settings,
+            )
+
+            cfg = (
+                raw_settings.normalized()
+                if isinstance(raw_settings, RawDevelopSettings)
+                else load_raw_develop_settings()
+            )
+            raw_output_color = cfg.output_color
+            profile = icc_profile_for_output_color(raw_output_color)
+        else:
+            profile = image_loader._read_icc_profile(source)
     else:
         exif = image_loader._tiff_page_exif(tiff_page.parent, tiff_page, source)
         profile = image_loader._tiff_page_profile(source, tiff_page)
@@ -400,9 +469,13 @@ def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None):
         except (OSError, ValueError):
             pass
     safe = export_exif(exif) if exif else None
-    if safe and tiff_page is None and image_loader.is_raw_source(source):
-        # LibRaw develops into sRGB regardless of the camera's JPEG setting.
-        safe.get_ifd(0x8769).pop(40961, None)
+    if safe and is_raw:
+        # LibRaw develops into the selected output color space rather than camera JPEG ColorSpace.
+        exif_ifd = safe.get_ifd(0x8769)
+        if raw_output_color == 'srgb':
+            exif_ifd.pop(40961, None)
+        else:
+            exif_ifd[40961] = 0xFFFF
     exif = safe.tobytes() if safe else b''
     params = []
     if ext == '.jpg':
@@ -415,7 +488,7 @@ def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None):
 
 
 def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: False, *,
-                max_edge=None, scale=1.0, _admitted=False, _tiff_page=None):
+                max_edge=None, scale=1.0, raw_settings=None, _admitted=False, _tiff_page=None):
     """Write one frame, reserving a unique name without touching existing files."""
     options = _resize_options(ext, max_edge, scale)
     if (_tiff_page is None and Path(source).suffix.lower() in ('.tif', '.tiff')
@@ -427,7 +500,7 @@ def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: Fals
         with tifffile.TiffFile(source) as tif:
             entry = next(islice(image_loader.tiff_source_pages(tif), page, None))
             return convert_one(source, output_dir, ext, page, pages, cancelled,
-                               _admitted=True, _tiff_page=entry, **options)
+                               raw_settings=raw_settings, _admitted=True, _tiff_page=entry, **options)
     with log_operation('converter.page', source=os.fspath(source), page=page + 1,
                        pages=pages, format=ext, output_dir=os.fspath(output_dir)) as operation:
         from utils.export_paths import publish_unique
@@ -440,20 +513,41 @@ def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: Fals
                 _admit(source, page, output_dir, ext)
             if cancelled():
                 raise InterruptedError()
-            pixels = None if ext == '.dng' else _decode(source, page, _tiff_page)
+            raw_resized = False
+            if ext == '.dng':
+                pixels = None
+            else:
+                decode_params = inspect.signature(_decode).parameters
+                is_raw = image_loader.is_raw_source(source)
+                if is_raw and 'max_edge' in decode_params:
+                    pixels = _decode(
+                        source,
+                        page,
+                        _tiff_page,
+                        max_edge=max_edge,
+                        scale=scale,
+                        raw_settings=raw_settings,
+                    )
+                    raw_resized = True
+                else:
+                    pixels = _decode(source, page, _tiff_page)
             if cancelled():
                 raise InterruptedError()
             if pixels is not None and pixels.ndim == 3 and pixels.shape[2] == 4 and ext not in ('.png', '.tif'):
                 if image_loader._has_transparency(pixels):
                     raise ValueError('This output format cannot safely preserve transparency; choose PNG.')
                 pixels = cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)
-            if options:
+            if options and not raw_resized:
                 pixels = _resize_pixels(pixels, max_edge, scale)
             stem = Path(source).stem + (f'_page_{page + 1:04d}' if pages > 1 else '')
+            write_params = inspect.signature(_write).parameters
             def write_staged(part):
                 if ext == '.dng':
                     from utils.linear_dng import convert_raw_to_dng
                     convert_raw_to_dng(part, source, should_cancel=cancelled)
+                elif 'raw_settings' in write_params:
+                    _write(part, pixels, source, page, ext, cancelled,
+                           _tiff_page[1] if _tiff_page else None, raw_settings=raw_settings)
                 else:
                     _write(part, pixels, source, page, ext, cancelled, _tiff_page[1] if _tiff_page else None)
             destination = publish_unique(os.path.join(output_dir, stem + ext), write_staged,
