@@ -82,6 +82,22 @@ def test_every_phase_and_saturation():
     np.testing.assert_array_equal(lw.native_warp(src, M, (66, 66), flags), _reference(src, M, (66, 66), flags))
 
 
+@x86_parity
+@native
+@pytest.mark.parametrize('slope', [0.0, 1 / 64, 3.5 / 64, 4.5 / 64, 0.2])
+@pytest.mark.parametrize('scale', [1.0, 1.003, 3.9, 3.94, 3.95, 4.2])
+def test_source_row_bands_and_column_spans_around_the_kernel_limits(slope, scale):
+    # A 64-column block of interior pixels is computed from source columns gathered once
+    # per source row band, for up to 4 bands of up to 256 columns, and pixel by pixel
+    # otherwise. The slope sets how many bands a block crosses; the scale, how many columns.
+    rng = np.random.default_rng(zlib.crc32(repr((slope, scale)).encode()))
+    src = rng.integers(0, 65536, (330, 1100, 3), dtype=np.uint16)
+    M = np.array(((scale, 0.0, 0.37), (slope * scale, scale, 3.61), (0.0, 0.0, 1.0)))
+    flags = cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP
+    for dsize in ((256, 40), (131, 17)):
+        np.testing.assert_array_equal(lw.native_warp(src, M, dsize, flags), _reference(src, M, dsize, flags))
+
+
 @native
 @pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
 def test_gate_passes_and_the_native_path_runs(monkeypatch):

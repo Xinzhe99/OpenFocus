@@ -16,6 +16,16 @@ std::string simd_info();
 void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
                                    uint16_t* out);
+// The same pixels and bytes, computed from source columns gathered once per source row
+// band. `wtab_t` holds each phase's 8x8 weights transposed (column-major). Returns false,
+// writing nothing, when the block's pixels span too many source rows or columns.
+// OpenCV's source positions for one block row: `bw` columns from (x, y) through the
+// inverse matrix `m`, as int16 pixel coordinates in `xy` and 1/32-pixel phases.
+void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw, int16_t* xy,
+                                   uint16_t* phase);
+bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
+                                 const uint16_t* phase, const float* wtab_t, const int* idx, int n,
+                                 uint16_t* out);
 
 void pyr_down_vertical_row_f32_avx2(
     const float* p0, const float* p1, const float* p2, const float* p3,

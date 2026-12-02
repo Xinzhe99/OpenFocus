@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -5174,6 +5175,151 @@ void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int
     }
 }
 
+
+namespace {
+
+constexpr int kStripBands = 4;      // distinct source row bands per block
+constexpr int kStripColumns = 256;  // source columns per band
+
+// One channel's 8x8 transpose of source values: rows sy..sy+7 of eight source columns
+// become eight column vectors (lanes = rows).
+inline void lanczos_strip_group(const uint16_t* s, int64_t sstep, float* c0, float* c1, float* c2) {
+    __m256 a[8], b[8], c[8];
+    for (int r = 0; r < 8; ++r) lanczos_load_c3x8(s + r * sstep, a[r], b[r], c[r]);
+    lanczos_transpose8(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    lanczos_transpose8(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+    lanczos_transpose8(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+    for (int j = 0; j < 8; ++j) {
+        _mm256_store_ps(c0 + j * 8, a[j]);
+        _mm256_store_ps(c1 + j * 8, b[j]);
+        _mm256_store_ps(c2 + j * 8, c[j]);
+    }
+}
+
+// Row sums of one channel (lanes = rows) from eight consecutive column vectors:
+// ((col0 * w0 + col1 * w1) + col2 * w2) + ... + col7 * w7, each operation rounded.
+// Lane r is row r's left-to-right sum, as lanczos_row_sums gives after its transpose.
+inline __m256 lanczos_strip_row_sums(const float* col, const float* wt) {
+    __m256 a = _mm256_add_ps(_mm256_mul_ps(_mm256_load_ps(col), _mm256_loadu_ps(wt)),
+                             _mm256_mul_ps(_mm256_load_ps(col + 8), _mm256_loadu_ps(wt + 8)));
+    for (int c = 2; c < 8; ++c) {
+        a = _mm256_add_ps(a, _mm256_mul_ps(_mm256_load_ps(col + c * 8), _mm256_loadu_ps(wt + c * 8)));
+    }
+    return a;
+}
+
+}  // namespace
+
+void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw, int16_t* xy,
+                                   uint16_t* phase) {
+    // Four columns at a time, with the scalar loop's operations in its order: every
+    // step is one IEEE double operation, and rounding is to nearest even, as nearbyint.
+    const double x0 = m[0] * x + m[1] * y + m[2];
+    const double y0 = m[3] * x + m[4] * y + m[5];
+    const double w0 = m[6] * x + m[7] * y + m[8];
+    const __m256d vx0 = _mm256_set1_pd(x0), vy0 = _mm256_set1_pd(y0), vw0 = _mm256_set1_pd(w0);
+    const __m256d m0 = _mm256_set1_pd(m[0]), m3 = _mm256_set1_pd(m[3]), m6 = _mm256_set1_pd(m[6]);
+    const __m256d tab = _mm256_set1_pd(32.0), zero = _mm256_setzero_pd();
+    const __m256d lo = _mm256_set1_pd(static_cast<double>(INT_MIN)), hi = _mm256_set1_pd(static_cast<double>(INT_MAX));
+    const __m128i low5 = _mm_set1_epi32(31);
+    int x1 = 0;
+    for (; x1 + 4 <= bw; x1 += 4) {
+        const __m256d c = _mm256_cvtepi32_pd(_mm_setr_epi32(x1, x1 + 1, x1 + 2, x1 + 3));
+        __m256d w = _mm256_add_pd(vw0, _mm256_mul_pd(m6, c));
+        const __m256d nonzero = _mm256_cmp_pd(w, zero, _CMP_NEQ_UQ);
+        w = _mm256_and_pd(_mm256_div_pd(tab, w), nonzero);
+        // std::max(INT_MIN, std::min(INT_MAX, v)) for finite v.
+        __m256d fx = _mm256_mul_pd(_mm256_add_pd(vx0, _mm256_mul_pd(m0, c)), w);
+        __m256d fy = _mm256_mul_pd(_mm256_add_pd(vy0, _mm256_mul_pd(m3, c)), w);
+        fx = _mm256_max_pd(lo, _mm256_min_pd(hi, fx));
+        fy = _mm256_max_pd(lo, _mm256_min_pd(hi, fy));
+        const __m128i ix = _mm256_cvtpd_epi32(_mm256_round_pd(fx, _MM_FROUND_CUR_DIRECTION));
+        const __m128i iy = _mm256_cvtpd_epi32(_mm256_round_pd(fy, _MM_FROUND_CUR_DIRECTION));
+        // Interleaved (x, y) pairs, saturated to int16.
+        const __m128i sx = _mm_srai_epi32(ix, 5), sy = _mm_srai_epi32(iy, 5);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(xy + 2 * x1),
+                         _mm_packs_epi32(_mm_unpacklo_epi32(sx, sy), _mm_unpackhi_epi32(sx, sy)));
+        const __m128i ph = _mm_add_epi32(_mm_slli_epi32(_mm_and_si128(iy, low5), 5), _mm_and_si128(ix, low5));
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(phase + x1), _mm_packus_epi32(ph, ph));
+    }
+    for (; x1 < bw; ++x1) {
+        double w = w0 + m[6] * x1;
+        w = w ? 32.0 / w : 0;
+        const double fx = std::max(static_cast<double>(INT_MIN), std::min(static_cast<double>(INT_MAX), (x0 + m[0] * x1) * w));
+        const double fy = std::max(static_cast<double>(INT_MIN), std::min(static_cast<double>(INT_MAX), (y0 + m[3] * x1) * w));
+        const int ix = static_cast<int>(std::nearbyint(fx)), iy = static_cast<int>(std::nearbyint(fy));
+        xy[2 * x1] = static_cast<int16_t>(std::min(std::max(ix >> 5, -32768), 32767));
+        xy[2 * x1 + 1] = static_cast<int16_t>(std::min(std::max(iy >> 5, -32768), 32767));
+        phase[x1] = static_cast<uint16_t>((iy & 31) * 32 + (ix & 31));
+    }
+}
+
+bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
+                                 const uint16_t* phase, const float* wtab_t, const int* idx, int n,
+                                 uint16_t* out) {
+    // Source row band (sy) of each band, and the columns its pixels read.
+    int band_sy[kStripBands], band_lo[kStripBands], band_hi[kStripBands], bands = 0;
+    alignas(32) static thread_local int8_t pixel_band[1024];
+    for (int i = 0; i < n; ++i) {
+        const int x1 = idx[i];
+        const int sy = xy[2 * x1 + 1] - 3, sx = xy[2 * x1] - 3;
+        int b = 0;
+        while (b < bands && band_sy[b] != sy) ++b;
+        if (b == bands) {
+            if (bands == kStripBands) return false;
+            band_sy[b] = sy; band_lo[b] = sx; band_hi[b] = sx + 8;
+            ++bands;
+        } else {
+            band_lo[b] = std::min(band_lo[b], sx);
+            band_hi[b] = std::max(band_hi[b], sx + 8);
+        }
+        pixel_band[i] = static_cast<int8_t>(b);
+    }
+    for (int b = 0; b < bands; ++b) {
+        if (band_hi[b] - band_lo[b] > kStripColumns) return false;
+    }
+    // strip[band][channel][column][row]
+    alignas(32) static thread_local float strip[kStripBands][3][kStripColumns * 8];
+    for (int b = 0; b < bands; ++b) {
+        const int lo = band_lo[b], width = band_hi[b] - band_lo[b];  // width >= 8
+        const uint16_t* row0 = src + static_cast<int64_t>(band_sy[b]) * sstep;
+        for (int g = 0; g < width; g += 8) {
+            // The last group ends at the band's last column, overlapping the one before:
+            // no read past a column some pixel uses.
+            const int c = std::min(g, width - 8);
+            lanczos_strip_group(row0 + static_cast<int64_t>(lo + c) * 3, sstep,
+                                strip[b][0] + c * 8, strip[b][1] + c * 8, strip[b][2] + c * 8);
+        }
+    }
+    for (int i0 = 0; i0 < n; i0 += 8) {
+        const int m = std::min(8, n - i0);
+        __m256 q0[8], q1[8], q2[8];
+        for (int j = 0; j < 8; ++j) {
+            if (j >= m) {
+                q0[j] = q1[j] = q2[j] = _mm256_setzero_ps();
+                continue;
+            }
+            const int i = i0 + j, x1 = idx[i], b = pixel_band[i];
+            const int off = (xy[2 * x1] - 3 - band_lo[b]) * 8;
+            const float* wt = wtab_t + static_cast<size_t>(phase[x1]) * 64;
+            q0[j] = lanczos_strip_row_sums(strip[b][0] + off, wt);
+            q1[j] = lanczos_strip_row_sums(strip[b][1] + off, wt);
+            q2[j] = lanczos_strip_row_sums(strip[b][2] + off, wt);
+        }
+        alignas(32) int32_t v0[8], v1[8], v2[8];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8(q0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v1), lanczos_finish8(q1));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v2), lanczos_finish8(q2));
+        for (int j = 0; j < m; ++j) {
+            uint16_t* d = out + static_cast<int64_t>(idx[i0 + j]) * 3;
+            d[0] = static_cast<uint16_t>(v0[j]);
+            d[1] = static_cast<uint16_t>(v1[j]);
+            d[2] = static_cast<uint16_t>(v2[j]);
+        }
+    }
+    return true;
+}
+
 #else
 
 void pyr_down_vertical_row_f32_avx2(const float*, const float*, const float*, const float*, float*, int64_t, float, float) {}
@@ -5238,6 +5384,8 @@ void ecc_prepare_level_row_avx2(const float*, const float*, const float*, int, i
 void ecc_ic_pass_all_in_row_p6_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
 void ecc_ic_pass_all_in_row_p8_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
 void lanczos4_interior_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*) {}
+void lanczos4_block_positions_avx2(const double*, int64_t, int64_t, int, int16_t*, uint16_t*) {}
+bool lanczos4_strips_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*) { return false; }
 
 #endif
 
