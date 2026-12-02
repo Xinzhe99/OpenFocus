@@ -20,8 +20,10 @@ _READBACK_BUFFER_BYTES = 8 * 1024 * 1024
 _WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
 
 _KERNEL_NAMES = (
-    'c_norm', 'c_down_h_packed', 'c_down_h', 'c_down_v', 'c_up_h',
-    'c_weight_packed', 'c_merge_packed', 'c_detail_w', 'c_collapse', 'c_merge',
+    'c_norm', 'c_down_packed', 'c_down_2d',
+    'c_first_packed', 'c_weight_packed', 'c_merge_packed',
+    'c_detail_first', 'c_detail_unfiltered', 'c_detail_w',
+    'c_collapse', 'c_merge',
     'c_out_u8', 'c_out_f32', 'transpose_u16', 'filt',
     'sample_focus_plane',
 )
@@ -111,51 +113,47 @@ __kernel void c_norm(__global const uchar* src, __global float* dst,
     for(int c=0;c<C;c++) dst[k*C+c]=c_source_value(src,k,c,C,u8,reverse,factor);
 }
 
-__kernel void c_down_h_packed(__global const uchar* src, __global float* dst,
-                             const float factor, const int u8, const int reverse,
-                             const int W, const int H, const int OW, const int C)
+__kernel void c_down_packed(__global const uchar* src, __global float* dst,
+                            const float factor, const int u8, const int reverse,
+                            const int W, const int H, const int OW, const int OH,
+                            const int C)
 {
-    int x=get_global_id(0); if(x>=OW)return;
-    int y=get_global_id(1); if(y>=H)return;
+    int ox=get_global_id(0); if(ox>=OW)return;
+    int oy=get_global_id(1); if(oy>=OH)return;
     for(int c=0;c<C;c++){
         float v=0.0f;
-        for(int k=0;k<4;k++){
-            int sx=min(W-1,max(0,2*x+k-1));
-            float s=c_source_value(src,y*W+sx,c,C,u8,reverse,factor);
-            float p=s*C_DOWN[k]; v=v+p;
+        for(int ky=0;ky<4;ky++){
+            int sy=min(H-1,max(0,2*oy+ky-1));
+            float hv=0.0f;
+            for(int kx=0;kx<4;kx++){
+                int sx=min(W-1,max(0,2*ox+kx-1));
+                float s=c_source_value(src,sy*W+sx,c,C,u8,reverse,factor);
+                float ph=s*C_DOWN[kx]; hv=hv+ph;
+            }
+            float pv=hv*C_DOWN[ky]; v=v+pv;
         }
-        dst[(y*OW+x)*C+c]=v;
+        dst[(oy*OW+ox)*C+c]=v;
     }
 }
 
-__kernel void c_down_h(__global const float* s, __global float* d,
-                       const int W, const int H, const int OW, const int C)
+__kernel void c_down_2d(__global const float* s, __global float* d,
+                        const int W, const int H, const int OW, const int OH,
+                        const int C)
 {
-    int x=get_global_id(0); if(x>=OW)return;
-    int y=get_global_id(1); if(y>=H)return;
+    int ox=get_global_id(0); if(ox>=OW)return;
+    int oy=get_global_id(1); if(oy>=OH)return;
     for(int c=0;c<C;c++){
         float v=0.0f;
-        for(int k=0;k<4;k++){
-            int sx=min(W-1,max(0,2*x+k-1));
-            float p=s[(y*W+sx)*C+c]*C_DOWN[k]; v=v+p;
+        for(int ky=0;ky<4;ky++){
+            int sy=min(H-1,max(0,2*oy+ky-1));
+            float hv=0.0f;
+            for(int kx=0;kx<4;kx++){
+                int sx=min(W-1,max(0,2*ox+kx-1));
+                float ph=s[(sy*W+sx)*C+c]*C_DOWN[kx]; hv=hv+ph;
+            }
+            float pv=hv*C_DOWN[ky]; v=v+pv;
         }
-        d[(y*OW+x)*C+c]=v;
-    }
-}
-
-__kernel void c_down_v(__global const float* s, __global float* d,
-                       const int W, const int H, const int OW, const int OH,
-                       const int C)
-{
-    int x=get_global_id(0); if(x>=OW)return;
-    int y=get_global_id(1); if(y>=OH)return;
-    for(int c=0;c<C;c++){
-        float v=0.0f;
-        for(int k=0;k<4;k++){
-            int sy=min(H-1,max(0,2*y+k-1));
-            float p=s[(sy*W+x)*C+c]*C_DOWN[k]; v=v+p;
-        }
-        d[(y*OW+x)*C+c]=v;
+        d[(oy*OW+ox)*C+c]=v;
     }
 }
 
@@ -180,17 +178,20 @@ static inline float c_up_value(__global const float* s, const __constant float* 
     return c_divide(value, total);
 }
 
-__kernel void c_up_h(__global const float* s, __global float* d,
-                     const int SW, const int H, const int DW, const int C)
+static inline float c_up_2d(__global const float* coarse,
+                            const __constant float* wx, const __constant float* wy,
+                            float tx, float ty, int sx, int sy,
+                            int SW, int SH, int c, int C)
 {
-    int x=get_global_id(0); if(x>=DW)return;
-    int y=get_global_id(1); if(y>=H)return;
-    // Interleave both horizontal phases in fine-width pixel order.
-    const __constant float* w=(x&1)?C_ODD:C_EVEN;
-    int sx=(x>>1)-2;
-    float total=c_up_total(w,sx,SW);
-    for(int c=0;c<C;c++)
-        d[(y*DW+x)*C+c]=c_up_value(s,w,y*SW*C+c,C,sx,SW,total);
+    float value=0.0f;
+    for(int ky=0;ky<5;ky++){
+        int iy=sy+ky;
+        if(iy>=0&&iy<SH){
+            float hv=c_up_value(coarse,wx,iy*SW*C+c,C,sx,SW,tx);
+            float p=hv*wy[ky]; value=value+p;
+        }
+    }
+    return c_divide(value, ty);
 }
 
 static inline ushort c_weight(float st, int x, int y, int W, int H, int C)
@@ -202,85 +203,171 @@ static inline ushort c_weight(float st, int x, int y, int W, int H, int C)
 }
 
 static inline float c_packed_detail(__global const uchar* src,
-                                    __global const float* horizontal,
-                                    const __constant float* w, int x, int k,
-                                    int c, int W, int C, int sy, int SH, float total,
+                                    __global const float* coarse,
+                                    const __constant float* wx, const __constant float* wy,
+                                    float tx, float ty, int sx, int sy,
+                                    int k, int c, int SW, int SH, int C,
                                     float factor, int u8, int reverse)
 {
-    float lo=c_up_value(horizontal,w,x*C+c,W*C,sy,SH,total);
+    float lo=c_up_2d(coarse,wx,wy,tx,ty,sx,sy,SW,SH,c,C);
     float fine=c_source_value(src,k,c,C,u8,reverse,factor);
     return c_divide(fine-lo, lo+0.1f);
 }
 
-__kernel void c_weight_packed(__global const uchar* src, __global const float* horizontal,
-                              __global ushort* weight, const float factor, const int u8,
-                              const int reverse, const int W, const int H, const int SH,
-                              const int C)
-{
-    int x=get_global_id(0); if(x>=W)return;
-    int y=get_global_id(1); if(y>=H)return;
-    int k=y*W+x;
-    const __constant float* w=(y&1)?C_ODD:C_EVEN;
-    int sy=(y>>1)-2;
-    float total=c_up_total(w,sy,SH);
-    float st=0.0f;
-    for(int c=0;c<min(C,3);c++){
-        float v=c_packed_detail(src,horizontal,w,x,k,c,W,C,sy,SH,total,factor,u8,reverse);
-        st=st+fabs(v);
-    }
-    weight[k]=c_weight(st,x,y,W,H,C);
-}
-
-__kernel void c_merge_packed(__global const uchar* src, __global const float* horizontal,
-                             __global const ushort* weight, __global float* acc,
-                             __global ushort* best, __global ushort* winner,
-                             const int index, const float factor, const int u8,
-                             const int reverse, const int W, const int H, const int SH,
+__kernel void c_first_packed(__global const uchar* src, __global const float* coarse,
+                             __global float* acc, __global ushort* best,
+                             __global ushort* winner, const float factor,
+                             const int u8, const int reverse,
+                             const int W, const int H, const int SW, const int SH,
                              const int C)
 {
     int x=get_global_id(0); if(x>=W)return;
     int y=get_global_id(1); if(y>=H)return;
     int k=y*W+x;
-    const __constant float* w=(y&1)?C_ODD:C_EVEN;
-    int sy=(y>>1)-2;
-    float total=c_up_total(w,sy,SH);
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=c_up_total(wx,sx,SW), ty=c_up_total(wy,sy,SH);
+    float st=0.0f;
+    for(int c=0;c<C;c++){
+        float v=c_packed_detail(src,coarse,wx,wy,tx,ty,sx,sy,k,c,SW,SH,C,factor,u8,reverse);
+        acc[k*C+c]=v;
+        if(c<3) st=st+fabs(v);
+    }
+    best[k]=c_weight(st,x,y,W,H,C);
+    if(winner) winner[k]=0;
+}
+
+__kernel void c_weight_packed(__global const uchar* src, __global const float* coarse,
+                              __global ushort* weight, const float factor, const int u8,
+                              const int reverse, const int W, const int H,
+                              const int SW, const int SH, const int C)
+{
+    int x=get_global_id(0); if(x>=W)return;
+    int y=get_global_id(1); if(y>=H)return;
+    int k=y*W+x;
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=c_up_total(wx,sx,SW), ty=c_up_total(wy,sy,SH);
+    float st=0.0f;
+    for(int c=0;c<min(C,3);c++){
+        float v=c_packed_detail(src,coarse,wx,wy,tx,ty,sx,sy,k,c,SW,SH,C,factor,u8,reverse);
+        st=st+fabs(v);
+    }
+    weight[k]=c_weight(st,x,y,W,H,C);
+}
+
+__kernel void c_merge_packed(__global const uchar* src, __global const float* coarse,
+                             __global const ushort* weight, __global float* acc,
+                             __global ushort* best, __global ushort* winner,
+                             const int index, const float factor, const int u8,
+                             const int reverse, const int W, const int H,
+                             const int SW, const int SH, const int C)
+{
+    int x=get_global_id(0); if(x>=W)return;
+    int y=get_global_id(1); if(y>=H)return;
+    int k=y*W+x;
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=0.0f, ty=0.0f;
     int colors=0;
     float detail[3];
     ushort score;
     if(weight){
         score=weight[k];
+        if(index!=0&&score<=best[k]) return;
+        tx=c_up_total(wx,sx,SW);
+        ty=c_up_total(wy,sy,SH);
     }else{
         // Without filtering, compare the weight immediately and reuse the detail.
+        tx=c_up_total(wx,sx,SW);
+        ty=c_up_total(wy,sy,SH);
         colors=min(C,3);
         float st=0.0f;
         for(int c=0;c<colors;c++){
-            detail[c]=c_packed_detail(src,horizontal,w,x,k,c,W,C,sy,SH,total,factor,u8,reverse);
+            detail[c]=c_packed_detail(src,coarse,wx,wy,tx,ty,sx,sy,k,c,SW,SH,C,factor,u8,reverse);
             st=st+fabs(detail[c]);
         }
         score=c_weight(st,x,y,W,H,C);
+        if(index!=0&&score<=best[k]) return;
     }
-    if(index!=0&&score<=best[k]) return;
     best[k]=score;
     if(winner) winner[k]=(ushort)index;
     for(int c=0;c<colors;c++) acc[k*C+c]=detail[c];
     for(int c=colors;c<C;c++){
-        acc[k*C+c]=c_packed_detail(src,horizontal,w,x,k,c,W,C,sy,SH,total,factor,u8,reverse);
+        acc[k*C+c]=c_packed_detail(src,coarse,wx,wy,tx,ty,sx,sy,k,c,SW,SH,C,factor,u8,reverse);
     }
 }
 
-__kernel void c_detail_w(__global float* fine, __global const float* horizontal,
-                         __global ushort* weight, const int W, const int H,
-                         const int SH, const int C)
+__kernel void c_detail_first(__global const float* fine, __global const float* coarse,
+                             __global float* acc, __global ushort* best,
+                             const int W, const int H, const int SW, const int SH,
+                             const int C)
 {
     int x=get_global_id(0); if(x>=W)return;
     int y=get_global_id(1); if(y>=H)return;
-    const __constant float* w=(y&1)?C_ODD:C_EVEN;
-    int sy=(y>>1)-2;
-    float total=c_up_total(w,sy,SH);
+    int k=y*W+x;
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=c_up_total(wx,sx,SW), ty=c_up_total(wy,sy,SH);
+    float st=0.0f;
+    for(int c=0;c<C;c++){
+        int i=k*C+c;
+        float lo=c_up_2d(coarse,wx,wy,tx,ty,sx,sy,SW,SH,c,C);
+        float v=c_divide(fine[i]-lo, lo+0.1f);
+        acc[i]=v;
+        if(c<3) st=st+fabs(v);
+    }
+    best[k]=c_weight(st,x,y,W,H,C);
+}
+
+__kernel void c_detail_unfiltered(__global const float* fine, __global const float* coarse,
+                                  __global float* acc, __global ushort* best,
+                                  const int first, const int W, const int H,
+                                  const int SW, const int SH, const int C)
+{
+    int x=get_global_id(0); if(x>=W)return;
+    int y=get_global_id(1); if(y>=H)return;
+    int k=y*W+x;
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=c_up_total(wx,sx,SW), ty=c_up_total(wy,sy,SH);
+    int colors=min(C,3);
+    float detail[3];
+    float st=0.0f;
+    for(int c=0;c<colors;c++){
+        float lo=c_up_2d(coarse,wx,wy,tx,ty,sx,sy,SW,SH,c,C);
+        detail[c]=c_divide(fine[k*C+c]-lo, lo+0.1f);
+        st=st+fabs(detail[c]);
+    }
+    ushort score=c_weight(st,x,y,W,H,C);
+    if(!first&&score<=best[k]) return;
+    best[k]=score;
+    for(int c=0;c<colors;c++) acc[k*C+c]=detail[c];
+    for(int c=colors;c<C;c++){
+        float lo=c_up_2d(coarse,wx,wy,tx,ty,sx,sy,SW,SH,c,C);
+        acc[k*C+c]=c_divide(fine[k*C+c]-lo, lo+0.1f);
+    }
+}
+
+__kernel void c_detail_w(__global float* fine, __global const float* coarse,
+                         __global ushort* weight, const int W, const int H,
+                         const int SW, const int SH, const int C)
+{
+    int x=get_global_id(0); if(x>=W)return;
+    int y=get_global_id(1); if(y>=H)return;
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=c_up_total(wx,sx,SW), ty=c_up_total(wy,sy,SH);
     float st=0.0f;
     for(int c=0;c<C;c++){
         int i=(y*W+x)*C+c;
-        float lo=c_up_value(horizontal,w,x*C+c,W*C,sy,SH,total);
+        float lo=c_up_2d(coarse,wx,wy,tx,ty,sx,sy,SW,SH,c,C);
         float v=c_divide(fine[i]-lo, lo+0.1f);
         fine[i]=v;
         if(c<3) st=st+fabs(v);
@@ -302,17 +389,19 @@ __kernel void c_merge(__global const float* detail, __global const ushort* weigh
     }
 }
 
-__kernel void c_collapse(__global float* detail, __global const float* horizontal,
-                         const int W, const int H, const int SH, const int C)
+__kernel void c_collapse(__global float* detail, __global const float* coarse,
+                         const int W, const int H, const int SW, const int SH,
+                         const int C)
 {
     int x=get_global_id(0); if(x>=W)return;
     int y=get_global_id(1); if(y>=H)return;
-    const __constant float* w=(y&1)?C_ODD:C_EVEN;
-    int sy=(y>>1)-2;
-    float total=c_up_total(w,sy,SH);
+    const __constant float* wx=(x&1)?C_ODD:C_EVEN;
+    const __constant float* wy=(y&1)?C_ODD:C_EVEN;
+    int sx=(x>>1)-2, sy=(y>>1)-2;
+    float tx=c_up_total(wx,sx,SW), ty=c_up_total(wy,sy,SH);
     for(int c=0;c<C;c++){
         int i=(y*W+x)*C+c;
-        float v=c_up_value(horizontal,w,x*C+c,W*C,sy,SH,total);
+        float v=c_up_2d(coarse,wx,wy,tx,ty,sx,sy,SW,SH,c,C);
         float t=(v+0.1f)*detail[i]; float value=t+v;
         detail[i]=fmin(1.0f,fmax(0.0f,value));
     }
@@ -391,23 +480,15 @@ class GpuC:
 
     def _filter_w(self, weight, scratch, h, w, config):
         """Device-side openfocus_depth._filter: axis 1 (horizontal) then 0."""
-        a, first = scratch
+        if config is None:
+            return
         count_h, count_v, q, t = config
-        # filt reads src[y,x] before writing that cell, so src==dst is safe.
-        self._transpose(weight, a, w, h)
-        self._filt(a, a, first, w, h, count_h, q, t)
-        self._transpose(a, weight, h, w)
-        self._filt(weight, weight, first, h, w, count_v, q, t)
-
-    def _up_horizontal(self, coarse, horizontal, sh, sw, dw, c):
-        self._run(self.k['c_up_h'], (dw, sh), coarse, horizontal,
-                  np.int32(sw), np.int32(sh), np.int32(dw), np.int32(c))
-
-    def _synthesize(self, kernel, coarse, horizontal, target, sh, sw, dh, dw, c,
-                    *extra):
-        self._up_horizontal(coarse, horizontal, sh, sw, dw, c)
-        self._run(kernel, (dw, dh), target, horizontal, *extra,
-                  np.int32(dw), np.int32(dh), np.int32(sh), np.int32(c))
+        # Reuse the inactive plane as forward history on each sweep so only one
+        # auxiliary ushort buffer is required instead of two.
+        self._transpose(weight, scratch, w, h)
+        self._filt(scratch, scratch, weight, w, h, count_h, q, t)
+        self._transpose(scratch, weight, h, w)
+        self._filt(weight, weight, scratch, h, w, count_v, q, t)
 
     def _drain_queue(self):
         for q in (getattr(self, 'tq', None), getattr(self, 'q', None)):
@@ -524,26 +605,24 @@ class GpuC:
         if staging > host_budget:
             raise GpuError(f'OpenFocus C GPU staging exceeds the host memory budget '
                            f'(need {staging:,} bytes, limit {host_budget:,} bytes)')
-        # The finest level reads packed source codes directly. Only the two
-        # largest reduced levels need rolling float32 scratch.
+        # The finest level reads packed source codes directly, 2D pyramid taps
+        # eliminate the full-width horizontal float32 plane, and filter sweeps
+        # ping-pong history with a single auxiliary ushort buffer.
         detail_sizes = [h * w for (h, w), _ in detail_levels]
         coarsest_size = levels[-1][0] * levels[-1][1]
         rolling_sizes = tuple(h * w for h, w in levels[1:3])
-        horizontal_size = (max(height * levels[1][1], levels[1][0] * width)
-                           if detail_levels else 0)
-        filter_planes = 2 if detail_levels and parameter > 0 else 0
+        use_filter = bool(detail_levels and parameter > 0)
+        filter_planes = 1 if use_filter else 0
         keep_winner = focus_callback is not None and bool(detail_levels)
-        weight_size = full_size if filter_planes else 0
-        if not filter_planes and len(detail_sizes) > 1:
-            weight_size = detail_sizes[1]
+        weight_size = full_size if (use_filter and count > 1) else 0
         upload_bytes = n * in_bytes
         # Upload and chunked readback do not coexist. Reserve separately for
         # the context, driver overhead and the bounded live preview sample.
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes,
-                                              horizontal_size, coarsest_size)),
+                                              coarsest_size)),
             *(2 * size for size in detail_sizes),
-            2 * weight_size,
+            *((2 * weight_size,) if weight_size else ()),
             *((2 * full_size,) * (filter_planes + keep_winner)),
             max(upload_bytes, readback_bytes),
         )
@@ -583,7 +662,7 @@ class GpuC:
                   total_vram_bytes=total_vram, staging_bytes=staging,
                   host_budget_bytes=host_budget)
 
-        accumulators = maxima = coarsest = rolling = horizontal = weight = winner = filter_scratch = dst = None
+        accumulators = maxima = coarsest = rolling = weight = winner = filter_scratch = dst = None
         srcs = ()
         reader = prepared_iter = uploader = None
         in_flight = False
@@ -596,18 +675,21 @@ class GpuC:
             maxima = [self._u16(size) for size in detail_sizes]
             coarsest = self._f32(coarsest_size, channels)
             rolling = tuple(self._f32(size, channels) for size in rolling_sizes)
-            horizontal = self._f32(horizontal_size, channels) if detail_levels else None
             weight = self._u16(weight_size) if weight_size else None
             winner = self._u16(full_size) if keep_winner else None
-            filter_scratch = tuple(self._u16(full_size) for _ in range(filter_planes))
+            filter_scratch = self._u16(full_size) if filter_planes else None
             filter_configs = []
-            if filter_scratch:
+            if use_filter:
                 from fusion_methods.openfocus_depth import _weight
                 for (h, w), _ in detail_levels:
-                    radius = float(np.float32(np.float32(max(h, w)) * parameter / np.float32(100)))
-                    q = int(_weight(radius))
-                    filter_configs.append((max(1, min(int(radius), w)), max(1, min(int(radius), h)),
-                                           q, (4096 - q) >> 1))
+                    radius = np.float32(np.float32(max(h, w)) * parameter / np.float32(100))
+                    if radius != 0:
+                        q = int(_weight(radius))
+                        filter_configs.append((max(1, min(int(radius), w)),
+                                               max(1, min(int(radius), h)),
+                                               q, (4096 - q) >> 1))
+                    else:
+                        filter_configs.append(None)
             prefetch_budget = host_budget - need if unified_memory else host_budget
             prefetch_slots = (
                 _prefetch_window(
@@ -696,41 +778,64 @@ class GpuC:
                     coarse = (coarsest if index == 0 and level == len(detail_levels) - 1
                               else rolling[level % 2])
                     w_arg, h_arg, cw_arg, ch_arg, c_arg = map(np.int32, (w, h, cw, ch, channels))
+                    up_dims = (w_arg, h_arg, cw_arg, ch_arg, c_arg)
                     if level == 0:
-                        self._run(self.k['c_down_h_packed'], (cw, h), src, horizontal,
-                                  *packing, w_arg, h_arg, cw_arg, c_arg, wait_for=wait_upload)
+                        self._run(self.k['c_down_packed'], (cw, ch), src, coarse,
+                                  *packing, w_arg, h_arg, cw_arg, ch_arg, c_arg,
+                                  wait_for=wait_upload)
+                        f_cfg = filter_configs[0] if use_filter else None
+                        if f_cfg is not None and index == 0:
+                            last_event = self._run(
+                                self.k['c_first_packed'], (w, h), src, coarse,
+                                accumulators[0], maxima[0], winner,
+                                *packing, *up_dims,
+                            )
+                            src_done_event = last_event
+                            self._filter_w(maxima[0], filter_scratch, h, w, f_cfg)
+                            last_event = None
+                        elif f_cfg is not None:
+                            src_done_event = self._run(
+                                self.k['c_weight_packed'], (w, h), src, coarse,
+                                weight, *packing, *up_dims,
+                            )
+                            self._filter_w(weight, filter_scratch, h, w, f_cfg)
+                            last_event = self._run(
+                                self.k['c_merge_packed'], (w, h), src, coarse,
+                                weight, accumulators[0], maxima[0], winner,
+                                np.int32(index), *packing, *up_dims,
+                            )
+                            src_done_event = last_event
+                        else:
+                            last_event = self._run(
+                                self.k['c_merge_packed'], (w, h), src, coarse,
+                                None, accumulators[0], maxima[0], winner,
+                                np.int32(index), *packing, *up_dims,
+                            )
+                            src_done_event = last_event
                     else:
                         fine = rolling[(level - 1) % 2]
-                        self._run(self.k['c_down_h'], (cw, h), fine, horizontal,
-                                  w_arg, h_arg, cw_arg, c_arg)
-                    self._run(self.k['c_down_v'], (cw, ch), horizontal, coarse,
-                              cw_arg, h_arg, cw_arg, ch_arg, c_arg)
-                    if level == 0:
-                        # The filtered scores depend on whole rows and columns.
-                        # After filtering, recompute detail only where a source
-                        # wins, avoiding a full-size current-frame float plane.
-                        self._up_horizontal(coarse, horizontal, ch, cw, w, channels)
-                        up_dims = w_arg, h_arg, ch_arg, c_arg
-                        filtered_weight = weight if filter_scratch else None
-                        if filter_scratch:
-                            self._run(self.k['c_weight_packed'], (w, h), src, horizontal,
-                                      weight, *packing, *up_dims)
-                            self._filter_w(weight, filter_scratch, h, w, filter_configs[level])
-                        last_event = self._run(
-                            self.k['c_merge_packed'], (w, h), src, horizontal,
-                            filtered_weight, accumulators[0], maxima[0], winner,
-                            np.int32(index), *packing, *up_dims,
-                        )
-                        src_done_event = last_event
-                    else:
-                        self._synthesize(self.k['c_detail_w'], coarse, horizontal, fine,
-                                         ch, cw, h, w, channels, weight)
-                        if filter_scratch:
-                            self._filter_w(weight, filter_scratch, h, w, filter_configs[level])
-                        last_event = self._run(
-                            self.k['c_merge'], (w, h), fine, weight, accumulators[level],
-                            maxima[level], np.int32(index == 0), w_arg, h_arg, c_arg,
-                        )
+                        self._run(self.k['c_down_2d'], (cw, ch), fine, coarse,
+                                  w_arg, h_arg, cw_arg, ch_arg, c_arg)
+                        f_cfg = filter_configs[level] if use_filter else None
+                        if f_cfg is not None and index == 0:
+                            self._run(self.k['c_detail_first'], (w, h), fine, coarse,
+                                      accumulators[level], maxima[level], *up_dims)
+                            self._filter_w(maxima[level], filter_scratch, h, w, f_cfg)
+                            last_event = None
+                        elif f_cfg is not None:
+                            self._run(self.k['c_detail_w'], (w, h), fine, coarse,
+                                      weight, *up_dims)
+                            self._filter_w(weight, filter_scratch, h, w, f_cfg)
+                            last_event = self._run(
+                                self.k['c_merge'], (w, h), fine, weight, accumulators[level],
+                                maxima[level], np.int32(0), w_arg, h_arg, c_arg,
+                            )
+                        else:
+                            last_event = self._run(
+                                self.k['c_detail_unfiltered'], (w, h), fine, coarse,
+                                accumulators[level], maxima[level],
+                                np.int32(index == 0), *up_dims,
+                            )
                 slot_ev = src_done_event if src_done_event is not None else last_event
                 if ping_pong and slot_ev is not None and hasattr(slot_ev, 'wait'):
                     if hasattr(self.q, 'flush'):
@@ -780,8 +885,10 @@ class GpuC:
             in_flight = True
             for ((h, w), (ch, cw)), detail in zip(reversed(detail_levels), reversed(accumulators)):
                 _check_cancel(should_cancel)
-                self._synthesize(self.k['c_collapse'], result, horizontal, detail,
-                                 ch, cw, h, w, channels)
+                self._run(
+                    self.k['c_collapse'], (w, h), detail, result,
+                    np.int32(w), np.int32(h), np.int32(cw), np.int32(ch), np.int32(channels),
+                )
                 result = detail
 
             out = np.empty((height, width, channels), out_dtype)
@@ -820,7 +927,7 @@ class GpuC:
             if reader is not None:
                 reader.close()
             _release_buffers(
-                accumulators, maxima, coarsest, rolling, horizontal,
+                accumulators, maxima, coarsest, rolling,
                 weight, winner, filter_scratch, srcs, dst,
             )
 
