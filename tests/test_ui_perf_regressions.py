@@ -751,3 +751,115 @@ def test_activity_nested_dialog_inner_combo_preserves_outer_shortcut(qapp, monke
 
     win._activity_logger.stop()
     win.close()
+
+
+def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
+    control_window, monkeypatch, tmp_path  # noqa: F811
+):
+    codec = pytest.importorskip("imagecodecs")
+    import cv2
+    from PyQt6 import sip
+    from core import color_management as color
+    from core.image_loader import _read_icc_profile
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
+    from tests.test_fusion_color import _p3
+    from utils.image_utils import cv2_to_pixmap, pixmap_to_cv2, to_display_uint8
+    from utils.label_model import Label
+    from utils.validators import LabelConfig
+
+    window = control_window
+    manager = window.output_manager
+    p3_profile = _p3()
+    srgb_profile = codec.cms_profile("srgb")
+    monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
+
+    h, w = 1200, 1500
+    image = np.empty((h, w, 3), dtype=np.uint16)
+    image[..., 0] = 13001
+    image[..., 1] = 40000
+    image[..., 2] = np.linspace(0, 65535, w, dtype=np.uint16)[None, :]
+
+    record = OutputRecord.create(image, "u16_p3_labeled")
+    record.icc_profile = p3_profile
+    window.fusion_results = [image]
+    window.fusion_result = image
+    manager._records = [record]
+    window.output_list.addItem("u16_p3_labeled")
+    window.output_list.item(0).setData(OUTPUT_RECORD_ROLE, record)
+    window.output_list.setCurrentRow(0)
+
+    cfg = LabelConfig()
+    cfg.target = "output"
+    cfg.enabled = True
+    cfg.format = "Profile QA"
+    cfg.font_family = "Arial"
+    cfg.font_size = 46
+    cfg.font_color = (96, 57, 208)
+    cfg.x_location = 610
+    cfg.y_location = 600
+    window.label_manager._labels.add(Label(config=cfg))
+
+    saved_path = tmp_path / "u16_p3_qa.png"
+    manager._write_record(record, str(saved_path), window.label_manager.snapshot())
+    saved_u16 = cv2.imread(str(saved_path), cv2.IMREAD_UNCHANGED)
+    assert saved_u16 is not None and saved_u16.dtype == np.uint16
+    embedded_icc = _read_icc_profile(str(saved_path))
+    assert embedded_icc
+
+    view = window.lbl_result_img
+    app = QApplication.instance()
+
+    def _fetch_tile(req):
+        captured = []
+        manager._request_registration_region(view._source_key, req)
+        worker = manager._registration_region_worker
+        worker.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
+        deadline = time.monotonic() + 5.0
+        while not captured and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        if not sip.isdeleted(worker):
+            worker.request_cancel()
+            worker.wait(1000)
+        app.processEvents()
+        assert captured
+        return captured[-1][0]
+
+    # (a) ICC ON: 1:1 native-depth decorated+ICC tile matches 16-bit saved PNG + embedded ICC with 0 diff.
+    window.enable_ui_icc_preview = True
+    manager.display_specific_fusion_result(image)
+    app.processEvents()
+    roi_x, roi_y, roi_w, roi_h = 500, 480, 560, 240
+    tile_on = _fetch_tile(("viewport", 1, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)))
+    expected_on = color.convert_bgr_for_display(saved_u16, embedded_icc, srgb_profile)
+    np.testing.assert_array_equal(
+        tile_on, expected_on[roi_y:roi_y + roi_h, roi_x:roi_x + roi_w]
+    )
+
+    # Bounded <= 1024 px fit preview also preserves 16-bit depth before annotation + ICC conversion.
+    fit_on = pixmap_to_cv2(view._base_pixmap)
+    fit_u16 = manager._bounded_result_preview(image, image, preserve_depth=True)
+    assert fit_u16.dtype == np.uint16
+    expected_fit_pix = cv2_to_pixmap(
+        window.label_manager.display_bgr_image(
+            "output", fit_u16, 0, output_id=record.output_id, source_shape=image.shape
+        ),
+        icc_profile=p3_profile,
+        apply_icc=True,
+        display_profile=srgb_profile,
+    )
+    np.testing.assert_array_equal(fit_on, pixmap_to_cv2(expected_fit_pix))
+
+    # (b) ICC OFF: 1:1 tile draws label in native uint16 BEFORE single 8-bit display quantization -> 0 diff.
+    window.enable_ui_icc_preview = False
+    manager.display_specific_fusion_result(image)
+    app.processEvents()
+    tile_off = _fetch_tile(("viewport", 2, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)))
+    expected_off = to_display_uint8(saved_u16)
+    np.testing.assert_array_equal(
+        tile_off, expected_off[roi_y:roi_y + roi_h, roi_x:roi_x + roi_w]
+    )
+
+    # Cache isolation: preserve_depth=False keeps uint8 fast cache distinct from preserve_depth=True.
+    fit_u8 = manager._bounded_result_preview(image, image, preserve_depth=False)
+    assert fit_u8.dtype == np.uint8

@@ -291,7 +291,8 @@ _SOURCE_DISPLAY = threading.Semaphore(1)
 
 
 def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=False,
-                         icc_profile=b'', display_profile=b'', should_cancel=None):
+                         preserve_depth=False, icc_profile=b'', display_profile=b'',
+                         should_cancel=None):
     """Sample an original-pixel rectangle without copying its full pixel domain.
 
     The returned rectangle includes integer edge pixels; the consumer maps it
@@ -347,7 +348,8 @@ def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=Fal
             tile = crop
         if tile is crop:
             # The tile must outlive the borrowed mapping independently.
-            tile = np.array(to_display_uint8(crop), copy=True, order='C')
+            tile = np.array(crop if preserve_depth else to_display_uint8(crop),
+                            copy=True, order='C')
     if not preserve_alpha and tile.ndim == 3 and tile.shape[2] == 4:
         tile = _composite_region(tile, (left, top, right - left, bottom - top))
     return tile, (left, top, right - left, bottom - top)
@@ -572,8 +574,10 @@ class SourceRegionWorker(QThread):
                         has_decorations = bool(self._labels_active() or self.scale_cfg or self.watermark_cfg)
                         apply_icc_after = bool(has_decorations and (self.icc_profile or self.display_profile))
                         keep_alpha = bool(has_decorations and image.ndim == 3 and image.shape[2] == 4)
+                        preserve_depth = bool(has_decorations and image.dtype != np.uint8)
                         tile, sampled = render_source_region(
                             image, rect, size, self.metadata, preserve_alpha=keep_alpha,
+                            preserve_depth=preserve_depth,
                             icc_profile=b'' if apply_icc_after else self.icc_profile,
                             display_profile=b'' if apply_icc_after else self.display_profile,
                             should_cancel=cancelled)
@@ -581,6 +585,8 @@ class SourceRegionWorker(QThread):
                         if apply_icc_after and tile is not None:
                             from core.color_management import convert_bgr_for_display
                             tile = convert_bgr_for_display(tile, self.icc_profile, self.display_profile)
+                        if tile is not None and tile.dtype != np.uint8:
+                            tile = np.array(to_display_uint8(tile), copy=True, order='C')
                         if keep_alpha and tile is not None:
                             tile = _composite_region(tile, sampled)
                         validate_frame_source(source)

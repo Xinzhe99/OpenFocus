@@ -2209,11 +2209,6 @@ class OutputManager:
             metadata = (color_record.linear_dng_metadata if color_record is not None else
                         linear_dng_metadata or active_context.get('linear_dng_metadata'))
             need_linear = bool(metadata is not None and not getattr(fusion_image, "preview_is_display", False))
-            image = (self._bounded_result_preview(fusion_image, raw_display, preserve_depth=need_linear)
-                     if use_region_worker else raw_display)
-            if need_linear:
-                from utils.linear_dng import develop_linear
-                image = develop_linear(image, metadata)
             from core.display_profiles import display_profile_for
             from utils import watermark
 
@@ -2231,12 +2226,19 @@ class OutputManager:
             sc_cfg = scalebar.export_cfg(window, record=record)
             wm_cfg = watermark.export_cfg(window, target='output', record=record)
             labels_enabled = (not baked and window.label_manager._labels.any_enabled("output"))
+            has_decorations = bool(labels_enabled or (sc_cfg and not baked) or wm_cfg)
+            preserve_depth = bool(
+                need_linear
+                or (raw_display.dtype != np.uint8 and (has_decorations or (apply_icc and (profile or dsp))))
+            )
+            image = (self._bounded_result_preview(fusion_image, raw_display, preserve_depth=preserve_depth)
+                     if use_region_worker else raw_display)
+            if need_linear:
+                from utils.linear_dng import develop_linear
+                image = develop_linear(image, metadata)
             if (image.ndim == 3 and image.shape[2] == 4
-                    and (labels_enabled or (sc_cfg and not baked) or wm_cfg)
-                    and apply_icc and (profile or dsp)):
-                from utils.frame_pixels import preview_pixels
-
-                bgra = preview_pixels(image).copy()
+                    and has_decorations and apply_icc and (profile or dsp)):
+                bgra = np.array(image, copy=True)
                 bgra[..., :3] = window.label_manager.display_bgr_image(
                     "output", bgra[..., :3], 0,
                     output_id=record.output_id if record else None,
