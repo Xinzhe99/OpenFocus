@@ -14,8 +14,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reduce temporary memory for packed 16-bit RGB channel exchange with the native
   extension. Render profiles report RAW unpacking and postprocessing separately.
 - Optimize StackMFF V4 (`StreamFocusNet` Flash) CUDA inference and fusion: run the FP16 checkpoint directly in pure FP16 with FP32 summary states (`bmm` streaming cross-plane accumulation), add end-to-end GPU luma conversion / fusion (`stream_fuse_v4`) avoiding CPU logits round-trips, enable single-encode feature caching (`all` / `e2_f4`) bounded by WDDM-safe effective free VRAM, expand auto CUDA tile blocks up to `1408` for `>2K` images, allow sub-`2048` whole-frame admission for deep linear-layer CUDA stacks, and avoid redundant crop copies on resident contiguous/strided tiles.
+- Scale camera RAW sensor values and store them as BGR in one compiled pass
+  while decoding, about 0.2 s less CPU per 20-megapixel frame with identical
+  pixels.
 
 ### Fixed
+- Finish renders with automatic defect repair when the stack has isolated
+  defects but no clusters (or clusters only). The render process failed with
+  "cannot mmap an empty file" while returning the empty site list; empty arrays
+  now travel between processes without a scratch file.
 - Upgrade the opt-in `auto_defect_repair` pre-alignment filter (`utils/sensor_cleanup.py`, default OFF in Render Settings) to detect and repair both `1x1` isolated defects (`3x3` median) and compact Bayer-demosaiced hot/dead pixel clusters up to `5x5` / `20` pixels (`7x7` spatial median with same-channel polarity purity and unmasked `7x7` neighborhood repair) that persist across `>= 75%` of up to 9 sampled frames (`>= 4` frames; strict intersection for `2-3` frames) via pigeonhole sparse evaluation.
 - Prevent Windows `faulthandler` from walking other running Python threads on handled COM/Shell SEH exceptions (such as `0x80010108` `RPC_E_DISCONNECTED`) and suspend OpenFocus-owned `faulthandler` during native Windows file/folder dialogs and OLE drag-and-drop so shell extensions cannot trigger an access violation inside `python312.dll` or pollute `.crash.txt`.
 - Inspect alpha pixels within the bounded preview budget (and stream large 8/16-bit RGBA/LA PNG `IDAT` rows via `zlib` when larger than the preview decode budget) so fully opaque PNGs of any resolution are treated as ordinary 3-channel RGB frames instead of failing alignment, preview, or batch processing.

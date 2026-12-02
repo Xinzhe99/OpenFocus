@@ -218,6 +218,9 @@ class FrameEncoder:
         if isinstance(value, np.ndarray):
             description = storage.describe_frame(value)
             if description is None:
+                if value.size == 0:
+                    # An empty heap array needs no transfer buffer.
+                    return ('value', index, 'empty', (value.dtype, value.shape))
                 shm_encoded = None
                 if self._allow_shared_memory:
                     shm_encoded = _try_shm_encode(
@@ -313,6 +316,9 @@ class FrameDecoder:
             result.path, result.shape, result.dtype = path, tuple(shape), np.dtype(dtype)
             if self._owns(path):
                 storage.track_temp_file(result, path, cleanup_directory=self._directory(path))
+        elif kind == 'empty':
+            dtype, shape = data
+            result = np.empty(shape, dtype=dtype)
         elif kind == 'dtype':
             result = np.dtype(data)
         elif kind == 'partial':

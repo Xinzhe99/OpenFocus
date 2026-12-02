@@ -86,6 +86,85 @@ def test_scaled_bayer_admits_before_unpack_and_preserves_oriented_size(
     assert events == ['open', 'admit', 'unpack', 'post_admit']
 
 
+def _sensor_returning(monkeypatch, camera_metadata, pixels, white_level):
+    """Patch rawpy so a decode returns ``pixels`` (RGB, from black level 0)."""
+    from types import SimpleNamespace
+
+    class Sensor:
+        sizes = SimpleNamespace(raw_width=pixels.shape[1], raw_height=pixels.shape[0],
+                                width=pixels.shape[1], height=pixels.shape[0],
+                                pixel_aspect=1.0, flip=0)
+        raw_type = rawpy.RawType.Stack
+        raw_pattern = None
+        num_colors = 3
+        rgb_xyz_matrix = np.asarray(camera_metadata.color_matrix)
+        camera_whitebalance = [2, 1, 2, 1]
+        black_level_per_channel = [0, 0, 0, 0]
+
+        def __init__(self):
+            self.white_level = white_level
+
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def open_file(self, _path): pass
+        def unpack(self): pass
+        def postprocess(self, **_kwargs): return pixels.copy()
+
+    monkeypatch.setattr(rawpy, 'RawPy', Sensor)
+    monkeypatch.setattr(linear_dng, '_camera_identity', lambda *_args: ('Example', 'Camera'))
+
+
+@pytest.mark.parametrize('scale', [1.0, 0.7, 0.37])
+@pytest.mark.parametrize('kernels', ['compiled', 'unavailable'])
+def test_sensor_range_scaling_returns_bgr_codes(tmp_path, monkeypatch, camera_metadata,
+                                                scale, kernels):
+    """The sensor-range LUT and the RGB-to-BGR swap give the reference codes,
+    whether one compiled pass applies both or NumPy and OpenCV do."""
+    import cv2
+    from utils import image_utils
+
+    if kernels == 'unavailable':
+        monkeypatch.setattr(image_utils, '_load_image_kernels', lambda: None)
+    else:
+        if image_utils._load_image_kernels() is None:
+            pytest.skip('compiled image kernels unavailable')
+        applied = []
+        apply_lut_as_bgr = linear_dng._apply_lut_as_bgr
+        monkeypatch.setattr(linear_dng, '_apply_lut_as_bgr',
+                            lambda rgb, lut: applied.append(apply_lut_as_bgr(rgb, lut)) or applied[-1])
+    rng = np.random.default_rng(7)
+    white = 4095
+    pixels = rng.integers(0, white + 1, (61, 83, 3)).astype(np.uint16)
+    path = tmp_path / 'sensor.orf'
+    path.write_bytes(b'RAW')
+    _sensor_returning(monkeypatch, camera_metadata, pixels, white)
+
+    image, _ = linear_dng.load_linear_raw(path, scale)
+
+    lut = np.minimum(np.rint(np.arange(65536.0) * (65535.0 / white)), 65535).astype(np.uint16)
+    expected = lut[pixels]
+    if scale != 1:
+        size = (max(1, int(83 * scale)), max(1, int(61 * scale)))
+        expected = cv2.resize(expected, size, interpolation=cv2.INTER_AREA)
+    np.testing.assert_array_equal(image, expected[..., ::-1])
+    assert image.dtype == np.uint16 and image.flags.c_contiguous
+    if kernels == 'compiled':
+        assert applied == [True]
+
+
+def test_lut_exchange_kernel_reads_each_pixel_before_writing_it():
+    kernels = pytest.importorskip('utils._image_kernels')
+    if not kernels._JIT_ENABLED:
+        pytest.skip('Numba JIT disabled')
+    rng = np.random.default_rng(3)
+    image = rng.integers(0, 65536, (130, 37, 3)).astype(np.uint16)
+    lut = rng.integers(0, 65536, 65536).astype(np.uint16)
+    expected = lut[image][..., ::-1].copy()
+    assert kernels.run_image_bands(130, 128, kernels.apply_lut_exchange_red_blue_rows,
+                                   image, lut) is not None
+    np.testing.assert_array_equal(image, expected)
+
+
 @pytest.mark.parametrize('shape', [(99, 104), (100, 103)])
 def test_odd_sized_bayer_keeps_the_full_decode_at_half_scale(tmp_path, shape):
     """An odd edge holds an incomplete 2x2 block, which half-size decoding

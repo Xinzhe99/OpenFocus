@@ -826,6 +826,27 @@ def test_spawned_tiled_fusion_publishes_frozen_tooltip_details(qapp, tmp_path, s
     assert trans.t('retouch_unexported') in tooltip
 
 
+def test_render_transfer_carries_empty_arrays(scratch):
+    from functools import partial
+    from core.frame_transport import FrameDecoder, FrameEncoder
+    from utils.sensor_cleanup import _repair_persistent_sites
+
+    # Defect repair hands its processors an empty site array when the stack has
+    # isolated defects but no clusters; a zero-byte scratch file cannot be mapped.
+    sites = np.array([3, 7], np.int64)
+    payload = {'repair': partial(_repair_persistent_sites, isolated_sites=sites,
+                                 cluster_sites=np.empty(0, np.int64), cluster_bad_mask=None),
+               'mask': np.zeros((0, 5), np.uint8)}
+    encoder = FrameEncoder(allow_shared_memory=False)
+    decoded = FrameDecoder().decode(encoder.encode(payload))
+    assert decoded['repair'].func is _repair_persistent_sites
+    keywords = decoded['repair'].keywords
+    np.testing.assert_array_equal(keywords['isolated_sites'], sites)
+    assert keywords['cluster_sites'].shape == (0,) and keywords['cluster_sites'].dtype == np.int64
+    assert decoded['mask'].shape == (0, 5) and decoded['mask'].dtype == np.uint8
+    encoder.close()
+
+
 @pytest.mark.parametrize('prepared_roi', [False, True])
 def test_spawned_fusion_keeps_defects_in_source_coordinates(qapp, scratch, prepared_roi):
     from PyQt6.QtCore import QRectF
