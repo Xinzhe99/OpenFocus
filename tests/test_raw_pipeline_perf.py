@@ -1,0 +1,616 @@
+"""Regression, parity, and pipeline optimization tests for RAW alignment, sensor cleanup, and fusion."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import cv2
+import numpy as np
+import pytest
+import rawpy
+
+from core import frame_resolution_cache, raw_proxy, source_frames
+from core.multi_focus_fusion import MultiFocusFusion
+from core.openfocus_alignment import AlignmentTransform, estimate_alignment_plan, gpu_params, map_coords
+from core.registration import ImageRegistration, PerspectiveWarp, RegistrationCancelled
+from fusion_methods import dct, gff, gfg_fgf
+from utils import linear_dng, sensor_cleanup
+
+
+_MATRIX = (
+    (0.8293, -0.1611, -0.1132),
+    (-0.4759, 1.2711, 0.2275),
+    (-0.1013, 0.2415, 0.5509),
+)
+_XTRANS = np.array(
+    [
+        [1, 2, 1, 1, 0, 1],
+        [0, 1, 0, 2, 1, 2],
+        [1, 2, 1, 1, 0, 1],
+        [1, 0, 1, 1, 2, 1],
+        [2, 1, 2, 0, 1, 0],
+        [1, 0, 1, 1, 2, 1],
+    ],
+    dtype=np.uint8,
+)
+
+
+class _SyntheticCfaSensor:
+    def __init__(
+        self,
+        cfa_pixels: np.ndarray,
+        *,
+        pattern: np.ndarray | None = None,
+        flip: int = 0,
+        black: tuple[int, int, int, int] = (64, 64, 64, 64),
+        white: int = 16383,
+    ) -> None:
+        self.raw_pattern = (
+            np.array([[0, 1], [3, 2]], dtype=np.uint8) if pattern is None else pattern
+        )
+        self.raw_type = rawpy.RawType.Flat
+        self.num_colors = 3
+        self.color_desc = b"RGBG"
+        h, w = cfa_pixels.shape
+        self.sizes = SimpleNamespace(
+            raw_width=w,
+            raw_height=h,
+            width=w,
+            height=h,
+            top_margin=0,
+            left_margin=0,
+            pixel_aspect=1.0,
+            flip=flip,
+        )
+        self.rgb_xyz_matrix = np.array((*_MATRIX, (0.0, 0.0, 0.0)))
+        self.camera_whitebalance = (1.8, 1.0, 1.4, 1.0)
+        self.black_level_per_channel = black
+        self.white_level = white
+        self.camera_white_level_per_channel = None
+        self.raw_image = np.ascontiguousarray(cfa_pixels, dtype=np.uint16)
+
+    def raw_color(self, row: int, col: int) -> int:
+        return int(
+            self.raw_pattern[row % self.raw_pattern.shape[0], col % self.raw_pattern.shape[1]]
+        )
+
+    @property
+    def raw_image_visible(self) -> np.ndarray:
+        s = self.sizes
+        return self.raw_image[s.top_margin : s.top_margin + s.height, s.left_margin : s.left_margin + s.width]
+
+    def extract_thumb(self) -> None:
+        raise rawpy.LibRawNoThumbnailError()
+
+    def open_file(self, path: str) -> None:
+        assert isinstance(path, str)
+
+    def __enter__(self) -> _SyntheticCfaSensor:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+
+def _make_textured_rgb_u16(height: int, width: int, *, seed: int = 0, gain: float = 1.0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    canvas = np.full((height, width), 0.20, dtype=np.float32)
+    count = max(120, (height * width) // 2400)
+    for _ in range(count):
+        x1 = int(rng.integers(8, max(9, width - 8)))
+        y1 = int(rng.integers(8, max(9, height - 8)))
+        x2 = int(rng.integers(8, max(9, width - 8)))
+        y2 = int(rng.integers(8, max(9, height - 8)))
+        cv2.line(canvas, (x1, y1), (x2, y2), float(rng.uniform(0.10, 0.95)), int(rng.integers(3, 8)))
+    canvas = cv2.GaussianBlur(canvas, (5, 5), 1.2)
+    r = np.clip(canvas * 14500.0 * gain, 200.0, 15800.0)
+    g = np.clip(canvas * 14000.0 * gain, 200.0, 15800.0)
+    b = np.clip(canvas * 13500.0 * gain, 200.0, 15800.0)
+    return np.stack([r, g, b], axis=-1).astype(np.uint16)
+
+
+def _mosaic_rggb(rgb_u16: np.ndarray, *, black: int = 64, white: int = 16383) -> np.ndarray:
+    cfa = np.empty(rgb_u16.shape[:2], dtype=np.uint16)
+    cfa[0::2, 0::2] = rgb_u16[0::2, 0::2, 0]
+    cfa[0::2, 1::2] = rgb_u16[0::2, 1::2, 1]
+    cfa[1::2, 0::2] = rgb_u16[1::2, 0::2, 1]
+    cfa[1::2, 1::2] = rgb_u16[1::2, 1::2, 2]
+    return np.clip(cfa.astype(np.int32) + black, 0, white).astype(np.uint16)
+
+
+def _write_cfa_dng(
+    dng_path: Path,
+    cfa_pixels: np.ndarray,
+    *,
+    pattern: np.ndarray | None = None,
+    flip: int = 0,
+    black: tuple[int, int, int, int] = (64, 64, 64, 64),
+    white: int = 16383,
+) -> Path:
+    sensor = _SyntheticCfaSensor(cfa_pixels, pattern=pattern, flip=flip, black=black, white=white)
+    stub = dng_path.with_suffix(".nef")
+    stub.write_bytes(b"synthetic-cfa-container")
+    with (
+        mock.patch.object(rawpy, "RawPy", return_value=sensor),
+        mock.patch.object(linear_dng, "_camera_identity", return_value=("Nikon", "Nikon Synthetic")),
+    ):
+        linear_dng.convert_raw_to_dng(dng_path, stub)
+    stub.unlink(missing_ok=True)
+    return dng_path
+
+
+def _write_bayer_dng_stack(
+    tmp_path: Path,
+    *,
+    count: int = 4,
+    height: int = 384,
+    width: int = 512,
+    shifts: list[tuple[float, float, float]] | None = None,
+    exposure_gains: list[float] | None = None,
+) -> tuple[list[Path], list[source_frames.SourceFrame]]:
+    base_rgb = _make_textured_rgb_u16(height, width, seed=11)
+    paths: list[Path] = []
+    frames: list[source_frames.SourceFrame] = []
+    for idx in range(count):
+        img = base_rgb
+        if shifts is not None and idx < len(shifts):
+            dx, dy, deg = shifts[idx]
+            if dx != 0.0 or dy != 0.0 or deg != 0.0:
+                center = (width * 0.5, height * 0.5)
+                mat = cv2.getRotationMatrix2D(center, deg, 1.0)
+                mat[0, 2] += dx
+                mat[1, 2] += dy
+                img = cv2.warpAffine(
+                    base_rgb,
+                    mat,
+                    (width, height),
+                    flags=cv2.INTER_CUBIC,
+                    borderMode=cv2.BORDER_REFLECT_101,
+                )
+        if exposure_gains is not None and idx < len(exposure_gains) and exposure_gains[idx] != 1.0:
+            img = np.clip(img.astype(np.float32) * exposure_gains[idx], 100.0, 15800.0).astype(np.uint16)
+        cfa = _mosaic_rggb(img)
+        p = _write_cfa_dng(tmp_path / f"frame_{idx:02d}.dng", cfa)
+        paths.append(p)
+        frames.append(source_frames.scan_source(str(p), linear=False)[0])
+    return paths, frames
+
+
+def _spy_rawpy_factory(calls_out: list[dict[str, object]]):
+    orig_cls = rawpy.RawPy
+
+    class _TrackedRawPy:
+        def __init__(self) -> None:
+            self._inner = orig_cls()
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+        def postprocess(self, *args, **kwargs):
+            calls_out.append(dict(kwargs))
+            return self._inner.postprocess(*args, **kwargs)
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
+    return _TrackedRawPy
+
+
+def _transform_corners(transform: AlignmentTransform, height: int, width: int) -> np.ndarray:
+    xs = np.array([0.0, float(width - 1), 0.0, float(width - 1)], dtype=np.float32)
+    ys = np.array([0.0, 0.0, float(height - 1), float(height - 1)], dtype=np.float32)
+    u, v = map_coords(gpu_params(transform.f8), xs, ys)
+    return np.stack([u, v], axis=-1)
+
+
+@pytest.mark.parametrize("flip,expected_shape", [(0, (256, 384)), (3, (256, 384)), (6, (384, 256))])
+def test_raw_proxy_bayer_green_orientations_and_dtypes(tmp_path: Path, flip: int, expected_shape: tuple[int, int]) -> None:
+    rgb = _make_textured_rgb_u16(256, 384, seed=7)
+    cfa = _mosaic_rggb(rgb)
+    dng = _write_cfa_dng(tmp_path / f"flip_{flip}.dng", cfa, flip=flip)
+    frame = source_frames.scan_source(str(dng), linear=False)[0]
+
+    assert raw_proxy.is_raw_proxy_candidate(frame) is True
+    assert tuple(frame.shape[:2]) == expected_shape
+
+    pp_calls: list[dict[str, object]] = []
+    with mock.patch.object(rawpy, "RawPy", _spy_rawpy_factory(pp_calls)):
+        luma_u8 = raw_proxy.decode_raw_luma_proxy(frame, 192, dtype=np.uint8)
+        luma_u16 = raw_proxy.decode_raw_luma_proxy(frame, 192, dtype=np.uint16)
+
+    assert len(pp_calls) == 0
+    assert luma_u8 is not None and luma_u8.dtype == np.uint8 and luma_u8.ndim == 2
+    assert luma_u16 is not None and luma_u16.dtype == np.uint16 and luma_u16.ndim == 2
+    assert luma_u8.shape[1] == 192
+    assert abs(luma_u8.shape[0] - round(expected_shape[0] * 192 / expected_shape[1])) <= 1
+
+    rgb_proxy = raw_proxy.decode_raw_rgb_proxy(frame, 192, dtype=np.uint8)
+    assert rgb_proxy is not None and rgb_proxy.dtype == np.uint8 and rgb_proxy.ndim == 3
+    assert rgb_proxy.shape[:2] == luma_u8.shape and rgb_proxy.shape[2] == 3
+
+
+def test_raw_proxy_xtrans_uses_half_size_linear_and_linear_raw_skips_rawpy(tmp_path: Path) -> None:
+    rgb_x = _make_textured_rgb_u16(192, 240, seed=13)
+    cfa_x = np.empty((192, 240), dtype=np.uint16)
+    for r in range(6):
+        for c in range(6):
+            ch = int(_XTRANS[r, c])
+            cfa_x[r::6, c::6] = np.clip(rgb_x[r::6, c::6, ch].astype(np.int32) + 64, 0, 16383).astype(np.uint16)
+    xtrans_dng = _write_cfa_dng(tmp_path / "xtrans.dng", cfa_x, pattern=_XTRANS)
+    x_frame = source_frames.scan_source(str(xtrans_dng), linear=False)[0]
+
+    seen_kwargs: list[dict[str, object]] = []
+    with mock.patch.object(rawpy, "RawPy", _spy_rawpy_factory(seen_kwargs)):
+        x_luma = raw_proxy.decode_raw_luma_proxy(x_frame, 120, dtype=np.uint8)
+    assert x_luma is not None and x_luma.shape == (96, 120) and x_luma.dtype == np.uint8
+    assert len(seen_kwargs) == 1
+    assert seen_kwargs[0].get("half_size") is True
+    linear_alg = getattr(getattr(rawpy, "DemosaicAlgorithm", None), "LINEAR", None)
+    if linear_alg is not None and getattr(linear_alg, "isSupported", True):
+        assert seen_kwargs[0].get("demosaic_algorithm") == linear_alg
+
+    lin_path = tmp_path / "linear_raw.dng"
+    lin_rgb = _make_textured_rgb_u16(160, 200, seed=17) * 4
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    linear_dng.write_linear_dng(lin_path, lin_rgb, meta)
+    lin_frame = source_frames.scan_source(str(lin_path), linear=True)[0]
+
+    with mock.patch.object(rawpy, "RawPy", side_effect=AssertionError("LinearRaw proxy should skip rawpy")):
+        lin_luma = raw_proxy.decode_raw_luma_proxy(lin_frame, 100, dtype=np.uint16)
+        lin_bgr = raw_proxy.decode_raw_rgb_proxy(lin_frame, 100, dtype=np.uint16)
+
+    assert lin_luma is not None and lin_luma.shape == (80, 100) and lin_luma.dtype == np.uint16
+    assert lin_bgr is not None and lin_bgr.shape == (80, 100, 3) and lin_bgr.dtype == np.uint16
+
+
+def test_raw_proxy_unwrapping_rejects_mutated_sources_and_detects_tampering(tmp_path: Path) -> None:
+    _, frames = _write_bayer_dng_stack(tmp_path, count=1, height=128, width=160)
+    raw_src = frames[0]
+
+    passthrough = source_frames.exposure_frames([raw_src], [1.0], normalize=False)[0]
+    assert raw_proxy.unwrap_raw_proxy_source(passthrough) is raw_src
+
+    mutated = source_frames.process_frame(
+        raw_src,
+        lambda img: img,
+        shape=raw_src.shape,
+        dtype=raw_src.dtype,
+    )
+    assert raw_proxy.unwrap_raw_proxy_source(mutated) is None
+    assert raw_proxy.unwrap_raw_geometry_chain(mutated) is None
+    assert raw_proxy.decode_raw_luma_proxy(mutated, 80) is None
+
+    png_path = tmp_path / "plain.png"
+    cv2.imwrite(str(png_path), np.zeros((64, 64, 3), dtype=np.uint8))
+    png_frame = source_frames.scan_source(str(png_path))[0]
+    assert raw_proxy.is_raw_proxy_candidate(png_frame) is False
+    assert raw_proxy.decode_raw_luma_proxy(png_frame, 32) is None
+
+    warped = source_frames.process_frame(
+        raw_src,
+        PerspectiveWarp(
+            source=raw_src,
+            matrix=tuple(float(v) for v in np.eye(3, dtype=np.float64).ravel()),
+            matrix_dtype="float64",
+            dsize=(160, 128),
+        ),
+        shape=(128, 160, 3),
+        dtype=raw_src.dtype,
+    )
+    cropped = source_frames.crop_frame(warped, 8, 8, 144, 112)
+    exposed = source_frames.exposure_frames([cropped], [1.2], normalize=False)[0]
+    chain = raw_proxy.unwrap_raw_geometry_chain(exposed)
+    assert chain is not None and chain[0] is raw_src
+    rgb_p = raw_proxy.decode_raw_rgb_proxy(chain[0], 80, dtype=raw_src.dtype)
+    assert rgb_p is not None
+    warped_p = raw_proxy.apply_proxy_geometry_ops(rgb_p, chain[0].shape, chain[1])
+    assert warped_p is not None and warped_p.shape[:2] == (56, 72)
+
+    from threadpoolctl import ThreadpoolController
+
+    with ThreadpoolController().limit(limits=1):
+        with raw_proxy.rawpy_openmp_threads(2):
+            pass
+
+    with open(raw_src.path, "ab") as fh:
+        fh.write(b"corrupt")
+    with pytest.raises(OSError, match="Source changed"):
+        raw_proxy.decode_raw_luma_proxy(raw_src, 80)
+
+
+def test_openfocus_alignment_proxy_parity_and_single_demosaic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shifts = [(0.0, 0.0, 0.0), (2.4, -1.7, 0.15), (4.8, -3.4, 0.30)]
+    _, frames = _write_bayer_dng_stack(tmp_path, count=3, height=1280, width=1920, shifts=shifts)
+
+    pp_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(rawpy, "RawPy", _spy_rawpy_factory(pp_calls))
+    source_frames.SOURCE_CACHE.clear()
+    plan_proxy = estimate_alignment_plan(frames, rotation=2.0)
+    assert len(pp_calls) == 0
+
+    source_frames.SOURCE_CACHE.clear()
+    monkeypatch.setattr(raw_proxy, "decode_raw_luma_proxy", lambda *a, **k: None)
+    plan_full = estimate_alignment_plan(frames, rotation=2.0)
+    assert len(pp_calls) == len(frames)
+
+    max_corner_err = 0.0
+    for idx in range(1, len(frames)):
+        c_proxy = _transform_corners(plan_proxy.transforms[idx], 1280, 1920)
+        c_full = _transform_corners(plan_full.transforms[idx], 1280, 1920)
+        err = float(np.max(np.linalg.norm(c_proxy - c_full, axis=-1)))
+        max_corner_err = max(max_corner_err, err)
+    assert max_corner_err <= 0.15, f"Corner diff {max_corner_err:.4f} exceeded 0.15 px"
+
+    monkeypatch.undo()
+    source_frames.SOURCE_CACHE.clear()
+    pp_e2e: list[dict[str, object]] = []
+    monkeypatch.setattr(rawpy, "RawPy", _spy_rawpy_factory(pp_e2e))
+    monkeypatch.setattr(frame_resolution_cache, "RETAINED_FRAME_LIMIT_BYTES", 1)
+    with frame_resolution_cache.render_scope(frames):
+        reg = ImageRegistration(method="openfocus", defer_warps=True, max_rotation_deg=2.0)
+        aligned = reg.process(frames, thread_count=2)
+        assert len(pp_e2e) == 0
+        fused = MultiFocusFusion(
+            algorithm="openfocus_a",
+            use_gpu=False,
+            exposure_match=True,
+            base_frame="none",
+        ).fuse(aligned, thread_count=2)
+    assert fused is not None and fused.dtype in (np.uint16, np.float32)
+    full_pp = [call for call in pp_e2e if not call.get("half_size")]
+    assert len(full_pp) == len(frames), f"Expected 1 full-res postprocess per frame ({len(frames)}), got {len(full_pp)}"
+
+
+def test_ecc_and_homography_raw_proxy_and_strict_cancellation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shifts = [(0.0, 0.0, 0.0), (2.5, -1.5, 0.0), (-1.8, 2.2, 0.2)]
+    _, frames = _write_bayer_dng_stack(tmp_path, count=3, height=320, width=416, shifts=shifts)
+
+    pp_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(rawpy, "RawPy", _spy_rawpy_factory(pp_calls))
+
+    ecc = ImageRegistration(method="ecc", downscale_width=200, defer_warps=True)
+    aligned_ecc = ecc.process(frames, thread_count=2)
+    assert len(aligned_ecc) == 3
+    assert len(pp_calls) == 0
+
+    homog = ImageRegistration(method="homography", downscale_width=200, defer_warps=True)
+    aligned_homog = homog.process(frames, thread_count=2)
+    assert len(aligned_homog) == 3
+    assert len(pp_calls) == 0
+
+    cv2.setNumThreads(3)
+    seen = 0
+    orig_proxy = raw_proxy.decode_raw_luma_proxy
+
+    def cancel_on_second(frame, target_width, *, dtype=np.uint8, should_cancel=None):
+        nonlocal seen
+        seen += 1
+        return orig_proxy(frame, target_width, dtype=dtype, should_cancel=should_cancel)
+
+    monkeypatch.setattr(raw_proxy, "decode_raw_luma_proxy", cancel_on_second)
+    with pytest.raises(RegistrationCancelled):
+        ImageRegistration(method="homography", downscale_width=200, defer_warps=True).process(
+            frames,
+            thread_count=2,
+            should_cancel=lambda: seen >= 1,
+        )
+    assert cv2.getNumThreads() == 3
+
+
+def test_sensor_cleanup_defect_and_denoise_parity_and_reuse() -> None:
+    rng = np.random.default_rng(2026)
+    yy, xx = np.mgrid[0:256, 0:320]
+    smooth = (8000 + yy * 20 + xx * 15).astype(np.int32)
+    base_u16 = np.stack([smooth, smooth + 200, smooth - 200], axis=-1).astype(np.uint16)
+    stack_u16: list[np.ndarray] = []
+    for _k in range(5):
+        img = np.clip(
+            base_u16.astype(np.int32) + rng.integers(-80, 81, size=(256, 320, 3)),
+            0,
+            65535,
+        ).astype(np.uint16)
+        img[40, 50] = (65000, 65000, 65000)
+        img[120, 210] = (10, 10, 10)
+        img[180:182, 90:92] = (64000, 64000, 64000)
+        stack_u16.append(img)
+
+    class _TrackedFrame:
+        def __init__(self, arr: np.ndarray, idx: int) -> None:
+            self._arr = arr
+            self.shape = arr.shape
+            self.dtype = arr.dtype
+            self.size = arr.size
+            self.nbytes = arr.nbytes
+            self.ndim = arr.ndim
+            self.index = idx
+
+    resolve_calls = [0] * len(stack_u16)
+    wrapped = [_TrackedFrame(arr, i) for i, arr in enumerate(stack_u16)]
+
+    def fake_resolve(frame, should_cancel=None):
+        resolve_calls[frame.index] += 1
+        return frame._arr
+
+    # 1) Isolated-only stack: single pass resolve per seed/rest frame (0 re-resolves).
+    iso_only = [arr.copy() for arr in stack_u16]
+    for arr in iso_only:
+        arr[180:182, 90:92] = base_u16[180:182, 90:92]
+    wrapped_iso = [_TrackedFrame(arr, i) for i, arr in enumerate(iso_only)]
+    with mock.patch("core.source_frames.resolve_frame", side_effect=fake_resolve):
+        with mock.patch.object(sensor_cleanup, "_defect_sample_workers", return_value=4):
+            _, iso_report = sensor_cleanup.repair_persistent_defects(wrapped_iso, return_report=True)
+    assert iso_report.count > 0
+    assert all(c <= 1 for c in resolve_calls)
+
+    # 2) Isolated + 2x2 cluster stack: serial vs parallel parity and non-seed frames resolved once.
+    resolve_calls[:] = [0] * len(stack_u16)
+    with mock.patch("core.source_frames.resolve_frame", side_effect=fake_resolve):
+        with mock.patch.object(sensor_cleanup, "_defect_sample_workers", return_value=1):
+            _, serial_report = sensor_cleanup.repair_persistent_defects(wrapped, return_report=True)
+        calls_after_serial = list(resolve_calls)
+        resolve_calls[:] = [0] * len(stack_u16)
+        with mock.patch.object(sensor_cleanup, "_defect_sample_workers", return_value=4):
+            _, parallel_report = sensor_cleanup.repair_persistent_defects(wrapped, return_report=True)
+
+    assert serial_report.count == parallel_report.count and serial_report.count > 0
+    assert serial_report.site_indices == parallel_report.site_indices
+    assert all(c <= 1 for c in calls_after_serial[2:])
+    assert all(c <= 1 for c in resolve_calls[2:])
+
+    sites = np.frombuffer(serial_report.site_indices, dtype=np.int64)
+    coords = {(int(s // 320), int(s % 320)) for s in sites}
+    assert (40, 50) in coords
+    assert (120, 210) in coords
+    assert (180, 90) in coords
+
+    for dtype in (np.uint8, np.uint16):
+        max_v = 255 if dtype == np.uint8 else 65535
+        sample = rng.integers(0, max_v, size=(320, 128, 3), dtype=dtype)
+        sample[32, 48] = (max_v, max_v, max_v)
+        f32 = sample.astype(np.float32)
+        blur = cv2.GaussianBlur(f32, (3, 3), 0)
+        thr = 4 if dtype == np.uint8 else 1028
+        ref = np.rint(np.where(np.abs(f32 - blur) <= thr, (f32 + blur) * np.float32(0.5), f32)).astype(dtype)
+
+        admitted: list[int] = []
+        with mock.patch("core.resource_policy.require_memory", side_effect=lambda b, **kw: admitted.append(int(b))):
+            out_nomask = sensor_cleanup.cleanup_sensor_image(sample, None, sensor_denoise=True)
+        expected_max = sample.nbytes + sensor_cleanup._cleanup_temporary_bytes(sample, True)
+        assert max(admitted) == expected_max
+        np.testing.assert_array_equal(out_nomask, ref)
+
+        mask = np.zeros((320, 128), dtype=bool)
+        mask[255, 16] = True  # boundary row across 256-row band split
+        mask[256, 32] = True
+        plan = sensor_cleanup.SensorDefectMask(128, 320, float(2.0 / (320 * 128)), mask)
+        inpainted = sensor_cleanup.cleanup_sensor_image(sample, plan, sensor_denoise=False)
+        inpainted_f = inpainted.astype(np.float32)
+        blur_m = cv2.GaussianBlur(inpainted_f, (3, 3), 0)
+        ref_masked = np.rint(
+            np.where(np.abs(inpainted_f - blur_m) <= thr, (inpainted_f + blur_m) * np.float32(0.5), inpainted_f)
+        ).astype(dtype)
+        out_masked = sensor_cleanup.cleanup_sensor_image(sample, plan, sensor_denoise=True)
+        np.testing.assert_array_equal(out_masked, ref_masked)
+
+
+def test_parallel_proxy_exposure_gains_and_reuse_only_fusion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gains = [1.0, 1.35, 0.78, 1.15]
+    _, frames = _write_bayer_dng_stack(
+        tmp_path, count=4, height=320, width=448, exposure_gains=gains,
+    )
+
+    fusion = MultiFocusFusion(algorithm="dct", exposure_match=True, base_frame="first", use_gpu=False)
+
+    orig_resolve = source_frames.resolve_frame
+    resolve_calls = 0
+
+    def tracked_resolve(frame, **kwargs):
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return orig_resolve(frame, **kwargs)
+
+    monkeypatch.setattr(source_frames, "resolve_frame", tracked_resolve)
+    proxy_gains = fusion._exposure_gains_for_source(frames, thread_count=4)
+    assert resolve_calls == 0
+
+    monkeypatch.setattr(raw_proxy, "decode_raw_rgb_proxy", lambda *a, **k: None)
+    ref_gains = fusion._exposure_gains_for_source(frames, thread_count=4)
+    assert resolve_calls == len(frames)
+    np.testing.assert_allclose(proxy_gains, ref_gains, rtol=0.05)
+
+    monkeypatch.undo()
+    with frame_resolution_cache.render_scope(frames) as scope:
+        assert scope is not None
+        for alg in ("openfocus_a", "openfocus_c"):
+            res = MultiFocusFusion(
+                algorithm=alg,
+                use_gpu=False,
+                exposure_match=True,
+                base_frame="first",
+            ).fuse(frames, thread_count=2)
+            assert res is not None and res.shape == frames[0].shape
+        assert scope._cache is None or len(scope._cache._entries) == 0
+
+
+def test_openfocus_b_half_proxy_depth_skips_snapshot_and_pp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, frames = _write_bayer_dng_stack(tmp_path, count=3, height=320, width=416)
+    pp_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(rawpy, "RawPy", _spy_rawpy_factory(pp_calls))
+    snap_stages: list[str] = []
+    orig_snap = source_frames.materialize_for_repeated_access
+
+    def tracked_snap(*args, **kwargs):
+        snap_stages.append("snapshot")
+        return orig_snap(*args, **kwargs)
+
+    monkeypatch.setattr(source_frames, "materialize_for_repeated_access", tracked_snap)
+
+    with frame_resolution_cache.render_scope(frames) as scope:
+        fused = MultiFocusFusion(
+            algorithm="openfocus_b",
+            use_gpu=False,
+            exposure_match=True,
+            tile_enabled=False,
+            base_frame="none",
+        ).fuse(frames, smoothing=3, thread_count=2)
+        assert fused.shape == frames[0].shape
+        assert snap_stages == []
+        full_pp = [call for call in pp_calls if not call.get("half_size")]
+        assert len(full_pp) <= len(frames)
+        assert scope._cache is None or len(scope._cache._entries) == 0
+
+    # raw_decode_openmp_scope must cleanly enter and exit without raising
+    with raw_proxy.raw_decode_openmp_scope(active_workers=2):
+        assert len(frames) == 3
+
+
+def test_gff_skips_zero_win_resolve_and_dct_gfg_u16_parity() -> None:
+    rng = np.random.default_rng(99)
+    arr0 = rng.integers(500, 60000, size=(64, 80, 3), dtype=np.uint16)
+    arr1 = rng.integers(500, 60000, size=(64, 80, 3), dtype=np.uint16)
+    flat = np.full((64, 80, 3), 20000, dtype=np.uint16)
+
+    class _CountingFrame:
+        def __init__(self, arr: np.ndarray, idx: int) -> None:
+            self._arr = arr
+            self.shape = arr.shape
+            self.dtype = arr.dtype
+            self.size = arr.size
+            self.nbytes = arr.nbytes
+            self.ndim = arr.ndim
+            self.idx = idx
+            self.resolves = 0
+
+    f0 = _CountingFrame(arr0, 0)
+    f1 = _CountingFrame(flat, 1)
+
+    def resolve_stub(frame, should_cancel=None):
+        if isinstance(frame, _CountingFrame):
+            frame.resolves += 1
+            return frame._arr
+        return frame
+
+    with mock.patch("core.source_frames.resolve_frame", side_effect=resolve_stub):
+        out_gff = gff.gff_impl([f0, f1], None, kernel_size=5, thread_count=1)
+
+    assert out_gff.shape == arr0.shape
+    assert f1.resolves == 1
+
+    dct_u16 = dct.dct_focus_stack_fusion([arr0, arr1], block_size=8, kernel_size=5, use_gpu=False, thread_count=1)
+    assert dct_u16.shape == arr0.shape
+    assert np.array_equal(
+        dct_u16,
+        dct.dct_focus_stack_fusion([arr0, arr1], block_size=8, kernel_size=5, use_gpu=False, thread_count=2),
+    )
+
+    out_gfg_u16 = gfg_fgf.gfgfgf_impl([arr0, arr1], kernel_size=7, thread_count=1)
+    arr0_f = arr0.astype(np.float32) * np.float32(255.0 / 65535.0)
+    arr1_f = arr1.astype(np.float32) * np.float32(255.0 / 65535.0)
+    out_gfg_f32 = gfg_fgf.gfgfgf_impl([arr0_f, arr1_f], kernel_size=7, thread_count=1)
+    diff = np.abs(out_gfg_u16.astype(np.float32) - out_gfg_f32)
+    assert float(np.max(diff)) <= 0.5
