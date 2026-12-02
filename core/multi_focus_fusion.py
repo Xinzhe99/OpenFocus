@@ -1020,7 +1020,8 @@ class MultiFocusFusion:
             and needs_tiles and streaming_sources and (tile_raw_exposure or not native_neural_tiles))
         before_snapshot = input_source
         large_native_stack = native_codes and sum(frame.nbytes for frame in input_source) > _PREPARED_CACHE_BYTES
-        if not reuse_preparation and (streaming_sources or native_neural_tiles):
+        if not reuse_preparation and (native_neural_tiles or large_native_stack
+                                      or (streaming_sources and not native_codes)):
             from core.source_frames import map_native_rgb_tiffs
             with _profile().stage('prepare_tile_sources'):
                 input_source = map_native_rgb_tiffs(input_source, should_cancel)

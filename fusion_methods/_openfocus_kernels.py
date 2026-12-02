@@ -1429,6 +1429,7 @@ def merge_rows(accumulator, image, depth, index, step, start, stop,
                              _as_ndarray(depth), int(index), int(step),
                              int(start), int(stop), int(scale), bool(first), bool(reverse))
         return
+    _ensure_numba()
     _nb_merge_rows(accumulator, image, depth, index, step, start, stop,
                    scale, first, reverse)
 
@@ -1468,3 +1469,17 @@ def output_u16_to_u8_rows(code, output, start, stop, e37=False):
                                         int(start), int(stop), bool(e37))
         return
     _nb_output_u16_to_u8_rows(code, output, start, stop, e37)
+
+
+# External Numba callers (e.g. _openfocus_depth_rows) import _nb_merge_rows into
+# their own module globals, so resolve it via __getattr__ to return a compiled dispatcher.
+_EXPORTED_LAZY_FUNCS = {"_nb_merge_rows"}
+for _lazy_name in _EXPORTED_LAZY_FUNCS:
+    globals().pop(_lazy_name, None)
+
+
+def __getattr__(name):
+    if name in _EXPORTED_LAZY_FUNCS:
+        _ensure_numba()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

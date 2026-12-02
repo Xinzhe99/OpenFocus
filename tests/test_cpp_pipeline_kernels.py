@@ -348,3 +348,16 @@ def test_import_openfocus_kernels_defers_numba_and_depth_kernel():
         capture_output=True, text=True, encoding='utf-8', timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_openfocus_depth_rows_merge_active_works_without_native(monkeypatch):
+    from core import _native as native_mod
+    monkeypatch.setattr(native_mod, 'load_native', lambda: None)
+    from fusion_methods._openfocus_depth_rows import merge_active_rows
+
+    acc = np.zeros((4, 8, 3), dtype=np.uint16)
+    img = np.full((4, 8, 3), 120, dtype=np.uint8)
+    depth = np.zeros((4, 8), dtype=np.uint16)
+    active = np.array([1], dtype=np.uint8)
+    merge_active_rows(acc, img, depth, 0, 1, 1, active, 8)
+    assert int(acc[0, 0, 0]) == 120
