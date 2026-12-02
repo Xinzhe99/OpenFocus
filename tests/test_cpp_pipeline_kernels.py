@@ -328,3 +328,36 @@ def test_default_fusion_triggers_zero_numba_jit_when_native_loaded():
         'table_rows': 0,
         'image_kernels_loaded': False,
     }
+
+
+def test_import_openfocus_kernels_defers_numba_and_depth_kernel():
+    from core._native import load_native
+
+    if load_native() is None:
+        pytest.skip("C++17 _openfocus_native module not compiled")
+    code = textwrap.dedent('''
+        import sys
+        from fusion_methods import _openfocus_kernels
+        assert _openfocus_kernels._nb_table_rows.signatures == ()
+        assert 'numba' not in sys.modules
+        assert 'fusion_methods._depth_kernel' not in sys.modules
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, encoding='utf-8', timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_openfocus_depth_rows_merge_active_works_without_native(monkeypatch):
+    from core import _native as native_mod
+    monkeypatch.setattr(native_mod, 'load_native', lambda: None)
+    from fusion_methods._openfocus_depth_rows import merge_active_rows
+
+    acc = np.zeros((4, 8, 3), dtype=np.uint16)
+    img = np.full((4, 8, 3), 120, dtype=np.uint8)
+    depth = np.zeros((4, 8), dtype=np.uint16)
+    active = np.array([1], dtype=np.uint8)
+    merge_active_rows(acc, img, depth, 0, 1, 1, active, 8)
+    assert int(acc[0, 0, 0]) == 120

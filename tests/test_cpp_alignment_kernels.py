@@ -414,3 +414,60 @@ assert len(compiles) == 0, f"Unexpected Numba compilations: {compiles}"
         check=False,
     )
     assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+
+
+def test_import_alignment_kernels_defers_numba_when_native_loaded():
+    from core._native import load_native
+
+    if load_native() is None:
+        pytest.skip("C++17 _openfocus_native module not compiled")
+    code = """
+import sys
+import core._alignment_kernels as ak
+assert ak.available() is True
+assert 'numba' not in sys.modules, 'numba should stay deferred until fallback'
+"""
+    worktree = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+
+
+def test_alignment_kernels_available_false_and_numpy_fallback_on_llvmlite_oserror():
+    code = """
+import builtins
+import numpy as np
+from core import _native
+_native.load_native = lambda: None
+
+orig_import = builtins.__import__
+def fail_numba(name, globals=None, locals=None, fromlist=(), level=0):
+    if (name == 'llvmlite.binding' or name.startswith('llvmlite.binding.')
+            or (name == 'llvmlite' and 'binding' in (fromlist or ()))):
+        raise OSError('broken llvmlite.binding')
+    return orig_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = fail_numba
+import core._alignment_kernels as ak
+assert ak.available() is False
+from core.registration import ImageRegistration
+rng = np.random.default_rng(17)
+f0 = rng.integers(0, 256, (64, 80, 3), dtype=np.uint8)
+f1 = np.roll(f0, shift=(2, -1), axis=(0, 1))
+out = ImageRegistration('openfocus', defer_warps=True).process([f0, f1], thread_count=1)
+assert len(out) == 2
+"""
+    worktree = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"

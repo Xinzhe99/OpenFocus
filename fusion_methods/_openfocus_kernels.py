@@ -4,8 +4,60 @@ The caller owns allocation and checks cancellation between bounded row calls.
 Use the existing admitted compiler import; frozen installs need no disk cache.
 """
 
+import threading
+
 import numpy as np
-from fusion_methods._depth_kernel import njit
+
+_NUMBA_LOCK = threading.Lock()
+_NUMBA_READY = False
+_LAZY_NUMBA_TARGETS = []
+
+
+class _LazyNjit:
+    """Defer _depth_kernel/numba import until a fallback kernel executes."""
+
+    __slots__ = ("_fn", "_kwargs")
+
+    def __init__(self, fn, kwargs):
+        self._fn = fn
+        self._kwargs = kwargs
+
+    @property
+    def signatures(self):
+        compiled = globals().get(self._fn.__name__)
+        return () if compiled is self else compiled.signatures
+
+    def __call__(self, *args, **kwargs):
+        _ensure_numba()
+        return globals()[self._fn.__name__](*args, **kwargs)
+
+
+def _ensure_numba():
+    global _NUMBA_READY
+    if _NUMBA_READY:
+        return
+    with _NUMBA_LOCK:
+        if _NUMBA_READY:
+            return
+        from fusion_methods._depth_kernel import njit as _depth_njit
+        mod_globals = globals()
+        for name, kw, fn in _LAZY_NUMBA_TARGETS:
+            mod_globals[name] = _depth_njit(**kw)(fn)
+        _NUMBA_READY = True
+
+
+def njit(*args, **kwargs):
+    """Register a Numba kernel without importing numba at module load time."""
+    if args and callable(args[0]) and len(args) == 1 and not kwargs:
+        fn = args[0]
+        _LAZY_NUMBA_TARGETS.append((fn.__name__, {}, fn))
+        return _LazyNjit(fn, {})
+
+    def _decorator(fn):
+        _LAZY_NUMBA_TARGETS.append((fn.__name__, kwargs, fn))
+        return _LazyNjit(fn, kwargs)
+
+    return _decorator
 
 
 A_MAX_RESPONSE = 65535 * 16
@@ -1377,6 +1429,7 @@ def merge_rows(accumulator, image, depth, index, step, start, stop,
                              _as_ndarray(depth), int(index), int(step),
                              int(start), int(stop), int(scale), bool(first), bool(reverse))
         return
+    _ensure_numba()
     _nb_merge_rows(accumulator, image, depth, index, step, start, stop,
                    scale, first, reverse)
 
@@ -1416,3 +1469,17 @@ def output_u16_to_u8_rows(code, output, start, stop, e37=False):
                                         int(start), int(stop), bool(e37))
         return
     _nb_output_u16_to_u8_rows(code, output, start, stop, e37)
+
+
+# External Numba callers (e.g. _openfocus_depth_rows) import _nb_merge_rows into
+# their own module globals, so resolve it via __getattr__ to return a compiled dispatcher.
+_EXPORTED_LAZY_FUNCS = {"_nb_merge_rows"}
+for _lazy_name in _EXPORTED_LAZY_FUNCS:
+    globals().pop(_lazy_name, None)
+
+
+def __getattr__(name):
+    if name in _EXPORTED_LAZY_FUNCS:
+        _ensure_numba()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
