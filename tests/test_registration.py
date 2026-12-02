@@ -615,67 +615,99 @@ def test_homography_clamps_opencv_threads_and_keeps_fallback_chain(monkeypatch):
     assert cv2.getNumThreads() == previous
 
 
-def test_homography_strict_failure_and_cancel_short_circuit_lookahead(monkeypatch):
+def test_homography_strict_failure_and_cancel_drain_chunks_before_exit(monkeypatch):
     import threading
     import time
     import core.registration as registration
+    from utils.memory import scoped_opencv_threads
 
     frames = [np.full((48, 64, 3), i * 10, dtype=np.uint8) for i in range(4)]
-    keypoints = tuple(cv2.KeyPoint(float(x), float(y), 1.0)
-                      for y in (10, 25) for x in (10, 25, 40))
-    descriptors = [np.full((len(keypoints), 8), float(i + 1), dtype=np.float32) for i in range(4)]
+    n_kps = 4096
+    keypoints = tuple(cv2.KeyPoint(float((i % 48) + 8), float(((i // 48) % 32) + 8), 1.0)
+                      for i in range(n_kps))
+    descriptors = [np.full((n_kps, 8), float(i + 1), dtype=np.float32) for i in range(4)]
 
     class Sift:
         def detectAndCompute(self, image, mask):
             idx = int(round(float(image[0, 0]) / 10.0))
             return keypoints, descriptors[idx]
 
-    release_heavy = threading.Event()
-    heavy_entered = threading.Event()
-    cancelled = False
+    lock = threading.Lock()
+    active_matchers = 0
+    seen_pairs = []
+    cancel_flag = False
+    chunk_delay_s = 0.02
 
     class Matcher:
         def knnMatch(self, query, train, k):
-            idx = int(round(float(query[0, 0]))) - 1
-            if idx == 1 and not cancelled:
-                # Reject pair (1, 0) immediately while later pairs stay blocked.
+            nonlocal active_matchers
+            q_id = int(round(float(query[0, 0]))) - 1
+            t_id = int(round(float(train[0, 0]))) - 1
+            with lock:
+                active_matchers += 1
+                seen_pairs.append((q_id, t_id))
+            try:
+                time.sleep(chunk_delay_s)
                 return []
-            heavy_entered.set()
-            release_heavy.wait(timeout=3.0)
-            return []
+            finally:
+                with lock:
+                    active_matchers -= 1
 
     monkeypatch.setattr(cv2, 'SIFT_create', Sift)
     monkeypatch.setattr(cv2, 'BFMatcher', lambda *_: Matcher())
 
-    try:
-        t0 = time.perf_counter()
-        with pytest.raises(registration.RejectedAlignmentFrame):
-            registration._align_homography_impl(
-                frames, failure_policy='fail', thread_count=4, defer_warps=True)
-        assert time.perf_counter() - t0 < 0.75
-    finally:
-        release_heavy.set()
+    # (a) Strict failure on pair (1, 0) never starts pairs (2, 1) or (3, 2), and
+    # drains all started chunks before exiting.
+    with pytest.raises(registration.RejectedAlignmentFrame):
+        registration._align_homography_impl(
+            frames, failure_policy='fail', thread_count=4, defer_warps=True)
+    assert active_matchers == 0
+    assert all(pair == (1, 0) for pair in seen_pairs)
+    with scoped_opencv_threads(2):
+        pass
 
-    release_heavy.clear()
-    heavy_entered.clear()
-    cancelled = True
+    # (b) 4-frame cancellation drains within <150 ms with 0 active background chunks.
+    seen_pairs.clear()
+    chunk_delay_s = 0.03
+    cancel_calls = 0
 
-    def cancel_once_heavy():
-        return heavy_entered.is_set()
+    def cancel_after_first_chunk():
+        nonlocal cancel_calls
+        cancel_calls += 1
+        return len(seen_pairs) >= 1 and cancel_calls >= 2
 
-    try:
-        t0 = time.perf_counter()
-        with pytest.raises(registration.RegistrationCancelled):
-            registration._align_homography_impl(
-                frames, failure_policy='continue', thread_count=4,
-                defer_warps=True, should_cancel=cancel_once_heavy)
-        assert time.perf_counter() - t0 < 0.75
-    finally:
-        release_heavy.set()
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames, failure_policy='continue', thread_count=4,
+            defer_warps=True, should_cancel=cancel_after_first_chunk)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.15
+    assert active_matchers == 0
+
+    # (c) 2-frame matching & non-strict last_des fallback cancel cleanly <150 ms.
+    seen_pairs.clear()
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames[:2], failure_policy='continue', thread_count=1,
+            defer_warps=True, should_cancel=lambda: len(seen_pairs) >= 1)
+    assert time.perf_counter() - t0 < 0.15
+    assert active_matchers == 0
+
+    seen_pairs.clear()
+    t0 = time.perf_counter()
+    with pytest.raises(registration.RegistrationCancelled):
+        registration._align_homography_impl(
+            frames[:3], failure_policy='continue', thread_count=4,
+            defer_warps=True, should_cancel=lambda: (2, 0) in seen_pairs)
+    assert time.perf_counter() - t0 < 0.15
+    assert active_matchers == 0
 
 
 def test_homography_blue_only_float32_domain_and_float16(monkeypatch):
     import core.registration as registration
+    from core.source_frames import resolve_frame
 
     blue = np.zeros((80, 100, 3), dtype=np.float32)
     blue[:, :, 0] = 3.0
@@ -692,12 +724,23 @@ def test_homography_blue_only_float32_domain_and_float16(monkeypatch):
     # 0.114 * 3.0 = 0.342 in 0..255 domain rounds to 0, never 87 from 0..1 scaling.
     assert seen_max == [0, 0]
 
-    frames, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
-    f16_frames = [frame.astype(np.float16) for frame in frames]
-    aligned = ImageRegistration('homography', defer_warps=True,
-                                parameters={'failure_policy': 'fail'}).process(
-        f16_frames, thread_count=1)
-    assert len(aligned) == 2
+    monkeypatch.undo()
+    # Large (> downscale_width) float16 registration + reading deferred float16 warps.
+    large, _ = _shifted_stack(dx=6, dy=3, size=(918, 1800))
+    large_f16 = [frame.astype(np.float16) for frame in large]
+    eager = ImageRegistration('homography', defer_warps=False,
+                              parameters={'failure_policy': 'fail'}).process(
+        large_f16, thread_count=2)
+    assert len(eager) == 2 and all(out.dtype == np.float16 for out in eager)
+
+    small, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
+    small_f16 = [frame.astype(np.float16) for frame in small]
+    deferred = ImageRegistration('homography', defer_warps=True,
+                                 parameters={'failure_policy': 'fail'}).process(
+        small_f16, thread_count=1)
+    assert len(deferred) == 2
+    warped_pixels = [resolve_frame(frame) for frame in deferred]
+    assert all(px.dtype == np.float16 and px.shape == warped_pixels[0].shape for px in warped_pixels)
 
 
 def test_homography_sift_thread_clamp_blocks_concurrent_scoped_opencv_threads(monkeypatch):
