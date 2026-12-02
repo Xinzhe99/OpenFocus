@@ -1078,13 +1078,12 @@ class RetouchDocument:
         from constants import FRAME_RAM_BUDGET_BYTES
         self._source_cache[index] = pixels
         self._source_cache.move_to_end(index)
-        while len(self._source_cache) > 1 and (
-                len(self._source_cache) > 2 or
-                sum(frame.nbytes for frame in self._source_cache.values()) > FRAME_RAM_BUDGET_BYTES):
+        while (len(self._source_cache) > 1
+               and sum(frame.nbytes for frame in self._source_cache.values()) > FRAME_RAM_BUDGET_BYTES):
             self._source_cache.popitem(last=False)
 
     def source_pixels(self, index: int):
-        """Resolve the selected captured frame, keeping at most two lazy frames."""
+        """Resolve the selected captured frame, retaining recent frames within budget."""
         from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
         image = self.frames[index].image
         if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
@@ -1735,9 +1734,12 @@ class RetouchDocument:
         return mask
 
     def _remember_mask(self, index, mask):
+        from constants import FRAME_RAM_BUDGET_BYTES
         self._mask_cache[index] = mask
         self._mask_cache.move_to_end(index)
-        while len(self._mask_cache) > 2:
+        mask_budget = max(1, FRAME_RAM_BUDGET_BYTES // 3)
+        while (len(self._mask_cache) > 1
+               and sum(m.nbytes for m in self._mask_cache.values() if m is not None) > mask_budget):
             self._mask_cache.popitem(last=False)
 
     def source_valid_at(self, x: float, y: float) -> bool:

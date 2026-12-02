@@ -1080,6 +1080,7 @@ class _LivePreviewWorker(QThread):
                 tuple(substack_range) if substack_range is not None else None,
                 bool(draft),
             )
+            self._cancel_render.set()
             self._cond.notify_all()
 
     def request_source(self, generation: int, index: int, frame: Any, edge: int) -> None:
@@ -1240,19 +1241,29 @@ class _LivePreviewWorker(QThread):
     ) -> None:
         with self._session_lock:
             session = self._session
-        if session is None or self._stop_flag or self._cancel_prepare.is_set():
+        if (
+            session is None
+            or self._stop_flag
+            or self._cancel_prepare.is_set()
+            or self._cancel_render.is_set()
+        ):
             return
         try:
             t0 = time.perf_counter()
+            cancel_fn = (
+                lambda: self._stop_flag
+                or self._cancel_prepare.is_set()
+                or self._cancel_render.is_set()
+            )
             result = _session_render(
                 session,
                 method=method,
                 params=params,
                 substack_range=substack_range,
                 draft=draft,
-                should_cancel=lambda: self._stop_flag or self._cancel_prepare.is_set(),
+                should_cancel=cancel_fn,
             )
-            if self._stop_flag or self._cancel_prepare.is_set() or result is None:
+            if cancel_fn() or result is None:
                 return
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             bgr, hist, res_ms, is_draft = _unpack_render_result(result, elapsed_ms, fallback_draft=draft)
@@ -1261,7 +1272,11 @@ class _LivePreviewWorker(QThread):
             h, w = bgr.shape[:2]
             self.frameReady.emit(request_id, bgr, hist, res_ms, w, h, method, is_draft)
         except Exception as exc:
-            if not self._stop_flag and not self._cancel_prepare.is_set():
+            if (
+                not self._stop_flag
+                and not self._cancel_prepare.is_set()
+                and not self._cancel_render.is_set()
+            ):
                 msg = str(exc)
                 if "cancel" not in msg.lower():
                     self.failed.emit(msg)
@@ -1466,6 +1481,12 @@ class LivePreviewDialog(QDialog):
         self._refine_timer.setSingleShot(True)
         self._refine_timer.setInterval(140)
         self._refine_timer.timeout.connect(self._on_refine_timeout)
+
+        # Short debounce coalesces non-drag ticks (track click, wheel, spinbox, panel edits).
+        self._param_debounce_timer = QTimer(self)
+        self._param_debounce_timer.setSingleShot(True)
+        self._param_debounce_timer.setInterval(40)
+        self._param_debounce_timer.timeout.connect(self._on_param_debounce_timeout)
 
         self.setObjectName("livePreviewDialog")
         self.setWindowTitle(trans.t("live_preview_title"))
@@ -2084,6 +2105,8 @@ class LivePreviewDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _start_prepare(self, size_key: str) -> None:
+        self._param_debounce_timer.stop()
+        self._refine_timer.stop()
         self._preview_size = size_key
         self._session_ready = False
         self._prepare_gen += 1
@@ -2113,11 +2136,13 @@ class LivePreviewDialog(QDialog):
 
     def _on_slider_drag_started(self) -> None:
         self._is_dragging = True
+        self._param_debounce_timer.stop()
         self._refine_timer.stop()
 
     def _on_slider_drag_finished(self) -> None:
         was_dragging = self._is_dragging
         self._is_dragging = False
+        self._param_debounce_timer.stop()
         self._refine_timer.stop()
         if was_dragging and self._session_ready and not self._closing:
             # Immediately refine to crisp 100% proxy resolution on mouse release.
@@ -2125,6 +2150,10 @@ class LivePreviewDialog(QDialog):
 
     def _on_refine_timeout(self) -> None:
         if self._session_ready and not self._closing:
+            self._submit_render(draft=False)
+
+    def _on_param_debounce_timeout(self) -> None:
+        if self._session_ready and not self._closing and not self._is_dragging:
             self._submit_render(draft=False)
 
     def _on_prepare_progress(self, done: int, total: int, stage: str) -> None:
@@ -2208,6 +2237,7 @@ class LivePreviewDialog(QDialog):
         self._method = str(method_id)
         self._sync_controls_to_state()
         self._view_mode = "fused"
+        self._param_debounce_timer.stop()
         self._refine_timer.stop()
         self._update_stack_browser_ui()
         self._update_perf_badge()
@@ -2228,11 +2258,12 @@ class LivePreviewDialog(QDialog):
             self._view_mode = "fused"
             self._update_stack_browser_ui()
         if self._is_dragging:
+            self._param_debounce_timer.stop()
             self._submit_render(draft=True)
             self._refine_timer.start()
         else:
             self._refine_timer.stop()
-            self._submit_render(draft=False)
+            self._param_debounce_timer.start()
 
     def _on_generic_params_changed(self, values: dict[str, Any]) -> None:
         if self._method_params.get(self._method) == values:
@@ -2242,7 +2273,7 @@ class LivePreviewDialog(QDialog):
             self._view_mode = "fused"
             self._update_stack_browser_ui()
         self._refine_timer.stop()
-        self._submit_render(draft=False)
+        self._param_debounce_timer.start()
 
     def _unaligned_source_frame(self, index: int) -> Optional[np.ndarray]:
         """Request one unaligned proxy without blocking source browsing."""
@@ -2373,11 +2404,12 @@ class LivePreviewDialog(QDialog):
             self._view_mode = "fused"
             self._update_stack_browser_ui()
         if self._is_dragging:
+            self._param_debounce_timer.stop()
             self._submit_render(draft=True)
             self._refine_timer.start()
         else:
             self._refine_timer.stop()
-            self._submit_render(draft=False)
+            self._param_debounce_timer.start()
 
     def _reset_substack_range(self) -> None:
         full = (0, max(0, self._frame_count - 1))
@@ -2385,6 +2417,8 @@ class LivePreviewDialog(QDialog):
             self._substack_range = full
             self._substack_modified = True
             self._update_substack_ui()
+            self._param_debounce_timer.stop()
+            self._refine_timer.stop()
             self._submit_render(draft=False)
 
     # ------------------------------------------------------------------
@@ -2544,6 +2578,8 @@ class LivePreviewDialog(QDialog):
         self._closing = True
         if hasattr(self, "_refine_timer"):
             self._refine_timer.stop()
+        if hasattr(self, "_param_debounce_timer"):
+            self._param_debounce_timer.stop()
         worker = getattr(self, "_worker", None)
         if worker is not None and not sip.isdeleted(worker):
             stopped = worker.stop_and_close(timeout_ms=0)

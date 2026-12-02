@@ -1805,3 +1805,75 @@ def test_visual_worker_bounds_memory_for_102mp_3d_preview(monkeypatch):
     assert res['extent'] == (H - 1, W - 1)
     assert max(res['surface'].shape) == 600
     assert res['surface_texture'].shape[:2] == res['surface'].shape
+
+
+def test_visual_worker_2d_map_downsamples_before_smoothing_and_caches(monkeypatch):
+    import dialogs.depthmap as dm
+    import core.depth_map as depth_map
+    import core.resource_policy as rp
+
+    H, W = 8736, 11648
+    col = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]
+    huge_index = np.broadcast_to(col, (H, W))
+    recorded_mem = []
+    smooth_shapes = []
+    orig_smooth = depth_map.smooth_index_map
+    monkeypatch.setattr(rp, "require_memory", lambda bytes_needed, **_kw: recorded_mem.append(int(bytes_needed)))
+    monkeypatch.setattr(
+        depth_map,
+        "smooth_index_map",
+        lambda idx, strength=0: (smooth_shapes.append((idx.shape, strength)), orig_smooth(idx, strength))[1],
+    )
+
+    snapshot = {
+        'index': huge_index,
+        'mask': None,
+        'map_key': 'test-2d-102mp',
+        'map_only': True,
+        'texture_color': True,
+        'texture': None,
+        'texture_metadata': None,
+        'texture_identity': 'color',
+        'overlay_identity': None,
+        'color': {
+            'smooth': 2,
+            'colormap': 'turbo',
+            'stops': None,
+            'invert': False,
+            'gamma': 1.0,
+            'overlay': None,
+            'overlay_metadata': None,
+            'opacity': 0.3,
+        },
+        'physical': False,
+        'z_enabled': False,
+        'indices': (0, 1),
+        'z0': 0.0,
+        'step': 1.0,
+        'direction': 1,
+        'pixel_size': None,
+        'mesh_size': 600,
+        'relief': 0.15,
+        'preview_dpr': 1.0,
+        'preview_size': (800, 600),
+    }
+
+    results = []
+    w1 = dm.DepthVisualWorker(snapshot, {'keep_3d': 'marker'})
+    w1.ok.connect(results.append)
+    w1.run()
+    assert len(results) == 1
+    assert recorded_mem and recorded_mem[0] < 100 * 1024 * 1024
+    assert len(smooth_shapes) == 1 and smooth_shapes[0] == ((600, 800), 2)
+    cache = results[0]['cache']
+    assert cache.get('keep_3d') == 'marker'
+    assert 'map_smooth' in cache
+
+    # Changing colormap/invert reuses cached smoothed preview without re-smoothing.
+    snap2 = dict(snapshot, color=dict(snapshot['color'], invert=True))
+    results2 = []
+    w2 = dm.DepthVisualWorker(snap2, cache)
+    w2.ok.connect(results2.append)
+    w2.run()
+    assert len(results2) == 1
+    assert len(smooth_shapes) == 1

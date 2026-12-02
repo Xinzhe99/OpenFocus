@@ -1185,3 +1185,56 @@ def test_dialog_renders_choice_and_unbounded_specs_via_generic_panel(qapp, tmp_p
             _wait_until(qapp, lambda: not dlg.isVisible())
         finally:
             _destroy_main_window(qapp, window)
+
+
+def test_live_preview_worker_cancels_inflight_render_on_newer_request(qapp):
+    from dialogs.live_preview import _LivePreviewWorker
+
+    started = threading.Event()
+    saw_cancel = threading.Event()
+    release = threading.Event()
+    rendered = []
+
+    class CancellableSession:
+        proxy_size = (64, 48)
+
+        def prepare(self, **_kw):
+            pass
+
+        def render(self, req, cancel_check=None):
+            if req.radius == 5:
+                started.set()
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if cancel_check and cancel_check():
+                        saw_cancel.set()
+                        return None
+                    time.sleep(0.005)
+                release.set()
+            rendered.append((req.radius, bool(req.draft)))
+            return SimpleNamespace(
+                image=np.zeros((48, 64, 3), dtype=np.uint8),
+                depth_histogram=np.ones(2, dtype=np.float32) / 2,
+                elapsed_ms=1.0,
+                is_draft=bool(req.draft),
+            )
+
+        def close(self):
+            pass
+
+    worker = _LivePreviewWorker(lambda _sz: CancellableSession())
+    frames = []
+    worker.frameReady.connect(lambda *args: frames.append(args[0]))
+    worker.start()
+    try:
+        worker.request_prepare(1, "medium")
+        assert _wait_until(qapp, lambda: worker._session is not None)
+        worker.request_render(1, "openfocus_b", {"radius": 5, "smoothing": 4.0, "feather": 3}, draft=True)
+        assert started.wait(3.0)
+        worker.request_render(2, "openfocus_b", {"radius": 18, "smoothing": 4.0, "feather": 3}, draft=True)
+        assert saw_cancel.wait(3.0), "In-flight render should see cancel_check() == True"
+        assert _wait_until(qapp, lambda: 2 in frames)
+        assert 1 not in frames
+        assert (18, True) in rendered
+    finally:
+        worker.stop_and_close()

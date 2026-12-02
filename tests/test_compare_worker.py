@@ -571,3 +571,30 @@ def test_compare_keeps_native_whole_under_shared_tile_settings(method):
                            {'tile_enabled': True, 'tile_threshold': 8}, None, False)
     constructor, _ = worker._settings(method)
     assert constructor['tile_enabled'] is (method == 'guided_filter')
+
+
+def test_compare_roi_crops_before_materializing_non_streaming(monkeypatch):
+    from dataclasses import replace
+    from core import compare_worker
+
+    frames = _stack(281, 703)
+    materialized_shapes = []
+    orig_materialize = compare_worker.materialize_frames
+    orig_get_fusion = compare_worker.get_fusion
+
+    def spy_materialize(seq, *args, **kwargs):
+        materialized_shapes.append([f.shape for f in seq])
+        return orig_materialize(seq, *args, **kwargs)
+
+    monkeypatch.setattr(
+        compare_worker,
+        "get_fusion",
+        lambda m: replace(orig_get_fusion(m), streaming_sources=False) if m == "dct" else orig_get_fusion(m),
+    )
+    monkeypatch.setattr(compare_worker, "materialize_frames", spy_materialize)
+    worker = PreviewWorker(frames, ["dct"], {"dct": {"kernel_size": 5}},
+                           {"tile_enabled": False, "thread_count": 1}, (301, 123, 39, 39), roi_only=True)
+    results, errors, _ = _run(worker)
+    assert errors == []
+    assert len(results) == 1
+    assert materialized_shapes and all(sh != frames[0].shape for sh in materialized_shapes[0])

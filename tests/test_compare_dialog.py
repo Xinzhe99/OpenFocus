@@ -2,9 +2,10 @@
 from threading import Event
 from time import monotonic
 
+import numpy as np
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QWidget
@@ -1683,3 +1684,47 @@ def test_checkbox_toggle_back_preserves_workspace_reuse_and_combo_width(qapp, mo
             dialog.reject()
         _until(qapp, lambda: not dialog._has_workers())
         host.deleteLater()
+
+
+def test_compare_frame_preview_cache_reuses_and_invalidates(dialog, qapp, monkeypatch):
+    from dialogs import compare
+
+    launched = []
+
+    class FakeBoundedWorker(QObject):
+        finished = pyqtSignal()
+
+        def __init__(self, frame, metadata, key, **_kw):
+            super().__init__()
+            self.frame, self.metadata, self.key = frame, metadata, key
+            self.pixels = np.full((32, 48, 3), int(frame[0, 0, 0]), dtype=np.uint8)
+            self.error = None
+            launched.append(self)
+
+        def start(self):
+            QTimer.singleShot(0, self.finished.emit)
+
+        def requestInterruption(self):
+            pass
+
+    monkeypatch.setattr(compare, "BoundedPreviewWorker", FakeBoundedWorker)
+    big_frames = [
+        np.full((1400, 1400, 3), 50, dtype=np.uint8),
+        np.full((1400, 1400, 3), 90, dtype=np.uint8),
+    ]
+    dialog._auto_enabled = False
+    dialog._frames = big_frames
+    dialog._show_frame(0)
+    _until(qapp, lambda: not dialog._source_preview_workers)
+    dialog._show_frame(1)
+    _until(qapp, lambda: not dialog._source_preview_workers)
+    assert len(launched) == 2
+
+    # Revisiting frame 0 hits bounded LRU cache without spawning another worker.
+    dialog._show_frame(0)
+    assert len(launched) == 2
+    assert dialog.ref_canvas._pixmap is not None
+
+    # Alignment invalidation clears the frame preview cache.
+    dialog._invalidate_alignment()
+    assert len(dialog._frame_preview_cache) == 0

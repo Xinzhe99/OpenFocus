@@ -101,6 +101,7 @@ class _SourceWorker(QThread):
         self.navigation = None
         self.pixels = None
         self.display = None
+        self.masked_display = None
         self.valid = None
         self.error = None
 
@@ -200,10 +201,22 @@ class _SourceWorker(QThread):
             display = to_display_uint8(image)
             if cancelled():
                 return
+            if display.ndim == 2:
+                display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+            elif display.shape[2] == 4:
+                display = cv2.cvtColor(display, cv2.COLOR_BGRA2BGR)
+            display = np.ascontiguousarray(display)
             if self.navigation_edge and self.navigation is None:
                 self.navigation = _small(display, self.navigation_edge)
+            masked = None
+            if self.valid is not None:
+                if cancelled():
+                    return
+                masked = display.copy()
+                masked[~self.valid] = (80, 80, 160)
             if not cancelled():
                 self.display = display
+                self.masked_display = masked
         except Exception as exc:
             if not self.isInterruptionRequested():
                 self.error = exc
@@ -308,8 +321,8 @@ def _release_dialog_buffers(dialog_ref):
     if dialog._source_worker is not None:
         dialog._source_worker.requestInterruption()
     for name in ("doc", "record", "_source_qimage", "_pure_source_qimage",
-                 "_source_display", "_source_clean_display", "_source_valid",
-                 "_source_geometry", "_source_display_index", "_source_published",
+                 "_source_display", "_source_clean_display", "_source_masked_display",
+                 "_source_valid", "_source_geometry", "_source_display_index", "_source_published",
                  "_before_qimage", "_result_display", "_result_qimage",
                  "_sharpness_maps", "_depth_overlay_bgr", "_depth_overlay_valid",
                  "_depth_overlay_qimage", "_depth_overlay_pixmap", "_depth_overlay_bounds"):
@@ -1848,6 +1861,7 @@ class RetouchDialog(QDialog):
         self._pure_source_qimage = None
         self._source_display = None
         self._source_clean_display = None
+        self._source_masked_display = None
         self._source_valid = None
         self._source_geometry = None
         self._source_display_index = None
@@ -2718,7 +2732,7 @@ class RetouchDialog(QDialog):
                     dialog._source_finished(worker)
             finally:
                 worker.input_frame = worker.prepared = worker.pixels = None
-                worker.display = worker.valid = worker.error = worker.navigation = None
+                worker.display = worker.masked_display = worker.valid = worker.error = worker.navigation = None
                 worker.deleteLater()
 
         def preview_ready(request, index, display):
@@ -2799,7 +2813,7 @@ class RetouchDialog(QDialog):
         if self.doc.source_previews[worker.index] is None:
             thumb = thumbnail_bgr(worker.display, 64)
             self.frame_list.item(worker.index).setIcon(QIcon(QPixmap.fromImage(_qimage_from_bgr(thumb))))
-        self._set_source_display(worker.display, worker.valid)
+        self._set_source_display(worker.display, worker.valid, masked_display=worker.masked_display)
         self._source_ready = True
         self._source_published = (worker.index, worker.request, self.doc.active_frame.frame_id, worker.valid)
         self.source_canvas.update()
@@ -2816,6 +2830,7 @@ class RetouchDialog(QDialog):
         self._pure_source_qimage = None
         self._source_display = None
         self._source_clean_display = None
+        self._source_masked_display = None
         self._source_valid = None
         self._source_geometry = None
         self._source_display_index = None
@@ -2823,12 +2838,13 @@ class RetouchDialog(QDialog):
         if self.preview_mode == "source":
             self.result_canvas.update()
 
-    def _set_source_display(self, display, valid):
+    def _set_source_display(self, display, valid, *, masked_display=None):
         if display.ndim == 2:
             display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
         elif display.shape[2] == 4:
             display = cv2.cvtColor(display, cv2.COLOR_BGRA2BGR)
         self._source_clean_display = np.ascontiguousarray(display)
+        self._source_masked_display = masked_display
         self._source_valid = valid
         frame = self.doc.active_frame
         self._source_geometry = (frame.width, frame.height, frame.offset_x, frame.offset_y)
@@ -2840,15 +2856,22 @@ class RetouchDialog(QDialog):
         display = self._source_clean_display
         if display is None:
             return
+        sharp_heat = None
         if self.chk_sharp.isChecked() and self._sharpness_maps:
-            heat = self._sharpness_maps.get(self._source_display_index)
-            if heat is not None:
-                heat = cv2.resize(heat, (display.shape[1], display.shape[0]),
-                                  interpolation=cv2.INTER_LINEAR)
-                display = cv2.addWeighted(display, 0.45, heat, 0.55, 0)
-        if self._source_valid is not None:
-            display = display.copy()
-            display[~self._source_valid] = (80, 80, 160)
+            sharp_heat = self._sharpness_maps.get(self._source_display_index)
+        if sharp_heat is not None:
+            heat = cv2.resize(sharp_heat, (display.shape[1], display.shape[0]),
+                              interpolation=cv2.INTER_LINEAR)
+            display = cv2.addWeighted(display, 0.45, heat, 0.55, 0)
+            if self._source_valid is not None:
+                display = display.copy()
+                display[~self._source_valid] = (80, 80, 160)
+        elif self._source_valid is not None:
+            if self._source_masked_display is not None:
+                display = self._source_masked_display
+            else:
+                display = display.copy()
+                display[~self._source_valid] = (80, 80, 160)
         self._source_display = display
         self._source_qimage = (self._pure_source_qimage if display is self._source_clean_display
                                else _qimage_from_bgr(display, copy=False))

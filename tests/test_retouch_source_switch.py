@@ -46,6 +46,35 @@ def test_source_worker_warps_at_full_resolution_without_changing_opencv_threads(
     assert worker.error is None
     np.testing.assert_array_equal(worker.pixels, expected)
     np.testing.assert_array_equal(worker.display, to_display_uint8(develop_linear(expected, metadata)))
+    assert worker.masked_display is None
+
+
+def test_source_worker_precomputes_masked_display_and_preserves_pure_source(qapp):
+    from controllers.output_manager import OutputRecord
+    from dialogs.retouch import RetouchDialog, _SourceWorker
+
+    pixels = np.full((64, 80, 3), 180, np.uint8)
+    pixels[:10, :] = 0  # border-connected black fill -> invalid mask region
+    context = build_render_context([pixels], pixels, filenames=["f0.png"], aligned=True)
+    worker = _SourceWorker(context.frames[0], 0, 1, None, None, 1)
+    worker.run()
+    assert worker.error is None
+    assert worker.valid is not None
+    assert worker.masked_display is not None
+    assert tuple(worker.display[0, 0]) == (0, 0, 0)
+    assert tuple(worker.masked_display[0, 0]) == (80, 80, 160)
+    assert tuple(worker.masked_display[30, 40]) == (180, 180, 180)
+
+    record = OutputRecord.create(pixels, "result.png", context=context)
+    dlg = RetouchDialog(None, record=record, apply_callback=lambda *_: (True, ""))
+    try:
+        dlg._set_source_display(worker.display, worker.valid, masked_display=worker.masked_display)
+        assert dlg._source_display is worker.masked_display
+        assert dlg._pure_source_qimage.pixelColor(0, 0).getRgb()[:3] == (0, 0, 0)
+        assert dlg._source_qimage.pixelColor(0, 0).getRgb()[:3] == (160, 80, 80)
+    finally:
+        dlg._allow_close = True
+        dlg.close()
 
 
 def test_source_worker_publishes_bounded_display_before_full_pixels(monkeypatch):
