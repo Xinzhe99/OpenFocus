@@ -202,7 +202,6 @@ def test_annotated_dng_develops_to_display_color(monkeypatch, tmp_path):
     import tifffile
     import rawpy
     from utils.linear_dng import develop_linear
-    from controllers import output_manager as output
 
     image = np.full((128, 128, 3), 8000, np.uint16)
     image[100, 100] = (65000, 64000, 63000)
@@ -212,7 +211,6 @@ def test_annotated_dng_develops_to_display_color(monkeypatch, tmp_path):
     window = SimpleNamespace(export_manager=SimpleNamespace(_safe_export_path=lambda *args: None))
     manager = OutputManager(window)
     monkeypatch.setattr(manager, "_annotation_state", lambda *args: {"labels": True, "scale": None})
-    monkeypatch.setattr(output.scalebar, "burn", lambda img, cfg: img)
     def annotate(target, img, index, **kwargs):
         result = img.copy()
         result[32:64, 32:64] = (12000, 20000, 26000)
@@ -254,7 +252,6 @@ def test_complex_dng_rejects_annotations_without_modifying_output(tmp_path, monk
 
 
 def test_annotated_dng_rejects_unrepresentable_color(monkeypatch, tmp_path):
-    from controllers import output_manager as output
     image = np.full((4, 4, 3), 5000, np.uint16)
     metadata = LinearDNGMetadata(((1., -0.7, 0.), (0., 1., 0.), (0., 0., 1.)),
                                  (0.5, 1., 0.7), 'Maker', 'Camera')
@@ -262,7 +259,6 @@ def test_annotated_dng_rejects_unrepresentable_color(monkeypatch, tmp_path):
         linear_dng_metadata=metadata, source_paths=()))
     manager = OutputManager(SimpleNamespace(export_manager=SimpleNamespace(_safe_export_path=lambda *args: None)))
     monkeypatch.setattr(manager, '_annotation_state', lambda *args: {'labels': True, 'scale': None})
-    monkeypatch.setattr(output.scalebar, 'burn', lambda img, cfg: img)
     def annotate(target, img, index, **kwargs):
         result = img.copy()
         result[1, 1] = (0, 65535, 0)
@@ -372,7 +368,7 @@ def test_worker_resolves_scale_bar_against_developed_pixels(monkeypatch, tmp_pat
         linear_dng_metadata=metadata, source_paths=()))
     labels = SimpleNamespace(prepare_bgr_image=lambda target, img, index, **kw: img.copy())
     observed = []
-    def burn(img, cfg):
+    def burn(img, cfg, *, strict=False):
         observed.append(img.copy())
         result = img.copy()
         result[1, 1] = (0, 0, 0) if img.mean() > 32767 else (65535, 65535, 65535)

@@ -251,6 +251,20 @@ def apply_lut_bgr_rev_rows(rgb_src, lut, bgr_dst, start, stop):
 
 
 @_njit(nogil=True, fastmath=False)
+def apply_lut_exchange_red_blue_rows(image, lut, start, stop):
+    """Map RGB samples through ``lut`` in place, storing them as BGR."""
+    width = image.shape[1]
+    for y in range(start, stop):
+        row = image[y]
+        for x in range(width):
+            red = row[x, 0]
+            blue = row[x, 2]
+            row[x, 0] = lut[blue]
+            row[x, 1] = lut[row[x, 1]]
+            row[x, 2] = lut[red]
+
+
+@_njit(nogil=True, fastmath=False)
 def apply_lut_3d_rows(src, lut, dst, start, stop):
     width = src.shape[1]
     channels = src.shape[2]

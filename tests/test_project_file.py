@@ -754,3 +754,37 @@ def test_save_project_refuses_to_overwrite_a_source_frame(tmp_path, recorded_pat
     assert not project_file.save_project(window, spelled)[0]
     assert open(paths[1], "rb").read() == before
     assert project_file.save_project(window, str(tmp_path / "stack" / "session.ofproj"))[0]
+
+
+def test_reparse_point_allows_cloud_files_and_rejects_redirections(tmp_path, monkeypatch):
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    reparse = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    assert not project_file._is_reparse_point(SimpleNamespace(st_file_attributes=0, st_reparse_tag=0))
+    # Known non-surrogate cloud placeholder tags are allowed.
+    for cloud_tag in (0x9000001A, 0x9000101A, 0x9000F01A, 0x80000021):
+        assert not project_file._is_reparse_point(
+            SimpleNamespace(st_file_attributes=reparse, st_reparse_tag=cloud_tag)
+        )
+    # Missing tags, symlinks, junctions, name-surrogate links, and unknown tags are rejected.
+    assert project_file._is_reparse_point(SimpleNamespace(st_file_attributes=reparse))
+    for rejected_tag in (
+        0,
+        getattr(stat_mod, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+        getattr(stat_mod, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+        0xA000001D,  # IO_REPARSE_TAG_LX_SYMLINK
+        0xA0000027,  # IO_REPARSE_TAG_WCI_LINK
+        0x8000001B,  # IO_REPARSE_TAG_APPEXECLINK
+        0x80001234,  # unknown non-cloud tag
+    ):
+        assert project_file._is_reparse_point(
+            SimpleNamespace(st_file_attributes=reparse, st_reparse_tag=rejected_tag)
+        )
+
+    if os.name == "nt":
+        rel = tmp_path / "mask.png"
+        rel.write_bytes(b"png")
+        monkeypatch.chdir(tmp_path)
+        project_file._require_local_reference("mask.png")

@@ -332,3 +332,114 @@ def test_fallback_retention_keeps_active_and_unrelated_files(tmp_path, monkeypat
     diagnostics._prune_fallback_crashes(tmp_path)
     assert not stale.exists()
     assert active.exists() and unrelated.exists()
+
+
+@pytest.mark.parametrize("platform_name,expected_all_threads", [
+    ("win32", False),
+    ("linux", True),
+    ("darwin", True),
+])
+def test_install_exception_hooks_sets_platform_all_threads(tmp_path, monkeypatch, platform_name, expected_all_threads):
+    from utils import diagnostics, logging_setup
+
+    target_log = tmp_path / "openfocus-20261201T000000_000000-123.log"
+    enable_calls = []
+    disable_calls = []
+    enabled = False
+
+    def fake_enable(file=sys.stderr, all_threads=True):
+        nonlocal enabled
+        enabled = True
+        enable_calls.append((file, all_threads))
+
+    def fake_disable():
+        nonlocal enabled
+        enabled = False
+        disable_calls.append(True)
+
+    monkeypatch.setattr(diagnostics.sys, "platform", platform_name)
+    monkeypatch.setattr(diagnostics, "session_log_path", lambda: target_log)
+    monkeypatch.setattr(logging_setup, "logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(diagnostics.faulthandler, "is_enabled", lambda: enabled)
+    monkeypatch.setattr(diagnostics.faulthandler, "enable", fake_enable)
+    monkeypatch.setattr(diagnostics.faulthandler, "disable", fake_disable)
+
+    assert diagnostics._faulthandler_all_threads() is expected_all_threads
+    try:
+        crash_path = diagnostics.install_exception_hooks()
+        assert crash_path == target_log.with_suffix(".crash.txt")
+        assert len(enable_calls) == 1
+        assert enable_calls[0][1] is expected_all_threads
+    finally:
+        diagnostics.shutdown_exception_hooks()
+    assert len(disable_calls) == 1
+
+
+def test_suspend_native_faulthandler_nested_noop_and_shutdown(tmp_path, monkeypatch):
+    from utils import diagnostics, logging_setup
+
+    target_log = tmp_path / "openfocus-20261201T000000_000000-456.log"
+    events = []
+    enabled = False
+
+    def fake_enable(file=sys.stderr, all_threads=True):
+        nonlocal enabled
+        enabled = True
+        events.append(("enable", file, all_threads))
+
+    def fake_disable():
+        nonlocal enabled
+        enabled = False
+        events.append(("disable",))
+
+    monkeypatch.setattr(diagnostics, "session_log_path", lambda: target_log)
+    monkeypatch.setattr(logging_setup, "logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(diagnostics.faulthandler, "is_enabled", lambda: enabled)
+    monkeypatch.setattr(diagnostics.faulthandler, "enable", fake_enable)
+    monkeypatch.setattr(diagnostics.faulthandler, "disable", fake_disable)
+
+    # Non-win32 platforms never toggle faulthandler.
+    monkeypatch.setattr(diagnostics.sys, "platform", "linux")
+    try:
+        diagnostics.install_exception_hooks()
+        with diagnostics.suspend_native_faulthandler():
+            assert [e[0] for e in events] == ["enable"]
+    finally:
+        diagnostics.shutdown_exception_hooks()
+    assert [e[0] for e in events] == ["enable", "disable"]
+
+    # On win32, nested contexts disable once and re-enable once with all_threads=False.
+    events.clear()
+    monkeypatch.setattr(diagnostics.sys, "platform", "win32")
+    try:
+        diagnostics.install_exception_hooks()
+        with diagnostics.suspend_native_faulthandler():
+            assert [e[0] for e in events] == ["enable", "disable"]
+            with diagnostics.suspend_native_faulthandler():
+                assert [e[0] for e in events] == ["enable", "disable"]
+            assert [e[0] for e in events] == ["enable", "disable"]
+        assert events[-1][0] == "enable" and events[-1][2] is False
+    finally:
+        diagnostics.shutdown_exception_hooks()
+
+    # Does nothing when OpenFocus does not own faulthandler.
+    events.clear()
+    enabled = True
+    try:
+        diagnostics.install_exception_hooks(claim_inherited_faulthandler=False)
+        assert diagnostics._owns_faulthandler is False
+        with diagnostics.suspend_native_faulthandler():
+            assert events == []
+        assert events == []
+    finally:
+        diagnostics.shutdown_exception_hooks()
+        enabled = False
+
+    # Does not re-enable if shutdown_exception_hooks ran while suspended.
+    events.clear()
+    diagnostics.install_exception_hooks()
+    with diagnostics.suspend_native_faulthandler():
+        assert [e[0] for e in events] == ["enable", "disable"]
+        diagnostics.shutdown_exception_hooks()
+    assert [e[0] for e in events] == ["enable", "disable", "disable"]
+    assert diagnostics._faulthandler_suspend_depth == 0

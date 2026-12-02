@@ -114,7 +114,9 @@ def _stable_attention(model):
     attention scores can exceed 2,000 before normalization.
     """
     from onnx import TensorProto, helper
-    opset = next(item.version for item in model.opset_import if item.domain == '')
+    opset = next(
+        item.version for item in model.opset_import if item.domain in ('', 'ai.onnx')
+    )
     axes = {}
     nodes = []
     for node in model.graph.node:

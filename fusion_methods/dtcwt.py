@@ -9,6 +9,9 @@ from typing import Union, List, Tuple, Optional
 import cv2
 
 from utils.image_utils import fuse_output_dtype
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 from fusion_methods._dtcwt_kernels import _magnitude_scratch
 from fusion_methods.dct import _ensure_color_image
 from core.frame_storage import (create_frame, create_transient_frame,
@@ -278,7 +281,7 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
                 outer_tasks=frames),
             preference="balanced", user_threads=thread_count)
         for reason in plan.reasons:
-            print(f"Info: resource plan: {reason}")
+            logger.info("resource plan: %s", reason)
         _check_cancelled(should_cancel)
         return _dtcwt_impl_planned(
             images, N, thread_count, should_cancel, plan,

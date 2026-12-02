@@ -9,7 +9,7 @@
 <p align="center"><strong>每个焦平面，一张全清晰图像。</strong></p>
 
 <p align="center">
-  十种融合算法、五种配准选项（含不配准），以及为微距、显微与工业图像栈准备的源帧修饰工作区。端到端 16 位、无界面 CLI，界面支持十二种语言。
+  十一种融合算法、五种配准选项（含不配准），以及为微距、显微与工业图像栈准备的源帧修饰工作区。端到端 16 位、无界面 CLI，界面支持十二种语言。
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D7?logo=windows&logoColor=white" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
-  <img src="https://img.shields.io/badge/Linux-CLI-FCC624?logo=linux&logoColor=black" alt="Linux CLI">
+  <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64 桌面版与 CLI">
   <a href="https://pypi.org/project/openfocus/"><img src="https://img.shields.io/badge/PyPI-openfocus-3775A9?logo=pypi&logoColor=white" alt="PyPI"></a>
 </p>
 
@@ -55,7 +55,7 @@
 ## 📢 最新动态
 
 > [!NOTE]
-> **OpenFocus 2.0.0 正式版**提供 Linux 桌面版、在兼容设备上加速 OpenFocus A/B/C，并支持原始像素检查和复用已有融合结果的对比窗口。[下载](https://openfocus.top/#download) · [更新日志](../../CHANGELOG.md#200)
+> **OpenFocus 2.1.1** 新增逐帧融合排除蒙版、OME-TIFF 显微 Z 栈、标定显微扫描拼接、可恢复修饰工程、深度折线剖面测量与 32 位浮点 TIFF 深度导出、显示器 ICC 与混合色彩配置文件 16 位广色域融合、RGB 分通道曝光均衡与自动坏点修复、darktable CLI 联动、监控文件夹到达检查以及 12 语言官网（并延续 2.1.0 引入的实验性 StackMFF V4 流式融合与深度估计）。[下载](https://openfocus.top/#download) · [更新日志](../../CHANGELOG.md#211---2026-11-30)
 
 更早的版本见 [更新日志](../../CHANGELOG.md)。
 
@@ -72,11 +72,11 @@
 <tr>
 <td width="46%" valign="middle">
 
-### AI 融合：StackMFF V3
+### AI 融合
 
-StackMFF V3 使用 AI 合并各帧的清晰部分，生成景深合成图像。
+StackMFF V4 使用流式 AI 混合或选择最清晰的源像素并估计焦点深度。下方演示展示 StackMFF V3。
 
-[StackMFF V3 →](https://github.com/Xinzhe99/StackMFF-V3) · [基准脚本 →](../../tools/synthetic_benchmark.py)
+[融合方法 →](../../docs/FUSION_METHODS.md) · [基准脚本 →](../../tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
@@ -120,7 +120,7 @@ StackMFF V3 使用 AI 合并各帧的清晰部分，生成景深合成图像。
 
 ### 深度图与 3D
 
-生成深度图，支持手动 Z 标定和带纹理的 3D OBJ 导出。
+支持八种具备深度输出能力的算法，生成深度图、标定物理 Z、测量标定折线剖面与台阶高度（CSV）、导出彩色 PNG 或 32 位浮点 TIFF 深度图，并导出带纹理的 3D OBJ 表面。
 
 </td>
 <td width="54%">
@@ -134,7 +134,7 @@ StackMFF V3 使用 AI 合并各帧的清晰部分，生成景深合成图像。
 
 ### 源帧修饰
 
-使用生成结果的源帧进行画笔修饰，并可导出包含源帧的分层 TIFF。自动背景会用一张真实的帧替换堆栈后杂乱的背景。
+使用参与融合的源帧进行画笔修饰，可在融合前逐帧涂抹排除不需要的区域，并保存包含融合结果、源帧与完整撤销/重做历史的可恢复修饰工程。自动背景会用一张真实源帧替换杂乱的堆叠背景，并标出没有任何帧拍清晰的区域。
 
 </td>
 <td width="54%">
@@ -148,7 +148,7 @@ StackMFF V3 使用 AI 合并各帧的清晰部分，生成景深合成图像。
 
 ### 批处理
 
-批量处理多个图像栈，并可选择分组融合以控制内存占用。
+同时处理多个图像栈文件夹与视频文件（MP4、AVI、MOV、MKV、WMV、FLV、WebM），支持大栈分组融合，并在监控文件夹到达时检查重复帧、大位移与对焦步长缺口。
 
 </td>
 <td width="54%">
@@ -207,20 +207,17 @@ StackMFF V3 使用 AI 合并各帧的清晰部分，生成景深合成图像。
 
 **另外还有：**
 
-- **完整景深合成流程**——图像栈浏览、清晰度曲线、原始像素缩放与放大镜、ROI 渲染，逐方法设置跨重启保留。
-- **显微就绪**——端到端 16 位、TIFF µm/px、平场校正、传感器坏点校正、多页 TIFF Z 栈、带纹理的 OBJ 导出。
-- **色彩配置文件**——单张 PNG、TIFF、JPEG 和 WebP 导出保留所有源帧共有的 RGB ICC 配置；混合或未标记的图像栈不附加配置，也不转换像素颜色。
-- **透明 PNG**——具有相同矩形等透明度蒙版的图像栈可按原尺寸融合并保存为 PNG，限制见用户手册。
-- **无界面 CLI**——与 GUI 共用管线，支持批处理、配方、EXIF 对焦步数排序、自动背景、`--dry-run`、`--resume` 与 JSON 输出。
-- **工程与恢复**——`.ofproj` 会话、崩溃自动恢复、图像栈编辑与标注的撤销/重做。
+- **工作流**——图像栈浏览、清晰度曲线、原始像素缩放与放大镜、ROI、逐帧排除蒙版、曝光参考帧选择、监控文件夹到达检查以及可复用设置。
+- **显微就绪**——端到端 16 位处理、TIFF 与 OME-TIFF Z 栈、标定显微扫描拼接（TIFF/BigTIFF）、RGB 分通道曝光均衡、自动持久坏点修复、比例尺标定与灰尘校正。
+- **图像格式与色彩**——基于显示器 ICC 配置的桌面预览色彩管理、混合色彩配置文件的 16 位广色域工作空间融合、透明与不透明 RGBA PNG、RAW/HEIC、视频文件与 ICC 配置文件保留。
+- **无界面 CLI**——批处理文件夹与视频文件、darktable CLI 导出/回传工作流、可复用配方、EXIF 对焦步数排序、自动背景、`--experimental` / `--legacy` 算法层级与 JSON 输出。
+- **工程与恢复**——`.ofproj` 会话文件、可恢复修饰工程、保存逐帧排除蒙版、撤销/重做与崩溃恢复。
 - **十二种界面语言**——按系统区域自动检测，可通过 `locales/<code>.py` 添加语言。
 - **内存管理**——按 RAM 预算限制帧或分块并发，使用磁盘中间存储，并仅在选用 AI 方法时加载模型。
 
-OpenFocus A、B、C 以及引导滤波（Guided Filter）、GFG-FGF、DCT 和 DTCWT 为稳定融合方法。使用实验性融合方法（StackMFF V1/V2/V3）时，请在高级设置中启用**实验性功能**，或在无界面 CLI 中加上 `--experimental`。
+OpenFocus A、B、C 以及引导滤波（Guided Filter）、GFG-FGF、DCT 和 DTCWT 为稳定融合方法。StackMFF V4 需在高级设置中启用**实验性功能**，或在 CLI 中传入 `--experimental`；StackMFF V1/V2/V3 需启用**遗留功能**或传入 `--legacy`。
 
-StackMFF V1/V2/V3 使用 ONNX Runtime；Windows 可使用 DirectML，macOS 可使用
-CoreML，无法使用相应执行提供程序时回退到 CPU。设备被识别并不代表模型已在
-GPU 上执行，以界面中的实际执行状态为准。详见[GPU 支持](../GPU_SUPPORT.md)。
+StackMFF V1–V4 默认使用内置 ONNX Runtime。**设置 → AI 加速组件**可在兼容的 Windows NVIDIA 系统上安装 TensorRT 与 PyTorch CUDA，在 Linux NVIDIA 系统上安装 PyTorch CUDA，在 Apple Silicon 上使用 PyTorch MPS。启用 GPU 加速后，OpenFocus 会依次尝试已安装的原生引擎、可用的 ONNX Runtime 加速器，最后回退到 CPU；诊断报告会记录实际执行引擎。详见 [GPU 支持](../GPU_SUPPORT.md)。
 
 JPEG/RAW 显示预览优先读取可用的内嵌图像；正式处理和原始像素检查会独立读取
 源数据，预览图不会替代融合输入。请为所选原图、处理工作区和完整结果保留足够的

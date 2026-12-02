@@ -498,6 +498,29 @@ def _outline_band_and_ring():
     return max(_px(20), 1.0), (_px(3), max(_px(15), 2.0))
 
 
+def _outline_local_color(color, region, peel, sigma):
+    """Estimate local color at candidate edge pixels, using the first supported scale."""
+    reg = region.astype(np.float32)
+    est = np.zeros_like(color)
+    pending = peel.copy()
+    for sg in (sigma, 3 * sigma, 9 * sigma):
+        x, y, w, h = cv2.boundingRect(pending)
+        if not w:
+            break
+        # OpenCV's implicit float Gaussian spans four sigma on each
+        # side. Include its full support, even at image boundaries.
+        halo = math.ceil(4 * sg) + 1
+        roi = np.s_[max(0, y - halo):y + h + halo, max(0, x - halo):x + w + halo]
+        weights = reg[roi]
+        den = cv2.GaussianBlur(weights, (0, 0), sg)
+        ok = (pending[roi] != 0) & (den > 0.02)
+        if np.any(ok):
+            num = cv2.GaussianBlur(color[roi] * weights[..., None], (0, 0), sg)
+            est[roi][ok] = num[ok] / den[ok, None]
+            pending[roi][ok] = 0
+    return est
+
+
 def fine_outline(sub_half, G, color=None, band=None, sigma=1.5, sliver=None, bg_ring=None, step=2.5 / 255,
                  wall_k=None, *, cancelled=None):
     """Re-decide the outer `band` half-res px of the subject at fine scale.
@@ -542,19 +565,10 @@ def fine_outline(sub_half, G, color=None, band=None, sigma=1.5, sliver=None, bg_
         # also lacks fine texture; only peel what looks like the background
         # just outside rather than the subject just inside.
         d_out = cv2.distanceTransform((~sub_half).astype(np.uint8), cv2.DIST_L2, 5)
-        def local_mean(region, sigma=_sigma(12)):
-            reg = region.astype(np.float32)
-            est = np.zeros_like(color)
-            done = np.zeros(region.shape, bool)
-            for sg in (sigma, 3 * sigma, 9 * sigma):
-                num = cv2.GaussianBlur(color * reg[..., None], (0, 0), sg)
-                den = cv2.GaussianBlur(reg, (0, 0), sg)
-                ok = ~done & (den > 0.02)
-                est[ok] = num[ok] / den[ok][..., None]
-                done |= ok
-            return est
-        bg_col = local_mean((~sub_half) & (d_out > bg_ring[0]) & (d_out < bg_ring[1]))
-        sub_col = local_mean(sub_half & (d_in > band))
+        sigma_color = _sigma(12)
+        bg_col = _outline_local_color(color, (~sub_half) & (d_out > bg_ring[0]) & (d_out < bg_ring[1]),
+                                      peel, sigma_color)
+        sub_col = _outline_local_color(color, sub_half & (d_in > band), peel, sigma_color)
         c = cv2.GaussianBlur(color, (0, 0), 1.0)
         bg_like = (np.linalg.norm(c - bg_col, axis=2) < np.linalg.norm(c - sub_col, axis=2))
         # Right beside an edge the background is darkened by partial
@@ -1282,10 +1296,13 @@ def lp_background(img, bgmask, sigma, scale=4):
 
 def _range_area(image, mask, size, gains=None, threads=1):
     """Apply the exposure gain and validity weights before area averaging."""
+    # Fractional quarter-scale boxes have non-dyadic weights. OpenCV builds
+    # can round their weighted sums differently, so use OpenCV for those boxes.
     if (isinstance(gains, np.ndarray) and gains.dtype == np.float32 and gains.shape == (3,)
             and image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
             and image.flags.c_contiguous and min(image.shape[:2]) >= 16
             and size == (image.shape[1] // 4, image.shape[0] // 4)
+            and image.shape[0] % 4 == image.shape[1] % 4 == 0
             and (mask is None or (mask.dtype == np.bool_ and mask.ndim == 2
                                   and mask.shape == image.shape[:2] and mask.flags.c_contiguous))):
         from core._native import load_native
@@ -1295,7 +1312,7 @@ def _range_area(image, mask, size, gains=None, threads=1):
             coverage = None if mask is None else np.empty(small.shape[:2], np.float32)
             kernel(image, mask, np.ascontiguousarray(gains), small, coverage, threads)
             return small, coverage
-    # Other layouts, resize factors and older builds keep the OpenCV path.
+    # Fractional sizes, other layouts and older builds use the OpenCV path.
     if gains is not None:
         image = _apply_match_gains(image, gains)
     coverage = None

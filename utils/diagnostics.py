@@ -4,6 +4,7 @@ Importing this module never replaces process hooks. Embedders retain control;
 GUI/CLI launchers explicitly install diagnostics and can restore previous hooks.
 """
 import atexit
+from contextlib import contextmanager
 import datetime
 import faulthandler
 import hashlib
@@ -29,10 +30,57 @@ _hooks = None
 _crash_stream = None
 _crash_path = None
 _owns_faulthandler = False
+_faulthandler_suspend_depth = 0
 # True when we redirected a faulthandler that PYTHONFAULTHANDLER / -X
 # faulthandler had already enabled on stderr; shutdown hands it back.
 _restore_stderr_faulthandler = False
 _atexit_registered = False
+
+
+def _faulthandler_all_threads() -> bool:
+    # On Windows, CPython's faulthandler registers a first-chance Vectored
+    # Exception Handler that also fires on handled COM/Shell SEH exceptions
+    # (such as 0x80010108 RPC_E_DISCONNECTED) from native worker threads.
+    # Walking live Python frames on other threads without the GIL can cause
+    # an access violation inside python312.dll. Only dump the faulting thread
+    # on Windows while keeping full-thread dumps on POSIX fatal signals.
+    return sys.platform != "win32"
+
+
+@contextmanager
+def suspend_native_faulthandler():
+    """Temporarily pause OpenFocus-owned faulthandler during Windows COM/Shell modal calls."""
+    global _faulthandler_suspend_depth
+    if sys.platform != "win32":
+        yield
+        return
+    entered = False
+    with _lock:
+        if _owns_faulthandler and _crash_stream is not None:
+            entered = True
+            if _faulthandler_suspend_depth == 0:
+                try:
+                    faulthandler.disable()
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            _faulthandler_suspend_depth += 1
+    try:
+        yield
+    finally:
+        if entered:
+            with _lock:
+                if _faulthandler_suspend_depth > 0:
+                    _faulthandler_suspend_depth -= 1
+                if (_faulthandler_suspend_depth == 0
+                        and _owns_faulthandler
+                        and _crash_stream is not None):
+                    try:
+                        faulthandler.enable(
+                            _crash_stream,
+                            all_threads=_faulthandler_all_threads(),
+                        )
+                    except (OSError, RuntimeError, ValueError):
+                        pass
 _NATIVE_HEADERS = ('Fatal Python error:', 'Windows fatal exception:')
 _FATAL_PYTHON = 'fatal unhandled main-thread exception'
 _CRASH_RECORD = re.compile(
@@ -230,7 +278,7 @@ def install_exception_hooks(claim_inherited_faulthandler: bool = False):
     If the log folder is unwritable, use a profile-specific temporary directory.
     """
     global _hooks, _crash_stream, _crash_path
-    global _owns_faulthandler, _restore_stderr_faulthandler, _atexit_registered
+    global _owns_faulthandler, _faulthandler_suspend_depth, _restore_stderr_faulthandler, _atexit_registered
     with _lock:
         if _hooks is not None:
             return _crash_path
@@ -254,8 +302,9 @@ def install_exception_hooks(claim_inherited_faulthandler: bool = False):
             or "faulthandler" in getattr(sys, "_xoptions", {}))
         if _crash_stream is not None and (inherited or not was_enabled):
             try:
-                faulthandler.enable(_crash_stream, all_threads=True)
+                faulthandler.enable(_crash_stream, all_threads=_faulthandler_all_threads())
                 _owns_faulthandler = True
+                _faulthandler_suspend_depth = 0
                 _restore_stderr_faulthandler = inherited
             except (OSError, RuntimeError):
                 _logger.warning("native crash capture unavailable", exc_info=True)
@@ -270,7 +319,7 @@ def install_exception_hooks(claim_inherited_faulthandler: bool = False):
 
 def shutdown_exception_hooks() -> None:
     """Restore only hooks still owned by us and close the native fault file."""
-    global _hooks, _crash_stream, _owns_faulthandler, _restore_stderr_faulthandler
+    global _hooks, _crash_stream, _owns_faulthandler, _faulthandler_suspend_depth, _restore_stderr_faulthandler
     with _lock:
         if _hooks is not None:
             _hooks.restore()
@@ -281,11 +330,14 @@ def shutdown_exception_hooks() -> None:
                 # Return the pre-install state the env flag configured.
                 try:
                     if sys.__stderr__ is not None:
-                        faulthandler.enable(sys.__stderr__, all_threads=True)
+                        faulthandler.enable(sys.__stderr__, all_threads=_faulthandler_all_threads())
                 except (OSError, RuntimeError, ValueError):
                     pass
             _owns_faulthandler = False
+            _faulthandler_suspend_depth = 0
             _restore_stderr_faulthandler = False
+        else:
+            _faulthandler_suspend_depth = 0
         if _crash_stream is not None:
             _crash_stream.close()
             _crash_stream = None

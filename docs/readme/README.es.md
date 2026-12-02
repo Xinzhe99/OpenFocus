@@ -9,7 +9,7 @@
 <p align="center"><strong>Cada píxel, desde su fotograma más nítido.</strong></p>
 
 <p align="center">
-  Diez algoritmos de fusión, cinco opciones de alineación (incluida ninguna) y un espacio de retoque ligado a la fuente para macro, microscopía e imágenes industriales. 16 bits de extremo a extremo, una CLI sin interfaz gráfica y una interfaz en doce idiomas.
+  Once algoritmos de fusión, cinco opciones de alineación (incluida ninguna) y un espacio de retoque ligado a la fuente para macro, microscopía e imágenes industriales. 16 bits de extremo a extremo, una CLI sin interfaz gráfica y una interfaz en doce idiomas.
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@
 ## 📢 Novedades
 
 > [!NOTE]
-> **[v2.0.0 ya está disponible como versión estable](https://github.com/Xinzhe99/OpenFocus/releases/tag/v2.0.0)** — Incluye un archivo portátil de la aplicación de escritorio para Linux x86_64. Consulta el [registro de cambios](../../CHANGELOG.md).
+> **OpenFocus 2.1.1** añade máscaras de exclusión por fotograma, pilas Z OME-TIFF de microscopía, unión calibrada de escaneos microscópicos, proyectos de retoque reanudables, perfiles de línea de profundidad calibrados y exportación TIFF float32, gestión de color ICC de monitor y espacio amplio de 16 bits para perfiles mixtos, equilibrio de exposición RGB por canal y reparación automática de defectos persistentes, integración CLI con darktable, revisión de llegadas en Carpeta vigilada y sitio web en 12 idiomas (junto con la fusión en streaming experimental StackMFF V4 introducida en 2.1.0). [Descargar](https://openfocus.top/#download) · [Cambios](../../CHANGELOG.md#211---2026-11-30)
 
 Las versiones anteriores están en el [registro de cambios](../../CHANGELOG.md).
 
@@ -72,11 +72,11 @@ No es obligatorio, pero se agradece mucho.
 <tr>
 <td width="46%" valign="middle">
 
-### Fusión con IA: StackMFF V3 (experimental)
+### Fusión con IA
 
-StackMFF V3 usa IA para combinar las partes nítidas de los fotogramas de una pila.
+StackMFF V4 selecciona o combina en streaming los píxeles más nítidos de origen y estima la profundidad de enfoque. La demostración muestra StackMFF V3.
 
-[StackMFF V3 →](https://github.com/Xinzhe99/StackMFF-V3) · [Banco de pruebas →](../../tools/synthetic_benchmark.py)
+[Métodos de fusión →](../../docs/FUSION_METHODS.md) · [Banco de pruebas →](../../tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
@@ -108,8 +108,6 @@ Arrastra el divisor para comparar un fotograma de origen con el resultado fusion
 
 Compara los métodos lado a lado y reutiliza el resultado o los ajustes que prefieras.
 
-OpenFocus A, OpenFocus B, OpenFocus C, filtro guiado, GFG-FGF, DCT y DTCWT son métodos de fusión estables. Los métodos experimentales (StackMFF V1/V2/V3) se activan en la aplicación de escritorio en **Ajustes → Ajustes avanzados… → Activar funciones experimentales**, o en la CLI sin interfaz con `--experimental`.
-
 </td>
 <td width="54%">
 
@@ -122,7 +120,7 @@ OpenFocus A, OpenFocus B, OpenFocus C, filtro guiado, GFG-FGF, DCT y DTCWT son m
 
 ### Mapa de profundidad y 3D
 
-Crea un mapa de profundidad y exporta una superficie 3D texturizada.
+Crea mapas de profundidad con ocho métodos compatibles, calibra Z físico, mide perfiles lineales y alturas de escalón (CSV), exporta mapas PNG a color o TIFF float de 32 bits y superficies 3D OBJ texturizadas.
 
 </td>
 <td width="54%">
@@ -136,7 +134,7 @@ Crea un mapa de profundidad y exporta una superficie 3D texturizada.
 
 ### Retoque ligado a la fuente
 
-Retoca el resultado pintando desde los fotogramas de origen y expórtalo con ellos en un TIFF por capas. El fondo automático sustituye un fondo apilado irregular por un fotograma real.
+Pinta detalles desde los fotogramas de origen sobre el resultado, enmascara zonas por fotograma antes de fusionar y guarda proyectos de retoque reanudables con su historial de deshacer/rehacer. El fondo automático sustituye un fondo apilado irregular por un fotograma real y señala dónde ningún fotograma captó la escena con nitidez.
 
 </td>
 <td width="54%">
@@ -150,7 +148,7 @@ Retoca el resultado pintando desde los fotogramas de origen y expórtalo con ell
 
 ### Procesamiento por lotes
 
-Procesa varias pilas a la vez, con fusión agrupada opcional para limitar la memoria y el espacio temporal.
+Procesa varias carpetas de pilas y archivos de vídeo (MP4, AVI, MOV, MKV, WMV, FLV, WebM) a la vez, con fusión agrupada opcional y revisión de llegadas en Carpeta vigilada.
 
 </td>
 <td width="54%">
@@ -209,14 +207,17 @@ Un agente puede controlar la aplicación mediante un canal local protegido por t
 
 **También incluye:**
 
-- **Focus stacking** — explorador de pilas, curva de nitidez, vista previa, render por ROI y ajustes guardados.
-- **Microscopía** — 16 bits, calibración TIFF, corrección de campo plano y pilas Z TIFF multipágina.
-- **Perfiles de color** — conserva el perfil ICC RGB común en las exportaciones individuales compatibles.
-- **PNG transparente** — fusión de pilas con máscaras rectangulares compatibles; consulta las restricciones en el manual.
-- **CLI sin interfaz** — lotes, `--dry-run`, `--resume` y salida JSON con `openfocus`.
-- **Proyectos y recuperación** — sesiones `.ofproj`, recuperación automática y deshacer/rehacer.
+- **Flujo de trabajo** — explorador de pilas, curva de nitidez, zoom a píxel original y lupa, ROI, máscaras de exclusión por fotograma, selección de referencia de exposición, revisión en Carpeta vigilada y ajustes reutilizables.
+- **Microscopía** — procesamiento de 16 bits, pilas Z TIFF y OME-TIFF, unión calibrada de escaneos microscópicos (TIFF/BigTIFF), equilibrio de exposición RGB por canal, reparación automática de defectos persistentes, calibración de escala y corrección de polvo.
+- **Formatos y color** — gestión de color ICC del monitor, fusión de 16 bits en espacio amplio para perfiles mixtos, pilas PNG RGBA transparentes y opacas, RAW/HEIC, archivos de vídeo y conservación de perfiles ICC.
+- **CLI sin interfaz** — carpetas y vídeos por lotes, integración CLI con darktable, recetas reutilizables, ordenación EXIF por paso de enfoque, fondo automático, niveles `--experimental` / `--legacy` y salida JSON.
+- **Proyectos y recuperación** — sesiones `.ofproj`, proyectos de retoque reanudables, máscaras de exclusión guardadas, deshacer/rehacer y recuperación tras cierres.
 - **Doce idiomas** — detección automática y ampliación mediante archivos `locales/<code>.py`.
-- **Memoria** — la red neuronal solo se carga al usar el método de IA.
+- **Memoria** — trabajo acotado por fotogramas/bloques, intermedios en disco y modelos neuronales cargados solo cuando se seleccionan.
+
+OpenFocus A, B y C, Filtro guiado, GFG-FGF, DCT y DTCWT son los métodos de fusión estables. StackMFF V4 requiere **Activar funciones experimentales** en Ajustes avanzados o `--experimental` en la CLI; StackMFF V1/V2/V3 requieren **Habilitar funciones heredadas** o `--legacy`.
+
+StackMFF V1–V4 se ejecutan con ONNX Runtime incluido. **Ajustes → Componentes de aceleración IA** instala TensorRT y PyTorch CUDA en sistemas Windows NVIDIA compatibles, PyTorch CUDA en Linux NVIDIA y PyTorch MPS en Apple Silicon. Con aceleración GPU activa, OpenFocus prueba el motor nativo, luego un acelerador ONNX Runtime y después CPU; el diagnóstico registra el motor utilizado. Consulta [soporte GPU](../GPU_SUPPORT.md).
 
 <a id="install"></a>
 ## ⬇️ Instalación

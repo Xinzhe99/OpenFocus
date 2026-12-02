@@ -107,13 +107,11 @@ class _ExportWindow:
         return _Status()
 
 
-def test_output_record_write_uses_result_exif_after_cross_stack_render(tmp_path, monkeypatch):
+def test_output_record_write_uses_result_exif_after_cross_stack_render(tmp_path):
     from PIL import Image
     from core.render_context import build_render_context
     from controllers.output_manager import OutputManager, OutputRecord
-    import controllers.output_manager as output_manager
 
-    monkeypatch.setattr(output_manager.scalebar, "burn", lambda image, _cfg: image)
     frames = [np.zeros((8, 8, 3), np.uint8)]
     context_a = build_render_context(
         frames, frames[0], source_paths=("/a.jpg",),
@@ -171,7 +169,6 @@ def _current_source_export_fixture(tmp_path, monkeypatch):
     import controllers.export_manager as export_manager
     from utils import watermark
     monkeypatch.setattr(export_manager.scalebar, "export_cfg", lambda *a, **k: None)
-    monkeypatch.setattr(export_manager.scalebar, "burn", lambda image, _cfg: image)
     monkeypatch.setattr(watermark, "export_cfg", lambda *a, **k: None)
     window = _ExportWindow(tmp_path)
     frames = [np.zeros((8, 8, 3), np.uint8), np.ones((8, 8, 3), np.uint8)]

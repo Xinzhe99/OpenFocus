@@ -26,6 +26,18 @@ def srgb_icc_profile() -> bytes:
     return ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
 
 
+def imread_unicode(path, flags: int = cv2.IMREAD_UNCHANGED):
+    """Read an image file safely across non-ASCII Windows paths."""
+    path_str = os.fspath(path)
+    if os.name != "nt" or path_str.isascii():
+        return cv2.imread(path_str, flags)
+    try:
+        data = np.fromfile(path_str, dtype=np.uint8)
+    except OSError:
+        return None
+    return cv2.imdecode(data, flags) if data.size else None
+
+
 def pixmap_to_cv2(pixmap) -> Optional[np.ndarray]:
     try:
         from PyQt6.QtGui import QImage

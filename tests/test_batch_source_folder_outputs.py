@@ -332,10 +332,11 @@ def test_cli_output_keeps_the_first_frame_exif(tmp_path, monkeypatch, batch):
     assert read_make(output) == 'CameraOne'
 
 
-def test_cli_batch_keeps_later_folder_exif_when_output_is_an_input_folder(tmp_path):
+def test_cli_batch_keeps_each_folders_exif_in_a_nested_destination(tmp_path):
     first = make_stack(tmp_path / 'first')
     second = make_stack(tmp_path / 'second', ('SecondOne', 'SecondTwo'))
-    assert run_cli(['--input', str(first), str(second), '--output-dir', str(second),
+    destination = second / 'results'
+    assert run_cli(['--input', str(first), str(second), '--output-dir', str(destination),
                     '--method', 'guided_filter', '--experimental', '--align', 'none']) == 0
-    assert read_make(second / 'first.png') == 'CameraOne'
-    assert read_make(second / 'second.png') == 'SecondOne'
+    assert read_make(destination / 'first.png') == 'CameraOne'
+    assert read_make(destination / 'second.png') == 'SecondOne'

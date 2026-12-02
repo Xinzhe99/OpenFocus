@@ -5,6 +5,7 @@ Standard library only: the headless CLI imports this module without PyQt.
 import json
 import os
 import secrets
+import sys
 from pathlib import Path
 import time
 
@@ -68,7 +69,7 @@ def discovery_path() -> Path:
 
 def _private_file(path):
     """Create a new file with access limited to the current user."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 
     import ctypes

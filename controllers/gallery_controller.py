@@ -110,6 +110,7 @@ def _read_bool_setting(settings: Any, key: str, default: bool) -> bool:
             return raw
         return str(raw).strip().lower() in ("true", "1", "yes", "on")
     except Exception:
+        _logger.debug("Failed to read bool setting %s", key, exc_info=True)
         return default
 
 
@@ -120,6 +121,7 @@ def _read_int_setting(settings: Any, key: str, default: int, *, minimum: int, ma
         val = int(float(settings.value(key, default)))
         return max(minimum, min(maximum, val))
     except Exception:
+        _logger.debug("Failed to read int setting %s", key, exc_info=True)
         return default
 
 
@@ -130,6 +132,7 @@ def _read_float_setting(settings: Any, key: str, default: float, *, minimum: flo
         val = float(settings.value(key, default))
         return max(minimum, min(maximum, val))
     except Exception:
+        _logger.debug("Failed to read float setting %s", key, exc_info=True)
         return default
 
 
@@ -140,6 +143,7 @@ def _read_str_setting(settings: Any, key: str, default: str) -> str:
         raw = settings.value(key, default)
         return str(raw).strip() if raw is not None else default
     except Exception:
+        _logger.debug("Failed to read str setting %s", key, exc_info=True)
         return default
 
 
@@ -246,6 +250,7 @@ class _DynamicAccountProxy:
         try:
             return bool(client.is_signed_in())
         except Exception:
+            _logger.debug("Gallery client sign-in status check failed", exc_info=True)
             return False
 
     def token(self, *, deadline: Optional[float] = None) -> Optional[str]:
@@ -275,6 +280,7 @@ class _DynamicAccountProxy:
         try:
             return client.current_user()
         except Exception:
+            _logger.debug("Gallery client current_user query failed", exc_info=True)
             return None
 
 
@@ -286,6 +292,7 @@ def _account_identity(account_client: Any) -> Optional[str]:
         if not account_client.is_signed_in():
             return None
     except Exception:
+        _logger.debug("Gallery account sign-in check failed", exc_info=True)
         return None
     try:
         user = account_client.current_user() if hasattr(account_client, "current_user") else None
@@ -294,7 +301,7 @@ def _account_identity(account_client: Any) -> Optional[str]:
             if uid:
                 return uid
     except Exception:
-        pass
+        _logger.debug("Gallery account identity lookup failed", exc_info=True)
     return "__signed_in__"
 
 
@@ -437,13 +444,9 @@ class GalleryController(QObject):
         return self._last_downloaded_path
 
     def attach_ui(self) -> None:
-        """Bind result canvas context menu and unread indicators without altering workspace canvas."""
+        """Mark UI attached and refresh unread indicators."""
         if not self._ui_attached:
             self._ui_attached = True
-            lbl_result = getattr(self.window, "lbl_result_img", None)
-            if is_qobject_alive(lbl_result):
-                lbl_result.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-                lbl_result.customContextMenuRequested.connect(self.show_result_context_menu)
 
         self.update_unread_indicators()
 
@@ -499,7 +502,7 @@ class GalleryController(QObject):
                 try:
                     self._screensaver.exit_screensaver()
                 except Exception:
-                    pass
+                    _logger.debug("Failed to exit gallery screensaver", exc_info=True)
             for attr in ("_hub_dialog", "_account_dialog", "_upload_prompt_dialog"):
                 dlg = getattr(self, attr, None)
                 setattr(self, attr, None)
@@ -508,14 +511,14 @@ class GalleryController(QObject):
                         dlg.reject()
                         dlg.deleteLater()
                     except Exception:
-                        pass
+                        _logger.debug("Failed to close gallery dialog %s", attr, exc_info=True)
             for dlg in list(self._honor_dialogs):
                 if is_qobject_alive(dlg):
                     try:
                         dlg.reject()
                         dlg.deleteLater()
                     except Exception:
-                        pass
+                        _logger.debug("Failed to close gallery honor dialog", exc_info=True)
             self._honor_dialogs.clear()
             if is_qobject_alive(self._reveal_button):
                 self._reveal_button.hide()
@@ -556,7 +559,7 @@ class GalleryController(QObject):
             try:
                 refresh_action()
             except Exception:
-                pass
+                _logger.debug("Gallery refresh_action failed", exc_info=True)
 
     # ----------------------------------------------------------- session fence
 
@@ -650,7 +653,7 @@ class GalleryController(QObject):
                 self.window.raise_()
                 self.window.activateWindow()
             except Exception:
-                pass
+                _logger.debug("Failed to raise main window", exc_info=True)
 
     def _on_showcase_window_closed(self) -> None:
         self._opened_for_fusion = False
@@ -693,6 +696,24 @@ class GalleryController(QObject):
 
     # ------------------------------------------------------- context menu hook
 
+    def _add_upload_to_gallery_action(self, menu: QMenu) -> None:
+        upload_action = QAction(trans.t("menu_upload_to_gallery"), menu)
+        upload_action.setObjectName("action_upload_to_gallery")
+        upload_action.setProperty("controlId", "action_upload_to_gallery")
+        enabled = self.state_store.gallery_enabled
+        has_result = getattr(self.window, "fusion_result", None) is not None
+        upload_action.setEnabled(enabled and has_result)
+        upload_action.triggered.connect(self.open_publish_with_current_result)
+        menu.addAction(upload_action)
+
+    def append_result_context_menu_actions(self, menu: QMenu) -> None:
+        """Append Gallery actions to the result canvas context menu when active."""
+        if self._closed or not self.is_community_enabled() or not self.state_store.gallery_enabled:
+            return
+        if menu.actions():
+            menu.addSeparator()
+        self._add_upload_to_gallery_action(menu)
+
     def build_result_context_menu(self, parent: Optional[Any] = None) -> QMenu:
         """Build the right-click context menu for ``lbl_result_img``."""
         menu = QMenu(parent or self.window)
@@ -702,16 +723,7 @@ class GalleryController(QObject):
         if not self.is_community_enabled():
             return menu
 
-        enabled = self.state_store.gallery_enabled
-
-        upload_action = QAction(trans.t("menu_upload_to_gallery"), menu)
-        upload_action.setObjectName("action_upload_to_gallery")
-        upload_action.setProperty("controlId", "action_upload_to_gallery")
-        has_result = getattr(self.window, "fusion_result", None) is not None
-        upload_action.setEnabled(enabled and has_result)
-        upload_action.triggered.connect(self.open_publish_with_current_result)
-        menu.addAction(upload_action)
-
+        self._add_upload_to_gallery_action(menu)
         return menu
 
     def show_result_context_menu(self, pos: QPoint) -> Optional[QMenu]:
@@ -815,7 +827,7 @@ class GalleryController(QObject):
                         self.window.raise_()
                         self.window.activateWindow()
                     except Exception:
-                        pass
+                        _logger.debug("Failed to activate main window", exc_info=True)
             else:
                 self._showcase_window.set_fusion_completed()
         elif self._fusion_progress is not None and is_qobject_alive(self._showcase_window):
@@ -838,7 +850,7 @@ class GalleryController(QObject):
             try:
                 self._upload_prompt_dialog.reject()
             except Exception:
-                pass
+                _logger.debug("Failed to reject upload prompt dialog", exc_info=True)
             self._upload_prompt_dialog = None
 
         from dialogs.gallery_hub import UploadPromptDialog
@@ -1353,7 +1365,7 @@ class GalleryController(QObject):
             try:
                 targets[0].danmaku_overlay.show_toast(message)
             except Exception:
-                pass
+                _logger.debug("Failed to show danmaku overlay toast", exc_info=True)
 
     def _set_like_in_views(self, work_id: str, target_liked: bool, *, exclude: Any = None) -> None:
         for view in self._showcase_views():
@@ -1897,7 +1909,7 @@ class GalleryController(QObject):
                 try:
                     dlg.apply_theme(theme)
                 except Exception:
-                    pass
+                    _logger.debug("Failed to apply theme to gallery dialog", exc_info=True)
 
     def retranslate(self) -> None:
         new_lang = current_ui_language()
@@ -1939,9 +1951,6 @@ class GalleryController(QObject):
 
         if self._ui_attached:
             self._ui_attached = False
-            lbl_result = getattr(self.window, "lbl_result_img", None)
-            if is_qobject_alive(lbl_result):
-                safe_disconnect(lbl_result.customContextMenuRequested, self.show_result_context_menu)
 
         self._disconnect_showcase_signals(self._showcase)
         self._comments_cache.clear()
@@ -1950,12 +1959,12 @@ class GalleryController(QObject):
         try:
             self.state_store.shutdown()
         except Exception:
-            pass
+            _logger.debug("Gallery state_store shutdown failed", exc_info=True)
 
         try:
             self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception:
-            pass
+            _logger.debug("Gallery executor shutdown failed", exc_info=True)
 
         if is_qobject_alive(self._screensaver):
             try:
@@ -1964,7 +1973,7 @@ class GalleryController(QObject):
                 self._screensaver.exit_screensaver()
                 self._screensaver.deleteLater()
             except Exception:
-                pass
+                _logger.debug("Failed to tear down gallery screensaver", exc_info=True)
             self._screensaver = None
         self._screensaver_pausing_showcase = False
 
@@ -1976,7 +1985,7 @@ class GalleryController(QObject):
                     dlg.reject()
                     dlg.deleteLater()
                 except Exception:
-                    pass
+                    _logger.debug("Failed to tear down gallery dialog %s", attr, exc_info=True)
 
         for dlg in list(self._honor_dialogs):
             if is_qobject_alive(dlg):
@@ -1984,7 +1993,7 @@ class GalleryController(QObject):
                     dlg.reject()
                     dlg.deleteLater()
                 except Exception:
-                    pass
+                    _logger.debug("Failed to tear down gallery honor dialog", exc_info=True)
         self._honor_dialogs.clear()
 
         if is_qobject_alive(self._showcase_window):
@@ -1996,19 +2005,19 @@ class GalleryController(QObject):
                     try:
                         safe_disconnect(sig, slot)
                     except Exception:
-                        pass
+                        _logger.debug("Failed to disconnect showcase signal", exc_info=True)
             for action in (self._showcase_window.close, self._showcase_window.deleteLater):
                 try:
                     action()
                 except Exception:
-                    pass
+                    _logger.debug("Failed to tear down showcase window", exc_info=True)
             self._showcase_window = None
             self._showcase = None
         elif is_qobject_alive(self._showcase):
             try:
                 self._showcase.pause_slideshow("shutdown")
             except Exception:
-                pass
+                _logger.debug("Failed to pause showcase slideshow during shutdown", exc_info=True)
 
     # --------------------------------------------------------------- helpers
 
@@ -2021,7 +2030,7 @@ class GalleryController(QObject):
             try:
                 sb.showMessage(text, timeout_ms)
             except Exception:
-                pass
+                _logger.debug("Failed to display gallery status message", exc_info=True)
 
     def _clear_dialog_ref(self, attr: str, dlg: Any) -> None:
         if getattr(self, attr, None) is dlg:
@@ -2073,5 +2082,5 @@ class GalleryController(QObject):
                 if summary:
                     return {str(k): str(v) for k, v in summary.items() if v}
         except Exception:
-            pass
+            _logger.debug("EXIF summary extraction skipped", exc_info=True)
         return {}

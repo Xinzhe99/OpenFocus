@@ -286,3 +286,276 @@ def test_sensor_png_orientation_preflight_never_decodes_pixels(
     else:
         validate_sensor_source_orientation([path])
     assert attempts == []
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_repairs_bayer_clusters_preserves_alpha_and_matches_sparse_dense(
+        monkeypatch, dtype, scale, limit):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for i in range(9):
+        bg_r = 45 * scale + (13 if dtype == np.uint16 else 0)
+        bg_g = 75 * scale + (29 if dtype == np.uint16 else 0)
+        bg_b = 30 * scale + (7 if dtype == np.uint16 else 0)
+        img = np.empty((40, 48, 4), dtype=dtype)
+        img[..., 0] = bg_b
+        img[..., 1] = bg_g
+        img[..., 2] = bg_r
+        img[..., 3] = (120 + i) * scale
+        # 2x2 blue Bayer hot core from frame 1 onward (8/9 frames), plus opposite-channel cold G halo.
+        if i >= 1:
+            img[10:12, 12:14, 0] = 225 * scale
+            img[10:12, 12:14, 1] = 25 * scale
+        # 4x4 red Bayer cluster present in all 9 frames (16 px <= 20, 4x4 <= 5x5).
+        if i >= 0:
+            img[24:28, 30:34, 2] = 160 * scale
+        # Transient 2x2 cluster in only 2 frames (2/9 < 7/9) must be ignored.
+        if i in (3, 6):
+            img[5:7, 36:38, 0] = 240 * scale
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 20  # 4 (2x2) + 16 (4x4)
+    vis = sensor_cleanup.visualize_defect_map(report)
+    assert int(np.count_nonzero(vis == 255)) == 20
+    assert (report.packed_mask is not None) == (limit == 0)
+
+    out0 = resolve_frame(repaired[0])
+    out4 = resolve_frame(repaired[4])
+    # 2x2 blue cluster and its cold green undershoot are repaired cleanly across all frames.
+    np.testing.assert_array_equal(out4[10:12, 12:14, :3], frames[4][8:10, 10:12, :3])
+    np.testing.assert_array_equal(out0[10:12, 12:14, :3], frames[0][8:10, 10:12, :3])
+    # 4x4 red cluster is repaired cleanly using unmasked 7x7 neighbors, keeping uint16 low bits & alpha.
+    np.testing.assert_array_equal(out4[24:28, 30:34, 2], frames[4][20:24, 26:30, 2])
+    np.testing.assert_array_equal(out4[..., 3], frames[4][..., 3])
+    if dtype == np.uint16:
+        assert int(out4[25, 31, 2]) % 257 != 0
+    # Transient cluster stays untouched.
+    np.testing.assert_array_equal(resolve_frame(repaired[3])[5:7, 36:38], frames[3][5:7, 36:38])
+
+
+def test_sharp_step_edge_and_oversized_block_are_untouched():
+    frames = []
+    for _ in range(9):
+        img = np.full((32, 32, 3), 40, dtype=np.uint8)
+        # Sharp high-contrast vertical edge across entire frame height.
+        img[:, 16:] = 220
+        # 6x6 bright static feature (exceeds 5x5 / 20-px defect cluster cap).
+        img[10:16, 4:10] = 230
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 0
+    for src, out in zip(frames, repaired):
+        np.testing.assert_array_equal(out, src)
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_colored_rectangle_corners_remain_untouched(monkeypatch, dtype, scale, limit):
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    for bg, fg in ((40 * scale, 220 * scale), (220 * scale, 40 * scale)):
+        frames = []
+        for _ in range(9):
+            img = np.full((32, 32, 3), bg, dtype=dtype)
+            img[8:24, 8:24, 2] = fg  # Normal 16x16 colored rectangle with 90-degree corners.
+            frames.append(img)
+
+        repaired, report = repair_persistent_defects(frames, return_report=True)
+        assert report.count == 0
+        for src, out in zip(frames, repaired):
+            np.testing.assert_array_equal(out, src)
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_border_corner_clusters_are_repaired_completely(monkeypatch, dtype, scale, limit):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+        img[:2, :2, 0] = 220 * scale  # Top-left 2x2 blue Bayer cluster at image corner.
+        img[-2:, -2:, 2] = 220 * scale  # Bottom-right 2x2 red Bayer cluster at image corner.
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 8
+    expected = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+def test_scan_seed_candidates_aborts_early_past_sparse_limit(monkeypatch):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', 1024)
+    tile_calls = 0
+    orig_tile_flags = sensor_cleanup._tile_outlier_flags
+
+    def _counting_tile_flags(*args, **kwargs):
+        nonlocal tile_calls
+        tile_calls += 1
+        return orig_tile_flags(*args, **kwargs)
+
+    monkeypatch.setattr(sensor_cleanup, '_tile_outlier_flags', _counting_tile_flags)
+
+    img = np.full((520, 520, 3), 40, dtype=np.uint8)
+    img[::4, ::4, 2] = 220
+
+    scanned = sensor_cleanup._scan_seed_candidates(img, 520, 520, 3, 3, True, None)
+    assert scanned is None
+    assert tile_calls == 1
+
+    # Full pipeline falls back to the dense detector after the first seed frame's first tile.
+    tile_calls = 0
+    dense_entry_calls = []
+    orig_find_dense = sensor_cleanup._find_dense_defects
+
+    def _spy_find_dense(*args, **kwargs):
+        dense_entry_calls.append(tile_calls)
+        return orig_find_dense(*args, **kwargs)
+
+    monkeypatch.setattr(sensor_cleanup, '_find_dense_defects', _spy_find_dense)
+
+    frames = [img.copy() for _ in range(9)]
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    expected_count = ((520 + 3) // 4) ** 2
+    assert report.count == expected_count
+    assert dense_entry_calls == [1]
+    expected = np.full((520, 520, 3), 40, dtype=np.uint8)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+@pytest.mark.parametrize('dtype,scale', [(np.uint8, 1), (np.uint16, 257)])
+@pytest.mark.parametrize('limit', [32768, 0])
+@pytest.mark.parametrize(
+    'row_slice,col_slice,channel,expected_count',
+    [
+        (slice(0, 3), slice(0, 3), 0, 9),
+        (slice(0, 4), slice(0, 4), 0, 16),
+        (slice(0, 4), slice(6, 10), 0, 16),
+        (slice(-4, None), slice(-5, None), 2, 20),
+    ],
+)
+def test_border_compact_clusters_within_contract_are_repaired(
+    monkeypatch, dtype, scale, limit, row_slice, col_slice, channel, expected_count
+):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+        img[row_slice, col_slice, channel] = 220 * scale
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == expected_count
+    expected = np.full((16, 16, 3), 40 * scale, dtype=dtype)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+@pytest.mark.parametrize('limit', [32768, 0])
+def test_border_cluster_across_tile_seam_is_repaired(monkeypatch, limit):
+    from core.source_frames import resolve_frame
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((258, 258, 3), 40, dtype=np.uint8)
+        img[-4:, -4:, 0] = 220  # 4x4 corner cluster spanning the 256px tile seam.
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 16
+    expected = np.full((258, 258, 3), 40, dtype=np.uint8)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+@pytest.mark.parametrize('limit', [32768, 0])
+@pytest.mark.parametrize(
+    'row_slice,col_slice',
+    [
+        (slice(0, 10), slice(0, 10)),
+        (slice(0, 12), slice(8, 24)),
+    ],
+)
+def test_border_touching_large_colored_rectangles_remain_untouched(
+    monkeypatch, limit, row_slice, col_slice
+):
+    from utils import sensor_cleanup
+
+    monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', limit)
+    frames = []
+    for _ in range(9):
+        img = np.full((32, 32, 3), 40, dtype=np.uint8)
+        img[row_slice, col_slice, 2] = 220
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 0
+    for src, out in zip(frames, repaired):
+        np.testing.assert_array_equal(out, src)
+
+
+def test_dense_many_isolated_defects_bounded_memory_and_exact_repair(monkeypatch):
+    from core import resource_policy
+    from core.source_frames import resolve_frame
+
+    requests = []
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda n, *_a, **_k: requests.append(n))
+
+    frames = []
+    for _ in range(4):
+        img = np.full((1024, 1024, 3), 40, dtype=np.uint8)
+        img[::4, ::4, 0] = 220  # 65,536 candidates (> _SPARSE_DEFECT_LIMIT=32768) triggers dense path.
+        frames.append(img)
+
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == (1024 // 4) ** 2
+    assert max(requests) >= 1024 * 1024 * 12 + (report.count + 1) * 80
+    expected = np.full((1024, 1024, 3), 40, dtype=np.uint8)
+    for descriptor in repaired:
+        np.testing.assert_array_equal(resolve_frame(descriptor), expected)
+
+
+def test_dense_ccl_rejects_before_labeling_when_budget_too_small(monkeypatch):
+    import cv2
+    from core import resource_policy
+    from core.resource_policy import ResourceLimitError
+
+    def _reject_over_10mib(required, *_a, **_k):
+        if required > 10 * 1024 * 1024:
+            raise ResourceLimitError('over 10 MiB')
+
+    ccl_calls = []
+    orig_cc = cv2.connectedComponents
+    orig_ccs = cv2.connectedComponentsWithStats
+    monkeypatch.setattr(resource_policy, 'require_memory', _reject_over_10mib)
+    monkeypatch.setattr(cv2, 'connectedComponents', lambda *a, **k: (ccl_calls.append('cc'), orig_cc(*a, **k))[1])
+    monkeypatch.setattr(cv2, 'connectedComponentsWithStats', lambda *a, **k: (ccl_calls.append('ccs'), orig_ccs(*a, **k))[1])
+
+    frames = []
+    for _ in range(4):
+        img = np.full((1024, 1024, 3), 40, dtype=np.uint8)
+        img[::2, ::2, 0] = 220
+        frames.append(img)
+
+    with pytest.raises(ResourceLimitError, match='10 MiB'):
+        repair_persistent_defects(frames, return_report=True)
+    assert ccl_calls == []

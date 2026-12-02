@@ -33,7 +33,10 @@ except ImportError:
 
 from utils.image_utils import (SourceExifTooLarge, _sanitize_exif, export_exif,
                                read_image_exif, to_display_uint8)
+from utils.logging_setup import get_logger
 from utils.sorting import natural_sort_key
+
+logger = get_logger(__name__)
 
 # LibRaw recognizes file contents, not extensions. This shared allow-list
 # controls folder, drag-and-drop and CLI discovery; camera and compression
@@ -329,9 +332,16 @@ def _stored_tiff_layout(page):
 
 
 def _exchange_red_blue(image):
-    """Turn stored RGB samples into BGR in place, one band of rows at a time."""
+    """Turn stored RGB samples into BGR in place with bounded scratch."""
     if image.size == 0:
         return
+    if (image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
+            and image.flags.c_contiguous and image.flags.aligned and image.flags.writeable):
+        from core._native import load_native
+        swap = getattr(load_native(), 'of_align_swap_bgr_inplace_rows', None)
+        if swap is not None:
+            swap(image, 0, image.shape[0])
+            return
     rows = max(1, _TIFF_SWAP_BAND_BYTES // (image.shape[1] * 3 * image.dtype.itemsize))
     band = np.empty((min(rows, image.shape[0]),) + image.shape[1:], image.dtype)
     for start in range(0, image.shape[0], rows):
@@ -774,6 +784,8 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
         open_raw_with_dng_fallback,
     )
     from core.resource_policy import ResourceLimitError, raw_sensor_shape, raw_decode_bytes, require_memory
+    from utils.performance_profile import current as current_profile
+    profile = current_profile()
     cfg = (
         settings.normalized()
         if isinstance(settings, RawDevelopSettings)
@@ -796,13 +808,15 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
             output_scale = scale_factor if 0 < scale_factor < 1 else 1
             output = max(1, int(width * output_scale)) * max(1, int(height * output_scale)) * 6
             require_memory(raw_decode_bytes(sensor_width, sensor_height, output, os.path.getsize(opened_path)))
-            raw.unpack()
+            with profile.stage('raw.unpack'):
+                raw.unpack()
             half_size = _raw_half_size(raw, scale_factor)
             cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None
             post_kwargs = build_rawpy_postprocess_kwargs(
                 cfg, bps=16, half_size=half_size, camera_wb=cam_wb, rawpy_module=rawpy
             )
-            rgb = raw.postprocess(**post_kwargs)
+            with profile.stage('raw.postprocess'):
+                rgb = raw.postprocess(**post_kwargs)
         # Resize while still RGB to avoid a second full-size channel-swapped
         # copy. INTER_AREA treats each channel independently, so the result
         # is identical to resizing BGR after conversion.
@@ -1350,7 +1364,7 @@ def apply_exif_orientation(path: str, img: np.ndarray) -> np.ndarray:
             orientation = read_image_exif(pil_img).get(274, 1)
         return _apply_orientation_value(img, orientation)
     except Exception as e:
-        print(f"EXIF orientation check failed for {path}: {e}")
+        logger.debug("EXIF orientation check failed for %s: %s", path, e)
     return img
 
 
@@ -1394,7 +1408,7 @@ def _read_via_pil(path: str) -> Optional[np.ndarray]:
     except (UnsupportedTransparency, UnsupportedDepth, UnsupportedColorSpace):
         raise
     except Exception as e:
-        print(f"Unsupported image for PIL fallback {path}: {e}")
+        logger.warning("Unsupported image for PIL fallback %s: %s", path, e)
         return None
 
 
@@ -1669,7 +1683,8 @@ class ImageStackLoader:
         SUPPORTED_FORMATS |= {'.heic', '.heif'}
     if RAWPY_AVAILABLE:
         SUPPORTED_FORMATS |= RAW_FORMATS
-    SUPPORTED_VIDEO_FORMATS = {'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm'}
+    from core.video_import import SUPPORTED_VIDEO_FORMATS as _VIDEO_FORMATS
+    SUPPORTED_VIDEO_FORMATS = set(_VIDEO_FORMATS)
 
     def __init__(self):
         self.image_paths = []

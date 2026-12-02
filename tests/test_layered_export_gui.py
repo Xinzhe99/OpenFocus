@@ -24,8 +24,7 @@ def qapp():
 def _record(source):
     image = np.ones((3, 4, 3), np.uint8)
     context = RenderContext("id", "test", (), 4, 3, image.dtype,
-                            (SourceFrame("1", str(source), image),),
-                            icc_profile=b"profile")
+                            (SourceFrame("1", str(source), image),))
     return OutputRecord.create(image, "selected", context=context)
 
 
@@ -237,7 +236,6 @@ def test_save_as_layered_tiff_keeps_source_layers(qapp, monkeypatch, tmp_path):
 
     window = host(qapp)
     record = _record(tmp_path / 'source.tif')
-    record.context.icc_profile = b''
     record.kind = 'retouch'
     item = window.output_manager._insert_output(record.image, record.label, record)
     target = tmp_path / 'layered.tif'
@@ -443,7 +441,6 @@ def test_failed_layered_tiff_save_leaves_plain_tiff_as_default(qapp, monkeypatch
 
     window = host(qapp)
     record = _record(tmp_path / 'source.tif')
-    record.context.icc_profile = b''
     record.kind = 'retouch'
     item = window.output_manager._insert_output(record.image, record.label, record)
     # Even when layered TIFF was the default, a refused export resets it.

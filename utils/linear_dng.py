@@ -418,6 +418,21 @@ def _linear_dng_calibration(path):
         return metadata
 
 
+def _apply_lut_as_bgr(rgb, lut):
+    """Map RGB samples through ``lut`` in place as BGR; False if no kernel ran.
+
+    One thread: decodes already run concurrently within the render's thread
+    budget.
+    """
+    from utils.image_utils import _load_image_kernels
+    kernels = _load_image_kernels()
+    if kernels is None:
+        return False
+    return kernels.run_image_bands(
+        rgb.shape[0], 128, kernels.apply_lut_exchange_red_blue_rows, rgb, lut, workers=1,
+    ) is not None
+
+
 def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_settings=None):
     """Decode an oriented RAW into black-corrected, camera-linear BGR."""
     if not math.isfinite(scale_factor) or not 0 < scale_factor <= 1:
@@ -520,17 +535,25 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     # LibRaw has subtracted the channel black levels, but no_auto_scale leaves
     # the remaining sensor range unscaled. Apply the LUT in bounded row bands
     # in place to avoid allocating a second full-size 16-bit frame.
+    is_bgr = False
     if white != 65535:
         lut = np.minimum(np.rint(np.arange(65536, dtype=np.float64) *
                                  (65535.0 / white)), 65535).astype(np.uint16)
         if rgb.flags.writeable:
-            for start in range(0, rgb.shape[0], band_rows):
-                stop = min(rgb.shape[0], start + band_rows)
-                rgb[start:stop] = lut[rgb[start:stop]]
+            # One compiled pass also stores the samples as BGR. The area
+            # resize below treats every channel alike, so the swap may come
+            # first.
+            is_bgr = rgb.flags.c_contiguous and _apply_lut_as_bgr(rgb, lut)
+            if not is_bgr:
+                for start in range(0, rgb.shape[0], band_rows):
+                    stop = min(rgb.shape[0], start + band_rows)
+                    rgb[start:stop] = lut[rgb[start:stop]]
         else:
             rgb = lut[rgb]
     if scale_factor != 1 and (rgb.shape[1], rgb.shape[0]) != (resize_width, resize_height):
         rgb = cv2.resize(rgb, (resize_width, resize_height), interpolation=cv2.INTER_AREA)
+    if is_bgr:
+        return rgb, metadata
     # Swap RGB to BGR in place on the owned buffer using bounded 4 MiB bands.
     if rgb.flags.c_contiguous and rgb.flags.writeable:
         from core.image_loader import _exchange_red_blue

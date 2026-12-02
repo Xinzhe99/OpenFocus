@@ -293,12 +293,25 @@ def _exercise(executable: Path, environment: dict, root: Path,
     else:
         raise RuntimeError("Packaged output menu did not open")
     actions = _call(executable, environment, "ui.menu").get("actions", [])
+    export_labels = {table.get("output_export_menu") for table in trans.translations.values()}
+    exports = next((entry for entry in actions if entry.get("submenu")
+                    and entry.get("text") in export_labels), None)
+    if exports is None or not exports.get("enabled"):
+        raise RuntimeError("Packaged Export submenu is unavailable")
+    _call(executable, environment, "ui.menu", "--index", str(exports["index"]))
+
     layered_filters = {table.get("action_save_as"): table.get("layered_tiff_filter")
                        for table in trans.translations.values()
                        if table.get("action_save_as") and table.get("layered_tiff_filter")}
-    action = next((entry for entry in actions if entry.get("text") in layered_filters), None)
-    if action is None or not action.get("enabled"):
-        raise RuntimeError("Packaged Save As action is unavailable")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        actions = _call(executable, environment, "ui.menu").get("actions", [])
+        action = next((entry for entry in actions if entry.get("text") in layered_filters), None)
+        if action is not None and action.get("enabled"):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("Packaged Export submenu did not expose Save As")
     _call(executable, environment, "ui.menu", "--index", str(action["index"]))
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:

@@ -333,10 +333,17 @@ def test_context_help_topic_catalog_is_complete_and_audited(qapp):
                 ):
                     registered_topics.add(node.args[1].value)
     assert registered_topics
-    missing = sorted(registered_topics - set(_EN_TOPICS))
-    assert not missing, f"Topics registered in UI but missing from context_help_i18n: {missing}"
+    static_topics = registered_topics - {"widget_tip"}
+    expected_keys = {
+        f"ctx_help_{topic}_{part}"
+        for topic in static_topics
+        for part in ("title", "body", "tips")
+    }
+    for language, table in trans.translations.items():
+        missing = sorted(key for key in expected_keys if not table.get(key))
+        assert not missing, f"{language}: missing help keys for registered topics: {missing}"
 
-    for topic in sorted(_EN_TOPICS):
+    for topic in sorted(set(_EN_TOPICS) | static_topics):
         for theme in ("light", "dark", "gray"):
             img = render_help_diagram(topic, theme)
             assert isinstance(img, QImage) and not img.isNull()

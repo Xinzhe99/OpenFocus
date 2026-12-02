@@ -186,19 +186,21 @@ def test_recipe_template_restores_locked_fusion_selection(window, tmp_path):
     assert not w.experimental_features and not w.btn_render.isEnabled()
 
 
-def test_clicking_locked_tool_shows_guidance(window, qapp):
-    from locales import trans
+def test_stitch_images_opens_with_experiments_off(window):
+    from dialogs.mosaic import MosaicDialog
 
     w, _settings = window
-    menu = w.ui_objs['menu_tools']
+    assert not w.experimental_features
     action = w.ui_objs['mosaic_title']
-    menu.popup(w.mapToGlobal(w.rect().center()))
-    qapp.processEvents()
-    QToolTip.hideText()
-    QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
-                     pos=menu.actionGeometry(action).center())
-    assert QToolTip.text() == trans.t('development_unavailable_hint')
-    menu.hide()
+    assert action in w.ui_objs['menu_tools'].actions()
+    assert action.isEnabled()
+    action.trigger()
+    dialog = w.findChild(MosaicDialog)
+    assert dialog is not None
+    try:
+        assert dialog.isVisible()
+    finally:
+        dialog.close()
 
 
 def test_batch_flat_field_stays_unavailable_with_experimental_opt_in(window):

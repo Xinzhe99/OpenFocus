@@ -7,7 +7,7 @@ Lets batch users and CI pipelines run registration + fusion without the GUI:
 
 Exit codes: 0 success, 1 processing error, 2 usage error.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import argparse
 import json
 import math
@@ -949,7 +949,12 @@ def _fuse_stack_admitted_body(images, args):
     model_weights = _method_weights(spec)
     if model_weights:
         fuse_kwargs["model_path"] = model_weights
-    with profile.stage('fusion', resources=True):
+    background_sources = nullcontext(images)
+    if (getattr(args, 'auto_background', None) and args.background_mode == 'clean'
+            and not getattr(args, '_grouped', False)):
+        from core.frame_resolution_cache import capture_background_frames
+        background_sources = capture_background_frames(images, should_cancel)
+    with profile.stage('fusion', resources=True), background_sources as depth_sources:
         fused = fusion.fuse(**fuse_kwargs)
     if profile.enabled and fused is not None:
         profile.set('render', algorithm=args.method,
@@ -974,7 +979,7 @@ def _fuse_stack_admitted_body(images, args):
     # prepared frames in the same order that fusion used.
     if (not getattr(args, "_grouped", False)
             and (args._rendered_depth is None or getattr(args, "auto_background", None))):
-        depth_frames = list(images)
+        depth_frames = list(depth_sources)
         flipped = False
         if spec.sort_frames:
             from fusion_methods.openfocus_ab import sort_frames_for_openfocus
@@ -1348,10 +1353,16 @@ def _batch_inputs(args, folders, loader):
             candidates.append(entry)
     folder_paths = {}
     for folder in folders:
-        name = os.path.basename(folder.rstrip("/\\")) or "stack"
-        folder_args, _override = _folder_run_args(args, folder, name)
-        folder_paths[folder] = _list_folder_images(folder, loader)
-        candidates.extend(folder_paths[folder])
+        if os.path.isfile(folder):
+            name = os.path.splitext(os.path.basename(folder))[0] or "stack"
+            folder_args, _override = _folder_run_args(args, folder, name)
+            folder_paths[folder] = [folder]
+            candidates.append(folder)
+        else:
+            name = os.path.basename(folder.rstrip("/\\")) or "stack"
+            folder_args, _override = _folder_run_args(args, folder, name)
+            folder_paths[folder] = _list_folder_images(folder, loader)
+            candidates.extend(folder_paths[folder])
         candidates.append(getattr(folder_args, "dust_map", None))
         candidates.append(getattr(folder_args, "defect_mask_path", None))
         candidates.append(getattr(folder_args, "config", None))
@@ -1530,19 +1541,25 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
 
 
 def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
-    """Batch mode: fuse every input folder into --output-dir."""
+    """Batch mode: fuse every input folder or video into --output-dir."""
+    from contextlib import ExitStack
     from core.image_loader import ImageStackLoader
+    from core.video_import import VideoDecodeSession, is_video_file, load_video
 
     loader = ImageStackLoader()
-    folders = [os.path.abspath(p) for p in args.input if os.path.isdir(p)]
+
+    def _is_batch_target(p: str) -> bool:
+        return os.path.isdir(p) or (os.path.isfile(p) and is_video_file(p))
+
+    folders = [os.path.abspath(p) for p in args.input if _is_batch_target(p)]
     machine = getattr(args, '_machine_state', None)
     if machine is not None:
         machine['total'] = len(folders)
-    skipped = [p for p in args.input if not os.path.isdir(os.path.abspath(p))]
+    skipped = [p for p in args.input if not _is_batch_target(os.path.abspath(p))]
     for p in skipped:
         print(f"warning: skipping non-folder input in batch mode: {p}", file=sys.stderr)
     if not folders:
-        print("error: --output-dir requires image folder(s) as --input", file=sys.stderr)
+        print("error: --output-dir requires image folder(s) or video file(s) as --input", file=sys.stderr)
         return EXIT_USAGE
     if args.output:
         print(f"warning: --output is ignored in batch mode (using --output-dir)", file=sys.stderr)
@@ -1555,7 +1572,9 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     planned = []
     folder_plans = []
     for folder in folders:
-        name = os.path.basename(folder.rstrip("/\\")) or "stack"
+        is_video = os.path.isfile(folder) and is_video_file(folder)
+        name = (os.path.splitext(os.path.basename(folder))[0]
+                if is_video else os.path.basename(folder.rstrip("/\\"))) or "stack"
         folder_args, override = _folder_run_args(args, folder, name)
         out_path = os.path.join(args.output_dir, f"{name}{args._batch_ext}")
         results = _result_outputs(folder_args, out_path)
@@ -1605,143 +1624,189 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
         machine['failed'] = failures
         machine['skipped_existing'] = skipped_existing
     started = time.time()
-    for i, (folder, name, folder_args, override, out_path, results) in enumerate(folder_plans):
-        if (folder_args_mask_conflict(folder_args, out_path) or
-                (folder_args.depth_map and folder_args_mask_conflict(
-                    folder_args, _depth_out_path(folder_args, out_path)))
-                or (folder_args.auto_background and any(
-                    folder_args_mask_conflict(folder_args, path)
-                    for path in _background_out_paths(folder_args, out_path)))):
-            print(f"error: output would overwrite defect mask: {out_path}", file=sys.stderr)
-            failures.append(name)
-            continue
-        _say(f"\n=== {name} ===")
+    video_session = None
+    with ExitStack() as video_stack:
+        def get_video_session():
+            nonlocal video_session
+            if video_session is None:
+                video_session = video_stack.enter_context(VideoDecodeSession())
+            return video_session
 
-        if args.resume:
-            import stat
-            complete = True
-            try:
-                for _flag, result_path in results:
-                    try:
-                        info = os.stat(result_path)
-                    except FileNotFoundError:
-                        complete = False
-                        continue
-                    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-                        complete = False
-            except OSError as exc:
-                print(f"error: {name}: cannot inspect {result_path}: {exc}", file=sys.stderr)
+        for i, (folder, name, folder_args, override, out_path, results) in enumerate(folder_plans):
+            is_video = os.path.isfile(folder) and is_video_file(folder)
+            if (folder_args_mask_conflict(folder_args, out_path) or
+                    (folder_args.depth_map and folder_args_mask_conflict(
+                        folder_args, _depth_out_path(folder_args, out_path)))
+                    or (folder_args.auto_background and any(
+                        folder_args_mask_conflict(folder_args, path)
+                        for path in _background_out_paths(folder_args, out_path)))):
+                print(f"error: output would overwrite defect mask: {out_path}", file=sys.stderr)
                 failures.append(name)
                 continue
-            if complete:
-                _say(f"skip (all requested outputs exist): {out_path}")
-                skipped_existing.append(name)
-                ok_count += 1
-                if machine is not None:
-                    machine['succeeded'] = ok_count
+            _say(f"\n=== {name} ===")
+
+            if args.resume:
+                import stat
+                complete = True
+                try:
+                    for _flag, result_path in results:
+                        try:
+                            info = os.stat(result_path)
+                        except FileNotFoundError:
+                            complete = False
+                            continue
+                        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+                            complete = False
+                except OSError as exc:
+                    print(f"error: {name}: cannot inspect {result_path}: {exc}", file=sys.stderr)
+                    failures.append(name)
+                    continue
+                if complete:
+                    _say(f"skip (all requested outputs exist): {out_path}")
+                    skipped_existing.append(name)
+                    ok_count += 1
+                    if machine is not None:
+                        machine['succeeded'] = ok_count
+                    continue
+
+            if override:
+                applied = ", ".join(f"{k}={v}" for k, v in override.items())
+                _say(f"config override: {applied}")
+
+            if args.dry_run:
+                try:
+                    if is_video:
+                        if args.native_raw:
+                            raise ValueError("Native RAW fusion does not accept video input")
+                        if getattr(folder_args, "defect_mask_path", None):
+                            raise ValueError("Cannot use a sensor defect mask with video frames")
+                        if folder_args.group_size:
+                            raise ValueError("Grouped fusion does not support video inputs")
+                        import cv2
+                        cap = cv2.VideoCapture(folder)
+                        try:
+                            if not cap.isOpened():
+                                raise ValueError(f"Failed to open video file: {folder}")
+                            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                        finally:
+                            cap.release()
+                    else:
+                        paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
+                        _validate_sensor_sources(paths, folder_args)
+                        from core.image_loader import count_frames
+                        frames = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
+                        if folder_args.group_size:
+                            _inspect_grouped_cli(paths, folder_args)
+                    if frames < 2:
+                        raise ValueError(f"need at least 2 frames, found {frames}")
+                    _say(f"[dry-run] frames={frames} method={folder_args.method} "
+                         f"align={folder_args.align} output={out_path}")
+                    ok_count += 1
+                    if machine is not None:
+                        machine['succeeded'] = ok_count
+                except Exception as exc:
+                    print(f"error: {name}: {exc}", file=sys.stderr)
+                    failures.append(name)
                 continue
 
-        if override:
-            applied = ", ".join(f"{k}={v}" for k, v in override.items())
-            _say(f"config override: {applied}")
-
-        if args.dry_run:
+            progress = getattr(args, "_progress", None)
+            if progress is not None:
+                progress(event="folder", name=name, index=i + 1,
+                         total=len(folders))
+            scratch_scope = scratch_directory(separate=True)
+            scratch_scope.__enter__()
             try:
-                paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
-                _validate_sensor_sources(paths, folder_args)
-                from core.image_loader import count_frames
-                frames = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
-                if frames < 2:
-                    raise ValueError(f"need at least 2 frames, found {frames}")
-                if folder_args.group_size:
-                    _inspect_grouped_cli(paths, folder_args)
-                _say(f"[dry-run] frames={frames} method={folder_args.method} "
-                     f"align={folder_args.align} output={out_path}")
+                if is_video:
+                    if args.native_raw:
+                        raise ValueError("Native RAW fusion does not accept video input")
+                    if getattr(folder_args, "defect_mask_path", None):
+                        raise ValueError("Cannot use a sensor defect mask with video frames")
+                    if folder_args.group_size:
+                        raise ValueError("Grouped fusion does not support video inputs")
+                    paths = []
+                    cancel_fn = getattr(folder_args, "_should_cancel", None) or (lambda: False)
+                    ok, message, images = load_video(
+                        folder, 1.0, cancel_fn, session=get_video_session(),
+                    )
+                    if not ok or not images:
+                        raise RuntimeError(f"Failed to read video {folder}: {message}")
+                    folder_args._stack_paths = None
+                    try:
+                        fused = _fuse_stack(images, folder_args)
+                    finally:
+                        images.clear()
+                        images = None
+                else:
+                    paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
+                    _validate_sensor_sources(paths, folder_args)
+                    # Count frames, not files: a folder holding one multi-page TIFF
+                    # Z-stack is a complete stack (same rule as single-stack mode).
+                    from core.image_loader import count_frames
+                    frame_count = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
+                    if frame_count < 2:
+                        raise RuntimeError(
+                            f"need at least 2 frames, found {frame_count}")
+                    if args.native_raw:
+                        images, metadata = _load_native_stack(paths, folder_args)
+                        fused = _fuse_stack(images, folder_args)
+                    elif folder_args.group_size:
+                        fused = _fuse_grouped(paths, folder_args)
+                    else:
+                        folder_args._stack_paths = [] if folder_args.auto_background else None
+                        images = _load_images(
+                            paths, thread_count=folder_args.threads,
+                            resource_preference=folder_args.resource_preference,
+                            registration_steps=int(folder_args.align != 'none'),
+                            exposure_match=getattr(folder_args, 'exposure_match', False),
+                            lazy=get_fusion(folder_args.method).streaming_sources,
+                            loaded_paths=folder_args._stack_paths, stack_args=folder_args,
+                            stack_folder=folder)
+                        fused = _fuse_stack(images, folder_args)
+                        images = None
+                background = stacked = None
+                # Each folder's result carries its own first frame's EXIF.
+                from core.image_loader import _read_exif_bytes
+                source_exif = _read_exif_bytes(paths[0]) if paths else b""
+                watermark_cfg = _resolve_watermark_cfg(folder_args)
+                folder_cancel = getattr(folder_args, "_should_cancel", None)
+                if args.native_raw:
+                    _save_native(out_path, fused, metadata, _resolve_scale_cfg(folder_args, paths),
+                                 exif=source_exif, watermark_cfg=watermark_cfg,
+                                 should_cancel=folder_cancel)
+                else:
+                    scale_cfg = _resolve_scale_cfg(folder_args, paths)
+                    icc_profile = getattr(folder_args, '_output_icc_profile', b'')
+                    if getattr(folder_args, "auto_background", None):
+                        stacked = fused
+                        background = _auto_background(folder_args, fused)
+                        fused = background.image
+                    _save(out_path, fused, scale_cfg, icc_profile, exif=source_exif,
+                          watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
+                _say(f"Saved: {out_path}")
+                if background is not None:
+                    _save_background_extras(folder_args, out_path, stacked, background,
+                                            scale_cfg, icc_profile, exif=source_exif,
+                                            watermark_cfg=watermark_cfg,
+                                            should_cancel=folder_cancel)
+                    background = stacked = None
+                if folder_args.depth_map:
+                    _save_depth(folder_args, out_path)
                 ok_count += 1
                 if machine is not None:
                     machine['succeeded'] = ok_count
             except Exception as exc:
+                _log.exception("batch folder failed: %s", folder)
                 print(f"error: {name}: {exc}", file=sys.stderr)
                 failures.append(name)
-            continue
-
-        progress = getattr(args, "_progress", None)
-        if progress is not None:
-            progress(event="folder", name=name, index=i + 1,
-                     total=len(folders))
-        scratch_scope = scratch_directory(separate=True)
-        scratch_scope.__enter__()
-        try:
-            paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
-            _validate_sensor_sources(paths, folder_args)
-            # Count frames, not files: a folder holding one multi-page TIFF
-            # Z-stack is a complete stack (same rule as single-stack mode).
-            from core.image_loader import count_frames
-            frame_count = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
-            if frame_count < 2:
-                raise RuntimeError(
-                    f"need at least 2 frames, found {frame_count}")
-            if args.native_raw:
-                images, metadata = _load_native_stack(paths, folder_args)
-                fused = _fuse_stack(images, folder_args)
-            elif folder_args.group_size:
-                fused = _fuse_grouped(paths, folder_args)
-            else:
-                folder_args._stack_paths = [] if folder_args.auto_background else None
-                images = _load_images(
-                    paths, thread_count=folder_args.threads,
-                    resource_preference=folder_args.resource_preference,
-                    registration_steps=int(folder_args.align != 'none'),
-                    exposure_match=getattr(folder_args, 'exposure_match', False),
-                    lazy=get_fusion(folder_args.method).streaming_sources,
-                    loaded_paths=folder_args._stack_paths, stack_args=folder_args,
-                    stack_folder=folder)
-                fused = _fuse_stack(images, folder_args)
-                images = None
-            background = stacked = None
-            # Each folder's result carries its own first frame's EXIF.
-            from core.image_loader import _read_exif_bytes
-            source_exif = _read_exif_bytes(paths[0]) if paths else b""
-            watermark_cfg = _resolve_watermark_cfg(folder_args)
-            folder_cancel = getattr(folder_args, "_should_cancel", None)
-            if args.native_raw:
-                _save_native(out_path, fused, metadata, _resolve_scale_cfg(folder_args, paths),
-                             exif=source_exif, watermark_cfg=watermark_cfg,
-                             should_cancel=folder_cancel)
-            else:
-                scale_cfg = _resolve_scale_cfg(folder_args, paths)
-                icc_profile = getattr(folder_args, '_output_icc_profile', b'')
-                if getattr(folder_args, "auto_background", None):
-                    stacked = fused
-                    background = _auto_background(folder_args, fused)
-                    fused = background.image
-                _save(out_path, fused, scale_cfg, icc_profile, exif=source_exif,
-                      watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
-            _say(f"Saved: {out_path}")
-            if background is not None:
-                _save_background_extras(folder_args, out_path, stacked, background,
-                                        scale_cfg, icc_profile, exif=source_exif,
-                                        watermark_cfg=watermark_cfg,
-                                        should_cancel=folder_cancel)
-                background = stacked = None
-            if folder_args.depth_map:
-                _save_depth(folder_args, out_path)
-            ok_count += 1
-            if machine is not None:
-                machine['succeeded'] = ok_count
-        except Exception as exc:
-            _log.exception("batch folder failed: %s", folder)
-            print(f"error: {name}: {exc}", file=sys.stderr)
-            failures.append(name)
-        finally:
-            # Each folder's aligned frames were kept for its depth map and
-            # background; release them before the next folder loads.
-            for holder in {id(args): args, id(folder_args): folder_args}.values():
-                holder._depth_frames = None
-                holder._rendered_depth = None
-                holder._fusion_color_plan = None
-                holder._output_icc_profile = b''
-            scratch_scope.__exit__(None, None, None)
+            finally:
+                # Each folder's aligned frames were kept for its depth map and
+                # background; release them before the next folder loads.
+                for holder in {id(args): args, id(folder_args): folder_args}.values():
+                    holder._depth_frames = None
+                    holder._rendered_depth = None
+                    holder._fusion_color_plan = None
+                    holder._output_icc_profile = b''
+                scratch_scope.__exit__(None, None, None)
 
     summary = {
         "mode": "batch", "dry_run": bool(args.dry_run),
