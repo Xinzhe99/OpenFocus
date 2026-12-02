@@ -1825,6 +1825,15 @@ def frame_has_mapped_pixels(frame):
     return is_mapped_frame(frame.pixels if isinstance(frame, RetainedFrame) else frame)
 
 
+def mapped_pixels(frame):
+    """The mapped array behind a frame that needs no decoding, or None."""
+    if isinstance(frame, PreparedFrame):
+        frame = frame.source
+    elif isinstance(frame, RetainedFrame):
+        frame = frame.pixels
+    return frame if is_mapped_frame(frame) else None
+
+
 def without_retained_pixels(frame):
     """Keep historical provenance without owning the current alignment cache."""
     if isinstance(frame, RetainedFrame):

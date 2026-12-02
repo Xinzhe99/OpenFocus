@@ -17,6 +17,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Scale camera RAW sensor values and store them as BGR in one compiled pass
   while decoding, about 0.2 s less CPU per 20-megapixel frame with identical
   pixels.
+- When memory allows, start reading the next mapped frame while fusion uses
+  the current one. OpenFocus B skips frames that cannot contribute to the merge.
 
 ### Fixed
 - Finish renders with automatic defect repair when the stack has isolated
