@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.1** voegt uitsluitingsmaskers per frame, OME-TIFF-microscopie-Z-stapels, gekalibreerd stitchen van microscoopscans, hervatbare retoucheerprojecten, gekalibreerde dieptelijnprofielen en 32-bits float-TIFF-diepte-export, monitor-ICC- en 16-bits kleurbeheer voor gemengde profielen, RGB-belichtingsbalans per kanaal en automatisch herstel van blijvende defecten, darktable-CLI-integratie, controle van nieuwe bestanden in de bewaakte map en de website in 12 talen toe (voortbouwend op experimentele streaming StackMFF V4 uit 2.1.0). [Downloaden](https://openfocus.top/#download) · [Wijzigingslogboek](../../CHANGELOG.md#211---2026-11-30)
+> **OpenFocus 2.1.2** voegt video-invoer naast stapelmappen toe aan batchverwerking (desktop en CLI), maximaliseerbare en met F11 volledig scherm bruikbare werkvensters met een voorvertoning-gerichte dieptekaart en uitklapbare belichting, snellere voorvertoningen voor grote stapels met 1:1-details op aanvraag, vlottere respons in Dieptekaart, Vergelijken, Retoucheren en Live-voorvertoning, versnelde RAW-decodering, samenvoeging, uitlijning en StackMFF V4 CUDA-streaming, verbeterd herstel van blijvende defectclusters, verwerking van volledig ondoorzichtige alfa-PNG’s en kleinere in-app updates vanaf 2.1.1 op Windows, macOS Apple Silicon en Linux x86-64. [Downloaden](https://openfocus.top/#download) · [Wijzigingslogboek](../../CHANGELOG.md#212---2026-12-02)
 
 Oudere versies staan in het [wijzigingslogboek](../../CHANGELOG.md).
 

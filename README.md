@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.1** adds per-frame fusion exclusion masks, OME-TIFF microscopy Z-stacks, calibrated microscope scan stitching, resumable retouch projects, calibrated depth line profiles and 32-bit float TIFF depth export, monitor ICC and mixed-profile 16-bit color management, per-channel RGB exposure balancing and automatic persistent defect repair, darktable CLI integration, Watch Folder arrival review, and the 12-language website (building on experimental StackMFF V4 introduced in 2.1.0). [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#211---2026-11-30)
+> **OpenFocus 2.1.2** adds video files alongside image-stack folders in Batch Processing (desktop and CLI), maximizable and F11 fullscreen workspace dialogs with a preview-first Depth Map layout and collapsible lighting controls, faster large-stack previews with on-demand 1:1 native detail, faster interactive Depth Map, Compare, Retouch, and Live Preview workflows, accelerated RAW decoding, fusion, alignment, and StackMFF V4 CUDA streaming, upgraded persistent defect cluster repair, opaque-alpha PNG handling, and smaller in-app updates from 2.1.1 on Windows, macOS Apple Silicon, and Linux x86-64. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#212---2026-12-02)
 
 Earlier releases are in the [Changelog](./CHANGELOG.md).
 
