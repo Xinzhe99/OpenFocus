@@ -212,3 +212,38 @@ def test_cli_batch_supports_video_files(tmp_path):
     assert run.returncode == 0, run.stderr
     assert (out_dir / 'coral_a.png').is_file()
     assert (out_dir / 'coral_b.png').is_file()
+
+
+def test_batch_dialog_finishes_import_when_worker_thread_is_preempted(qapp, tmp_path, monkeypatch):
+    """The dialog must see a worker finish even if cleanup runs first.
+
+    ``finished`` is emitted on the worker thread, one queued delivery per
+    receiver. A slow direct slot between the cleanup delivery and the dialog's
+    stands in for that thread being preempted on a busy or single-core machine:
+    the GUI thread then runs the cleanup before the dialog's handler is queued.
+    """
+    import time
+
+    import dialogs.batch as batch
+    from dialogs.batch import BatchProcessingDialog
+
+    track = batch._track_import_worker
+
+    def track_then_stall(worker):
+        track(worker)
+        worker.finished.connect(lambda: time.sleep(0.3), Qt.ConnectionType.DirectConnection)
+
+    monkeypatch.setattr(batch, '_track_import_worker', track_then_stall)
+    v1 = _make_video(tmp_path / 'alpha.mp4', frames=3, seed=1)
+    v2 = _make_video(tmp_path / 'beta.mp4', frames=3, seed=2)
+
+    dialog = BatchProcessingDialog(None)
+    try:
+        dialog.add_folders_to_list([os.path.normpath(str(v1))])
+        dialog.add_folders_to_list([os.path.normpath(str(v2))])
+        _wait_import(dialog, qapp, timeout_ms=10000)
+        assert not dialog._import_busy
+        assert not dialog.folder_list.item(0).icon().isNull()
+        assert not dialog.folder_list.item(1).icon().isNull()
+    finally:
+        dialog.close()

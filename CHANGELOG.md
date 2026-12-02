@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Keep Batch Processing responsive when a folder or video is added while an
+  earlier thumbnail is still loading. On a busy machine the finished import
+  worker could be released before the dialog saw it finish, leaving the dialog
+  busy and the later thumbnails never loaded.
+
 ## [2.1.2] - 2026-12-02
 
 ### Added
