@@ -55,7 +55,7 @@
 ## 📢 Novedades
 
 > [!NOTE]
-> **OpenFocus 2.1.1** añade máscaras de exclusión por fotograma, pilas Z OME-TIFF de microscopía, unión calibrada de escaneos microscópicos, proyectos de retoque reanudables, perfiles de línea de profundidad calibrados y exportación TIFF float32, gestión de color ICC de monitor y espacio amplio de 16 bits para perfiles mixtos, equilibrio de exposición RGB por canal y reparación automática de defectos persistentes, integración CLI con darktable, revisión de llegadas en Carpeta vigilada y sitio web en 12 idiomas (junto con la fusión en streaming experimental StackMFF V4 introducida en 2.1.0). [Descargar](https://openfocus.top/#download) · [Cambios](../../CHANGELOG.md#211---2026-11-30)
+> **OpenFocus 2.1.2** añade compatibilidad con vídeos junto a carpetas de pilas en el procesamiento por lotes (escritorio y CLI), diálogos de trabajo maximizables y en pantalla completa con F11 con mapa de profundidad centrado en la vista previa y controles de iluminación desplegables, vistas previas rápidas para pilas grandes con detalle 1:1 bajo demanda, mayor fluidez en Mapa de profundidad, Comparación, Retoque y Vista previa en vivo, decodificación RAW, fusión, alineación y streaming CUDA de StackMFF V4 más rápidos, reparación mejorada de cúmulos de defectos persistentes, soporte para PNG opacos con canal alfa y actualizaciones más pequeñas desde 2.1.1 en Windows, macOS Apple Silicon y Linux x86-64. [Descargar](https://openfocus.top/#download) · [Cambios](../../CHANGELOG.md#212---2026-12-02)
 
 Las versiones anteriores están en el [registro de cambios](../../CHANGELOG.md).
 
