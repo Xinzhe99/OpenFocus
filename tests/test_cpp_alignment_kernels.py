@@ -414,3 +414,25 @@ assert len(compiles) == 0, f"Unexpected Numba compilations: {compiles}"
         check=False,
     )
     assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+
+
+def test_import_alignment_kernels_defers_numba_when_native_loaded():
+    from core._native import load_native
+
+    if load_native() is None:
+        pytest.skip("C++17 _openfocus_native module not compiled")
+    code = """
+import sys
+import core._alignment_kernels as ak
+assert ak.available() is True
+assert 'numba' not in sys.modules, 'numba should stay deferred until fallback'
+"""
+    worktree = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"

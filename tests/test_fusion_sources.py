@@ -907,3 +907,46 @@ def test_classic_empty_and_missing_directory_policies(tmp_path):
         gfgfgf_impl(directory)
     with pytest.raises(ValueError, match='Path not found'):
         gfgfgf_impl(missing)
+
+
+@pytest.mark.parametrize('method', CLASSICAL)
+def test_uint16_tiff_streaming_maps_native_and_skips_float32_normalization(tmp_path, monkeypatch, method):
+    if method == 'dtcwt':
+        pytest.importorskip('dtcwt')
+    import tifffile
+
+    rng = np.random.default_rng(321)
+    arrays, paths = [], []
+    for idx in range(3):
+        bgr = rng.integers(0, 65536, (48, 64, 3), dtype=np.uint16)
+        path = tmp_path / f'u16_{idx:02d}.tif'
+        tifffile.imwrite(str(path), np.ascontiguousarray(bgr[..., ::-1]),
+                         photometric='rgb', compression=None, rowsperstrip=bgr.shape[0])
+        arrays.append(bgr)
+        paths.append(str(path))
+
+    descriptors = []
+    for path in paths:
+        descriptors.extend(source_frames.scan_source(path, header_only=True))
+
+    mapped_calls = []
+    orig_map = source_frames.map_native_rgb_tiffs
+
+    def spy_map(frames, cancel=None):
+        mapped_calls.append(len(frames))
+        return orig_map(frames, cancel)
+
+    monkeypatch.setattr(source_frames, 'map_native_rgb_tiffs', spy_map)
+    monkeypatch.setattr(
+        source_frames, 'normalize_frames',
+        lambda *args, **kwargs: pytest.fail(f'{method} unexpectedly pre-normalized uint16 TIFFs'),
+    )
+
+    params = {'N': 1} if method == 'dtcwt' else {'kernel_size': 3}
+    actual = MultiFocusFusion(method, use_gpu=False, exposure_match=False,
+                              base_frame='none', fusion_parameters=params).fuse(descriptors, thread_count=1)
+    assert mapped_calls == [3]
+    normalized, _ = normalize_fuse_input(arrays)
+    expected = MultiFocusFusion(method, use_gpu=False, exposure_match=False,
+                                base_frame='none', fusion_parameters=params).fuse(normalized, thread_count=1)
+    np.testing.assert_array_equal(actual, expected)

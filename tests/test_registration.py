@@ -587,3 +587,29 @@ def test_empty_registration_does_not_create_output(tmp_path):
     destination = tmp_path / 'output'
     assert ImageRegistration('ecc').process([], output_path=str(destination)) == []
     assert not destination.exists()
+
+
+def test_homography_clamps_opencv_threads_and_keeps_fallback_chain(monkeypatch):
+    import core.registration as registration
+
+    frames, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
+    frames = [frames[0], np.zeros_like(frames[0]), frames[1]]
+    observed_threads = []
+    orig_detect = cv2.SIFT.detectAndCompute
+
+    def spy_detect(self, image, mask):
+        assert image.ndim == 2 and image.dtype == np.uint8
+        observed_threads.append(cv2.getNumThreads())
+        return orig_detect(self, image, mask)
+
+    monkeypatch.setattr(cv2.SIFT, 'detectAndCompute', spy_detect)
+    previous = cv2.getNumThreads()
+    aligned = registration._align_homography_impl(
+        [frame.astype(np.uint16) * 257 for frame in frames],
+        failure_policy='continue',
+        thread_count=2,
+        defer_warps=True,
+    )
+    assert len(aligned) == 3
+    assert observed_threads and all(count == 1 for count in observed_threads)
+    assert cv2.getNumThreads() == previous

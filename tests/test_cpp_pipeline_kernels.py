@@ -328,3 +328,23 @@ def test_default_fusion_triggers_zero_numba_jit_when_native_loaded():
         'table_rows': 0,
         'image_kernels_loaded': False,
     }
+
+
+def test_import_openfocus_kernels_defers_numba_and_depth_kernel():
+    from core._native import load_native
+
+    if load_native() is None:
+        pytest.skip("C++17 _openfocus_native module not compiled")
+    code = textwrap.dedent('''
+        import sys
+        from fusion_methods import _openfocus_kernels
+        assert _openfocus_kernels._nb_table_rows.signatures == ()
+        assert 'numba' not in sys.modules
+        assert 'fusion_methods._depth_kernel' not in sys.modules
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, encoding='utf-8', timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

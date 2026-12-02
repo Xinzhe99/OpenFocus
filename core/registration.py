@@ -729,24 +729,27 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             del img
         else:
             img_small = img
-        if img_small.dtype != np.uint8:
+        # Convert to gray before byte scaling so uint16/float scaling touches
+        # 1 channel instead of 3.
+        gray = _registration_gray(img_small)
+        del img_small
+        if gray.dtype != np.uint8:
             # SIFT expects 8-bit input. Scale by dynamic range: uint16 by
             # 65535, float inputs (already 0-255 from normalize_fuse_input)
             # by 1 — the old dtype-based branch multiplied floats by 255
             # again and the uint8 cast wrapped them mod 256.
-            if img_small.dtype == np.uint16:
+            if gray.dtype == np.uint16:
                 divisor = 65535.0
-            elif np.issubdtype(img_small.dtype, np.floating):
-                maximum = float(np.max(img_small))
+            elif np.issubdtype(gray.dtype, np.floating):
+                maximum = float(np.max(gray))
                 # Keep legacy 0-1 float inputs scaled to the SIFT byte domain.
                 # Floats already in 0-255 need no additional gain.
                 divisor = (maximum if maximum > 255.0 else
                            1.0 if maximum <= 1.0 else 255.0)
             else:
                 divisor = 1.0
-            img_small = (img_small.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
-        # SIFT converts to gray after resize and byte quantization.
-        kps, des = local_detector.detectAndCompute(_registration_gray(img_small), None)
+            gray = (gray.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
+        kps, des = local_detector.detectAndCompute(gray, None)
         return kps, des, scale, identity
 
     # 使用线程池并行提取特征
@@ -756,96 +759,155 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     except Exception:
         max_workers = min(8, os.cpu_count() or 1)
 
-    # Matching retains its last accepted reference, including failed frames.
-    bf = cv2.BFMatcher(cv2.NORM_L2)
     flann_index_params = {'algorithm': 1, 'trees': 4}
     flann_search_params = {'checks': 64}
-    with _bounded_registration_map(get_features_task, images, max_workers,
-                                   should_cancel, stage='registration.features') as features:
-        last_kps, last_des, last_scale, identity = next(features)
-        source_identities = [identity]
-        last_index = 0
-        trajectory_failed = False
-        for idx, (curr_kps, curr_des, curr_scale, identity) in enumerate(features, 1):
-            source_identities.append(identity)
-            _check_cancel(should_cancel)
-            if curr_des is None or len(curr_kps) < 4 or last_des is None:
-                if failure_policy == 'fail':
-                    _report_alignment(idx, 'homography', 'failed', reason='insufficient features', reference_index=last_index)
-                    raise RejectedAlignmentFrame('Homography', idx, 'insufficient features')
-                logger.warning("Frame %d features insufficient. Keeping original position.", idx)
-                _report_alignment(idx, 'homography', 'fallback', reason='insufficient features',
-                                  reference_index=last_index, transform=H_global)
-                H_matrices.append(H_global.copy())
-                continue
 
-            if len(curr_des) < 2 or len(last_des) < 2:
-                matches = ()
-            elif len(curr_des) * len(last_des) > 400_000_000:
-                try:
-                    matcher = cv2.FlannBasedMatcher(flann_index_params, flann_search_params)
-                    matches = matcher.knnMatch(curr_des, last_des, k=2)
-                except cv2.error:
-                    matches = bf.knnMatch(curr_des, last_des, k=2)
-            else:
-                matches = bf.knnMatch(curr_des, last_des, k=2)
-            good_matches = []
-            for match_pair in matches:
-                if len(match_pair) == 2:
-                    m, n = match_pair
-                    if m.distance < 0.70 * n.distance:
-                        good_matches.append(m)
-            if len(good_matches) < 6:
-                if failure_policy == 'fail':
-                    _report_alignment(idx, 'homography', 'failed', reason='insufficient matches', reference_index=last_index, match_count=len(good_matches))
-                    raise RejectedAlignmentFrame('Homography', idx, 'insufficient matches')
-                logger.warning("Frame %d poor matches (%d). Keeping previous trajectory.", idx, len(good_matches))
-                _report_alignment(idx, 'homography', 'fallback', reason='insufficient matches',
-                                  reference_index=last_index, transform=H_global,
-                                  match_count=len(good_matches))
-                H_matrices.append(H_global.copy())
-                continue
+    def match_descriptors(curr_des, train_des):
+        if curr_des is None or train_des is None or len(curr_des) < 2 or len(train_des) < 2:
+            return ()
+        if len(curr_des) * len(train_des) > 400_000_000:
+            try:
+                matcher = cv2.FlannBasedMatcher(flann_index_params, flann_search_params)
+                return matcher.knnMatch(curr_des, train_des, k=2)
+            except cv2.error:
+                pass
+        return cv2.BFMatcher(cv2.NORM_L2).knnMatch(curr_des, train_des, k=2)
 
-            pts_curr = np.float32([curr_kps[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2) / curr_scale
-            pts_last = np.float32([last_kps[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2) / last_scale
-            H_local, mask = cv2.findHomography(pts_curr, pts_last, cv2.RANSAC, 5.0)
-            _check_cancel(should_cancel)
-            if H_local is not None and roi is not None:
-                H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
-            bound_reason = (
-                validate_transform_bounds(
-                    H_local, (h_orig, w_orig),
-                    max_shift_x_ratio=max_shift_x_ratio,
-                    max_shift_y_ratio=max_shift_y_ratio,
-                    max_rotation_deg=max_rotation_deg,
-                    max_scale_change=max_scale_change,
-                    center=roi_center,
+    @contextmanager
+    def _clamped_opencv_threads():
+        if max_workers <= 1:
+            yield
+            return
+        previous = exchange_opencv_threads(1)
+        try:
+            yield
+        finally:
+            exchange_opencv_threads(previous)
+
+    # Matching retains its last accepted reference, including failed frames.
+    parallel_match = max_workers > 1 and num_images > 2
+    match_pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) if parallel_match else None
+    with _clamped_opencv_threads(), _bounded_registration_map(
+            get_features_task, images, max_workers, should_cancel,
+            stage='registration.features') as features:
+        try:
+            last_kps, last_des, last_scale, identity = next(features)
+            source_identities = [identity]
+            last_index = 0
+            trajectory_failed = False
+
+            def _iter_matched_features(initial_des):
+                if match_pool is None:
+                    for idx, (curr_kps, curr_des, curr_scale, item_id) in enumerate(features, 1):
+                        yield idx, curr_kps, curr_des, curr_scale, item_id, None, idx - 1
+                    return
+                lookahead = deque()
+                prev_des = initial_des
+                prev_idx = 0
+
+                def _pull_next():
+                    nonlocal prev_des, prev_idx
+                    try:
+                        curr_kps, curr_des, curr_scale, item_id = next(features)
+                    except StopIteration:
+                        return False
+                    next_idx = prev_idx + 1
+                    # Speculatively match adjacent frames while upcoming SIFT
+                    # tasks continue running across the worker pool.
+                    fut = (match_pool.submit(match_descriptors, curr_des, prev_des)
+                           if curr_des is not None and len(curr_kps) >= 4
+                           and prev_des is not None and len(curr_des) >= 2 and len(prev_des) >= 2
+                           else None)
+                    lookahead.append((next_idx, curr_kps, curr_des, curr_scale, item_id, fut, prev_idx))
+                    prev_des = curr_des
+                    prev_idx = next_idx
+                    return True
+
+                while len(lookahead) < max_workers and _pull_next():
+                    _check_cancel(should_cancel)
+                while lookahead:
+                    item = lookahead.popleft()
+                    if len(lookahead) < max_workers:
+                        _pull_next()
+                    yield item
+
+            for idx, curr_kps, curr_des, curr_scale, identity, match_fut, matched_ref_idx in _iter_matched_features(last_des):
+                source_identities.append(identity)
+                _check_cancel(should_cancel)
+                if curr_des is None or len(curr_kps) < 4 or last_des is None:
+                    if failure_policy == 'fail':
+                        _report_alignment(idx, 'homography', 'failed', reason='insufficient features', reference_index=last_index)
+                        raise RejectedAlignmentFrame('Homography', idx, 'insufficient features')
+                    logger.warning("Frame %d features insufficient. Keeping original position.", idx)
+                    _report_alignment(idx, 'homography', 'fallback', reason='insufficient features',
+                                      reference_index=last_index, transform=H_global)
+                    H_matrices.append(H_global.copy())
+                    continue
+
+                if match_fut is not None and matched_ref_idx == last_index:
+                    matches = match_fut.result()
+                else:
+                    matches = match_descriptors(curr_des, last_des)
+                good_matches = []
+                for match_pair in matches:
+                    if len(match_pair) == 2:
+                        m, n = match_pair
+                        if m.distance < 0.70 * n.distance:
+                            good_matches.append(m)
+                if len(good_matches) < 6:
+                    if failure_policy == 'fail':
+                        _report_alignment(idx, 'homography', 'failed', reason='insufficient matches', reference_index=last_index, match_count=len(good_matches))
+                        raise RejectedAlignmentFrame('Homography', idx, 'insufficient matches')
+                    logger.warning("Frame %d poor matches (%d). Keeping previous trajectory.", idx, len(good_matches))
+                    _report_alignment(idx, 'homography', 'fallback', reason='insufficient matches',
+                                      reference_index=last_index, transform=H_global,
+                                      match_count=len(good_matches))
+                    H_matrices.append(H_global.copy())
+                    continue
+
+                pts_curr = np.float32([curr_kps[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2) / curr_scale
+                pts_last = np.float32([last_kps[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2) / last_scale
+                H_local, mask = cv2.findHomography(pts_curr, pts_last, cv2.RANSAC, 5.0)
+                _check_cancel(should_cancel)
+                if H_local is not None and roi is not None:
+                    H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
+                bound_reason = (
+                    validate_transform_bounds(
+                        H_local, (h_orig, w_orig),
+                        max_shift_x_ratio=max_shift_x_ratio,
+                        max_shift_y_ratio=max_shift_y_ratio,
+                        max_rotation_deg=max_rotation_deg,
+                        max_scale_change=max_scale_change,
+                        center=roi_center,
+                    )
+                    if H_local is not None else 'homography estimation failed'
                 )
-                if H_local is not None else 'homography estimation failed'
-            )
-            estimated = bound_reason is None
-            if not estimated:
-                logger.warning("Frame %d alignment rejected (%s).", idx, bound_reason)
-                if failure_policy == 'fail':
-                    _report_alignment(idx, 'homography', 'failed', reason=bound_reason, reference_index=last_index, match_count=len(good_matches))
-                    raise RejectedAlignmentFrame('Homography', idx, bound_reason)
-                _report_alignment(idx, 'homography', 'fallback', reason=bound_reason,
-                                  reference_index=last_index, transform=H_global,
-                                  match_count=len(good_matches))
-                trajectory_failed = True
-                H_local = np.eye(3, dtype=np.float32)
-            H_global = np.matmul(H_global, H_local)
-            H_matrices.append(H_global.copy())
-            if estimated:
-                details = {'match_count': len(good_matches)}
-                if mask is not None:
-                    details['inlier_count'] = int(np.count_nonzero(mask))
-                if trajectory_failed:
-                    details['reason'] = 'reference alignment fell back'
-                _report_alignment(idx, 'homography', 'fallback' if trajectory_failed else 'aligned',
-                                  reference_index=last_index, transform=H_global, **details)
-            last_kps, last_des, last_scale = curr_kps, curr_des, curr_scale
-            last_index = idx
+                estimated = bound_reason is None
+                if not estimated:
+                    logger.warning("Frame %d alignment rejected (%s).", idx, bound_reason)
+                    if failure_policy == 'fail':
+                        _report_alignment(idx, 'homography', 'failed', reason=bound_reason, reference_index=last_index, match_count=len(good_matches))
+                        raise RejectedAlignmentFrame('Homography', idx, bound_reason)
+                    _report_alignment(idx, 'homography', 'fallback', reason=bound_reason,
+                                      reference_index=last_index, transform=H_global,
+                                      match_count=len(good_matches))
+                    trajectory_failed = True
+                    H_local = np.eye(3, dtype=np.float32)
+                H_global = np.matmul(H_global, H_local)
+                H_matrices.append(H_global.copy())
+                if estimated:
+                    details = {'match_count': len(good_matches)}
+                    if mask is not None:
+                        details['inlier_count'] = int(np.count_nonzero(mask))
+                    if trajectory_failed:
+                        details['reason'] = 'reference alignment fell back'
+                    _report_alignment(idx, 'homography', 'fallback' if trajectory_failed else 'aligned',
+                                      reference_index=last_index, transform=H_global, **details)
+                last_kps, last_des, last_scale = curr_kps, curr_des, curr_scale
+                last_index = idx
+        finally:
+            if match_pool is not None:
+                match_pool.shutdown(wait=True, cancel_futures=True)
     del last_kps, last_des, curr_kps, curr_des
 
     # --- 4. 并行应用变换与裁切 ---
