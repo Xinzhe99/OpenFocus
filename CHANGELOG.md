@@ -21,6 +21,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the current one. OpenFocus B skips frames that cannot contribute to the merge.
 
 ### Fixed
+- Stop logging "RAW format 0x4F52 not supported" at error level for every ORF
+  in a camera-linear stack. Checking whether a RAW is a DNG now reads its TIFF
+  signature first, so ORF, CR3 and RAF files no longer reach the TIFF parser.
+  A truncated TIFF header is now reported as not a DNG instead of raising.
 - Finish renders with automatic defect repair when the stack has isolated
   defects but no clusters (or clusters only). The render process failed with
   "cannot mmap an empty file" while returning the empty site list; empty arrays

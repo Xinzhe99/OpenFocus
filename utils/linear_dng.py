@@ -418,6 +418,28 @@ def _linear_dng_calibration(path):
         return metadata
 
 
+_TIFF_SIGNATURES = (b'II*\x00', b'MM\x00*', b'II+\x00', b'MM\x00+')
+
+
+def is_dng_file(path):
+    """Whether ``path`` is a DNG, judged from its TIFF header.
+
+    A DNG always starts with a TIFF signature. Other camera formats (ORF
+    uses its own magic number, CR3 is ISO media, RAF has a Fujifilm header)
+    are rejected from their first four bytes, so the TIFF parser never logs
+    an error about a format it cannot read.
+    """
+    try:
+        with open(path, 'rb') as stream:
+            if stream.read(4) not in _TIFF_SIGNATURES:
+                return False
+        with tifffile.TiffFile(path) as tif:
+            return bool(tif.is_dng)
+    except (OSError, ValueError, struct.error, tifffile.TiffFileError):
+        # A truncated header can fail inside the TIFF parser's own unpacking.
+        return False
+
+
 def _apply_lut_as_bgr(rgb, lut):
     """Map RGB samples through ``lut`` in place as BGR; False if no kernel ran.
 
@@ -439,11 +461,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         raise ValueError("scale_factor must be in (0, 1]")
     # Inspect TIFF headers before LibRaw unpacks pixels. DNG color profiles
     # must never fall through to LibRaw's simplified camera matrix.
-    try:
-        with tifffile.TiffFile(path) as tif:
-            is_dng = bool(tif.is_dng)
-    except (OSError, ValueError, tifffile.TiffFileError):
-        is_dng = False
+    is_dng = is_dng_file(path)
     if os.path.splitext(os.fspath(path))[1].lower() == '.dng' and not is_dng:
         raise ValueError("Invalid DNG: DNGVersion tag is missing or unreadable")
     dng_metadata = _linear_dng_calibration(path) if is_dng else None

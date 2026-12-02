@@ -3140,14 +3140,9 @@ def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_canc
                 metadata = entry[1]
 
     if metadata is None:
-        import tifffile
+        from utils.linear_dng import is_dng_file
 
-        try:
-            with tifffile.TiffFile(path) as tif:
-                is_dng = tif.is_dng
-        except (OSError, ValueError, tifffile.TiffFileError):
-            is_dng = False
-        if is_dng:
+        if is_dng_file(path):
             metadata = _linear_dng_calibration(path)
             _validate_metadata(metadata)
             return metadata
