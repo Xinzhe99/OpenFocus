@@ -3680,6 +3680,53 @@ class OpenFocus(QMainWindow):
                 and os.path.isdir(resource_path("assets", "demo_stack"))):
             self.load_demo_stack()
 
+    _BOUNDED_SOURCE_PREVIEW_MAX_ENTRIES = 16
+    _BOUNDED_SOURCE_PREVIEW_MAX_BYTES = 24 * 1024 * 1024
+
+    def _has_bounded_source_score(self, frame) -> bool:
+        fid = id(frame)
+        scores = self.__dict__.get('_bounded_source_scores')
+        if scores:
+            entry = scores.get(fid)
+            if entry is not None and entry[0] is frame and entry[1] is not None:
+                return True
+        cache = self.__dict__.get('_bounded_source_previews')
+        if cache:
+            entry = cache.get(fid)
+            if entry is not None and entry[0] is frame and entry[2] is not None:
+                return True
+        return False
+
+    def _remember_bounded_source_preview(self, frame, preview_img, score=None) -> None:
+        fid = id(frame)
+        if score is not None:
+            self.__dict__.setdefault('_bounded_source_scores', {})[fid] = (frame, score)
+        if preview_img is None:
+            return
+        from collections import OrderedDict
+        cache = self.__dict__.get('_bounded_source_previews')
+        if not isinstance(cache, OrderedDict):
+            cache = self._bounded_source_previews = OrderedDict()
+            self._bounded_source_preview_bytes = 0
+        total_bytes = int(self.__dict__.get('_bounded_source_preview_bytes', 0))
+        existing = cache.pop(fid, None)
+        if existing is not None and existing[1] is not None:
+            total_bytes = max(0, total_bytes - existing[1].nbytes)
+        if score is None:
+            score_entry = self.__dict__.get('_bounded_source_scores', {}).get(fid)
+            if score_entry is not None and score_entry[0] is frame:
+                score = score_entry[1]
+            elif existing is not None and existing[0] is frame:
+                score = existing[2]
+        cache[fid] = (frame, preview_img, score)
+        total_bytes += preview_img.nbytes
+        while (len(cache) > self._BOUNDED_SOURCE_PREVIEW_MAX_ENTRIES
+               or total_bytes > self._BOUNDED_SOURCE_PREVIEW_MAX_BYTES):
+            _, evicted = cache.popitem(last=False)
+            if evicted[1] is not None:
+                total_bytes = max(0, total_bytes - evicted[1].nbytes)
+        self._bounded_source_preview_bytes = total_bytes
+
     def get_or_create_source_pixmap(self, index: int):
         """Return a bounded display pixmap without resolving original pixels."""
         if 0 <= index < len(self.stack_images):
@@ -3691,6 +3738,8 @@ class OpenFocus(QMainWindow):
                 entry = bounded.get(id(frame)) if bounded else None
                 if entry is not None and entry[0] is frame and entry[1] is not None:
                     image = entry[1]
+                    if hasattr(bounded, 'move_to_end'):
+                        bounded.move_to_end(id(frame))
                 else:
                     image = display_image(frame)
                     h, w = image.shape[:2]
@@ -3707,10 +3756,7 @@ class OpenFocus(QMainWindow):
                                  max(1, round(image.shape[0] * p_factor))),
                                 interpolation=_cv2.INTER_AREA)
                                 if p_factor < 1.0 else image)
-                            cache = self.__dict__.setdefault('_bounded_source_previews', {})
-                            existing = cache.get(id(frame))
-                            score = existing[2] if existing is not None and existing[0] is frame else None
-                            cache[id(frame)] = (frame, preview_768, score)
+                            self._remember_bounded_source_preview(frame, preview_768)
                 if self.linear_dng_metadata is not None and not getattr(frame, 'preview_is_display', False):
                     from utils.linear_dng import develop_linear
                     image = develop_linear(image, self.linear_dng_metadata)
@@ -3755,9 +3801,11 @@ class OpenFocus(QMainWindow):
         self._source_preview_pending = None
         indices = ([selected_index] if selected_index is not None else
                    [index for index, frame in enumerate(self.raw_images)
-                    if not preview_ready(frame) or
-                    (self.file_list.item(index) is not None and
-                     self.file_list.item(index).icon().isNull())])
+                    if not preview_ready(frame)
+                    or (self.file_list.item(index) is not None and
+                        self.file_list.item(index).icon().isNull())
+                    or (TransformManager._is_heavy_non_source(frame)
+                        and not self._has_bounded_source_score(frame))])
         if not indices:
             if not getattr(self, '_skip_redundant_sharpness_sync', False):
                 TransformManager._update_sharpness_curve(self)
@@ -3774,10 +3822,11 @@ class OpenFocus(QMainWindow):
             if bounded_results and index in bounded_results:
                 res_id, preview_img, score = bounded_results[index]
                 if res_id == identity:
-                    self.__dict__.setdefault('_bounded_source_previews', {})[identity] = (
+                    self._remember_bounded_source_preview(
                         self.raw_images[index], preview_img, score)
+                    bounded_results[index] = (res_id, None, score)
             item = self.file_list.item(index)
-            if item is not None:
+            if item is not None and (getattr(self, 'linear_dng_metadata', None) is None or item.icon().isNull()):
                 item.setIcon(QIcon(cv2_to_pixmap(thumb)))
             if (index == getattr(self, 'current_display_index', -1)
                     and self.stack_images[index] is None):
@@ -3796,10 +3845,11 @@ class OpenFocus(QMainWindow):
             if request[:2] == current:
                 bounded_results = getattr(worker, 'bounded_results', None)
                 if bounded_results:
-                    cache = self.__dict__.setdefault('_bounded_source_previews', {})
                     for idx, (identity, preview_img, score) in bounded_results.items():
                         if 0 <= idx < len(self.raw_images) and id(self.raw_images[idx]) == identity:
-                            cache[identity] = (self.raw_images[idx], preview_img, score)
+                            self._remember_bounded_source_preview(
+                                self.raw_images[idx], preview_img, score)
+                    bounded_results.clear()
                 TransformManager._update_sharpness_curve(self)
             if pending is not None and pending[:2] == current:
                 selected = pending[2]
@@ -3854,9 +3904,12 @@ class OpenFocus(QMainWindow):
         if lin_meta is None and managed:
             iccs = getattr(self, 'image_icc_profiles', ()) or ()
             worker_icc = iccs[index] if 0 <= index < len(iccs) else b""
+        wm_cfg = watermark.export_cfg(self, target='source')
+        wm_meta = watermark.context_exif_meta(self, target='source', frame_index=index) if wm_cfg else None
         worker = SourceRegionWorker(frame, key, labels=self.label_manager.snapshot(), index=index,
                                     scale_cfg=scalebar.export_cfg(self, target='source'),
-                                    watermark_cfg=watermark.export_cfg(self, target='source'),
+                                    watermark_cfg=wm_cfg,
+                                    watermark_meta=wm_meta,
                                     metadata=lin_meta,
                                     icc_profile=worker_icc,
                                     display_profile=display_profile_for(self) if managed else b'')

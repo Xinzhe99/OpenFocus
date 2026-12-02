@@ -248,3 +248,252 @@ def test_main_and_menus_defer_heavy_imports():
         timeout=30,
     )
     assert result.returncode == 0, result.stderr + result.stdout
+
+
+def test_output_region_worker_matches_watermark_macros_and_transparent_bgra(
+    control_window, monkeypatch  # noqa: F811
+):
+    from types import SimpleNamespace
+    from PIL import Image
+    from controllers.output_manager import OutputRecord
+    from utils import watermark
+
+    window = control_window
+    manager = window.output_manager
+
+    exif = Image.Exif()
+    exif[0x0110] = "MacroTestCam"
+    exif_bytes = exif.tobytes()
+
+    image = np.zeros((1400, 1800, 4), dtype=np.uint8)
+    # Top-left opaque colored patch, remaining pixels alpha=0 transparent
+    image[100:500, 100:600] = (30, 160, 220, 255)
+
+    cfg = watermark.WatermarkConfig(text="Cam {camera} #{value}", opacity=0.8, size_percent=4.0)
+    monkeypatch.setattr(watermark, "export_cfg", lambda *args, **kwargs: cfg)
+
+    window.image_source_exifs = [exif_bytes]
+    ctx = SimpleNamespace(source_exif=exif_bytes, algorithm="openfocus_b", frames=[1, 2])
+    record = OutputRecord.create(image, "transparent_wm", context=ctx)
+    window.fusion_results = [image]
+    window.fusion_result = image
+    manager._records = [record]
+    window.output_list.addItem("transparent_wm")
+    window.output_list.setCurrentRow(0)
+
+    view = window.lbl_result_img
+    manager.display_specific_fusion_result(image)
+    assert view._source_key is not None and view._source_key[0] == "output"
+
+    captured_tiles = []
+    orig_request = manager._request_registration_region
+    delivered = []
+    orig_set_region = view.set_source_region
+
+    def spy_region(pixmap, rect, *, source_key=None, request=None):
+        delivered.append((source_key, request, pixmap, rect))
+        return orig_set_region(pixmap, rect, source_key=source_key, request=request)
+
+    monkeypatch.setattr(view, "set_source_region", spy_region)
+    req = ("viewport", 1, (0, 0, 700, 700), (700, 700))
+    orig_request(view._source_key, req)
+
+    # Intercept worker ready pixels directly for pixel-exact comparison with display_bgr_image.
+    worker = manager._registration_region_worker
+    worker.ready.connect(lambda _k, _r, pixels, rect: captured_tiles.append((pixels.copy(), rect)))
+
+    app = QApplication.instance()
+    deadline = time.monotonic() + 5.0
+    while (not delivered or not captured_tiles) and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+
+    worker.request_cancel()
+    worker.wait(1000)
+
+    assert delivered and captured_tiles
+    tile_bgr, tile_rect = captured_tiles[-1]
+    assert tile_rect == (0, 0, 700, 700)
+
+    expected_full = window.label_manager.display_bgr_image(
+        "output", image, 0,
+        output_id=record.output_id,
+        scale_cfg=None,
+        source_shape=image.shape,
+        watermark_cfg=cfg,
+        watermark_canvas=image.shape,
+        annotations_baked=False,
+    )
+    expected_crop = expected_full[0:700, 0:700]
+    np.testing.assert_array_equal(tile_bgr, expected_crop)
+
+
+def test_bounded_source_previews_memory_is_strictly_capped(
+    control_window, monkeypatch  # noqa: F811
+):
+    import core.source_previews as source_previews
+
+    window = control_window
+    captured_workers = []
+    orig_worker_cls = source_previews.SourcePreviewWorker
+
+    class RecordingWorker(orig_worker_cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            captured_workers.append(self)
+
+    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+
+    frames = [np.full((900, 1200, 3), i % 250, dtype=np.uint8) for i in range(48)]
+    window.raw_images = list(frames)
+    window.image_filenames = [f"m_{i:03d}.png" for i in range(48)]
+    assert window.transform_manager.reload_image_stack(initial_index=0)
+
+    app = QApplication.instance()
+    for worker in list(captured_workers):
+        worker.wait(10000)
+    app.processEvents()
+
+    assert len(window._bounded_source_previews) <= window._BOUNDED_SOURCE_PREVIEW_MAX_ENTRIES
+    assert window._bounded_source_preview_bytes <= window._BOUNDED_SOURCE_PREVIEW_MAX_BYTES
+    assert len(window._bounded_source_scores) == 48
+    assert not window.sharpness_curve.isHidden()
+    assert len(window.sharpness_curve._values) == 48
+
+
+def test_in_place_mutated_ndarray_reload_invalidates_preview_and_sharpness(
+    control_window, monkeypatch  # noqa: F811
+):
+    import core.source_previews as source_previews
+
+    window = control_window
+    captured_workers = []
+    orig_worker_cls = source_previews.SourcePreviewWorker
+
+    class RecordingWorker(orig_worker_cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            captured_workers.append(self)
+
+    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+
+    arr = np.full((960, 1280, 3), 29, dtype=np.uint8)
+    window.raw_images = [arr]
+    window.image_filenames = ["mut.tif"]
+    assert window.transform_manager.reload_image_stack(initial_index=0)
+
+    app = QApplication.instance()
+    for worker in list(captured_workers):
+        worker.wait(5000)
+    app.processEvents()
+
+    pix1 = window.get_or_create_source_pixmap(0)
+    assert pix1.toImage().pixelColor(10, 10).red() == 29
+    assert window.sharpness_curve._values == [0.0]
+    rev_before = window.source_revision
+
+    # Mutate the exact same NumPy array in place and reload.
+    arr[:, :] = 88
+    arr[::2, ::2] = 200
+    captured_workers.clear()
+    assert window.transform_manager.reload_image_stack(initial_index=0)
+    assert window.source_revision > rev_before
+
+    for worker in list(captured_workers):
+        worker.wait(5000)
+    app.processEvents()
+
+    pix2 = window.get_or_create_source_pixmap(0)
+    assert pix2.toImage().pixelColor(0, 0).red() >= 88
+    assert window.sharpness_curve._values[0] > 50.0
+
+
+def test_linear_dng_reload_enqueues_sharpness_even_with_existing_icons(
+    control_window, monkeypatch  # noqa: F811
+):
+    import core.source_previews as source_previews
+    from utils.linear_dng import LinearDNGMetadata
+
+    window = control_window
+    captured_workers = []
+    orig_worker_cls = source_previews.SourcePreviewWorker
+
+    class RecordingWorker(orig_worker_cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            captured_workers.append(self)
+
+    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+
+    meta = LinearDNGMetadata(
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        (1.0, 1.0, 1.0),
+        "Example", "Example Cam",
+    )
+    window.linear_dng_metadata = meta
+    f1 = np.full((900, 1100, 3), 10000, dtype=np.uint16)
+    f2 = np.zeros((900, 1100, 3), dtype=np.uint16)
+    f2[::2, ::2] = 40000
+    window.raw_images = [f1, f2]
+    window.image_filenames = ["dng_1.dng", "dng_2.dng"]
+
+    assert window.transform_manager.reload_image_stack(initial_index=0)
+    # Thumbnails were built synchronously for Linear DNG, yet worker must still enqueue sharpness.
+    assert not window.file_list.item(0).icon().isNull()
+    assert captured_workers
+
+    app = QApplication.instance()
+    for worker in list(captured_workers):
+        worker.wait(5000)
+    app.processEvents()
+
+    assert not window.sharpness_curve.isHidden()
+    assert len(window.sharpness_curve._values) == 2
+    assert window.sharpness_curve._values[1] > window.sharpness_curve._values[0] == 0.0
+
+
+def test_activity_logs_nested_dialog_shortcut_and_menu_mnemonics(qapp, monkeypatch):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialog, QMainWindow
+    import ui.activity as activity
+
+    events = []
+    monkeypatch.setattr(activity, "log_action", lambda ev, **kw: events.append((ev, kw)))
+
+    win = QMainWindow()
+    a_short = QAction("&Open", win)
+    a_short.setShortcut("Ctrl+O")
+    win.a_short = a_short
+
+    def open_modal():
+        dlg = QDialog(win)
+        QTimer.singleShot(5, dlg.accept)
+        dlg.exec()
+
+    a_short.triggered.connect(open_modal)
+    win.addAction(a_short)
+
+    menu = win.menuBar().addMenu("&File")
+    a_mnem = QAction("&TestAction", win)
+    win.a_mnem = a_mnem
+    menu.addAction(a_mnem)
+
+    activity.install_activity_logging(win)
+    win.show()
+    qapp.processEvents()
+
+    QTest.keyClick(win, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)
+    qapp.processEvents()
+    assert [kw["control"] for ev, kw in events if ev == "ui.action"] == ["QMainWindow.a_short"]
+
+    events.clear()
+    menu.popup(win.mapToGlobal(win.rect().center()))
+    qapp.processEvents()
+    QTest.keyClick(menu, Qt.Key.Key_T)
+    qapp.processEvents()
+    assert [kw["control"] for ev, kw in events if ev == "ui.action"] == ["QMainWindow.a_mnem"]
+
+    win._activity_logger.stop()
+    win.close()

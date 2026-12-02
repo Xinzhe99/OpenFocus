@@ -215,23 +215,22 @@ class TransformManager:
             # large stacks, while only one frame is visible at a time.
             window.stack_images = [None] * len(window.raw_images)
             window._source_pixmap_lru = []
+            # Invalidate mutable NumPy preview/sharpness caches and advance revision
+            # so in-place edited arrays never reuse stale pixels or scores.
+            window.source_revision = getattr(window, "source_revision", 0) + 1
             bounded_cache = getattr(window, "_bounded_source_previews", None)
             if bounded_cache:
-                live_frames = {id(frame): frame for frame in window.raw_images}
-                for key in list(bounded_cache):
-                    target = live_frames.get(key)
-                    if target is None or bounded_cache[key][0] is not target:
-                        bounded_cache.pop(key, None)
+                bounded_cache.clear()
+            window._bounded_source_preview_bytes = 0
+            bounded_scores = getattr(window, "_bounded_source_scores", None)
+            if bounded_scores:
+                bounded_scores.clear()
             metadata = getattr(window, "linear_dng_metadata", None)
             if metadata is None:
                 thumbnails = []
                 for image in window.raw_images:
                     if self._is_heavy_non_source(image):
-                        entry = bounded_cache.get(id(image)) if bounded_cache else None
-                        if entry is not None and entry[0] is image and entry[1] is not None:
-                            thumbnails.append(window.image_loader.create_thumbnails([entry[1]], thumb_size=40)[0])
-                        else:
-                            thumbnails.append(QPixmap())
+                        thumbnails.append(QPixmap())
                     else:
                         thumbnails.append(window.image_loader.create_thumbnails([image], thumb_size=40)[0])
             else:
@@ -315,9 +314,13 @@ class TransformManager:
         if any(img.ndim == 3 and img.shape[2] == 4 for img in window.raw_images):
             curve.set_data([])
             return
+        bounded_scores = getattr(window, "_bounded_source_scores", None)
         bounded_cache = getattr(window, "_bounded_source_previews", None)
         for frame in window.raw_images:
             if TransformManager._is_heavy_non_source(frame):
+                s_entry = bounded_scores.get(id(frame)) if bounded_scores else None
+                if s_entry is not None and s_entry[0] is frame and s_entry[1] is not None:
+                    continue
                 entry = bounded_cache.get(id(frame)) if bounded_cache else None
                 if entry is None or entry[0] is not frame or entry[2] is None:
                     curve.set_data([])
@@ -329,7 +332,11 @@ class TransformManager:
             values = []
             for frame in window.raw_images:
                 if TransformManager._is_heavy_non_source(frame):
-                    values.append(bounded_cache[id(frame)][2])
+                    s_entry = bounded_scores.get(id(frame)) if bounded_scores else None
+                    if s_entry is not None and s_entry[0] is frame and s_entry[1] is not None:
+                        values.append(s_entry[1])
+                    else:
+                        values.append(bounded_cache[id(frame)][2])
                     continue
                 # Disk-backed previews have stable pixels. Weak keys let the
                 # scores follow their lifetime, including previews held by undo.

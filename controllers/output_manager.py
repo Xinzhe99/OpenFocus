@@ -2560,11 +2560,15 @@ class OutputManager:
             labels = None if baked else window.label_manager.snapshot()
             if labels is not None and record is not None:
                 labels._snapshot_output_id = record.output_id
+            wm_cfg = watermark.export_cfg(window, target='output', record=record)
+            wm_meta = (watermark.context_exif_meta(
+                window, target='output', record=record, frame_index=0) if wm_cfg else None)
             worker = SourceRegionWorker(
                 frame, key, target='output', index=0,
                 labels=labels,
                 scale_cfg=None if baked else scalebar.export_cfg(window, record=record),
-                watermark_cfg=watermark.export_cfg(window, target='output', record=record),
+                watermark_cfg=wm_cfg,
+                watermark_meta=wm_meta,
                 metadata=metadata,
                 icc_profile=reg_profile,
                 display_profile=display_profile_for(window) if apply_icc else b'',
@@ -2587,10 +2591,14 @@ class OutputManager:
                 reg_profile = (
                     frame_iccs[index] if 0 <= index < len(frame_iccs) else b""
                 ) or getattr(record, "icc_profile", b"") or b""
+            wm_cfg = watermark.export_cfg(window, target='registered', record=record)
+            wm_meta = (watermark.context_exif_meta(
+                window, target='registered', record=record, frame_index=index) if wm_cfg else None)
             worker = SourceRegionWorker(frame, key, target='registered', index=index,
                 labels=None if baked else window.label_manager.snapshot(),
                 scale_cfg=None if baked else scalebar.export_cfg(window, target='registered', record=record),
-                watermark_cfg=watermark.export_cfg(window, target='registered', record=record),
+                watermark_cfg=wm_cfg,
+                watermark_meta=wm_meta,
                 metadata=metadata,
                 icc_profile=reg_profile, display_profile=display_profile_for(window) if apply_icc else b'')
         self._registration_region_worker = worker

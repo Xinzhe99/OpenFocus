@@ -8,7 +8,7 @@ from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlider,
                              QAbstractSpinBox, QApplication, QComboBox, QLineEdit,
-                             QMenu, QSpinBox, QDoubleSpinBox, QTabBar, QWidget)
+                             QMenu, QMenuBar, QSpinBox, QDoubleSpinBox, QTabBar, QWidget)
 
 from utils.logging_setup import log_action
 
@@ -76,10 +76,14 @@ class _ActivityLogger(QObject):
         self._prelogged = set()
         self._pressed = set()
         self._armed_actions = set()
+        self._armed_menu_actions = set()
         self._armed_buttons = set()
         self._armed_tabs = set()
         self._armed_combos = set()
         self._armed_views = set()
+        self._app_thread = QApplication.instance().thread()
+        self._armed_loop_level = 0
+        self._pending_disarm = False
         self._disarm_timer = QTimer(self)
         self._disarm_timer.setSingleShot(True)
         self._disarm_timer.setInterval(0)
@@ -99,12 +103,20 @@ class _ActivityLogger(QObject):
         self._input_depth -= 1
 
     def _arm(self, bucket, obj):
+        self._armed_loop_level = self._app_thread.loopLevel()
+        self._pending_disarm = False
         bucket.add(obj)
         if not self._disarm_timer.isActive():
             self._disarm_timer.start()
 
     def _clear_armed(self):
+        if self._app_thread.loopLevel() > self._armed_loop_level:
+            # Defer clearing until any modal/nested event loop started by the action returns.
+            self._pending_disarm = True
+            return
+        self._pending_disarm = False
         self._armed_actions.clear()
+        self._armed_menu_actions.clear()
         self._armed_buttons.clear()
         self._armed_tabs.clear()
         self._armed_combos.clear()
@@ -179,6 +191,7 @@ class _ActivityLogger(QObject):
         self._text_dirty.discard(obj)
         self._pressed.discard(obj)
         self._armed_actions.discard(obj)
+        self._armed_menu_actions.discard(obj)
         self._armed_buttons.discard(obj)
         self._armed_tabs.discard(obj)
         self._armed_combos.discard(obj)
@@ -228,8 +241,10 @@ class _ActivityLogger(QObject):
     def _action(self, action, checked):
         if action in self._prelogged:
             self._prelogged.discard(action)
-        elif self._input_depth or action in self._armed_actions:
+        elif self._input_depth or action in self._armed_actions or action in self._armed_menu_actions:
             self._armed_actions.discard(action)
+            if action in self._armed_menu_actions:
+                self._armed_menu_actions.clear()
             self._record(action, **({'value': bool(checked)} if action.isCheckable() else {}))
 
     def _button(self, button, checked):
@@ -291,6 +306,8 @@ class _ActivityLogger(QObject):
         kind = event.type()
         if kind not in _FILTERED_EVENTS:
             return False
+        if self._pending_disarm and self._app_thread.loopLevel() <= self._armed_loop_level:
+            self._clear_armed()
         if kind == _MOUSE_MOVE:
             if self._gestures and obj in self._gestures and _is_canvas(obj):
                 self._canvas_event(obj, event)
@@ -300,15 +317,18 @@ class _ActivityLogger(QObject):
         if kind == QEvent.Type.Shortcut and isinstance(obj, QAction):
             self._connect(obj)
             self._arm(self._armed_actions, obj)
-        if isinstance(obj, QMenu):
+        if isinstance(obj, (QMenu, QMenuBar)):
             for action in obj.actions():
                 self._connect(action)
-            if kind == QEvent.Type.KeyPress and event.key() in (
-                    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if kind == QEvent.Type.KeyPress:
                 active = obj.activeAction()
                 if active is not None:
                     self._connect(active)
                     self._arm(self._armed_actions, active)
+                # Mnemonic/shortcut keys inside an open menu can activate any enabled item.
+                for action in obj.actions():
+                    if action.isEnabled() and not action.isSeparator():
+                        self._arm(self._armed_menu_actions, action)
         if isinstance(obj, QMenu) and kind == QEvent.Type.MouseButtonRelease:
             action = obj.actionAt(event.position().toPoint())
             if action is not None and action.isEnabled() and not action.isSeparator() and action.menu() is None:
