@@ -215,7 +215,10 @@ class FrameEncoder:
         index = len(self._memo)
         self._memo[identity] = index
         self._keep.append(value)
-        if isinstance(value, np.ndarray):
+        if isinstance(value, np.ndarray) and value.size == 0:
+            # A zero-byte file cannot be mapped; an empty array has no pixels to share.
+            kind, data = 'empty', (value.dtype.str, value.shape)
+        elif isinstance(value, np.ndarray):
             description = storage.describe_frame(value)
             if description is None:
                 shm_encoded = None
@@ -313,6 +316,9 @@ class FrameDecoder:
             result.path, result.shape, result.dtype = path, tuple(shape), np.dtype(dtype)
             if self._owns(path):
                 storage.track_temp_file(result, path, cleanup_directory=self._directory(path))
+        elif kind == 'empty':
+            dtype, shape = data
+            result = np.empty(tuple(shape), np.dtype(dtype))
         elif kind == 'dtype':
             result = np.dtype(data)
         elif kind == 'partial':
