@@ -215,7 +215,8 @@ def test_open_file_scan_sees_past_processes_of_other_users():
     """init and other users' processes are never inspectable by a normal
     user. The scan must not give up because of them, or frames of killed
     renders stay in a tmpfs temp folder until the next reboot."""
-    assert os.stat("/proc/1/fd").st_uid != os.getuid()
+    if os.stat("/proc/1/fd").st_uid == os.getuid():
+        pytest.skip("init runs as this user (a container, for example)")
     assert scratch_registry._open_by_any_process() is not None
 
 

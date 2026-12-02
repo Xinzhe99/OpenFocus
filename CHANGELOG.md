@@ -155,10 +155,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   extension patterns case-sensitively, so Open frames and the other open
   pickers hid them. Folder loading and drag and drop were not affected.
 - On Linux, remove frame scratch left in the temp folder by a killed or
-  crashed render at the next startup. The check that no process still uses a
-  frame gave up whenever it could not inspect another user's process, which
-  every desktop has, so on a tmpfs temp folder those frames held memory until
-  the next reboot.
+  crashed render at the next startup, or at a later one for frames written in
+  the last ten minutes. The check that no process still uses a frame gave up
+  whenever it could not inspect another user's process, which every desktop
+  has, so on a tmpfs temp folder those frames held memory until the next
+  reboot.
 
 ## [2.1.0] - 2026-11-29
 
