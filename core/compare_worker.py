@@ -283,31 +283,30 @@ class PreviewWorker(_CancellableWorker):
         if not self.images:
             raise ValueError("The image stack is empty.")
         source_masks = self.shared.get('fusion_masks', {})
-        if get_fusion(method).streaming_sources:
-            frames = list(self.images)
-        else:
-            if self._materialized_images is None:
-                self._materialized_images = materialize_frames(self.images, self._should_cancel)
-            frames = self._materialized_images
-        height, width = frames[0].shape[:2]
-        if any(image.shape[:2] != (height, width) for image in frames):
+        height, width = self.images[0].shape[:2]
+        if any(image.shape[:2] != (height, width) for image in self.images):
             raise ValueError("Comparison images must have the same aligned dimensions.")
         constructor, params = self._settings(method)
         context, bounds = self._input_bounds(method, params, width, height)
         x0, y0, cw, ch = context
+        streaming = get_fusion(method).streaming_sources
+        cropped = None
         if context == (0, 0, width, height):
-            inputs = list(frames)
+            if streaming:
+                inputs = list(self.images)
+            else:
+                if self._materialized_images is None:
+                    self._materialized_images = materialize_frames(self.images, self._should_cancel)
+                inputs = list(self._materialized_images)
         else:
             from core.source_frames import crop_frame
-            inputs = [crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
-                      for frame in frames]
+            cropped = [crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
+                       for frame in self.images]
+            inputs = cropped if streaming else materialize_frames(cropped, self._should_cancel)
         if source_masks:
             from core.fusion_masks import mask_regions
-            from core.source_frames import crop_frame
 
-            geometry = self.images if context == (0, 0, width, height) else [
-                crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
-                for frame in self.images]
+            geometry = self.images if context == (0, 0, width, height) else cropped
             params['mask_regions'] = mask_regions(geometry, source_masks, self._should_cancel)
         geometry = inputs
         color = self.shared.get('fusion_color')
