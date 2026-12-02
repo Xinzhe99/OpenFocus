@@ -66,7 +66,6 @@ def _identifier(obj):
 class _ActivityLogger(QObject):
     def __init__(self, window):
         super().__init__(window)
-        self.window = window
         self._input_depth = 0
         self._connected = set()
         self._connections = {}
@@ -188,7 +187,14 @@ class _ActivityLogger(QObject):
             handler = lambda slider=obj: self._slider_finished(slider)
         else:
             return
-        destroyed = lambda _=None, item=obj: self._forget(item)
+        # A widget can emit destroyed while cyclic GC clears the logger's state.
+        logger_ref = weakref.ref(self)
+
+        def destroyed(_object=None):
+            logger = logger_ref()
+            if logger is not None:
+                logger._forget(obj)
+
         signal.connect(handler)
         obj.destroyed.connect(destroyed)
         self._connected.add(obj)

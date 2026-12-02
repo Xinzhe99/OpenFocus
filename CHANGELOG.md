@@ -55,6 +55,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Open the output actions menu when right-clicking the result canvas.
 - Keep the Scale Bar font and output selectors readable when the preview uses
   more of the dialog width.
+- Prevent a crash when a window's menus are destroyed during activity logging
+  cleanup.
 
 ## [2.1.1] - 2026-11-30
 

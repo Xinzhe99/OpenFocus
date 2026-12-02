@@ -184,6 +184,7 @@ def test_source_pixmap_lru_retains_bounded_window(control_window):  # noqa: F811
 
 
 def test_application_has_no_python_notify_and_activity_caches_identifiers(qapp):
+    from PyQt6.QtCore import QCoreApplication, QEvent
     from core.app import OpenFocusApplication
     from ui.activity import _ActivityLogger
 
@@ -197,20 +198,23 @@ def test_application_has_no_python_notify_and_activity_caches_identifiers(qapp):
     root.btn_ok = btn
     logger = _ActivityLogger(root)
 
-    ident1 = logger._cached_identifier(btn)
-    assert ident1 == "QWidget.btn_ok"
-    assert btn in logger._identifier_cache
-    assert logger._cached_identifier(btn) == "QWidget.btn_ok"
+    try:
+        ident1 = logger._cached_identifier(btn)
+        assert ident1 == "QWidget.btn_ok"
+        assert btn in logger._identifier_cache
+        assert logger._cached_identifier(btn) == "QWidget.btn_ok"
 
-    # Re-parenting invalidates the cached tuple because parent reference changes.
-    other.btn_moved = btn
-    btn.setParent(other)
-    ident2 = logger._cached_identifier(btn)
-    assert ident2 == "QWidget.btn_moved"
-    assert logger._identifier_cache[btn][0] is other
-
-    root.deleteLater()
-    other.deleteLater()
+        # Re-parenting invalidates the cached tuple because parent reference changes.
+        other.btn_moved = btn
+        btn.setParent(other)
+        ident2 = logger._cached_identifier(btn)
+        assert ident2 == "QWidget.btn_moved"
+        assert logger._identifier_cache[btn][0] is other
+    finally:
+        logger.stop()
+        for window in (root, other):
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
 
 def _top_level_imported_names(path: str) -> set[str]:
@@ -453,17 +457,32 @@ def test_linear_dng_reload_enqueues_sharpness_even_with_existing_icons(
     assert window.sharpness_curve._values[1] > window.sharpness_curve._values[0] == 0.0
 
 
-def test_activity_logs_nested_dialog_shortcut_and_menu_mnemonics(qapp, monkeypatch):
+@pytest.fixture
+def activity_window(qapp):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    from PyQt6.QtWidgets import QMainWindow
+
+    window = QMainWindow()
+    yield window
+    logger = getattr(window, "_activity_logger", None)
+    if logger is not None:
+        logger.stop()
+    window.close()
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
+def test_activity_logs_nested_dialog_shortcut_and_menu_mnemonics(qapp, activity_window, monkeypatch):
     from PyQt6.QtCore import QTimer, Qt
-    from PyQt6.QtGui import QAction
+    from PyQt6.QtGui import QAction, QKeySequence
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QDialog, QMainWindow
+    from PyQt6.QtWidgets import QDialog
     import ui.activity as activity
 
     events = []
     monkeypatch.setattr(activity, "log_action", lambda ev, **kw: events.append((ev, kw)))
 
-    win = QMainWindow()
+    win = activity_window
     a_short = QAction("&Open", win)
     a_short.setShortcut("Ctrl+O")
     win.a_short = a_short
@@ -476,7 +495,9 @@ def test_activity_logs_nested_dialog_shortcut_and_menu_mnemonics(qapp, monkeypat
     a_short.triggered.connect(open_modal)
     win.addAction(a_short)
 
-    menu = win.menuBar().addMenu("&File")
+    menubar = win.menuBar()
+    menubar.setNativeMenuBar(False)
+    menu = menubar.addMenu("&File")
     a_mnem = QAction("&TestAction", win)
     win.a_mnem = a_mnem
     menu.addAction(a_mnem)
@@ -491,30 +512,83 @@ def test_activity_logs_nested_dialog_shortcut_and_menu_mnemonics(qapp, monkeypat
 
     events.clear()
     menu.popup(win.mapToGlobal(win.rect().center()))
-    qapp.processEvents()
-    QTest.keyClick(menu, Qt.Key.Key_T)
-    qapp.processEvents()
-    assert [kw["control"] for ev, kw in events if ev == "ui.action"] == ["QMainWindow.a_mnem"]
+    try:
+        qapp.processEvents()
+        if QKeySequence.mnemonic(a_mnem.text()).isEmpty():
+            # Qt disables automatic menu mnemonics on macOS by default.
+            QTest.keyClick(menu, Qt.Key.Key_Down)
+            QTest.keyClick(menu, Qt.Key.Key_Return)
+        else:
+            QTest.keyClick(menu, Qt.Key.Key_T)
+        qapp.processEvents()
+        assert [kw["control"] for ev, kw in events if ev == "ui.action"] == ["QMainWindow.a_mnem"]
+    finally:
+        menu.close()
 
-    win._activity_logger.stop()
-    win.close()
+
+def test_activity_logger_is_collected_with_menu_window(qapp, monkeypatch):
+    import gc
+    import weakref
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QMainWindow
+    import ui.activity as activity
+
+    errors = []
+    events = []
+    monkeypatch.setattr(sys, "excepthook", lambda _type, exc, _tb: errors.append(exc))
+    monkeypatch.setattr(activity, "log_action", lambda ev, **kw: events.append((ev, kw)))
+
+    def exercise_window():
+        win = QMainWindow()
+        menu = win.menuBar().addMenu("&File")
+        win.open_action = QAction("&Open", win)
+        win.open_action.setShortcut("Ctrl+O")
+        menu.addAction(win.open_action)
+        win.addAction(win.open_action)
+        activity.install_activity_logging(win)
+        win.show()
+        qapp.processEvents()
+        QTest.keyClick(win, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)
+        return weakref.ref(win), weakref.ref(win._activity_logger)
+
+    window_ref, logger_ref = exercise_window()
+    gc.collect()
+
+    assert [kw["control"] for ev, kw in events if ev == "ui.action"] == ["QMainWindow.open_action"]
+    assert not errors
+    assert window_ref() is None
+    assert logger_ref() is None
 
 
 def test_clear_stack_releases_frames_and_scratch(control_window, tmp_path):  # noqa: F811
     import gc
     import weakref
-    from core.frame_storage import configure_storage_directory, scratch_directory, store_frame
-    import core.source_previews as source_previews
+    from pathlib import Path
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    from PyQt6.QtTest import QTest
+    from core.frame_storage import scratch_directory, store_frame
 
     window = control_window
+
+    def drain_source_workers():
+        deadline = time.monotonic() + 10.0
+        while (getattr(window, "_source_preview_workers", None)
+               or getattr(window, "_source_decode_workers", None)):
+            assert time.monotonic() < deadline, "Source preview workers did not finish"
+            QTest.qWait(10)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     with scratch_directory(explicit_directory=tmp_path):
-        configure_storage_directory(str(tmp_path))
         arr = np.full((768, 1024, 3), 64, dtype=np.uint8)
         refs = []
+        paths = []
         frames = []
         for _ in range(128):
             mapped = store_frame(arr, prefer_ram=False)
             refs.append(weakref.ref(mapped))
+            paths.append(Path(mapped.filename))
             frames.append(mapped)
 
         window.raw_images = frames
@@ -522,19 +596,14 @@ def test_clear_stack_releases_frames_and_scratch(control_window, tmp_path):  # n
         window.image_filenames = [f"v_{i:03d}.png" for i in range(128)]
         assert window.transform_manager.reload_image_stack(initial_index=0)
 
-        app = QApplication.instance()
-        deadline = time.monotonic() + 10.0
-        while getattr(window, "_source_preview_workers", None) and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.01)
-        app.processEvents()
+        drain_source_workers()
+        assert window._bounded_source_previews
+        assert all(path.is_file() for path in paths)
 
-        frames.clear()
-        del mapped
+        del frames, mapped
         window.source_manager.clear_image_stack()
-        for _ in range(5):
-            app.processEvents()
-            gc.collect()
+        drain_source_workers()
+        gc.collect()
 
         assert not getattr(window, "_bounded_source_previews", None)
         assert getattr(window, "_bounded_source_preview_bytes", 0) == 0
@@ -542,6 +611,7 @@ def test_clear_stack_releases_frames_and_scratch(control_window, tmp_path):  # n
         assert not getattr(window, "_source_pixmap_lru", None)
         alive = sum(1 for r in refs if r() is not None)
         assert alive == 0, f"Expected all 128 cleared frames released, {alive} still alive"
+        assert not any(path.exists() for path in paths)
 
 
 def test_output_icc_preference_and_annotation_order(
@@ -707,17 +777,17 @@ def test_output_icc_preference_and_annotation_order(
     np.testing.assert_array_equal(tile_bgra[240:300, 240:300], expected_checker[240:300, 240:300])
 
 
-def test_activity_nested_dialog_inner_combo_preserves_outer_shortcut(qapp, monkeypatch):
+def test_activity_nested_dialog_inner_combo_preserves_outer_shortcut(qapp, activity_window, monkeypatch):
     from PyQt6.QtCore import QTimer, Qt
     from PyQt6.QtGui import QAction
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QComboBox, QDialog, QMainWindow, QVBoxLayout
+    from PyQt6.QtWidgets import QComboBox, QDialog, QVBoxLayout
     import ui.activity as activity
 
     events = []
     monkeypatch.setattr(activity, "log_action", lambda ev, **kw: events.append((ev, kw)))
 
-    win = QMainWindow()
+    win = activity_window
     a_open = QAction("&Open", win)
     a_open.setShortcut("Ctrl+O")
     win.a_open = a_open
@@ -748,9 +818,6 @@ def test_activity_nested_dialog_inner_combo_preserves_outer_shortcut(qapp, monke
     controls = [kw["control"] for ev, kw in events if ev == "ui.action"]
     assert any("combo" in c for c in controls), controls
     assert "QMainWindow.a_open" in controls, controls
-
-    win._activity_logger.stop()
-    win.close()
 
 
 def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
