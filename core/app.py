@@ -166,6 +166,9 @@ def _dispatch_external_import(window, paths):
                          trans.t('msg_no_valid_files_text'))
 
 
+_WHEEL_EVENT = QEvent.Type.Wheel
+
+
 class _WheelGuardFilter(QObject):
     """Redirect accidental wheel scrolls over spin boxes and combos to ancestors."""
 
@@ -174,8 +177,11 @@ class _WheelGuardFilter(QObject):
         self._forwarding = False
 
     def eventFilter(self, receiver, event):  # noqa: N802
-        if self._forwarding or event.type() != QEvent.Type.Wheel or not isinstance(receiver, QWidget):
+        if self._forwarding or event.type() != _WHEEL_EVENT or not isinstance(receiver, QWidget):
             return False
+        return self._guard_wheel(receiver, event)
+
+    def _guard_wheel(self, receiver, event):
         widget = receiver
         window = receiver.window()
         while widget is not None and widget.window() == window:

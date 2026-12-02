@@ -1167,18 +1167,20 @@ class OpenFocus(QMainWindow):
         else:
             target.zoom_view(direction > 0)
 
+    _KEY_PRESS = QEvent.Type.KeyPress
+    _KEY_RELEASE = QEvent.Type.KeyRelease
+
     def eventFilter(self, obj, event):
         """Global event filter to handle Space key and Delete key interactions."""
         etype = event.type()
-        if etype == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Space:
-            if not event.isAutoRepeat():
+        if etype != self._KEY_PRESS and etype != self._KEY_RELEASE:
+            return False
+        if etype == self._KEY_RELEASE:
+            if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
                 if hasattr(self, 'lbl_source_img') and self.lbl_source_img:
                     self.lbl_source_img.set_space_pressed(False)
                 if hasattr(self, 'lbl_result_img') and self.lbl_result_img:
                     self.lbl_result_img.set_space_pressed(False)
-            return False
-
-        if etype != QEvent.Type.KeyPress:
             return False
 
         key = event.key()

@@ -17,7 +17,8 @@ _INPUT_EVENTS = frozenset((QEvent.Type.MouseButtonPress, QEvent.Type.MouseButton
                            QEvent.Type.MouseButtonDblClick, QEvent.Type.KeyPress,
                            QEvent.Type.KeyRelease, QEvent.Type.Shortcut,
                            QEvent.Type.Wheel))
-_FILTERED_EVENTS = _INPUT_EVENTS | frozenset((QEvent.Type.MouseMove,))
+_MOUSE_MOVE = QEvent.Type.MouseMove
+_FILTERED_EVENTS = _INPUT_EVENTS | frozenset((_MOUSE_MOVE,))
 _CANVAS_GESTURE_EVENTS = frozenset((QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
                                     QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel))
 _CANVAS_MODULES = frozenset(('widgets.magnifier_label', 'widgets.wipe_compare',
@@ -290,7 +291,7 @@ class _ActivityLogger(QObject):
         kind = event.type()
         if kind not in _FILTERED_EVENTS:
             return False
-        if kind == QEvent.Type.MouseMove:
+        if kind == _MOUSE_MOVE:
             if self._gestures and obj in self._gestures and _is_canvas(obj):
                 self._canvas_event(obj, event)
             return False

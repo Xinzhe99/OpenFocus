@@ -535,23 +535,40 @@ class OutputManager:
         self._share_temp_dir = None
         self._share_temp_cache = {}
 
-    def _bounded_result_preview(self, fusion_image, image, *, max_edge: int = _RESULT_PREVIEW_MAX_EDGE):
+    def _bounded_result_preview(self, fusion_image, image, *, max_edge: int = _RESULT_PREVIEW_MAX_EDGE,
+                                preserve_depth: bool = False):
         """Return a bounded INTER_AREA preview for large results, cached per image identity."""
         h, w = image.shape[:2]
         if max(h, w) <= max_edge:
             return image
         cache = self.__dict__.setdefault("_result_preview_cache", OrderedDict())
-        key = (id(fusion_image), image.shape, str(image.dtype), max_edge)
+        key = (id(fusion_image), image.shape, str(image.dtype), max_edge, preserve_depth)
         cached = cache.get(key)
         if cached is not None and cached[0] is fusion_image and cached[1] is image:
             cache.move_to_end(key)
             return cached[2]
-        factor = max_edge / float(max(h, w))
-        target_w, target_h = max(1, round(w * factor)), max(1, round(h * factor))
+        raw_ref = image
         if image.dtype not in (np.uint8, np.uint16, np.float32):
             image = to_display_uint8(image)
-        preview = cv2.resize(image, (target_w, target_h), interpolation=cv2.INTER_AREA)
-        cache[key] = (fusion_image, image, preview)
+        step = max(1, max(h, w) // (max_edge * 2))
+        if step > 1 and h >= step * 2 and w >= step * 2:
+            # Exact integer decimation hits OpenCV's SIMD resizeAreaFast path cleanly.
+            sub_w, sub_h = w // step, h // step
+            cropped = image[:sub_h * step, :sub_w * step]
+            image = cv2.resize(cropped, (sub_w, sub_h), interpolation=cv2.INTER_AREA)
+            h, w = image.shape[:2]
+        factor = max_edge / float(max(h, w))
+        if factor < 1.0:
+            target_w, target_h = max(1, round(w * factor)), max(1, round(h * factor))
+            preview = cv2.resize(image, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        else:
+            preview = image
+        if not preserve_depth:
+            if preview.dtype == np.uint16:
+                preview = cv2.convertScaleAbs(preview, alpha=1.0 / 257.0).reshape(preview.shape)
+            elif preview.dtype.kind == "f":
+                preview = to_display_uint8(preview)
+        cache[key] = (fusion_image, raw_ref, preview)
         cache.move_to_end(key)
         while len(cache) > self.MAX_HISTORY:
             cache.popitem(last=False)
@@ -803,9 +820,13 @@ class OutputManager:
             try:
                 # Resample before uint16/float conversion and pixmap upload so
                 # large results never pay full-frame conversion for a 40px icon.
-                thumbnail = self._bounded_result_preview(image, source_display_image(image))
-                if (record is not None and record.linear_dng_metadata is not None
-                        and not getattr(image, "preview_is_display", False)):
+                preserve_depth = bool(
+                    record is not None and record.linear_dng_metadata is not None
+                    and not getattr(image, "preview_is_display", False)
+                )
+                thumbnail = self._bounded_result_preview(
+                    image, source_display_image(image), preserve_depth=preserve_depth)
+                if preserve_depth and record is not None and record.linear_dng_metadata is not None:
                     from utils.linear_dng import develop_linear
                     h, w = thumbnail.shape[:2]
                     factor = min(1.0, 40 / max(h, w))
@@ -2173,8 +2194,6 @@ class OutputManager:
                 and hasattr(view, 'sourceRegionRequested')
                 and hasattr(view, 'sourceRegionsReleased')
             )
-            image = (self._bounded_result_preview(fusion_image, raw_display)
-                     if use_region_worker else raw_display)
             color_record = record
             if color_record is None:
                 preview_record = getattr(window, '_wipe_preview_record', None)
@@ -2189,7 +2208,10 @@ class OutputManager:
                     active_context = getattr(getattr(window, 'render_manager', None), '_render_context', None) or {}
             metadata = (color_record.linear_dng_metadata if color_record is not None else
                         linear_dng_metadata or active_context.get('linear_dng_metadata'))
-            if metadata is not None and not getattr(fusion_image, "preview_is_display", False):
+            need_linear = bool(metadata is not None and not getattr(fusion_image, "preview_is_display", False))
+            image = (self._bounded_result_preview(fusion_image, raw_display, preserve_depth=need_linear)
+                     if use_region_worker else raw_display)
+            if need_linear:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, metadata)
             from utils import watermark
