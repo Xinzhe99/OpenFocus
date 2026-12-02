@@ -376,7 +376,7 @@ def _prepare_raw_prefetch_sources(
 ):
     """Wrap uncached RAW frames with bounded lookahead prefetch + OpenMP scaling."""
     from core.frame_resolution_cache import current as _current_cache
-    from core.raw_proxy import raw_decode_openmp_scope
+    from core.raw_proxy import estimate_raw_full_decode_bytes, raw_decode_openmp_scope
     from core.resource_policy import ResourceLimitError, require_memory
     from core.source_frames import (
         frame_has_mapped_pixels,
@@ -390,6 +390,7 @@ def _prepare_raw_prefetch_sources(
     targets: List[Tuple[int, Any]] = []
     target_indices: set[int] = set()
     per_slot = 0
+    decode_workspace = 0
     for idx, frame in enumerate(frames):
         if (
             not frame_has_mapped_pixels(frame)
@@ -399,7 +400,9 @@ def _prepare_raw_prefetch_sources(
         ):
             targets.append((idx, frame))
             target_indices.add(idx)
-            per_slot = max(per_slot, frame_resolution_bytes(frame, metadata_only=True))
+            frame_bytes = frame_resolution_bytes(frame, metadata_only=True)
+            per_slot = max(per_slot, frame_bytes)
+            decode_workspace = max(decode_workspace, frame_bytes, estimate_raw_full_decode_bytes(frame))
 
     if not targets:
         return frames, None
@@ -414,12 +417,12 @@ def _prepare_raw_prefetch_sources(
             max_depth = min(max_depth, max(1, int(requested_thread_count)))
 
         budget = memory_budget_bytes()
-        slot_cost = max(per_slot, 64 * 1024 * 1024) * 2
-        avail = max(0, budget - 512 * 1024 * 1024)
+        slot_cost = max(per_slot + decode_workspace, 64 * 1024 * 1024)
+        avail = max(0, budget - min(512 * 1024 * 1024, budget // 4))
         depth = min(max_depth, len(targets), max(1, avail // slot_cost))
         while depth > 1:
             try:
-                require_memory(depth * max(per_slot, 1), user_limit=budget)
+                require_memory(depth * max(slot_cost, 1), user_limit=budget)
                 break
             except ResourceLimitError:
                 depth -= 1

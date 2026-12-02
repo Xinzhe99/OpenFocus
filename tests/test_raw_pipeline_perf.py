@@ -742,3 +742,117 @@ def test_openfocus_alignment_crop_parity_and_lanczos_region_warp(
         sample, tf, cp[0], cp[1], cp[2] - cp[0], cp[3] - cp[1], "lanczos", None,
     )
     assert np.array_equal(fast_crop, cv_crop)
+
+
+def test_bayer_chroma_only_luma_proxy_recovers_alignment_shift(tmp_path: Path) -> None:
+    height, width = 512, 768
+    base = _make_textured_rgb_u16(height, width, seed=219)
+    base[..., 1] = 1800  # Constant green channel; all detail sits in R and B.
+    offsets = [(0.0, 0.0, 0.0), (12.0, -8.0, 0.0)]
+    frames = []
+    for idx, (dx, dy, angle) in enumerate(offsets):
+        mat = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), angle, 1.0)
+        mat[:, 2] += (dx, dy)
+        warped = cv2.warpAffine(
+            base, mat, (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101,
+        )
+        cfa = _mosaic_rggb(warped)
+        assert np.ptp(cfa[0::2, 1::2]) == 0 and np.ptp(cfa[1::2, 0::2]) == 0
+        p = _write_cfa_dng(tmp_path / f"chroma_{idx:02d}.dng", cfa)
+        frames.append(source_frames.scan_source(str(p), linear=False, header_only=True)[0])
+
+    proxy_half = raw_proxy.decode_raw_luma_proxy(frames[0], 384, dtype=np.uint16)
+    proxy_full = raw_proxy.decode_raw_luma_proxy(frames[0], None, dtype=np.uint16)
+    assert proxy_half is not None and int(np.ptp(proxy_half)) > 5000
+    assert proxy_full is not None and int(np.ptp(proxy_full)) > 5000
+
+    plan = estimate_alignment_plan(frames, reference_frame=1, rotation=0, magnification=0)
+    tx, ty = plan.transforms[1].inverse_matrix[:2, 2]
+    assert abs(float(tx) - 12.0) <= 0.35 and abs(float(ty) + 8.0) <= 0.35
+
+    ecc = ImageRegistration(method="ecc", defer_warps=True, downscale_width=384, accelerate_ecc=False, auto_crop=False)
+    ecc.process(frames, thread_count=2)
+    m_ecc = np.asarray(ecc.alignment_plan.stages[0].matrices[1]).reshape(3, 3)
+    assert abs(float(m_ecc[0, 2]) + 12.0) <= 0.25 and abs(float(m_ecc[1, 2]) - 8.0) <= 0.25
+
+
+def test_linear_raw_proxy_rational_black_level_and_forbidden_tag_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tifffile
+
+    height, width = 128, 768
+    black = 1024
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    frames = []
+    for name, sig in (("ref", 256), ("dim", 128)):
+        path = tmp_path / f"{name}.dng"
+        linear_dng.write_linear_dng(path, np.full((height, width, 3), black + sig, dtype=np.uint16), meta)
+        with tifffile.TiffFile(path, mode="r+b") as tif:
+            tif.pages[0].tags[50714].overwrite((black, 1, black, 1, black, 1))
+        frames.append(source_frames.scan_source(str(path), linear=True, header_only=True)[0])
+
+    proxy_codes = [int(raw_proxy.decode_raw_rgb_proxy(f, 512)[0, 0, 0]) for f in frames]
+    source_frames.SOURCE_CACHE.clear()
+    dev_codes = [int(source_frames.resolve_frame(f)[0, 0, 0]) for f in frames]
+    assert proxy_codes == dev_codes == [260, 130]
+
+    gains = MultiFocusFusion(algorithm="dct", exposure_match=True, base_frame="first", use_gpu=False)._exposure_gains_for_source(
+        frames, thread_count=1,
+    )
+    assert abs(float(gains[0]) - 1.0) < 1e-3 and abs(float(gains[1]) - 2.0) < 1e-2
+
+    # Non-trivial layout tags (e.g. LinearizationTable tag 50712) must skip direct proxy
+    # cleanly and fall back to full RAW decoding.
+    with mock.patch.object(
+        linear_dng, "_read_linear_dng_header_from_tif", return_value=(meta, None),
+    ):
+        assert raw_proxy._read_linear_raw_tiff_proxy(
+            frames[0], 512, is_luma=False, dtype=np.dtype(np.uint16), should_cancel=None,
+        ) is None
+        fallback = raw_proxy.decode_raw_rgb_proxy(frames[0], 512)
+        assert fallback is not None and fallback.dtype == np.uint16
+
+
+def test_depth_proxy_frames_and_raw_prefetch_respect_process_budget(tmp_path: Path) -> None:
+    import shutil
+    import tifffile
+    from core import resource_policy
+    from core.multi_focus_fusion import _prepare_raw_prefetch_sources
+    from fusion_methods.openfocus_bc import _depth_proxy_frames
+
+    height, width, count = 2048, 3072, 4
+    budget = 85 << 20
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    fixture = tmp_path / "deflate_0.dng"
+    px = np.full((height, width, 3), 2048, dtype=np.uint16)
+    tifffile.imwrite(fixture, px, photometric=34892, planarconfig="contig", metadata=None, compression=8, extratags=tags)
+    paths = [fixture] + [Path(shutil.copyfile(fixture, tmp_path / f"deflate_{i}.dng")) for i in range(1, count)]
+    frames = [source_frames.scan_source(str(p), linear=True, header_only=True)[0] for p in paths]
+
+    est = raw_proxy.estimate_raw_proxy_decode_bytes(frames[0], width // 2, is_luma=True)
+    assert est >= height * width * 3 * 2  # Includes full uncompressed IFD workspace
+
+    envelope = resource_policy.ProcessBudget(comfortable_ram=budget, maximum_ram=budget)
+    with resource_policy.process_budget(envelope):
+        batch = _depth_proxy_frames(frames, frames[0].shape, None, thread_count=count)
+        assert batch is not None and batch._prefetcher is None
+        _, fusion_prefetcher = _prepare_raw_prefetch_sources(
+            frames,
+            None,
+            image_shape=(height, width),
+            use_gpu=False,
+            allow_pool=True,
+            requested_thread_count=count,
+        )
+        assert fusion_prefetcher is None

@@ -110,15 +110,21 @@ def _mask_decode_bytes(path, encoded=None):
     return encoded_bytes + width * height * 16
 
 
+def _denoise_band_rows(height: int, width: int) -> int:
+    """Choose a row-band height keeping denoise scratch strictly bounded within budget."""
+    return max(16, min(height, 256, 262_144 // max(1, width)))
+
+
 def _cleanup_temporary_bytes(image, sensor_denoise):
     height, width = image.shape[:2]
     tile_pixels = min(height, 256) * min(width, 256)
     # Nonzero coordinates and validation/selection arrays for a mask tile.
     temporary = tile_pixels * 20
     if sensor_denoise:
-        halo_pixels = min(height, 258) * width
-        # Float input, Gaussian result, arithmetic and selection buffers for one row band.
-        temporary = max(temporary, halo_pixels * 32)
+        band_rows = _denoise_band_rows(height, width)
+        halo_pixels = min(height, band_rows + 2) * width
+        # Pre-allocated float band/blur, mask, and uint16 slice for one row band.
+        temporary = max(temporary, halo_pixels * 41)
     return temporary
 
 
@@ -1475,34 +1481,58 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
                 neighbors = source[y0:y1, x0:x1, :color_channels][good]
                 output[row, col, :color_channels] = np.rint(np.median(neighbors, axis=0)).astype(image.dtype)
     if sensor_denoise:
-        # Row bands carry a 1-pixel vertical halo so GaussianBlur matches the
-        # full-frame filter identically without allocating a second full-frame copy.
-        threshold = 4 if image.dtype == np.uint8 else 1028
+        # Row bands carry a 1-pixel vertical halo and reuse bounded scratch buffers so
+        # GaussianBlur matches the full-frame filter identically within ProcessBudget.
+        threshold = np.float32(4.0 if image.dtype == np.uint8 else 1028.0)
+        half = np.float32(0.5)
+        band_rows = _denoise_band_rows(height, width)
+        sub_rows = max(1, (band_rows + 1) // 2)
+        max_band_h = min(height, band_rows + 2)
+        band_buf = np.empty((max_band_h, width, color_channels), dtype=np.float32)
+        blur_buf = np.empty((max_band_h, width, color_channels), dtype=np.float32)
+        diff_buf = np.empty((sub_rows, width, color_channels), dtype=np.float32)
+        cond_buf = np.empty((sub_rows, width, color_channels), dtype=bool)
         prev_row = None
-        for y in range(0, height, 256):
+        for y in range(0, height, band_rows):
             _check_cancel(cancel_callback)
-            y1 = min(y + 256, height)
+            y1 = min(y + band_rows, height)
+            cur_h = y1 - y
             top = max(y - 1, 0)
             bottom = min(y1 + 1, height)
+            band_h = bottom - top
+            band = band_buf[:band_h]
             if mask is None:
-                band = source[top:bottom, :, :color_channels].astype(np.float32)
+                np.copyto(band, source[top:bottom, :, :color_channels])
             else:
-                band_h = bottom - top
-                band = np.empty((band_h, width, color_channels), dtype=np.float32)
                 if y > 0:
                     band[0] = prev_row
-                    band[1:] = output[y:bottom, :, :color_channels]
+                    np.copyto(band[1:], output[y:bottom, :, :color_channels])
                 else:
-                    band[:] = output[top:bottom, :, :color_channels]
+                    np.copyto(band, output[top:bottom, :, :color_channels])
                 if y1 < height:
                     prev_row = output[y1 - 1, :, :color_channels].copy()
-            blurred = cv2.GaussianBlur(band, (3, 3), 0)
-            if color_channels == 1 and blurred.ndim == 2:
-                blurred = blurred[:, :, None]
-            region = band[y - top:y1 - top]
-            average = blurred[y - top:y1 - top]
-            blended = np.where(np.abs(region - average) <= threshold,
-                               (region + average) * np.float32(0.5), region)
-            output[y:y1, :, :color_channels] = np.rint(blended).astype(image.dtype)
+            blurred = blur_buf[:band_h]
+            if color_channels == 1:
+                cv2.GaussianBlur(band[:, :, 0], (3, 3), 0, dst=blurred[:, :, 0])
+            else:
+                cv2.GaussianBlur(band, (3, 3), 0, dst=blurred)
+            region_full = band[y - top:y1 - top]
+            average_full = blurred[y - top:y1 - top]
+            for sy in range(0, cur_h, sub_rows):
+                sy1 = min(cur_h, sy + sub_rows)
+                sh = sy1 - sy
+                region = region_full[sy:sy1]
+                average = average_full[sy:sy1]
+                work = diff_buf[:sh]
+                cond = cond_buf[:sh]
+                np.subtract(region, average, out=work)
+                np.abs(work, out=work)
+                np.less_equal(work, threshold, out=cond)
+                np.add(region, average, out=work)
+                work *= half
+                np.copyto(work, region, where=~cond)
+                np.rint(work, out=work)
+                np.copyto(output[y + sy:y + sy1, :, :color_channels], work, casting='unsafe')
+        del band_buf, blur_buf, diff_buf, cond_buf
     _check_cancel(cancel_callback)
     return result

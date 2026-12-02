@@ -196,6 +196,7 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
         apply_proxy_geometry_ops,
         decode_raw_luma_proxy,
         decode_raw_rgb_proxy,
+        estimate_raw_proxy_decode_bytes,
         unwrap_raw_geometry_chain,
     )
     from core.resource_policy import ResourceLimitError, require_memory
@@ -293,10 +294,22 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
 
     budget = memory_budget_bytes()
     per_proxy_bytes = max(1, half_h * half_w * 8)
-    depth = min(4, len(inner_frames), max(1, int(thread_count or 4)))
+    decode_workspace = max(
+        (
+            estimate_raw_proxy_decode_bytes(
+                root_source,
+                half_w,
+                is_luma=not any(kind == 'exposure' for kind, _p, _s in ops),
+            )
+            for root_source, ops in chains
+        ),
+        default=per_proxy_bytes,
+    )
+    per_slot_bytes = per_proxy_bytes + max(per_proxy_bytes, decode_workspace)
+    depth = min(4, len(inner_frames), max(1, int(thread_count or 4)), max(1, budget // per_slot_bytes))
     while depth > 1:
         try:
-            require_memory(depth * per_proxy_bytes, user_limit=budget)
+            require_memory(depth * per_slot_bytes, user_limit=budget)
             break
         except ResourceLimitError:
             depth -= 1

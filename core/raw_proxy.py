@@ -325,26 +325,28 @@ def _read_linear_raw_tiff_proxy(
     import tifffile
     from core.image_loader import _apply_orientation_value
     from core.resource_policy import require_memory
+    from utils.linear_dng import _extract_direct_linear_info, _read_linear_dng_header_from_tif
 
     _check_cancel(should_cancel)
     try:
         with tifffile.TiffFile(source.path) as tif:
+            direct_info = None
+            if tif.is_dng:
+                _, direct_info = _read_linear_dng_header_from_tif(tif)
+            else:
+                pages = list(tif.pages)
+                sub_pages = list(pages[0].pages) if pages and pages[0].pages else []
+                candidates = [p for p in pages + sub_pages if int(getattr(p, "photometric", -1)) == _LINEAR_RAW_PHOTOMETRIC]
+                if candidates and pages:
+                    direct_info = _extract_direct_linear_info(tif, pages[0], candidates[0])
+            if direct_info is None or direct_info.samplesperpixel != 3:
+                return None
+
             pages = list(tif.pages)
             if pages and pages[0].pages:
                 pages = pages + list(pages[0].pages)
-            raw_page = None
-            for p in pages:
-                if int(getattr(p, "photometric", -1)) == _LINEAR_RAW_PHOTOMETRIC and int(p.samplesperpixel) == 3:
-                    raw_page = p
-                    break
+            raw_page = next((p for p in pages if int(p.offset) == direct_info.page_offset), None)
             if raw_page is None:
-                return None
-            # Only intercept LinearRaw RGB IFDs; let CFA DNGs go through LibRaw.
-            if (
-                raw_page.is_tiled
-                or int(raw_page.planarconfig) != 1
-                or raw_page.dtype not in (np.uint8, np.uint16)
-            ):
                 return None
             # For sRGB mode (linear_metadata is None), rawpy applies the camera
             # color matrix + WB + gamma. Alignment luma can safely use tifffile
@@ -352,34 +354,18 @@ def _read_linear_raw_tiff_proxy(
             if not is_luma and source.linear_metadata is None:
                 return None
 
-            raw_h, raw_w = int(raw_page.imagelength), int(raw_page.imagewidth)
+            raw_h, raw_w = direct_info.height, direct_info.width
             if raw_h <= 0 or raw_w <= 0:
                 return None
-            ori_tag = raw_page.tags.get("Orientation") or tif.pages[0].tags.get("Orientation")
-            orientation = int(ori_tag.value) if ori_tag is not None else 1
-            if orientation not in range(1, 9):
-                orientation = 1
-
+            orientation = direct_info.orientation
             oriented_h, oriented_w = (raw_w, raw_h) if orientation in (5, 6, 7, 8) else (raw_h, raw_w)
             if (oriented_h, oriented_w) != tuple(source.shape[:2]):
                 return None
 
             out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
             pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
-
-            # Read BlackLevel (50714) and WhiteLevel (50717) tags if present.
-            black_val = 0.0
-            white_val = float(np.iinfo(raw_page.dtype).max)
-            black_tag = raw_page.tags.get(50714) or tif.pages[0].tags.get(50714)
-            if black_tag is not None:
-                b_arr = np.asarray(black_tag.value, dtype=np.float64).ravel()
-                if b_arr.size:
-                    black_val = float(np.mean(b_arr))
-            white_tag = raw_page.tags.get(50717) or tif.pages[0].tags.get(50717)
-            if white_tag is not None:
-                w_arr = np.asarray(white_tag.value, dtype=np.float64).ravel()
-                if w_arr.size:
-                    white_val = float(np.min(w_arr))
+            black_val = float(direct_info.black)
+            white_val = float(direct_info.white)
             if white_val <= black_val:
                 white_val = float(np.iinfo(raw_page.dtype).max)
 
@@ -445,7 +431,10 @@ def _raw_oriented_shape(sizes) -> tuple[int, int, int]:
     return height, width, orientation
 
 
-def _bayer_green_coords(raw) -> Optional[tuple[tuple[int, int], ...]]:
+def _bayer_rgb_layout(
+    raw,
+) -> Optional[tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]]]:
+    """Return ``(r_pos, g0_pos, g1_pos, b_pos)`` for a standard 2x2 RGBG Bayer mosaic."""
     try:
         if raw.raw_type != raw.raw_type.Flat or int(raw.num_colors) != 3:
             return None
@@ -460,34 +449,72 @@ def _bayer_green_coords(raw) -> Optional[tuple[tuple[int, int], ...]]:
         desc = desc_raw.decode("ascii", errors="ignore")
     else:
         desc = str(desc_raw)
-    green_ids = {idx for idx, ch in enumerate(desc) if ch == "G"}
-    if not green_ids:
+    r_sites: list[tuple[int, int]] = []
+    g_sites: list[tuple[int, int]] = []
+    b_sites: list[tuple[int, int]] = []
+    for r in range(2):
+        for c in range(2):
+            idx = int(pattern[r, c])
+            if not (0 <= idx < len(desc)):
+                return None
+            ch = desc[idx]
+            if ch == "R":
+                r_sites.append((r, c))
+            elif ch == "G":
+                g_sites.append((r, c))
+            elif ch == "B":
+                b_sites.append((r, c))
+            else:
+                return None
+    if len(r_sites) != 1 or len(g_sites) != 2 or len(b_sites) != 1:
         return None
-    coords = tuple(
-        (r, c)
-        for r in range(2)
-        for c in range(2)
-        if int(pattern[r, c]) in green_ids
+    return r_sites[0], g_sites[0], g_sites[1], b_sites[0]
+
+
+def _bayer_wb_multipliers(raw, cfg, *, linear_mode: bool) -> tuple[float, float, float]:
+    """Return ``(wb_r, 1.0, wb_b)`` white balance ratios honoring ``cfg``."""
+    if linear_mode:
+        return (1.0, 1.0, 1.0)
+    from core.raw_develop import compute_custom_wb_multipliers
+
+    cam_wb = getattr(raw, "camera_whitebalance", None)
+    day_wb = getattr(raw, "daylight_whitebalance", None)
+    raw_wb = None
+    if cfg.wb_mode == "custom":
+        raw_wb = compute_custom_wb_multipliers(cfg.wb_temp_shift, cfg.wb_tint_shift, camera_wb=cam_wb)
+    elif cfg.wb_mode == "daylight":
+        raw_wb = day_wb if day_wb is not None else cam_wb
+    else:
+        raw_wb = cam_wb if cam_wb is not None else day_wb
+    if raw_wb is None:
+        return (1.0, 1.0, 1.0)
+    arr = [float(v) for v in raw_wb]
+    if len(arr) < 3 or any(not math.isfinite(v) or v <= 0.0 for v in arr[:3]):
+        return (1.0, 1.0, 1.0)
+    g_wb = arr[1]
+    if len(arr) >= 4 and math.isfinite(arr[3]) and arr[3] > 0.0:
+        g_wb = 0.5 * (arr[1] + arr[3])
+    if g_wb <= 0.0 or not math.isfinite(g_wb):
+        return (1.0, 1.0, 1.0)
+    return (
+        min(max(arr[0] / g_wb, 0.05), 20.0),
+        1.0,
+        min(max(arr[2] / g_wb, 0.05), 20.0),
     )
-    return coords if coords else None
 
 
-def _bayer_green_full(
+def _bayer_green_full_pair(
     vis: np.ndarray,
-    lut: np.ndarray,
-    green_coords: tuple[tuple[int, int], ...],
+    lut_g0: np.ndarray,
+    lut_g1: np.ndarray,
+    green_coords: tuple[tuple[int, int], tuple[int, int]],
 ) -> np.ndarray:
-    """Bilinearly fill pure Bayer green sites to full resolution without WB zipper."""
+    """Bilinearly fill Bayer green sites to full resolution without WB zipper."""
     h, w = vis.shape
-    if len(green_coords) != 2:
-        r0, c0 = green_coords[0]
-        half_g = lut[vis[r0::2, c0::2]]
-        return cv2.resize(half_g, (w, h), interpolation=cv2.INTER_LINEAR)
-
-    out = np.empty((h, w), dtype=lut.dtype)
+    out = np.empty((h, w), dtype=lut_g0.dtype)
     (r0, c0), (r1, c1) = green_coords
-    g0 = lut[vis[r0::2, c0::2]]
-    g1 = lut[vis[r1::2, c1::2]]
+    g0 = lut_g0[vis[r0::2, c0::2]]
+    g1 = lut_g1[vis[r1::2, c1::2]]
     out[r0::2, c0::2] = g0
     out[r1::2, c1::2] = g1
     g0_w = g0.astype(np.uint32)
@@ -500,7 +527,7 @@ def _bayer_green_full(
         g1_up = np.empty_like(g1_w)
         g1_up[1:, :] = g1_w[:-1, :]
         g1_up[0, :] = g1_w[0, :]
-        out[0::2, 0::2] = ((g0_w + g0_left + g1_w + g1_up + 2) >> 2).astype(lut.dtype)
+        out[0::2, 0::2] = ((g0_w + g0_left + g1_w + g1_up + 2) >> 2).astype(lut_g0.dtype)
 
         g1_right = np.empty_like(g1_w)
         g1_right[:, :-1] = g1_w[:, 1:]
@@ -508,7 +535,7 @@ def _bayer_green_full(
         g0_down = np.empty_like(g0_w)
         g0_down[:-1, :] = g0_w[1:, :]
         g0_down[-1, :] = g0_w[-1, :]
-        out[1::2, 1::2] = ((g1_w + g1_right + g0_w + g0_down + 2) >> 2).astype(lut.dtype)
+        out[1::2, 1::2] = ((g1_w + g1_right + g0_w + g0_down + 2) >> 2).astype(lut_g0.dtype)
     else:  # GRBG / GBRG: non-green sites are (0,1) and (1,0)
         g0_right = np.empty_like(g0_w)
         g0_right[:, :-1] = g0_w[:, 1:]
@@ -516,7 +543,7 @@ def _bayer_green_full(
         g1_up = np.empty_like(g1_w)
         g1_up[1:, :] = g1_w[:-1, :]
         g1_up[0, :] = g1_w[0, :]
-        out[0::2, 1::2] = ((g0_w + g0_right + g1_w + g1_up + 2) >> 2).astype(lut.dtype)
+        out[0::2, 1::2] = ((g0_w + g0_right + g1_w + g1_up + 2) >> 2).astype(lut_g0.dtype)
 
         g1_left = np.empty_like(g1_w)
         g1_left[:, 1:] = g1_w[:, :-1]
@@ -524,7 +551,75 @@ def _bayer_green_full(
         g0_down = np.empty_like(g0_w)
         g0_down[:-1, :] = g0_w[1:, :]
         g0_down[-1, :] = g0_w[-1, :]
-        out[1::2, 0::2] = ((g1_w + g1_left + g0_w + g0_down + 2) >> 2).astype(lut.dtype)
+        out[1::2, 0::2] = ((g1_w + g1_left + g0_w + g0_down + 2) >> 2).astype(lut_g0.dtype)
+    return out
+
+
+def _bayer_luma_proxy(
+    vis: np.ndarray,
+    layout: tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]],
+    blacks: tuple[float, float, float, float],
+    white_val: float,
+    wb_rgb: tuple[float, float, float],
+    exp_shift: float,
+    gamma_a: float,
+    gamma_b: float,
+    out_dtype: np.dtype,
+    *,
+    full_res: bool,
+    require_memory_fn,
+) -> np.ndarray:
+    """Compute Rec.601 weighted RGBG Bayer luma proxy at half or full resolution."""
+    h, w = vis.shape
+    (rr, rc), (g0r, g0c), (g1r, g1c), (br, bc) = layout
+    b_r, b_g0, b_g1, b_b = blacks
+    wb_r, _, wb_b = wb_rgb
+
+    denom_r = max(1.0, white_val - b_r)
+    denom_g0 = max(1.0, white_val - b_g0)
+    denom_g1 = max(1.0, white_val - b_g1)
+    denom_b = max(1.0, white_val - b_b)
+
+    r_lin = np.clip((vis[rr::2, rc::2].astype(np.float32) - np.float32(b_r)) * np.float32(wb_r * exp_shift / denom_r), 0.0, 1.0)
+    g0_lin = np.clip((vis[g0r::2, g0c::2].astype(np.float32) - np.float32(b_g0)) * np.float32(exp_shift / denom_g0), 0.0, 1.0)
+    g1_lin = np.clip((vis[g1r::2, g1c::2].astype(np.float32) - np.float32(b_g1)) * np.float32(exp_shift / denom_g1), 0.0, 1.0)
+    b_lin = np.clip((vis[br::2, bc::2].astype(np.float32) - np.float32(b_b)) * np.float32(wb_b * exp_shift / denom_b), 0.0, 1.0)
+
+    srgb_lut = _luma_lut(0, 65535, gamma_a, gamma_b, 1.0, out_dtype.str)
+    if not full_res:
+        luma = (
+            np.float32(0.299) * r_lin
+            + np.float32(0.587 * 0.5) * (g0_lin + g1_lin)
+            + np.float32(0.114) * b_lin
+        )
+        del r_lin, g0_lin, g1_lin, b_lin
+        np.clip(luma, 0.0, 1.0, out=luma)
+        codes = np.rint(luma * np.float32(65535.0)).astype(np.uint16)
+        del luma
+        return srgb_lut[codes]
+
+    g_avg = (g0_lin + g1_lin) * np.float32(0.5)
+    del g0_lin, g1_lin
+    chroma_half = np.rint(
+        (np.float32(0.299) * (r_lin - g_avg) + np.float32(0.114) * (b_lin - g_avg)) * np.float32(65535.0)
+    ).astype(np.int16)
+    del r_lin, b_lin, g_avg
+
+    require_memory_fn(h * w * (4 + out_dtype.itemsize))
+    chroma_full = cv2.resize(chroma_half, (w, h), interpolation=cv2.INTER_LINEAR)
+    del chroma_half
+
+    lut_g0 = _luma_lut(int(round(b_g0)), int(round(white_val)), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
+    lut_g1 = _luma_lut(int(round(b_g1)), int(round(white_val)), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
+    g_full = _bayer_green_full_pair(vis, lut_g0, lut_g1, ((g0r, g0c), (g1r, g1c)))
+
+    out = np.empty((h, w), dtype=out_dtype)
+    for y0 in range(0, h, 512):
+        y1 = min(h, y0 + 512)
+        lin_blk = g_full[y0:y1].astype(np.int32)
+        lin_blk += chroma_full[y0:y1]
+        np.clip(lin_blk, 0, 65535, out=lin_blk)
+        out[y0:y1] = srgb_lut[lin_blk]
     return out
 
 
@@ -591,30 +686,37 @@ def decode_raw_luma_proxy(
             raw.unpack()
             _check_cancel(should_cancel)
 
-            green_coords = _bayer_green_coords(raw)
-            can_bayer_green = (
-                green_coords is not None
+            layout = _bayer_rgb_layout(raw)
+            can_bayer_luma = (
+                layout is not None
                 and int(sizes.width) % 2 == 0
                 and int(sizes.height) % 2 == 0
                 and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6)
                 and raw.raw_type == rawpy.RawType.Flat
             )
-            if can_bayer_green:
-                assert green_coords is not None
+            if can_bayer_luma:
+                assert layout is not None
                 vis = np.asarray(raw.raw_image_visible)
                 if vis.shape != (int(sizes.height), int(sizes.width)) or vis.dtype != np.uint16:
-                    can_bayer_green = False
+                    can_bayer_luma = False
                 else:
                     black_arr = np.asarray(raw.black_level_per_channel, dtype=np.float64)
                     pat = raw.raw_pattern
-                    g_blacks = [
-                        float(black_arr[int(pat[r, c])])
-                        for r, c in green_coords
-                        if int(pat[r, c]) < black_arr.size
-                    ]
-                    black_val = float(np.mean(g_blacks)) if g_blacks else 0.0
+
+                    def _site_black(pos: tuple[int, int]) -> float:
+                        ch_idx = int(pat[pos[0], pos[1]])
+                        if ch_idx < black_arr.size and math.isfinite(float(black_arr[ch_idx])):
+                            return float(black_arr[ch_idx])
+                        return 0.0
+
+                    blacks = (
+                        _site_black(layout[0]),
+                        _site_black(layout[1]),
+                        _site_black(layout[2]),
+                        _site_black(layout[3]),
+                    )
                     white_val = float(raw.white_level)
-                    if not math.isfinite(white_val) or white_val <= black_val:
+                    if not math.isfinite(white_val) or white_val <= max(blacks):
                         white_val = 65535.0
 
                     if source.linear_metadata is not None:
@@ -623,33 +725,22 @@ def decode_raw_luma_proxy(
                         gamma_a, gamma_b = _COLOR_SPACE_GAMMA.get(cfg.output_color, (2.4, 12.92))
                         exp_shift = float(2.0 ** cfg.exposure_ev) if abs(cfg.exposure_ev) > 1e-6 else 1.0
 
-                    lut = _luma_lut(
-                        int(round(black_val)),
-                        int(round(white_val)),
+                    wb_rgb = _bayer_wb_multipliers(raw, cfg, linear_mode=(source.linear_metadata is not None))
+                    pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
+                    full_res = pre_w > (int(sizes.width) // 2)
+                    green = _bayer_luma_proxy(
+                        vis,
+                        layout,
+                        blacks,
+                        white_val,
+                        wb_rgb,
+                        exp_shift,
                         gamma_a,
                         gamma_b,
-                        exp_shift,
-                        out_dtype.str,
+                        out_dtype,
+                        full_res=full_res,
+                        require_memory_fn=require_memory,
                     )
-                    pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
-                    # When >half resolution is requested (e.g. OpenFocus fine alignment),
-                    # interpolate pure green CFA sites to full resolution without WB zipper.
-                    if pre_w > (int(sizes.width) // 2):
-                        require_memory(sensor_h * sensor_w * 2 + int(sizes.height) * int(sizes.width) * out_dtype.itemsize * 2)
-                        green = _bayer_green_full(vis, lut, green_coords)
-                    else:
-                        if len(green_coords) == 2:
-                            (r0, c0), (r1, c1) = green_coords
-                            g1 = vis[r0::2, c0::2]
-                            g2 = vis[r1::2, c1::2]
-                            # Overflow-safe integer average centered on the 2x2 Bayer cell.
-                            green = (g1 >> 1) + (g2 >> 1) + ((g1 & g2) & 1)
-                        else:
-                            r0, c0 = green_coords[0]
-                            green = np.ascontiguousarray(vis[r0::2, c0::2])
-                        # Applying the LUT before downscaling preserves gamma-domain
-                        # area averaging and halves resize bytes when out_dtype is uint8.
-                        green = lut[green]
                     if (green.shape[0], green.shape[1]) != (pre_h, pre_w):
                         green = cv2.resize(green, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
                     if orientation != 1:
@@ -842,3 +933,114 @@ def decode_raw_rgb_proxy(
         _exchange_red_blue(rgb)
         return rgb
     return rgb_to_bgr(rgb)
+
+
+def _root_raw_source(frame: Any):
+    from core.source_frames import PreparedFrame, ProcessedFrame, RetainedFrame, SourceFrame
+
+    current = frame
+    while isinstance(current, ProcessedFrame):
+        if isinstance(current, (PreparedFrame, RetainedFrame)):
+            return None
+        current = current.source
+    return current if type(current) is SourceFrame else None
+
+
+def _probe_linear_direct_header(path: str):
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".dng", ".tif", ".tiff"):
+        return None
+    import tifffile
+    from utils.linear_dng import _extract_direct_linear_info, _read_linear_dng_header_from_tif
+
+    try:
+        with tifffile.TiffFile(path) as tif:
+            if tif.is_dng:
+                _, direct_info = _read_linear_dng_header_from_tif(tif)
+                return direct_info
+            pages = list(tif.pages)
+            sub_pages = list(pages[0].pages) if pages and pages[0].pages else []
+            candidates = [p for p in pages + sub_pages if int(getattr(p, "photometric", -1)) == _LINEAR_RAW_PHOTOMETRIC]
+            if candidates and pages:
+                return _extract_direct_linear_info(tif, pages[0], candidates[0])
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        logger.debug("LinearRaw header probe fell back for %s: %s", path, exc, exc_info=True)
+        return None
+    return None
+
+
+def estimate_raw_proxy_decode_bytes(
+    frame: Any,
+    target_width: Optional[int],
+    *,
+    is_luma: bool = True,
+) -> int:
+    """Estimate header-only transient RAW/TIFF decoder workspace for a proxy decode."""
+    from core.resource_policy import raw_decode_bytes
+    from core.source_frames import frame_resolution_bytes
+
+    source = unwrap_raw_proxy_source(frame) or _root_raw_source(frame)
+    if source is None:
+        return frame_resolution_bytes(frame, metadata_only=True)
+
+    oriented_h, oriented_w = int(source.shape[0]), int(source.shape[1])
+    out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
+    out_plane_bytes = out_h * out_w * (2 if is_luma else 6)
+    try:
+        file_bytes = os.path.getsize(source.path)
+    except OSError:
+        file_bytes = 0
+
+    direct_info = _probe_linear_direct_header(source.path)
+    if direct_info is not None and direct_info.samplesperpixel == 3 and (is_luma or source.linear_metadata is not None):
+        raw_h, raw_w = direct_info.height, direct_info.width
+        pre_h, pre_w = (out_w, out_h) if direct_info.orientation in (5, 6, 7, 8) else (out_h, out_w)
+        stride_y = max(1, raw_h // max(1, pre_h * 2))
+        stride_x = max(1, raw_w // max(1, pre_w * 2))
+        stride = min(stride_y, stride_x)
+        sampled_bytes = ((raw_h + stride - 1) // stride) * ((raw_w + stride - 1) // stride) * 3 * 2
+        if direct_info.is_memmappable:
+            return sampled_bytes + out_plane_bytes * 2
+        # Compressed / non-memmappable LinearRaw IFDs materialize full-res RGB before striding.
+        full_ifd_bytes = raw_w * raw_h * 3 * 2
+        return full_ifd_bytes + sampled_bytes + out_plane_bytes
+
+    sensor_shape: tuple[int, ...] = tuple(getattr(source, "raw_sensor_shape", ()) or ())
+    if len(sensor_shape) >= 2:
+        sensor_h, sensor_w = int(sensor_shape[0]), int(sensor_shape[1])
+        cfa = True
+    else:
+        sensor_h, sensor_w = oriented_h, oriented_w
+        cfa = False
+    raw_out = oriented_h * oriented_w * 6 if out_w > (oriented_w // 2) else out_h * out_w * 6
+    return raw_decode_bytes(sensor_w, sensor_h, raw_out, file_bytes, cfa=cfa)
+
+
+def estimate_raw_full_decode_bytes(frame: Any) -> int:
+    """Estimate header-only transient RAW/TIFF decoder workspace for full decode."""
+    from core.resource_policy import raw_decode_bytes
+    from core.source_frames import frame_resolution_bytes
+
+    source = _root_raw_source(frame)
+    if source is None:
+        return frame_resolution_bytes(frame, metadata_only=True)
+
+    h, w = int(source.shape[0]), int(source.shape[1])
+    out_bytes = frame_resolution_bytes(source, metadata_only=True)
+    try:
+        file_bytes = os.path.getsize(source.path)
+    except OSError:
+        file_bytes = 0
+
+    direct_info = _probe_linear_direct_header(source.path)
+    if direct_info is not None and source.linear_metadata is not None:
+        if direct_info.is_memmappable:
+            return raw_decode_bytes(w, h, out_bytes, file_bytes, linear_direct=True)
+        # Compressed LinearRaw materializes the full uncompressed IFD plus output.
+        full_ifd_bytes = direct_info.width * direct_info.height * max(1, direct_info.samplesperpixel) * 2
+        return full_ifd_bytes + out_bytes + file_bytes
+
+    sensor_shape: tuple[int, ...] = tuple(getattr(source, "raw_sensor_shape", ()) or ())
+    if len(sensor_shape) >= 2:
+        return raw_decode_bytes(int(sensor_shape[0]), int(sensor_shape[1]), out_bytes, file_bytes, cfa=True)
+    return raw_decode_bytes(w, h, out_bytes, file_bytes, cfa=False)
