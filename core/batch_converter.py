@@ -166,18 +166,6 @@ def _resize_pixels(pixels, max_edge, scale):
 def estimate_job(path, page=0, ext=None):
     """Read headers only, including the full sensor bounds before RAW unpack."""
     if image_loader.is_raw_source(path):
-        with image_loader.rawpy.RawPy() as raw:
-            raw.open_file(os.fspath(path))
-            width, height = raw.sizes.raw_width, raw.sizes.raw_height
-            if width <= 0 or height <= 0:
-                raise ValueError('Invalid image dimensions.')
-            is_cfa = Path(path).suffix.lower() != '.x3f'
-            if type(raw).__module__ != 'rawpy._rawpy':
-                rt = getattr(raw, 'raw_type', None)
-                if rt is not None and rt != image_loader.rawpy.RawType.Flat:
-                    is_cfa = False
-            elif not getattr(raw, 'color_desc', b'') or int(getattr(raw, 'num_colors', 3) or 3) not in (1, 3, 4):
-                is_cfa = False
         compressed = os.path.getsize(path)
         if ext == '.dng':
             try:
@@ -189,6 +177,31 @@ def estimate_job(path, page=0, ext=None):
                 # Original DNGs are copied in 1 MiB chunks. Sensor dimensions
                 # must not reserve demosaic buffers for that validated copy.
                 return 64 * 1024**2, compressed + 1024**2
+        _missing = object()
+        with image_loader.rawpy.RawPy() as raw:
+            raw.open_file(os.fspath(path))
+            width, height = raw.sizes.raw_width, raw.sizes.raw_height
+            if width <= 0 or height <= 0:
+                raise ValueError('Invalid image dimensions.')
+            is_cfa = Path(path).suffix.lower() != '.x3f'
+            if ext == '.dng' and is_cfa:
+                try:
+                    rt = getattr(raw, 'raw_type', None)
+                    rp = getattr(raw, 'raw_pattern', _missing)
+                    cdesc = getattr(raw, 'color_desc', None)
+                    ncolors = getattr(raw, 'num_colors', None)
+                except (image_loader.rawpy.LibRawError, OSError):
+                    is_cfa = False
+                else:
+                    if rt is not None and rt != image_loader.rawpy.RawType.Flat:
+                        is_cfa = False
+                    elif rp is None:
+                        is_cfa = False
+                    elif cdesc is not None and not cdesc:
+                        is_cfa = False
+                    elif ncolors is not None and int(ncolors) not in (1, 3, 4):
+                        is_cfa = False
+        if ext == '.dng':
             pixels = width * height
             if is_cfa:
                 # Converting CFA RAW (Bayer or X-Trans) to CFA DNG keeps one
@@ -196,7 +209,8 @@ def estimate_job(path, page=0, ext=None):
                 strip = width * min(height, 128) * 2
                 ram = pixels * 4 + compressed + strip + 96 * 1024**2
                 return ram, pixels * 2 + 4 * 1024**2
-            # Non-CFA RAWs convert to 3-channel uncompressed uint16 LinearRaw DNG (6 bytes/px).
+            # Non-CFA RAWs (e.g. RawType.Stack sRAW / Foveon) convert to
+            # 3-channel uncompressed uint16 LinearRaw DNG (6 bytes/px).
             return pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2
     elif Path(path).suffix.lower() in ('.tif', '.tiff'):
         with tifffile.TiffFile(path) as tif:

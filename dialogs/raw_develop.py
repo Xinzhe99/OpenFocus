@@ -892,56 +892,133 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._sample_path:
             self.schedule_preview(immediate=True)
 
+    @staticmethod
+    def _clear_compare_roi_cache() -> None:
+        """Invalidate Compare ROI crops when RAW Develop settings change."""
+        try:
+            from core.compare_worker import clear_roi_crop_cache
+
+            clear_roi_crop_cache()
+        except Exception:
+            logger.debug("Failed to clear Compare ROI crop cache", exc_info=True)
+
     def _refresh_parent_source_frames(self, window, settings: Optional[RawDevelopSettings] = None) -> None:
-        """Re-render cached RAW SourceFrame previews using newly applied develop settings."""
-        from core.raw_develop import override_raw_develop_settings
+        """Invalidate stale RAW SourceFrame caches and refresh only the active preview."""
+        from core.raw_develop import load_raw_develop_settings, override_raw_develop_settings
+
+        saved = settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings(
+            getattr(self, "_qsettings", None)
+        )
+        RawDevelopDialog._clear_compare_roi_cache()
 
         try:
             from core.source_frames import (
                 PREVIEW_CACHE,
+                PREVIEW_EDGE,
                 SOURCE_CACHE,
                 ProcessedFrame,
                 SourceFrame,
-                _decode_raw_preview,
+                _fingerprint,
+                _operation,
+                _small,
                 store_preview,
             )
 
             SOURCE_CACHE.clear()
             PREVIEW_CACHE.clear()
         except Exception:
+            PREVIEW_EDGE = 1600
             ProcessedFrame = None  # type: ignore[assignment]
             SourceFrame = None  # type: ignore[assignment]
-            _decode_raw_preview = None
+            _fingerprint = None
+            _operation = None
+            _small = None
             store_preview = None
 
+        def _unwrap_raw_frame(item):
+            cursor = item
+            while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
+                cursor = cursor.source
+            if (
+                SourceFrame is not None
+                and isinstance(cursor, SourceFrame)
+                and is_raw_source(getattr(cursor, "path", ""))
+            ):
+                return cursor
+            return None
+
+        raw_images = getattr(window, "raw_images", None)
+        active_cursors: set[int] = set()
+        if isinstance(raw_images, (list, tuple)) and raw_images:
+            try:
+                cur_idx = int(getattr(window, "current_display_index", 0) or 0)
+            except (TypeError, ValueError):
+                cur_idx = 0
+            cur_idx = max(0, min(len(raw_images) - 1, cur_idx))
+            active = _unwrap_raw_frame(raw_images[cur_idx])
+            if active is not None:
+                active_cursors.add(id(active))
+
         seen_frames: set[int] = set()
-        with override_raw_develop_settings(settings):
+        with override_raw_develop_settings(saved):
             for attr in ("raw_images", "base_images"):
                 frames = getattr(window, attr, None)
                 if not isinstance(frames, (list, tuple)):
                     continue
                 for item in frames:
-                    cursor = item
-                    while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
-                        cursor = cursor.source
-                    if SourceFrame is not None and isinstance(cursor, SourceFrame) and id(cursor) not in seen_frames:
-                        seen_frames.add(id(cursor))
-                        if is_raw_source(getattr(cursor, "path", "")):
-                            developed = None
-                            if _decode_raw_preview is not None and store_preview is not None:
-                                try:
-                                    developed = _decode_raw_preview(cursor, None, develop=True)
-                                except Exception:
-                                    logger.debug("RAW apply preview re-decode fell back to clear", exc_info=True)
-                                    developed = None
-                            if developed is not None and store_preview is not None:
-                                object.__setattr__(cursor, "preview", store_preview(developed))
-                                object.__setattr__(cursor, "preview_is_display", True)
-                                object.__setattr__(cursor, "preview_is_available", True)
-                            else:
-                                object.__setattr__(cursor, "preview", None)
-                                object.__setattr__(cursor, "preview_is_display", False)
-                                object.__setattr__(cursor, "preview_is_available", False)
+                    cursor = _unwrap_raw_frame(item)
+                    if cursor is None or id(cursor) in seen_frames:
+                        continue
+                    seen_frames.add(id(cursor))
+                    if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
+                        active_cursors.add(id(cursor))
+                    if id(cursor) not in active_cursors:
+                        # Non-active frames drop stale previews without blocking the Qt thread.
+                        object.__setattr__(cursor, "preview", None)
+                        object.__setattr__(cursor, "preview_is_display", False)
+                        object.__setattr__(cursor, "preview_is_available", False)
+                        continue
+                    developed = None
+                    try:
+                        if _fingerprint is not None and _fingerprint(cursor.path) != cursor.fingerprint:
+                            raise OSError(f"Source changed since it was opened: {cursor.path}")
+                        if getattr(cursor, "linear_metadata", None) is not None and _small is not None:
+                            from core.image_loader import linear_raw_metadata_matches
+                            from utils.linear_dng import develop_linear, load_linear_raw
+
+                            native_shape = getattr(cursor, "native_shape", None) or cursor.shape
+                            scale = min(float(getattr(cursor, "scale", 1.0)), PREVIEW_EDGE / max(native_shape))
+                            lin_img, lin_meta = load_linear_raw(cursor.path, scale_factor=scale)
+                            if not linear_raw_metadata_matches(lin_meta, cursor.linear_metadata):
+                                raise ValueError(f"Camera calibration changed: {cursor.path}")
+                            developed = _small(develop_linear(_small(lin_img), lin_meta, develop_settings=saved))
+                        else:
+                            developed = render_raw_develop_preview(cursor.path, saved, max_side=PREVIEW_EDGE)
+                        if developed is not None and _small is not None and _operation is not None:
+                            developed = _small(developed)
+                            for operation in getattr(cursor, "transforms", ()):
+                                if operation["operation"] == "resize":
+                                    factor = min(
+                                        1.0,
+                                        PREVIEW_EDGE / max(operation["width"], operation["height"]),
+                                    )
+                                    operation = dict(
+                                        operation,
+                                        width=max(1, round(operation["width"] * factor)),
+                                        height=max(1, round(operation["height"] * factor)),
+                                    )
+                                developed = _small(_operation(developed, operation))
+                    except Exception:
+                        logger.debug("RAW apply preview refresh fell back to clear", exc_info=True)
+                        developed = None
+                    if developed is not None and store_preview is not None:
+                        object.__setattr__(cursor, "preview", store_preview(developed))
+                        object.__setattr__(cursor, "preview_is_display", True)
+                        object.__setattr__(cursor, "preview_is_available", True)
+                    else:
+                        object.__setattr__(cursor, "preview", None)
+                        object.__setattr__(cursor, "preview_is_display", False)
+                        object.__setattr__(cursor, "preview_is_available", False)
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             cache_obj = getattr(window, cache_attr, None)
@@ -982,6 +1059,7 @@ QLabel#rawStatusBadge[state="idle"] {{
         self.lbl_error.hide()
         saved = save_raw_develop_settings(cfg, settings=self._qsettings)
         self.applied_settings = saved
+        RawDevelopDialog._clear_compare_roi_cache()
         if self._window is not None:
             self._window.raw_develop_settings = saved
             self._refresh_parent_source_frames(self._window, saved)

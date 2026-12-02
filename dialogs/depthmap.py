@@ -249,22 +249,26 @@ class DepthWorker(QThread):
         def _decode_sensor_proxy(root, regions):
             # Never read embedded JPEG previews for depth estimation: embedded
             # thumbs can diverge in sharpness/content from the real image data.
+            from core.image_loader import is_raw_source
+
+            root_path = getattr(root, "path", None)
             if (
-                getattr(root, "is_raw", False)
+                root_path is not None
+                and is_raw_source(root_path)
                 and getattr(root, "linear_metadata", None) is None
-                and getattr(root, "path", None) is not None
-                and not getattr(root, "page_index", 0)
+                and not getattr(root, "page", 0)
+                and not getattr(root, "transforms", ())
                 and scale <= 0.5
             ):
                 from core.raw_develop import (
                     build_rawpy_postprocess_kwargs,
-                    get_raw_develop_settings,
+                    load_raw_develop_settings,
                     open_raw_with_dng_fallback,
                 )
 
-                cfg = get_raw_develop_settings()
+                cfg = load_raw_develop_settings()
                 try:
-                    with open_raw_with_dng_fallback(str(root.path), cfg) as (raw, _opened):
+                    with open_raw_with_dng_fallback(str(root_path), cfg) as (raw, _opened):
                         raw.unpack()
                         cam_wb = getattr(raw, "camera_whitebalance", None)
                         kwargs = build_rawpy_postprocess_kwargs(

@@ -852,11 +852,12 @@ def test_batch_converter_non_cfa_dng_estimate_and_streamed_float_tiff_dtypes(tmp
     from core import batch_converter as converter
     from utils.image_utils import imwrite_float32_tiff
 
-    class NonCfaRaw:
-        sizes = SimpleNamespace(raw_width=4000, raw_height=3000)
+    class NonCfaStackRaw:
+        sizes = SimpleNamespace(raw_width=1944, raw_height=1296)
         raw_type = converter.image_loader.rawpy.RawType.Stack
         num_colors = 3
-        color_desc = b"RGB"
+        color_desc = b"RGBG"
+        raw_pattern = np.array([[0, 1], [3, 2]], dtype=np.uint8)
 
         def __enter__(self):
             return self
@@ -867,12 +868,17 @@ def test_batch_converter_non_cfa_dng_estimate_and_streamed_float_tiff_dtypes(tmp
         def open_file(self, _p):
             pass
 
-    monkeypatch.setattr(converter.image_loader.rawpy, "RawPy", NonCfaRaw)
-    fake_dng = tmp_path / "non_cfa.dng"
-    fake_dng.write_bytes(b"DNGDATA")
-    ram, disk = converter.estimate_job(str(fake_dng), ext=".jpg")
-    assert ram >= 4000 * 3000 * 20
-    assert disk >= 4000 * 3000 * 6
+    monkeypatch.setattr(converter.image_loader.rawpy, "RawPy", NonCfaStackRaw)
+    fake_sraw = tmp_path / "non_cfa_sraw.cr2"
+    fake_sraw.write_bytes(b"RAWDATA")
+    ram_sraw, disk_sraw = converter.estimate_job(str(fake_sraw), ext=".dng")
+    assert ram_sraw >= 1944 * 1296 * 20
+    assert disk_sraw >= 1944 * 1296 * 6 + 16 * 1024**2
+
+    NonCfaStackRaw.sizes = SimpleNamespace(raw_width=6000, raw_height=4000)
+    ram_24m, disk_24m = converter.estimate_job(str(fake_sraw), ext=".dng")
+    assert ram_24m >= 6000 * 4000 * 20
+    assert disk_24m >= 144_000_000
 
     for dtype in (np.float16, np.float64):
         src = np.linspace(0.0, 1.0, 64 * 48 * 3, dtype=dtype).reshape(64, 48, 3)
@@ -882,3 +888,203 @@ def test_batch_converter_non_cfa_dng_estimate_and_streamed_float_tiff_dtypes(tmp
             loaded = tif.asarray()
         assert loaded.dtype == np.float32
         np.testing.assert_allclose(loaded, src.astype(np.float32)[..., ::-1], atol=1e-3)
+
+
+def test_raw_develop_apply_refreshes_only_active_and_updates_camera_linear(qapp, tmp_path, monkeypatch):
+    from core.source_frames import ensure_display_preview, scan_source
+    from dialogs.raw_develop import RawDevelopDialog
+    from utils.linear_dng import _write_linear_dng_atomic
+
+    meta = _camera_meta()
+    p0 = tmp_path / "f0.dng"
+    p1 = tmp_path / "f1.dng"
+    _write_linear_dng_atomic(
+        p0,
+        _linear_pattern(96, 128, 0),
+        meta,
+        display_preview=np.full((48, 64, 3), 50, dtype=np.uint8),
+    )
+    _write_linear_dng_atomic(
+        p1,
+        _linear_pattern(96, 128, 300),
+        meta,
+        display_preview=np.full((48, 64, 3), 50, dtype=np.uint8),
+    )
+
+    f0 = scan_source(str(p0), header_only=True, linear=True)[0]
+    f1 = scan_source(str(p1), header_only=True, linear=True)[0]
+    seen_paths = []
+    import dialogs.raw_develop as drd
+    from utils import linear_dng as ldng
+
+    orig_load_linear = ldng.load_linear_raw
+
+    def spy_load_linear(path, *args, **kwargs):
+        seen_paths.append(os.fspath(path))
+        return orig_load_linear(path, *args, **kwargs)
+
+    monkeypatch.setattr(ldng, "load_linear_raw", spy_load_linear)
+
+    window = SimpleNamespace(
+        raw_images=[f0, f1],
+        base_images=[f0, f1],
+        current_display_index=0,
+        source_revision=0,
+        stack_images=[None, None],
+        _bounded_source_previews={},
+        _bounded_source_scores={},
+        _bounded_source_preview_bytes=0,
+        _source_pixmap_lru=[],
+        _source_display_key=None,
+    )
+
+    ev1 = RawDevelopSettings(exposure_ev=1.0)
+    RawDevelopDialog._refresh_parent_source_frames(None, window, ev1)
+    # Only the active frame (f0) was refreshed synchronously; non-active f1 was invalidated.
+    assert seen_paths == [str(p0)]
+    assert f1.preview is None and f1.preview_is_available is False
+    assert f0.preview is not None and f0.preview_is_display is True
+    with override_raw_develop_settings(ev1):
+        actual = ensure_display_preview(f0).copy()
+    pixels0, meta0 = orig_load_linear(str(p0))
+    expected = develop_linear(pixels0, meta0, develop_settings=ev1)
+    np.testing.assert_array_equal(actual, expected)
+    assert callable(getattr(drd.RawDevelopDialog, "_refresh_parent_source_frames"))
+
+
+def test_compare_roi_cache_invalidates_on_raw_develop_apply_and_skips_oversized_streaming(
+    qapp, tmp_path, monkeypatch
+):
+    import core.compare_worker as cw
+    from core.compare_worker import PreviewWorker, _ROI_CROP_CACHE, _roi_cache_get, _roi_cache_put
+    from core.source_frames import scan_source
+    from utils.linear_dng import _write_linear_dng_atomic
+
+    _ROI_CROP_CACHE.clear()
+    meta = _camera_meta()
+    p1 = tmp_path / "cmp0.dng"
+    p2 = tmp_path / "cmp1.dng"
+    _write_linear_dng_atomic(p1, _linear_pattern(256, 320, 0), meta)
+    _write_linear_dng_atomic(p2, _linear_pattern(256, 320, 400), meta)
+    stack = [scan_source(str(p), header_only=True)[0] for p in (p1, p2)]
+
+    def run_roi():
+        worker = PreviewWorker(
+            images=stack,
+            methods=("dct",),
+            per_method={"dct": {"kernel_size": 5}},
+            shared={"thread_count": 1, "use_gpu": False, "alignment": "none"},
+            region=(120, 100, 64, 48),
+            roi_only=True,
+        )
+        out = worker._fuse("dct")
+        assert out is not None
+        return out
+
+    with override_raw_develop_settings(RawDevelopSettings(exposure_ev=0.0)):
+        out_0 = run_roi()
+        assert len(_ROI_CROP_CACHE) == 2
+
+    with override_raw_develop_settings(RawDevelopSettings(exposure_ev=1.0)):
+        out_1 = run_roi()
+    assert not np.array_equal(out_0, out_1)
+
+    # Weakref eviction must only remove the matching reference under lock.
+    class TempObj:
+        pass
+
+    _ROI_CROP_CACHE.clear()
+    temp = TempObj()
+    _roi_cache_put(temp, (0, 0, 8, 8), np.zeros((8, 8, 3), dtype=np.uint8))
+    cw._evict_dead_roi_entry(object(), id(temp))
+    assert id(temp) in _ROI_CROP_CACHE
+    assert _roi_cache_get(temp, (0, 0, 8, 8)) is not None
+
+    # Streaming method whose partial ROI exceeds _ROI_CROP_CACHE_MAX_BYTES skips materialization.
+    _ROI_CROP_CACHE.clear()
+    monkeypatch.setattr(cw, "_ROI_CROP_CACHE_MAX_BYTES", 1024)
+    materialize_calls = [0]
+    orig_mat = cw.materialize_frames
+
+    def spy_mat(frames, cancel):
+        materialize_calls[0] += 1
+        return orig_mat(frames, cancel)
+
+    monkeypatch.setattr(cw, "materialize_frames", spy_mat)
+    with override_raw_develop_settings(RawDevelopSettings(exposure_ev=0.0)):
+        out_stream = run_roi()
+    assert out_stream is not None
+    assert materialize_calls[0] == 0
+    assert len(_ROI_CROP_CACHE) == 0
+
+
+def test_depth_worker_enters_half_size_developed_raw_sensor_branch(qapp, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import dialogs.depthmap as dm
+    from core.source_frames import scan_source
+    from dialogs.depthmap import DepthWorker
+    from utils.linear_dng import _rationals
+
+    height, width = 256, 3072
+    matrix = (0.8293, -0.1611, -0.1132, -0.4759, 1.2711, 0.2275, -0.1013, 0.2415, 0.5509)
+    tags = [
+        (271, "s", 0, "QA", False),
+        (272, "s", 0, "QA Camera", False),
+        (33421, "H", 2, (2, 2), False),
+        (33422, "B", 4, (0, 1, 1, 2), False),
+        (50706, "B", 4, (1, 4, 0, 0), False),
+        (50707, "B", 4, (1, 1, 0, 0), False),
+        (50708, "s", 0, "QA Camera", False),
+        (50710, "B", 3, (0, 1, 2), False),
+        (50711, "H", 1, 1, False),
+        (50713, "H", 2, (1, 1), False),
+        (50714, "H", 1, 512, False),
+        (50717, "I", 1, 16383, False),
+        (50721, "2i", 9, _rationals(matrix, signed=True), False),
+        (50728, "2I", 3, _rationals((0.55, 1.0, 0.62)), False),
+        (50778, "H", 1, 21, False),
+    ]
+    y = np.arange(height, dtype=np.uint16)[:, None]
+    x = np.arange(width, dtype=np.uint16)[None, :]
+    files = []
+    for idx in range(2):
+        p = tmp_path / f"bayer_{idx}.dng"
+        sensor = 512 + (y * (17 + idx) + x * (11 + idx)) % 8000
+        tifffile.imwrite(p, sensor, photometric=32803, extratags=tags)
+        files.append(p)
+
+    frames = [scan_source(str(p), header_only=True)[0] for p in files]
+    import core.raw_develop as crd
+
+    half_size_calls = []
+    orig_open = crd.open_raw_with_dng_fallback
+
+    @contextmanager
+    def spy_open(path, cfg):
+        with orig_open(path, cfg) as (raw, opened):
+            orig_pp = raw.postprocess
+
+            class ProxyRaw:
+                def __getattr__(self, name):
+                    return getattr(raw, name)
+
+                def postprocess(self, **kwargs):
+                    half_size_calls.append(kwargs.get("half_size"))
+                    return orig_pp(**kwargs)
+
+            yield ProxyRaw(), opened
+
+    monkeypatch.setattr(crd, "open_raw_with_dng_fallback", spy_open)
+    monkeypatch.setattr(
+        dm.DepthWorker,
+        "_build_proxy_frames",
+        dm.DepthWorker._build_proxy_frames,
+    )
+    worker = DepthWorker(frames, "dct", use_gpu=False)
+    worker.registration_settings = {"thread_count": 1}
+    outputs = []
+    worker.ok.connect(outputs.append)
+    worker.run()
+    assert len(outputs) == 1
+    assert outputs[0].shape == (height, width)
+    assert half_size_calls == [True, True]
