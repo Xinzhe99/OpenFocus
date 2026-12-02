@@ -1346,3 +1346,65 @@ def test_depth_worker_half_size_raw_checks_ram_admission_before_unpack(qapp, tmp
     worker.run()
     assert events == ["memory_check"]
     assert errors == ["denied in test"]
+
+
+def test_batch_converter_probe_raw_dng_header_handles_int_photometric(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import rawpy
+    from core import batch_converter as converter
+
+    src = tmp_path / "sample.nef"
+    src.write_bytes(b"fake-raw")
+    compressed = src.stat().st_size
+    width, height = 3000, 2000
+    pixels = width * height
+    state = {"photometric": 34892, "samples": 3}
+
+    class FakeTiff:
+        is_dng = False
+
+        def __init__(self, _path):
+            ifd = SimpleNamespace(
+                photometric=state["photometric"],
+                samplesperpixel=state["samples"],
+                tags={},
+                pages=[],
+            )
+            self.pages = [ifd]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class FakeRaw:
+        sizes = SimpleNamespace(raw_width=width, raw_height=height)
+        color_desc = b"RGBG"
+        num_colors = 4
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def open_file(self, _path):
+            return None
+
+    monkeypatch.setattr(converter.tifffile, "TiffFile", FakeTiff)
+    monkeypatch.setattr(rawpy, "RawPy", FakeRaw)
+
+    assert converter._probe_raw_dng_header(src) == (False, False)
+    ram_linear, disk_linear = converter.estimate_job(str(src), ext=".dng")
+    assert (ram_linear, disk_linear) == (pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2)
+
+    state["photometric"] = 32803
+    state["samples"] = 1
+    assert converter._probe_raw_dng_header(src) == (False, True)
+    ram_cfa, disk_cfa = converter.estimate_job(str(src), ext=".dng")
+    strip = width * min(height, 128) * 2
+    assert (ram_cfa, disk_cfa) == (
+        pixels * 4 + compressed + strip + 96 * 1024**2,
+        pixels * 2 + 4 * 1024**2,
+    )

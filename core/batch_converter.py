@@ -184,7 +184,8 @@ def _probe_raw_dng_header(path) -> tuple[bool, bool]:
                 return True, False
             has_cfa = False
             for ifd in _iter_tiff_ifds(tif):
-                photometric = getattr(getattr(ifd, 'photometric', None), 'value', None)
+                raw_photo = getattr(ifd, 'photometric', None)
+                photometric = getattr(raw_photo, 'value', raw_photo)
                 if photometric == 34892:
                     return False, False
                 tags = getattr(ifd, 'tags', None)
