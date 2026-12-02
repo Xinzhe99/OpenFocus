@@ -29,6 +29,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Allow recognized non-surrogate Windows cloud placeholder reparse tags (`IO_REPARSE_TAG_CLOUD*` and `IO_REPARSE_TAG_ONEDRIVE`) in `utils/project_file.py` while keeping symlinks, junctions, name-surrogate links (`IO_REPARSE_TAG_LX_SYMLINK`, `IO_REPARSE_TAG_WCI_LINK`), and unknown reparse points blocked; normalize relative local reference paths before drive checks.
 - Default `tile_block_size` before checking warm StackMFF V4 CUDA reuse, track child-reported V4 CUDA idle status with 120s expiry across warmup and renders, prevent redundant V4 CUDA prewarm threads when already warm, preempt background prewarm on real jobs so user actions never stall behind it, warm OpenCL programs alongside V4 CUDA warmup, and trigger V4 prewarm when enabling GPU while `stackmffv4` is selected.
 - Pause background monitor ICC polling when the application is inactive, use `nullcontext()` instead of `torch.autocast('cuda', enabled=False)` for FP32/non-CUDA inference, accept `ai.onnx` as a standard ONNX domain in TensorRT attention stabilization, and remove an unused local variable in registration.
+- On Linux, reclaim loose render frame scratch after ten minutes when the
+  filesystem can confirm that no process still has it open or mapped.
 
 ## [2.1.1] - 2026-11-30
 
@@ -184,12 +186,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `P1010001.ORF`, in the Linux system file picker. GTK matched the picker's
   extension patterns case-sensitively, so Open frames and the other open
   pickers hid them. Folder loading and drag and drop were not affected.
-- On Linux, remove frame scratch left in the temp folder by a killed or
-  crashed render at the next startup, or at a later one for frames written in
-  the last ten minutes. The check that no process still uses a frame gave up
-  whenever it could not inspect another user's process, which every desktop
-  has, so on a tmpfs temp folder those frames held memory until the next
-  reboot.
 
 ## [2.1.0] - 2026-11-29
 

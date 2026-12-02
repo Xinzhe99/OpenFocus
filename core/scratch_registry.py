@@ -13,9 +13,9 @@ that has exited, so the paths it lists are removed. A live process holds its
 lock, so concurrent GUI, CLI and control-tool processes never remove each
 other's scratch, regardless of PID namespaces.
 
-Scratch written by builds that predate the registry is removed only when it
-provably belongs to no running process: it was last modified before the
-system booted, or (on Linux) no process has it open or mapped.
+Loose frame scratch on Linux is swept only after an exclusive file lease
+confirms that no process holds it open or mapped. Other loose scratch is
+eligible after a reboot.
 """
 from __future__ import annotations
 
@@ -40,8 +40,8 @@ _ENCODING = dict(encoding="utf-8", errors="surrogateescape")
 _PREFIXES = ("openfocus-frame-", "openfocus-preview-", "openfocus-grouped-",
              "openfocus_video_", "openfocus-")
 # Loose files written by builds without a registry.
-_LEGACY_PREFIXES = ("openfocus-frame-", "openfocus-preview-")
-_ALWAYS_OPEN_PREFIXES = ("openfocus-frame-",)
+_LEGACY_FRAME_PREFIX = "openfocus-frame-"
+_LEGACY_PREFIXES = (_LEGACY_FRAME_PREFIX, "openfocus-preview-")
 # Seconds an unused frame must be unmodified before a sweep removes it.
 _UNUSED_FRAME_MIN_AGE = 600
 
@@ -356,78 +356,35 @@ def _windows_boot_time(kernel32):
     return time.time() - function() / 1000.0
 
 
-def _open_by_any_process():
-    """Inodes of files open or mapped by any visible process (Linux only).
+def _remove_unopened_frame(target: Path, info: os.stat_result) -> int | None:
+    """Unlink a loose Linux frame under an exclusive lease on its inode."""
+    import fcntl
+    import signal
 
-    Device numbers are deliberately ignored: btrfs reports different devices
-    in /proc/*/maps and stat(). An inode shared by two filesystems can only
-    make a file look busy, which keeps it.
-    """
-    if not sys.platform.startswith("linux") or not os.path.isdir("/proc/self/fd"):
+    if not hasattr(fcntl, "F_SETLEASE") or not hasattr(fcntl, "F_SETSIG"):
         return None
-    own_capabilities = _permitted_capabilities("/proc/self")
-    busy = set()
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit():
-            continue
-        base = f"/proc/{pid}"
+    if signal.getsignal(signal.SIGURG) not in (signal.SIG_DFL, signal.SIG_IGN):
+        return None
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            for fd in os.listdir(f"{base}/fd"):
-                try:
-                    busy.add(os.stat(f"{base}/fd/{fd}").st_ino)
-                except FileNotFoundError:
-                    continue
-            with open(f"{base}/maps", encoding="utf-8", errors="replace") as maps:
-                for line in maps:
-                    parts = line.split(None, 5)
-                    if len(parts) >= 5 and parts[4] != "0":
-                        busy.add(int(parts[4]))
-        except FileNotFoundError:
-            continue  # process exited during the scan
-        except PermissionError:
-            if _cannot_be_openfocus(base, own_capabilities):
-                continue
-            return None  # incomplete visibility cannot prove abandonment
-        except (OSError, ValueError):
-            return None  # incomplete visibility cannot prove abandonment
-    return busy
-
-
-def _permitted_capabilities(base):
-    """The CapPrm mask from /proc/<pid>/status, or None when unreadable."""
-    try:
-        with open(f"{base}/status", encoding="ascii", errors="replace") as status:
-            for line in status:
-                if line.startswith("CapPrm:"):
-                    return int(line.split()[1], 16)
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
-
-
-def _cannot_be_openfocus(base, own_capabilities) -> bool:
-    """Whether a process this one may not inspect is outside OpenFocus.
-
-    Every desktop has such processes: init and other users' processes, and
-    some of the user's own, such as setuid helpers, agents that make
-    themselves non-dumpable, and a systemd user manager holding a capability.
-    The kernel shows the open files of the first kinds as root's, and denies
-    the last because it holds a capability this process lacks. An OpenFocus
-    process is an ordinary process of this user: always inspectable by it. So
-    the scan skips these processes rather than giving up, which left frames
-    of killed renders in a tmpfs temp folder until the next reboot. Any
-    other denial still stops the scan.
-    """
-    try:
-        if os.stat(f"{base}/fd").st_uid != os.getuid():
-            return True
-    except FileNotFoundError:
-        return True  # exited during the scan
+            if not os.path.samestat(os.fstat(fd), info):
+                return None
+            # An opener can break the lease. Use an ignored signal instead
+            # of SIGIO, which would terminate the sweep's process by default.
+            fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            current = target.lstat()
+            if (not os.path.samestat(current, info)
+                    or current.st_mtime_ns != info.st_mtime_ns
+                    or fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK):
+                return None
+            target.unlink()
+            return current.st_size
+        finally:
+            os.close(fd)
     except OSError:
-        return False
-    theirs = _permitted_capabilities(base)
-    return (own_capabilities is not None and theirs is not None
-            and theirs & ~own_capabilities != 0)
+        return None  # Busy file, changed path, or filesystem without leases.
 
 
 def _sweep_legacy(directories, live, registry=None):
@@ -435,7 +392,7 @@ def _sweep_legacy(directories, live, registry=None):
 
     *live* is read before the folders are listed, so it can miss a frame a
     running process creates and records during the sweep. With *registry*,
-    the live registries are read again after the process scan; see below.
+    the live registries are read again before files are removed.
     """
     candidates = []
     for directory in directories:
@@ -450,12 +407,11 @@ def _sweep_legacy(directories, live, registry=None):
     if not candidates:
         return 0, 0
     boot = _boot_time()
-    busy = _open_by_any_process()
+    linux = sys.platform.startswith("linux")
+    old_enough = time.time() - _UNUSED_FRAME_MIN_AGE
     if registry is not None:
-        # A new frame's descriptor is closed before the file is mapped, so a
-        # process scan that lands in between finds it open nowhere. Its owner
-        # records it before closing the descriptor, so registries read after
-        # the scan always list it.
+        # A creator records its frame before closing the initial descriptor
+        # and mapping the file. Check registrations made since enumeration began.
         recorded = _live_registry_paths(registry)
         if recorded is None:
             return 0, 0
@@ -466,24 +422,25 @@ def _sweep_legacy(directories, live, registry=None):
         if target is None or _owned_by_live(target, live):
             continue
         try:
-            info = target.stat()
+            info = target.lstat()
         except OSError:
             continue
-        before_boot = boot is not None and info.st_mtime < boot - 60
-        # Frame files stay open or mapped for their whole life, so "not open
-        # anywhere" proves abandonment. Preview spills are reopened by path on
-        # demand, so only a reboot proves that; they are small. A new frame is
-        # briefly neither open nor mapped while its creator maps it; a creator
-        # recording into another registry folder (a separate data folder) is
-        # not seen above, so a recent frame is left for a later sweep.
-        unused = (busy is not None and target.name.startswith(_ALWAYS_OPEN_PREFIXES)
-                  and info.st_ino not in busy
-                  and info.st_mtime < time.time() - _UNUSED_FRAME_MIN_AGE)
-        if before_boot or unused:
+        if linux and target.name.startswith(_LEGACY_FRAME_PREFIX):
+            # Another data directory can have its own registry. Give its
+            # creator time to finish opening a new frame before testing it.
+            if info.st_mtime >= old_enough:
+                continue
+            size = _remove_unopened_frame(target, info)
+            if size is None:
+                continue
+        elif boot is not None and info.st_mtime < boot - 60:
             size = _remove(target)
-            if size or not target.exists():
-                removed += 1
-                freed += size
+            if not size and target.exists():
+                continue
+        else:
+            continue
+        removed += 1
+        freed += size
     return removed, freed
 
 
