@@ -68,6 +68,31 @@ def test_retention_is_optional_bounded_and_does_not_fill_misses(tmp_path, monkey
     assert cache.retain_aligned_frames([aligned]) == [aligned]
 
 
+@pytest.mark.parametrize("space_available", [True, False])
+def test_background_collects_pre_exposure_pixels_during_fusion(tmp_path, monkeypatch, space_available):
+    retained, expected, _ = _retained(tmp_path, monkeypatch)
+    aligned = retained.source
+    calls = []
+
+    def shift(pixels):
+        calls.append(1)
+        return pixels + 17
+
+    before_exposure = sources.process_frame(aligned, shift)
+    matched = sources.process_frame(before_exposure, lambda pixels: pixels // 2, store_source=False)
+    with cache.render_scope([aligned]) as scope:
+        if not space_available:
+            monkeypatch.setattr(cache.ResolutionCache, '_admit', lambda self, size: False)
+        observed = []
+        with sources.observe_resolved_frames(lambda frame, pixels: observed.append(frame)):
+            with cache.capture_background_frames([before_exposure]) as background, scope.reuse_only():
+                np.testing.assert_array_equal(sources.resolve_frame(matched), (expected + 17) // 2)
+        assert any(frame is before_exposure for frame in observed)
+        assert len(calls) == 1
+    np.testing.assert_array_equal(sources.resolve_frame(background[0]), expected + 17)
+    assert len(calls) == (1 if space_available else 2)
+
+
 def test_source_change_after_fusion_forfeits_retention_without_failing(tmp_path, monkeypatch):
     from utils.image_utils import imwrite_auto
     monkeypatch.setattr(storage, '_storage_directory', str(tmp_path))

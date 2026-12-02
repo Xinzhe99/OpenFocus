@@ -75,6 +75,21 @@ def test_raw_decode_admission_still_rejects_genuinely_insufficient_ram(tmp_path)
         policy.require_memory(required, tight)
 
 
+@pytest.mark.parametrize("use_native", [False, True])
+def test_rgb16_channel_exchange_preserves_the_buffer(monkeypatch, use_native):
+    from core import _native
+
+    if use_native:
+        if not hasattr(_native.load_native(), "of_align_swap_bgr_inplace_rows"):
+            pytest.skip("native swap unavailable")
+    else:
+        monkeypatch.setattr(_native, "load_native", lambda: None)
+    pixels = np.random.default_rng(1).integers(0, 65536, (31, 37, 3), np.uint16)
+    expected = pixels[..., ::-1].copy()
+    image_loader._exchange_red_blue(pixels)
+    np.testing.assert_array_equal(pixels, expected)
+
+
 def test_read_raw_swaps_rgb_to_bgr_in_place_without_full_frame_copy(tmp_path, monkeypatch):
     rng = np.random.default_rng(42)
     source_rgb = rng.integers(0, 65536, (48, 64, 3), dtype=np.uint16)

@@ -202,6 +202,27 @@ def test_b_sparse_tiles_match_dense_ordered_merge(monkeypatch, dtype):
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize('threads', [1, 2])
+def test_b_sparse_merge_hints_only_the_next_contributing_frame(tmp_path, monkeypatch, threads):
+    from core import frame_storage
+
+    shape = (16, 24, 3)
+    levels = (1000, 2000, 3000, 4000, 5000)
+    frames = []
+    for index, level in enumerate(levels):
+        frame = np.memmap(tmp_path / f'{index}.bin', mode='w+', dtype=np.uint16, shape=shape)
+        frame[:] = level
+        frames.append(frame)
+    hinted = []
+    monkeypatch.setattr(frame_storage, 'read_ahead', lambda frame: hinted.append(frame.filename))
+    depth = np.full(shape[:2], len(frames) - 1, np.float32)
+
+    result = bc.openfocus_b_impl(frames, depth_override=depth, thread_count=threads, use_gpu=False)
+
+    np.testing.assert_array_equal(quantize_fuse_output(result, True), frames[-1])
+    assert hinted == [frames[-1].filename]
+
+
 def test_b_depth_pass_already_validates_inactive_processors():
     from core.source_frames import process_frame
 

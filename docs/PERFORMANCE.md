@@ -9,6 +9,60 @@ model workspaces and full-size outputs still require available RAM and temporary
 data requires free disk space. A stack can be rejected if its working set cannot
 fit. See [GPU support](GPU_SUPPORT.md) for provider and validation limitations.
 
+## CPU renders from 52 ORF files
+
+A 52-frame, 20.4 MP stack was rendered with OpenFocus B, ECC registration,
+exposure matching, Auto Background cleaning and two threads on a Linux
+i7-10875H. The baseline was `bf1ed16c` with the native extension. Times
+include output writing. Scratch usage was sampled once a second.
+
+| Measurement | Baseline | With aligned-frame reuse and bounded outline blurs |
+| --- | ---: | ---: |
+| Complete CLI render | 236.6 s | 157.1 s |
+| Background source preparation | 87.6 s | 5.1 s |
+| RAW decodes / full-frame warps across the render | 104 / 104 | 52 / 52 |
+| Peak sampled scratch-file size | 11.9 GiB | 17.7 GiB |
+
+All 16-bit TIFF samples and all nine captured background result fields matched
+their respective references. On the saved outline inputs alone, two runs went
+from 18.0–18.5 s to 14.6–14.8 s with identical masks. CLI cleaning can keep
+pre-exposure frames in the render's scratch cache for stacks up to 16 GiB.
+Cache misses continue through the normal lazy source path.
+
+### RAW development
+
+With six full-size ORFs, two concurrent single-thread LibRaw decodes took
+6.4–6.6 s including pixel hashes. Decoding one frame at a time with two
+LibRaw threads took 9.3–9.4 s and produced the same hashes. A three-frame
+registration profile averaged 0.38 s for unpacking and 1.47 s for
+postprocessing per frame on the worker threads. The render profile records
+these as `raw.unpack` and `raw.postprocess`.
+
+On a single 20.4 MP RGB16 buffer the native in-place channel swap took
+12.9 ms, down from 15.5 ms, and avoided a temporary band of up to 4 MiB.
+Whole-batch decode times overlapped in the before/after runs (5.69–5.80 s
+and 5.71–5.78 s respectively, excluding hashing).
+
+### StackMFF V4 tile overlap
+
+Two CPU renders per setting used the first three ORFs, 1024-pixel tiles,
+two threads, ECC and ONNX Runtime 1.23.2. Each setting reproduced its own
+16-bit output on the second run. The last column compares each smaller
+overlap to the preceding row, using the largest absolute channel difference
+per pixel. Seam samples cover 32-pixel bands centered on either grid's
+overlap midpoints.
+
+| Overlap | Tiles | Render wall time | 99th percentile difference near seams, out of 65535 |
+| ---: | ---: | ---: | ---: |
+| 256 px | 35 | 141.1–142.1 s | — |
+| 128 px | 30 | 125.4–126.0 s | 178 |
+| 64 px | 30 | 120.8–121.5 s | 429 |
+
+The 128-pixel application default avoids five inference calls compared with
+256 pixels on this image. Reducing overlap to 64 kept the same tile count
+and increased the measured differences near seams. The CLI accepts an
+explicit overlap with `--tile-overlap`.
+
 ## 8K deep stacks
 
 The CPU measurements compare one run at `b7ad5345` with one optimized run
