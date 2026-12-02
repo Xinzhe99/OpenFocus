@@ -125,6 +125,13 @@ def test_sensor_range_scaling_returns_bgr_codes(tmp_path, monkeypatch, camera_me
 
     if kernels == 'unavailable':
         monkeypatch.setattr(image_utils, '_load_image_kernels', lambda: None)
+    else:
+        if image_utils._load_image_kernels() is None:
+            pytest.skip('compiled image kernels unavailable')
+        applied = []
+        apply_lut_as_bgr = linear_dng._apply_lut_as_bgr
+        monkeypatch.setattr(linear_dng, '_apply_lut_as_bgr',
+                            lambda rgb, lut: applied.append(apply_lut_as_bgr(rgb, lut)) or applied[-1])
     rng = np.random.default_rng(7)
     white = 4095
     pixels = rng.integers(0, white + 1, (61, 83, 3)).astype(np.uint16)
@@ -141,6 +148,8 @@ def test_sensor_range_scaling_returns_bgr_codes(tmp_path, monkeypatch, camera_me
         expected = cv2.resize(expected, size, interpolation=cv2.INTER_AREA)
     np.testing.assert_array_equal(image, expected[..., ::-1])
     assert image.dtype == np.uint16 and image.flags.c_contiguous
+    if kernels == 'compiled':
+        assert applied == [True]
 
 
 def test_lut_exchange_kernel_reads_each_pixel_before_writing_it():
