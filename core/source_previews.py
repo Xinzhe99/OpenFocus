@@ -423,7 +423,7 @@ class SourceRegionWorker(QThread):
         if tile is None or (not labels_active and not self.scale_cfg
                             and not self.watermark_cfg):
             return tile
-        if tile.ndim == 2:
+        if tile.ndim == 2 and self.target != 'output':
             tile = cv2.cvtColor(tile, cv2.COLOR_GRAY2BGR)
         transparent = tile.ndim == 3 and tile.shape[2] == 4
         alpha_tile = tile if transparent and (labels_active or self.scale_cfg) else None
@@ -452,7 +452,7 @@ class SourceRegionWorker(QThread):
                             image, subrect, (1024, 128), self.metadata,
                             should_cancel=lambda: self.cancelled)
                         if labels_active:
-                            if pixels.ndim == 2:
+                            if pixels.ndim == 2 and self.target != 'output':
                                 pixels = cv2.cvtColor(pixels, cv2.COLOR_GRAY2BGR)
                             pixels, _ = self.labels._draw_for(pixels, self.target, self.index, source_rect=sampled)
                         total += float(pixels.sum(dtype=np.float64))

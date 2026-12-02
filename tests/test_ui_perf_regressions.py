@@ -883,3 +883,120 @@ def test_lazy_manager_peek_preserves_laziness_and_unbound_hosts(control_window):
     host = SimpleNamespace(update_manager=sentinel_u, batch_manager=sentinel_b)
     assert main._peek_lazy_attr(host, "update_manager", "_update_manager_instance") is sentinel_u
     assert main._peek_lazy_attr(host, "batch_manager", "_batch_manager_instance") is sentinel_b
+
+
+def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
+    control_window, monkeypatch, tmp_path  # noqa: F811
+):
+    codec = pytest.importorskip("imagecodecs")
+    import cv2
+    from PyQt6 import sip
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
+    from tests.test_fusion_color import _p3
+    from utils import scalebar, watermark
+    from utils.image_utils import cv2_to_pixmap, pixmap_to_cv2, to_display_uint8
+    from utils.label_model import Label
+    from utils.validators import LabelConfig
+
+    window = control_window
+    manager = window.output_manager
+    p3_profile = _p3()
+    srgb_profile = codec.cms_profile("srgb")
+    monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
+
+    h, w = 1200, 1500
+    gray_u16 = np.broadcast_to(
+        np.linspace(0, 65535, w, dtype=np.uint16)[None, :], (h, w)
+    ).copy()
+
+    record = OutputRecord.create(gray_u16, "u16_gray_labeled")
+    record.icc_profile = p3_profile
+    window.fusion_results = [gray_u16]
+    window.fusion_result = gray_u16
+    manager._records = [record]
+    window.output_list.addItem("u16_gray_labeled")
+    window.output_list.item(0).setData(OUTPUT_RECORD_ROLE, record)
+    window.output_list.setCurrentRow(0)
+
+    cfg = LabelConfig()
+    cfg.target = "output"
+    cfg.enabled = True
+    cfg.format = "Profile QA"
+    cfg.font_family = "Arial"
+    cfg.font_size = 46
+    cfg.font_color = (96, 57, 208)
+    cfg.x_location = 610
+    cfg.y_location = 600
+    window.label_manager._labels.add(Label(config=cfg))
+
+    saved_path = tmp_path / "u16_gray_qa.png"
+    manager._write_record(record, str(saved_path), window.label_manager.snapshot())
+    saved_u16 = cv2.imread(str(saved_path), cv2.IMREAD_UNCHANGED)
+    assert saved_u16 is not None and saved_u16.ndim == 2 and saved_u16.dtype == np.uint16
+    expected_u8 = to_display_uint8(saved_u16)
+
+    view = window.lbl_result_img
+    app = QApplication.instance()
+
+    def _fetch_tile(req):
+        captured = []
+        manager._request_registration_region(view._source_key, req)
+        worker = manager._registration_region_worker
+        worker.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
+        deadline = time.monotonic() + 5.0
+        while not captured and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        if not sip.isdeleted(worker):
+            worker.request_cancel()
+            worker.wait(1000)
+        app.processEvents()
+        assert captured
+        return captured[-1][0]
+
+    roi_x, roi_y, roi_w, roi_h = 500, 480, 560, 240
+    for idx, enabled in enumerate((False, True), start=1):
+        window.enable_ui_icc_preview = enabled
+        manager.display_specific_fusion_result(gray_u16)
+        app.processEvents()
+
+        # Fit preview matches 2D grayscale annotation downscaled cleanly.
+        fit_u16 = manager._bounded_result_preview(gray_u16, gray_u16, preserve_depth=True)
+        assert fit_u16.ndim == 2 and fit_u16.dtype == np.uint16
+        expected_fit = pixmap_to_cv2(
+            cv2_to_pixmap(
+                window.label_manager.display_bgr_image(
+                    "output", fit_u16, 0, output_id=record.output_id, source_shape=gray_u16.shape
+                )
+            )
+        )
+        np.testing.assert_array_equal(pixmap_to_cv2(view._base_pixmap), expected_fit)
+
+        # 1:1 SourceRegionWorker tile keeps 2D grayscale luminance and matches saved uint16 PNG with 0 diff.
+        tile = _fetch_tile(("viewport", idx, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)))
+        assert tile.ndim == 2 and tile.dtype == np.uint8
+        np.testing.assert_array_equal(tile, expected_u8[roi_y:roi_y + roi_h, roi_x:roi_x + roi_w])
+
+    # Also verify scalebar + watermark on 2D uint16 grayscale output match _write_record with 0 diff.
+    wm_cfg = watermark.WatermarkConfig(text="GRAY", opacity=0.7, size_percent=4.0)
+    sc_cfg = {"px_um": 0.5, "position": "bottom-right", "color": "auto", "font_size": 0.0}
+    monkeypatch.setattr(scalebar, "export_cfg", lambda *_a, **_kw: dict(sc_cfg))
+    monkeypatch.setattr(watermark, "export_cfg", lambda *_a, **_kw: wm_cfg)
+
+    window.enable_ui_icc_preview = True
+    saved_full_path = tmp_path / "u16_gray_full.png"
+    manager._write_record(record, str(saved_full_path), window.label_manager.snapshot())
+    saved_full_u8 = to_display_uint8(cv2.imread(str(saved_full_path), cv2.IMREAD_UNCHANGED))
+    assert saved_full_u8.ndim == 2
+
+    manager.display_specific_fusion_result(gray_u16)
+    app.processEvents()
+    corner_x, corner_y, corner_w, corner_h = 900, 900, 600, 300
+    corner_tile = _fetch_tile(
+        ("viewport", 3, (corner_x, corner_y, corner_w, corner_h), (corner_w, corner_h))
+    )
+    assert corner_tile.ndim == 2 and corner_tile.dtype == np.uint8
+    np.testing.assert_array_equal(
+        corner_tile,
+        saved_full_u8[corner_y:corner_y + corner_h, corner_x:corner_x + corner_w],
+    )
