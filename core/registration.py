@@ -548,15 +548,16 @@ def normalize_alignment_roi(alignment_roi, img_shape):
         return None
     if len(alignment_roi) != 4:
         raise ValueError('alignment_roi must be a 4-tuple (x, y, w, h)')
+    from utils.validators import intersect_roi
     h, w = int(img_shape[0]), int(img_shape[1])
     rx, ry, rw, rh = (int(round(float(v))) for v in alignment_roi)
-    rx = max(0, min(rx, max(0, w - 1)))
-    ry = max(0, min(ry, max(0, h - 1)))
-    rw = max(0, min(rw, w - rx))
-    rh = max(0, min(rh, h - ry))
-    if rw < 8 or rh < 8:
+    # Keep only the part of the selection on the image: clamping the origin
+    # alone kept the width and height, so an area starting left of or above
+    # the image covered pixels outside the selection.
+    area = intersect_roi(rx, ry, rw, rh, w, h)
+    if area is None or area[2] < 8 or area[3] < 8:
         raise ValueError('alignment_roi must be at least 8x8 pixels within the source image')
-    return (rx, ry, rw, rh)
+    return area
 
 
 def conjugate_roi_matrix(matrix, rx: int, ry: int):

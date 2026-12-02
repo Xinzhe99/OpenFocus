@@ -1,6 +1,7 @@
 """Linear RAW scans reuse only calibration verified for the same file."""
 
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,6 +77,9 @@ def test_calibration_is_refreshed_after_same_size_change_with_original_mtime(
     frame.write_bytes(b'A-header')
     old = frame.stat()
     original = _scan(frame)
+    # The cache detects this change through the file's change time. Windows
+    # stamps it from a clock that can tick only every ~16 ms, so let it advance.
+    time.sleep(0.05)
 
     target = tmp_path / 'replacement.orf' if replace_file else frame
     target.write_bytes(b'B-header')

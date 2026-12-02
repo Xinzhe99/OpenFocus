@@ -88,7 +88,24 @@ def test_conjugate_roi_matrix_translates_cleanly():
 def test_normalize_alignment_roi_rejects_tiny_box():
     with pytest.raises(ValueError, match="at least 8x8"):
         normalize_alignment_roi((10, 10, 4, 4), (100, 100))
-    assert normalize_alignment_roi((-5, 10, 50, 40), (100, 100)) == (0, 10, 50, 40)
+    # Only the part on the image is kept: x -5..45 becomes 0..45.
+    assert normalize_alignment_roi((-5, 10, 50, 40), (100, 100)) == (0, 10, 45, 40)
+
+
+@pytest.mark.parametrize("roi,expected", [
+    ((-50, -20, 100, 80), (0, 0, 50, 60)),   # starts above and left of the image
+    ((60, 70, 100, 100), (60, 70, 40, 30)),  # runs past the far edges
+    ((10, 10, 30, 30), (10, 10, 30, 30)),    # fully inside: unchanged
+])
+def test_normalize_alignment_roi_keeps_only_the_part_on_the_image(roi, expected):
+    assert normalize_alignment_roi(roi, (100, 100)) == expected
+
+
+@pytest.mark.parametrize("roi", [(-500, 10, 100, 40), (10, 200, 40, 40), (-10, 10, 15, 40)])
+def test_normalize_alignment_roi_refuses_areas_off_the_image(roi):
+    # Entirely off the image, or less than 8 pixels of it left on the image.
+    with pytest.raises(ValueError, match="at least 8x8"):
+        normalize_alignment_roi(roi, (100, 100))
 
 
 @pytest.mark.parametrize("method", ["ecc", "homography", "openfocus"])
@@ -778,3 +795,21 @@ def test_ui_openfocus_panel_shows_parity_controls(qapp, tmp_path, monkeypatch):
         assert panel.editors["max_shift_y_ratio"].value() == pytest.approx(0.03)
     finally:
         _destroy_main_window(qapp, window)
+
+
+@pytest.mark.parametrize("roi,expected", [
+    ((-50, 10, 200, 100), (0, 10, 150, 100)),
+    ((-500, 10, 100, 40), None),
+])
+def test_window_alignment_area_keeps_only_the_part_on_the_image(qapp, roi, expected):
+    from types import SimpleNamespace
+    import main
+    cleared = []
+    window = SimpleNamespace(
+        raw_images=[np.zeros((300, 400, 3), np.uint8)], alignment_roi=None,
+        clear_alignment_roi=lambda refresh=True: cleared.append(refresh),
+        _sync_alignment_preview_controls=lambda: None,
+        _invalidate_aligned_preview=lambda refresh=True: None)
+    main.OpenFocus.set_alignment_roi(window, roi)
+    assert window.alignment_roi == expected
+    assert bool(cleared) == (expected is None)

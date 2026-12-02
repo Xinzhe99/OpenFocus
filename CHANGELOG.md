@@ -37,6 +37,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Pause background monitor ICC polling when the application is inactive, use `nullcontext()` instead of `torch.autocast('cuda', enabled=False)` for FP32/non-CUDA inference, accept `ai.onnx` as a standard ONNX domain in TensorRT attention stabilization, and remove an unused local variable in registration.
 - On Linux, reclaim loose render frame scratch after ten minutes when the
   filesystem can confirm that no process still has it open or mapped.
+- Use only the part of an alignment area that lies on the image when the
+  selection starts left of or above it. The origin was clamped but the width
+  and height kept, so alignment looked at pixels outside the selection, and an
+  area entirely off the image became one on it. Such an area is now cleared.
 
 ## [2.1.1] - 2026-11-30
 
