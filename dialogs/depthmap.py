@@ -689,7 +689,7 @@ class DepthVisualWorker(QThread):
         # structures visible in full-res smoothing are preserved at preview scale.
         smooth_strength = int(opts['smooth'])
         if smooth_strength > 0 and scale < 1.0:
-            smooth_strength = int(round(smooth_strength * scale))
+            smooth_strength = int(smooth_strength * scale)
         smooth_key = (s.get('map_key'), id(mask), w, h, smooth_strength)
         if self.cache.get('map_smooth_key') == smooth_key:
             values = self.cache['map_smooth']

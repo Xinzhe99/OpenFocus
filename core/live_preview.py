@@ -10,7 +10,7 @@ memory overhead.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 import gc
@@ -1246,7 +1246,6 @@ class LivePreviewSession:
             max_workers=self._compute_workers,
             thread_name_prefix="live-preview-fuse",
         )
-        self._retired_pools: list[ThreadPoolExecutor] = []
 
         # Core proxy buffers (populated below). No persistent float32 grayscale stack —
         # grayscale is derived on the fly per active method to save ~113 MB on 92 frames.
@@ -1438,29 +1437,22 @@ class LivePreviewSession:
             while cache and self.approx_memory_bytes > self._max_cache_bytes:
                 cache.popitem(last=False)
 
-    def _pool_map(self, fn: Callable[[Any], Any], items: Iterable[Any]) -> list[Any]:
-        """Run ``fn`` across ``items``, draining or isolating started futures on abort."""
+    def _pool_map(self, fn: Callable[[Any], Any], items: Iterable[Any]) -> Iterator[Any]:
+        """Yield ``fn(item)`` in order on the bounded pool, draining started tasks on abort."""
         with self._lock:
             pool = self._pool
         if pool is None or self._closed:
             raise RuntimeError("LivePreviewSession has been closed")
         futures = [pool.submit(fn, item) for item in items]
         try:
-            return [f.result() for f in futures]
-        except BaseException:
+            for f in futures:
+                yield f.result()
+        finally:
             for f in futures:
                 f.cancel()
-            _, not_done = wait(futures, timeout=0.05)
-            if not_done:
-                with self._lock:
-                    if self._pool is pool and not self._closed:
-                        self._pool = ThreadPoolExecutor(
-                            max_workers=self._compute_workers,
-                            thread_name_prefix="live-preview-fuse",
-                        )
-                        self._retired_pools.append(pool)
-                pool.shutdown(wait=False, cancel_futures=True)
-            raise
+            pending = [f for f in futures if not f.done()]
+            if pending:
+                wait(pending)
 
     def _ensure_draft_bgr(self, cancel_check: Callable[[], bool] | None) -> np.ndarray:
         """Return compact 0.5x aligned uint8 BGR stack (reuses OpenFocus C L1 when warm)."""
@@ -1495,7 +1487,7 @@ class LivePreviewSession:
                 )
             _check_cancel(cancel_check)
 
-        self._pool_map(_down_chunk, _chunk_ranges(n, self._compute_workers))
+        list(self._pool_map(_down_chunk, _chunk_ranges(n, self._compute_workers)))
         _check_cancel(cancel_check)
         self._draft_bgr = draft
         return draft
@@ -1521,8 +1513,6 @@ class LivePreviewSession:
             self._closed = True
             pool = self._pool
             self._pool = None
-            retired = list(self._retired_pools)
-            self._retired_pools.clear()
             self._proxy_bgr = None
             self._draft_bgr = None
             self._pix_indices = None
@@ -1539,9 +1529,7 @@ class LivePreviewSession:
             self._c_weight_levels = None
             self._c_level_shapes = None
         if pool is not None:
-            pool.shutdown(wait=False, cancel_futures=True)
-        for old_pool in retired:
-            old_pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=True, cancel_futures=True)
         gc.collect()
 
     def __enter__(self) -> LivePreviewSession:
@@ -2025,8 +2013,12 @@ class LivePreviewSession:
                     cur = red
             _check_cancel(cancel_check)
 
-        self._pool_map(_build_chunk, _chunk_ranges(n, self._compute_workers))
-        _check_cancel(cancel_check)
+        try:
+            list(self._pool_map(_build_chunk, _chunk_ranges(n, self._compute_workers)))
+            _check_cancel(cancel_check)
+        except BaseException:
+            levels.clear()
+            raise
         self._a_burt_levels = levels
         self._touch_method_cache("openfocus_a")
         return levels
@@ -2120,7 +2112,7 @@ class LivePreviewSession:
                         np.copyto(best_idx, local_i, where=mask_bool)
                 return best_val, best_idx
 
-            chunk_results = self._pool_map(_eval_draft_chunk, _chunk_ranges(m, self._compute_workers))
+            chunk_results = list(self._pool_map(_eval_draft_chunk, _chunk_ranges(m, self._compute_workers)))
             _check_cancel(cancel_check)
             best_val, best_idx = chunk_results[0]
             if _HAS_NUMBA:
@@ -2186,7 +2178,7 @@ class LivePreviewSession:
                         np.copyto(best_idx, local_i, where=mask_bool)
                 return best_val, best_idx
 
-            chunk_results = self._pool_map(_eval_chunk, _chunk_ranges(m, self._compute_workers))
+            chunk_results = list(self._pool_map(_eval_chunk, _chunk_ranges(m, self._compute_workers)))
             _check_cancel(cancel_check)
 
             best_val, best_idx = chunk_results[0]
@@ -2255,8 +2247,12 @@ class LivePreviewSession:
                 detail_half[i] = _detail_energy_half(np.clip(g_f, 0.0, 255.0).astype(np.uint8))
             _check_cancel(cancel_check)
 
-        self._pool_map(_build_chunk, _chunk_ranges(n, self._compute_workers))
-        _check_cancel(cancel_check)
+        try:
+            list(self._pool_map(_build_chunk, _chunk_ranges(n, self._compute_workers)))
+            _check_cancel(cancel_check)
+        except BaseException:
+            del gray_half, detail_half
+            raise
         self._b_gray_half = gray_half
         self._b_detail_half = detail_half
         self._touch_method_cache("openfocus_b")
@@ -2301,7 +2297,7 @@ class LivePreviewSession:
                 np.copyto(det_winner, local_i, where=m1_b)
             return det_best, det_second, det_winner
 
-        chunks = self._pool_map(_eval_det_chunk, _chunk_ranges(m, self._compute_workers))
+        chunks = list(self._pool_map(_eval_det_chunk, _chunk_ranges(m, self._compute_workers)))
         _check_cancel(cancel_check)
         det_best, det_second, det_winner = chunks[0]
         for db, ds, dw in chunks[1:]:
@@ -2384,7 +2380,7 @@ class LivePreviewSession:
 
             return best_act, best_idx, sum_act
 
-        chunks = self._pool_map(_eval_chunk, _chunk_ranges(m, self._compute_workers))
+        chunks = list(self._pool_map(_eval_chunk, _chunk_ranges(m, self._compute_workers)))
         _check_cancel(cancel_check)
 
         best_act, best_idx, sum_act = chunks[0]
@@ -2536,7 +2532,7 @@ class LivePreviewSession:
                     np.copyto(best_idx, local_i, where=mask_bool)
             return best_act, best_idx, sum_act
 
-        chunks = self._pool_map(_eval_chunk, _chunk_ranges(m, self._compute_workers))
+        chunks = list(self._pool_map(_eval_chunk, _chunk_ranges(m, self._compute_workers)))
         _check_cancel(cancel_check)
         best_act, best_idx, sum_act = chunks[0]
         if _HAS_NUMBA:
@@ -2757,8 +2753,13 @@ class LivePreviewSession:
                     fine_u8 = coarse_u8
             _check_cancel(cancel_check)
 
-        self._pool_map(_build_chunk, _chunk_ranges(n, self._compute_workers))
-        _check_cancel(cancel_check)
+        try:
+            list(self._pool_map(_build_chunk, _chunk_ranges(n, self._compute_workers)))
+            _check_cancel(cancel_check)
+        except BaseException:
+            gauss_levels.clear()
+            weight_levels.clear()
+            raise
         self._c_level_shapes = level_shapes
         self._c_gauss_levels = gauss_levels
         self._c_weight_levels = weight_levels
@@ -2836,9 +2837,11 @@ class LivePreviewSession:
             lvl_workers = self._compute_workers if lh * lw >= 16384 else 1
             if ksize == 1:
                 if _HAS_NUMBA and lvl_workers > 1:
-                    parts = self._pool_map(
-                        lambda rng: _nb_argmax_u8_chunk(w_sub, rng[0], rng[1]),
-                        _chunk_ranges(m, lvl_workers),
+                    parts = list(
+                        self._pool_map(
+                            lambda rng: _nb_argmax_u8_chunk(w_sub, rng[0], rng[1]),
+                            _chunk_ranges(m, lvl_workers),
+                        )
                     )
                     best_w, winner = parts[0]
                     for pw, pwin in parts[1:]:
@@ -2853,11 +2856,11 @@ class LivePreviewSession:
                         rs, re = rng
                         winner[rs:re] = np.argmax(w_sub[:, rs:re, :], axis=0)
 
-                    self._pool_map(_argmax_band, _chunk_ranges(lh, lvl_workers))
+                    list(self._pool_map(_argmax_band, _chunk_ranges(lh, lvl_workers)))
                 else:
                     winner = np.argmax(w_sub, axis=0).astype(np.int16)
             elif lvl_workers > 1:
-                parts = self._pool_map(_select_level_chunk, _chunk_ranges(m, lvl_workers))
+                parts = list(self._pool_map(_select_level_chunk, _chunk_ranges(m, lvl_workers)))
                 best_w, winner = parts[0]
                 if _HAS_NUMBA:
                     for pw, pwin in parts[1:]:

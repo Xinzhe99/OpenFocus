@@ -1865,7 +1865,7 @@ def test_visual_worker_2d_map_downsamples_before_smoothing_and_caches(monkeypatc
     assert len(results) == 1
     assert recorded_mem and recorded_mem[0] < 100 * 1024 * 1024
     expected_scale = min(800 / W, 600 / H, 1.0)
-    assert len(smooth_shapes) == 1 and smooth_shapes[0] == ((600, 800), int(round(2 * expected_scale)))
+    assert len(smooth_shapes) == 1 and smooth_shapes[0] == ((600, 800), int(2 * expected_scale))
     cache = results[0]['cache']
     assert cache.get('keep_3d') == 'marker'
     assert 'map_smooth' in cache
@@ -1933,3 +1933,58 @@ def test_visual_worker_2d_map_preserves_thin_structure_with_scaled_smoothing():
     np.testing.assert_array_equal(preview[60, 25], full_color[240, 104])
     np.testing.assert_array_equal(preview[60, 26], full_color[240, 104])
     assert not np.array_equal(preview[60, 25], preview[60, 10])
+
+
+def test_visual_worker_2d_map_preserves_half_scale_thin_bar():
+    import dialogs.depthmap as dm
+
+    idx = np.full((480, 640), 0.15, dtype=np.float32)
+    idx[:, 100:104] = 0.85
+    opts = {
+        'smooth': 3,
+        'colormap': 'turbo',
+        'stops': None,
+        'invert': False,
+        'gamma': 1.0,
+        'overlay': None,
+        'overlay_metadata': None,
+        'opacity': 0.3,
+    }
+    full_color = dm._depth_color_pixels(idx, None, dict(opts))
+
+    snapshot = {
+        'index': idx,
+        'mask': None,
+        'map_key': 'half-scale-thin-bar',
+        'map_only': True,
+        'texture_color': True,
+        'texture': None,
+        'texture_metadata': None,
+        'texture_identity': 'color',
+        'overlay_identity': None,
+        'color': dict(opts),
+        'physical': False,
+        'z_enabled': False,
+        'indices': (0, 1),
+        'z0': 0.0,
+        'step': 1.0,
+        'direction': 1,
+        'pixel_size': None,
+        'mesh_size': 600,
+        'relief': 0.15,
+        'preview_dpr': 1.0,
+        'preview_size': (320, 240),
+    }
+
+    results = []
+    worker = dm.DepthVisualWorker(snapshot, {})
+    worker.ok.connect(results.append)
+    worker.run()
+    assert len(results) == 1
+    preview = results[0]['preview']
+    assert preview.shape[:2] == (240, 320)
+    # Full-res smooth=3 preserves the 4px bar; half-scale 320x240 preview floors
+    # smooth_strength to 1 (3x3 median), preserving the 2-column strip (cols 50:52).
+    np.testing.assert_array_equal(preview[120, 50], full_color[240, 102])
+    np.testing.assert_array_equal(preview[120, 51], full_color[240, 102])
+    assert not np.array_equal(preview[120, 50], preview[120, 20])
