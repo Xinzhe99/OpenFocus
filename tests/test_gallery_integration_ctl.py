@@ -1592,3 +1592,30 @@ def test_controller_fluency_lifecycle_rollback_delete_screensaver_pause_and_them
     gallery.shutdown()
     assert gallery.showcase_window is None
     assert gallery._closed is True
+
+
+def test_shutdown_honor_dialog_teardown_error_logs_honor_dialog(integrated_window, monkeypatch):
+    import controllers.gallery_controller as gc_mod
+    from PyQt6.QtWidgets import QDialog
+
+    window, _server, _settings, _tmp_path = integrated_window
+    gallery = window.gallery_controller
+
+    class _FailingHonorDialog(QDialog):
+        def reject(self):
+            raise RuntimeError("honor teardown boom")
+
+    dlg = _FailingHonorDialog()
+    gallery._honor_dialogs.append(dlg)
+
+    logged = []
+    monkeypatch.setattr(
+        gc_mod._logger,
+        "debug",
+        lambda msg, *args, **kwargs: logged.append(msg % args if args else str(msg)),
+    )
+
+    gallery.shutdown()
+    assert gallery._honor_dialogs == []
+    assert any("honor dialog" in entry.lower() for entry in logged)
+    assert all("_upload_prompt_dialog" not in entry for entry in logged)

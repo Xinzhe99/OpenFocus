@@ -22,6 +22,32 @@ def test_heap_arrays_have_no_mapping(tmp_path):
     assert not frame_storage.owns_temp_file(tmp_path / 'ordinary-user-file.bin')
 
 
+@pytest.mark.parametrize('mapped', [False, True])
+def test_empty_structured_array_preserves_dtype(tmp_path, mapped):
+    import pickle
+    from core.frame_transport import FrameDecoder, FrameEncoder
+
+    dtype = np.dtype([('row', '<u2'), ('value', '<f4')])
+    if mapped:
+        path = tmp_path / 'records.bin'
+        value = np.memmap(path, mode='w+', dtype=dtype, shape=(2, 3))[:0]
+    else:
+        value = np.empty((0, 3), dtype=dtype)
+    encoder = FrameEncoder(allow_shared_memory=False)
+    try:
+        encoded = pickle.loads(pickle.dumps(encoder.encode(value)))
+        decoded = FrameDecoder().decode(encoded)
+        assert decoded.shape == value.shape
+        assert decoded.dtype == dtype
+        if mapped:
+            assert not decoded.flags.writeable
+            assert path.is_file()
+        else:
+            assert not encoder.paths
+    finally:
+        encoder.close()
+
+
 @pytest.mark.parametrize('layout', ['crop', 'transpose', 'reverse', 'strided'])
 def test_uint16_mapped_views_roundtrip_without_copy(tmp_path, layout):
     frame_storage.configure_storage_directory(tmp_path)

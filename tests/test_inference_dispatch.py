@@ -426,3 +426,439 @@ def test_native_worker_runs_deep_released_checkpoints(tmp_path, graph):
         assert np.isfinite(result).all()
     finally:
         worker.close()
+
+
+def test_v4_checkout_concurrent_reset_does_not_resurrect_worker(reusable_cuda, monkeypatch):
+    import threading
+
+    assert runtime.prewarm_v4_cuda_worker(lambda: False)
+    warm_process = runtime._IDLE_V4_CUDA[0].process
+    orig_poll = warm_process.poll
+    polled = threading.Event()
+    release = threading.Event()
+    first = [True]
+
+    def _gated_poll(*args, **kwargs):
+        res = orig_poll(*args, **kwargs)
+        if first[0]:
+            first[0] = False
+            polled.set()
+            assert release.wait(timeout=5)
+        return res
+
+    monkeypatch.setattr(warm_process, 'poll', _gated_poll)
+    outcome = {}
+
+    def _checkout():
+        try:
+            runtime._checkout_v4_cuda_worker()
+        except BaseException as exc:  # pragma: no cover - assertion checks absence
+            outcome['exc'] = exc
+
+    thread = threading.Thread(target=_checkout)
+    thread.start()
+    assert polled.wait(timeout=5)
+    runtime.reset_runtime_state()
+    assert runtime._IDLE_V4_CUDA is None
+    assert runtime._WORKER is None
+    assert orig_poll() is not None
+    release.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert 'exc' not in outcome
+    assert runtime._WORKER is None
+    assert runtime._JOB_PACK is None
+    assert runtime._BORROWED_V4_CUDA is False
+    assert runtime._IDLE_V4_CUDA is None
+
+
+def test_v4_parking_concurrent_reset_returns_logits_cleanly(reusable_cuda, monkeypatch):
+    import threading
+
+    model, _ = reusable_cuda
+    assert runtime.prewarm_v4_cuda_worker(lambda: False)
+    warm_worker = runtime._IDLE_V4_CUDA[0]
+    warm_process = warm_worker.process
+    orig_trim = warm_worker.trim_cuda_cache
+    trimmed = threading.Event()
+    release = threading.Event()
+
+    def _gated_trim(cancel_fn):
+        orig_trim(cancel_fn)
+        trimmed.set()
+        assert release.wait(timeout=5)
+
+    monkeypatch.setattr(warm_worker, 'trim_cuda_cache', _gated_trim)
+    planes = np.zeros((1, 3, 64, 64), np.float32)
+    outcome = {}
+
+    def _render():
+        try:
+            with resource_policy.heavy_job(), runtime.reuse_v4_cuda_worker(lambda: False, 1024), runtime.inference_job():
+                outcome['result'] = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+        except BaseException as exc:  # pragma: no cover - assertion checks absence
+            outcome['exc'] = exc
+
+    thread = threading.Thread(target=_render)
+    thread.start()
+    assert trimmed.wait(timeout=5)
+    runtime.reset_runtime_state()
+    assert runtime._WORKER is None
+    assert runtime._WORKER_CUDA_TILE is None
+    assert warm_process.poll() is not None
+    release.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert 'exc' not in outcome
+    np.testing.assert_array_equal(outcome['result'], planes + 2)
+    assert runtime._IDLE_V4_CUDA is None
+    assert runtime._WORKER is None
+
+
+def test_v4_prewarm_concurrent_reset_does_not_crash_or_leak_worker(reusable_cuda, monkeypatch):
+    import threading
+
+    _, pack = reusable_cuda
+
+    # Case A: reset lands right after admission check passes and publishes pack.
+    orig_refresh = runtime._refresh_idle_v4_cuda
+    refreshed = threading.Event()
+    release_a = threading.Event()
+
+    def _gated_refresh(*args, **kwargs):
+        ok = orig_refresh(*args, **kwargs)
+        refreshed.set()
+        assert release_a.wait(timeout=5)
+        return ok
+
+    monkeypatch.setattr(runtime, '_refresh_idle_v4_cuda', _gated_refresh)
+    outcome_a = {}
+
+    def _prewarm_a():
+        try:
+            outcome_a['ok'] = runtime.prewarm_v4_cuda_worker(lambda: False)
+        except BaseException as exc:  # pragma: no cover - assertion checks absence
+            outcome_a['exc'] = exc
+
+    thread_a = threading.Thread(target=_prewarm_a)
+    thread_a.start()
+    assert refreshed.wait(timeout=5)
+    runtime.reset_runtime_state()
+    release_a.set()
+    thread_a.join(timeout=5)
+    assert not thread_a.is_alive()
+    assert 'exc' not in outcome_a
+    assert outcome_a['ok'] is False
+    assert runtime._IDLE_V4_CUDA is None
+
+    # Restore pack and refresh hook for Case B: reset lands after Worker subprocess spawn.
+    monkeypatch.setattr(runtime, '_refresh_idle_v4_cuda', orig_refresh)
+    monkeypatch.setattr(runtime, '_PACK', tuple(pack))
+
+    orig_worker_cls = inference_client.Worker
+    spawned = threading.Event()
+    release_b = threading.Event()
+    created = []
+
+    def _gated_worker(*args, **kwargs):
+        w = orig_worker_cls(*args, **kwargs)
+        created.append(w)
+        spawned.set()
+        assert release_b.wait(timeout=5)
+        return w
+
+    monkeypatch.setattr(inference_client, 'Worker', _gated_worker)
+    outcome_b = {}
+
+    def _prewarm_b():
+        try:
+            outcome_b['ok'] = runtime.prewarm_v4_cuda_worker(lambda: False)
+        except BaseException as exc:  # pragma: no cover - assertion checks absence
+            outcome_b['exc'] = exc
+
+    thread_b = threading.Thread(target=_prewarm_b)
+    thread_b.start()
+    assert spawned.wait(timeout=5)
+    runtime.reset_runtime_state()
+    release_b.set()
+    thread_b.join(timeout=5)
+    assert not thread_b.is_alive()
+    assert 'exc' not in outcome_b
+    assert outcome_b['ok'] is False
+    assert runtime._IDLE_V4_CUDA is None
+    assert len(created) == 1
+    assert created[0].process.poll() is not None
+
+
+def test_v4_acquire_concurrent_reset_and_refresh_never_publishes_stale_pack_worker(
+    reusable_cuda, tmp_path, monkeypatch
+):
+    import threading
+
+    model, pack = reusable_cuda
+    orig_script = Path(pack[1][-1]).read_text(encoding='utf-8')
+    old_script = tmp_path / 'old_worker.py'
+    new_script = tmp_path / 'new_worker.py'
+    old_script.write_text(orig_script, encoding='utf-8')
+    new_script.write_text(orig_script, encoding='utf-8')
+
+    active_script = [old_script]
+
+    def _refresh_active_pack():
+        new_pack = (('TORCH_CUDA',), (sys.executable, '-I', '-u', str(active_script[0])), 'test GPU')
+        runtime._PACK = new_pack
+        return ('TORCH_CUDA',)
+
+    monkeypatch.setattr(runtime, 'refresh_accelerator_pack', _refresh_active_pack)
+    planes = np.zeros((1, 3, 64, 64), np.float32)
+
+    runtime.reset_runtime_state()
+    try:
+        # Case A: pause inside _acquire_native_worker after admitting old pack, before spawning Worker.
+        runtime.refresh_accelerator_pack()
+        orig_worker_cls = inference_client.Worker
+        launched_args = []
+
+        def _recording_worker(command, should_cancel):
+            launched_args.append(tuple(command))
+            return orig_worker_cls(command, should_cancel)
+
+        monkeypatch.setattr(inference_client, 'Worker', _recording_worker)
+
+        entered = threading.Event()
+        release_a = threading.Event()
+        outcome_a = {}
+
+        def _trace_acquire(frame, event, arg):
+            if (
+                event == 'line'
+                and frame.f_code is runtime._acquire_native_worker.__code__
+                and frame.f_locals.get('job_pack') is not None
+                and not entered.is_set()
+            ):
+                entered.set()
+                assert release_a.wait(timeout=5)
+                sys.settrace(None)
+                return None
+            return _trace_acquire
+
+        def _run_case_a():
+            sys.settrace(_trace_acquire)
+            try:
+                with resource_policy.heavy_job(), runtime.inference_job():
+                    outcome_a['result'] = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+                    outcome_a['worker_args'] = tuple(runtime._WORKER.process.args)
+                    outcome_a['job_pack'] = runtime._JOB_PACK
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome_a['exc'] = exc
+            finally:
+                sys.settrace(None)
+
+        thread_a = threading.Thread(target=_run_case_a)
+        thread_a.start()
+        assert entered.wait(timeout=5)
+        runtime.reset_runtime_state()
+        active_script[0] = new_script
+        runtime.refresh_accelerator_pack()
+        release_a.set()
+        thread_a.join(timeout=10)
+        assert not thread_a.is_alive()
+        assert 'exc' not in outcome_a
+        np.testing.assert_array_equal(outcome_a['result'], planes + 2)
+        assert launched_args == [(sys.executable, '-I', '-u', str(new_script))]
+        assert str(new_script) in outcome_a['worker_args']
+        assert str(old_script) not in outcome_a['worker_args']
+        assert outcome_a['job_pack'] == runtime._PACK
+
+        # Case B: reset + refresh lands after Worker(old_script) spawns, before state publication.
+        active_script[0] = old_script
+        runtime.reset_runtime_state()
+        runtime.refresh_accelerator_pack()
+        spawned_workers = []
+        spawned = threading.Event()
+        release_b = threading.Event()
+
+        def _gated_worker(command, should_cancel):
+            w = orig_worker_cls(command, should_cancel)
+            spawned_workers.append(w)
+            spawned.set()
+            assert release_b.wait(timeout=5)
+            return w
+
+        monkeypatch.setattr(inference_client, 'Worker', _gated_worker)
+        outcome_b = {}
+
+        def _run_case_b():
+            try:
+                with resource_policy.heavy_job(), runtime.inference_job():
+                    outcome_b['result'] = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome_b['exc'] = exc
+
+        thread_b = threading.Thread(target=_run_case_b)
+        thread_b.start()
+        assert spawned.wait(timeout=5)
+        runtime.reset_runtime_state()
+        active_script[0] = new_script
+        runtime.refresh_accelerator_pack()
+        release_b.set()
+        thread_b.join(timeout=10)
+        assert not thread_b.is_alive()
+        assert 'exc' not in outcome_b
+        assert len(spawned_workers) == 1
+        assert str(old_script) in tuple(spawned_workers[0].process.args)
+        assert spawned_workers[0].process.poll() is not None
+        assert runtime._PACK[1][-1] == str(new_script)
+        assert runtime._WORKER is None
+        assert runtime._WORKER_FAILURE is None
+    finally:
+        runtime.reset_runtime_state()
+
+
+def test_v4_reset_during_worker_startup_does_not_poison_failed_shapes_for_next_tile(
+    reusable_cuda, tmp_path, monkeypatch
+):
+    import threading
+
+    model, pack = reusable_cuda
+    orig_script = Path(pack[1][-1]).read_text(encoding='utf-8')
+    old_script = tmp_path / 'old_worker.py'
+    new_script = tmp_path / 'new_worker.py'
+    old_script.write_text(orig_script, encoding='utf-8')
+    new_script.write_text(orig_script, encoding='utf-8')
+
+    active_script = [old_script]
+
+    def _refresh_active_pack():
+        runtime._PACK = (('TORCH_CUDA',), (sys.executable, '-I', '-u', str(active_script[0])), 'test GPU')
+        return ('TORCH_CUDA',)
+
+    monkeypatch.setattr(runtime, 'refresh_accelerator_pack', _refresh_active_pack)
+    orig_worker_cls = inference_client.Worker
+    spawned_workers = []
+    spawned = threading.Event()
+    release = threading.Event()
+
+    def _gated_first_worker(command, should_cancel):
+        w = orig_worker_cls(command, should_cancel)
+        spawned_workers.append(w)
+        if len(spawned_workers) == 1:
+            spawned.set()
+            assert release.wait(timeout=5)
+        return w
+
+    monkeypatch.setattr(inference_client, 'Worker', _gated_first_worker)
+    planes = np.zeros((1, 2, 64, 64), np.float32)
+    outcome = {}
+
+    runtime.reset_runtime_state()
+    try:
+        runtime.refresh_accelerator_pack()
+
+        def _two_tiles_in_same_job():
+            try:
+                with resource_policy.heavy_job(), runtime.inference_job():
+                    outcome['tile1'] = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+                    outcome['failed_after_tile1'] = dict(runtime._FAILED_SHAPES)
+                    outcome['tile2'] = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+                    outcome['tile2_device'] = runtime.actual_device()
+                    outcome['tile2_args'] = tuple(runtime._WORKER.process.args)
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome['exc'] = exc
+
+        thread = threading.Thread(target=_two_tiles_in_same_job)
+        thread.start()
+        assert spawned.wait(timeout=5)
+        runtime.reset_runtime_state()
+        active_script[0] = new_script
+        runtime.refresh_accelerator_pack()
+        assert not runtime._FAILED_SHAPES
+        release.set()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
+        assert 'exc' not in outcome
+        assert spawned_workers[0].process.poll() is not None
+        assert outcome['failed_after_tile1'] == {}
+        assert not runtime._FAILED_SHAPES
+        np.testing.assert_array_equal(outcome['tile2'], planes + 2)
+        assert outcome['tile2_device'] == 'TORCH_CUDA'
+        assert str(new_script) in outcome['tile2_args']
+        assert str(old_script) not in outcome['tile2_args']
+    finally:
+        runtime.reset_runtime_state()
+
+
+def test_v4_parallel_refresh_before_job_pack_fixation_launches_new_pack(
+    reusable_cuda, tmp_path, monkeypatch
+):
+    import threading
+
+    model, pack = reusable_cuda
+    orig_script = Path(pack[1][-1]).read_text(encoding='utf-8')
+    old_script = tmp_path / 'old_worker.py'
+    new_script = tmp_path / 'new_worker.py'
+    old_script.write_text(orig_script, encoding='utf-8')
+    new_script.write_text(orig_script, encoding='utf-8')
+
+    active_script = [old_script]
+
+    def _refresh_active_pack():
+        runtime._PACK = (('TORCH_CUDA',), (sys.executable, '-I', '-u', str(active_script[0])), 'test GPU')
+        return ('TORCH_CUDA',)
+
+    monkeypatch.setattr(runtime, 'refresh_accelerator_pack', _refresh_active_pack)
+    orig_admit = runtime._admit_native_pack
+    orig_worker_cls = inference_client.Worker
+    admitted = threading.Event()
+    release = threading.Event()
+    launched_args = []
+
+    def _gated_admit():
+        res = orig_admit()
+        if not admitted.is_set():
+            admitted.set()
+            assert release.wait(timeout=5)
+        return res
+
+    def _recording_worker(command, should_cancel):
+        launched_args.append(tuple(command))
+        return orig_worker_cls(command, should_cancel)
+
+    monkeypatch.setattr(runtime, '_admit_native_pack', _gated_admit)
+    monkeypatch.setattr(inference_client, 'Worker', _recording_worker)
+
+    planes = np.zeros((1, 2, 64, 64), np.float32)
+    outcome = {}
+
+    runtime.reset_runtime_state()
+    try:
+        runtime.refresh_accelerator_pack()
+        gen_before = runtime.runtime_state().generation
+
+        def _render():
+            try:
+                with resource_policy.heavy_job(), runtime.inference_job():
+                    outcome['result'] = runtime.logits(planes, model, 'TORCH_CUDA', 1)
+                    outcome['worker_args'] = tuple(runtime._WORKER.process.args)
+                    outcome['job_pack'] = runtime._JOB_PACK
+            except BaseException as exc:  # pragma: no cover - assertion checks absence
+                outcome['exc'] = exc
+
+        thread = threading.Thread(target=_render)
+        thread.start()
+        assert admitted.wait(timeout=5)
+        assert runtime._JOB_PACK is None
+        active_script[0] = new_script
+        runtime.refresh_accelerator_pack()
+        assert runtime.runtime_state().generation == gen_before
+        release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert 'exc' not in outcome
+        np.testing.assert_array_equal(outcome['result'], planes + 2)
+        assert launched_args == [(sys.executable, '-I', '-u', str(new_script))]
+        assert str(new_script) in outcome['worker_args']
+        assert str(old_script) not in outcome['worker_args']
+        assert outcome['job_pack'] == runtime._PACK
+    finally:
+        runtime.reset_runtime_state()

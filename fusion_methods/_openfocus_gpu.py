@@ -15,6 +15,8 @@ import numpy as np
 from core.frame_storage import async_upload_view
 from utils.logging_setup import get_logger
 
+_LOG = get_logger(__name__)
+
 _device_lock = Lock()
 _context_lock = Lock()
 _cache_lock = Lock()
@@ -111,7 +113,7 @@ def _release_buffers(*items):
             try:
                 release()
             except Exception:
-                pass
+                _LOG.debug('OpenCL resource release failed', exc_info=True)
 
     for entry in items:
         _walk(entry)
@@ -150,6 +152,7 @@ def _opencl_cache_dir() -> Path | None:
         path.mkdir(parents=True, exist_ok=True)
         return path
     except Exception:
+        _LOG.debug('OpenCL binary cache directory unavailable', exc_info=True)
         return None
 
 
@@ -190,7 +193,8 @@ def _build_cached_program(cl, device, context, source, *, options=None):
                 prg = cl.Program(context, [device], [blob])
                 return prg.build(options=build_opts) if build_opts else prg.build()
         except Exception:
-            pass  # Missing, unreadable, or stale cache entries are rebuilt from source.
+            # Missing, unreadable, or stale cache entries are rebuilt from source.
+            _LOG.debug('Rebuilding OpenCL program from source after cache load miss', exc_info=True)
     prg = cl.Program(context, source)
     program = prg.build(options=build_opts) if build_opts else prg.build()
     if can_binary:
@@ -206,7 +210,7 @@ def _build_cached_program(cl, device, context, source, *, options=None):
                         stream.write(blob)
                     tmp_path.replace(cache_path)
         except Exception:
-            pass
+            _LOG.debug('OpenCL binary cache write skipped', exc_info=True)
         finally:
             if tmp_path is not None:
                 try:
@@ -291,6 +295,7 @@ def _get_transfer_queue(cl, device, context):
         try:
             tq = cl.CommandQueue(context, device=device)
         except Exception:
+            _LOG.debug('Dedicated OpenCL transfer queue unavailable', exc_info=True)
             return None
         _TRANSFER_QUEUE_CACHE = (key, tq)
         return tq
@@ -357,7 +362,7 @@ class _PinnedUploader:
                 try:
                     ev.wait()
                 except Exception:
-                    pass
+                    _LOG.debug('OpenCL DMA event wait failed during cleanup', exc_info=True)
             self._dma_events[slot] = None
 
 
@@ -609,6 +614,7 @@ def _is_weak_integrated_gpu(device) -> bool:
         unified = bool(getattr(device, 'host_unified_memory', False))
         cus = int(getattr(device, 'max_compute_units', 0) or 0)
     except Exception:
+        _LOG.debug('Could not read OpenCL device compute units', exc_info=True)
         return False
     if not unified or cus <= 0 or cus > 8 or (os.cpu_count() or 0) < 8:
         return False
@@ -649,7 +655,7 @@ def _device(cl):
                 if _free_vram(device) is not None:
                     return device
             except Exception:
-                pass
+                _LOG.debug('OpenCL device VRAM probe skipped', exc_info=True)
     return ranked[0][1]
 
 
@@ -669,6 +675,7 @@ def probe_device_name():
         device = _device(cl)
         return opencl_device_name(device) if device is not None else ''
     except Exception:
+        _LOG.debug('OpenCL GPU name query unavailable', exc_info=True)
         return ''
 
 
@@ -702,7 +709,7 @@ def _shutdown_nvml_locked():
         try:
             shutdown()
         except Exception:
-            pass
+            _LOG.debug('NVML shutdown failed', exc_info=True)
 
 
 def _shutdown_nvml():
@@ -760,6 +767,7 @@ def _load_nvml_state_locked():
         if init() != 0:
             return None
     except Exception:
+        _LOG.debug('NVML initialization failed', exc_info=True)
         return None
     if not _nvml_atexit_registered:
         atexit.register(_shutdown_nvml)
@@ -813,6 +821,7 @@ def _fp32_build_options(cl, device):
         rounded = cl.device_fp_config.CORRECTLY_ROUNDED_DIVIDE_SQRT
         single_fp = device.single_fp_config
     except Exception:
+        _LOG.debug('OpenCL FP config query failed', exc_info=True)
         return []
     if (isinstance(rounded, int) and not isinstance(rounded, bool) and rounded > 0
             and isinstance(single_fp, int) and not isinstance(single_fp, bool)
@@ -842,6 +851,7 @@ def _dxgi_free_vram(device):
     try:
         adapters = resource_policy._dxgi_adapter_budgets(vid)
     except Exception:
+        _LOG.debug('DXGI adapter VRAM budget query failed', exc_info=True)
         return None
 
     identity = _opencl_dxgi_identity(device)
@@ -929,6 +939,7 @@ def _opencl_pci_address(device):
     try:
         extensions = device.extensions.split()
     except Exception:
+        _LOG.debug('OpenCL device extensions unavailable', exc_info=True)
         return None
     khr = 'cl_khr_pci_bus_info' in extensions
     amd = 'cl_amd_device_attribute_query' in extensions
@@ -1042,7 +1053,7 @@ def _free_vram(device):
                 if 0 < free_kib * 1024 <= int(device.global_mem_size):
                     return free_kib * 1024, int(device.global_mem_size)
         except Exception:
-            pass
+            _LOG.debug('OpenCL AMD free memory query unavailable', exc_info=True)
     if vid == 0x10de:
         nvml = _nvml_free_vram(device)
         if nvml is not None:
