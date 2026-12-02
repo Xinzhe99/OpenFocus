@@ -176,28 +176,69 @@ def test_frame_storage_records_scratch(registry):
         frame_storage.configure_storage_directory(None)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses /proc")
-def test_legacy_frames_removed_only_when_no_process_uses_them(registry):
-    directory, scratch = registry
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux file leases")
+@pytest.mark.parametrize("before_boot", [False, True])
+def test_legacy_frames_removed_only_when_no_process_uses_them(registry, monkeypatch, before_boot):
+    import fcntl
+
+    _, scratch = registry
     stale = make(scratch / "openfocus-frame-old.bin")
     mapped = make(scratch / "openfocus-frame-mapped.bin")
     other = make(scratch / "unrelated-frame.bin")
+    recent = make(scratch / "openfocus-frame-recent.bin")
+    old = time.time() - 2 * scratch_registry._UNUSED_FRAME_MIN_AGE
+    monkeypatch.setattr(scratch_registry, "_boot_time", lambda: old + (120 if before_boot else -120))
+    for path in (stale, mapped, other):
+        os.utime(path, (old, old))
+    if not hasattr(fcntl, "F_SETLEASE"):
+        pytest.skip("file leases are unavailable")
+    with stale.open("rb") as descriptor:
+        try:
+            fcntl.fcntl(descriptor, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+        except OSError as exc:
+            pytest.skip(f"scratch filesystem cannot grant a file lease: {exc}")
     process = subprocess.Popen(
         [sys.executable, "-c", textwrap.dedent(f"""
-            import mmap, sys
-            handle = open({str(mapped)!r}, "r+b")
-            view = mmap.mmap(handle.fileno(), 0); handle.close()
-            print("ready", flush=True); sys.stdin.readline()
+            import ctypes, mmap, sys
+            with open({str(mapped)!r}, "rb") as handle:
+                view = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE
+            print("ready", flush=True)
+            sys.stdin.readline()
+            assert view[:4] == b"\\0" * 4
         """)], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         assert process.stdout.readline().strip() == "ready"
-        if scratch_registry._open_by_any_process() is None:
-            pytest.skip("process mappings are not fully visible")
-        sweep()
+        assert sweep() == (1, 4096)
         assert not stale.exists()
-        assert mapped.exists() and other.exists()
+        assert mapped.exists() and other.exists() and recent.exists()
     finally:
-        process.communicate("\n", timeout=60)
+        process.communicate("\n", timeout=10)
+    assert process.returncode == 0
+    assert sweep() == (1, 4096)
+    assert not mapped.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux file leases")
+def test_legacy_frame_survives_when_its_filesystem_cannot_grant_a_lease(registry, monkeypatch):
+    import errno
+    import fcntl
+
+    _, scratch = registry
+    frame = make(scratch / "openfocus-frame-unverified.bin")
+    boot = time.time() - 3600
+    os.utime(frame, (boot - 600, boot - 600))
+    monkeypatch.setattr(scratch_registry, "_boot_time", lambda: boot)
+    native_fcntl = fcntl.fcntl
+
+    def unavailable(fd, command, argument):
+        if command == fcntl.F_SETLEASE:
+            raise OSError(errno.EINVAL, "filesystem does not support leases")
+        return native_fcntl(fd, command, argument)
+
+    monkeypatch.setattr(fcntl, "fcntl", unavailable)
+    assert sweep() == (0, 0)
+    assert frame.is_file()
 
 
 def test_legacy_previews_need_a_reboot(registry, monkeypatch):
@@ -206,15 +247,12 @@ def test_legacy_previews_need_a_reboot(registry, monkeypatch):
     monkeypatch.setattr(scratch_registry, "_boot_time", lambda: boot)
     recent = make(scratch / "openfocus-preview-recent")
     old = make(scratch / "openfocus-preview-old")
-    old_frame = make(scratch / "openfocus-frame-before-boot.bin")
     os.utime(old, (boot - 600, boot - 600))
-    os.utime(old_frame, (boot - 600, boot - 600))
-    monkeypatch.setattr(scratch_registry, "_open_by_any_process", lambda: None)
 
     sweep()
 
     assert recent.exists()   # might belong to an older build that is running
-    assert not old.exists() and not old_frame.exists()
+    assert not old.exists()
 
 
 def test_legacy_sweep_skips_paths_recorded_by_a_live_process(registry, monkeypatch):
@@ -226,9 +264,9 @@ def test_legacy_sweep_skips_paths_recorded_by_a_live_process(registry, monkeypat
         scratch_registry.register(path)
     """, wait=True)
     try:
-        # Not open anywhere and older than boot, but its owner is alive.
-        monkeypatch.setattr(scratch_registry, "_open_by_any_process", lambda: set())
-        monkeypatch.setattr(scratch_registry, "_boot_time", lambda: time.time() + 3600)
+        boot = time.time() - 3600
+        os.utime(frame, (boot - 600, boot - 600))
+        monkeypatch.setattr(scratch_registry, "_boot_time", lambda: boot)
         sweep()
         assert frame.exists()
     finally:
@@ -239,7 +277,7 @@ def test_legacy_sweep_keeps_a_frame_recorded_during_the_sweep(registry, monkeypa
     directory, scratch = registry
     frame = scratch / "openfocus-frame-new.bin"
     process = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
-        import pathlib, sys
+        import os, pathlib, sys, time
         sys.path.insert(0, {ROOT!r})
         from core import scratch_registry
         scratch_registry._directory_override = {str(directory)!r}
@@ -247,6 +285,8 @@ def test_legacy_sweep_keeps_a_frame_recorded_during_the_sweep(registry, monkeypa
         print("ready", flush=True)
         sys.stdin.readline()
         path = pathlib.Path({str(frame)!r}); path.write_bytes(b"x")
+        old = time.time() - 7200
+        os.utime(path, (old, old))
         scratch_registry.register(path)
         print("created", flush=True)
         sys.stdin.readline()
@@ -265,9 +305,7 @@ def test_legacy_sweep_keeps_a_frame_recorded_during_the_sweep(registry, monkeypa
             return result
 
         monkeypatch.setattr(scratch_registry, "_sweep_stale_registries", owner_creates_a_frame)
-        # The process scan lands after the frame's descriptor is closed and
-        # before it is mapped, so the frame looks open nowhere.
-        monkeypatch.setattr(scratch_registry, "_open_by_any_process", lambda: set())
+        monkeypatch.setattr(scratch_registry, "_boot_time", lambda: time.time() - 3600)
         sweep()
         assert frame.exists()
     finally:
