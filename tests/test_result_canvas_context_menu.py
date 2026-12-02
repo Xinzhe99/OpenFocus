@@ -51,10 +51,13 @@ def test_panel_defaults_disable_right_drag_pan_only_on_result_canvas(qapp):
 def test_result_canvas_right_click_and_drag_do_not_pan_and_emit_context_menu_once(qapp):
     panel = create_result_panel()
     canvas = panel.image_label
-    canvas.resize(320, 240)
+    # The panel's layout sizes the canvas once shown. Give the window room so
+    # the canvas stays larger than the pan margin whatever fonts earlier tests set.
+    panel.widget.resize(640, 520)
     canvas.set_display_pixmap(_pixmap(320, 240))
     panel.widget.show()
     qapp.processEvents()
+    assert canvas.height() > 200
 
     emitted = []
     canvas.customContextMenuRequested.connect(lambda pt: emitted.append((pt.x(), pt.y())))
