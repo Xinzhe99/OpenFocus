@@ -2040,3 +2040,66 @@ def test_visual_worker_2d_map_smooth1_downscaled_clears_isolated_spikes():
     preview = results[0]['preview']
     assert preview.shape[:2] == (479, int(640 * 479 / 480))
     np.testing.assert_array_equal(preview, np.broadcast_to(full_color[0, 0], preview.shape))
+
+
+def test_depth_dialog_fullscreen_maximize_stretch_and_lighting_disclosure(depth_dialog, qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from locales import trans
+
+    dialog, _window = depth_dialog()
+    flags = dialog.windowFlags()
+    assert bool(flags & Qt.WindowType.WindowMaximizeButtonHint)
+    assert bool(flags & Qt.WindowType.WindowMinimizeButtonHint)
+    assert dialog.isSizeGripEnabled()
+    assert dialog.btn_fullscreen.text() == trans.t("compare_fullscreen")
+
+    dialog.resize(1120, 740)
+    qapp.processEvents()
+    init_left, init_right = dialog._splitter.sizes()
+    assert init_left > init_right
+    assert init_right <= 400
+
+    dialog.tabs.setCurrentIndex(1)
+    qapp.processEvents()
+    assert not dialog.btn_lighting_toggle.isChecked()
+    assert not dialog.lighting_group.isVisible()
+    collapsed_surface_h = dialog.surface.height()
+    assert dialog.detail_value.width() >= (
+        dialog.detail_value.fontMetrics().horizontalAdvance("1.00x")
+    )
+
+    dialog.btn_lighting_toggle.click()
+    qapp.processEvents()
+    assert dialog.btn_lighting_toggle.isChecked()
+    assert dialog.lighting_group.isVisible()
+    expanded_surface_h = dialog.surface.height()
+    assert collapsed_surface_h > expanded_surface_h
+
+    dialog.btn_lighting_toggle.click()
+    qapp.processEvents()
+    assert not dialog.lighting_group.isVisible()
+
+    dialog.resize(1920, 1080)
+    qapp.processEvents()
+    wide_left, wide_right = dialog._splitter.sizes()
+    assert wide_left > init_left + 400
+    assert wide_right <= 420
+
+    dialog.btn_fullscreen.click()
+    qapp.processEvents()
+    assert dialog.isFullScreen()
+    assert dialog.btn_fullscreen.text() == trans.t("compare_exit_fullscreen")
+
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    qapp.processEvents()
+    assert not dialog.isFullScreen()
+    assert dialog.isVisible()
+    assert dialog.btn_fullscreen.text() == trans.t("compare_fullscreen")
+
+    QTest.keyClick(dialog, Qt.Key.Key_F11)
+    qapp.processEvents()
+    assert dialog.isFullScreen()
+    QTest.keyClick(dialog, Qt.Key.Key_F11)
+    qapp.processEvents()
+    assert not dialog.isFullScreen()

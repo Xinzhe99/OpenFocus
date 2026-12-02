@@ -867,6 +867,8 @@ class LabelManager:
         else:
             self._dialog_add_label()
         (self.format_edit if self._editing_id else add_button).setFocus()
+        workspace.setStretchFactor(0, 0)
+        workspace.setStretchFactor(1, 1)
         workspace.fit_dialog(1080, 720)
 
         dialog.exec()

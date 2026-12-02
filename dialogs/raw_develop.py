@@ -200,6 +200,8 @@ class RawDevelopDialog(QDialog):
         self.setObjectName("rawDevelopDialog")
         self.setProperty("controlId", "raw_develop_dialog")
         self.setWindowTitle(trans.t("raw_develop_title"))
+        from widgets.workspace import enable_workspace_window
+        enable_workspace_window(self)
         self.setMinimumSize(920, 620)
         self.resize(1120, 740)
 

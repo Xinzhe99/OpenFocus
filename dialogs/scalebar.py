@@ -388,6 +388,8 @@ class ScaleBarDialog(QDialog):
             self.mode_combo.setCurrentIndex(
                 self.mode_combo.findData(CALIBRATION_MANUAL))
         self._refresh_preview()
+        workspace.setStretchFactor(0, 0)
+        workspace.setStretchFactor(1, 1)
         workspace.fit_dialog(920, 660)
 
     # ------------------------------------------------------------------

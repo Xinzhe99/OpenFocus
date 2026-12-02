@@ -25,7 +25,7 @@ import numpy as np
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPainter
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from core.stereo_3d_export import (
     LightingSettings,
@@ -44,6 +44,7 @@ class DepthSurface(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(420, 320)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
         self._height = None          # (h, w) float32 in [0, 1]
         self._texture = None         # (h, w, 3) uint8 or None
@@ -217,6 +218,14 @@ class DepthSurface(QWidget):
             self._refine_timer.start()
             self.update()
         event.accept()
+
+    def resizeEvent(self, event):  # noqa: N802 (Qt casing)
+        super().resizeEvent(event)
+        self._cache = None
+        if self._height is not None and self.isVisible():
+            self._interactive = True
+            self._refine_timer.start()
+        self.update()
 
     # ------------------------------------------------------------ painting
     def paintEvent(self, event):  # noqa: N802 (Qt casing)
