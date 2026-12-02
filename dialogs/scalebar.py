@@ -170,7 +170,6 @@ class ScaleBarDialog(QDialog):
         self.font_combo = QFontComboBox()
         self.font_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.font_combo.setMinimumContentsLength(14)
-        self.font_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         family = getattr(window, "scale_bar_font_family", "") or ""
         self.font_combo.setCurrentFont(QFont(family or self.font().family()))
         text_form.addRow(trans.t("scalebar_font"), self.font_combo)
@@ -211,7 +210,6 @@ class ScaleBarDialog(QDialog):
         self.output_combo = QComboBox()
         self.output_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.output_combo.setMinimumContentsLength(14)
-        self.output_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         manager = getattr(window, "output_manager", None)
         outputs = getattr(window, "output_list", None)
         if manager is not None and outputs is not None:

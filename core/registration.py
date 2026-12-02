@@ -857,11 +857,15 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             return
         with _warp_threads_lock:
             previous = cv2.getNumThreads()
-            cv2.setNumThreads(1)
+            # GCD runs serially for both zero and one, but only zero is
+            # reported as one thread. Bounded plugins such as TBB report
+            # their default capacity for zero, so keep their explicit cap.
+            serial = 1 if _active_backend_bounds_threads() else 0
+            cv2.setNumThreads(serial)
             try:
                 yield
             finally:
-                cv2.setNumThreads(previous)
+                cv2.setNumThreads(serial if previous == 1 else previous)
 
     # Matching retains its last accepted reference, including failed frames.
     with _clamped_opencv_threads(), _bounded_registration_map(
