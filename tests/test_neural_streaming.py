@@ -68,7 +68,8 @@ def test_lazy_tiles_match_eager_packed_exposure(mixed_depth, gains):
         image = resolve_frame(source)
         assert image.dtype == source.dtype == expected.dtype
         assert image.flags.c_contiguous
-        assert not np.shares_memory(image, frame)
+        # 8-bit and float tiles at unit gain are borrowed views; packed crops are copies.
+        assert np.shares_memory(image, frame) == isinstance(source, np.ndarray)
         np.testing.assert_array_equal(image, expected)
     np.testing.assert_array_equal(neural_common.stage_planes(sources, 1),
                                   neural_common.stage_planes(eager, 1))

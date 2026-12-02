@@ -269,12 +269,16 @@ def test_stage_planes_and_stage_gray_fast_paths_and_lazy_release(shape):
         refs.append(weakref.ref(crop))
         return crop
 
+    # Unit-gain 8-bit tiles are borrowed views, so give each frame an exposure
+    # gain to keep every source a packed crop.
+    gains = (0.9, 1.1)
     with patch.object(neural_common, "copy_tile_colors", tracked):
-        sources = neural_common.tile_sources(pure_u8, (0, 0, w, h))
+        sources = neural_common.tile_sources(pure_u8, (0, 0, w, h), exposure_gains=gains)
         staged = neural_common.stage_planes(sources, 64, threads=4)
     assert len(refs) == len(sources)
     assert refs[-1]() is None
-    np.testing.assert_array_equal(staged, neural_common.stage_planes(pure_u8, 64, threads=1))
+    eager = [orig_resolve(frame, False, gain) for frame, gain in zip(pure_u8, gains)]
+    np.testing.assert_array_equal(staged, neural_common.stage_planes(eager, 64, threads=1))
 
 
 def test_stackmff_staging_rejects_mismatched_source_geometry():
