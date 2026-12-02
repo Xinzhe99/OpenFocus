@@ -32,6 +32,7 @@ from utils.memory import InsufficientMemoryError
 from utils.settings_store import (get_last_dialog_dir, image_save_dir, image_save_filter,
                                   remember_image_save, set_last_dialog_dir)
 from utils.path_identity import same_path
+from utils.platform_utils import configure_native_worker_stack
 
 
 def _check_cancel(cancel):
@@ -191,6 +192,7 @@ class _Worker(QThread):
 
     def __init__(self, operation, parent=None):
         super().__init__(parent)
+        configure_native_worker_stack(self)
         self.operation = operation
         self._stop = threading.Event()
 

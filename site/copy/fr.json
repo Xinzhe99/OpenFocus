@@ -1,7 +1,7 @@
 {
   "skip": "Aller au contenu",
   "title": "OpenFocus — le focus stacking, pixel par pixel",
-  "desc": "OpenFocus aligne une série de vues et les fusionne en une seule image nette partout, en sélectionnant pour chaque pixel la vue source la plus nette. Dix algorithmes de fusion, dont le modèle neuronal StackMFF V3, traitement 16 bits de bout en bout, cartes de profondeur, retouche et ligne de commande sans interface graphique.",
+  "desc": "OpenFocus aligne une série de vues et les fusionne en une seule image nette partout. 11 algorithmes de fusion, dont le modèle neuronal expérimental StackMFF V4, traitement 16 bits de bout en bout avec OME-TIFF et gestion ICC, cartes de profondeur, retouche reprenable et CLI sans interface graphique.",
   "nav": {
     "features": "Fonctionnalités",
     "workflow": "Étapes",
@@ -19,7 +19,7 @@
     "title": "À chaque pixel,<br>sa vue la plus nette.",
     "lede": "Dans une série de vues prises à différentes mises au point, chacune n’est nette que sur une partie du sujet. OpenFocus les aligne, repère la vue la plus nette pour chaque pixel et fusionne le tout en une seule image, pour la macrophotographie, la microscopie et le contrôle industriel.",
     "chips": [
-      "10 méthodes de fusion",
+      "11 méthodes de fusion",
       "5 modes d’alignement",
       "16 bits de bout en bout",
       "Interface en 12 langues",
@@ -36,11 +36,11 @@
   "why": {
     "eyebrow": "Pourquoi OpenFocus",
     "title": "Le focus stacking, sans tâtonner.",
-    "sub": "Dix algorithmes de fusion, un recalage adapté à votre montage et un espace de travail pour examiner le résultat à tous les niveaux de zoom.",
+    "sub": "11 algorithmes de fusion, un recalage adapté à votre montage et un espace de travail pour examiner le résultat à tous les niveaux de zoom.",
     "features": [
       {
         "title": "Fusion par IA et méthodes classiques",
-        "body": "StackMFF V3 est le modèle de fusion par IA le plus avancé d’OpenFocus à ce jour. Il estime la meilleure vue source pour chaque pixel. V2 et V1 complètent la sélection aux côtés de Guided Filter, DCT, DTCWT, GFG-FGF et OpenFocus A/B/C."
+        "body": "Sept méthodes classiques stables (OpenFocus A/B/C, Filtre guidé, GFG-FGF, DCT, DTCWT), fusion neuronale en flux expérimentale et estimation de profondeur avec StackMFF V4, plus les modèles hérités StackMFF V1–V3."
       },
       {
         "title": "Un alignement adapté à votre montage",
@@ -48,7 +48,7 @@
       },
       {
         "title": "16 bits de bout en bout",
-        "body": "Chargez, fusionnez et exportez vos images sans conversion en 8 bits. La valeur en µm/px peut être lue dans les métadonnées TIFF et les piles Z au format TIFF multipage restent intactes."
+        "body": "Chargez, fusionnez et exportez sans conversion en 8 bits. Inclut les piles Z OME-TIFF de microscopie, l’assemblage calibré de balayages microscopiques, les métadonnées µm/px, la gestion ICC d’écran et la fusion 16 bits à profils mixtes."
       },
       {
         "title": "Comparez avant de choisir",
@@ -56,11 +56,11 @@
       },
       {
         "title": "Retouche à partir des images sources",
-        "body": "Peignez pour récupérer les détails dans la vue qui les contient, avec un zoom et un déplacement synchronisés, un pinceau doux, un pinceau de restauration et l’annulation d’un trait entier."
+        "body": "Peignez les détails depuis la vue source nette : zoom et déplacement synchronisés, pinceaux doux et de restauration, annulation par trait, arrière-plan automatique, masques d’exclusion par image et projets de retouche reprenables."
       },
       {
         "title": "Sans interface graphique au besoin",
-        "body": "Utilisez la même chaîne de traitement avec <code>openfocus</code>, le mode par lots, <code>--dry-run</code>, <code>--resume</code> et une sortie JSON pour vos scripts."
+        "body": "Utilisez la même chaîne de traitement avec <code>openfocus</code> : lots de dossiers et vidéos, recettes réutilisables, intégration darktable, <code>--dry-run</code>, <code>--resume</code> et sortie JSON."
       }
     ]
   },
@@ -79,7 +79,7 @@
       },
       {
         "b": "Carte de profondeur et 3D",
-        "t": "Sept méthodes calculent la profondeur. Cartes de couleurs, étalonnage manuel de l’axe Z en unités physiques et export au format OBJ texturé."
+        "t": "Huit méthodes calculent la profondeur. Cartes de couleurs, étalonnage Z physique, profils linéaires calibrés (CSV), export TIFF float 32 bits et export OBJ texturé."
       },
       {
         "b": "Barres d’échelle et libellés",
@@ -99,11 +99,11 @@
       },
       {
         "b": "Restaurer et annuler",
-        "t": "Pinceau doux, pinceau de restauration, annulation d’un trait entier et protection des pixels exclus de l’export."
+        "t": "Pinceau doux, pinceau de restauration, annulation d’un trait entier, masques d’exclusion par image, projets de retouche reprenables et protection des pixels exclus de l’export."
       },
       {
         "b": "Profondeur et surface",
-        "t": "Sept méthodes calculent la profondeur. Cartes de couleurs scientifiques et export de la surface au format OBJ texturé."
+        "t": "Huit méthodes calculent la profondeur. Cartes de couleurs scientifiques, profils linéaires calibrés, export TIFF float 32 bits et export de la surface en OBJ texturé."
       }
     ],
     "img_alt": "Espace de retouche affichant une vue source à côté du résultat fusionné."
@@ -118,7 +118,7 @@
   "cli": {
     "eyebrow": "Sans interface graphique",
     "title": "La même chaîne de traitement en ligne de commande.",
-    "sub": "Le paquet PyPI est distribué séparément et contient uniquement la version en ligne de commande, utilisable sans interface graphique. Installez-le sur Windows, macOS ou Linux. Le modèle, ses poids et la prise en charge du décodage HEIC et RAW sont réunis dans un seul paquet wheel.",
+    "sub": "Le paquet PyPI est distribué séparément et contient uniquement la version en ligne de commande, utilisable sans interface graphique. Installez-le sur Windows, macOS ou Linux. Les modèles neuronaux, leurs poids et la prise en charge du décodage HEIC et RAW sont réunis dans un seul paquet wheel.",
     "copy": "Copier",
     "copied": "Copié",
     "note": "Vous avez accès à <code>--dry-run</code>, <code>--resume</code>, <code>--json</code> et à tous les paramètres de fusion et de recalage.",

@@ -546,17 +546,14 @@ def test_gfg_depth_streams_decisions_without_retaining_activity_stack(monkeypatc
     from core import depth_map
     from fusion_methods import gfg_fgf
     shape = (8, 9)
-    activities = [np.ones(shape, np.float32), np.ones(shape, np.float32),
-                  np.full(shape, 2, np.float32)]
-    pending = iter(activities)
-    monkeypatch.setattr(gfg_fgf, 'gfg_focus_map', lambda *args: next(pending))
+    monkeypatch.setattr(gfg_fgf, 'gfg_focus_map', lambda guide, *_: guide + np.float32(1))
     original_empty = np.empty
     def bounded_empty(shape_arg, *args, **kwargs):
         assert tuple(np.atleast_1d(shape_arg)) != (3,) + shape
         return original_empty(shape_arg, *args, **kwargs)
     monkeypatch.setattr(np, 'empty', bounded_empty)
-    frames = [np.zeros(shape + (3,), np.uint8)] * 3
-    result = depth_map._measure_gfgfgf(frames, None, None)
+    frames = [np.full(shape + (3,), value, np.uint8) for value in (0, 0, 255)]
+    result = depth_map._measure_gfgfgf(frames, None, None, thread_count=2)
     assert isinstance(result, np.memmap)
     np.testing.assert_array_equal(result, np.full(shape, 2, np.int32))
 

@@ -56,8 +56,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.algorithms import get_fusion, resolve_fusion_parameters
+from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
 from locales import trans
+from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.styles import CURRENT_THEME, build_stylesheet
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
@@ -84,6 +85,35 @@ _METHOD_SHORT_NAMES: dict[str, str] = {
     "openfocus_b": "OpenFocus - B",
     "openfocus_c": "OpenFocus - C",
 }
+_BUILTIN_METHOD_META: dict[str, tuple[str, str]] = {
+    mid: (label_key, short) for mid, label_key, short in LIVE_PREVIEW_METHODS
+}
+
+
+def _registered_live_preview_entries() -> list[tuple[str, Optional[str], str]]:
+    entries: list[tuple[str, Optional[str], str]] = []
+    for mid in live_preview_fusion_ids():
+        meta = _BUILTIN_METHOD_META.get(mid)
+        if meta is not None:
+            entries.append((mid, meta[0], meta[1]))
+        else:
+            spec = get_fusion(mid)
+            entries.append((mid, None, spec.display_name))
+    return entries
+
+
+def _uses_fast_sliders(method: str, spec) -> bool:
+    from core.live_preview import _resolve_fast_live_preview_engine
+    if _resolve_fast_live_preview_engine(method) is None:
+        return False
+    for p in spec.parameters:
+        if p.key not in ("radius", "smoothing", "feather"):
+            return False
+        if p.choices or p.minimum is None or p.maximum is None:
+            return False
+        if isinstance(p.default, bool) or not isinstance(p.default, (int, float)):
+            return False
+    return True
 
 # A closed dialog may still have a worker returning from a native decode.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
@@ -1290,11 +1320,9 @@ def _session_render(session, *, method: str, params: dict, substack_range, draft
         from core.live_preview import LivePreviewRequest
         req = LivePreviewRequest(
             method=method,
-            radius=int(params.get("radius", 8)),
-            smoothing=float(params.get("smoothing", 4.0)),
-            feather=int(params.get("feather", 3)),
             substack_range=substack_range,
             draft=bool(draft),
+            parameters=dict(params),
         )
         try:
             return render_fn(req, cancel_check=should_cancel)
@@ -1307,20 +1335,28 @@ def _session_render(session, *, method: str, params: dict, substack_range, draft
         try:
             return render_fn(
                 method=method,
-                radius=int(params.get("radius", 8)),
-                smoothing=float(params.get("smoothing", 4.0)),
-                feather=int(params.get("feather", 3)),
+                parameters=dict(params),
                 substack_range=substack_range,
                 draft=bool(draft),
             )
         except TypeError:
-            return render_fn(
-                method=method,
-                radius=int(params.get("radius", 8)),
-                smoothing=float(params.get("smoothing", 4.0)),
-                feather=int(params.get("feather", 3)),
-                substack_range=substack_range,
-            )
+            try:
+                return render_fn(
+                    method=method,
+                    radius=int(params.get("radius", 8)),
+                    smoothing=float(params.get("smoothing", 4.0)),
+                    feather=int(params.get("feather", 3)),
+                    substack_range=substack_range,
+                    draft=bool(draft),
+                )
+            except TypeError:
+                return render_fn(
+                    method=method,
+                    radius=int(params.get("radius", 8)),
+                    smoothing=float(params.get("smoothing", 4.0)),
+                    feather=int(params.get("feather", 3)),
+                    substack_range=substack_range,
+                )
 
 
 def _unpack_render_result(
@@ -1382,10 +1418,16 @@ class LivePreviewDialog(QDialog):
         self._theme = theme or getattr(window_main, "ui_theme", None) or CURRENT_THEME
         self._custom_session_factory = session_factory
 
-        # Active method (strictly OpenFocus A/B/C; default to B).
-        self._method = initial_method if initial_method in _METHOD_SHORT_NAMES else "openfocus_b"
+        self._method_entries = _registered_live_preview_entries()
+        self._method_short_names = {mid: short for mid, _lk, short in self._method_entries}
+        default_method = (
+            FUSION_DEFAULT
+            if FUSION_DEFAULT in self._method_short_names
+            else self._method_entries[0][0]
+        )
+        self._method = initial_method if initial_method in self._method_short_names else default_method
         self._method_params: dict[str, dict[str, Any]] = {}
-        for mid in ("openfocus_a", "openfocus_b", "openfocus_c"):
+        for mid in self._method_short_names:
             supplied = (method_params or {}).get(mid) if method_params else None
             self._method_params[mid] = resolve_fusion_parameters(mid, supplied)
 
@@ -1611,8 +1653,9 @@ class LivePreviewDialog(QDialog):
         )
         self.method_group = QButtonGroup(self)
         self.method_radios: dict[str, QRadioButton] = {}
-        for mid, label_key, _short in LIVE_PREVIEW_METHODS:
-            rb = QRadioButton(trans.t(label_key), method_card)
+        for mid, label_key, short in self._method_entries:
+            label = trans.t(label_key) if label_key else short
+            rb = QRadioButton(label, method_card)
             rb.setProperty("controlId", f"live_preview_method_{mid}")
             rb.setProperty("method_id", mid)
             self.method_group.addButton(rb)
@@ -1663,6 +1706,11 @@ class LivePreviewDialog(QDialog):
         self.row_feather.slider.sliderPressed.connect(self._on_slider_drag_started)
         self.row_feather.slider.sliderReleased.connect(self._on_slider_drag_finished)
         params_lay.addWidget(self.row_feather)
+
+        self.generic_params_panel = AlgorithmParameterPanel(params_card)
+        self.generic_params_panel.setVisible(False)
+        self.generic_params_panel.valuesChanged.connect(self._on_generic_params_changed)
+        params_lay.addWidget(self.generic_params_panel)
 
         side_lay.addWidget(params_card)
 
@@ -1886,12 +1934,16 @@ class LivePreviewDialog(QDialog):
         self.btn_split_compare.setToolTip(trans.t("live_preview_split_compare_hint"))
         self.canvas.setToolTip(trans.t("live_preview_fit_hint"))
         self.lbl_method_title.setText(trans.t("live_preview_section_method"))
-        for mid, label_key, _short in LIVE_PREVIEW_METHODS:
-            self.method_radios[mid].setText(trans.t(label_key))
+        for mid, label_key, short in self._method_entries:
+            self.method_radios[mid].setText(trans.t(label_key) if label_key else short)
         self.lbl_params_title.setText(trans.t("live_preview_section_params"))
         self.row_radius.set_label(trans.t("label_of_radius"))
         self.row_smoothing.set_label(trans.t("label_of_smoothing"))
         self.row_feather.set_label(trans.t("label_of_feather"))
+        if self.generic_params_panel.isVisible():
+            self.generic_params_panel.set_parameters(
+                get_fusion(self._method).parameters, self._method_params[self._method]
+            )
         self.lbl_stack_title.setText(trans.t("live_preview_section_stack"))
         self.btn_view_fused.setText(trans.t("live_preview_view_fused"))
         self.chk_show_aligned.setText(trans.t("live_preview_show_aligned"))
@@ -1933,6 +1985,19 @@ class LivePreviewDialog(QDialog):
         params = self._method_params[self._method]
         spec = get_fusion(self._method)
         spec_by_key = {p.key: p for p in spec.parameters}
+
+        if not _uses_fast_sliders(self._method, spec):
+            self.row_radius.setVisible(False)
+            self.row_smoothing.setVisible(False)
+            self.row_feather.setVisible(False)
+            if spec.parameters:
+                self.generic_params_panel.set_parameters(spec.parameters, params)
+                self.generic_params_panel.setVisible(True)
+            else:
+                self.generic_params_panel.setVisible(False)
+            return
+
+        self.generic_params_panel.setVisible(False)
 
         # Radius: applies to OpenFocus A and B; hidden on C.
         has_radius = "radius" in spec_by_key
@@ -1988,7 +2053,7 @@ class LivePreviewDialog(QDialog):
         self.histogram_widget.set_current_slice(idx if showing_source else -1)
 
     def _update_perf_badge(self) -> None:
-        short = _METHOD_SHORT_NAMES.get(self._method, self._method)
+        short = self._method_short_names.get(self._method, self._method)
         w, h = self._proxy_logical_size if self._proxy_logical_size[0] > 0 else self._last_resolution
         if w > 0 and h > 0:
             draft_suffix = f" · {trans.t('live_preview_draft_tag')}" if self._last_is_draft else ""
@@ -2104,9 +2169,12 @@ class LivePreviewDialog(QDialog):
         self._last_is_draft = bool(is_draft)
         if not is_draft and width > 0 and height > 0:
             self._proxy_logical_size = (int(width), int(height))
-        if histogram is not None:
+        if histogram is not None and np.asarray(histogram).size > 0:
             self._last_histogram = np.asarray(histogram, dtype=np.float32)
             self.histogram_widget.set_histogram(self._last_histogram)
+        else:
+            self._last_histogram = None
+            self.histogram_widget.set_histogram(None)
         self._update_perf_badge()
         if self._view_mode == "fused" and not self._peeking_source:
             self.canvas.set_overlay_badge("")
@@ -2135,7 +2203,7 @@ class LivePreviewDialog(QDialog):
             self.btn_zoom_fit.setText(f"{int(round(zoom * 100))}%")
 
     def _select_method(self, method_id: str) -> None:
-        if not method_id or method_id == self._method or method_id not in _METHOD_SHORT_NAMES:
+        if not method_id or method_id == self._method or method_id not in self._method_short_names:
             return
         self._method = str(method_id)
         self._sync_controls_to_state()
@@ -2165,6 +2233,16 @@ class LivePreviewDialog(QDialog):
         else:
             self._refine_timer.stop()
             self._submit_render(draft=False)
+
+    def _on_generic_params_changed(self, values: dict[str, Any]) -> None:
+        if self._method_params.get(self._method) == values:
+            return
+        self._method_params[self._method] = dict(values)
+        if self._view_mode != "fused":
+            self._view_mode = "fused"
+            self._update_stack_browser_ui()
+        self._refine_timer.stop()
+        self._submit_render(draft=False)
 
     def _unaligned_source_frame(self, index: int) -> Optional[np.ndarray]:
         """Request one unaligned proxy without blocking source browsing."""

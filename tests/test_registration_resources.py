@@ -386,7 +386,7 @@ def test_deferred_ecc_keeps_solvers_parallel_with_one_decode_slot(tmp_path, monk
         monkeypatch.setattr(registration, '_load_ecc_native', lambda: solve_native)
     else:
         monkeypatch.setattr(cv2, 'findTransformECC', estimate)
-    engine = registration.ImageRegistration('ecc', defer_warps=True, downscale_width=200,
+    engine = registration.ImageRegistration('ecc', defer_warps=True, downscale_width=1024,
         parameters={'failure_policy': 'continue' if outcome == 'fallback' else 'fail'})
     destination = tmp_path / 'aligned'
 

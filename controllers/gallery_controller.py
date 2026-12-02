@@ -437,13 +437,9 @@ class GalleryController(QObject):
         return self._last_downloaded_path
 
     def attach_ui(self) -> None:
-        """Bind result canvas context menu and unread indicators without altering workspace canvas."""
+        """Mark UI attached and refresh unread indicators."""
         if not self._ui_attached:
             self._ui_attached = True
-            lbl_result = getattr(self.window, "lbl_result_img", None)
-            if is_qobject_alive(lbl_result):
-                lbl_result.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-                lbl_result.customContextMenuRequested.connect(self.show_result_context_menu)
 
         self.update_unread_indicators()
 
@@ -693,6 +689,24 @@ class GalleryController(QObject):
 
     # ------------------------------------------------------- context menu hook
 
+    def _add_upload_to_gallery_action(self, menu: QMenu) -> None:
+        upload_action = QAction(trans.t("menu_upload_to_gallery"), menu)
+        upload_action.setObjectName("action_upload_to_gallery")
+        upload_action.setProperty("controlId", "action_upload_to_gallery")
+        enabled = self.state_store.gallery_enabled
+        has_result = getattr(self.window, "fusion_result", None) is not None
+        upload_action.setEnabled(enabled and has_result)
+        upload_action.triggered.connect(self.open_publish_with_current_result)
+        menu.addAction(upload_action)
+
+    def append_result_context_menu_actions(self, menu: QMenu) -> None:
+        """Append Gallery actions to the result canvas context menu when active."""
+        if self._closed or not self.is_community_enabled() or not self.state_store.gallery_enabled:
+            return
+        if menu.actions():
+            menu.addSeparator()
+        self._add_upload_to_gallery_action(menu)
+
     def build_result_context_menu(self, parent: Optional[Any] = None) -> QMenu:
         """Build the right-click context menu for ``lbl_result_img``."""
         menu = QMenu(parent or self.window)
@@ -702,16 +716,7 @@ class GalleryController(QObject):
         if not self.is_community_enabled():
             return menu
 
-        enabled = self.state_store.gallery_enabled
-
-        upload_action = QAction(trans.t("menu_upload_to_gallery"), menu)
-        upload_action.setObjectName("action_upload_to_gallery")
-        upload_action.setProperty("controlId", "action_upload_to_gallery")
-        has_result = getattr(self.window, "fusion_result", None) is not None
-        upload_action.setEnabled(enabled and has_result)
-        upload_action.triggered.connect(self.open_publish_with_current_result)
-        menu.addAction(upload_action)
-
+        self._add_upload_to_gallery_action(menu)
         return menu
 
     def show_result_context_menu(self, pos: QPoint) -> Optional[QMenu]:
@@ -1939,9 +1944,6 @@ class GalleryController(QObject):
 
         if self._ui_attached:
             self._ui_attached = False
-            lbl_result = getattr(self.window, "lbl_result_img", None)
-            if is_qobject_alive(lbl_result):
-                safe_disconnect(lbl_result.customContextMenuRequested, self.show_result_context_menu)
 
         self._disconnect_showcase_signals(self._showcase)
         self._comments_cache.clear()

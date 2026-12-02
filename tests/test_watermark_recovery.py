@@ -95,6 +95,7 @@ def _window(tmp_path, records=()):
         "watermark": wm.capture_state(window), "labels": None, "scalebar": None,
     }
     window.push_watermark_undo = MethodType(OpenFocus.push_watermark_undo, window)
+    window._undo_counterpart = MethodType(OpenFocus._undo_counterpart, window)
     window._restore_stack_state = MethodType(OpenFocus._restore_stack_state, window)
     window._restore_watermark_state = MethodType(
         OpenFocus._restore_watermark_state, window)

@@ -35,9 +35,10 @@ from PyQt6.QtWidgets import (
     QTreeWidgetItem,
 )
 from ui.styles import PRIMARY_BLUE, _ARROW_DOWN_DARK
-from core.algorithms import (alignment_steps, fusion_algorithms, get_fusion,
+from core.algorithms import (alignment_steps, default_base_frame, fusion_algorithms, get_fusion,
     registration_parameter_specs, registration_algorithms, resolve_fusion_parameters,
     desktop_registration_parameters)
+from core.video_import import SUPPORTED_VIDEO_FORMATS, is_video_file
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.algorithm_combo import apply_method_availability, selected_item_enabled
 from ui.context_help import register_help_target
@@ -45,6 +46,10 @@ from locales import trans
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH
 from widgets.stepper import StepperSpinBox
 from widgets.workspace import WorkspaceSplitter
+
+
+def _is_batch_source(path: str) -> bool:
+    return bool(path) and (os.path.isdir(path) or (os.path.isfile(path) and is_video_file(path)))
 
 
 BATCH_PICK_DIR_KEY = "batch/last_pick_dir"
@@ -226,6 +231,10 @@ class BatchProcessingDialog(QDialog):
         add_folder_btn.clicked.connect(self.add_folders)
         self.btn_add_folder = add_folder_btn
         add_row.addWidget(add_folder_btn)
+        add_videos_btn = QPushButton(trans.t('batch_btn_add_videos'))
+        add_videos_btn.clicked.connect(self.add_videos)
+        self.btn_add_videos = add_videos_btn
+        add_row.addWidget(add_videos_btn)
         folder_layout.addLayout(add_row)
         
         # 文件夹列表。空列表时显示一行提示——否则中间是一大片没有信息
@@ -714,7 +723,7 @@ class BatchProcessingDialog(QDialog):
 
         for _control in ("rb_multiple_folders", "rb_single_folder", "rb_ome_tiff",
                          "split_method_combo", "btn_add_ome", "btn_remove_ome", "ome_list",
-                         "btn_add_folder", "btn_add_single_folder",
+                         "btn_add_folder", "btn_add_videos", "btn_add_single_folder",
                          "folder_list", "format_combo", "rb_subfolder",
                          "subfolder_name", "rb_same_folder",
                          "rb_custom_folder", "custom_folder_path",
@@ -779,11 +788,11 @@ class BatchProcessingDialog(QDialog):
 
     @staticmethod
     def _dragged_folders(event) -> list:
-        """Local directory paths in a drag, in the order they were dropped.
+        """Local directories and video files in a drag, in drop order.
 
-        Files are ignored here on purpose: the folder list is a queue of
-        stacks, and silently turning loose images into a stack would make the
-        list mean two different things.
+        Loose still image files are ignored here on purpose: the queue holds
+        stacks (folders or videos), and silently turning loose images into a
+        stack would make the list mean two different things.
         """
         mime = event.mimeData()
         if mime is None or not mime.hasUrls():
@@ -791,7 +800,7 @@ class BatchProcessingDialog(QDialog):
         folders = []
         for url in mime.urls():
             path = url.toLocalFile()
-            if path and os.path.isdir(path):
+            if _is_batch_source(path):
                 folders.append(os.path.normpath(path))
         return folders
 
@@ -847,7 +856,8 @@ class BatchProcessingDialog(QDialog):
             if not candidate:
                 continue
             expanded = os.path.expandvars(os.path.expanduser(candidate))
-            if os.path.isdir(expanded):
+            if _is_batch_source(expanded):
+                expanded = os.path.normpath(expanded)
                 if expanded not in self.folder_paths:
                     self.add_folder_to_list(expanded)
                     added += 1
@@ -857,7 +867,7 @@ class BatchProcessingDialog(QDialog):
             self.path_input.clear()
             from utils.settings_store import get_settings
             get_settings().setValue(BATCH_PICK_DIR_KEY,
-                                    os.path.dirname(self.folder_paths[-1]))
+                                    os.path.dirname(os.path.abspath(self.folder_paths[-1])))
         if rejected:
             self.path_input.setText("; ".join(rejected))
             self.path_input.setToolTip(trans.t('batch_path_invalid'))
@@ -885,6 +895,28 @@ class BatchProcessingDialog(QDialog):
                 from utils.settings_store import get_settings
                 get_settings().setValue(BATCH_PICK_DIR_KEY,
                                         os.path.dirname(selected_dirs[-1]))
+
+    def add_videos(self):
+        """Pick one or more video files to process as focus stacks."""
+        video_exts = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_VIDEO_FORMATS))
+        selected_videos, _ = FileDialog.getOpenFileNames(
+            self,
+            trans.t('batch_pick_videos_title'),
+            self._last_pick_dir(),
+            f"Video Files ({video_exts});;All Files (*)",
+        )
+        selected_videos = [
+            os.path.normpath(path) for path in selected_videos
+            if os.path.isfile(path) and is_video_file(path)
+        ]
+        if not selected_videos:
+            return
+        self.add_folders_to_list(selected_videos)
+        from utils.settings_store import get_settings
+        get_settings().setValue(
+            BATCH_PICK_DIR_KEY,
+            os.path.dirname(os.path.abspath(selected_videos[-1])),
+        )
 
 
     def _fit_picker_sidebar(self, dialog) -> None:
@@ -1267,9 +1299,10 @@ class BatchProcessingDialog(QDialog):
         super().accept()
 
     def _append_folder_row(self, folder_path: str) -> None:
-        """Show the folder immediately; its icon arrives with the worker."""
+        """Show the folder or video item immediately; its icon arrives with the worker."""
+        norm = os.path.normpath(folder_path)
         item = QListWidgetItem(
-            f"{os.path.basename(folder_path)}\n{folder_path}")
+            f"{os.path.basename(norm)}\n{folder_path}")
         self.folder_list.addItem(item)
         self.folder_thumbnails.append(None)
         self._update_folder_placeholder()
@@ -1950,8 +1983,7 @@ class BatchProcessingDialog(QDialog):
         fusion_method = self.fusion_combo.currentData() or "none"
         fusion_params = self.fusion_parameter_panel.values()
         runtime = dict(self._runtime_settings)
-        runtime['base_frame'] = ('first' if fusion_method in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-                                 else 'last') if self.chk_base_correct.isChecked() else 'none'
+        runtime['base_frame'] = default_base_frame(fusion_method, self.chk_base_correct.isChecked())
         runtime['exposure_match'] = self.chk_exposure_match.isChecked()
         runtime['sharpen_output'] = self.chk_sharpen_output.isChecked()
         runtime['sharpen_strength'] = self.sharpen_strength_spin.value()
@@ -2086,6 +2118,17 @@ class BatchProcessingDialog(QDialog):
             if not self.folder_paths:
                 QMessageBox.warning(self, trans.t("msg_no_folders_title"), trans.t("msg_no_folders_text"))
                 return
+            has_videos = any(os.path.isfile(path) and is_video_file(path) for path in self.folder_paths)
+            if has_videos:
+                if group_size:
+                    QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_video_group_error'))
+                    return
+                if self.format_combo.currentText().upper() == 'DNG':
+                    QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_video_dng_error'))
+                    return
+                if self.sensor_cleanup.path.text().strip():
+                    QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_video_defect_mask_error'))
+                    return
         elif import_mode == 'ome_tiff':
             if not self._ome_ready():
                 return
@@ -2139,7 +2182,10 @@ class BatchProcessingDialog(QDialog):
             return [getattr(self, "single_folder_folder_path", "") or ""]
         if self.get_import_mode() == 'ome_tiff':
             return list(dict.fromkeys(os.path.dirname(path) for path in self._ome_paths))
-        return list(self.folder_paths)
+        return list(dict.fromkeys(
+            os.path.dirname(os.path.abspath(path)) if os.path.isfile(path) else path
+            for path in self.folder_paths
+        ))
 
     def _validate_output_target(self, output_type: str, output_path: str):
         """Return a message when the batch cannot write its results, else None.

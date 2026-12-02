@@ -22,7 +22,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -183,6 +183,8 @@ def set_directml_adapter(index):
 
 
 def _dxgi_method(obj, index, restype, *argtypes):
+    if sys.platform != "win32":
+        raise OSError("DXGI requires Windows")
     import ctypes
 
     table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
@@ -198,6 +200,8 @@ def _dxgi_guid(value):
 
 @contextmanager
 def _dxgi_factory():
+    if sys.platform != "win32":
+        raise OSError("DXGI requires Windows")
     import ctypes
 
     factory = ctypes.c_void_p()
@@ -574,7 +578,7 @@ _ADMISSION_BYTE_FIELDS = frozenset((
 def _memory_rejection_details(required_bytes, snapshot, ceiling):
     # Diagnostics must never affect the admission decision.
     try:
-        details = {'resource_status': 'insufficient' if snapshot.ram_known else 'unknown'}
+        details: dict[str, Any] = {'resource_status': 'insufficient' if snapshot.ram_known else 'unknown'}
         values = {'required_bytes': required_bytes}
         if snapshot.available_ram > 0:
             values['available_ram_bytes'] = snapshot.available_ram
@@ -906,8 +910,8 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
     requested = str(device_kind).upper()
     kinds = candidate_devices(requested, probe_ort=live)
     native_cuda = ('TENSORRT', 'TORCH_CUDA')
-    best = None
-    requested_failure = None
+    best: Optional[tuple[int, str, int, int, int]] = None
+    requested_failure: Optional[str] = None
     for kind in kinds:
         if kind == 'CPU' and best is not None:
             break
@@ -1011,7 +1015,7 @@ _HEAVY_JOB_LOCK = threading.RLock()
 
 
 @contextmanager
-def heavy_job(should_cancel=None):
+def heavy_job(should_cancel=None, *, preempt_background: bool = True):
     """Serialize heavy job lifetimes, allowing same-thread nested stages.
 
     Waiting is cooperative. Cancellation never revokes a running owner's
@@ -1022,6 +1026,12 @@ def heavy_job(should_cancel=None):
         if should_cancel is not None and should_cancel():
             from core.registration import RegistrationCancelled
             raise RegistrationCancelled()
+
+    if preempt_background:
+        render_process = sys.modules.get('core.render_process')
+        cancel_prewarm = getattr(render_process, 'cancel_prewarm', None)
+        if callable(cancel_prewarm):
+            cancel_prewarm()
 
     waited = 0
     while True:

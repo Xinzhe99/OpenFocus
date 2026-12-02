@@ -30,6 +30,7 @@ from controllers.render_manager import _base_frame
 from core.algorithms import (
     FUSION_DEFAULT,
     fusion_algorithms,
+    get_fusion,
     registration_algorithms,
 )
 from core.capture_review import CaptureReport, compile_step_pattern
@@ -444,6 +445,11 @@ class WatchFolderDialog(QDialog):
                           else getattr(w, "exposure_match", True))
         output_dir = self.output_dir_edit.text().strip()
         ledger = os.path.join(output_dir, ".openfocus_watch_ledger.json") if output_dir else None
+        fusion_spec = (
+            get_fusion(fusion_method)
+            if fusion_method and fusion_method != "none"
+            else None
+        )
         return WatchFolderConfig(
             watch_dir=self.watch_dir_edit.text().strip(),
             output_dir=output_dir,
@@ -467,7 +473,7 @@ class WatchFolderDialog(QDialog):
             sort_mode="desc" if getattr(w, "stack_reverse_order", False) else "asc",
             exposure_match=bool(exposure_match),
             exposure_match_rgb=bool(getattr(w, "exposure_match_rgb", False)),
-            tile_enabled=(fusion_method not in ("openfocus_a", "openfocus_b", "openfocus_c")
+            tile_enabled=((fusion_spec is None or fusion_spec.manual_tiling_supported)
                           and bool(getattr(w, "tile_enabled", True))),
             tile_block_size=getattr(w, "tile_block_size", TILE_BLOCK_SIZE),
             tile_overlap=getattr(w, "tile_overlap", TILE_OVERLAP),

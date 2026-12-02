@@ -220,6 +220,7 @@ def test_undo_after_stack_replacement_restores_original_baseline(monkeypatch, re
     w._capture_parameter_state = lambda: {}
     w._capture_stack_state = main.OpenFocus._capture_stack_state.__get__(w)
     w._restore_stack_state = main.OpenFocus._restore_stack_state.__get__(w)
+    w._undo_counterpart = main.OpenFocus._undo_counterpart.__get__(w)
     w._refresh_undo_actions = lambda: None
     w._show_status_message = lambda *_: None
     load(w, [first], ["first"], ["first"])
@@ -245,6 +246,7 @@ def test_undo_across_a_load_restores_the_stack_folder(monkeypatch):
     w._capture_parameter_state = lambda: {}
     w._capture_stack_state = main.OpenFocus._capture_stack_state.__get__(w)
     w._restore_stack_state = main.OpenFocus._restore_stack_state.__get__(w)
+    w._undo_counterpart = main.OpenFocus._undo_counterpart.__get__(w)
     w._refresh_undo_actions = lambda: None
     w._show_status_message = lambda *_: None
     w.current_folder_path = "first_folder"
@@ -293,6 +295,7 @@ def test_undo_redo_restore_displayed_frame(monkeypatch):
     w._capture_parameter_state = lambda: {}
     w._capture_stack_state = main.OpenFocus._capture_stack_state.__get__(w)
     w._restore_stack_state = main.OpenFocus._restore_stack_state.__get__(w)
+    w._undo_counterpart = main.OpenFocus._undo_counterpart.__get__(w)
     w._refresh_undo_actions = lambda: None
     w._show_status_message = lambda *_: None
     w.transform_manager.reload_image_stack = lambda initial_index: setattr(w, "current_display_index", initial_index)

@@ -658,3 +658,26 @@ def test_native_file_dialog_reports_unavailable_helper(qapp, monkeypatch):
     assert file_dialogs._pick_native_file(None, "Open", "", "", "", actual.Option(0),
                                           actual.FileMode.ExistingFile, actual.AcceptMode.AcceptOpen) == ([], "")
     assert errors and "unavailable" in errors[0][2]
+
+
+def test_native_picker_context_suspends_native_faulthandler(monkeypatch):
+    from contextlib import contextmanager
+    from utils import diagnostics
+
+    events = []
+
+    @contextmanager
+    def fake_suspend():
+        events.append("enter")
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    monkeypatch.setattr(diagnostics, "suspend_native_faulthandler", fake_suspend)
+    assert file_dialogs.native_picker_active() is False
+    with file_dialogs._native_picker_context():
+        assert file_dialogs.native_picker_active() is True
+        assert events == ["enter"]
+    assert events == ["enter", "exit"]
+    assert file_dialogs.native_picker_active() is False

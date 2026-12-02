@@ -7,7 +7,10 @@ from PyQt6.QtGui import QFont
 
 from utils import show_error_box, show_success_box, show_warning_box, get_default_font
 from utils.frame_pixels import block_signals
+from utils.logging_setup import get_logger
 from locales import trans
+
+logger = get_logger(__name__)
 
 
 def _get_downsample_dialog():
@@ -312,7 +315,7 @@ class TransformManager:
             curve.set_current(window.current_display_index)
         except Exception as exc:
             curve.clear()
-            print(f"sharpness analysis failed: {exc}")
+            logger.warning("sharpness analysis failed: %s", exc)
 
     def reset_roi_selection(self) -> None:
         """Drop *all* ROI state: aligned stack, the rect drawn on the result

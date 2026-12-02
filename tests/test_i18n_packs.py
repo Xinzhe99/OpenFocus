@@ -6,6 +6,7 @@ simply never enters that dict, so the completeness test passes while the
 language is silently absent from the menu. These tests pin the discovery
 contract instead of the language list.
 """
+import logging
 import re
 
 import pytest
@@ -203,7 +204,7 @@ def test_extra_source_pack_is_still_discovered(monkeypatch):
     assert "xx" in dict(manager.available_languages())
 
 
-def test_failed_pack_does_not_hide_other_packs(monkeypatch, capsys):
+def test_failed_pack_does_not_hide_other_packs(monkeypatch, caplog):
     import importlib
     import locales
 
@@ -216,7 +217,8 @@ def test_failed_pack_does_not_hide_other_packs(monkeypatch, capsys):
 
     monkeypatch.setattr(locales.os, "listdir", lambda _: [])
     monkeypatch.setattr(importlib, "import_module", import_pack)
-    manager = TranslationManager()
+    with caplog.at_level(logging.WARNING, logger="openfocus.locales"):
+        manager = TranslationManager()
     assert [code for code, _ in manager.available_languages()] == [
         code for code in manager.PACK_ORDER if code != "de"
     ]
@@ -227,10 +229,10 @@ def test_failed_pack_does_not_hide_other_packs(monkeypatch, capsys):
     manager.set_language("fr")
     manager.translations["fr"].pop("menu_file", None)
     assert manager.get("menu_file") == manager.translations["en"]["menu_file"]
-    assert "simulated broken pack" in capsys.readouterr().out
+    assert "simulated broken pack" in caplog.text
 
 
-def test_frozen_missing_locales_dir_scan_is_silent(monkeypatch, capsys):
+def test_frozen_missing_locales_dir_scan_is_silent(monkeypatch, caplog):
     import locales
 
     def missing_dir(_path):
@@ -238,6 +240,34 @@ def test_frozen_missing_locales_dir_scan_is_silent(monkeypatch, capsys):
 
     monkeypatch.setattr(locales.os, "listdir", missing_dir)
     manager = TranslationManager()
-    assert manager._scan_extra_pack_codes(warn_on_error=True) == set()
-    captured = capsys.readouterr()
-    assert "cannot scan for language packs" not in captured.out
+    with caplog.at_level(logging.WARNING, logger="openfocus.locales"):
+        assert manager._scan_extra_pack_codes(warn_on_error=True) == set()
+    assert "cannot scan for language packs" not in caplog.text
+
+
+def test_failed_pack_warning_reaches_session_log(monkeypatch, tmp_path):
+    import importlib
+    import locales
+    from utils.logging_setup import session_log_excerpt, setup_logging, shutdown_logging
+
+    original_import = importlib.import_module
+
+    def import_pack(name, package=None):
+        if name == ".de" and package == "locales":
+            raise ImportError("simulated broken pack")
+        return original_import(name, package)
+
+    monkeypatch.setattr(locales.os, "listdir", lambda _: [])
+    monkeypatch.setattr(importlib, "import_module", import_pack)
+
+    setup_logging(tmp_path)
+    try:
+        manager = TranslationManager()
+        assert "fr" in dict(manager.available_languages())
+        logging.getLogger("openfocus").warning("control session sentinel")
+        excerpt = session_log_excerpt()
+    finally:
+        shutdown_logging()
+
+    assert "control session sentinel" in excerpt
+    assert "simulated broken pack" in excerpt

@@ -617,9 +617,15 @@ def _is_weak_integrated_gpu(device) -> bool:
 
 
 def _device(cl):
+    try:
+        platforms = cl.get_platforms()
+    except cl.Error as error:
+        if error.code != cl.status_code.PLATFORM_NOT_FOUND_KHR:
+            raise
+        return None
     candidates = []
     index = 0
-    for platform in cl.get_platforms():
+    for platform in platforms:
         try:
             devices = platform.get_devices(device_type=cl.device_type.GPU)
         except cl.Error:

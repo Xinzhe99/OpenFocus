@@ -25,7 +25,7 @@ from core.algorithms import fusion_algorithms, registration_algorithms
 from core.experimental import alignment_is_experimental
 from dialogs.help import HelpDialog
 from locales import trans
-from ui import styles
+import ui.styles as styles
 from ui.context_help_diagrams import render_help_diagram
 from utils.design_tokens import RADIUS, WEIGHT, palette
 

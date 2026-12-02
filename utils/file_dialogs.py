@@ -20,11 +20,14 @@ _native_picker_active = False
 
 @contextmanager
 def _native_picker_context():
+    from utils.diagnostics import suspend_native_faulthandler
+
     global _native_picker_active
     previous = _native_picker_active
     _native_picker_active = True
     try:
-        yield
+        with suspend_native_faulthandler():
+            yield
     finally:
         _native_picker_active = previous
 

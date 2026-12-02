@@ -33,7 +33,10 @@ except ImportError:
 
 from utils.image_utils import (SourceExifTooLarge, _sanitize_exif, export_exif,
                                read_image_exif, to_display_uint8)
+from utils.logging_setup import get_logger
 from utils.sorting import natural_sort_key
+
+logger = get_logger(__name__)
 
 # LibRaw recognizes file contents, not extensions. This shared allow-list
 # controls folder, drag-and-drop and CLI discovery; camera and compression
@@ -1350,7 +1353,7 @@ def apply_exif_orientation(path: str, img: np.ndarray) -> np.ndarray:
             orientation = read_image_exif(pil_img).get(274, 1)
         return _apply_orientation_value(img, orientation)
     except Exception as e:
-        print(f"EXIF orientation check failed for {path}: {e}")
+        logger.debug("EXIF orientation check failed for %s: %s", path, e)
     return img
 
 
@@ -1394,7 +1397,7 @@ def _read_via_pil(path: str) -> Optional[np.ndarray]:
     except (UnsupportedTransparency, UnsupportedDepth, UnsupportedColorSpace):
         raise
     except Exception as e:
-        print(f"Unsupported image for PIL fallback {path}: {e}")
+        logger.warning("Unsupported image for PIL fallback %s: %s", path, e)
         return None
 
 
@@ -1669,7 +1672,8 @@ class ImageStackLoader:
         SUPPORTED_FORMATS |= {'.heic', '.heif'}
     if RAWPY_AVAILABLE:
         SUPPORTED_FORMATS |= RAW_FORMATS
-    SUPPORTED_VIDEO_FORMATS = {'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm'}
+    from core.video_import import SUPPORTED_VIDEO_FORMATS as _VIDEO_FORMATS
+    SUPPORTED_VIDEO_FORMATS = set(_VIDEO_FORMATS)
 
     def __init__(self):
         self.image_paths = []

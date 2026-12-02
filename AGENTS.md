@@ -1,103 +1,33 @@
-# Project contribution guidance
+# OpenFocus Agent & Contributor Guide
 
-Keep public project materials focused on OpenFocus behavior and documented
-open-source dependencies. Do not name or compare proprietary competing focus
-stacking products, or describe investigations of proprietary implementations.
+## Repository map and deterministic verification
 
-Apply this rule to source code, comments, documentation, tests, fixture names,
-commit messages, pull requests, issues, releases, and other public project
-materials. Describe functionality and validation in OpenFocus terms.
+- **Codebase map**: Read [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) first (paths checked mechanically by `OF-DOCS-001`), along with [CONTRIBUTING.md](CONTRIBUTING.md), [docs/AGENT_CONTROL_SPEC.md](docs/AGENT_CONTROL_SPEC.md), [docs/UI_UX_GUIDELINES.md](docs/UI_UX_GUIDELINES.md), and [LESSONS.md](LESSONS.md).
+- **Automated guardrails**: Layer boundaries (`OF-ARCH-001`/`002`), Unicode disk I/O (`OF-IO-001`), theme token discipline (`OF-UI-001`), concurrency (`OF-CONC-001`), and doc path links (`OF-DOCS-001`) are enforced by `tools/check_arch.py` (with ratchet-only `tools/arch_baseline.json`); `ruff` lint and `mypy` type-check rules are configured in `pyproject.toml` and run alongside `check_arch.py` by `tools/verify.py` and CI.
+- **Verification CLI**: Prefer `python tools/verify.py <arch|fast|headless|gui|full>` (supports `--changed`, `--paths`, `--screenshots`, `--json`); it isolates `OPENFOCUS_DATA_DIR`, logs, caches, and temp directories automatically.
 
-## GitHub closeout
+## Public project materials
 
-After verification, merge completed pull requests or close them with the
-reason if they are superseded. Close resolved issues and link the merged fix
-or other verification. Delete temporary remote branches promptly after their
-changes are merged or preserved elsewhere. Keep branches and issues open
-while work still depends on them.
+Keep public project materials focused on OpenFocus behavior and documented open-source dependencies. Do not name or compare proprietary competing focus stacking products, or describe investigations of proprietary implementations. Apply this rule to source code, comments, documentation, tests, fixture names, commit messages, pull requests, issues, releases, and all other public project materials.
+
+## GitHub closeout & PR workflow
+
+- Run focused local tests (`tools/verify.py fast --changed` / targeted `pytest`) before pushing; merge using GitHub's required `PR static checks` (track checks in the background while continuing independent work).
+- After verification, merge completed PRs (or close superseded ones with reason), close resolved issues linked to the fix, and delete temporary remote branches promptly while keeping branches/issues open if work still depends on them.
+- Batch & end-of-day closeout: when the maintainer confirms the day's PRs are handled, run `gh workflow run tests.yml --ref main -f run_suite=true` (release workflow runs the full matrix against the exact release commit), investigate failures across platforms, verify fixes locally, and rerun the matrix on the corrected `main` when needed. Remove surplus local/remote branches, work open PR/issue queues to zero (recording any unresolved item and its blocker), archive needed review artifacts, and remove leftover temp dirs/worktrees.
 
 ## New feature performance
 
-Deeply optimize every new feature, including work already in progress. Profile
-the normal user workflow with representative inputs and a realistic large or
-long-running workload. Use measurements to find bottlenecks and optimize the
-stages that dominate latency, throughput, or resource use.
-
-Keep interaction responsive and bound the working set as input sizes grow.
-Verify correctness after tuning. Compare results with the same workload and
-record end-to-end time, peak RAM, and any material scratch I/O. For accelerated
-workloads, also record peak device memory and the backend that actually ran.
-Include the workload, results, and material tradeoffs in the PR verification.
-
-## Pull request checks and end-of-day CI
-
-Run focused local tests for behavior changes before pushing a pull request.
-Use GitHub's required checks for merges. Prefer fast static checks for
-routine PRs and track pending checks in the background while continuing
-independent work.
-
-Process new PRs when the maintainer requests a merge batch. After the
-maintainer confirms the day's PRs have been handled, run the full test
-matrix on `main` with `gh workflow run tests.yml --ref main -f run_suite=true`.
-Investigate failures across platforms, verify fixes locally, and rerun the
-matrix on the corrected `main` when needed. The release workflow runs the
-full matrix against the exact release commit.
-
-## Daily closeout
-
-After the day's validation and fixes, review the repository and workspace.
-
-1. Review local and remote branches. Remove surplus branches after their
-   changes are merged or preserved and keep branches for active work.
-2. Work both open queues, pull requests and issues, down to zero using the
-   GitHub closeout rules. Record any unresolved item and its blocker.
-3. Archive artifacts needed for review or recovery. Remove remaining
-   temporary files and folders and retire temporary worktrees as described
-   below.
+Deeply optimize every new feature, including work in progress. Profile the normal user workflow with representative inputs and realistic large/long-running workloads; optimize dominant latency, throughput, and resource stages while keeping interaction responsive and bounding the working set. Verify correctness after tuning, compare results with the same workload, and record end-to-end time, peak RAM, and any material scratch I/O (plus peak device memory and actual backend for accelerated workloads). Include the workload, results, and material tradeoffs in the PR verification.
 
 ## Temporary workspace
 
-Keep task-specific scripts, screenshots, fixtures, and test output in a named
-folder under the checkout's ignored `.tmp/` directory. Put temporary Git
-worktrees under `.tmp/worktrees/`. Use the application's configured scratch
-directory for generated runtime files. Keep the system drive, drive root,
-workspace parent, and default OS user profile/temp directories (`%LOCALAPPDATA%`,
-`%APPDATA%`, `%TEMP%`, and equivalent user caches) clear of temporary files,
-isolated preview profiles, inference packs, build outputs, and tool caches.
-
-When running tests, preview desktop builds, or packaging checks, explicitly
-redirect `TMPDIR`, `TEMP`, `TMP`, and `OPENFOCUS_DATA_DIR` to a task folder
-under `.tmp/` or a non-system workspace cache directory. Set tool cache paths
-there too, including `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `PYINSTALLER_CONFIG_DIR`,
-and `CONDA_PKGS_DIRS`. Create task-specific virtual or Conda environments on
-the same non-system workspace volume.
-
-When the task is complete, archive any results needed for recovery or review.
-Remove the task's remaining temporary files, preview profiles, and downloaded
-inference packs, and use `git worktree remove` to retire its temporary worktrees
-after preserving any local changes.
+- Put task scripts, screenshots, fixtures, and outputs under `.tmp/` and temporary Git worktrees under `.tmp/worktrees/`; use OpenFocus's configured scratch directory for runtime files. Keep the system drive, drive root, workspace parent, and OS user profile/temp dirs (`%LOCALAPPDATA%`, `%APPDATA%`, `%TEMP%`, and equivalent user caches) clear of temporary files, preview profiles, inference packs, build outputs, and tool caches.
+- When running tests/builds/packaging outside `tools/verify.py`, redirect `TMPDIR`, `TEMP`, `TMP`, `OPENFOCUS_DATA_DIR`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `PYINSTALLER_CONFIG_DIR`, and `CONDA_PKGS_DIRS` under `.tmp/` or a non-system workspace cache, and create virtual/Conda envs on the same non-system workspace volume. On completion, archive recovery artifacts, clean temp files/profiles/packs, and use `git worktree remove` to retire temporary worktrees after preserving any local changes.
 
 ## Desktop UI visual consistency
 
-Keep desktop UI controls, overlays, and status badges visually restrained and
-consistent with OpenFocus's primary blue accent and neutral surface, border,
-and text tokens across Light, Dark, and Neutral Gray themes.
-
-- Do not use high-saturation orange, amber, or yellow fills, borders, or pills
-  on normal buttons, toggles, canvas selection overlays, non-critical status
-  states (such as paused or cancelled), or chart indicators.
-- Keep adjacent controls in the same bar or panel visually uniform by reusing
-  standard shared widget styles (for example `panelToggle`, `secondaryButton`,
-  and theme palette tokens) instead of introducing ad-hoc per-button accent
-  colors.
-- Reserve `warning` and `danger` colors strictly for genuine destructive
-  actions, blocking errors, or explicit failure states.
-- Do not add static inline explanatory subtitles, helper paragraphs, or footnote
-  captions under checkboxes, inputs, or sections in desktop dialogs and panels
-  to explain what an option does. Place concise explanations in hover tooltips
-  (`setToolTip`) and register interactive illustrated context-help topics
-  (`register_help_target` in `ui/context_help.py` and bilingual entries in
-  `locales/context_help_i18n.py`) so users can inspect any setting via the `?`
-  beacon or by holding `H`. Keep inline muted labels strictly for live dynamic
-  state (such as resolved filename previews, active tiling/cache usage readouts,
-  or contextual warning/error states).
+Keep desktop UI controls, overlays, and status badges visually restrained and consistent with OpenFocus's primary blue accent and neutral surface, border, and text tokens across Light, Dark, and Neutral Gray themes:
+- Do not use high-saturation orange, amber, or yellow fills, borders, or pills on normal buttons, toggles, canvas selection overlays, non-critical status states (paused/cancelled), or chart indicators; reserve `warning` and `danger` colors strictly for destructive actions, blocking errors, or explicit failure states.
+- Reuse standard shared styles (`ui/styles.py`, `panelToggle`, `secondaryButton`, and `utils/design_tokens.py`) rather than ad-hoc per-control accent colors.
+- Never add static inline explanatory subtitles, helper paragraphs, or footnote captions under checkboxes, inputs, or sections. Put concise explanations in tooltips (`setToolTip`) and interactive context help (`register_help_target` in `ui/context_help.py` and bilingual entries in `locales/context_help_i18n.py` for `?` beacon / `H`), keeping inline muted labels strictly for live dynamic state (resolved filename previews, tiling/cache readouts, or contextual warnings/errors).

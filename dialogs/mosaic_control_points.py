@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import (
 from core.mosaic_control import MosaicControlPoint
 from core.mosaic import measure_camera_control_points
 from locales import trans
+import ui.styles as styles
 from ui.context_help import register_help_target
+from utils.design_tokens import palette
 from utils.image_utils import cv2_to_pixmap
 from widgets.stepper import StepperSpinBox
 
@@ -96,8 +98,9 @@ class _SourcePreview(QGraphicsView):
         super().drawForeground(painter, rect)
         scale = max(abs(self.transform().m11()), 1e-12)
         radius = 5.0 / scale
+        pal = palette(styles.CURRENT_THEME)
         for point, selected, enabled, label in self._markers:
-            color = QColor('#ffff00' if selected else '#00ff80' if enabled else '#999999')
+            color = QColor(pal['accent'] if selected else pal['success'] if enabled else pal['textFaint'])
             pen = QPen(color, 2 if selected else 1)
             pen.setCosmetic(True)
             painter.setPen(pen)

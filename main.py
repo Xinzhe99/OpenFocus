@@ -300,7 +300,7 @@ from constants import (
 from core.algorithms import (
     FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion, get_registration,
     fusion_defaults, resolve_fusion_parameters, desktop_registration_parameters,
-    registration_parameter_specs,
+    registration_parameter_specs, live_preview_fusion_ids,
 )
 
 
@@ -887,6 +887,9 @@ class OpenFocus(QMainWindow):
         self.result_slider.actionTriggered.connect(self.render_manager.inspect_previous_output)
         # 连接右侧面板的ROI模式退出请求信号
         self.lbl_result_img.roiModeExitRequested.connect(self._on_roi_mode_exit_requested)
+        self.lbl_result_img.customContextMenuRequested.connect(
+            self.output_manager.show_result_canvas_context_menu
+        )
         self.lbl_result_info = result_panel.info_label
         self.result_slider.valueChanged.connect(self.update_result_view)
 
@@ -3412,12 +3415,13 @@ class OpenFocus(QMainWindow):
 
         from dialogs.live_preview import LivePreviewDialog
 
+        preview_methods = live_preview_fusion_ids()
         method = self.current_fusion_method()
-        if method not in ("openfocus_a", "openfocus_b", "openfocus_c"):
-            method = "openfocus_b"
+        if method not in preview_methods:
+            method = FUSION_DEFAULT if FUSION_DEFAULT in preview_methods else preview_methods[0]
         method_params = {
             m: self.fusion_parameters_for(m)
-            for m in ("openfocus_a", "openfocus_b", "openfocus_c")
+            for m in preview_methods
         }
         alignment = self.current_alignment_method()
         reg_params = self.registration_parameters_for(alignment)
@@ -5597,7 +5601,7 @@ class OpenFocus(QMainWindow):
 
         try:
             if preload_folder_paths:
-                if len(preload_folder_paths) == 1:
+                if len(preload_folder_paths) == 1 and os.path.isdir(preload_folder_paths[0]):
                     dialog.preload_single_folder(preload_folder_paths[0], scale_factor)
                 else:
                     dialog.preload_multiple_folders(preload_folder_paths, scale_factor)
@@ -6205,6 +6209,8 @@ class OpenFocus(QMainWindow):
         self._update_dynamic_status()
         self._refresh_gpu_action()
         self.persist_settings()
+        if self.use_gpu and hasattr(self, "source_manager"):
+            self.source_manager.schedule_v4_prewarm()
 
     def set_ui_icc_preview(self, enabled: bool) -> None:
         """Toggle color-managed desktop previews without changing image data."""

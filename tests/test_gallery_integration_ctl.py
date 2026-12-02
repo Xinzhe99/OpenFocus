@@ -1420,6 +1420,10 @@ def test_controller_fluency_lifecycle_rollback_delete_screensaver_pause_and_them
 
     window, _server, _settings, _root = integrated_window
     gallery = window.gallery_controller
+    # Complete the scheduled startup before counting dialog refreshes. Startup
+    # may otherwise refresh the signed-in account during an event pump below.
+    window._gallery_start_timer.stop()
+    gallery.start(fetch_remote=False)
 
     # 1. Open screensaver pauses showcase slideshow + danmaku overlay and resumes on close.
     assert gallery.show_gallery_showcase(force=True)

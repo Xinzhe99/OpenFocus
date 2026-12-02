@@ -517,3 +517,240 @@ def test_gray_alpha_tiff_ignores_planes_and_tile_padding_outside_alpha(
     np.testing.assert_array_equal(ensure_preview(frame), expected)
     np.testing.assert_array_equal(resolve_frame(frame), expected)
     np.testing.assert_array_equal(decode_tiff_page(path, maxworkers=1), expected)
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('header_only', [True, False])
+def test_opaque_rgba_png_scans_as_rgb_and_supports_ecc_batch(tmp_path, qapp, dtype, header_only):
+    from core.source_frames import SOURCE_CACHE, resolve_frame, scan_source
+    from core.workers import BatchWorker, RenderWorker
+
+    folder = tmp_path / 'mixed_rgba'
+    folder.mkdir()
+    maximum = np.iinfo(dtype).max
+    yy, xx = np.indices((64, 80))
+    base = np.dstack((
+        ((xx * 7 + yy * 13) % 256) * (maximum // 255),
+        ((xx * 11 + yy * 5) % 256) * (maximum // 255),
+        ((xx * 3 + yy * 17) % 256) * (maximum // 255),
+    )).astype(dtype)
+    assert cv2.imwrite(str(folder / '000001.png'), base)
+    assert cv2.imwrite(str(folder / '000002.png'), cv2.GaussianBlur(base, (5, 5), 0))
+    opaque_rgba = np.dstack((base, np.full((64, 80), maximum, dtype=dtype)))
+    opaque_path = folder / '12-01-26-153849.png'
+    assert cv2.imwrite(str(opaque_path), opaque_rgba)
+
+    SOURCE_CACHE.clear()
+    scanned = scan_source(str(opaque_path), header_only=header_only)[0]
+    assert scanned.shape == (64, 80, 3)
+    assert scanned.native_shape == (64, 80, 3)
+    np.testing.assert_array_equal(resolve_frame(scanned), base)
+
+    ok, message, frames, _ = ImageStackLoader().load_from_folder(str(folder))
+    assert ok, message
+    assert [f.shape for f in frames] == [(64, 80, 3)] * 3
+
+    worker = RenderWorker(frames, algorithm='openfocus_b', alignment='ecc',
+                          use_gpu=False, tile_enabled=False, thread_count=1,
+                          exposure_match=False)
+    observed = {}
+    worker.finished_signal.connect(lambda *args: observed.update(result=args[1]))
+    worker.error_signal.connect(lambda msg: observed.update(error=msg))
+    worker.run()
+    assert 'error' not in observed, observed.get('error')
+    res = observed['result']
+    assert res.ndim == 3 and res.shape[2] == 3 and res.dtype == dtype
+    assert res.shape[0] <= 64 and res.shape[1] <= 80
+
+    out = tmp_path / 'out'
+    out.mkdir()
+    batch = BatchWorker([str(folder)], 'custom', str(out), {
+        'reg_methods': ['ecc'], 'fusion_method': 'openfocus_b', 'format': 'png'},
+        thread_count=1, use_gpu=False, exposure_match=False)
+    batch.process_single_folder(str(folder))
+    saved = cv2.imread(str(out / 'mixed_rgba.png'), cv2.IMREAD_UNCHANGED)
+    assert saved is not None and saved.shape == res.shape and saved.dtype == dtype
+
+
+def test_single_transparent_pixel_in_rgba_png_still_rejected_under_ecc(tmp_path, qapp):
+    from core.source_frames import scan_source
+    from core.workers import BatchWorker
+
+    folder = tmp_path / 'one_transparent_px'
+    folder.mkdir()
+    rgb = np.full((64, 80, 3), 120, np.uint8)
+    assert cv2.imwrite(str(folder / '0.png'), rgb)
+    rgba = np.full((64, 80, 4), 255, np.uint8)
+    rgba[10, 10, 3] = 254
+    assert cv2.imwrite(str(folder / '1.png'), rgba)
+
+    assert scan_source(str(folder / '1.png'), header_only=True)[0].shape == (64, 80, 4)
+    out = tmp_path / 'out'
+    out.mkdir()
+    batch = BatchWorker([str(folder)], 'custom', str(out), {
+        'reg_methods': ['ecc'], 'fusion_method': 'openfocus_b', 'format': 'png'},
+        thread_count=1, use_gpu=False)
+    with pytest.raises(ValueError):
+        batch.process_single_folder(str(folder))
+    assert not (out / 'one_transparent_px.png').exists()
+
+
+@pytest.mark.parametrize('header_only', [True, False])
+def test_large_4k_opaque_and_transparent_rgba_png(tmp_path, header_only):
+    """Large RGBA PNGs exceeding PREVIEW_DECODE_BUDGET stream alpha in O(width) RAM."""
+    from PIL import Image
+
+    from core.source_frames import scan_source
+
+    opaque_path = tmp_path / 'uhd_opaque.png'
+    opaque_arr = np.empty((2304, 4096, 4), dtype=np.uint8)
+    opaque_arr[..., :3] = 180
+    opaque_arr[..., 3] = 255
+    Image.fromarray(opaque_arr, mode='RGBA').save(opaque_path, compress_level=1)
+
+    opaque_frame = scan_source(str(opaque_path), header_only=header_only)[0]
+    assert opaque_frame.shape == (2304, 4096, 3)
+    assert opaque_frame.native_shape == (2304, 4096, 3)
+
+    trans_path = tmp_path / 'uhd_transparent_last_px.png'
+    opaque_arr[2303, 4095, 3] = 254
+    Image.fromarray(opaque_arr, mode='RGBA').save(trans_path, compress_level=1)
+
+    trans_frame = scan_source(str(trans_path), header_only=header_only)[0]
+    assert trans_frame.shape == (2304, 4096, 4)
+    assert trans_frame.native_shape == (2304, 4096, 4)
+
+
+def test_large_16bit_opaque_rgba_png_exceeding_preview_budget(tmp_path):
+    """Large 16-bit opaque RGBA PNG (>32 MiB) still strips alpha via streaming scan."""
+    import imagecodecs
+
+    from core.source_frames import scan_source
+
+    path = tmp_path / 'large_16bit_opaque.png'
+    arr = np.full((2000, 3000, 4), 65535, dtype=np.uint16)
+    arr[..., 0] = 1000
+    arr[..., 1] = 2000
+    arr[..., 2] = 3000
+    path.write_bytes(imagecodecs.png_encode(arr, level=1))
+
+    frame = scan_source(str(path), header_only=True)[0]
+    assert frame.shape == (2000, 3000, 3)
+    assert frame.native_shape == (2000, 3000, 3)
+    assert frame.dtype == np.uint16
+
+
+def _encode_png_with_filter(pixels: np.ndarray, color_type: int, filter_type: int) -> bytes:
+    """Encode an 8-bit or 16-bit PNG forcing every scanline to use ``filter_type``."""
+    import struct
+    import zlib
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack('>I', len(payload))
+            + tag
+            + payload
+            + struct.pack('>I', zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        )
+
+    h, w, _ = pixels.shape
+    bit_depth = 16 if pixels.dtype == np.uint16 else 8
+    raw = pixels.astype('>u2' if bit_depth == 16 else 'u1').tobytes()
+    row_len = len(raw) // h
+    bpp = row_len // w
+    rows = [np.frombuffer(raw[y * row_len:(y + 1) * row_len], dtype=np.uint8) for y in range(h)]
+
+    def paeth(a: int, b: int, c: int) -> int:
+        p = a + b - c
+        pa = abs(p - a)
+        pb = abs(p - b)
+        pc = abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        return b if pb <= pc else c
+
+    idat_raw = bytearray()
+    for y, row in enumerate(rows):
+        idat_raw.append(filter_type)
+        prev = rows[y - 1] if y > 0 else None
+        for i, val in enumerate(row):
+            a = int(row[i - bpp]) if i >= bpp else 0
+            b = int(prev[i]) if prev is not None else 0
+            c = int(prev[i - bpp]) if (prev is not None and i >= bpp) else 0
+            if filter_type == 0:
+                pred = 0
+            elif filter_type == 1:
+                pred = a
+            elif filter_type == 2:
+                pred = b
+            elif filter_type == 3:
+                pred = (a + b) // 2
+            else:
+                pred = paeth(a, b, c)
+            idat_raw.append((int(val) - pred) & 0xFF)
+
+    ihdr = struct.pack('>IIBBBBB', w, h, bit_depth, color_type, 0, 0, 0)
+    return b''.join((
+        b'\x89PNG\r\n\x1a\n',
+        chunk(b'IHDR', ihdr),
+        chunk(b'IDAT', zlib.compress(bytes(idat_raw), level=1)),
+        chunk(b'IEND', b''),
+    ))
+
+
+@pytest.mark.parametrize('filter_type', [0, 1, 2, 3, 4])
+@pytest.mark.parametrize('dtype,color_type,channels', [
+    (np.uint8, 6, 4),
+    (np.uint8, 4, 2),
+    (np.uint16, 6, 4),
+])
+@pytest.mark.parametrize('spot', [None, (0, 0), (0, 7), (4, 0), (4, 7)])
+def test_png_stream_alpha_handles_all_filters_and_corners(
+        tmp_path, filter_type, dtype, color_type, channels, spot):
+    from core.source_frames import _png_stream_has_transparency
+
+    h, w = 5, 8
+    top = np.iinfo(dtype).max
+    arr = np.empty((h, w, channels), dtype=dtype)
+    for c in range(channels - 1):
+        arr[..., c] = (c * 37 + np.arange(w)[None, :] * 11 + np.arange(h)[:, None] * 17) % (top + 1)
+    arr[..., -1] = top
+    if spot is not None:
+        arr[spot[0], spot[1], -1] = top - 1
+
+    path = tmp_path / f'f{filter_type}_{np.dtype(dtype).name}_{color_type}.png'
+    path.write_bytes(_encode_png_with_filter(arr, color_type, filter_type))
+    verdict = _png_stream_has_transparency(str(path), (w, h), dtype)
+    assert verdict is (spot is not None)
+
+
+@pytest.mark.parametrize('has_transparent_pixel', [True, False])
+@pytest.mark.parametrize('header_only', [True, False])
+def test_16bit_rgb_png_trns_key_does_not_overflow(tmp_path, has_transparent_pixel, header_only):
+    """16-bit RGB PNG with 16-bit tRNS key (e.g. >255) never raises OverflowError."""
+    import struct
+    import zlib
+    import imagecodecs
+
+    from core.source_frames import scan_source
+
+    arr = np.full((8, 10, 3), [100, 200, 300], dtype=np.uint16)
+    if has_transparent_pixel:
+        arr[2, 3] = [1000, 2000, 3000]
+    raw = imagecodecs.png_encode(arr)
+    idat_pos = raw.find(b'IDAT') - 4
+    trns_payload = struct.pack('>HHH', 1000, 2000, 3000)
+    trns_chunk = (
+        struct.pack('>I', len(trns_payload))
+        + b'tRNS'
+        + trns_payload
+        + struct.pack('>I', zlib.crc32(b'tRNS' + trns_payload) & 0xFFFFFFFF)
+    )
+    path = tmp_path / f'rgb16_trns_{has_transparent_pixel}.png'
+    path.write_bytes(raw[:idat_pos] + trns_chunk + raw[idat_pos:])
+
+    frame = scan_source(str(path), header_only=header_only)[0]
+    expected_ch = 4 if has_transparent_pixel else 3
+    assert frame.dtype == np.uint16
+    assert frame.shape == (8, 10, expected_ch)
+    assert frame.native_shape == (8, 10, expected_ch)
