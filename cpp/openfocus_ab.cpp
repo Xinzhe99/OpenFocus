@@ -516,42 +516,44 @@ void of_gray_rows_cpp(const ArrayView& image, const ArrayView& output,
                                  && (!depth_color || (scale >= 0 && scale <= 256))
                                  && (scale >= 0 && scale <= 65535));
         if (can_packed) {
-            const bool contiguous_rgb = (image.stride[2] == 1);
-            const bool avx2_ok = contiguous_rgb && simd::use_avx2() && width >= 8;
+            const bool rev_rgb = (image.stride[2] == -1);
+            const bool avx2_ok = simd::use_avx2() && width >= 8;
             const bool out_u16 = (output.itemsize == 2);
             const uint64_t src_row_bytes = static_cast<uint64_t>(width) * 3u * static_cast<uint64_t>(image.itemsize);
             const uint64_t out_row_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(output.itemsize);
             for (int64_t y = start; y < stop; ++y) {
                 if (image.itemsize == 1) {
                     const uint8_t* sr = static_cast<const uint8_t*>(image.data) + y * image.stride[0];
+                    const uint8_t* avx_sr = rev_rgb ? (sr - 2) : sr;
                     if (out_u16) {
                         uint16_t* dr = static_cast<uint16_t*>(output.data) + y * output.stride[0];
-                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, sr, src_row_bytes)) {
-                            simd::gray_rgb_u8_row_avx2(sr, dr, nullptr, width, static_cast<int32_t>(scale), depth_color, true);
+                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, avx_sr, src_row_bytes)) {
+                            simd::gray_rgb_u8_row_avx2(avx_sr, dr, nullptr, width, static_cast<int32_t>(scale), depth_color, true);
                         } else {
                             gray_rgb3_packed_row(sr, dr, width, image.stride[1], image.stride[2], scale, depth_color);
                         }
                     } else {
                         int32_t* dr = static_cast<int32_t*>(output.data) + y * output.stride[0];
-                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, sr, src_row_bytes)) {
-                            simd::gray_rgb_u8_row_avx2(sr, nullptr, dr, width, static_cast<int32_t>(scale), depth_color, false);
+                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, avx_sr, src_row_bytes)) {
+                            simd::gray_rgb_u8_row_avx2(avx_sr, nullptr, dr, width, static_cast<int32_t>(scale), depth_color, false);
                         } else {
                             gray_rgb3_packed_row(sr, dr, width, image.stride[1], image.stride[2], scale, depth_color);
                         }
                     }
                 } else {
                     const uint16_t* sr = static_cast<const uint16_t*>(image.data) + y * image.stride[0];
+                    const uint16_t* avx_sr = rev_rgb ? (sr - 2) : sr;
                     if (out_u16) {
                         uint16_t* dr = static_cast<uint16_t*>(output.data) + y * output.stride[0];
-                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, sr, src_row_bytes)) {
-                            simd::gray_rgb_u16_row_avx2(sr, dr, nullptr, width, static_cast<int32_t>(scale), depth_color, true);
+                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, avx_sr, src_row_bytes)) {
+                            simd::gray_rgb_u16_row_avx2(avx_sr, dr, nullptr, width, static_cast<int32_t>(scale), depth_color, true);
                         } else {
                             gray_rgb3_packed_row(sr, dr, width, image.stride[1], image.stride[2], scale, depth_color);
                         }
                     } else {
                         int32_t* dr = static_cast<int32_t*>(output.data) + y * output.stride[0];
-                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, sr, src_row_bytes)) {
-                            simd::gray_rgb_u16_row_avx2(sr, nullptr, dr, width, static_cast<int32_t>(scale), depth_color, false);
+                        if (avx2_ok && !byte_ranges_overlap(dr, out_row_bytes, avx_sr, src_row_bytes)) {
+                            simd::gray_rgb_u16_row_avx2(avx_sr, nullptr, dr, width, static_cast<int32_t>(scale), depth_color, false);
                         } else {
                             gray_rgb3_packed_row(sr, dr, width, image.stride[1], image.stride[2], scale, depth_color);
                         }
@@ -730,7 +732,8 @@ int of_select_rows_a_cpp(
     bool first,
     const ArrayView& background
 ) {
-    const int64_t width = gray.shape[1];
+    const bool inline_gray = (gray.data == nullptr);
+    const int64_t width = inline_gray ? image.shape[1] : gray.shape[1];
     if (start >= stop || width == 0) {
         return kASaturated;
     }
@@ -744,6 +747,7 @@ int of_select_rows_a_cpp(
 
     struct SelectAScratch {
         std::vector<int32_t> response;
+        std::vector<uint16_t> gray_row;
         std::vector<uint32_t> m0, m1, m2, m3, m4, m5;
         std::vector<uint32_t> da2, db2, da3, db3, da4, db4, da5, db5, tmp0, tmp1;
     };
@@ -753,9 +757,12 @@ int of_select_rows_a_cpp(
     if (response.size() < static_cast<size_t>(width)) {
         response.resize(static_cast<size_t>(width));
     }
+    if (inline_gray && scratch.gray_row.size() < static_cast<size_t>(width)) {
+        scratch.gray_row.resize(static_cast<size_t>(width));
+    }
 
     const bool use_fast_pyramid = (levels >= 6 && h0 >= 1 && w0 >= 1 && half_gray.itemsize == 4
-                                   && gray.stride[1] == 1 && half_gray.stride[1] == 1);
+                                   && (inline_gray || gray.stride[1] == 1) && half_gray.stride[1] == 1);
 
     int state = kASaturated;
     const int64_t channels = (image.ndim == 2) ? 1 : image.shape[2];
@@ -824,6 +831,25 @@ int of_select_rows_a_cpp(
     uint32_t* bg_u32 = static_cast<uint32_t*>(background.data);
 
     for (int64_t y = start; y < stop; ++y) {
+        ArrayView inline_gray_view{};
+        if (inline_gray) {
+            ArrayView img_row = image;
+            img_row.data = static_cast<uint8_t*>(image.data) + y * image.stride[0] * image.itemsize;
+            img_row.shape[0] = 1;
+            ArrayView g_out{};
+            g_out.data = scratch.gray_row.data();
+            g_out.shape[0] = 1;
+            g_out.shape[1] = width;
+            g_out.stride[0] = width;
+            g_out.stride[1] = 1;
+            g_out.ndim = 2;
+            g_out.itemsize = 2;
+            of_gray_rows_cpp(img_row, g_out, 0, 1, scale, false);
+            inline_gray_view = g_out;
+            inline_gray_view.shape[0] = image.shape[0];
+            inline_gray_view.stride[0] = 0;
+        }
+        const ArrayView& eff_gray = inline_gray ? inline_gray_view : gray;
         if (use_fast_pyramid) {
             int64_t y0 = (y / 2) - ((y & 1) == 0 ? 1 : 0);
             int64_t y1 = (y0 + 1 < h0) ? (y0 + 1) : (h0 - 1);
@@ -922,18 +948,18 @@ int of_select_rows_a_cpp(
                 }
             }
 
-            const void* g_ptr = (gray.itemsize == 2)
-                ? static_cast<const void*>(static_cast<const uint16_t*>(gray.data) + y * gray.stride[0])
-                : static_cast<const void*>(static_cast<const int32_t*>(gray.data) + y * gray.stride[0]);
+            const void* g_ptr = (eff_gray.itemsize == 2)
+                ? static_cast<const void*>(static_cast<const uint16_t*>(eff_gray.data) + y * eff_gray.stride[0])
+                : static_cast<const void*>(static_cast<const int32_t*>(eff_gray.data) + y * eff_gray.stride[0]);
             auto read_g = [&](int64_t x) -> uint32_t {
-                return (gray.itemsize == 2)
+                return (eff_gray.itemsize == 2)
                     ? static_cast<uint32_t>(static_cast<const uint16_t*>(g_ptr)[x])
                     : static_cast<uint32_t>(static_cast<const int32_t*>(g_ptr)[x]);
             };
 
             if (simd::use_avx2() && full_pairs >= 8) {
                 simd::select_a_response_pairs_avx2(
-                    g_ptr, gray.itemsize == 2,
+                    g_ptr, eff_gray.itemsize == 2,
                     m0.data(), m1.data(), m2.data(), m3.data(), m4.data(), m5.data(),
                     response.data(), full_pairs);
             } else {
@@ -996,7 +1022,7 @@ int of_select_rows_a_cpp(
             row_view.stride[1] = 1;
             row_view.ndim = 2;
             row_view.itemsize = 4;
-            burt_laplacian_row_impl(gray, half_gray, row_view, y);
+            burt_laplacian_row_impl(eff_gray, half_gray, row_view, y);
             int64_t hh = h0, ww = w0, off = 0;
             for (int lv = 1; lv < levels; ++lv) {
                 burt_accumulate_row_i64(laps, off, hh, ww, response.data(), width, lv, y);
@@ -1190,6 +1216,10 @@ void of_blend_low_response_rows_cpp(
     const float* bg_f32 = static_cast<const float*>(background.data);
     const uint32_t* bg_u32 = static_cast<const uint32_t*>(background.data);
 
+    const bool packed_u16_rgb = (output.ndim == 3 && channels == 3 && output.itemsize == 2
+                                 && output.stride[1] == 3 && output.stride[2] == 1
+                                 && background.stride[1] == 5 && background.stride[2] == 1);
+
     for (int64_t y = start; y < stop; ++y) {
         const int64_t local_y = y - start;
         const int32_t* b_row = best_data + y * best.stride[0];
@@ -1197,6 +1227,9 @@ void of_blend_low_response_rows_cpp(
         const uint32_t* st_row = bg_u32 + local_y * background.stride[0];
         const int64_t bsx = background.stride[1];
         const int64_t bsc = background.stride[2];
+        uint16_t* o_u16_row = packed_u16_rgb
+            ? (static_cast<uint16_t*>(output.data) + y * output.stride[0])
+            : nullptr;
 
         for (int64_t x = 0; x < width; ++x) {
             const int64_t score = b_row[x];
@@ -1221,15 +1254,24 @@ void of_blend_low_response_rows_cpp(
                 continue;
             }
             const float inv_s = 1.0f - strength;
-            for (int64_t ch = 0; ch < channels; ++ch) {
-                const float avg = bg_row[px_off + ch * bsc] / denom;
-                const int64_t cur = (output.ndim == 2) ? read_int(output, y, x) : read_int(output, y, x, ch);
-                const float val = static_cast<float>(cur) * inv_s + avg * strength;
-                const int64_t iv = std::clamp<int64_t>(static_cast<int64_t>(val + 0.5f), 0, 65535);
-                if (output.ndim == 2) {
-                    write_int(output, y, x, iv);
-                } else {
-                    write_int(output, y, x, iv, ch);
+            if (packed_u16_rgb) {
+                uint16_t* op = o_u16_row + x * 3;
+                for (int ch = 0; ch < 3; ++ch) {
+                    const float avg = bg_row[px_off + ch] / denom;
+                    const float val = static_cast<float>(op[ch]) * inv_s + avg * strength;
+                    op[ch] = static_cast<uint16_t>(std::clamp<int64_t>(static_cast<int64_t>(val + 0.5f), 0, 65535));
+                }
+            } else {
+                for (int64_t ch = 0; ch < channels; ++ch) {
+                    const float avg = bg_row[px_off + ch * bsc] / denom;
+                    const int64_t cur = (output.ndim == 2) ? read_int(output, y, x) : read_int(output, y, x, ch);
+                    const float val = static_cast<float>(cur) * inv_s + avg * strength;
+                    const int64_t iv = std::clamp<int64_t>(static_cast<int64_t>(val + 0.5f), 0, 65535);
+                    if (output.ndim == 2) {
+                        write_int(output, y, x, iv);
+                    } else {
+                        write_int(output, y, x, iv, ch);
+                    }
                 }
             }
         }
@@ -1515,8 +1557,8 @@ void of_activity_rows_cpp(const uint16_t* gray, int64_t g_sy,
         const uint16_t* gr = gray + y * g_sy;
         const uint16_t* fr = fine + y * f_sy;
         uint16_t* orow = out + y * o_sy;
-        if (use_simd && !byte_ranges_overlap(orow, row_bytes, gr, row_bytes)
-                     && !byte_ranges_overlap(orow, row_bytes, fr, row_bytes)) {
+        if (use_simd && (orow == gr || !byte_ranges_overlap(orow, row_bytes, gr, row_bytes))
+                     && (orow == fr || !byte_ranges_overlap(orow, row_bytes, fr, row_bytes))) {
             simd::activity_row_u16_avx2(gr, fr, orow, w);
         } else {
             for (int64_t x = 0; x < w; ++x) {
@@ -1828,8 +1870,13 @@ void of_confidence_hist_rows_cpp(uint16_t* best, int64_t b_sy,
 void of_guide_rows_cpp(uint16_t* best, int64_t b_sy, const float* lut,
                        int64_t w, int64_t start, int64_t stop) {
     constexpr float ratio = 4095.0f / 65535.0f;
+    const bool use_simd = simd::use_avx2() && w >= 8;
     for (int64_t y = start; y < stop; ++y) {
         uint16_t* br = best + y * b_sy;
+        if (use_simd) {
+            simd::guide_row_u16_avx2(br, lut, w);
+            continue;
+        }
         for (int64_t x = 0; x < w; ++x) {
             const float pos = static_cast<float>(br[x]) * ratio;
             const int32_t idx = std::clamp<int32_t>(static_cast<int32_t>(pos), 0, 4094);
@@ -1885,22 +1932,21 @@ void of_snap_rows_cpp(uint16_t* depth, int64_t d_sy, const int32_t* lut,
     }
 }
 
-void of_resample_rows_u16_cpp(
-    const uint16_t* src, int64_t s_sy, int64_t sw,
-    uint16_t* out, int64_t o_sy, int64_t ow,
-    const int32_t* v_idx, int64_t vi_sy, int64_t v_taps,
-    const float* v_w, int64_t vw_sy,
-    const int32_t* v_cnt,
+namespace {
+
+struct ResampleHorizPlan {
+    int64_t first = 0;
+    int64_t last = 0;
+    bool is_linear2 = false;
+};
+
+ResampleHorizPlan build_resample_horiz_plan(
+    int64_t ow,
     const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
     const float* h_w, int64_t hw_sy,
-    const int32_t* h_cnt,
-    int64_t start, int64_t stop
+    const int32_t* h_cnt
 ) {
-    if (start >= stop || sw <= 0 || ow <= 0) {
-        return;
-    }
-    // Check if columns repeat (matching _repeated_columns)
-    int64_t first = 0, last = 0;
+    ResampleHorizPlan plan{};
     if (h_taps >= 2 && (h_taps % 2) == 0) {
         auto repeats = [&](int64_t col, int64_t ref) -> bool {
             const int64_t base = h_idx[ref * hi_sy] + 2 * (col - ref);
@@ -1914,23 +1960,52 @@ void of_resample_rows_u16_cpp(
             }
             return true;
         };
-        while (first < ow && !repeats(first, first)) {
-            ++first;
+        while (plan.first < ow && !repeats(plan.first, plan.first)) {
+            ++plan.first;
         }
-        last = first;
-        while (last < ow && repeats(last, first)) {
-            ++last;
+        plan.last = plan.first;
+        while (plan.last < ow && repeats(plan.last, plan.first)) {
+            ++plan.last;
         }
     }
+    if ((plan.last - plan.first) <= 1 && h_taps == 2) {
+        bool all_two = true;
+        for (int64_t x = 0; x < ow; ++x) {
+            if (h_cnt[x] != 2) {
+                all_two = false;
+                break;
+            }
+        }
+        if (all_two) {
+            plan.first = 0;
+            plan.last = 0;
+            plan.is_linear2 = true;
+        }
+    }
+    return plan;
+}
+
+void resample_rows_u16_with_plan(
+    const uint16_t* src, int64_t s_sy, int64_t sw, int64_t src_row_base,
+    uint16_t* out, int64_t o_sy, int64_t ow,
+    const int32_t* v_idx, int64_t vi_sy,
+    const float* v_w, int64_t vw_sy,
+    const int32_t* v_cnt,
+    const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
+    const float* h_w, int64_t hw_sy,
+    const int32_t* h_cnt,
+    const ResampleHorizPlan& plan,
+    int64_t start, int64_t stop
+) {
+    if (start >= stop || sw <= 0 || ow <= 0) {
+        return;
+    }
+    const int64_t first = plan.first;
+    const int64_t last = plan.last;
 
     thread_local std::vector<float> row_buf;
-    thread_local std::vector<float> sums_buf;
     if (row_buf.size() < static_cast<size_t>(sw)) {
         row_buf.resize(static_cast<size_t>(sw));
-    }
-    const size_t nrep_sz = static_cast<size_t>(std::max<int64_t>(0, last - first));
-    if (sums_buf.size() < nrep_sz) {
-        sums_buf.resize(nrep_sz);
     }
     const bool use_fma = simd::use_avx2_fma();
 
@@ -1941,7 +2016,7 @@ void of_resample_rows_u16_cpp(
         const float* vw_row = v_w + y * vw_sy;
         for (int32_t tap = 0; tap < vc; ++tap) {
             const float wval = vw_row[tap];
-            const uint16_t* sline = src + static_cast<int64_t>(vi_row[tap]) * s_sy;
+            const uint16_t* sline = src + (static_cast<int64_t>(vi_row[tap]) - src_row_base) * s_sy;
             if (use_fma && sw >= 8) {
                 simd::resample_u16_vert_acc_row_avx2_fma(sline, row_buf.data(), sw, wval);
             } else {
@@ -1951,6 +2026,21 @@ void of_resample_rows_u16_cpp(
             }
         }
         uint16_t* orow = out + y * o_sy;
+        if (plan.is_linear2) {
+            if (use_fma && ow >= 8) {
+                simd::resample_u16_horiz_2tap_row_avx2_fma(
+                    row_buf.data(), orow, ow, h_idx, hi_sy, h_w, hw_sy);
+            } else {
+                for (int64_t x = 0; x < ow; ++x) {
+                    const int32_t* hi = h_idx + x * hi_sy;
+                    const float* hw = h_w + x * hw_sy;
+                    const float acc = std::fmaf(hw[1], row_buf[hi[1]],
+                                                std::fmaf(hw[0], row_buf[hi[0]], 0.0f));
+                    orow[x] = store_f32_code(acc);
+                }
+            }
+            continue;
+        }
         for (int64_t x = 0; x < first; ++x) {
             float acc = 0.0f;
             const int32_t hc = h_cnt[x];
@@ -1975,25 +2065,46 @@ void of_resample_rows_u16_cpp(
             const int64_t nrep = last - first;
             if (use_fma && nrep >= 8) {
                 simd::resample_u16_horiz_rep_row_avx2_fma(
-                    row_buf.data(), sums_buf.data(), orow, first, nrep,
+                    row_buf.data(), nullptr, orow, first, nrep,
                     h_idx + first * hi_sy, h_w + first * hw_sy, h_taps, hi_sy, hw_sy);
             } else {
-                std::fill_n(sums_buf.data(), static_cast<size_t>(nrep), 0.0f);
-                for (int64_t tap = 0; tap < h_taps; tap += 2) {
-                    const float even = h_w[first * hw_sy + tap];
-                    const float odd = h_w[first * hw_sy + tap + 1];
-                    const float* line = row_buf.data() + h_idx[first * hi_sy + tap];
-                    for (int64_t x = 0; x < nrep; ++x) {
-                        sums_buf[x] = std::fmaf(odd, line[2 * x + 1],
-                                                std::fmaf(even, line[2 * x], sums_buf[x]));
-                    }
-                }
                 for (int64_t x = 0; x < nrep; ++x) {
-                    orow[first + x] = store_f32_code(sums_buf[x]);
+                    float acc = 0.0f;
+                    for (int64_t tap = 0; tap < h_taps; tap += 2) {
+                        const float* line = row_buf.data() + h_idx[first * hi_sy + tap];
+                        acc = std::fmaf(h_w[first * hw_sy + tap + 1], line[2 * x + 1],
+                                        std::fmaf(h_w[first * hw_sy + tap], line[2 * x], acc));
+                    }
+                    orow[first + x] = store_f32_code(acc);
                 }
             }
         }
     }
+}
+
+}  // namespace
+
+void of_resample_rows_u16_cpp(
+    const uint16_t* src, int64_t s_sy, int64_t sw,
+    uint16_t* out, int64_t o_sy, int64_t ow,
+    const int32_t* v_idx, int64_t vi_sy, int64_t v_taps,
+    const float* v_w, int64_t vw_sy,
+    const int32_t* v_cnt,
+    const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
+    const float* h_w, int64_t hw_sy,
+    const int32_t* h_cnt,
+    int64_t start, int64_t stop
+) {
+    (void)v_taps;
+    if (start >= stop || sw <= 0 || ow <= 0) {
+        return;
+    }
+    const ResampleHorizPlan plan = build_resample_horiz_plan(ow, h_idx, hi_sy, h_taps, h_w, hw_sy, h_cnt);
+    resample_rows_u16_with_plan(
+        src, s_sy, sw, 0, out, o_sy, ow,
+        v_idx, vi_sy, v_w, vw_sy, v_cnt,
+        h_idx, hi_sy, h_taps, h_w, hw_sy, h_cnt,
+        plan, start, stop);
 }
 
 void of_merge_rows_cpp(
@@ -2008,6 +2119,36 @@ void of_merge_rows_cpp(
     if (first) {
         // Packed integer rows copy as typed rows; other layouts use the loops below.
         if (copy_scaled_rows(accumulator, image, start, stop, scale)) {
+            return;
+        }
+        if (!image.is_float && !accumulator.is_float && image.ndim == 3 && accumulator.ndim == 3
+                && image.shape[2] == 3 && accumulator.shape[2] == 3
+                && image.stride[1] == 3 && image.stride[2] == -1
+                && accumulator.stride[1] == 3 && accumulator.stride[2] == 1
+                && (image.itemsize == 1 || image.itemsize == 2)
+                && accumulator.itemsize == 2) {
+            const uint32_t s32 = static_cast<uint32_t>(scale);
+            uint16_t* ab = static_cast<uint16_t*>(accumulator.data);
+            for (int64_t y = start; y < stop; ++y) {
+                uint16_t* dr = ab + y * accumulator.stride[0];
+                if (image.itemsize == 1) {
+                    const uint8_t* sr = static_cast<const uint8_t*>(image.data) + y * image.stride[0];
+                    for (int64_t x = 0; x < width; ++x) {
+                        const uint8_t* sp = sr + x * 3;
+                        dr[x * 3 + 0] = static_cast<uint16_t>(static_cast<uint32_t>(sp[0]) * s32);
+                        dr[x * 3 + 1] = static_cast<uint16_t>(static_cast<uint32_t>(sp[-1]) * s32);
+                        dr[x * 3 + 2] = static_cast<uint16_t>(static_cast<uint32_t>(sp[-2]) * s32);
+                    }
+                } else {
+                    const uint16_t* sr = static_cast<const uint16_t*>(image.data) + y * image.stride[0];
+                    for (int64_t x = 0; x < width; ++x) {
+                        const uint16_t* sp = sr + x * 3;
+                        dr[x * 3 + 0] = static_cast<uint16_t>(static_cast<uint32_t>(sp[0]) * s32);
+                        dr[x * 3 + 1] = static_cast<uint16_t>(static_cast<uint32_t>(sp[-1]) * s32);
+                        dr[x * 3 + 2] = static_cast<uint16_t>(static_cast<uint32_t>(sp[-2]) * s32);
+                    }
+                }
+            }
             return;
         }
         if (image.ndim == 2) {
@@ -2245,6 +2386,649 @@ void of_output_u16_to_f32_rows_cpp(
             }
         }
     }
+}
+
+namespace {
+
+inline int depth_axis_threads(int64_t pixels, int axis, int limit) {
+    int64_t wanted = 1;
+    if (axis != 0) {
+        wanted = pixels / (128 * 1024);
+    } else if (pixels >= 256 * 1024) {
+        wanted = pixels / (128 * 1024);
+    }
+    return std::max(1, std::min(limit, static_cast<int>(wanted)));
+}
+
+}  // namespace
+
+void of_a_process_frame_cpp(
+    const ArrayView& image,
+    const ArrayView& half_gray,
+    const ArrayView& laplacians,
+    int32_t* coarse_scratch,
+    int levels,
+    const ArrayView& best,
+    const ArrayView& output,
+    const ArrayView& background,
+    int32_t* band_state,
+    int64_t n_slots,
+    int64_t band,
+    int64_t scale,
+    bool first,
+    int num_threads
+) {
+    const int64_t height = image.shape[0];
+    const int64_t width = image.shape[1];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const int64_t h0 = half_gray.shape[0];
+    const int64_t w0 = half_gray.shape[1];
+    const int threads = (height * width >= 262144) ? std::max(1, num_threads) : 1;
+
+    // Step 1: Fused image -> half_gray in L2-sized strips without allocating a full-res (H, W) gray buffer.
+    {
+        const int h0_threads = (h0 * w0 >= 65536) ? threads : 1;
+        parallel_bands(h0, 64, h0_threads, [&](int64_t start, int64_t stop) {
+            const int64_t gy0 = 2 * start;
+            const int64_t gy1 = std::min(height, 2 * stop);
+            const int64_t g_rows = gy1 - gy0;
+            thread_local std::vector<uint16_t> g_strip;
+            const size_t need = static_cast<size_t>(g_rows) * static_cast<size_t>(width);
+            if (g_strip.size() < need) {
+                g_strip.resize(need);
+            }
+            ArrayView img_sub = image;
+            img_sub.data = static_cast<uint8_t*>(image.data) + gy0 * image.stride[0] * image.itemsize;
+            img_sub.shape[0] = g_rows;
+
+            ArrayView g_view{};
+            g_view.data = g_strip.data();
+            g_view.shape[0] = g_rows;
+            g_view.shape[1] = width;
+            g_view.stride[0] = width;
+            g_view.stride[1] = 1;
+            g_view.ndim = 2;
+            g_view.itemsize = 2;
+            of_gray_rows_cpp(img_sub, g_view, 0, g_rows, scale, false);
+
+            ArrayView hg_sub = half_gray;
+            hg_sub.data = static_cast<int32_t*>(half_gray.data) + start * half_gray.stride[0];
+            hg_sub.shape[0] = stop - start;
+            of_down2_rows_cpp(g_view, hg_sub, 0, stop - start, 1);
+        });
+    }
+
+    // Step 2: Coarse Burt pyramid levels 1 .. levels - 1 using ping-pong scratch.
+    if (levels > 1) {
+        const int64_t h1 = (h0 + 1) / 2;
+        const int64_t w1 = (w0 + 1) / 2;
+        const int64_t slot_elems = h1 * w1;
+        int32_t* lap_base = static_cast<int32_t*>(laplacians.data);
+        int64_t lap_offset = 0;
+
+        ArrayView cur_view = half_gray;
+        for (int lv = 1; lv < levels; ++lv) {
+            const int64_t ch = cur_view.shape[0];
+            const int64_t cw = cur_view.shape[1];
+            const int64_t nh = (ch + 1) / 2;
+            const int64_t nw = (cw + 1) / 2;
+            int32_t* red_ptr = coarse_scratch + ((lv & 1) ? 0 : slot_elems);
+            ArrayView red_view{};
+            red_view.data = red_ptr;
+            red_view.shape[0] = nh;
+            red_view.shape[1] = nw;
+            red_view.stride[0] = nw;
+            red_view.stride[1] = 1;
+            red_view.ndim = 2;
+            red_view.itemsize = 4;
+            red_view.is_signed = true;
+
+            const int red_threads = (nh * nw >= 262144) ? threads : 1;
+            parallel_bands(nh, 128, red_threads, [&](int64_t s, int64_t e) {
+                of_down2_rows_cpp(cur_view, red_view, s, e, 1);
+            });
+
+            ArrayView lap_view{};
+            lap_view.data = lap_base + lap_offset;
+            lap_view.shape[0] = ch;
+            lap_view.shape[1] = cw;
+            lap_view.stride[0] = cw;
+            lap_view.stride[1] = 1;
+            lap_view.ndim = 2;
+            lap_view.itemsize = 4;
+            lap_view.is_signed = true;
+
+            const int lap_threads = (ch * cw >= 262144) ? threads : 1;
+            parallel_bands(ch, 128, lap_threads, [&](int64_t s, int64_t e) {
+                of_burt_laplacian_rows_cpp(cur_view, red_view, lap_view, s, e);
+            });
+
+            lap_offset += ch * cw;
+            cur_view = red_view;
+        }
+    }
+
+    // Step 3: Select rows across band slots with inline L1 gray conversion.
+    ArrayView null_gray{};
+    null_gray.data = nullptr;
+    null_gray.shape[0] = height;
+    null_gray.shape[1] = width;
+    null_gray.stride[1] = 1;
+    null_gray.ndim = 2;
+    null_gray.itemsize = 2;
+
+    parallel_bands(n_slots, 1, threads, [&](int64_t s0, int64_t s1) {
+        for (int64_t slot = s0; slot < s1; ++slot) {
+            const int32_t st = band_state[slot];
+            if (st == kASaturated) {
+                continue;
+            }
+            const int64_t y_start = slot * band;
+            const int64_t y_stop = std::min(height, y_start + band);
+            ArrayView bg_slice = background;
+            if (st == kABackground && background.shape[0] > 0) {
+                bg_slice.data = static_cast<float*>(background.data) + y_start * background.stride[0];
+                bg_slice.shape[0] = y_stop - y_start;
+            } else {
+                bg_slice.shape[0] = 0;
+            }
+            band_state[slot] = of_select_rows_a_cpp(
+                image, null_gray, half_gray, laplacians, levels,
+                best, output, y_start, y_stop, scale, first, bg_slice);
+        }
+    });
+}
+
+void of_a_blend_background_parallel_cpp(
+    const ArrayView& output,
+    const ArrayView& best,
+    const ArrayView& background,
+    const int32_t* band_state,
+    int64_t n_slots,
+    int64_t band,
+    int num_threads
+) {
+    const int64_t height = output.shape[0];
+    const int64_t width = output.shape[1];
+    if (height <= 0 || width <= 0 || n_slots <= 0) {
+        return;
+    }
+    const int threads = (height * width >= 262144) ? std::max(1, num_threads) : 1;
+    parallel_bands(n_slots, 1, threads, [&](int64_t s0, int64_t s1) {
+        for (int64_t slot = s0; slot < s1; ++slot) {
+            if (band_state[slot] != kABackground) {
+                continue;
+            }
+            const int64_t y_start = slot * band;
+            const int64_t y_stop = std::min(height, y_start + band);
+            ArrayView bg_slice = background;
+            bg_slice.data = static_cast<float*>(background.data) + y_start * background.stride[0];
+            bg_slice.shape[0] = y_stop - y_start;
+            of_blend_low_response_rows_cpp(output, best, bg_slice, y_start, y_stop);
+        }
+    });
+}
+
+void of_output_codes_parallel_cpp(
+    const ArrayView& code,
+    const ArrayView& output,
+    bool is_u8,
+    bool e37,
+    float factor,
+    int num_threads
+) {
+    const int64_t height = code.shape[0];
+    const int64_t width = code.shape[1];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const int threads = (height * width >= 65536) ? std::max(1, num_threads) : 1;
+    parallel_bands(height, 64, threads, [&](int64_t start, int64_t stop) {
+        if (is_u8) {
+            of_output_u16_to_u8_rows_cpp(code, output, start, stop, e37);
+        } else {
+            of_output_u16_to_f32_rows_cpp(code, output, start, stop, factor);
+        }
+    });
+}
+
+void of_b_prepare_half_and_detail_cpp(
+    const ArrayView& source,
+    uint16_t* half_out, int64_t ho_sy, int64_t hh, int64_t hw,
+    uint16_t* detail_out, int64_t do_sy,
+    const int32_t* v_idx, int64_t vi_sy, int64_t v_taps,
+    const float* v_w, int64_t vw_sy,
+    const int32_t* v_cnt,
+    const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
+    const float* h_w, int64_t hw_sy,
+    const int32_t* h_cnt,
+    int64_t scale,
+    int num_threads
+) {
+    (void)v_taps;
+    const int64_t gh = source.shape[0];
+    const int64_t gw = source.shape[1];
+    if (gh <= 0 || gw <= 0 || hh <= 0 || hw <= 0) {
+        return;
+    }
+    const ResampleHorizPlan h_plan = build_resample_horiz_plan(hw, h_idx, hi_sy, h_taps, h_w, hw_sy, h_cnt);
+    const int threads = (gh * gw >= 65536) ? std::max(1, num_threads) : 1;
+
+    parallel_bands(hh, 64, threads, [&](int64_t start, int64_t stop) {
+        int64_t gy0 = gh - 1;
+        int64_t gy1 = 0;
+        const int64_t d_first = (detail_out != nullptr) ? std::max<int64_t>(0, start - 2) : start;
+        const int64_t d_last = (detail_out != nullptr) ? std::min<int64_t>(hh, stop + 2) : stop;
+        if (detail_out != nullptr && d_first < d_last) {
+            const int64_t dy0 = std::min(gh - 1, 2 * d_first);
+            const int64_t dy1 = std::min(gh - 1, 2 * (d_last - 1) + 1);
+            gy0 = std::min(gy0, dy0);
+            gy1 = std::max(gy1, dy1);
+        }
+        for (int64_t y = start; y < stop; ++y) {
+            const int32_t vc = v_cnt[y];
+            const int32_t* vi_row = v_idx + y * vi_sy;
+            for (int32_t t = 0; t < vc; ++t) {
+                const int64_t idx = vi_row[t];
+                if (idx < gy0) gy0 = idx;
+                if (idx > gy1) gy1 = idx;
+            }
+        }
+        gy0 = std::clamp<int64_t>(gy0, 0, gh - 1);
+        gy1 = std::clamp<int64_t>(gy1, gy0, gh - 1) + 1;
+        const int64_t g_rows = gy1 - gy0;
+
+        thread_local std::vector<uint16_t> gray_strip;
+        const size_t strip_elems = static_cast<size_t>(g_rows) * static_cast<size_t>(gw);
+        if (gray_strip.size() < strip_elems) {
+            gray_strip.resize(strip_elems);
+        }
+
+        ArrayView src_slice = source;
+        src_slice.data = static_cast<uint8_t*>(source.data) + gy0 * source.stride[0] * source.itemsize;
+        src_slice.shape[0] = g_rows;
+
+        ArrayView g_view{};
+        g_view.data = gray_strip.data();
+        g_view.shape[0] = g_rows;
+        g_view.shape[1] = gw;
+        g_view.stride[0] = gw;
+        g_view.stride[1] = 1;
+        g_view.ndim = 2;
+        g_view.itemsize = 2;
+        of_gray_rows_cpp(src_slice, g_view, 0, g_rows, scale, true);
+
+        if (detail_out != nullptr) {
+            const int64_t p_rows = d_last - d_first;
+            thread_local std::vector<uint16_t> pooled;
+            const size_t pooled_elems = static_cast<size_t>(p_rows) * static_cast<size_t>(hw);
+            if (pooled.size() < pooled_elems) {
+                pooled.resize(pooled_elems);
+            }
+            const int64_t d_src_y0 = std::min(gh - 1, 2 * d_first);
+            of_detail_rows_cpp(
+                gray_strip.data() + (d_src_y0 - gy0) * gw, gw,
+                gh - d_src_y0, gw,
+                pooled.data(), hw, p_rows, hw, 0);
+
+            ArrayView pooled_view{};
+            pooled_view.data = pooled.data();
+            pooled_view.shape[0] = p_rows;
+            pooled_view.shape[1] = hw;
+            pooled_view.stride[0] = hw;
+            pooled_view.stride[1] = 1;
+            pooled_view.ndim = 2;
+            pooled_view.itemsize = 2;
+
+            ArrayView det_slice{};
+            det_slice.data = detail_out + d_first * do_sy;
+            det_slice.shape[0] = stop - d_first;
+            det_slice.shape[1] = hw;
+            det_slice.stride[0] = do_sy;
+            det_slice.stride[1] = 1;
+            det_slice.ndim = 2;
+            det_slice.itemsize = 2;
+            of_smooth_detail_rows_cpp(pooled_view, det_slice, start - d_first, stop - d_first);
+        }
+
+        resample_rows_u16_with_plan(
+            gray_strip.data(), gw, gw, gy0,
+            half_out, ho_sy, hw,
+            v_idx, vi_sy, v_w, vw_sy, v_cnt,
+            h_idx, hi_sy, h_taps, h_w, hw_sy, h_cnt,
+            h_plan, start, stop);
+    });
+}
+
+void of_b_activity_and_select_cpp(
+    const uint16_t* half_gray, int64_t hg_sy,
+    uint16_t* work_buf, int64_t wb_sy,
+    const uint16_t* detail_plane, int64_t dp_sy,
+    uint16_t* best, int64_t b_sy,
+    uint16_t* depth, int64_t d_sy,
+    uint16_t* votes, int64_t v_sy,
+    uint16_t* detail_best, int64_t db_sy,
+    uint16_t* detail_second, int64_t ds_sy,
+    uint16_t* detail_winner, int64_t dw_sy,
+    int64_t hh, int64_t hw,
+    uint32_t q_fine, uint32_t t_fine, int64_t r_fine,
+    uint32_t q_coarse, uint32_t t_coarse, int64_t r_coarse,
+    uint16_t code, int64_t reciprocal,
+    bool first, bool preserve_detail,
+    int num_threads
+) {
+    if (hh <= 0 || hw <= 0) {
+        return;
+    }
+    const int64_t pixels = hh * hw;
+    const int threads = std::max(1, num_threads);
+    const int row_threads = (pixels >= 65536) ? threads : 1;
+    const int iir_x_threads = depth_axis_threads(pixels, 1, threads);
+    const int iir_y_threads = depth_axis_threads(pixels, 0, threads);
+
+    // Fine filter: half_gray -> work_buf (skipped only when radius == 0, i.e. q_fine == 0;
+    // when 0 < radius < 1, r_fine == 0 and of_depth_axis_iir_cpp clamps count to 1).
+    if (q_fine > 0) {
+        of_depth_axis_iir_cpp(half_gray, hg_sy, nullptr, 0, work_buf, wb_sy, hh, hw,
+                              q_fine, t_fine, 0, 0, r_fine, 1, iir_x_threads);
+        of_depth_axis_iir_cpp(work_buf, wb_sy, nullptr, 0, work_buf, wb_sy, hh, hw,
+                              q_fine, t_fine, 0, 0, r_fine, 0, iir_y_threads);
+    } else if (work_buf != half_gray) {
+        parallel_bands(hh, 128, row_threads, [&](int64_t s, int64_t e) {
+            for (int64_t y = s; y < e; ++y) {
+                std::memcpy(work_buf + y * wb_sy, half_gray + y * hg_sy, static_cast<size_t>(hw) * sizeof(uint16_t));
+            }
+        });
+    }
+
+    // Pointwise activity difference: (half_gray, work_buf) -> work_buf
+    parallel_bands(hh, 128, row_threads, [&](int64_t s, int64_t e) {
+        of_activity_rows_cpp(half_gray, hg_sy, work_buf, wb_sy, work_buf, wb_sy, hw, s, e);
+    });
+
+    // Coarse filter in-place on work_buf
+    if (q_coarse > 0) {
+        of_depth_axis_iir_cpp(work_buf, wb_sy, nullptr, 0, work_buf, wb_sy, hh, hw,
+                              q_coarse, t_coarse, 0, 0, r_coarse, 1, iir_x_threads);
+        of_depth_axis_iir_cpp(work_buf, wb_sy, nullptr, 0, work_buf, wb_sy, hh, hw,
+                              q_coarse, t_coarse, 0, 0, r_coarse, 0, iir_y_threads);
+    }
+
+    // Initialize (frame 0) or select (frame > 0)
+    if (first) {
+        parallel_bands(hh, 128, row_threads, [&](int64_t s, int64_t e) {
+            if (work_buf != best) {
+                for (int64_t y = s; y < e; ++y) {
+                    std::memcpy(best + y * b_sy, work_buf + y * wb_sy, static_cast<size_t>(hw) * sizeof(uint16_t));
+                }
+            }
+            if (preserve_detail) {
+                if (detail_plane != detail_best) {
+                    for (int64_t y = s; y < e; ++y) {
+                        std::memcpy(detail_best + y * db_sy, detail_plane + y * dp_sy, static_cast<size_t>(hw) * sizeof(uint16_t));
+                    }
+                }
+                of_initialize_detail_rows_cpp(detail_second, ds_sy, detail_winner, dw_sy, hw, s, e);
+            }
+            of_initialize_activity_rows_cpp(best, b_sy, depth, d_sy, votes, v_sy, hw, reciprocal, s, e);
+        });
+    } else {
+        parallel_bands(hh, 128, row_threads, [&](int64_t s, int64_t e) {
+            if (preserve_detail) {
+                of_select_detail_rows_cpp(detail_plane, dp_sy, detail_best, db_sy,
+                                          detail_second, ds_sy, detail_winner, dw_sy,
+                                          hw, code, s, e);
+            }
+            of_select_activity_rows_cpp(work_buf, wb_sy, best, b_sy, depth, d_sy,
+                                        votes, v_sy, hw, code, reciprocal, s, e);
+        });
+    }
+}
+
+void of_depth_post_confidence_and_hist_cpp(
+    uint16_t* best, int64_t b_sy,
+    const uint16_t* votes, int64_t v_sy,
+    const uint16_t* detail_best, int64_t db_sy,
+    uint16_t* detail_second, int64_t ds_sy,
+    int64_t* hist_out,
+    int64_t hh, int64_t hw,
+    int num_threads
+) {
+    if (hh <= 0 || hw <= 0) {
+        return;
+    }
+    const int threads = (hh * hw >= 65536) ? std::max(1, num_threads) : 1;
+    constexpr int64_t kBand = 128;
+    const int64_t n_bands = (hh + kBand - 1) / kBand;
+    const bool has_votes = (votes != nullptr && hist_out != nullptr);
+    const bool has_detail = (detail_best != nullptr && detail_second != nullptr);
+
+    if (!has_votes) {
+        if (has_detail) {
+            parallel_bands(hh, kBand, threads, [&](int64_t s, int64_t e) {
+                of_detail_confidence_rows_cpp(best, b_sy, detail_best, db_sy, detail_second, ds_sy, hw, s, e);
+            });
+        }
+        return;
+    }
+
+    if (threads == 1 || n_bands <= 1) {
+        if (has_detail) {
+            of_detail_confidence_rows_cpp(best, b_sy, detail_best, db_sy, detail_second, ds_sy, hw, 0, hh);
+        }
+        of_confidence_hist_rows_cpp(best, b_sy, votes, v_sy, hist_out, hw, 0, hh);
+        return;
+    }
+
+    std::vector<uint32_t> band_hists(static_cast<size_t>(n_bands) * 65536u, 0u);
+    parallel_bands(n_bands, 1, threads, [&](int64_t b0, int64_t b1) {
+        for (int64_t bi = b0; bi < b1; ++bi) {
+            const int64_t s = bi * kBand;
+            const int64_t e = std::min(hh, s + kBand);
+            if (has_detail) {
+                of_detail_confidence_rows_cpp(best, b_sy, detail_best, db_sy, detail_second, ds_sy, hw, s, e);
+            }
+            uint32_t* local_h = band_hists.data() + static_cast<size_t>(bi) * 65536u;
+            for (int64_t y = s; y < e; ++y) {
+                uint16_t* br = best + y * b_sy;
+                const uint16_t* vr = votes + y * v_sy;
+                for (int64_t x = 0; x < hw; ++x) {
+                    int32_t conf = static_cast<int32_t>(br[x]) - static_cast<int32_t>(vr[x]);
+                    if (conf < 0) conf = -conf;
+                    br[x] = static_cast<uint16_t>(conf);
+                    local_h[conf] += 1u;
+                }
+            }
+        }
+    });
+    for (int64_t bi = 0; bi < n_bands; ++bi) {
+        const uint32_t* local_h = band_hists.data() + static_cast<size_t>(bi) * 65536u;
+        for (size_t k = 0; k < 65536u; ++k) {
+            hist_out[k] += static_cast<int64_t>(local_h[k]);
+        }
+    }
+}
+
+void of_depth_guide_parallel_cpp(
+    uint16_t* best, int64_t b_sy,
+    const float* lut,
+    int64_t hh, int64_t hw,
+    int num_threads
+) {
+    if (hh <= 0 || hw <= 0) {
+        return;
+    }
+    const int threads = (hh * hw >= 65536) ? std::max(1, num_threads) : 1;
+    parallel_bands(hh, 128, threads, [&](int64_t s, int64_t e) {
+        of_guide_rows_cpp(best, b_sy, lut, hw, s, e);
+    });
+}
+
+void of_depth_snap_and_detail_parallel_cpp(
+    uint16_t* depth, int64_t d_sy,
+    const int32_t* snap_lut, int64_t step,
+    const uint16_t* detail_second, int64_t ds_sy,
+    const uint16_t* detail_winner, int64_t dw_sy,
+    int64_t hh, int64_t hw,
+    int num_threads
+) {
+    if (hh <= 0 || hw <= 0) {
+        return;
+    }
+    const bool do_snap = (snap_lut != nullptr && (step >> 1) != 0);
+    const bool has_detail = (detail_second != nullptr && detail_winner != nullptr);
+    if (!do_snap && !has_detail) {
+        return;
+    }
+    const int threads = (hh * hw >= 65536) ? std::max(1, num_threads) : 1;
+    parallel_bands(hh, 128, threads, [&](int64_t s, int64_t e) {
+        if (do_snap) {
+            of_snap_rows_cpp(depth, d_sy, snap_lut, hw, step, s, e);
+        }
+        if (has_detail) {
+            of_apply_detail_rows_cpp(depth, d_sy, detail_second, ds_sy, detail_winner, dw_sy, hw, s, e);
+        }
+    });
+}
+
+void of_resample_u16_parallel_cpp(
+    const uint16_t* src, int64_t s_sy, int64_t sw,
+    uint16_t* out, int64_t o_sy, int64_t oh, int64_t ow,
+    const int32_t* v_idx, int64_t vi_sy, int64_t v_taps,
+    const float* v_w, int64_t vw_sy,
+    const int32_t* v_cnt,
+    const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
+    const float* h_w, int64_t hw_sy,
+    const int32_t* h_cnt,
+    int num_threads
+) {
+    (void)v_taps;
+    if (oh <= 0 || ow <= 0 || sw <= 0) {
+        return;
+    }
+    const ResampleHorizPlan plan = build_resample_horiz_plan(ow, h_idx, hi_sy, h_taps, h_w, hw_sy, h_cnt);
+    const int threads = (oh * ow >= 65536) ? std::max(1, num_threads) : 1;
+    parallel_bands(oh, 64, threads, [&](int64_t s, int64_t e) {
+        resample_rows_u16_with_plan(
+            src, s_sy, sw, 0, out, o_sy, ow,
+            v_idx, vi_sy, v_w, vw_sy, v_cnt,
+            h_idx, hi_sy, h_taps, h_w, hw_sy, h_cnt,
+            plan, s, e);
+    });
+}
+
+void of_b_active_sources_parallel_cpp(
+    const uint16_t* depth, int64_t d_sy,
+    int64_t h, int64_t w,
+    int64_t step,
+    uint8_t* active, int64_t count,
+    uint8_t* tiles, int64_t tile_size,
+    int num_threads
+) {
+    if (h <= 0 || w <= 0 || count <= 0) {
+        return;
+    }
+    active[0] = 1;
+    const int threads = (h * w >= 65536) ? std::max(1, num_threads) : 1;
+    const int64_t n_bands = (h + tile_size - 1) / tile_size;
+    if (tiles != nullptr) {
+        const int64_t n_cols = (w + tile_size - 1) / tile_size;
+        parallel_bands(n_bands, 1, threads, [&](int64_t b0, int64_t b1) {
+            for (int64_t bi = b0; bi < b1; ++bi) {
+                const int64_t start = bi * tile_size;
+                const int64_t rows = std::min(tile_size, h - start);
+                for (int64_t col = 0; col < n_cols; ++col) {
+                    const int64_t left = col * tile_size;
+                    const int64_t tw = std::min(tile_size, w - left);
+                    uint8_t* t_ptr = tiles + (bi * n_cols + col) * count;
+                    of_active_source_rows_cpp(depth + start * d_sy + left, d_sy, tw, step, t_ptr, count, 0, rows);
+                }
+            }
+        });
+        const int64_t total_tiles = n_bands * n_cols;
+        for (int64_t ti = 0; ti < total_tiles; ++ti) {
+            const uint8_t* t_ptr = tiles + ti * count;
+            for (int64_t c = 0; c < count; ++c) {
+                active[c] |= t_ptr[c];
+            }
+        }
+    } else {
+        std::vector<uint8_t> band_active(static_cast<size_t>(n_bands * count), 0u);
+        parallel_bands(n_bands, 1, threads, [&](int64_t b0, int64_t b1) {
+            for (int64_t bi = b0; bi < b1; ++bi) {
+                const int64_t start = bi * tile_size;
+                const int64_t stop = std::min(h, start + tile_size);
+                of_active_source_rows_cpp(depth, d_sy, w, step,
+                                          band_active.data() + bi * count, count, start, stop);
+            }
+        });
+        for (int64_t bi = 0; bi < n_bands; ++bi) {
+            const uint8_t* ba = band_active.data() + bi * count;
+            for (int64_t c = 0; c < count; ++c) {
+                active[c] |= ba[c];
+            }
+        }
+    }
+}
+
+void of_b_merge_frame_parallel_cpp(
+    const ArrayView& accumulator,
+    const ArrayView& image,
+    const uint16_t* depth, int64_t d_sy,
+    int64_t index, int64_t step,
+    int64_t scale, bool first,
+    const uint8_t* frame_tiles, int64_t n_tile_cols, int64_t tile_size,
+    int num_threads
+) {
+    const int64_t height = accumulator.shape[0];
+    const int64_t width = accumulator.shape[1];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const int threads = (height * width >= 65536) ? std::max(1, num_threads) : 1;
+    if (first || frame_tiles == nullptr) {
+        parallel_bands(height, 64, threads, [&](int64_t start, int64_t stop) {
+            of_merge_rows_cpp(accumulator, image, depth, d_sy, index, step, start, stop, scale, first, false);
+        });
+        return;
+    }
+
+    const int64_t n_bands = (height + tile_size - 1) / tile_size;
+    parallel_bands(n_bands, 1, threads, [&](int64_t b0, int64_t b1) {
+        for (int64_t bi = b0; bi < b1; ++bi) {
+            const int64_t y_start = bi * tile_size;
+            const int64_t rows = std::min(tile_size, height - y_start);
+            const uint8_t* row_tiles = frame_tiles + bi * n_tile_cols;
+            int64_t col = 0;
+            while (col < n_tile_cols) {
+                if (!row_tiles[col]) {
+                    ++col;
+                    continue;
+                }
+                const int64_t left = col * tile_size;
+                while (col < n_tile_cols && row_tiles[col]) {
+                    ++col;
+                }
+                const int64_t right = std::min(col * tile_size, width);
+                ArrayView acc_sub = accumulator;
+                acc_sub.data = static_cast<uint8_t*>(accumulator.data)
+                             + (y_start * accumulator.stride[0] + left * accumulator.stride[1]) * accumulator.itemsize;
+                acc_sub.shape[0] = rows;
+                acc_sub.shape[1] = right - left;
+
+                ArrayView img_sub = image;
+                img_sub.data = static_cast<uint8_t*>(image.data)
+                             + (y_start * image.stride[0] + left * image.stride[1]) * image.itemsize;
+                img_sub.shape[0] = rows;
+                img_sub.shape[1] = right - left;
+
+                of_merge_rows_cpp(acc_sub, img_sub, depth + y_start * d_sy + left, d_sy,
+                                  index, step, 0, rows, scale, false, false);
+            }
+        }
+    });
 }
 
 }  // namespace openfocus

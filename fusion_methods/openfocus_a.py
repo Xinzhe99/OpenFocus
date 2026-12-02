@@ -13,6 +13,25 @@ from fusion_methods._openfocus_execution import execution_job, configure_rows, r
 
 _DEFAULT_BACKGROUND_RAM_LIMIT = 32 * 1024 * 1024
 _BACKGROUND_RAM_LIMIT_BYTES = _DEFAULT_BACKGROUND_RAM_LIMIT
+_A_BACKGROUND = 2
+
+
+def _as_nd(arr):
+    return arr if type(arr) is np.ndarray else arr.view(np.ndarray)
+
+
+def _a_native_hooks_default():
+    import sys
+    km = sys.modules.get('fusion_methods._openfocus_kernels')
+    if km is None:
+        return True
+    return (
+        km.gray_rows is getattr(km, '_DEFAULT_GRAY_ROWS', None)
+        and km.down2_rows is getattr(km, '_DEFAULT_DOWN2_ROWS', None)
+        and km.burt_laplacian_rows is getattr(km, '_DEFAULT_BURT_LAPLACIAN_ROWS', None)
+        and km.select_rows is getattr(km, '_DEFAULT_SELECT_ROWS', None)
+        and km.blend_low_response_rows is getattr(km, '_DEFAULT_BLEND_LOW_RESPONSE_ROWS', None)
+    )
 
 
 def _down2(gray, should_cancel, check_cancel):
@@ -279,6 +298,86 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
     _check_cancel(should_cancel)
 
     from core.source_frames import resolve_frame, without_source_cache_growth
+    resolved_frame0 = None
+
+    if (native_hard and _a_native_hooks_default()
+            and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames)):
+        from core._native import load_native
+        native = load_native()
+        if native is not None and hasattr(native, 'of_a_process_frame'):
+            from core.source_frames import SOURCE_CACHE
+            from fusion_methods._openfocus_execution import _current
+            job = _current.get()
+            n_threads = job.workers if (job is not None and job.row_mode) else max(1, int(workers))
+            _check_cancel(should_cancel)
+            with without_source_cache_growth():
+                frame0 = resolve_frame(frames[0], should_cancel=should_cancel)
+            _check_cancel(should_cancel)
+            if frame0.dtype in (np.uint8, np.uint16) and frame0.ndim in (2, 3):
+                height, width = frame0.shape[:2]
+                channels = 1 if frame0.ndim == 2 else frame0.shape[2]
+                background_shape = (height, width, channels + 2)
+                background_bytes = height * width * (channels + 2) * 4
+                background = _background_plane(background_shape, background_bytes, frames, workers)
+                if not is_mapped_frame(background):
+                    band = 128
+                    output = create_frame(frame0.shape, np.uint16)
+                    best = create_frame((height, width), np.int32)
+                    shapes = _hard_pyramid_shapes((height, width), radius)
+                    levels = len(shapes) - 1
+                    half_gray = np.empty(shapes[1], np.int32)
+                    lap_size = sum(h * w for h, w in shapes[1:-1])
+                    lap_alloc = np.empty((max(1, lap_size),), np.int32)
+                    lap_view = lap_alloc[:lap_size]
+                    h1, w1 = shapes[2] if len(shapes) > 2 else (1, 1)
+                    coarse_scratch = np.empty((max(1, 2 * h1 * w1),), np.int32)
+                    band_state_arr = np.full(((height + band - 1) // band,), _A_BACKGROUND, dtype=np.int32)
+                    out_nd = _as_nd(output)
+                    best_nd = _as_nd(best)
+                    bg_nd = _as_nd(background)
+                    try:
+                        for index in range(len(frames)):
+                            _check_cancel(should_cancel)
+                            if index == 0:
+                                frame = frame0
+                                frame0 = None
+                            else:
+                                with without_source_cache_growth():
+                                    frame = resolve_frame(frames[index], should_cancel=should_cancel)
+                                _check_cancel(should_cancel)
+                            if frame.shape != output.shape:
+                                raise ValueError("OpenFocus A requires frames with matching shapes")
+                            scale = 256 if frame.dtype == np.uint8 else 1
+                            with frame_region(frame) as pixels:
+                                native.of_a_process_frame(
+                                    _as_nd(pixels), half_gray, lap_view, coarse_scratch,
+                                    int(levels), best_nd, out_nd, bg_nd, band_state_arr,
+                                    int(band), int(scale), bool(index == 0), int(n_threads),
+                                )
+                            if live_preview is not None:
+                                _check_cancel(should_cancel)
+                                live_preview.update_best(best, index, len(frames))
+                            del frame
+                            _writeback_selection(best, output)
+                            if progress_callback is not None:
+                                progress_callback(index + 1, len(frames))
+                            _check_cancel(should_cancel)
+                    finally:
+                        del half_gray, lap_alloc, lap_view, coarse_scratch
+                    if bool((band_state_arr == _A_BACKGROUND).any()):
+                        native.of_a_blend_background_parallel(
+                            out_nd, best_nd, bg_nd, band_state_arr, int(band), int(n_threads),
+                        )
+                        _writeback_selection(output)
+                    del best, best_nd, background, bg_nd, band_state_arr, out_nd
+                    SOURCE_CACHE.clear()
+                    result = output_codes(output, frames, should_cancel, e37=True)
+                    if device_callback is not None:
+                        device_callback('CPU')
+                    return result
+                del background
+            resolved_frame0 = frame0
+            del frame0
 
     def produce_response(index, cancelled):
         source = frames[index]
@@ -288,11 +387,16 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                          u8=source.dtype == np.uint8)
 
     def produce(index, cancelled):
+        nonlocal resolved_frame0
         source = frames[index]
         if native_hard and source.dtype in (np.uint8, np.uint16):
             _check_cancel(cancelled)
-            with without_source_cache_growth():
-                frame = resolve_frame(source, should_cancel=cancelled)
+            if index == 0 and resolved_frame0 is not None:
+                frame = resolved_frame0
+                resolved_frame0 = None
+            else:
+                with without_source_cache_growth():
+                    frame = resolve_frame(source, should_cancel=cancelled)
             _check_cancel(cancelled)
             gray = frame_gray_codes(frame, None, cancelled)
             return frame, (gray, *_hard_pyramid(gray, radius, cancelled, _check_cancel))
