@@ -1,4 +1,5 @@
 """Behavioral coverage for output sharing: selection, payloads, files, reveal."""
+import gc
 import os
 import subprocess
 import sys
@@ -25,12 +26,18 @@ from widgets.output_list import OutputListWidget
 
 
 @pytest.fixture(autouse=True)
-def nonblocking_share_errors(isolated_clipboard, monkeypatch):
+def nonblocking_share_errors(qapp, isolated_clipboard, monkeypatch):
 
     def unexpected_error(*args, **kwargs):
         pytest.fail(f'Unexpected output-sharing error: {args[1:]}')
 
     monkeypatch.setattr(output_module, 'show_error_box', unexpected_error)
+    yield
+    # Host windows have no parent. Release them and their pending deletions
+    # here: if the collector frees them inside a later test's pixel-worker
+    # event loop, Windows can crash with an access violation.
+    gc.collect()
+    qapp.processEvents()
 
 
 def test_file_urls_round_trip_on_qt_clipboard(tmp_path):

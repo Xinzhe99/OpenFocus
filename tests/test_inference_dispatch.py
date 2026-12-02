@@ -748,6 +748,11 @@ def test_v4_reset_during_worker_startup_does_not_poison_failed_shapes_for_next_t
         return w
 
     monkeypatch.setattr(inference_client, 'Worker', _gated_first_worker)
+    # The killed worker's tile falls back to ONNX Runtime. Keep that fallback on
+    # the CPU: a host's DirectML adapter (a software one on CI runners) is
+    # outside what this test checks, and V4 can fail there.
+    import onnxruntime as ort
+    monkeypatch.setattr(ort, 'get_available_providers', lambda: ['CPUExecutionProvider'])
     planes = np.zeros((1, 2, 64, 64), np.float32)
     outcome = {}
 

@@ -230,7 +230,9 @@ def test_live_preview_stops_hijacking_source_row_after_user_selection(qapp, sele
     page.clear = lambda: None
     stack = SimpleNamespace(setCurrentWidget=lambda _w: None, currentWidget=lambda: None, setCurrentIndex=lambda _i: None)
     raw = [object()] * 5
-    frames = [(None, 0, 5, 1), (None, 0, 5, 2), (None, 0, 5, 3)]
+    from core.fusion_live_preview import PREVIEW_MODE_FRAMES
+    # (gray, width, height, done, total, mode), as the render worker publishes them.
+    frames = [(None, 0, 0, done, 5, PREVIEW_MODE_FRAMES) for done in (1, 2, 3)]
     worker = SimpleNamespace(
         is_cancelled=False,
         take_live_preview=lambda: frames.pop(0) if frames else None,
@@ -424,6 +426,8 @@ def test_event_filter_ignores_space_in_text_input_and_inactive_window(qapp):
 
     line_edit = QLineEdit()
     host = SimpleNamespace(
+        _KEY_PRESS=OpenFocus._KEY_PRESS,
+        _KEY_RELEASE=OpenFocus._KEY_RELEASE,
         lbl_source_img=_FakeCanvas(),
         lbl_result_img=_FakeCanvas(),
         isActiveWindow=lambda: True,
