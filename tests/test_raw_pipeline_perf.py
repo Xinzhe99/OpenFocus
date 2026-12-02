@@ -696,3 +696,49 @@ def test_sliding_raw_prefetcher_bounds_depth_and_cancels_cleanly() -> None:
             finally:
                 cancel_prefetcher.close()
             assert cancel_prefetcher._pool is None
+
+
+def test_openfocus_alignment_crop_parity_and_lanczos_region_warp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import openfocus_alignment as oa
+
+    shifts = [(i * 2.2, -i * 1.4, i * 0.12) for i in range(6)]
+    _, frames = _write_bayer_dng_stack(tmp_path, count=6, height=1024, width=1536, shifts=shifts)
+
+    source_frames.SOURCE_CACHE.clear()
+    plan_proxy = estimate_alignment_plan(frames, rotation=2.0)
+
+    source_frames.SOURCE_CACHE.clear()
+    monkeypatch.setattr(raw_proxy, "is_raw_proxy_candidate", lambda *a, **k: False)
+    plan_full = estimate_alignment_plan(frames, rotation=2.0)
+
+    def _crop_rect(plan) -> tuple[int, int, int, int]:
+        bounds = [t.valid_bounds for t in plan.transforms]
+        return (
+            max(b[0] for b in bounds),
+            max(b[1] for b in bounds),
+            min(b[2] for b in bounds),
+            min(b[3] for b in bounds),
+        )
+
+    cp = _crop_rect(plan_proxy)
+    cf = _crop_rect(plan_full)
+    assert abs((cp[2] - cp[0]) - (cf[2] - cf[0])) <= 2
+    assert abs((cp[3] - cp[1]) - (cf[3] - cf[1])) <= 2
+
+    # Verify _warp_alignment_cv_region produces identical pixels with native Lanczos4 vs cv2.
+    monkeypatch.undo()
+    source_frames.SOURCE_CACHE.clear()
+    sample = source_frames.resolve_frame(frames[0])
+    tf = plan_proxy.transforms[3]
+    fast_crop = oa._warp_alignment_cv_region(
+        sample, tf, cp[0], cp[1], cp[2] - cp[0], cp[3] - cp[1], "lanczos", None,
+    )
+    from core import _lanczos_warp
+
+    monkeypatch.setattr(_lanczos_warp, "warp", lambda *a, **k: None)
+    cv_crop = oa._warp_alignment_cv_region(
+        sample, tf, cp[0], cp[1], cp[2] - cp[0], cp[3] - cp[1], "lanczos", None,
+    )
+    assert np.array_equal(fast_crop, cv_crop)

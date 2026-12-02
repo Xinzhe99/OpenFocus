@@ -425,8 +425,9 @@ def _prepare_raw_prefetch_sources(
                 depth -= 1
         omp_single = min(4, max(1, int(requested_thread_count or 4)))
 
+    omp_workers = min(8, depth * 3) if not use_gpu else depth * 2
     prefetcher = (
-        _SlidingRawPrefetcher(targets, depth, should_cancel, omp_workers=depth)
+        _SlidingRawPrefetcher(targets, depth, should_cancel, omp_workers=omp_workers)
         if depth >= 2
         else None
     )
@@ -1858,16 +1859,12 @@ class MultiFocusFusion:
             prefetcher = None
             if (streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c')
                     and not mask_regions and requested_thread_count != 1):
-                gpu_active = bool(self.use_gpu) and not (
-                    self.algorithm == 'openfocus_a'
-                    and kwargs.get('blend_mode') in ('soft', 'feather')
-                )
                 run_input, prefetcher = _prepare_raw_prefetch_sources(
                     input_source,
                     should_cancel,
                     image_shape=(h, w),
                     use_gpu=bool(self.use_gpu),
-                    allow_pool=not gpu_active,
+                    allow_pool=True,
                     requested_thread_count=requested_thread_count,
                 )
             with cache_access, _profile().stage('full_frame'):

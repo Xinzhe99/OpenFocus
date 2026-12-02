@@ -1536,8 +1536,9 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         if lvl == n - 1:
             shift_frac = [F32(h_pct) / F32(100.0), F32(v_pct) / F32(100.0)]
         else:
-            fine_step = F32(1.5 / max(float(A_pyr[0].shape[1]),
-                                      float(A_pyr[0].shape[0])))
+            proxy_factor = max(1.0, float(_proxy_scale))
+            fine_step = F32(1.5 / (max(float(A_pyr[0].shape[1]),
+                                       float(A_pyr[0].shape[0])) * proxy_factor))
             shift_frac = [F32(0.0) if h_pct == 0 else fine_step,
                           F32(0.0) if v_pct == 0 else fine_step]
         # Rotation and magnification ranges scale with the level, remaining
@@ -1960,23 +1961,30 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
         if accelerated is not None:
             return accelerated
 
-    out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
-    output = np.empty(out_shape, dtype=work_src.dtype)
+    from core import _lanczos_warp
+
     flags = interpolation_flag(interpolation) | cv2.WARP_INVERSE_MAP
     threads = _warp_thread_budget()
-    if should_cancel is None or height <= 512:
-        cv2.warpPerspective(
-            work_src, m3, (width, height), dst=output,
-            flags=flags, borderMode=cv2.BORDER_CONSTANT,
-        )
-    else:
-        # A row-mode fusion job lends its idle workers to the bands, as it
-        # does for ECC. Elsewhere producers stay one thread per frame.
-        _run_row_bands(
-            height, 512, should_cancel, _warp_cv_band, work_src, output, m3, flags,
-            parallel_pixels=0 if threads <= 1 else height * width,
-            workers=1 if threads <= 1 else threads,
-        )
+    output = _lanczos_warp.warp(
+        work_src, m3, (width, height), flags,
+        threads=threads, should_cancel=should_cancel,
+    )
+    if output is None:
+        out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
+        output = np.empty(out_shape, dtype=work_src.dtype)
+        if should_cancel is None or height <= 512:
+            cv2.warpPerspective(
+                work_src, m3, (width, height), dst=output,
+                flags=flags, borderMode=cv2.BORDER_CONSTANT,
+            )
+        else:
+            # A row-mode fusion job lends its idle workers to the bands, as it
+            # does for ECC. Elsewhere producers stay one thread per frame.
+            _run_row_bands(
+                height, 512, should_cancel, _warp_cv_band, work_src, output, m3, flags,
+                parallel_pixels=0 if threads <= 1 else height * width,
+                workers=1 if threads <= 1 else threads,
+            )
     warped = output[:, :, None] if singleton else output
     if is_bgr_rev and warped.ndim == 3 and warped.shape[2] == 3:
         if _native_kernels.available() and warped.dtype in (np.uint8, np.uint16):
