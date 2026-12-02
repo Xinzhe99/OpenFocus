@@ -788,7 +788,8 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         return _filter_chunk_pairs(chunk, offset)
 
     def match_descriptors(curr_des, train_des):
-        if aborted.is_set() or (should_cancel is not None and should_cancel()):
+        _check_cancel(should_cancel)
+        if aborted.is_set():
             return ()
         if curr_des is None or train_des is None or len(curr_des) < 2 or len(train_des) < 2:
             return ()
@@ -796,14 +797,19 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         if n_query * len(train_des) > 400_000_000:
             try:
                 matcher = cv2.FlannBasedMatcher(flann_index_params, flann_search_params)
-                return matcher.knnMatch(curr_des, train_des, k=2)
+                flann_matches = matcher.knnMatch(curr_des, train_des, k=2)
+                _check_cancel(should_cancel)
+                return flann_matches
             except cv2.error:
-                if aborted.is_set() or (should_cancel is not None and should_cancel()):
+                _check_cancel(should_cancel)
+                if aborted.is_set():
                     return ()
                 # Fall through to the bounded chunked BFMatcher path so large
                 # fallbacks remain cancellable in <= 1536-row slices.
         if n_query <= knn_chunk_rows:
-            return _match_chunk(curr_des, 0, train_des)
+            chunk_matches = _match_chunk(curr_des, 0, train_des)
+            _check_cancel(should_cancel)
+            return chunk_matches
         if match_pool is None:
             all_matches = []
             bf_local = cv2.BFMatcher(cv2.NORM_L2)
@@ -811,6 +817,8 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                 _check_cancel(should_cancel)
                 chunk = bf_local.knnMatch(curr_des[start:start + knn_chunk_rows], train_des, k=2)
                 all_matches.extend(_filter_chunk_pairs(chunk, start))
+                _check_cancel(should_cancel)
+            _check_cancel(should_cancel)
             return all_matches
         # Parallelize bounded query chunks across match_pool so every started
         # chunk completes quickly and drains inside _clamped_opencv_threads.
@@ -824,13 +832,16 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         all_matches = []
         try:
             for fut in futures:
+                _check_cancel(should_cancel)
                 while True:
                     try:
                         chunk = fut.result(timeout=0.05)
                         break
                     except concurrent.futures.TimeoutError:
                         _check_cancel(should_cancel)
+                _check_cancel(should_cancel)
                 all_matches.extend(chunk)
+            _check_cancel(should_cancel)
         except BaseException:
             aborted.set()
             for pending_fut in futures:
@@ -875,6 +886,7 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                     continue
 
                 matches = match_descriptors(curr_des, last_des)
+                _check_cancel(should_cancel)
                 good_matches = []
                 for match_pair in matches:
                     if len(match_pair) == 2:
