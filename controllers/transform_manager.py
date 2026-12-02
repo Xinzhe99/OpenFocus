@@ -1,9 +1,9 @@
 import cv2
 from typing import Any
 from weakref import WeakKeyDictionary
-from core.source_frames import PreviewPixels, SourceFrame, display_image, preview_ready, transform_frame
+from core.source_frames import PREVIEW_EDGE, PreviewPixels, SourceFrame, display_image, preview_ready, transform_frame
 
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QPixmap
 
 from utils import show_error_box, show_success_box, show_warning_box, get_default_font
 from utils.frame_pixels import block_signals
@@ -32,6 +32,12 @@ class TransformManager:
 
     def __init__(self, window: Any) -> None:
         self.window = window
+
+    @staticmethod
+    def _is_heavy_non_source(frame: Any) -> bool:
+        return (not isinstance(frame, SourceFrame)
+                and hasattr(frame, "shape")
+                and max(frame.shape[:2]) > PREVIEW_EDGE)
 
     def rotate_stack(self, rotation_code: int) -> None:
         """Rotate every image in the current stack."""
@@ -173,6 +179,9 @@ class TransformManager:
             if not window.raw_images:
                 self._update_sharpness_curve(window)
                 window.stack_images = []
+                window._source_pixmap_lru = []
+                if hasattr(window, "_bounded_source_previews"):
+                    window._bounded_source_previews.clear()
                 window.source_manager.update_file_list([], [])
                 window.source_manager.update_slider_range()
                 with block_signals(window.stack_slider):
@@ -205,15 +214,31 @@ class TransformManager:
             # pixmaps for every frame costs seconds and hundreds of MB on
             # large stacks, while only one frame is visible at a time.
             window.stack_images = [None] * len(window.raw_images)
+            window._source_pixmap_lru = []
+            bounded_cache = getattr(window, "_bounded_source_previews", None)
+            if bounded_cache:
+                live_frames = {id(frame): frame for frame in window.raw_images}
+                for key in list(bounded_cache):
+                    target = live_frames.get(key)
+                    if target is None or bounded_cache[key][0] is not target:
+                        bounded_cache.pop(key, None)
             metadata = getattr(window, "linear_dng_metadata", None)
             if metadata is None:
-                thumbnails = window.image_loader.create_thumbnails(window.raw_images, thumb_size=40)
+                thumbnails = []
+                for image in window.raw_images:
+                    if self._is_heavy_non_source(image):
+                        entry = bounded_cache.get(id(image)) if bounded_cache else None
+                        if entry is not None and entry[0] is image and entry[1] is not None:
+                            thumbnails.append(window.image_loader.create_thumbnails([entry[1]], thumb_size=40)[0])
+                        else:
+                            thumbnails.append(QPixmap())
+                    else:
+                        thumbnails.append(window.image_loader.create_thumbnails([image], thumb_size=40)[0])
             else:
                 from utils.linear_dng import develop_linear
                 thumbnails = []
                 for image in window.raw_images:
                     if not preview_ready(image):
-                        from PyQt6.QtGui import QPixmap
                         thumbnails.append(QPixmap())
                         continue
                     if getattr(image, 'preview_is_display', False):
@@ -251,7 +276,11 @@ class TransformManager:
                 window.file_list.setCurrentRow(target_index)
                 window.update_source_view(target_index)
             if hasattr(window, '_start_source_previews'):
-                window._start_source_previews()
+                window._skip_redundant_sharpness_sync = True
+                try:
+                    window._start_source_previews()
+                finally:
+                    window._skip_redundant_sharpness_sync = False
                 
             if hasattr(window, "update_loaded_status"):
                 window.update_loaded_status()
@@ -286,12 +315,22 @@ class TransformManager:
         if any(img.ndim == 3 and img.shape[2] == 4 for img in window.raw_images):
             curve.set_data([])
             return
+        bounded_cache = getattr(window, "_bounded_source_previews", None)
+        for frame in window.raw_images:
+            if TransformManager._is_heavy_non_source(frame):
+                entry = bounded_cache.get(id(frame)) if bounded_cache else None
+                if entry is None or entry[0] is not frame or entry[2] is None:
+                    curve.set_data([])
+                    return
         try:
             scores = getattr(window, "_source_preview_sharpness", None)
             if scores is None:
                 scores = window._source_preview_sharpness = WeakKeyDictionary()
             values = []
             for frame in window.raw_images:
+                if TransformManager._is_heavy_non_source(frame):
+                    values.append(bounded_cache[id(frame)][2])
+                    continue
                 # Disk-backed previews have stable pixels. Weak keys let the
                 # scores follow their lifetime, including previews held by undo.
                 preview = frame.preview if isinstance(frame, SourceFrame) else None

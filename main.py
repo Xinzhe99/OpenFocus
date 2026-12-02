@@ -233,12 +233,12 @@ from PyQt6.QtWidgets import (
     QDialog,
     QPushButton,
 )
+from typing import TYPE_CHECKING
+
 from PyQt6.QtCore import QPoint, QPointF, Qt, QThread, QUrl, QEvent, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QWheelEvent
 from PyQt6.QtGui import QFont, QIcon, QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
-from core import ImageStackLoader
 from core.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
-import cv2
 from locales import trans
 from utils import (
     get_ui_font_family,
@@ -274,23 +274,11 @@ from ui.image_panels import create_source_panel, create_result_panel
 from ui.menus import setup_menus
 from ui.right_panel import bind_right_panel, create_right_panel, set_panel_label
 from ui.algorithm_combo import desktop_fusion_lock_reason
-from controllers.render_manager import RenderManager
 from controllers.output_manager import OutputManager
 from controllers.source_manager import SourceManager
 from controllers.label_manager import LabelManager
 from controllers.export_manager import ExportManager
 from controllers.transform_manager import TransformManager
-from controllers.batch_manager import BatchManager
-from controllers.update_manager import (
-    UpdateManager,
-    STATE_DOWNLOADING,
-    STATE_FAILED,
-    STATE_READY,
-    STATE_STAGING,
-    STATE_CANCELLING,
-    STATE_CANCELLED,
-)
-from core import is_ai_fusion_available
 from constants import (
     WINDOW_WIDTH, WINDOW_HEIGHT,
     TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD,
@@ -302,6 +290,39 @@ from core.algorithms import (
     fusion_defaults, resolve_fusion_parameters, desktop_registration_parameters,
     registration_parameter_specs, live_preview_fusion_ids,
 )
+
+if TYPE_CHECKING:
+    from controllers.batch_manager import BatchManager
+    from controllers.render_manager import RenderManager
+    from controllers.update_manager import UpdateManager
+
+_LAZY_IMPORTS = {
+    'cv2': ('cv2', None),
+    'ImageStackLoader': ('core', 'ImageStackLoader'),
+    'is_ai_fusion_available': ('core', 'is_ai_fusion_available'),
+    'RenderManager': ('controllers.render_manager', 'RenderManager'),
+    'BatchManager': ('controllers.batch_manager', 'BatchManager'),
+    'UpdateManager': ('controllers.update_manager', 'UpdateManager'),
+    'STATE_DOWNLOADING': ('controllers.update_manager', 'STATE_DOWNLOADING'),
+    'STATE_FAILED': ('controllers.update_manager', 'STATE_FAILED'),
+    'STATE_READY': ('controllers.update_manager', 'STATE_READY'),
+    'STATE_STAGING': ('controllers.update_manager', 'STATE_STAGING'),
+    'STATE_CANCELLING': ('controllers.update_manager', 'STATE_CANCELLING'),
+    'STATE_CANCELLED': ('controllers.update_manager', 'STATE_CANCELLED'),
+}
+
+
+def _resolve_lazy(name: str):
+    value = globals().get(name)
+    if value is not None:
+        return value
+    module_name, attr = _LAZY_IMPORTS[name]
+    if attr is None:
+        value = __import__(module_name)
+    else:
+        value = getattr(__import__(module_name, fromlist=[attr]), attr)
+    globals()[name] = value
+    return value
 
 
 def _get_roi_alignment_worker():
@@ -315,6 +336,8 @@ def _get_roi_alignment_worker():
 def __getattr__(name: str):
     if name == 'ROIAlignmentWorker':
         return _get_roi_alignment_worker()
+    if name in _LAZY_IMPORTS:
+        return _resolve_lazy(name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -524,7 +547,7 @@ def _apply_application_appearance(theme, points):
                                              get_ui_font_family(), get_monospace_font_family()))
 
 
-def update_manager_for(window) -> UpdateManager:
+def update_manager_for(window) -> 'UpdateManager':
     """Return (creating on first use) the window's update manager.
 
     Module-level so the update entry points keep working on hosts that never
@@ -533,7 +556,7 @@ def update_manager_for(window) -> UpdateManager:
     """
     manager = getattr(window, 'update_manager', None)
     if manager is None:
-        manager = UpdateManager(window)
+        manager = _resolve_lazy('UpdateManager')(window)
         window.update_manager = manager
     return manager
 
@@ -680,7 +703,7 @@ class OpenFocus(QMainWindow):
         self._undo_guard = False
         self.excluded_frames = set()
         
-        self.render_manager = RenderManager(self)
+        self.render_manager = _resolve_lazy('RenderManager')(self)
         from core.render_queue import RenderQueueManager
         self.render_queue = RenderQueueManager(
             runner=self.render_manager.start_queued_render,
@@ -696,8 +719,9 @@ class OpenFocus(QMainWindow):
         self.label_manager = LabelManager(self)
         self.export_manager = ExportManager(self)
         self.transform_manager = TransformManager(self)
-        self.batch_manager = BatchManager(self)
-        self.update_manager = UpdateManager(self)
+        self._batch_manager_instance = None
+        self._update_manager_instance = None
+        self._update_manager_signals_connected = False
         from controllers.gallery_controller import GalleryController
         self.gallery_controller = GalleryController(self)
         from utils.usage_analytics import UsageAnalytics
@@ -717,7 +741,7 @@ class OpenFocus(QMainWindow):
             _QTimer.singleShot(250, self._start_developer_grant_revalidation)
 
         # 初始化图像加载器
-        self.image_loader = ImageStackLoader()
+        self.image_loader = _resolve_lazy('ImageStackLoader')()
         
         # 启用拖放
         self.setAcceptDrops(True)
@@ -1041,12 +1065,6 @@ class OpenFocus(QMainWindow):
         # Warm the torch-availability cache in a worker that holds no window
         # reference; a window-owned QTimer applies the result on the UI thread.
         from PyQt6.QtCore import QTimer
-        self.update_manager.check_finished.connect(self._show_update_result)
-        self.update_manager.state_changed.connect(self._on_update_state)
-        self.update_manager.error.connect(
-            lambda title, message: show_warning_box(self, title, message))
-        self.update_manager.manual_download_needed.connect(self._open_releases_page)
-        self.update_manager.restart_requested.connect(self._quit_for_update)
         self._build_update_banner()
         self._build_update_indicator()
         QTimer.singleShot(0, self._probe_stackmff_availability_async)
@@ -1715,7 +1733,7 @@ class OpenFocus(QMainWindow):
 
     def _configure_fusion_method_availability(self) -> None:
         """Disable fusion methods whose dependencies are not installed."""
-        self._stackmff_available = bool(is_ai_fusion_available())
+        self._stackmff_available = bool(_resolve_lazy('is_ai_fusion_available')())
         self.refresh_method_availability()
 
     def _schedule_depth_warmup(self) -> None:
@@ -2041,7 +2059,41 @@ class OpenFocus(QMainWindow):
 
     # --- Update execution (background download / restart) ---
 
-    def _update_manager(self) -> UpdateManager:
+    @property
+    def batch_manager(self) -> 'BatchManager':
+        manager = self.__dict__.get('_batch_manager_instance')
+        if manager is None:
+            manager = _resolve_lazy('BatchManager')(self)
+            self._batch_manager_instance = manager
+        return manager
+
+    @batch_manager.setter
+    def batch_manager(self, value) -> None:
+        self._batch_manager_instance = value
+
+    @property
+    def update_manager(self) -> 'UpdateManager':
+        manager = self.__dict__.get('_update_manager_instance')
+        if manager is None:
+            manager = _resolve_lazy('UpdateManager')(self)
+            self._update_manager_instance = manager
+        if manager is not None and not self.__dict__.get('_update_manager_signals_connected', False):
+            if hasattr(manager, 'check_finished'):
+                manager.check_finished.connect(self._show_update_result)
+                manager.state_changed.connect(self._on_update_state)
+                manager.error.connect(
+                    lambda title, message: show_warning_box(self, title, message))
+                manager.manual_download_needed.connect(self._open_releases_page)
+                manager.restart_requested.connect(self._quit_for_update)
+            self._update_manager_signals_connected = True
+        return manager
+
+    @update_manager.setter
+    def update_manager(self, value) -> None:
+        self._update_manager_instance = value
+        self._update_manager_signals_connected = False
+
+    def _update_manager(self) -> 'UpdateManager':
         return update_manager_for(self)
 
     # --- Startup update banner ---
@@ -2195,7 +2247,23 @@ class OpenFocus(QMainWindow):
         """Render the manager's current state into the status bar + menu."""
         if not hasattr(self, '_update_indicator'):
             return
-        manager = self.update_manager
+        manager = self.__dict__.get('_update_manager_instance')
+        if manager is None:
+            self._update_indicator.setVisible(False)
+            bar = self.statusBar()
+            bar.setVisible(True)
+            action = getattr(self, 'ui_objs', {}).get('action_install_update')
+            if action is not None:
+                action.setVisible(False)
+            return
+        from controllers.update_manager import (
+            STATE_CANCELLING,
+            STATE_CANCELLED,
+            STATE_DOWNLOADING,
+            STATE_FAILED,
+            STATE_READY,
+            STATE_STAGING,
+        )
         state, tag, percent = manager.state, manager.tag, manager.percent
         show = True
         self.btn_update_action.setEnabled(state != STATE_CANCELLING)
@@ -2254,6 +2322,7 @@ class OpenFocus(QMainWindow):
         self.update_manager.start_idle()
 
     def _on_update_state(self, state: str, tag: str, percent: int) -> None:
+        from controllers.update_manager import STATE_READY
         if state == STATE_READY and tag:
             self._show_status_message(
                 trans.t('update_status_ready').format(version=tag), 8000)
@@ -2266,6 +2335,12 @@ class OpenFocus(QMainWindow):
         self._refresh_update_indicator()
 
     def _on_update_action_clicked(self) -> None:
+        from controllers.update_manager import (
+            STATE_CANCELLED,
+            STATE_DOWNLOADING,
+            STATE_FAILED,
+            STATE_STAGING,
+        )
         manager = self.update_manager
         if manager.state in (STATE_DOWNLOADING, STATE_STAGING):
             manager.cancel_download()
@@ -2394,7 +2469,7 @@ class OpenFocus(QMainWindow):
             progress = getattr(output, 'linear_dng_progress', None)
             if progress is not None:
                 progress.setLabelText(trans.t('depth_cancelling'))
-        batch = getattr(self, 'batch_manager', None)
+        batch = self.__dict__.get('_batch_manager_instance')
         if batch is not None:
             cancel(batch._cancel_running_batch)
         roi = getattr(self, 'roi_alignment_worker', None)
@@ -3299,12 +3374,13 @@ class OpenFocus(QMainWindow):
 
     def _settings_reset_busy(self) -> bool:
         render = self.render_manager
+        update_mgr = self.__dict__.get('_update_manager_instance')
         return (self._has_work_in_flight() or self.source_manager._reset_busy()
                 or self.source_manager._review_worker is not None
                 or bool(getattr(render, '_render_pending', False))
                 or render._render_after_load is not None or render._compare_mode
                 or getattr(render, '_substack_mode', False)
-                or self.update_manager.is_busy()
+                or (update_mgr is not None and update_mgr.is_busy())
                 or QApplication.activeModalWidget() is not None
                 or any(dialog.isVisible() for dialog in self.findChildren(QDialog)))
 
@@ -3605,15 +3681,34 @@ class OpenFocus(QMainWindow):
     def get_or_create_source_pixmap(self, index: int):
         """Return a bounded display pixmap without resolving original pixels."""
         if 0 <= index < len(self.stack_images):
+            lru = self.__dict__.setdefault('_source_pixmap_lru', [])
             if self.stack_images[index] is None and index < len(self.raw_images):
-                from core.source_frames import display_image
+                from core.source_frames import PREVIEW_EDGE, SourceFrame, display_image
                 frame = self.raw_images[index]
-                image = display_image(frame)
-                h, w = image.shape[:2]
-                if max(h, w) > 1024:
-                    factor = 1024 / max(h, w)
-                    image = cv2.resize(image, (max(1, round(w * factor)), max(1, round(h * factor))),
-                                       interpolation=cv2.INTER_AREA)
+                bounded = self.__dict__.get('_bounded_source_previews')
+                entry = bounded.get(id(frame)) if bounded else None
+                if entry is not None and entry[0] is frame and entry[1] is not None:
+                    image = entry[1]
+                else:
+                    image = display_image(frame)
+                    h, w = image.shape[:2]
+                    if max(h, w) > 1024:
+                        _cv2 = _resolve_lazy('cv2')
+                        factor = 1024 / max(h, w)
+                        image = _cv2.resize(image, (max(1, round(w * factor)), max(1, round(h * factor))),
+                                            interpolation=_cv2.INTER_AREA)
+                        if not isinstance(frame, SourceFrame):
+                            p_factor = PREVIEW_EDGE / max(image.shape[:2])
+                            preview_768 = (_cv2.resize(
+                                image,
+                                (max(1, round(image.shape[1] * p_factor)),
+                                 max(1, round(image.shape[0] * p_factor))),
+                                interpolation=_cv2.INTER_AREA)
+                                if p_factor < 1.0 else image)
+                            cache = self.__dict__.setdefault('_bounded_source_previews', {})
+                            existing = cache.get(id(frame))
+                            score = existing[2] if existing is not None and existing[0] is frame else None
+                            cache[id(frame)] = (frame, preview_768, score)
                 if self.linear_dng_metadata is not None and not getattr(frame, 'preview_is_display', False):
                     from utils.linear_dng import develop_linear
                     image = develop_linear(image, self.linear_dng_metadata)
@@ -3626,11 +3721,14 @@ class OpenFocus(QMainWindow):
                     image = convert_bgr_for_display(image, profile, display_profile_for(self))
                 made = self.image_loader.create_pixmaps([image], max_size=(1024, 1024))
                 self.stack_images[index] = made[0]
-                # 惰性生成但不设上限等于无界缓存：只保留当前帧±1，
-                # 跳回远处帧时按需重建（这正是惰性机制的本意）
-                for j in range(len(self.stack_images)):
-                    if abs(j - index) > 1:
-                        self.stack_images[j] = None
+            if self.stack_images[index] is not None:
+                if index in lru:
+                    lru.remove(index)
+                lru.append(index)
+                while len(lru) > 12:
+                    evict = lru.pop(0)
+                    if 0 <= evict < len(self.stack_images) and evict != index:
+                        self.stack_images[evict] = None
         return self.stack_images[index] if 0 <= index < len(self.stack_images) else None
 
     def _start_source_previews(self, selected_index=None):
@@ -3659,7 +3757,8 @@ class OpenFocus(QMainWindow):
                     (self.file_list.item(index) is not None and
                      self.file_list.item(index).icon().isNull())])
         if not indices:
-            TransformManager._update_sharpness_curve(self)
+            if not getattr(self, '_skip_redundant_sharpness_sync', False):
+                TransformManager._update_sharpness_curve(self)
             return
         worker = (SourcePreviewWorker(self.raw_images, request, indices, selected_display=True)
                   if selected_index is not None else SourcePreviewWorker(self.raw_images, request, indices))
@@ -3669,6 +3768,12 @@ class OpenFocus(QMainWindow):
                     or key[1] != id(self.raw_images) or not 0 <= index < len(self.raw_images)
                     or identity != id(self.raw_images[index])):
                 return
+            bounded_results = getattr(worker, 'bounded_results', None)
+            if bounded_results and index in bounded_results:
+                res_id, preview_img, score = bounded_results[index]
+                if res_id == identity:
+                    self.__dict__.setdefault('_bounded_source_previews', {})[identity] = (
+                        self.raw_images[index], preview_img, score)
             item = self.file_list.item(index)
             if item is not None:
                 item.setIcon(QIcon(cv2_to_pixmap(thumb)))
@@ -3687,6 +3792,12 @@ class OpenFocus(QMainWindow):
                 return
             current = (getattr(self, 'source_revision', 0), id(self.raw_images))
             if request[:2] == current:
+                bounded_results = getattr(worker, 'bounded_results', None)
+                if bounded_results:
+                    cache = self.__dict__.setdefault('_bounded_source_previews', {})
+                    for idx, (identity, preview_img, score) in bounded_results.items():
+                        if 0 <= idx < len(self.raw_images) and id(self.raw_images[idx]) == identity:
+                            cache[identity] = (self.raw_images[idx], preview_img, score)
                 TransformManager._update_sharpness_curve(self)
             if pending is not None and pending[:2] == current:
                 selected = pending[2]
@@ -5751,7 +5862,7 @@ class OpenFocus(QMainWindow):
         render_queue = getattr(self, 'render_queue', None)
         if render_queue is not None:
             running.append(bool(render_queue.is_running() or render_queue.pending_count() > 0))
-        batch_manager = getattr(self, 'batch_manager', None)
+        batch_manager = self.__dict__.get('_batch_manager_instance')
         if batch_manager is not None and getattr(batch_manager, '_thread', None):
             running.append(batch_manager._thread.isRunning())
         roi_worker = getattr(self, 'roi_alignment_worker', None)
@@ -5942,7 +6053,7 @@ class OpenFocus(QMainWindow):
         if render_worker is not None and render_worker.isRunning():
             render_worker.cancel()
             shutdown_running = True
-        batch_manager = getattr(self, 'batch_manager', None)
+        batch_manager = self.__dict__.get('_batch_manager_instance')
         batch_thread = getattr(batch_manager, '_thread', None)
         if batch_thread is not None and batch_thread.isRunning():
             batch_manager._teardown_worker()
@@ -6127,7 +6238,7 @@ class OpenFocus(QMainWindow):
         # Stop update download/stage workers if running. The background
         # update download is not "work in flight" — it is cancelled here
         # instead of nagging the user with the quit confirmation.
-        manager = getattr(self, 'update_manager', None)
+        manager = self.__dict__.get('_update_manager_instance')
         if manager is not None:
             manager.shutdown()
 
@@ -6355,7 +6466,7 @@ class OpenFocus(QMainWindow):
             self.source_manager.load_image_stack(path)
         else:
             ext = _os.path.splitext(path)[1].lower()
-            if ext in ImageStackLoader.SUPPORTED_VIDEO_FORMATS:
+            if ext in _resolve_lazy('ImageStackLoader').SUPPORTED_VIDEO_FORMATS:
                 self.source_manager.load_video_stack(path)
             else:
                 self.source_manager.load_image_stack(_os.path.dirname(path))

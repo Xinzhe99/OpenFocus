@@ -1,5 +1,3 @@
-import cv2
-
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QAction, QActionGroup, QDesktopServices
 from PyQt6.QtWidgets import QMainWindow, QMenu
@@ -103,6 +101,11 @@ def _open_github_manual() -> None:
     language = trans.current_lang if trans.current_lang in trans.PACK_ORDER else 'en'
     QDesktopServices.openUrl(QUrl(
         f'https://github.com/Xinzhe99/OpenFocus/blob/main/docs/USER_MANUAL_{language.upper()}.md'))
+
+
+def _rotate_stack(window: QMainWindow, rotation_attr: str) -> None:
+    import cv2
+    window.rotate_stack(getattr(cv2, rotation_attr))
 
 
 def setup_menus(window: QMainWindow) -> None:
@@ -302,17 +305,17 @@ def setup_menus(window: QMainWindow) -> None:
     window.ui_objs['menu_rotate_flip'] = orientation_menu
 
     rotate_90_cw_action = QAction(trans.t('action_rotate_90_cw'), window)
-    rotate_90_cw_action.triggered.connect(lambda: window.rotate_stack(cv2.ROTATE_90_CLOCKWISE))
+    rotate_90_cw_action.triggered.connect(lambda: _rotate_stack(window, 'ROTATE_90_CLOCKWISE'))
     orientation_menu.addAction(rotate_90_cw_action)
     window.ui_objs['action_rotate_90_cw'] = rotate_90_cw_action
 
     rotate_90_ccw_action = QAction(trans.t('action_rotate_90_ccw'), window)
-    rotate_90_ccw_action.triggered.connect(lambda: window.rotate_stack(cv2.ROTATE_90_COUNTERCLOCKWISE))
+    rotate_90_ccw_action.triggered.connect(lambda: _rotate_stack(window, 'ROTATE_90_COUNTERCLOCKWISE'))
     orientation_menu.addAction(rotate_90_ccw_action)
     window.ui_objs['action_rotate_90_ccw'] = rotate_90_ccw_action
 
     rotate_180_action = QAction(trans.t('action_rotate_180'), window)
-    rotate_180_action.triggered.connect(lambda: window.rotate_stack(cv2.ROTATE_180))
+    rotate_180_action.triggered.connect(lambda: _rotate_stack(window, 'ROTATE_180'))
     orientation_menu.addAction(rotate_180_action)
     window.ui_objs['action_rotate_180'] = rotate_180_action
 

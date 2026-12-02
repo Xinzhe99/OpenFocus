@@ -76,6 +76,39 @@ def _make_thumbnail(frame, cancelled):
     return to_display_uint8(thumb)
 
 
+def _make_thumbnail_with_preview(frame, cancelled):
+    """Build a 40px thumbnail, plus a bounded 768px preview and sharpness for large arrays."""
+    from core.source_frames import PREVIEW_EDGE, SourceFrame
+    if isinstance(frame, SourceFrame) or not hasattr(frame, 'shape') or max(frame.shape[:2]) <= PREVIEW_EDGE:
+        return _make_thumbnail(frame, cancelled), None, None
+    image = ensure_preview(frame, should_cancel=cancelled)
+    h, w = image.shape[:2]
+    if max(h, w) > PREVIEW_EDGE:
+        p_factor = PREVIEW_EDGE / max(h, w)
+        preview = cv2.resize(
+            image, (max(1, round(w * p_factor)), max(1, round(h * p_factor))),
+            interpolation=cv2.INTER_AREA)
+    else:
+        preview = image
+    ph, pw = preview.shape[:2]
+    t_factor = min(1.0, 40 / max(ph, pw))
+    thumb = cv2.resize(
+        preview, (max(1, round(pw * t_factor)), max(1, round(ph * t_factor))),
+        interpolation=cv2.INTER_AREA)
+    if getattr(frame, 'linear_metadata', None) is not None and not getattr(frame, 'preview_is_display', False):
+        from utils.linear_dng import develop_linear
+        thumb = develop_linear(thumb, frame.linear_metadata)
+    score = None
+    if not (preview.ndim == 3 and preview.shape[2] == 4):
+        s_scale = 320.0 / max(ph, pw)
+        small = (cv2.resize(preview, (max(1, int(pw * s_scale)), max(1, int(ph * s_scale))),
+                            interpolation=cv2.INTER_AREA)
+                 if s_scale < 1.0 else preview)
+        gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return to_display_uint8(thumb), preview, score
+
+
 def _make_display_thumbnail(frame, cancelled):
     from core.source_frames import ensure_display_preview
     ensure_display_preview(frame, should_cancel=cancelled)
@@ -95,6 +128,7 @@ class SourcePreviewWorker(QThread):
         self.cancelled = False
         self._cancel_event = threading.Event()
         self.selected_display = selected_display
+        self.bounded_results = {}
 
     def request_cancel(self):
         with _PREVIEW_CONDITION:
@@ -168,7 +202,7 @@ class SourcePreviewWorker(QThread):
                                 executor = ThreadPoolExecutor(
                                     max_workers=1 if priority or self.selected_display else _MAX_PREVIEW_WORKERS,
                                     thread_name_prefix='source-preview')
-                            make = _make_display_thumbnail if self.selected_display else _make_thumbnail
+                            make = _make_display_thumbnail if self.selected_display else _make_thumbnail_with_preview
 
                             def submit_available():
                                 nonlocal position
@@ -199,7 +233,13 @@ class SourcePreviewWorker(QThread):
                                         index, identity = futures.pop(future)
                                         in_flight_ids.discard(identity)
                                         try:
-                                            thumb = future.result()
+                                            outcome = future.result()
+                                            if isinstance(outcome, tuple) and len(outcome) == 3:
+                                                thumb, preview_img, score = outcome
+                                                if preview_img is not None:
+                                                    self.bounded_results[index] = (identity, preview_img, score)
+                                            else:
+                                                thumb = outcome
                                             if not cancelled():
                                                 self.ready.emit(self.request, index, identity, thumb)
                                         except Exception as exc:

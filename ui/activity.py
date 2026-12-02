@@ -17,6 +17,9 @@ _INPUT_EVENTS = frozenset((QEvent.Type.MouseButtonPress, QEvent.Type.MouseButton
                            QEvent.Type.MouseButtonDblClick, QEvent.Type.KeyPress,
                            QEvent.Type.KeyRelease, QEvent.Type.Shortcut,
                            QEvent.Type.Wheel))
+_FILTERED_EVENTS = _INPUT_EVENTS | frozenset((QEvent.Type.MouseMove,))
+_CANVAS_GESTURE_EVENTS = frozenset((QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+                                    QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel))
 _CANVAS_MODULES = frozenset(('widgets.magnifier_label', 'widgets.wipe_compare',
                             'widgets.compare_canvas', 'widgets.depth_surface'))
 
@@ -71,7 +74,17 @@ class _ActivityLogger(QObject):
         self._text_dirty = set()
         self._prelogged = set()
         self._pressed = set()
+        self._armed_actions = set()
+        self._armed_buttons = set()
+        self._armed_tabs = set()
+        self._armed_combos = set()
+        self._armed_views = set()
+        self._disarm_timer = QTimer(self)
+        self._disarm_timer.setSingleShot(True)
+        self._disarm_timer.setInterval(0)
+        self._disarm_timer.timeout.connect(self._clear_armed)
         self._gestures = weakref.WeakKeyDictionary()
+        self._identifier_cache = weakref.WeakKeyDictionary()
         self._connect_tree(window)
         QApplication.instance().installEventFilter(self)
 
@@ -84,8 +97,32 @@ class _ActivityLogger(QObject):
     def end_input(self):
         self._input_depth -= 1
 
+    def _arm(self, bucket, obj):
+        bucket.add(obj)
+        if not self._disarm_timer.isActive():
+            self._disarm_timer.start()
+
+    def _clear_armed(self):
+        self._armed_actions.clear()
+        self._armed_buttons.clear()
+        self._armed_tabs.clear()
+        self._armed_combos.clear()
+        self._armed_views.clear()
+
+    def _cached_identifier(self, widget):
+        try:
+            parent = widget.parent()
+            cached = self._identifier_cache.get(widget)
+            if cached is not None and cached[0] is parent:
+                return cached[1]
+            ident = _identifier(widget)
+            self._identifier_cache[widget] = (parent, ident)
+            return ident
+        except TypeError:
+            return _identifier(widget)
+
     def _record(self, widget, **details):
-        log_action('ui.action', control=_identifier(widget), **details)
+        log_action('ui.action', control=self._cached_identifier(widget), **details)
 
     def _connect_tree(self, root):
         self._connect(root)
@@ -140,8 +177,15 @@ class _ActivityLogger(QObject):
         self._prelogged.discard(obj)
         self._text_dirty.discard(obj)
         self._pressed.discard(obj)
+        self._armed_actions.discard(obj)
+        self._armed_buttons.discard(obj)
+        self._armed_tabs.discard(obj)
+        self._armed_combos.discard(obj)
+        self._armed_views.discard(obj)
 
     def stop(self):
+        self._disarm_timer.stop()
+        self._clear_armed()
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
@@ -163,6 +207,7 @@ class _ActivityLogger(QObject):
         self._prelogged.clear()
         self._pressed.clear()
         self._gestures.clear()
+        self._identifier_cache.clear()
 
     def _text_finished(self, edit):
         if edit in self._text_dirty:
@@ -170,27 +215,32 @@ class _ActivityLogger(QObject):
             self._record(edit)
 
     def _item_clicked(self, view, index):
-        if self._input_depth and index.isValid():
+        if (self._input_depth or view in self._armed_views) and index.isValid():
+            self._armed_views.discard(view)
             self._record(view, index=index.row(), column=index.column())
 
     def _tab_changed(self, tabs, index):
-        if self._input_depth:
+        if self._input_depth or tabs in self._armed_tabs:
+            self._armed_tabs.discard(tabs)
             self._record(tabs, index=int(index))
 
     def _action(self, action, checked):
         if action in self._prelogged:
             self._prelogged.discard(action)
-        elif self._input_depth:
+        elif self._input_depth or action in self._armed_actions:
+            self._armed_actions.discard(action)
             self._record(action, **({'value': bool(checked)} if action.isCheckable() else {}))
 
     def _button(self, button, checked):
         if button in self._prelogged:
             self._prelogged.discard(button)
-        elif self._input_depth:
+        elif self._input_depth or button in self._armed_buttons:
+            self._armed_buttons.discard(button)
             self._record(button, **({'value': bool(checked)} if button.isCheckable() else {}))
 
     def _combo(self, combo, index):
-        if self._input_depth:
+        if self._input_depth or combo in self._armed_combos:
+            self._armed_combos.discard(combo)
             self._record(combo, index=int(index))
 
     def _spin_finished(self, spin):
@@ -215,21 +265,21 @@ class _ActivityLogger(QObject):
         kind = event.type()
         if kind == QEvent.Type.Wheel:
             angle, pixel = event.angleDelta(), event.pixelDelta()
-            log_action('ui.gesture', control=_identifier(widget), action='scroll',
+            log_action('ui.gesture', control=self._cached_identifier(widget), action='scroll',
                        angle_dx=angle.x(), angle_dy=angle.y(),
                        pixel_dx=pixel.x(), pixel_dy=pixel.y())
             return
         if kind == QEvent.Type.MouseButtonPress:
             point = event.position().toPoint()
             self._gestures[widget] = []
-            log_action('ui.gesture', control=_identifier(widget), action='press',
+            log_action('ui.gesture', control=self._cached_identifier(widget), action='press',
                        button=event.button().value, points=[[point.x(), point.y()]])
         elif kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease) and widget in self._gestures:
             point = event.position().toPoint()
             points = self._gestures[widget]
             points.append([point.x(), point.y()])
             if len(points) >= 128 or kind == QEvent.Type.MouseButtonRelease:
-                log_action('ui.gesture', control=_identifier(widget),
+                log_action('ui.gesture', control=self._cached_identifier(widget),
                            action='release' if kind == QEvent.Type.MouseButtonRelease else 'move',
                            points=points)
                 self._gestures[widget] = []
@@ -238,14 +288,26 @@ class _ActivityLogger(QObject):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if _is_canvas(obj) and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
-                                       QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel):
-            self._canvas_event(obj, event)
-        if kind not in _INPUT_EVENTS:
+        if kind not in _FILTERED_EVENTS:
             return False
+        if kind == QEvent.Type.MouseMove:
+            if self._gestures and obj in self._gestures and _is_canvas(obj):
+                self._canvas_event(obj, event)
+            return False
+        if kind in _CANVAS_GESTURE_EVENTS and _is_canvas(obj):
+            self._canvas_event(obj, event)
+        if kind == QEvent.Type.Shortcut and isinstance(obj, QAction):
+            self._connect(obj)
+            self._arm(self._armed_actions, obj)
         if isinstance(obj, QMenu):
             for action in obj.actions():
                 self._connect(action)
+            if kind == QEvent.Type.KeyPress and event.key() in (
+                    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                active = obj.activeAction()
+                if active is not None:
+                    self._connect(active)
+                    self._arm(self._armed_actions, active)
         if isinstance(obj, QMenu) and kind == QEvent.Type.MouseButtonRelease:
             action = obj.actionAt(event.position().toPoint())
             if action is not None and action.isEnabled() and not action.isSeparator() and action.menu() is None:
@@ -274,6 +336,17 @@ class _ActivityLogger(QObject):
         current = obj
         while current is not None:
             self._connect(current)
+            if isinstance(current, QAbstractButton) and kind in (
+                    QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut):
+                self._arm(self._armed_buttons, current)
+            elif isinstance(current, QTabBar) and kind in (
+                    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.KeyPress):
+                self._arm(self._armed_tabs, current)
+            elif isinstance(current, QComboBox):
+                self._arm(self._armed_combos, current)
+            elif isinstance(current, QAbstractItemView) and kind in (
+                    QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick):
+                self._arm(self._armed_views, current)
             if isinstance(current, (QSpinBox, QDoubleSpinBox)):
                 if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
                     self._spin_start.setdefault(current, current.value())
