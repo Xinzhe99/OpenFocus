@@ -10,6 +10,68 @@ LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "
 
 # Summaries of the shipped CHANGELOG section, not installation boilerplate.
 RELEASE_NOTES = {
+    "2.1.2": {
+        "en": """- Batch processing accepts video files alongside image-stack folders in the desktop app and CLI. Fully opaque PNGs with an alpha channel work like ordinary color images.
+- Maximize workspace dialogs or press F11 for fullscreen. The Depth Map workspace gives more space to the preview and keeps lighting controls collapsed until needed.
+- Large stacks and outputs open with smaller previews. Zoom to 1:1 for original detail, with labels, scale bars, watermarks, and monitor-color previews kept consistent.
+- Faster RAW preparation and improved fusion and alignment. Align only within the selected part of the image, and avoid spurious TIFF errors when opening camera-linear RAW files.
+- OpenFocus 2.1.1 can download a smaller in-app update on Windows, macOS Apple Silicon, and Linux x86-64.""",
+        "zh": """- 桌面端与命令行的批量处理支持视频文件和图像堆栈文件夹。带 Alpha 通道但完全不透明的 PNG 可按普通彩色图像处理。
+- 工作区对话框支持最大化，也可按 F11 全屏。深度图为预览保留更多空间，灯光控件可按需展开。
+- 大堆栈和输出先显示较小的预览。以 1:1 查看原始细节时，标签、比例尺、水印和显示器色彩预览保持一致。
+- 加快 RAW 准备并改善融合和配准。配准仅使用选区落在图像内的部分，读取相机线性 RAW 时也减少了无关的 TIFF 报错。
+- Windows、Apple 芯片 Mac 和 Linux x86-64 上的 OpenFocus 2.1.1 可通过应用内更新下载体积更小的增量包。""",
+        "ja": """- デスクトップアプリと CLI の一括処理で、画像スタックのフォルダーに加えて動画ファイルも使用できます。アルファチャンネルがあっても完全に不透明な PNG は、通常のカラー画像として扱われます。
+- ワークスペースのダイアログは最大化でき、F11 で全画面表示に切り替えられます。深度マップではプレビュー領域が広がり、照明設定は必要なときに展開できます。
+- 大きなスタックや出力は小さなプレビューで開きます。1:1 で元の細部を表示し、ラベル、スケールバー、透かし、モニターの色を一貫して確認できます。
+- RAW の準備が速くなり、合成と位置合わせが改善されました。選択範囲のうち画像内の部分だけを位置合わせに使い、カメラリニア RAW で不要な TIFF エラーが出る問題を修正しました。
+- Windows、Apple シリコン搭載 Mac、Linux x86-64 の OpenFocus 2.1.1 は、アプリ内から小さい差分更新をダウンロードできます。""",
+        "es": """- El procesamiento por lotes admite vídeos junto con carpetas de pilas de imágenes en la aplicación y la CLI. Los PNG completamente opacos con canal alfa se tratan como imágenes de color normales.
+- Maximiza los diálogos de trabajo o pulsa F11 para verlos a pantalla completa. El mapa de profundidad deja más espacio a la vista previa y permite desplegar los controles de iluminación cuando hagan falta.
+- Las pilas y los resultados grandes se abren con vistas previas reducidas. Amplía a 1:1 para ver el detalle original y mantener la coherencia de las etiquetas, las barras de escala, las marcas de agua y el color del monitor.
+- Se ha acelerado la preparación RAW y se han mejorado la fusión y la alineación. Solo se alinea la parte seleccionada que está dentro de la imagen y se evitan avisos TIFF incorrectos al abrir RAW lineales de cámara.
+- OpenFocus 2.1.1 puede descargar una actualización más pequeña desde la aplicación en Windows, macOS con Apple Silicon y Linux x86-64.""",
+        "de": """- Die Stapelverarbeitung akzeptiert in der Desktop-App und der CLI auch Videodateien. Vollständig deckende PNG-Dateien mit Alphakanal werden wie normale Farbbilder verarbeitet.
+- Maximieren Sie Arbeitsdialoge oder wechseln Sie mit F11 in den Vollbildmodus. Die Tiefenkarte bietet mehr Platz für die Vorschau und blendet die Beleuchtungseinstellungen bei Bedarf ein.
+- Große Stapel und Ergebnisse öffnen sich mit verkleinerten Vorschauen. In der 1:1-Ansicht bleiben Beschriftungen, Maßstabsbalken, Wasserzeichen und Monitorfarben konsistent.
+- RAW-Vorbereitung, Fusion und Ausrichtung wurden verbessert. Die Ausrichtung verwendet nur den ausgewählten Bereich innerhalb des Bildes. Beim Öffnen kamerlinearer RAW-Dateien entfallen irreführende TIFF-Fehler.
+- OpenFocus 2.1.1 kann unter Windows, macOS auf Apple Silicon und Linux x86-64 ein kleineres Update direkt in der App herunterladen.""",
+        "fr": """- Le traitement par lots accepte les vidéos en plus des dossiers de piles d’images dans l’application et la CLI. Les PNG entièrement opaques avec canal alpha sont traités comme des images couleur ordinaires.
+- Agrandissez les fenêtres de travail ou passez en plein écran avec F11. La carte de profondeur laisse plus de place à l’aperçu et permet de déplier les réglages d’éclairage au besoin.
+- Les grandes piles et les grands résultats s’ouvrent avec des aperçus réduits. Affichez les détails à 1:1 avec des légendes, des barres d’échelle, des filigranes et des couleurs d’écran cohérents.
+- La préparation des RAW est plus rapide, et la fusion et l’alignement ont été améliorés. L’alignement utilise la partie de la sélection située dans l’image, et l’ouverture des RAW linéaires de l’appareil évite les erreurs TIFF injustifiées.
+- OpenFocus 2.1.1 peut télécharger une mise à jour plus légère depuis l’application sous Windows, macOS sur Apple Silicon et Linux x86-64.""",
+        "ru": """- Пакетная обработка принимает видео наряду с папками стеков в приложении и CLI. Полностью непрозрачные PNG с альфа-каналом обрабатываются как обычные цветные изображения.
+- Рабочие окна можно развернуть или переключить в полноэкранный режим клавишей F11. В карте глубины больше места для просмотра, а параметры освещения раскрываются по необходимости.
+- Большие стеки и результаты открываются с уменьшенным предпросмотром. При масштабе 1:1 сохраняются подписи, масштабные линейки, водяные знаки и цвета монитора.
+- Ускорена подготовка RAW, улучшены слияние и выравнивание. Для выравнивания используется часть выделения внутри изображения, а при открытии линейных RAW больше не выводятся лишние ошибки TIFF.
+- OpenFocus 2.1.1 может загрузить уменьшенное обновление из приложения на Windows, macOS с Apple Silicon и Linux x86-64.""",
+        "ko": """- 데스크톱 앱과 CLI의 일괄 처리에서 이미지 스택 폴더와 동영상 파일을 함께 사용할 수 있습니다. 알파 채널이 있어도 완전히 불투명한 PNG는 일반 컬러 이미지로 처리합니다.
+- 작업 창을 최대화하거나 F11로 전체 화면을 전환할 수 있습니다. 깊이 맵은 미리보기 공간을 넓히고 조명 설정은 필요할 때 펼칠 수 있습니다.
+- 큰 스택과 결과는 축소 미리보기로 열립니다. 1:1에서 원본 세부 사항을 보면서 라벨, 스케일 바, 워터마크, 모니터 색을 일관되게 확인할 수 있습니다.
+- RAW 준비가 빨라졌고 융합과 정합이 개선되었습니다. 이미지 안쪽에 있는 선택 영역만 정합에 사용하며, 카메라 선형 RAW를 열 때 불필요한 TIFF 오류가 발생하지 않습니다.
+- Windows, Apple Silicon macOS, Linux x86-64의 OpenFocus 2.1.1에서 더 작은 업데이트를 앱 내에서 다운로드할 수 있습니다.""",
+        "pt": """- O processamento em lote aceita vídeos além de pastas de pilhas de imagens na aplicação e na CLI. Os PNG totalmente opacos com canal alfa são tratados como imagens coloridas comuns.
+- Maximize as janelas de trabalho ou use F11 para entrar no modo de ecrã inteiro. O mapa de profundidade dá mais espaço à prévia e permite abrir os controlos de iluminação quando necessário.
+- As pilhas e os resultados grandes abrem com prévias reduzidas. Veja os detalhes originais a 1:1 com rótulos, barras de escala, marcas de água e cores do monitor consistentes.
+- A preparação de RAW é mais rápida e a fusão e o alinhamento foram melhorados. O alinhamento usa a parte selecionada dentro da imagem, e a abertura de RAW lineares da câmara evita erros TIFF indevidos.
+- O OpenFocus 2.1.1 pode descarregar uma atualização menor na própria aplicação no Windows, no macOS com Apple Silicon e no Linux x86-64.""",
+        "it": """- L’elaborazione in serie accetta video oltre alle cartelle di stack di immagini, sia nell’app sia nella CLI. I PNG completamente opachi con canale alfa sono trattati come normali immagini a colori.
+- Ingrandisci le finestre di lavoro o passa a schermo intero con F11. La mappa di profondità lascia più spazio all’anteprima e mostra i controlli di illuminazione quando li apri.
+- Gli stack e i risultati grandi si aprono con anteprime ridotte. A 1:1 puoi vedere i dettagli originali mantenendo coerenti etichette, barre di scala, filigrane e colori del monitor.
+- La preparazione RAW è più rapida e fusione e allineamento sono stati migliorati. Per l’allineamento viene usata solo la parte selezionata interna all’immagine. L’apertura di RAW lineari della fotocamera evita errori TIFF impropri.
+- OpenFocus 2.1.1 può scaricare un aggiornamento più piccolo direttamente dall’app su Windows, macOS con Apple Silicon e Linux x86-64.""",
+        "nl": """- Batchverwerking accepteert naast mappen met afbeeldingsstapels ook videobestanden, zowel in de desktop-app als via de CLI. Volledig ondoorzichtige PNG’s met een alfakanaal worden als gewone kleurenafbeeldingen verwerkt.
+- Maximaliseer werkvensters of schakel met F11 naar het volledige scherm. De dieptekaart biedt meer ruimte aan de voorvertoning en toont de belichtingsinstellingen wanneer je ze uitklapt.
+- Grote stapels en resultaten openen met een verkleinde voorvertoning. Op 1:1 blijven labels, schaalbalken, watermerken en schermkleuren consistent.
+- De voorbereiding van RAW is sneller en samenvoeging en uitlijning zijn verbeterd. Alleen het deel van de selectie binnen de afbeelding telt mee voor de uitlijning. Het openen van lineaire camera-RAW’s geeft geen onterechte TIFF-fouten meer.
+- OpenFocus 2.1.1 kan in de app een kleinere update downloaden op Windows, macOS met Apple Silicon en Linux x86-64.""",
+        "pl": """- Przetwarzanie wsadowe przyjmuje pliki wideo obok folderów ze stosami zdjęć, zarówno w aplikacji, jak i w CLI. Całkowicie nieprzezroczyste PNG z kanałem alfa są traktowane jak zwykłe obrazy kolorowe.
+- Okna robocze można maksymalizować i przełączać w tryb pełnoekranowy klawiszem F11. Mapa głębi zostawia więcej miejsca na podgląd, a ustawienia oświetlenia można rozwinąć w razie potrzeby.
+- Duże stosy i wyniki otwierają się z pomniejszonym podglądem. W skali 1:1 etykiety, podziałki, znaki wodne i kolory monitora pozostają spójne.
+- Przygotowanie RAW jest szybsze, a scalanie i wyrównywanie działają lepiej. Wyrównywanie wykorzystuje część zaznaczenia wewnątrz obrazu. Otwarcie liniowych plików RAW z aparatu nie wywołuje zbędnych błędów TIFF.
+- OpenFocus 2.1.1 może pobrać w aplikacji mniejszą aktualizację w systemach Windows, macOS z Apple Silicon i Linux x86-64.""",
+    },
     "2.1.1": {
         "en": """- Choose an exposure reference from your source frames, balance exposure per RGB channel, repair persistent hot and dead pixels, and paint per-frame fusion exclusion masks.
 - Fuse Z stacks from OME-TIFF series, channels, and time points. Stitch calibrated microscope scans into TIFF or BigTIFF and keep physical spacing and origin.

@@ -5,8 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-02
+
 ### Added
 - Support video files (MP4, AVI, MOV, MKV, WMV, FLV, WebM) alongside stack folders in Batch Processing (desktop file picker, path input, drag-and-drop, progressive thumbnails, and CLI `--input ... --output-dir`), using a reusable out-of-process `VideoDecodeSession` with reduced startup overhead and batched scratch space checks.
+- Maximize workspace dialogs or press F11 for fullscreen. The Depth Map
+  workspace gives the preview more room and expands lighting controls on demand.
 
 ### Changed
 - Reuse pre-exposure aligned pixels from CLI fusion for Auto Background cleaning
@@ -19,6 +23,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pixels.
 - When memory allows, start reading the next mapped frame while fusion uses
   the current one. OpenFocus B skips frames that cannot contribute to the merge.
+- Load smaller previews for large outputs and fetch original pixels on demand
+  at 1:1. Prepare source thumbnails and sharpness scores off the UI thread.
+- Make depth-map smoothing, comparison, retouching, and Live Preview more
+  responsive. Preserve native TIFF sample depth where fusion supports it and
+  defer JIT initialization while native image kernels are available.
+- Offer smaller in-app updates from OpenFocus 2.1.1 on Windows x64, macOS with
+  Apple Silicon, and Linux x86-64.
 
 ### Fixed
 - Stop logging "RAW format 0x4F52 not supported" at error level for every ORF
@@ -41,6 +52,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   selection starts left of or above it. The origin was clamped but the width
   and height kept, so alignment looked at pixels outside the selection, and an
   area entirely off the image became one on it. Such an area is now cleared.
+- Open the output actions menu when right-clicking the result canvas.
 
 ## [2.1.1] - 2026-11-30
 
