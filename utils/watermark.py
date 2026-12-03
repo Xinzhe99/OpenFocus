@@ -248,6 +248,7 @@ def context_exif_meta(
     frames_count = None
 
     ctx = getattr(record, "context", None) if record is not None else None
+    exif_resolved = False
     if target == "output" and record is not None:
         exif_bytes = (
             getattr(ctx, "source_exif", b"")
@@ -271,17 +272,30 @@ def context_exif_meta(
             frame_exifs = tuple(record.frame_exif)
         if 0 <= frame_index < len(frame_exifs):
             exif_bytes = frame_exifs[frame_index] or b""
+            exif_resolved = True
         elif record is not None:
             exif_bytes = getattr(record, "source_exif", b"") or b""
         if record is not None and getattr(record, "aligned_frames", None):
             frames_count = len(record.aligned_frames)
-    if not exif_bytes and window is not None:
+    if not exif_bytes and not exif_resolved and window is not None:
         exifs = getattr(window, "image_source_exifs", None) or ()
-        if target in ("source", "input") and 0 <= frame_index < len(exifs):
-            exif_bytes = exifs[frame_index] or b""
+        if target in ("source", "input"):
+            if 0 <= frame_index < len(exifs):
+                exif_bytes = exifs[frame_index] or b""
+                exif_resolved = True
+        elif target == "registered" and exifs:
+            reg_indices = getattr(window, "registered_source_indices", None) or ()
+            if 0 <= frame_index < len(reg_indices):
+                src_idx = int(reg_indices[frame_index])
+                if 0 <= src_idx < len(exifs):
+                    exif_bytes = exifs[src_idx] or b""
+                    exif_resolved = True
+            elif 0 <= frame_index < len(exifs):
+                exif_bytes = exifs[frame_index] or b""
+                exif_resolved = True
         elif exifs:
             exif_bytes = next((e for e in exifs if e), b"")
-        if not exif_bytes:
+        if not exif_bytes and not exif_resolved:
             loader = getattr(window, "image_loader", None)
             exif_bytes = getattr(loader, "source_exif", b"") or b""
     if not method and window is not None:

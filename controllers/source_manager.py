@@ -1707,15 +1707,22 @@ class SourceManager(QObject):
         if row < 0:
             return ""
         window = self.window
-        paths = getattr(window, "image_source_paths", None) or ()
-        if row < len(paths) and paths[row]:
-            return os.path.normpath(os.fspath(paths[row]))
+        paths = getattr(window, "image_source_paths", None)
+        has_explicit_entry = bool(paths is not None and row < len(paths))
+        if has_explicit_entry:
+            entry = paths[row]
+            if entry:
+                return os.path.normpath(os.fspath(entry))
         for attr in ("raw_images", "base_images"):
             frames = getattr(window, attr, None) or ()
             if row < len(frames):
                 frame_path = getattr(frames[row], "path", None)
                 if frame_path:
                     return os.path.normpath(os.fspath(frame_path))
+        if has_explicit_entry:
+            # An explicit empty backing path (e.g. in-memory/virtual frame) must
+            # never be synthesized from current_folder_path + display name.
+            return ""
         names = getattr(window, "image_filenames", None) or ()
         if row < len(names) and names[row]:
             name = os.fspath(names[row])
@@ -1728,7 +1735,9 @@ class SourceManager(QObject):
                     container = _multipage_container_for(name, folder)
                 except (ImportError, OSError, ValueError):
                     container = None
-                return os.path.normpath(container or os.path.join(folder, name))
+                candidate = os.path.normpath(container or os.path.join(folder, name))
+                if os.path.isfile(candidate):
+                    return candidate
         return ""
 
     def _source_file_paths_for_rows(self, rows: set[int]) -> list[str]:
@@ -1744,11 +1753,8 @@ class SourceManager(QObject):
         if not path:
             return ""
         normalized = os.path.normpath(path)
-        if os.path.exists(normalized):
+        if os.path.isfile(normalized):
             return normalized
-        parent = os.path.dirname(os.path.abspath(normalized))
-        if parent and os.path.isdir(parent):
-            return parent
         return ""
 
     def copy_source_file_paths(self, rows: set[int] | None = None) -> list[str]:

@@ -319,6 +319,36 @@ def test_macro_extraction_filename_vs_exif_and_toggle():
     assert expand_exif_macros("{time}", {"date": "2026-12-03 13:36:34.750"}) == "13:36:34"
 
 
+@pytest.mark.parametrize(
+    "date_tag,subsec_tag,fraction",
+    [
+        (36867, 37521, "175"),  # DateTimeOriginal <-> SubSecTimeOriginal
+        (36868, 37522, "321"),  # DateTimeDigitized <-> SubSecTimeDigitized
+        (306, 37520, "803"),    # DateTime <-> SubSecTime
+    ],
+)
+def test_exif_subsec_pairs_strictly_with_selected_timestamp_tag(date_tag, subsec_tag, fraction):
+    exif = Image.Exif()
+    other_subsecs = {37520: "101", 37521: "202", 37522: "303"}
+    other_subsecs.pop(subsec_tag)
+    date_val = "2026:11:27 14:30:00"
+    if date_tag == 306:
+        exif[306] = date_val
+    else:
+        other_subsecs[date_tag] = date_val
+    exif[0x8769] = other_subsecs
+
+    # Unpaired SubSecTime tags from other timestamp fields must NOT bleed onto the chosen timestamp.
+    meta_without_pair = extract_exif_metadata(exif.tobytes())
+    assert meta_without_pair["time"] == "14:30:00"
+    assert meta_without_pair["time_ms"] == "14:30:00"
+
+    # Once the exact paired SubSecTime tag is present, it is used.
+    exif[0x8769] = {**other_subsecs, subsec_tag: fraction}
+    meta_with_pair = extract_exif_metadata(exif.tobytes())
+    assert meta_with_pair["time_ms"] == f"14:30:00.{fraction}"
+
+
 # ---------------------------------------------------------------------------
 # 2. LabelConfig / Label Model Persistence & Backward Compatibility
 # ---------------------------------------------------------------------------
@@ -633,13 +663,15 @@ def test_source_context_menu_open_in_folder_exact_parent_and_missing(qapp, tmp_p
         assert calls == [(os.path.normpath(str(existing)), window)]
         menu_ok.deleteLater()
 
-        # Deleted file whose parent directory exists is enabled and opens parent directory.
+        # Deleted file whose parent directory exists disables Open in Folder,
+        # while keeping Copy File Path enabled for the backing path string.
         calls.clear()
         menu_parent = manager._build_source_context_menu({1}, clicked_row=1)
         open_parent = _action_by_control_id(menu_parent, "source_open_in_folder")
-        assert open_parent is not None and open_parent.isEnabled() is True
-        open_parent.trigger()
-        assert calls == [(os.path.normpath(str(tmp_path)), window)]
+        copy_parent = _action_by_control_id(menu_parent, "source_copy_file_path")
+        assert open_parent is not None and open_parent.isEnabled() is False
+        assert copy_parent is not None and copy_parent.isEnabled() is True
+        assert calls == []
         menu_parent.deleteLater()
 
         # Missing file and missing parent directory disables Open in Folder.
@@ -663,4 +695,131 @@ def test_source_context_menu_open_in_folder_exact_parent_and_missing(qapp, tmp_p
     finally:
         panel.widget.close()
         window._status_host.close()
+        qapp.processEvents()
+
+
+def test_source_context_menu_virtual_pathless_display_name_not_copied(qapp, tmp_path):
+    from PyQt6.QtWidgets import QApplication
+
+    # Explicit empty string in image_source_paths must never be synthesized via current_folder_path.
+    window, manager, panel = _make_source_manager(
+        qapp,
+        ["virtual-frame.tif"],
+        paths=[""],
+    )
+    window.current_folder_path = str(tmp_path)
+    try:
+        clipboard = QApplication.clipboard()
+        clipboard.setText("KEEP CLIPBOARD")
+        menu = manager._build_source_context_menu({0}, clicked_row=0)
+        try:
+            copy_action = _action_by_control_id(menu, "source_copy_file_path")
+            open_action = _action_by_control_id(menu, "source_open_in_folder")
+            assert copy_action is not None and copy_action.isEnabled() is False
+            assert open_action is not None and open_action.isEnabled() is False
+            copy_action.trigger()
+            assert clipboard.text() == "KEEP CLIPBOARD"
+        finally:
+            menu.deleteLater()
+
+        # Legacy caller without image_source_paths only synthesizes when the file actually exists.
+        window.image_source_paths = []
+        menu_nonexistent = manager._build_source_context_menu({0}, clicked_row=0)
+        try:
+            assert _action_by_control_id(menu_nonexistent, "source_copy_file_path").isEnabled() is False
+            assert _action_by_control_id(menu_nonexistent, "source_open_in_folder").isEnabled() is False
+        finally:
+            menu_nonexistent.deleteLater()
+
+        real_file = tmp_path / "virtual-frame.tif"
+        real_file.write_bytes(b"real")
+        menu_real = manager._build_source_context_menu({0}, clicked_row=0)
+        try:
+            assert _action_by_control_id(menu_real, "source_copy_file_path").isEnabled() is True
+            assert _action_by_control_id(menu_real, "source_open_in_folder").isEnabled() is True
+        finally:
+            menu_real.deleteLater()
+    finally:
+        panel.widget.close()
+        window._status_host.close()
+        qapp.processEvents()
+
+
+def test_snapshot_preserves_empty_per_frame_exif_parity(qapp, monkeypatch):
+    names = ["image_alpha.tif", "image_beta.tif"]
+    window, manager = _make_label_manager(qapp, monkeypatch, names)
+    window.image_source_exifs = [_make_exif("2026:11:27 14:30:00"), b""]
+    window.image_loader = SimpleNamespace(source_exif=b"")
+    try:
+        cfg = LabelConfig()
+        cfg.target = "input"
+        cfg.format = "{time}"
+        cfg.extract_time_from_filename = False
+        cfg.font_size = 20
+        cfg.x_location = 16
+        cfg.y_location = 30
+        manager.labels.add(Label(cfg))
+
+        snap = manager.snapshot()
+        live_0 = manager._exif_meta_for("input", 0, extract_time_from_filename=False)
+        frozen_0 = snap._exif_meta_for("input", 0, extract_time_from_filename=False)
+        live_1 = manager._exif_meta_for("input", 1, extract_time_from_filename=False)
+        frozen_1 = snap._exif_meta_for("input", 1, extract_time_from_filename=False)
+
+        assert live_0["time"] == "14:30:00"
+        assert frozen_0 == live_0
+        assert live_1 == frozen_1
+        assert build_label_text("{time}", "", 2, exif_meta=live_1) == ""
+        assert build_label_text("{time}", "", 2, exif_meta=frozen_1) == ""
+
+        source = window.raw_images[1]
+        burned = snap.prepare_bgr_image("input", source, 1)
+        assert np.array_equal(source, burned)
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_add_label_dialog_4000_frames_edit_responsiveness(qapp, monkeypatch):
+    from time import perf_counter
+    from PyQt6.QtWidgets import QDialog
+
+    count = 4000
+    window, manager = _make_label_manager(qapp, monkeypatch, ["input_000001.tif"])
+    window.image_filenames = [f"input_{i:06d}.tif" for i in range(count)]
+    window.registration_filenames = window.image_filenames
+    window.image_source_paths = [f"/captures/{name}" for name in window.image_filenames]
+    window.raw_images *= count
+    window.registration_results *= count
+    try:
+        timings = {}
+
+        def _interact(dialog):
+            t0 = perf_counter()
+            manager.format_edit.setText("{time}")
+            timings["missing_ms"] = (perf_counter() - t0) * 1000
+            assert not manager._ok_button.isEnabled()
+
+            t1 = perf_counter()
+            manager.format_edit.setText("{time_ms}")
+            timings["cached_missing_ms"] = (perf_counter() - t1) * 1000
+            assert not manager._ok_button.isEnabled()
+
+            t2 = perf_counter()
+            manager.format_edit.setText("Frame {value}")
+            timings["literal_ms"] = (perf_counter() - t2) * 1000
+            assert manager._ok_button.isEnabled()
+            dialog.reject()
+
+        monkeypatch.setattr(QDialog, "exec", lambda dlg: (_interact(dlg), dlg.result())[1])
+        manager.show_add_label_dialog()
+
+        # Regression guard against O(N^2) UI stall (was 2,350 ms on 4,000 frames).
+        assert timings["missing_ms"] < 250.0, timings
+        assert timings["cached_missing_ms"] < 100.0, timings
+        assert timings["literal_ms"] < 100.0, timings
+    finally:
+        window.close()
+        window.deleteLater()
         qapp.processEvents()

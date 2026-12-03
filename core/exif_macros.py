@@ -44,6 +44,12 @@ _EXIF_SUB_IFD = 0x8769
 # such as ".343" (subseconds) or ".34" (dot-separated seconds).
 _EXT_SUFFIX_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}$")
 
+# Fast C-level prefilter: every supported date/time pattern contains at least
+# an 8-digit block (YYYYMMDD), a T-prefixed 6-digit clock (THHMMSS), or a
+# separated XX-XX-XX triplet (YY-MM-DD / HH-MM-SS). Rejecting untimestamped
+# stems in one pass keeps 4,000+ frame stack scans to a few milliseconds.
+_MAYBE_TIMESTAMP_RE = re.compile(r"\d{8}|[Tt]\d{6}|\d{2}[-_.:]\d{2}[-_.:]\d{2}")
+
 _SUBSEC_PART = r"(?:\.(?P<sub_dot>\d{1,6})|_(?P<sub_us>\d{3}|\d{6}))?"
 
 # Full date+time patterns (strictly bounded against hex hashes and numeric IDs).
@@ -191,7 +197,7 @@ def _basename_stem(filename_or_path: str) -> str:
 @functools.lru_cache(maxsize=4096)
 def _parse_filename_timestamp_cached(filename_or_path: str) -> tuple[tuple[str, str], ...]:
     stem = _basename_stem(filename_or_path)
-    if not stem:
+    if not stem or _MAYBE_TIMESTAMP_RE.search(stem) is None:
         return ()
 
     valid_full: list[tuple[int, int, int, int, int, int, int, int, int, str]] = []
@@ -530,11 +536,20 @@ def extract_exif_metadata(
                 except Exception:
                     sub = {}
 
-            date_raw = sub.get(36867) or sub.get(36868) or exif.get(306)
-            date_s = _format_date(date_raw)
+            date_s = ""
+            subsec_raw = None
+            for candidate_date, candidate_subsec in (
+                (sub.get(36867), sub.get(37521)),
+                (sub.get(36868), sub.get(37522)),
+                (exif.get(306), sub.get(37520)),
+            ):
+                formatted_date = _format_date(candidate_date)
+                if formatted_date:
+                    date_s = formatted_date
+                    subsec_raw = candidate_subsec
+                    break
             if date_s:
                 meta["date"] = date_s
-                subsec_raw = sub.get(37521) or sub.get(37522) or sub.get(37520)
                 exif_time, exif_time_ms, exif_dt = _split_exif_date_time(date_s, subsec_raw)
                 if exif_time:
                     meta["time"] = exif_time
