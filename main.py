@@ -6845,6 +6845,9 @@ class OpenFocus(QMainWindow):
         except Exception:
             c.source_images_label.setText(
                 trans.t('label_source_images').format(count))
+        source_hint = trans.t('source_list_interaction_hint')
+        c.source_images_label.setToolTip(source_hint)
+        c.file_list.setToolTip(source_hint)
         
         out_count = self.output_list.count()
         c.output_label.setText(trans.t('label_output').format(out_count))
