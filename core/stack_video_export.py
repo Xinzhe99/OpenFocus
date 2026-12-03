@@ -86,7 +86,7 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         label_key="video_fmt_mp4",
         fallback_label_key="video_fmt_mp4_opencv",
         file_filter="MP4 Video (*.mp4)",
-        cv2_fourccs=("avc1", "mp4v", "H264"),
+        cv2_fourccs=("mp4v", "avc1", "H264"),
         quality_values={"high": 16, "balanced": 20, "compact": 26},
     ),
     "mov": VideoFormatSpec(
