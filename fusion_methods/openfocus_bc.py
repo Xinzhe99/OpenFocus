@@ -283,6 +283,8 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     scope = _frc.current()
     chains = []
     for frame in frames:
+        if isinstance(frame, np.ndarray):
+            return None
         if (scope is not None and scope.get(frame, should_cancel=should_cancel) is not None) or (
             hasattr(frame, 'cached_pixels') and frame.cached_pixels() is not None
         ):

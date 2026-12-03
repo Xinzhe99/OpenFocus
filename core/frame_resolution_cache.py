@@ -379,7 +379,7 @@ class ResolutionCache:
     def get(self, frame, *, should_cancel=None):
         """Return a read-only view of the cached pixels, or None on a miss."""
         self._check_cancel(should_cancel)
-        if self._closed or (self._degraded and not self._entries):
+        if self._closed or (self._degraded and not self._entries) or isinstance(frame, np.ndarray):
             return None
         with self._lock:
             self._check_cancel(should_cancel)
@@ -413,7 +413,7 @@ class ResolutionCache:
     def put(self, frame, image, *, should_cancel=None):
         """Store one resolved frame; returns a read-only view or None on failure."""
         self._check_cancel(should_cancel)
-        if self._closed or self._degraded or image is None:
+        if self._closed or self._degraded or image is None or isinstance(frame, np.ndarray):
             return None
         size = int(image.nbytes)
         profile = _profile()
@@ -582,13 +582,15 @@ class ScopedCache:
 
     def get(self, frame, *, should_cancel=None):
         self._check_cancel(should_cancel)
+        if isinstance(frame, np.ndarray):
+            return None
         cache = self._cache if self.read_only else self._plan()
         self._check_cancel(should_cancel)
         return None if cache is None else cache.get(frame, should_cancel=should_cancel)
 
     def put(self, frame, image, *, should_cancel=None, retain=False):
         self._check_cancel(should_cancel)
-        if self.read_only and not retain:
+        if isinstance(frame, np.ndarray) or (self.read_only and not retain):
             return None
         cache = self._plan()
         self._check_cancel(should_cancel)
