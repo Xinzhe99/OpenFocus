@@ -38,6 +38,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are misaligned for their element size.
 - Prevent MinGW builds from crashing when OpenFocus native workers exit after
   CPU fusion or depth map processing.
+- Align RAW stacks with ECC from a 16-bit proxy instead of an 8-bit one. A dark
+  linear stack left only a few dozen gray levels in the 8-bit proxy, so frame
+  magnification estimates drifted. On a 110-frame stack the alignment
+  corrected 1.2 % less focus breathing by the last frame, leaving a faint halo
+  of the blurred subject outline around in-focus edges.
 
 ## [2.1.2] - 2026-12-02
 
