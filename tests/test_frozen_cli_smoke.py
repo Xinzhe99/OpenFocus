@@ -22,18 +22,17 @@ def test_frozen_language_menu_rejects_a_missing_pack(monkeypatch):
         smoke._language_actions(None, {})
 
 
-def test_synthetic_session_is_shared_with_child_and_cleared(tmp_path, monkeypatch):
+def test_offline_session_is_shared_with_child_and_cleared(tmp_path, monkeypatch):
     profile = tmp_path / "isolated profile"
     profile.mkdir()
     sentinel = tmp_path / "real-profile"
     sentinel.mkdir()
     (sentinel / "account-session").write_bytes(b"untouched")
     monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(sentinel))
-    environment = os.environ.copy()
-    environment["OPENFOCUS_DATA_DIR"] = str(profile)
     command = [sys.executable, "-c", "import json; from utils.account_client import TokenStore; print(json.dumps(TokenStore().load()))"]
     with pytest.raises(RuntimeError, match="exercise cleanup"):
-        with smoke._synthetic_session(profile):
+        with smoke._offline_session(profile) as environment:
+            environment["OPENFOCUS_DATA_DIR"] = str(profile)
             assert os.environ["OPENFOCUS_DATA_DIR"] == str(sentinel)
             result = subprocess.check_output(command, cwd=smoke.ROOT, env=environment, text=True)
             assert json.loads(result)["user"]["id"] == "synthetic-test-user"

@@ -384,7 +384,6 @@ def test_ecc_and_homography_raw_proxy_and_strict_cancellation(tmp_path: Path, mo
     assert len(aligned_homog) == 3
     assert [c for c in pp_calls if not c.get("half_size")] == []
 
-    cv2.setNumThreads(3)
     seen = 0
     orig_proxy = raw_proxy.decode_raw_rgb_proxy
 
@@ -394,13 +393,20 @@ def test_ecc_and_homography_raw_proxy_and_strict_cancellation(tmp_path: Path, mo
         return orig_proxy(frame, target_width, dtype=dtype, should_cancel=should_cancel)
 
     monkeypatch.setattr(raw_proxy, "decode_raw_rgb_proxy", cancel_on_second)
-    with pytest.raises(RegistrationCancelled):
-        ImageRegistration(method="homography", downscale_width=200, defer_warps=True).process(
-            frames,
-            thread_count=2,
-            should_cancel=lambda: seen >= 1,
-        )
-    assert cv2.getNumThreads() == 3
+    previous_threads = cv2.getNumThreads()
+    try:
+        cv2.setNumThreads(3)
+        # Some backends report their pool size after enabling parallelism.
+        expected_threads = cv2.getNumThreads()
+        with pytest.raises(RegistrationCancelled):
+            ImageRegistration(method="homography", downscale_width=200, defer_warps=True).process(
+                frames,
+                thread_count=2,
+                should_cancel=lambda: seen >= 1,
+            )
+        assert cv2.getNumThreads() == expected_threads
+    finally:
+        cv2.setNumThreads(0 if previous_threads == 1 else previous_threads)
 
 
 def test_ecc_raw_proxy_keeps_precision_on_dark_smooth_linear_stacks(tmp_path: Path) -> None:
