@@ -1,4 +1,9 @@
 """Parity tests between C++ native OpenFocus A/B kernels and Numba fallbacks."""
+from pathlib import Path
+import subprocess
+import sys
+from textwrap import dedent
+
 import numpy as np
 import pytest
 
@@ -63,6 +68,41 @@ def test_cpp_openfocus_a_matches_numba(monkeypatch, shape, bgr_rev, dtype, disab
     assert out_cpp.shape == out_nb.shape
     diff = np.abs(out_cpp.astype(np.int64) - out_nb.astype(np.int64))
     assert int(diff.max()) <= 1
+
+
+def test_parallel_openfocus_a_preserves_pixels_and_exits_cleanly():
+    from core import _native
+
+    if _native.load_native() is None:
+        pytest.skip('Native module not built')
+
+    code = dedent('''
+        import numpy as np
+        from core._native import load_native
+        from core.multi_focus_fusion import MultiFocusFusion
+
+        rng = np.random.default_rng(511)
+        frames = [rng.integers(0, 65536, (520, 1024, 3), dtype=np.uint16) for _ in range(6)]
+
+        def render(stack, thread_count):
+            fusion = MultiFocusFusion(algorithm='openfocus_a', use_gpu=False,
+                                      exposure_match=False, base_frame='none', sort_mode='off')
+            return fusion.fuse(stack, thread_count=thread_count)
+
+        expected = render(frames, 1)
+        warm = [frame[:160, :192].copy() for frame in frames]
+        render(warm, 2)
+        for _ in range(3):
+            np.testing.assert_array_equal(render(frames, 2), expected)
+        load_native()._shutdown_thread_pool()
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-B', '-X', 'faulthandler', '-c', code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'Windows fatal exception' not in result.stderr, result.stderr
 
 
 @pytest.mark.parametrize('shape,bgr_rev', [

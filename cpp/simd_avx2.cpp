@@ -1,4 +1,5 @@
 #include "simd_dispatch.hpp"
+#include "thread_scratch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,11 @@ namespace simd {
 namespace {
 
 std::atomic<bool> g_force_scalar{false};
+
+struct DepthSimdScratch {
+    std::vector<uint16_t> first_u16, source, guide, output;
+    std::vector<uint32_t> first_u32, acc;
+};
 
 struct CpuFeatures {
     bool avx2 = false;
@@ -1278,7 +1284,7 @@ void depth_axis_iir_y_unguided_avx2(
 ) {
     const uint32_t t16 = t * 16u;
     const uint32_t t_plus_q = t + q;
-    thread_local std::vector<uint16_t> first;
+    auto& first = thread_scratch<DepthSimdScratch>().first_u16;
     const size_t first_sz = static_cast<size_t>(h) * static_cast<size_t>(cols);
     if (first.size() < first_sz) {
         first.resize(first_sz);
@@ -1476,8 +1482,9 @@ void depth_axis_iir_y_guided_avx2(
     int64_t h, int64_t left, int64_t cols, int64_t cnt,
     uint32_t tm, uint32_t tl
 ) {
-    thread_local std::vector<uint32_t> first;
-    thread_local std::vector<uint32_t> acc;
+    auto& scratch = thread_scratch<DepthSimdScratch>();
+    auto& first = scratch.first_u32;
+    auto& acc = scratch.acc;
     const size_t first_sz = static_cast<size_t>(h) * cols;
     if (first.size() < first_sz) {
         first.resize(first_sz);
@@ -5959,7 +5966,7 @@ void depth_axis_iir_x_unguided_avx2(
 ) {
     const uint32_t t16 = t * 16u;
     const uint32_t t_plus_q = t + q;
-    thread_local std::vector<uint16_t> tl_first;
+    auto& tl_first = thread_scratch<DepthSimdScratch>().first_u16;
     const size_t need16 = static_cast<size_t>(w) * 16u;
     if (tl_first.size() < need16) {
         tl_first.resize(need16);
@@ -6275,10 +6282,11 @@ void depth_axis_iir_x_guided_avx2(
     int64_t start, int64_t stop, int64_t w, int64_t cnt,
     uint32_t tm, uint32_t tl
 ) {
-    thread_local std::vector<uint16_t> tl_src;
-    thread_local std::vector<uint16_t> tl_guide;
-    thread_local std::vector<uint16_t> tl_out;
-    thread_local std::vector<uint32_t> tl_first;
+    auto& scratch = thread_scratch<DepthSimdScratch>();
+    auto& tl_src = scratch.source;
+    auto& tl_guide = scratch.guide;
+    auto& tl_out = scratch.output;
+    auto& tl_first = scratch.first_u32;
     const size_t need = static_cast<size_t>(w) * 8;
     if (tl_src.size() < need) tl_src.resize(need);
     if (tl_guide.size() < need) tl_guide.resize(need);

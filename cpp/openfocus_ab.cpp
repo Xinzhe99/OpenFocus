@@ -1,6 +1,7 @@
 #include "openfocus_ab.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
+#include "thread_scratch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,13 @@ constexpr int64_t kABlendLimit = 65536;
 constexpr int kASaturated = 0;
 constexpr int kASharp = 1;
 constexpr int kABackground = 2;
+
+struct OpenFocusRowScratch {
+    std::vector<uint16_t> depth_first_u16, gray_strip, pooled_detail;
+    std::vector<uint32_t> depth_first_u32, depth_acc;
+    std::vector<int32_t> detail_columns;
+    std::vector<float> resample_row;
+};
 
 constexpr std::array<int64_t, 101> make_activity_reciprocals() {
     std::array<int64_t, 101> arr{};
@@ -751,7 +759,7 @@ int of_select_rows_a_cpp(
         std::vector<uint32_t> m0, m1, m2, m3, m4, m5;
         std::vector<uint32_t> da2, db2, da3, db3, da4, db4, da5, db5, tmp0, tmp1;
     };
-    thread_local SelectAScratch scratch;
+    auto& scratch = thread_scratch<SelectAScratch>();
 
     auto& response = scratch.response;
     if (response.size() < static_cast<size_t>(width)) {
@@ -1320,8 +1328,9 @@ void of_depth_axis_iir_cpp(
                     return;
                 }
                 const uint32_t t16 = t * 16u;
-                thread_local std::vector<uint16_t> first;
-                thread_local std::vector<uint32_t> acc;
+                auto& scratch = thread_scratch<OpenFocusRowScratch>();
+                auto& first = scratch.depth_first_u16;
+                auto& acc = scratch.depth_acc;
                 const size_t first_sz = static_cast<size_t>(h) * cols;
                 if (first.size() < first_sz) {
                     first.resize(first_sz);
@@ -1461,7 +1470,7 @@ void of_depth_axis_iir_cpp(
             }
             const uint32_t t16 = t * 16u;
             const uint32_t t_plus_q = t + q;
-            thread_local std::vector<uint16_t> first;
+            auto& first = thread_scratch<OpenFocusRowScratch>().depth_first_u16;
             if (first.size() < static_cast<size_t>(w)) {
                 first.resize(static_cast<size_t>(w));
             }
@@ -1492,7 +1501,7 @@ void of_depth_axis_iir_cpp(
                 simd::depth_axis_iir_x_guided_avx2(src, src_sy, guide, guide_sy, out, out_sy, start, stop, w, cnt, tm, tl);
                 return;
             }
-            thread_local std::vector<uint32_t> first;
+            auto& first = thread_scratch<OpenFocusRowScratch>().depth_first_u32;
             if (first.size() < static_cast<size_t>(w)) {
                 first.resize(static_cast<size_t>(w));
             }
@@ -1625,7 +1634,7 @@ void of_smooth_detail_rows_cpp(const ArrayView& detail, const ArrayView& output,
     }
     const int64_t height = detail.shape[0];
     const int64_t width = detail.shape[1];
-    thread_local std::vector<int32_t> columns;
+    auto& columns = thread_scratch<OpenFocusRowScratch>().detail_columns;
     if (columns.size() < static_cast<size_t>(width)) {
         columns.resize(static_cast<size_t>(width));
     }
@@ -2003,7 +2012,7 @@ void resample_rows_u16_with_plan(
     const int64_t first = plan.first;
     const int64_t last = plan.last;
 
-    thread_local std::vector<float> row_buf;
+    auto& row_buf = thread_scratch<OpenFocusRowScratch>().resample_row;
     if (row_buf.size() < static_cast<size_t>(sw)) {
         row_buf.resize(static_cast<size_t>(sw));
     }
@@ -2434,7 +2443,7 @@ void of_a_process_frame_cpp(
             const int64_t gy0 = 2 * start;
             const int64_t gy1 = std::min(height, 2 * stop);
             const int64_t g_rows = gy1 - gy0;
-            thread_local std::vector<uint16_t> g_strip;
+            auto& g_strip = thread_scratch<OpenFocusRowScratch>().gray_strip;
             const size_t need = static_cast<size_t>(g_rows) * static_cast<size_t>(width);
             if (g_strip.size() < need) {
                 g_strip.resize(need);
@@ -2640,7 +2649,8 @@ void of_b_prepare_half_and_detail_cpp(
         gy1 = std::clamp<int64_t>(gy1, gy0, gh - 1) + 1;
         const int64_t g_rows = gy1 - gy0;
 
-        thread_local std::vector<uint16_t> gray_strip;
+        auto& scratch = thread_scratch<OpenFocusRowScratch>();
+        auto& gray_strip = scratch.gray_strip;
         const size_t strip_elems = static_cast<size_t>(g_rows) * static_cast<size_t>(gw);
         if (gray_strip.size() < strip_elems) {
             gray_strip.resize(strip_elems);
@@ -2662,7 +2672,7 @@ void of_b_prepare_half_and_detail_cpp(
 
         if (detail_out != nullptr) {
             const int64_t p_rows = d_last - d_first;
-            thread_local std::vector<uint16_t> pooled;
+            auto& pooled = scratch.pooled_detail;
             const size_t pooled_elems = static_cast<size_t>(p_rows) * static_cast<size_t>(hw);
             if (pooled.size() < pooled_elems) {
                 pooled.resize(pooled_elems);
