@@ -6,10 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
-- Warp RGB frames with Lanczos4 interpolation about 1.8x faster on CPUs with
-  AVX2, with identical pixels. On a 110-frame 20-megapixel stack this cuts
-  OpenFocus C fusion from 100 s to 78 s and the OpenFocus B snapshot from
-  129 s to 108 s.
+- Reuse source columns when warping RGB frames with Lanczos4 on AVX2 CPUs,
+  with identical pixels. On one 110-frame 20-megapixel stack, OpenFocus C
+  fusion took 78 s instead of 100 s and the OpenFocus B snapshot took 108 s
+  instead of 129 s.
 - Run OpenFocus C's pyramid passes as fused native passes on the shared
   worker pool, with AVX2 kernels and smaller per-row scratch. On a 6-frame
   24-megapixel 16-bit stack at 2 threads, fusion took 0.73 s instead of
@@ -32,6 +32,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Harden the native Lanczos4 warp: the scalar path no longer steps a pointer
   past the end of the source image, and the native call rejects arrays that
   are misaligned for their element size.
+- Prevent MinGW builds from crashing when OpenFocus native workers exit after
+  CPU fusion or depth map processing.
 
 ## [2.1.2] - 2026-12-02
 
