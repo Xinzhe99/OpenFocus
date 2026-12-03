@@ -233,6 +233,63 @@ def _resolve_context_filename(window, target: str, record, frame_index: int) -> 
     return ""
 
 
+def resolve_frame_exif_bytes(window, target: str = "output", record=None, frame_index: int = 0) -> bytes:
+    """Resolve raw EXIF bytes for a single target frame without stealing sibling EXIF."""
+    ctx = getattr(record, "context", None) if record is not None else None
+    if target == "output":
+        if record is not None:
+            exif_bytes = (
+                getattr(ctx, "source_exif", b"")
+                or getattr(record, "source_exif", b"")
+                or b""
+            )
+            if exif_bytes:
+                return bytes(exif_bytes)
+        if window is not None:
+            exifs = getattr(window, "image_source_exifs", None) or ()
+            first_non_empty = next((e for e in exifs if e), b"")
+            if first_non_empty:
+                return bytes(first_non_empty)
+            loader = getattr(window, "image_loader", None)
+            return bytes(getattr(loader, "source_exif", b"") or b"")
+        return b""
+
+    if target == "registered":
+        frame_exifs = ()
+        if ctx is not None and getattr(ctx, "frame_exif", None):
+            frame_exifs = tuple(ctx.frame_exif)
+        elif record is not None and getattr(record, "frame_exif", None):
+            frame_exifs = tuple(record.frame_exif)
+        if 0 <= frame_index < len(frame_exifs):
+            return bytes(frame_exifs[frame_index] or b"")
+        if record is not None:
+            rec_exif = getattr(record, "source_exif", b"") or b""
+            if rec_exif:
+                return bytes(rec_exif)
+        if window is not None:
+            exifs = getattr(window, "image_source_exifs", None) or ()
+            if exifs:
+                reg_indices = getattr(window, "registered_source_indices", None) or ()
+                if 0 <= frame_index < len(reg_indices):
+                    src_idx = int(reg_indices[frame_index])
+                    if 0 <= src_idx < len(exifs):
+                        return bytes(exifs[src_idx] or b"")
+                elif 0 <= frame_index < len(exifs):
+                    return bytes(exifs[frame_index] or b"")
+            loader = getattr(window, "image_loader", None)
+            return bytes(getattr(loader, "source_exif", b"") or b"")
+        return b""
+
+    # Source / input stack frame
+    if window is not None:
+        exifs = getattr(window, "image_source_exifs", None) or ()
+        if 0 <= frame_index < len(exifs):
+            return bytes(exifs[frame_index] or b"")
+        loader = getattr(window, "image_loader", None)
+        return bytes(getattr(loader, "source_exif", b"") or b"")
+    return b""
+
+
 def context_exif_meta(
     window,
     target: str = "output",
@@ -243,18 +300,12 @@ def context_exif_meta(
     extract_time_from_filename: bool = True,
 ) -> dict[str, str]:
     """Build normalized EXIF & render metadata dict for macro expansion."""
-    exif_bytes = b""
+    exif_bytes = resolve_frame_exif_bytes(window, target=target, record=record, frame_index=frame_index)
     method = ""
     frames_count = None
 
     ctx = getattr(record, "context", None) if record is not None else None
-    exif_resolved = False
     if target == "output" and record is not None:
-        exif_bytes = (
-            getattr(ctx, "source_exif", b"")
-            or getattr(record, "source_exif", b"")
-            or b""
-        )
         alg = getattr(ctx, "algorithm", "") or getattr(getattr(record, "fusion_details", None), "algorithm", "")
         if alg and alg != "unknown":
             try:
@@ -265,39 +316,8 @@ def context_exif_meta(
         if ctx is not None and getattr(ctx, "frames", None):
             frames_count = len(ctx.frames)
     elif target == "registered":
-        frame_exifs = ()
-        if ctx is not None and getattr(ctx, "frame_exif", None):
-            frame_exifs = tuple(ctx.frame_exif)
-        elif record is not None and getattr(record, "frame_exif", None):
-            frame_exifs = tuple(record.frame_exif)
-        if 0 <= frame_index < len(frame_exifs):
-            exif_bytes = frame_exifs[frame_index] or b""
-            exif_resolved = True
-        elif record is not None:
-            exif_bytes = getattr(record, "source_exif", b"") or b""
         if record is not None and getattr(record, "aligned_frames", None):
             frames_count = len(record.aligned_frames)
-    if not exif_bytes and not exif_resolved and window is not None:
-        exifs = getattr(window, "image_source_exifs", None) or ()
-        if target in ("source", "input"):
-            if 0 <= frame_index < len(exifs):
-                exif_bytes = exifs[frame_index] or b""
-                exif_resolved = True
-        elif target == "registered" and exifs:
-            reg_indices = getattr(window, "registered_source_indices", None) or ()
-            if 0 <= frame_index < len(reg_indices):
-                src_idx = int(reg_indices[frame_index])
-                if 0 <= src_idx < len(exifs):
-                    exif_bytes = exifs[src_idx] or b""
-                    exif_resolved = True
-            elif 0 <= frame_index < len(exifs):
-                exif_bytes = exifs[frame_index] or b""
-                exif_resolved = True
-        elif exifs:
-            exif_bytes = next((e for e in exifs if e), b"")
-        if not exif_bytes and not exif_resolved:
-            loader = getattr(window, "image_loader", None)
-            exif_bytes = getattr(loader, "source_exif", b"") or b""
     if not method and window is not None:
         fn = getattr(window, "current_fusion_method", None)
         if callable(fn):

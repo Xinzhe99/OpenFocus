@@ -1919,31 +1919,30 @@ class LabelManager:
                                 if fn_keys.issubset(present):
                                     break
 
-            # 2. Only inspect per-frame EXIF when non-empty EXIF blobs actually exist.
+            # 2. Only inspect per-frame EXIF when non-empty EXIF blobs actually exist,
+            # using the exact same per-frame addressing as live metadata.
             window = self.window
-            exifs = ()
-            if wanted == "input":
-                exifs = getattr(window, "image_source_exifs", None) or ()
-            elif wanted == "registered":
-                record = self._selected_output()
-                ctx = getattr(record, "context", None) if record is not None else None
-                exifs = (
-                    (getattr(ctx, "frame_exif", None) if ctx is not None else None)
-                    or (getattr(record, "frame_exif", None) if record is not None else None)
-                    or getattr(window, "image_source_exifs", None)
-                    or ()
-                )
-            if exifs:
+            record = self._selected_output() if wanted == "registered" else None
+            ctx = getattr(record, "context", None) if record is not None else None
+            has_any_exif_source = bool(
+                getattr(window, "image_source_exifs", None)
+                or getattr(getattr(window, "image_loader", None), "source_exif", b"")
+                or (getattr(ctx, "frame_exif", None) if ctx is not None else None)
+                or (getattr(record, "frame_exif", None) if record is not None else None)
+                or (getattr(record, "source_exif", b"") if record is not None else b"")
+            )
+            if has_any_exif_source:
+                from utils.watermark import resolve_frame_exif_bytes
+                wm_target = "source" if wanted == "input" else wanted
                 seen_blobs: set[bytes] = set()
-                limit = min(total, len(exifs))
-                for i in range(limit):
-                    blob = exifs[i]
-                    if blob:
-                        raw = bytes(blob)
-                        if raw not in seen_blobs:
-                            seen_blobs.add(raw)
-                            meta = extract_exif_metadata(raw, extract_time_from_filename=False)
-                            present.update(k for k, v in meta.items() if v)
+                for i in range(1, total):
+                    raw = resolve_frame_exif_bytes(
+                        window, target=wm_target, record=record, frame_index=i
+                    )
+                    if raw and raw not in seen_blobs:
+                        seen_blobs.add(raw)
+                        meta = extract_exif_metadata(raw, extract_time_from_filename=False)
+                        present.update(k for k, v in meta.items() if v)
 
         result = frozenset(present)
         cache[key] = result

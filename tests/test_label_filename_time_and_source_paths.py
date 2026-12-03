@@ -823,3 +823,39 @@ def test_add_label_dialog_4000_frames_edit_responsiveness(qapp, monkeypatch):
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("exif_index,should_apply", [(3, True), (0, False)])
+def test_registered_subset_label_dialog_uses_registered_source_exif(
+    qapp, monkeypatch, exif_index, should_apply
+):
+    from PyQt6.QtWidgets import QDialog
+
+    names = [f"capture_{index}.tif" for index in range(4)]
+    window, manager = _make_label_manager(qapp, monkeypatch, names)
+    window.registered_source_indices = [1, 3]
+    window.registration_results = [
+        window.registration_results[index] for index in window.registered_source_indices
+    ]
+    window.registration_filenames = [names[index] for index in window.registered_source_indices]
+    window.image_source_exifs = [b""] * len(names)
+    window.image_source_exifs[exif_index] = _make_exif("2026:11:27 14:30:00")
+    try:
+        def _interact(dialog):
+            manager.target_stack_combo.setCurrentIndex(
+                manager.target_stack_combo.findData("registered")
+            )
+            manager._preview_index.setValue(1)
+            manager.format_edit.setText("{time}")
+            qapp.processEvents()
+            assert not manager._exif_meta_for("registered", 0).get("time")
+            assert bool(manager._exif_meta_for("registered", 1).get("time")) is should_apply
+            assert manager._ok_button.isEnabled() is should_apply
+            dialog.reject()
+
+        monkeypatch.setattr(QDialog, "exec", lambda dlg: (_interact(dlg), dlg.result())[1])
+        manager.show_add_label_dialog()
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
