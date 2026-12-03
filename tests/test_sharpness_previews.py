@@ -213,7 +213,11 @@ def test_source_drop_remaps_navigation_and_in_flight_previews(
     mime = QMimeData()
     event = InternalDrop(QPointF(1, 1), Qt.DropAction.MoveAction, mime,
                          Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-    view.dropEvent(event)
+    view._internal_reordering = True
+    try:
+        view.dropEvent(event)
+    finally:
+        view._internal_reordering = False
     assert old.cancelled
     assert window.image_filenames == [names[3], names[0], names[2], names[1]]
     assert window.image_source_exifs == [b'd', b'a', b'c', b'b']

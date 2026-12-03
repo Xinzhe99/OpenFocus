@@ -7,7 +7,7 @@ import os
 from PyQt6.QtCore import QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent
 from utils.file_dialogs import FileDialog
-from PyQt6.QtWidgets import QListWidgetItem, QMenu, QMessageBox, QDialog
+from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMenu, QMessageBox, QDialog
 
 from utils import show_message_box, show_warning_box
 from utils.frame_pixels import window_unavailable
@@ -314,9 +314,11 @@ class SourceManager(QObject):
         self._exclude_all_action.setText(trans.t('source_exclude_all'))
         self._exclude_all_action.setEnabled(excluded < total)
         actions = (self._include_all_action, self._exclude_all_action, self._review_action)
-        hint = '\n'.join(
+        lines = [trans.t('source_list_interaction_hint')]
+        lines.extend(
             f'{action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)}  {action.text()}'
             for action in actions)
+        hint = '\n'.join(line for line in lines if line)
         self.window.source_images_label.setToolTip(hint)
         self.window.file_list.setToolTip(hint)
         self.window.file_list.setAccessibleDescription(hint)
@@ -1629,8 +1631,16 @@ class SourceManager(QObject):
     def _selected_source_rows(self) -> set[int]:
         window = self.window
         count = len(window.raw_images)
-        return {row for item in window.file_list.selectedItems()
-                if 0 <= (row := window.file_list.row(item)) < count}
+        file_list = window.file_list
+        sel_model = file_list.selectionModel() if hasattr(file_list, "selectionModel") else None
+        if sel_model is not None:
+            return {
+                row
+                for idx in sel_model.selectedIndexes()
+                if idx.isValid() and 0 <= (row := idx.row()) < count
+            }
+        return {row for item in file_list.selectedItems()
+                if 0 <= (row := file_list.row(item)) < count}
 
     def _exposure_reference_editable(self) -> bool:
         controls = getattr(self.window, "right_panel_components", None)
@@ -1702,6 +1712,87 @@ class SourceManager(QObject):
         finally:
             menu.deleteLater()
 
+    def _source_file_path_for_row(self, row: int) -> str:
+        """Return the normalized backing file path for a source row, or empty."""
+        if row < 0:
+            return ""
+        window = self.window
+        paths = getattr(window, "image_source_paths", None)
+        has_explicit_entry = bool(paths is not None and row < len(paths))
+        if has_explicit_entry:
+            entry = paths[row]
+            if entry:
+                return os.path.normpath(os.fspath(entry))
+        for attr in ("raw_images", "base_images"):
+            frames = getattr(window, attr, None) or ()
+            if row < len(frames):
+                frame_path = getattr(frames[row], "path", None)
+                if frame_path:
+                    return os.path.normpath(os.fspath(frame_path))
+        if has_explicit_entry:
+            # An explicit empty backing path (e.g. in-memory/virtual frame) must
+            # never be synthesized from current_folder_path + display name.
+            return ""
+        names = getattr(window, "image_filenames", None) or ()
+        if row < len(names) and names[row]:
+            name = os.fspath(names[row])
+            if os.path.isabs(name):
+                return os.path.normpath(name)
+            folder = getattr(window, "current_folder_path", "") or ""
+            if folder:
+                try:
+                    from utils.project_file import _multipage_container_for
+                    container = _multipage_container_for(name, folder)
+                except (ImportError, OSError, ValueError):
+                    container = None
+                candidate = os.path.normpath(container or os.path.join(folder, name))
+                if os.path.isfile(candidate):
+                    return candidate
+        return ""
+
+    def _source_file_paths_for_rows(self, rows: set[int]) -> list[str]:
+        result = []
+        for row in sorted(rows):
+            path = self._source_file_path_for_row(row)
+            if path:
+                result.append(path)
+        return result
+
+    @staticmethod
+    def _reveal_target_for_path(path: str) -> str:
+        if not path:
+            return ""
+        normalized = os.path.normpath(path)
+        if os.path.isfile(normalized):
+            return normalized
+        return ""
+
+    def copy_source_file_paths(self, rows: set[int] | None = None) -> list[str]:
+        target_rows = self._selected_source_rows() if rows is None else set(rows)
+        paths = self._source_file_paths_for_rows(target_rows)
+        if not paths:
+            return []
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText("\n".join(paths))
+        status_bar_fn = getattr(self.window, "statusBar", None)
+        bar = status_bar_fn() if callable(status_bar_fn) else None
+        if bar is not None:
+            bar.showMessage(trans.t("source_file_path_copied"), 4000)
+        return paths
+
+    def open_source_in_folder(self, row: int) -> bool:
+        reveal_target = self._reveal_target_for_path(self._source_file_path_for_row(row))
+        if not reveal_target:
+            return False
+        from utils.file_manager import select_in_file_manager
+        select_in_file_manager(
+            reveal_target,
+            parent=self.window,
+            on_finished=lambda _ok: None,
+        )
+        return True
+
     def _build_source_context_menu(self, rows: set[int], clicked_row: int = -1) -> QMenu:
         window = self.window
         view = window.file_list
@@ -1733,6 +1824,24 @@ class SourceManager(QObject):
         substack_action.setEnabled(active_count >= 4 and not self._render_blocks_load())
         substack_action.triggered.connect(
             lambda: getattr(window, "show_render_substacks_dialog", lambda *_a, **_k: None)()
+        )
+        menu.addSeparator()
+
+        selected_paths = self._source_file_paths_for_rows(rows)
+        copy_path_action = menu.addAction(trans.t("source_copy_file_path"))
+        copy_path_action.setProperty("controlId", "source_copy_file_path")
+        copy_path_action.setEnabled(bool(selected_paths))
+        copy_path_action.triggered.connect(
+            lambda: self.copy_source_file_paths(self._selected_source_rows() or rows)
+        )
+
+        active_row = clicked_row if clicked_row >= 0 else (min(rows) if rows else -1)
+        can_reveal = bool(self._reveal_target_for_path(self._source_file_path_for_row(active_row)))
+        open_folder_action = menu.addAction(trans.t("source_open_in_folder"))
+        open_folder_action.setProperty("controlId", "source_open_in_folder")
+        open_folder_action.setEnabled(can_reveal)
+        open_folder_action.triggered.connect(
+            lambda _checked=False, row=active_row: self.open_source_in_folder(row)
         )
         menu.addSeparator()
 
@@ -1859,34 +1968,119 @@ class SourceManager(QObject):
         self._invalidate_stale_review()
         findings = {entry["index"]: entry for entry in self._visible_review_results()}
         excluded = getattr(window, "excluded_frames", set())
-        blocked = window.file_list.blockSignals(True)
-        for row in range(window.file_list.count()):
-            item = window.file_list.item(row)
-            if item is None:
-                continue
-            item.setData(Qt.ItemDataRole.UserRole, row)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(
-                Qt.CheckState.Unchecked if row in excluded
-                else Qt.CheckState.Checked)
-            font = item.font()
-            font.setStrikeOut(row in excluded)
-            item.setFont(font)
-            names = getattr(window, "image_filenames", ())
-            if row < len(names):
-                name = names[row]
-                finding = findings.get(row)
-                if finding is not None:
-                    label = trans.t("stack_review_row").format(
-                        reference=finding["reference_index"] + 1,
-                        difference=finding["difference"])
-                    item.setText(f"{name} — {label}")
-                    item.setToolTip(label)
-                else:
-                    item.setText(name)
-                    item.setToolTip("")
-        window.file_list.blockSignals(blocked)
+        names = getattr(window, "image_filenames", ())
+        file_list = window.file_list
+        model = file_list.model() if hasattr(file_list, "model") else None
+        pause_updates = (
+            hasattr(file_list, "setUpdatesEnabled")
+            and getattr(file_list, "updatesEnabled", lambda: True)()
+        )
+        if pause_updates:
+            file_list.setUpdatesEnabled(False)
+        blocked = file_list.blockSignals(True)
+        model_blocked = model.blockSignals(True) if model is not None else False
+        base_font = file_list.font() if hasattr(file_list, "font") else None
+        normal_font = None
+        strike_font = None
+        if base_font is not None:
+            from PyQt6.QtGui import QFont
+            normal_font = QFont(base_font)
+            normal_font.setStrikeOut(False)
+            strike_font = QFont(base_font)
+            strike_font.setStrikeOut(True)
+        first_changed = -1
+        last_changed = -1
+        try:
+            for row in range(file_list.count()):
+                item = file_list.item(row)
+                if item is None:
+                    continue
+                changed = False
+                if item.data(Qt.ItemDataRole.UserRole) != row:
+                    item.setData(Qt.ItemDataRole.UserRole, row)
+                    changed = True
+                flags = item.flags()
+                if not (flags & Qt.ItemFlag.ItemIsUserCheckable):
+                    item.setFlags(flags | Qt.ItemFlag.ItemIsUserCheckable)
+                    changed = True
+                is_excluded = row in excluded
+                target_state = (
+                    Qt.CheckState.Unchecked if is_excluded else Qt.CheckState.Checked
+                )
+                if item.checkState() != target_state:
+                    item.setCheckState(target_state)
+                    changed = True
+                font = item.font()
+                if font.strikeOut() != is_excluded:
+                    if strike_font is not None and normal_font is not None:
+                        item.setFont(strike_font if is_excluded else normal_font)
+                    else:
+                        font.setStrikeOut(is_excluded)
+                        item.setFont(font)
+                    changed = True
+                if row < len(names):
+                    name = names[row]
+                    finding = findings.get(row) if findings else None
+                    if finding is not None:
+                        label = trans.t("stack_review_row").format(
+                            reference=finding["reference_index"] + 1,
+                            difference=finding["difference"])
+                        expected_text = f"{name} — {label}"
+                        expected_tip = label
+                    else:
+                        expected_text = name
+                        expected_tip = ""
+                    if item.text() != expected_text:
+                        item.setText(expected_text)
+                        changed = True
+                    if item.toolTip() != expected_tip:
+                        item.setToolTip(expected_tip)
+                        changed = True
+                if changed:
+                    if first_changed < 0:
+                        first_changed = row
+                    last_changed = row
+        finally:
+            if model is not None:
+                model.blockSignals(model_blocked)
+                if first_changed >= 0:
+                    top_idx = model.index(first_changed, 0)
+                    bot_idx = model.index(last_changed, 0)
+                    if top_idx.isValid() and bot_idx.isValid():
+                        model.dataChanged.emit(top_idx, bot_idx)
+            file_list.blockSignals(blocked)
+            if pause_updates:
+                file_list.setUpdatesEnabled(True)
         self.refresh_review_text()
+
+    def _restore_selected_rows(self, selected_rows: set[int]) -> None:
+        file_list = self.window.file_list
+        if not selected_rows or not hasattr(file_list, "selectionModel"):
+            return
+        if self._selected_source_rows() == selected_rows:
+            return
+        sel_model = file_list.selectionModel()
+        model = file_list.model() if hasattr(file_list, "model") else None
+        if sel_model is None or model is None:
+            return
+        from PyQt6.QtCore import QItemSelection
+        selection = QItemSelection()
+        sorted_rows = sorted(r for r in selected_rows if 0 <= r < file_list.count())
+        if not sorted_rows:
+            return
+        start = prev = sorted_rows[0]
+        for r in sorted_rows[1:]:
+            if r == prev + 1:
+                prev = r
+            else:
+                selection.select(model.index(start, 0), model.index(prev, 0))
+                start = prev = r
+        selection.select(model.index(start, 0), model.index(prev, 0))
+        sel_model.select(
+            selection,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
 
     def on_item_changed(self, item: QListWidgetItem) -> None:
         """Update participation independently of the highlighted frame."""
@@ -1896,22 +2090,97 @@ class SourceManager(QObject):
             return
         self._set_frame_participation({row}, included=item.checkState() == Qt.CheckState.Checked)
 
-    def _set_frame_participation(self, rows: set[int], *, included: bool) -> None:
-        if not rows:
-            return
-        window = self.window
-        excluded = getattr(window, "excluded_frames", set())
-        if (rows.isdisjoint(excluded) if included else rows.issubset(excluded)):
-            return
-        window.push_undo()
-        if included:
-            excluded.difference_update(rows)
-        else:
-            excluded.update(rows)
-        window.excluded_frames = excluded
-        self.processing_selection_changed()
+    def on_batch_check_requested(self, rows: list[int], state: Qt.CheckState) -> None:
+        """Handle batch checkbox toggling for multi-selected source rows."""
+        self.set_rows_checked(rows, state == Qt.CheckState.Checked)
 
-    def processing_selection_changed(self) -> None:
+    def set_rows_checked(self, rows, checked: bool) -> None:
+        """Include or exclude *rows* in one undo step while preserving multi-selection."""
+        window = self.window
+        total = len(getattr(window, "raw_images", ()) or ())
+        valid_rows = sorted({int(r) for r in rows if 0 <= int(r) < total})
+        if not valid_rows:
+            return
+        excluded = getattr(window, "excluded_frames", None)
+        if excluded is None:
+            excluded = set()
+            window.excluded_frames = excluded
+        row_set = set(valid_rows)
+        if row_set.isdisjoint(excluded) if checked else row_set.issubset(excluded):
+            return
+        selected_rows = self._selected_source_rows()
+        window.push_undo()
+        if checked:
+            excluded.difference_update(row_set)
+        else:
+            excluded.update(row_set)
+        window.excluded_frames = excluded
+
+        file_list = window.file_list
+        model = file_list.model() if hasattr(file_list, "model") else None
+        target_state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        strike = not checked
+        pause_updates = (
+            hasattr(file_list, "setUpdatesEnabled")
+            and getattr(file_list, "updatesEnabled", lambda: True)()
+        )
+        if pause_updates:
+            file_list.setUpdatesEnabled(False)
+        was_blocked = file_list.blockSignals(True)
+        model_blocked = model.blockSignals(True) if model is not None else False
+        target_font = None
+        if hasattr(file_list, "font"):
+            from PyQt6.QtGui import QFont
+            target_font = QFont(file_list.font())
+            target_font.setStrikeOut(strike)
+        first_changed = -1
+        last_changed = -1
+        try:
+            for row in valid_rows:
+                item = file_list.item(row)
+                if item is None:
+                    continue
+                changed = False
+                if item.checkState() != target_state:
+                    item.setCheckState(target_state)
+                    changed = True
+                font = item.font()
+                if font.strikeOut() != strike:
+                    if target_font is not None:
+                        item.setFont(target_font)
+                    else:
+                        font.setStrikeOut(strike)
+                        item.setFont(font)
+                    changed = True
+                if changed:
+                    if first_changed < 0:
+                        first_changed = row
+                    last_changed = row
+        finally:
+            if model is not None:
+                model.blockSignals(model_blocked)
+                if first_changed >= 0:
+                    top_idx = model.index(first_changed, 0)
+                    bot_idx = model.index(last_changed, 0)
+                    if top_idx.isValid() and bot_idx.isValid():
+                        model.dataChanged.emit(
+                            top_idx,
+                            bot_idx,
+                            [int(Qt.ItemDataRole.CheckStateRole), int(Qt.ItemDataRole.FontRole)],
+                        )
+            file_list.blockSignals(was_blocked)
+            if pause_updates:
+                file_list.setUpdatesEnabled(True)
+
+        needs_decorate = bool(self._review_results or self._review_frames)
+        self.processing_selection_changed(decorate=needs_decorate)
+        if selected_rows:
+            self._restore_selected_rows(selected_rows)
+
+    def _set_frame_participation(self, rows: set[int], *, included: bool) -> None:
+        self.set_rows_checked(rows, included)
+
+    def processing_selection_changed(self, *, decorate: bool = True) -> None:
         window = self.window
         window.source_revision = getattr(window, "source_revision", 0) + 1
         # Prepared fusion inputs belong to the old selection. Dropping the
@@ -1933,7 +2202,10 @@ class SourceManager(QObject):
         if callable(invalidate_aligned):
             invalidate_aligned(refresh=True)
         self._refresh_source_count()
-        self.decorate_source_items()
+        if decorate:
+            self.decorate_source_items()
+        else:
+            self.refresh_review_text()
         self.refresh_exposure_reference_badge()
         sync_substack = getattr(window, "_sync_substack_actions", None)
         if callable(sync_substack):

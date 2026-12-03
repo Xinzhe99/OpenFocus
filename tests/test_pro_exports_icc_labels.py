@@ -491,10 +491,11 @@ def test_exif_dynamic_macro_expansion_and_missing_fallback():
         "f/8 1/250s ISO 200 90mm | OpenFocus B (24f)"
     )
 
-    # All 10 documented tokens are present.
+    # All 13 documented tokens are present.
     assert set(EXIF_MACRO_TOKENS) == {
-        "{value}", "{date}", "{camera}", "{lens}", "{aperture}",
-        "{shutter}", "{iso}", "{focal_length}", "{method}", "{frames}",
+        "{value}", "{date}", "{time}", "{time_ms}", "{datetime}",
+        "{camera}", "{lens}", "{aperture}", "{shutter}", "{iso}",
+        "{focal_length}", "{method}", "{frames}",
     }
 
     # Missing tags fall back cleanly to empty string without errors or raw placeholders.

@@ -542,7 +542,18 @@ class LabelPreview(QLabel):
                 exif_meta = self._labels._exif_meta_for(
                     self._target, self._index,
                     getattr(self._labels, "_snapshot_output_id", None),
+                    extract_time_from_filename=bool(
+                        getattr(config, "extract_time_from_filename", True)
+                    ),
                 )
+            except TypeError:
+                try:
+                    exif_meta = self._labels._exif_meta_for(
+                        self._target, self._index,
+                        getattr(self._labels, "_snapshot_output_id", None),
+                    )
+                except Exception:
+                    exif_meta = None
             except Exception:
                 exif_meta = None
         text = build_label_text(config.format, config.text,
