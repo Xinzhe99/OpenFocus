@@ -851,7 +851,11 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             min_black_elems = 1 if raw.num_colors == 1 else 3
             if black.size < min_black_elems or not np.isfinite(black).all() or np.any(black < 0):
                 raise ValueError("Invalid RAW black level")
-            black_min = float(black[:min_black_elems].min())
+            # LibRaw subtracts each channel's own black level, so the usable
+            # range is set by the lowest one. Bayer sensors report four, one per
+            # CFA position; skipping the second green can shrink the range by a
+            # level and shift every output code.
+            black_min = float((black[:1] if raw.num_colors == 1 else black).min())
             white = float(raw.white_level) - black_min
             if not math.isfinite(white) or not 0 < white <= 65535:
                 raise ValueError("Invalid RAW white level")

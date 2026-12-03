@@ -74,8 +74,8 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "source_list": (
         "Source Image Stack",
-        "Lists all loaded input frames in focus order. Checkboxes include or exclude individual frames from rendering, and rows can be dragged to reorder.",
-        "• Uncheck blurred or blank end frames instead of deleting files from disk.|• Drag rows up or down if frames were imported out of sequence.",
+        "Lists all loaded input frames in focus order. Drag across rows to select multiple frames, click checkboxes (or press Space) to include or exclude frames from rendering, and Ctrl+Drag rows to reorder.",
+        "• Uncheck blurred or blank end frames instead of deleting files from disk; clicking a checkbox or pressing Space while multiple rows are selected toggles them all together.|• Hold Ctrl while dragging rows up or down if frames were imported out of sequence.",
     ),
     "output_list": (
         "Rendered Outputs",
@@ -542,8 +542,8 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "source_list": (
         "源图像列表",
-        "按顺序展示当前导入的所有源图像。勾选框控制是否参与本次渲染，支持拖拽上下调整切片顺序。",
-        "• 发现首尾纯虚焦帧或闭眼/晃动废帧时，取消勾选即可跳过，无需删除磁盘原图。|• 若导入顺序反了，可直接在“渲染设置”中开启反转栈序或拖拽重排。",
+        "按顺序展示当前导入的所有源图像。按住左键拖动可连续多选帧，点击勾选框（或按 Space）可批量勾选/取消参与渲染，按住 Ctrl 拖动可上下调整帧序。",
+        "• 发现首尾纯虚焦帧或闭眼/晃动废帧时，拖动多选后点击任意已选行的勾选框（或按 Space）即可一次性批量跳过，无需删除磁盘原图。|• 若导入顺序反了，可在“渲染设置”中开启反转栈序，或按住 Ctrl 拖动行进行重排。",
     ),
     "output_list": (
         "输出历史列表",

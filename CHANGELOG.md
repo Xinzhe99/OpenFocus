@@ -25,6 +25,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory for a 24-megapixel stack, with output identical to the CPU path.
 
 ### Fixed
+- Scale Bayer RAW files from the lowest of all four channel black levels again.
+  Files whose second-green black level was the lowest, such as some OM-1 frames,
+  decoded with a one-level-smaller sensor range, shifting every output code
+  slightly.
 - Keep Batch Processing responsive when a folder or video is added while an
   earlier thumbnail is still loading. On a busy machine the finished import
   worker could be released before the dialog saw it finish, leaving the dialog

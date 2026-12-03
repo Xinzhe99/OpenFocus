@@ -114,6 +114,25 @@ def _sensor_returning(monkeypatch, camera_metadata, pixels, white_level):
     monkeypatch.setattr(linear_dng, '_camera_identity', lambda *_args: ('Example', 'Camera'))
 
 
+
+def test_sensor_range_uses_the_lowest_of_all_four_black_levels(tmp_path, monkeypatch, camera_metadata):
+    """A Bayer RAW whose second-green black level is lowest sets the range from it.
+
+    OM-1 files can report [255, 255, 255, 254]. With white 4095 the usable range
+    is 4095 - 254 = 3841, so a fully exposed sample still maps to 65535.
+    """
+    white = 4095
+    pixels = np.array([[[0, 0, 0], [1000, 1000, 1000], [3841, 3841, 3841]]], np.uint16)
+    path = tmp_path / 'sensor.orf'
+    path.write_bytes(b'RAW')
+    _sensor_returning(monkeypatch, camera_metadata, pixels, white)
+    rawpy.RawPy.black_level_per_channel = [255, 255, 255, 254]
+    image, _metadata = linear_dng.load_linear_raw(path, 1.0)
+    expected = [0, round(1000 * 65535 / 3841), 65535]
+    assert image[0, :, 0].tolist() == expected
+    assert np.array_equal(image[..., 0], image[..., 1])
+    assert np.array_equal(image[..., 0], image[..., 2])
+
 @pytest.mark.parametrize('scale', [1.0, 0.7, 0.37])
 @pytest.mark.parametrize('kernels', ['compiled', 'unavailable'])
 def test_sensor_range_scaling_returns_bgr_codes(tmp_path, monkeypatch, camera_metadata,
