@@ -22,6 +22,9 @@ def _snapshot(**changes):
 
 
 def test_rejected_admissions_record_safe_snapshot_without_changing_decisions(monkeypatch):
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
     events = []
     monkeypatch.setattr(policy, 'log_action', lambda name, **fields: events.append((name, fields)))
     snapshot = _snapshot()
@@ -101,6 +104,9 @@ def test_memory_probe_reads_the_os_once(monkeypatch):
 
 
 def test_windows_commit_limit_caps_admission_without_changing_physical_reading(monkeypatch):
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
     status = SimpleNamespace(ullAvailPhys=8 * GiB, ullTotalPhys=16 * GiB,
                              ullAvailPageFile=GiB)
     monkeypatch.setattr(memory.sys, 'platform', 'win32')
@@ -134,6 +140,9 @@ def test_windows_commit_limit_caps_admission_without_changing_physical_reading(m
 ])
 def test_windows_job_process_limit_caps_admission(
         monkeypatch, private_usage, reported_commit, expected):
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
     status = SimpleNamespace(ullAvailPhys=8 * GiB, ullTotalPhys=16 * GiB,
                              ullAvailPageFile=reported_commit)
     monkeypatch.setattr(memory.sys, 'platform', 'win32')
@@ -920,3 +929,225 @@ def test_render_estimate_tracks_preview_and_roi_working_geometry(monkeypatch):
     assert (preview.width, preview.height) == (400, 300)
     assert (roi.width, roi.height) == (80, 50)
     assert 0 < roi.fusion_ram < preview.fusion_ram
+
+
+def test_desktop_reserve_zero_ceiling_explains_os_ram_reserve_and_next_steps(monkeypatch):
+    """Observed 2.1.2 scenario: ~8 MiB request, 1.65 GiB OS RAM, 2.35 GiB reserve, 5.8 GiB commit."""
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
+    mib = 1024 ** 2
+    total_ram = int(15.67 * GiB)
+    available_ram = int(1.65 * GiB)
+    commit_headroom = int(5.8 * GiB)
+    snapshot = _snapshot(
+        available_ram=available_ram,
+        total_ram=total_ram,
+        commit_headroom=commit_headroom,
+    )
+    assert policy.ram_ceiling(snapshot) == 0
+
+    with pytest.raises(policy.ResourceLimitError) as caught:
+        policy.require_memory(8 * mib, snapshot)
+
+    text = str(caught.value)
+    assert '8 MB' in text
+    assert '0 MB' in text
+    assert '1.65 GB' in text
+    assert '2.35 GB' in text
+    assert 'reserve' in text.lower()
+    assert 'close other applications' in text.lower()
+    assert 'retry' in text.lower()
+    assert 'page file' not in text.lower()
+    assert caught.value.admission == {
+        'resource_status': 'insufficient',
+        'required_bytes': 8 * mib,
+        'available_ram_bytes': available_ram,
+        'total_ram_bytes': total_ram,
+        'available_commit_bytes': commit_headroom,
+        'ram_ceiling': 0,
+    }
+
+    # Positive but reserve-tightened physical ceiling also distinguishes OS RAM from usable headroom.
+    tight_physical = _snapshot(
+        available_ram=int(2.50 * GiB),
+        total_ram=total_ram,
+        commit_headroom=commit_headroom,
+    )
+    assert 0 < policy.ram_ceiling(tight_physical) < 200 * mib
+    with pytest.raises(policy.ResourceLimitError) as tight_caught:
+        policy.require_memory(200 * mib, tight_physical)
+    tight_text = str(tight_caught.value)
+    assert '200 MB' in tight_text
+    assert '153 MB' in tight_text
+    assert '2.50 GB' in tight_text
+    assert '2.35 GB' in tight_text
+    assert 'allocate 0 MB' not in tight_text
+    assert 'close other applications' in tight_text.lower()
+
+
+def test_commit_limited_admission_explains_commit_and_process_limits(monkeypatch):
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
+    mib = 1024 ** 2
+
+    # Zero system commit headroom while plenty of physical RAM is reported available.
+    zero_commit = _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=0)
+    assert policy.ram_ceiling(zero_commit) == 0
+    with pytest.raises(policy.ResourceLimitError) as caught:
+        policy.require_memory(8 * mib, zero_commit)
+    text = str(caught.value)
+    assert '8 MB' in text
+    assert '0 MB' in text
+    assert '8.00 GB' in text
+    assert 'commit' in text.lower()
+    assert 'page file' in text.lower()
+    assert 'reserves' not in text.lower()
+
+    # Tight positive system commit headroom.
+    tight_commit = _snapshot(available_ram=8 * GiB, total_ram=16 * GiB,
+                             commit_headroom=512 * mib)
+    with pytest.raises(policy.ResourceLimitError) as caught:
+        policy.require_memory(GiB, tight_commit)
+    text = str(caught.value)
+    assert '1.00 GB' in text
+    assert '512 MB' in text
+    assert '8.00 GB' in text
+    assert 'commit' in text.lower()
+    assert 'page file' in text.lower()
+
+    # Process commit limit tighter than system commit and physical RAM.
+    process_limited = _snapshot(available_ram=8 * GiB, total_ram=16 * GiB,
+                                commit_headroom=8 * GiB, process_commit_headroom=0)
+    with pytest.raises(policy.ResourceLimitError) as caught:
+        policy.require_memory(8 * mib, process_limited)
+    text = str(caught.value)
+    assert '8 MB' in text
+    assert '0 MB' in text
+    assert '8.00 GB' in text
+    assert 'process' in text.lower()
+    assert 'restart' in text.lower()
+
+    # Explicit user_limit / active budget cap tighter than detected headroom.
+    ample = _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=8 * GiB)
+    with pytest.raises(policy.ResourceLimitError) as caught:
+        policy.require_memory(6 * mib, ample, user_limit=3 * mib)
+    text = str(caught.value)
+    assert 'Insufficient memory: need 6 MB' in text
+    assert '3 MB' in text
+    assert 'active memory limit' in text.lower()
+
+
+def test_unavailable_memory_measurement_explains_missing_reading(monkeypatch):
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
+    for unknown in (
+        policy.ResourceSnapshot(available_ram=0, total_ram=16 * GiB),
+        policy.ResourceSnapshot(available_ram=0, total_ram=0),
+    ):
+        with pytest.raises(policy.ResourceLimitError) as caught:
+            policy.require_memory(8 * 1024 ** 2, unknown)
+        text = str(caught.value)
+        assert 'could not be determined' in text.lower()
+        assert 'retry' in text.lower()
+        assert '0 MB' not in text
+        assert caught.value.admission['resource_status'] == 'unknown'
+
+
+def test_memory_limit_messages_localize_across_all_supported_locales(monkeypatch):
+    import builtins
+    import re
+    from locales import trans
+
+    mib = 1024 ** 2
+    scenarios = [
+        (8 * mib, _snapshot(available_ram=int(1.65 * GiB), total_ram=int(15.67 * GiB),
+                            commit_headroom=int(5.8 * GiB)), None, ('8 MB', '0 MB', '1.65 GB', '2.35 GB')),
+        (200 * mib, _snapshot(available_ram=int(2.50 * GiB), total_ram=int(15.67 * GiB),
+                              commit_headroom=int(5.8 * GiB)), None, ('200 MB', '2.50 GB', '2.35 GB')),
+        (8 * mib, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=0),
+         None, ('8 MB', '0 MB', '8.00 GB')),
+        (8 * mib, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=8 * GiB,
+                            process_commit_headroom=0), None, ('8 MB', '0 MB', '8.00 GB')),
+        (6 * mib, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB), 3 * mib, ('6 MB', '3 MB')),
+        (8 * mib, policy.ResourceSnapshot(available_ram=0, total_ram=0), None, ()),
+    ]
+
+    english_messages = []
+    monkeypatch.setattr(trans, 'current_lang', 'en')
+    for req, snap, limit, tokens in scenarios:
+        with pytest.raises(policy.ResourceLimitError) as caught:
+            policy.require_memory(req, snap, user_limit=limit)
+        msg = str(caught.value)
+        assert not re.search(r'\{[A-Za-z_][A-Za-z0-9_]*\}', msg)
+        for token in tokens:
+            assert token in msg
+        english_messages.append(msg)
+
+    for code in trans.PACK_ORDER:
+        if code == 'en':
+            continue
+        monkeypatch.setattr(trans, 'current_lang', code)
+        for idx, (req, snap, limit, tokens) in enumerate(scenarios):
+            with pytest.raises(policy.ResourceLimitError) as caught:
+                policy.require_memory(req, snap, user_limit=limit)
+            msg = str(caught.value)
+            assert msg and msg != english_messages[idx], f'{code} scenario {idx} fell back to English'
+            assert not re.search(r'\{[A-Za-z_][A-Za-z0-9_]*\}', msg), f'{code} unformatted placeholder: {msg}'
+            for token in tokens:
+                assert token in msg, f'{code} missing {token!r} in {msg!r}'
+
+    # Headless fallback when locales cannot be imported still yields actionable English.
+    original_import = builtins.__import__
+
+    def without_locales(name, *args, **kwargs):
+        if name == 'locales' or name.startswith('locales.'):
+            raise ImportError('locales unavailable')
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', without_locales)
+    with pytest.raises(policy.ResourceLimitError) as caught:
+        policy.require_memory(scenarios[0][0], scenarios[0][1])
+    fallback_msg = str(caught.value)
+    assert fallback_msg == english_messages[0]
+
+
+@pytest.mark.parametrize('lang,expected_snippet', [
+    ('en', 'reserves'),
+    ('zh', '桌面预留'),
+])
+def test_stack_import_surfaces_localized_zero_ceiling_explanation(
+        qapp, tmp_path, monkeypatch, lang, expected_snippet):
+    from PIL import Image
+    from core.image_loader import ImageStackLoader
+    from core.workers import StackLoadWorker
+    from locales import trans
+
+    monkeypatch.setattr(trans, 'current_lang', lang)
+    img_path = tmp_path / 'frame_001.png'
+    Image.new('RGB', (128, 128), color=(40, 80, 120)).save(img_path)
+
+    # Controlled OS memory reading independent of the test machine's free RAM:
+    # 1.65 GiB available physical RAM, 15.67 GiB total (~2.35 GiB reserve), 5.8 GiB commit headroom.
+    monkeypatch.setattr(
+        memory,
+        'admission_memory_bytes',
+        lambda: (int(1.65 * GiB), int(15.67 * GiB), int(5.8 * GiB), None),
+    )
+    monkeypatch.setattr(memory, 'process_rss_bytes', lambda: 0)
+
+    results = []
+    worker = StackLoadWorker(ImageStackLoader(), filepaths=[str(img_path)], thread_count=1)
+    worker.finished_load.connect(lambda ok, msg, imgs, names: results.append((ok, msg, imgs, names)))
+    worker.run()
+
+    assert len(results) == 1
+    ok, msg, imgs, names = results[0]
+    assert ok is False
+    assert imgs == [] and names == []
+    assert '0 MB' in msg
+    assert '1.65 GB' in msg
+    assert '2.35 GB' in msg
+    assert expected_snippet in msg.lower() if lang == 'en' else expected_snippet in msg

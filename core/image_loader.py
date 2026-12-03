@@ -2105,7 +2105,7 @@ class ImageStackLoader:
                     metadata = _frame_metadata(path, frames, scan_cancelled)
                 px_um = px_size_holder[0] if px_size_holder else detect_px_size_um(path)
                 return (frames, metadata, px_um), None
-            except (SourceExifTooLarge, _DecodeCancelled):
+            except (SourceExifTooLarge, _DecodeCancelled, MemoryError):
                 raise
             except Exception as exc:
                 return ([], [], None), exc

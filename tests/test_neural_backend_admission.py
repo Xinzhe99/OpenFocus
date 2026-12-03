@@ -306,7 +306,10 @@ def test_v4_native_preference_depends_on_graph_contents(monkeypatch, tmp_path):
 @pytest.mark.parametrize('renamed', [False, True])
 def test_v4_cpu_memory_drop_retries_before_onnx_session(monkeypatch, tmp_path, renamed):
     from shutil import copyfile
+    from locales import trans
     from utils.weights import weights_path
+
+    monkeypatch.setattr(trans, 'current_lang', 'en')
 
     path = weights_path('stackmff_v4_flash.onnx')
     if renamed:
