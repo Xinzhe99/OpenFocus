@@ -1033,3 +1033,103 @@ def test_linear_raw_luma_proxy_rejects_tight_budget_before_tiff_decode(tmp_path:
         with pytest.raises(resource_policy.ResourceLimitError):
             ImageRegistration(method="openfocus", defer_warps=True, use_gpu=False).process(frames, thread_count=1)
     assert reads == []
+
+
+@pytest.mark.parametrize(
+    ("width", "target_width"),
+    [(1536, 1024), (3072, 512)],
+    ids=["stride1", "strided_memmap"],
+)
+def test_linear_raw_proxy_handles_big_endian_tiff(
+    tmp_path: Path, width: int, target_width: int,
+) -> None:
+    import tifffile
+
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_be.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    by_order: dict[str, list[int]] = {}
+    gains_by_order: dict[str, list[float]] = {}
+    for byteorder in ("<", ">"):
+        frames = []
+        for name, code in (("ref", 1280), ("dim", 1279)):
+            path = tmp_path / f"{name}_{width}_{'le' if byteorder == '<' else 'be'}.dng"
+            tifffile.imwrite(
+                path,
+                np.full((256, width, 3), code, dtype=np.uint16),
+                byteorder=byteorder,
+                photometric=34892,
+                planarconfig="contig",
+                metadata=None,
+                extratags=tags,
+            )
+            with tifffile.TiffFile(path, mode="r+b") as tif:
+                tif.pages[0].tags[50714].overwrite((2049, 2) * 3)
+                tif.pages[0].tags[50717].overwrite(4095)
+            frames.append(source_frames.scan_source(str(path), linear=True, header_only=True)[0])
+
+        by_order[byteorder] = [
+            int(raw_proxy.decode_raw_rgb_proxy(f, target_width)[0, 0, 0]) for f in frames
+        ]
+        fusion = MultiFocusFusion(algorithm="dct", exposure_match=True, base_frame="first", use_gpu=False)
+        gains_by_order[byteorder] = fusion._exposure_gains_for_source(frames, thread_count=1)
+
+    assert by_order[">"] == by_order["<"] == [5453, 5432]
+    assert gains_by_order[">"] == pytest.approx(gains_by_order["<"], rel=1e-6)
+
+
+def test_linear_raw_scheduler_matches_decoder_admission_for_calibrated_uncompressed(tmp_path: Path) -> None:
+    import tifffile
+    from core import resource_policy
+
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_sched.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    path = tmp_path / "calibrated_uncompressed.dng"
+    pixels = np.full((512, 1024, 3), 1036, dtype=np.uint16)
+    tifffile.imwrite(
+        path,
+        pixels,
+        byteorder="<",
+        photometric=34892,
+        planarconfig="contig",
+        metadata=None,
+        extratags=tags,
+    )
+    with tifffile.TiffFile(path, mode="r+b") as tif:
+        tif.pages[0].tags[50714].overwrite((2049, 2) * 3)
+        tif.pages[0].tags[50717].overwrite(4095)
+    frame = source_frames.scan_source(str(path), linear=True, header_only=True)[0]
+
+    for target_width in (512, 128):
+        for is_luma in (True, False):
+            planned = raw_proxy.estimate_raw_proxy_decode_bytes(frame, target_width, is_luma=is_luma)
+            seen: list[int] = []
+            orig_req = resource_policy.require_memory
+
+            def capture_req(required, *args, **kwargs):
+                seen.append(int(required))
+                return orig_req(required, *args, **kwargs)
+
+            with mock.patch.object(resource_policy, "require_memory", capture_req):
+                if is_luma:
+                    raw_proxy.decode_raw_luma_proxy(frame, target_width, dtype=np.uint16)
+                else:
+                    raw_proxy.decode_raw_rgb_proxy(frame, target_width)
+            assert seen == [planned]

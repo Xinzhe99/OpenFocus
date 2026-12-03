@@ -38,7 +38,9 @@ def _linear_raw_proxy_workspace_bytes(
     pre_w: int,
     *,
     itemsize: int,
-    is_memmappable: bool,
+    use_memmap: bool,
+    needs_calib: bool,
+    needs_byteswap: bool,
     is_luma: bool,
     out_dtype: np.dtype,
     orientation: int,
@@ -54,17 +56,20 @@ def _linear_raw_proxy_workspace_bytes(
     pre_rgb_bytes = pre_h * pre_w * 3 * itemsize
     strip_bytes = _linear_raw_strip_bytes(sampled_h, sampled_w)
 
-    if is_memmappable:
+    if use_memmap:
         decode_peak = sampled_bytes
     else:
         full_ifd_bytes = raw_h * raw_w * 3 * itemsize
         decode_peak = full_ifd_bytes + (sampled_bytes if stride > 1 else 0)
 
-    calib_peak = (
-        sampled_bytes * 2
-        if (is_memmappable and stride == 1)
-        else sampled_bytes + strip_bytes
-    )
+    # Read-only memmaps at stride==1 that need byteswap or calibration require a copy
+    # unless the caller disabled mapping upfront; account for it conservatively here too.
+    readonly_stride1 = use_memmap and stride == 1
+    swap_peak = sampled_bytes * 2 if (needs_byteswap and readonly_stride1) else 0
+    if needs_calib:
+        calib_peak = sampled_bytes * 2 if (readonly_stride1 and not needs_byteswap) else sampled_bytes + strip_bytes
+    else:
+        calib_peak = 0
     resize_peak = (sampled_bytes + pre_rgb_bytes) if needs_resize else 0
     orient_peak = (pre_rgb_bytes * 2) if orientation != 1 else 0
     out_channels = 1 if is_luma else 3
@@ -75,7 +80,73 @@ def _linear_raw_proxy_workspace_bytes(
         if int(np.dtype(out_dtype).itemsize) != itemsize
         else 0
     )
-    return max(decode_peak, calib_peak, resize_peak, orient_peak, cvt_peak, cast_peak)
+    return max(decode_peak, swap_peak, calib_peak, resize_peak, orient_peak, cvt_peak, cast_peak)
+
+
+def _linear_raw_proxy_plan(
+    source,
+    direct_info,
+    page_is_memmappable: bool,
+    page_dtype: np.dtype,
+    target_width: Optional[int],
+    *,
+    is_luma: bool,
+    out_dtype: np.dtype,
+):
+    """Compute unified memmap eligibility and workspace budget for scheduler and decoder."""
+    raw_h, raw_w = direct_info.height, direct_info.width
+    orientation = direct_info.orientation
+    oriented_h, oriented_w = (raw_w, raw_h) if orientation in (5, 6, 7, 8) else (raw_h, raw_w)
+    out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
+    pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
+    page_dt = np.dtype(page_dtype)
+    is_u16 = page_dt.kind == "u" and page_dt.itemsize == 2
+    black_val = float(direct_info.black)
+    white_val = float(direct_info.white)
+    if white_val <= black_val:
+        white_val = float(np.iinfo(np.dtype(np.uint16) if is_u16 else page_dt).max)
+    gamma_a, gamma_b = (1.0, 0.0) if source.linear_metadata is not None else (2.4, 12.92)
+    needs_calib = is_u16 and (black_val > 0.0 or white_val < 65535.0 or gamma_a > 1.0)
+    needs_byteswap = not page_dt.newbyteorder(direct_info.byteorder).isnative
+    stride_y = max(1, raw_h // max(1, pre_h * 2))
+    stride_x = max(1, raw_w // max(1, pre_w * 2))
+    stride = min(stride_y, stride_x)
+    use_memmap = bool(page_is_memmappable) and (stride > 1 or not (needs_calib or needs_byteswap))
+    sampled_h = (raw_h + stride - 1) // stride
+    sampled_w = (raw_w + stride - 1) // stride
+    itemsize = int(page_dt.itemsize)
+    resize_bytes = (
+        pre_h * pre_w * 3 * itemsize
+        if (sampled_h, sampled_w) != (pre_h, pre_w)
+        else 0
+    )
+    required_bytes = _linear_raw_proxy_workspace_bytes(
+        raw_h,
+        raw_w,
+        pre_h,
+        pre_w,
+        itemsize=itemsize,
+        use_memmap=use_memmap,
+        needs_calib=needs_calib,
+        needs_byteswap=needs_byteswap,
+        is_luma=is_luma,
+        out_dtype=out_dtype,
+        orientation=orientation,
+    )
+    return (
+        pre_h,
+        pre_w,
+        black_val,
+        white_val,
+        gamma_a,
+        gamma_b,
+        stride,
+        use_memmap,
+        needs_calib,
+        is_u16,
+        resize_bytes,
+        required_bytes,
+    )
 
 
 def _check_cancel(should_cancel) -> None:
@@ -384,29 +455,14 @@ def _read_linear_raw_tiff_proxy(
     import tifffile
     from core.image_loader import _apply_orientation_value
     from core.resource_policy import require_memory
-    from utils.linear_dng import _extract_direct_linear_info, _read_linear_dng_header_from_tif
 
     _check_cancel(should_cancel)
     try:
         with tifffile.TiffFile(source.path) as tif:
-            direct_info = None
-            if tif.is_dng:
-                _, direct_info = _read_linear_dng_header_from_tif(tif)
-            else:
-                pages = list(tif.pages)
-                sub_pages = list(pages[0].pages) if pages and pages[0].pages else []
-                candidates = [p for p in pages + sub_pages if int(getattr(p, "photometric", -1)) == _LINEAR_RAW_PHOTOMETRIC]
-                if candidates and pages:
-                    direct_info = _extract_direct_linear_info(tif, pages[0], candidates[0])
-            if direct_info is None or direct_info.samplesperpixel != 3:
+            found = _probe_linear_direct_header_from_tif(tif)
+            if found is None:
                 return None
-
-            pages = list(tif.pages)
-            if pages and pages[0].pages:
-                pages = pages + list(pages[0].pages)
-            raw_page = next((p for p in pages if int(p.offset) == direct_info.page_offset), None)
-            if raw_page is None:
-                return None
+            direct_info, raw_page = found
             # For sRGB mode (linear_metadata is None), rawpy applies the camera
             # color matrix + WB + gamma. Alignment luma can safely use tifffile
             # directly, whereas RGB exposure proxies defer to rawpy for exact WB/color.
@@ -421,43 +477,35 @@ def _read_linear_raw_tiff_proxy(
             if (oriented_h, oriented_w) != tuple(source.shape[:2]):
                 return None
 
-            out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
-            pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
-            black_val = float(direct_info.black)
-            white_val = float(direct_info.white)
-            if white_val <= black_val:
-                white_val = float(np.iinfo(raw_page.dtype).max)
-
-            stride_y = max(1, raw_h // max(1, pre_h * 2))
-            stride_x = max(1, raw_w // max(1, pre_w * 2))
-            stride = min(stride_y, stride_x)
-            sampled_h = (raw_h + stride - 1) // stride
-            sampled_w = (raw_w + stride - 1) // stride
-            itemsize = int(raw_page.dtype.itemsize)
             out_dtype = np.dtype(dtype)
-            resize_bytes = (
-                pre_h * pre_w * 3 * itemsize
-                if (sampled_h, sampled_w) != (pre_h, pre_w)
-                else 0
+            (
+                pre_h,
+                pre_w,
+                black_val,
+                white_val,
+                gamma_a,
+                gamma_b,
+                stride,
+                use_memmap,
+                needs_calib,
+                is_u16,
+                resize_bytes,
+                required_bytes,
+            ) = _linear_raw_proxy_plan(
+                source,
+                direct_info,
+                bool(raw_page.is_memmappable),
+                np.dtype(raw_page.dtype),
+                target_width,
+                is_luma=is_luma,
+                out_dtype=out_dtype,
             )
-            is_memmappable = bool(raw_page.is_memmappable)
-            reserved_readonly_calib = is_memmappable and stride == 1
-            require_memory(
-                _linear_raw_proxy_workspace_bytes(
-                    raw_h,
-                    raw_w,
-                    pre_h,
-                    pre_w,
-                    itemsize=itemsize,
-                    is_memmappable=is_memmappable,
-                    is_luma=is_luma,
-                    out_dtype=out_dtype,
-                    orientation=orientation,
-                )
-            )
-            if is_memmappable:
+            reserved_readonly_calib = use_memmap and stride == 1
+            require_memory(required_bytes)
+            if use_memmap:
                 mm = raw_page.asarray(out="memmap")
-                sampled = np.ascontiguousarray(mm[::stride, ::stride])
+                target_slice_dtype = np.dtype(np.uint16) if (is_u16 and stride > 1) else None
+                sampled = np.ascontiguousarray(mm[::stride, ::stride], dtype=target_slice_dtype)
                 del mm
             else:
                 full = raw_page.asarray(maxworkers=1)
@@ -474,27 +522,38 @@ def _read_linear_raw_tiff_proxy(
         return None
 
     _check_cancel(should_cancel)
+    sampled_is_u16 = sampled.dtype.kind == "u" and sampled.dtype.itemsize == 2
+    if sampled_is_u16 and sampled.dtype != np.dtype(np.uint16):
+        if sampled.flags.writeable:
+            sampled.byteswap(inplace=True)
+            sampled = sampled.view(np.uint16)
+        else:
+            from core.resource_policy import require_memory
+
+            require_memory(int(sampled.nbytes) + resize_bytes)
+            sampled = np.ascontiguousarray(sampled, dtype=np.uint16)
+
     # Calibrate & clip in uint16 BEFORE area downscale so alternating shadow/black
     # codes cannot cancel each other during spatial averaging.
-    if sampled.dtype == np.uint16:
-        gamma_a, gamma_b = (1.0, 0.0) if source.linear_metadata is not None else (2.4, 12.92)
-        if black_val > 0.0 or white_val < 65535.0 or gamma_a > 1.0:
-            lut_u16 = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, np.dtype(np.uint16).str)
-            rows, cols = int(sampled.shape[0]), int(sampled.shape[1])
-            chunk_rows = max(1, _CALIBRATE_STRIP_PIXELS // max(1, cols * 3))
-            if sampled.flags.writeable:
-                for r0 in range(0, rows, chunk_rows):
-                    r1 = min(rows, r0 + chunk_rows)
-                    np.take(lut_u16, sampled[r0:r1], out=sampled[r0:r1])
-            else:
-                if not reserved_readonly_calib:
-                    require_memory(int(sampled.nbytes) + resize_bytes)
-                calibrated = np.empty_like(sampled)
-                for r0 in range(0, rows, chunk_rows):
-                    r1 = min(rows, r0 + chunk_rows)
-                    np.take(lut_u16, sampled[r0:r1], out=calibrated[r0:r1])
-                sampled = calibrated
-                del calibrated
+    if sampled_is_u16 and needs_calib:
+        lut_u16 = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, np.dtype(np.uint16).str)
+        rows, cols = int(sampled.shape[0]), int(sampled.shape[1])
+        chunk_rows = max(1, _CALIBRATE_STRIP_PIXELS // max(1, cols * 3))
+        if sampled.flags.writeable:
+            for r0 in range(0, rows, chunk_rows):
+                r1 = min(rows, r0 + chunk_rows)
+                np.take(lut_u16, sampled[r0:r1], out=sampled[r0:r1])
+        else:
+            if not reserved_readonly_calib:
+                from core.resource_policy import require_memory
+
+                require_memory(int(sampled.nbytes) + resize_bytes)
+            calibrated = np.empty_like(sampled)
+            for r0 in range(0, rows, chunk_rows):
+                r1 = min(rows, r0 + chunk_rows)
+                np.take(lut_u16, sampled[r0:r1], out=calibrated[r0:r1])
+            sampled = calibrated
+            del calibrated
 
     if (sampled.shape[0], sampled.shape[1]) != (pre_h, pre_w):
         sampled = cv2.resize(sampled, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
@@ -1046,27 +1105,48 @@ def _root_raw_source(frame: Any):
     return current if type(current) is SourceFrame else None
 
 
+def _probe_linear_direct_header_from_tif(tif):
+    from utils.linear_dng import _extract_direct_linear_info, _read_linear_dng_header_from_tif
+
+    pages = list(tif.pages)
+    sub_pages = list(pages[0].pages) if pages and pages[0].pages else []
+    all_pages = pages + sub_pages
+    direct_info = None
+    if tif.is_dng:
+        _, direct_info = _read_linear_dng_header_from_tif(tif)
+    else:
+        candidates = [p for p in all_pages if int(getattr(p, "photometric", -1)) == _LINEAR_RAW_PHOTOMETRIC]
+        if candidates and pages:
+            direct_info = _extract_direct_linear_info(tif, pages[0], candidates[0])
+    if direct_info is None or direct_info.samplesperpixel != 3:
+        return None
+    raw_page = next((p for p in all_pages if int(p.offset) == direct_info.page_offset), None)
+    if raw_page is None:
+        return None
+    return direct_info, raw_page
+
+
 def _probe_linear_direct_header(path: str):
+    details = _probe_linear_proxy_details(path)
+    return details[0] if details is not None else None
+
+
+def _probe_linear_proxy_details(path: str):
     ext = os.path.splitext(path)[1].lower()
     if ext not in (".dng", ".tif", ".tiff"):
         return None
     import tifffile
-    from utils.linear_dng import _extract_direct_linear_info, _read_linear_dng_header_from_tif
 
     try:
         with tifffile.TiffFile(path) as tif:
-            if tif.is_dng:
-                _, direct_info = _read_linear_dng_header_from_tif(tif)
-                return direct_info
-            pages = list(tif.pages)
-            sub_pages = list(pages[0].pages) if pages and pages[0].pages else []
-            candidates = [p for p in pages + sub_pages if int(getattr(p, "photometric", -1)) == _LINEAR_RAW_PHOTOMETRIC]
-            if candidates and pages:
-                return _extract_direct_linear_info(tif, pages[0], candidates[0])
+            found = _probe_linear_direct_header_from_tif(tif)
+            if found is None:
+                return None
+            direct_info, raw_page = found
+            return direct_info, bool(raw_page.is_memmappable), np.dtype(raw_page.dtype)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         logger.debug("LinearRaw header probe fell back for %s: %s", path, exc, exc_info=True)
         return None
-    return None
 
 
 def estimate_raw_proxy_decode_bytes(
@@ -1086,21 +1166,22 @@ def estimate_raw_proxy_decode_bytes(
     oriented_h, oriented_w = int(source.shape[0]), int(source.shape[1])
     out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
 
-    direct_info = _probe_linear_direct_header(source.path)
-    if direct_info is not None and direct_info.samplesperpixel == 3 and (is_luma or source.linear_metadata is not None):
+    details = _probe_linear_proxy_details(source.path)
+    if details is not None and (is_luma or source.linear_metadata is not None):
+        direct_info, page_is_memmappable, page_dtype = details
         raw_h, raw_w = direct_info.height, direct_info.width
-        pre_h, pre_w = (out_w, out_h) if direct_info.orientation in (5, 6, 7, 8) else (out_h, out_w)
-        return _linear_raw_proxy_workspace_bytes(
-            raw_h,
-            raw_w,
-            pre_h,
-            pre_w,
-            itemsize=2,
-            is_memmappable=bool(direct_info.is_memmappable),
-            is_luma=is_luma,
-            out_dtype=np.dtype(getattr(source, "dtype", np.uint16)),
-            orientation=direct_info.orientation,
-        )
+        expected_shape = (raw_w, raw_h) if direct_info.orientation in (5, 6, 7, 8) else (raw_h, raw_w)
+        if raw_h > 0 and raw_w > 0 and expected_shape == tuple(source.shape[:2]):
+            plan = _linear_raw_proxy_plan(
+                source,
+                direct_info,
+                page_is_memmappable,
+                page_dtype,
+                target_width,
+                is_luma=is_luma,
+                out_dtype=np.dtype(getattr(source, "dtype", np.uint16)),
+            )
+            return int(plan[-1])
 
     try:
         file_bytes = os.path.getsize(source.path)
