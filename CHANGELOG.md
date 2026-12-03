@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Run OpenFocus C's pyramid passes as fused native passes on the shared
+  worker pool, with AVX2 kernels and smaller per-row scratch. On a 6-frame
+  24-megapixel 16-bit stack at 2 threads, fusion took 0.73 s instead of
+  1.04 s and peaked about 70 MiB lower, with identical output.
+
 ## [2.1.2] - 2026-12-02
 
 ### Added
