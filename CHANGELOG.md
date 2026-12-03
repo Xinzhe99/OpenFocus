@@ -61,6 +61,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   magnification estimates drifted. On a 110-frame stack the alignment
   corrected 1.2 % less focus breathing by the last frame, leaving a faint halo
   of the blurred subject outline around in-focus edges.
+- Use the sensor mosaic budget when preflighting native Fujifilm RAF to DNG
+  conversion, so large RAF files can convert under the available memory limit.
+- Keep enough memory for the next source decode during OpenFocus A fusion.
+  Use disk-backed working buffers when the full native pass would exceed the limit.
+- Include RAW Develop preview refresh diagnostics in the OpenFocus session log.
 
 ## [2.1.2] - 2026-12-02
 

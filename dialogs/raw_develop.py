@@ -6,7 +6,6 @@ Converter CLI path with non-blocking latest-wins preview rendering.
 """
 from __future__ import annotations
 
-import logging
 import os
 import time
 from typing import Optional, Sequence
@@ -56,8 +55,9 @@ from locales import trans
 from ui.styles import build_stylesheet
 from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette
 from utils.file_dialogs import FileDialog
+from utils.logging_setup import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Keep detached workers alive until finished so closing the dialog mid-decode
 # never destroys a running QThread.

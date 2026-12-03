@@ -879,15 +879,18 @@ def test_openfocus_b_unmapped_source_admits_first_pass_without_degrade(tmp_path,
     assert 'openfocus_low_ram_degrade' not in events
 
 
-def test_openfocus_a_spills_background_to_admit_next_decode(monkeypatch, tmp_path):
+@pytest.mark.parametrize('decode_headroom_per_pixel', [20, 5])
+def test_openfocus_a_spills_background_to_admit_next_decode(
+        monkeypatch, tmp_path, decode_headroom_per_pixel):
     from core import frame_storage, source_frames
-    from fusion_methods import openfocus_a
 
     first = np.full((128, 128, 3), 88, np.uint8)
     second = first.copy()
+    first[::2, ::2] = 91
+    second[:, 1::2] = 90
     expected = openfocus_a_impl([first, second], use_gpu=False, thread_count=1).copy()
     ceiling = 64 * 1024 ** 2
-    decode_peak = ceiling - first.shape[0] * first.shape[1] * 20
+    decode_peak = ceiling - first.shape[0] * first.shape[1] * decode_headroom_per_pixel
     baseline_ram = frame_storage.ram_snapshot_bytes()
 
     def probe(kind='CPU'):
@@ -901,12 +904,11 @@ def test_openfocus_a_spills_background_to_admit_next_decode(monkeypatch, tmp_pat
             resource_policy.require_memory(decode_peak, probe())
         return frame
 
-    monkeypatch.setattr(openfocus_a, '_DEFAULT_BACKGROUND_RAM_LIMIT', 0)
-    monkeypatch.setattr(openfocus_a, '_BACKGROUND_RAM_LIMIT_BYTES', 0)
     monkeypatch.setattr(resource_policy, 'probe_memory', probe)
     monkeypatch.setattr(resource_policy, 'probe_resources', probe)
-    monkeypatch.setattr(source_frames, 'frame_resolution_bytes', lambda frame: decode_peak)
+    monkeypatch.setattr(source_frames, 'frame_resolution_bytes', lambda frame, **kwargs: decode_peak)
     monkeypatch.setattr(source_frames, 'resolve_frame', decode)
     with frame_storage.scratch_directory(explicit_directory=tmp_path):
         actual = openfocus_a_impl([first, second], use_gpu=False, thread_count=1)
     np.testing.assert_array_equal(actual, expected)
+    assert not list(tmp_path.rglob('openfocus-frame-*'))

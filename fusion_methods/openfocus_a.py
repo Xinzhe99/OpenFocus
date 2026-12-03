@@ -193,39 +193,39 @@ def _soft_log_cache(response, frames, img_resize, workers):
         return None
 
 
-def _background_plane(shape, nbytes, frames, workers):
-    """Allocate the low-response accumulators in RAM whenever they fit.
+def _remaining_decode_bytes(frames):
+    from core.source_frames import frame_resolution_bytes
 
-    Small planes share the transient frame cap. A larger plane is admitted
-    against half the comfortable RAM budget after reserving every in-flight
-    decode, because a disk-backed plane is read and rewritten for every
-    source. Otherwise it is mapped to disk, as before.
-    """
+    return max((frame_resolution_bytes(frames[i], metadata_only=True)
+                for i in range(1, len(frames))), default=0)
+
+
+def _ram_background_plane(shape, nbytes, decode_bytes, *, working_bytes=0):
+    """Keep the accumulator resident only if it leaves room for the next decode."""
     from core import resource_policy as policy
-    from core.frame_storage import ram_snapshot_bytes
+    from core.frame_storage import _try_ram_frame, ram_snapshot_bytes
 
     limit = _BACKGROUND_RAM_LIMIT_BYTES
-    if limit != _DEFAULT_BACKGROUND_RAM_LIMIT:
-        allocate = create_frame if nbytes <= limit else create_disk_frame
-        return allocate(shape, np.float32)
+    if limit != _DEFAULT_BACKGROUND_RAM_LIMIT and nbytes > limit:
+        return None
     snapshot = policy.probe_memory()
-    frame_budget = policy.frame_ram_budget(snapshot)
-    reserve = 0
-    if nbytes > _DEFAULT_BACKGROUND_RAM_LIMIT and len(frames) > 1:
-        from core.source_frames import frame_resolution_bytes
-
-        decode_peak = max(frame_resolution_bytes(frames[i]) for i in range(1, len(frames)))
-        reserve = workers * decode_peak
-        frame_budget = min(frame_budget, policy.ram_ceiling(snapshot) - reserve)
-    if nbytes <= frame_budget - ram_snapshot_bytes():
-        return create_frame(shape, np.float32)
-    if nbytes + reserve <= policy.ram_budget(snapshot) // 2:
-        try:
-            policy.require_memory(nbytes + reserve, snapshot)
+    if nbytes + working_bytes + decode_bytes > policy.ram_ceiling(snapshot):
+        return None
+    try:
+        if nbytes <= policy.frame_ram_budget(snapshot) - ram_snapshot_bytes():
+            return _try_ram_frame(shape, np.float32)
+        # A large accumulator is read and rewritten for every frame. Keep it
+        # resident outside the shared frame pool only within the comfortable share.
+        if (limit == _DEFAULT_BACKGROUND_RAM_LIMIT
+                and nbytes + decode_bytes <= policy.ram_budget(snapshot) // 2):
             return np.empty(shape, np.float32)
-        except MemoryError:
-            pass
-    return create_disk_frame(shape, np.float32)
+    except MemoryError:
+        pass
+    return None
+
+
+def _selection_bytes(height, width, channels):
+    return height * width * (2 * channels + 4)  # uint16 output and int32 response
 
 
 def _writeback_selection(*planes):
@@ -299,6 +299,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
 
     from core.source_frames import resolve_frame, without_source_cache_growth
     resolved_frame0 = None
+    decode_peak = _remaining_decode_bytes(frames) if hard else 0
+    band = 128
 
     if (native_hard and _a_native_hooks_default()
             and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames)):
@@ -318,20 +320,33 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                 channels = 1 if frame0.ndim == 2 else frame0.shape[2]
                 background_shape = (height, width, channels + 2)
                 background_bytes = height * width * (channels + 2) * 4
-                background = _background_plane(background_shape, background_bytes, frames, workers)
-                if not is_mapped_frame(background):
-                    band = 128
+                shapes = _hard_pyramid_shapes((height, width), radius)
+                levels = len(shapes) - 1
+                half_height, half_width = shapes[1]
+                lap_size = sum(h * w for h, w in shapes[1:-1])
+                h1, w1 = shapes[2] if levels > 1 else (1, 1)
+                coarse_size = max(1, 2 * h1 * w1)
+                band_count = (height + band - 1) // band
+                # The native loop resolves one source at a time. Selection,
+                # pyramid and retained C++ row scratch coexist with its decode.
+                row_workers = min(n_threads, band_count) if height * width >= 512 * 512 else 1
+                row_bytes = width * (2 * min(band, height) + 6)
+                if levels >= 6:
+                    row_bytes += 4 * (16 * half_width + 26)
+                working_bytes = (_selection_bytes(height, width, channels)
+                                 + 4 * (half_height * half_width + max(1, lap_size)
+                                        + coarse_size + band_count)
+                                 + row_workers * row_bytes)
+                background = _ram_background_plane(background_shape, background_bytes,
+                                                   decode_peak, working_bytes=working_bytes)
+                if background is not None:
                     output = create_frame(frame0.shape, np.uint16)
                     best = create_frame((height, width), np.int32)
-                    shapes = _hard_pyramid_shapes((height, width), radius)
-                    levels = len(shapes) - 1
                     half_gray = np.empty(shapes[1], np.int32)
-                    lap_size = sum(h * w for h, w in shapes[1:-1])
                     lap_alloc = np.empty((max(1, lap_size),), np.int32)
                     lap_view = lap_alloc[:lap_size]
-                    h1, w1 = shapes[2] if len(shapes) > 2 else (1, 1)
-                    coarse_scratch = np.empty((max(1, 2 * h1 * w1),), np.int32)
-                    band_state_arr = np.full(((height + band - 1) // band,), _A_BACKGROUND, dtype=np.int32)
+                    coarse_scratch = np.empty((coarse_size,), np.int32)
+                    band_state_arr = np.full((band_count,), _A_BACKGROUND, dtype=np.int32)
                     out_nd = _as_nd(output)
                     best_nd = _as_nd(best)
                     bg_nd = _as_nd(background)
@@ -354,10 +369,10 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                                     int(levels), best_nd, out_nd, bg_nd, band_state_arr,
                                     int(band), int(scale), bool(index == 0), int(n_threads),
                                 )
+                            del frame, pixels
                             if live_preview is not None:
                                 _check_cancel(should_cancel)
                                 live_preview.update_best(best, index, len(frames))
-                            del frame
                             _writeback_selection(best, output)
                             if progress_callback is not None:
                                 progress_callback(index + 1, len(frames))
@@ -375,7 +390,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                     if device_callback is not None:
                         device_callback('CPU')
                     return result
-                del background
             resolved_frame0 = frame0
             del frame0
 
@@ -586,24 +600,31 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
             del cached_logs, log_max, denom
             output = accumulated
         else:
+            from core import resource_policy as policy
             from fusion_methods._openfocus_kernels import (
                 A_BACKGROUND, A_SATURATED, burt_cache_bytes, select_rows,
             )
 
-            band = 128
+            decode_reserve = workers * decode_peak
             for index, (frame, pyramid) in produced:
                 first = index == 0
                 if first:
                     height, width = frame.shape[:2]
-                    output = create_frame(frame.shape, np.uint16)
-                    best = create_frame((height, width), np.int32)
                     channels = 1 if frame.ndim == 2 else frame.shape[2]
+                    allocate_selection = create_frame
+                    selection_bytes = _selection_bytes(height, width, channels)
+                    if (decode_reserve and selection_bytes + decode_reserve
+                            > policy.ram_ceiling(policy.probe_memory())):
+                        allocate_selection = create_disk_frame
+                    output = allocate_selection(frame.shape, np.uint16)
+                    best = allocate_selection((height, width), np.int32)
                     # One region lease covers the interleaved sums, weight,
                     # and packed response statistics for each live band.
                     background_shape = (height, width, channels + 2)
                     background_bytes = height * width * (channels + 2) * 4
-                    background = _background_plane(background_shape, background_bytes,
-                                                   frames, workers)
+                    background = _ram_background_plane(background_shape, background_bytes, decode_reserve)
+                    if background is None:
+                        background = create_disk_frame(background_shape, np.float32)
                     no_background = background[:0]
                     band_state = [A_BACKGROUND] * ((height + band - 1) // band)
                     mapped_band_bytes = min(band, height) * width * (channels + 2) * 4

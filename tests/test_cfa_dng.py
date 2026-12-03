@@ -214,7 +214,9 @@ def test_native_raf_mosaic_budget_uses_sensor_bounds_before_unpack(tmp_path, mon
     from core import batch_converter
 
     class HeaderOnly:
-        sizes = SimpleNamespace(raw_width=11808, raw_height=8754)
+        sizes = SimpleNamespace(raw_width=11808, raw_height=8754, width=11662, height=8746)
+        num_colors = 3
+        color_desc = b'RGBG'
 
         def open_file(self, path):
             assert path == str(source)
@@ -234,11 +236,15 @@ def test_native_raf_mosaic_budget_uses_sensor_bounds_before_unpack(tmp_path, mon
     ram, disk = batch_converter.estimate_job(source, ext='.dng')
     sensor_bytes = 11808 * 8754 * 2
     assert sensor_bytes * 2 <= ram < 768 * 1024**2
-    assert sensor_bytes < disk < sensor_bytes + 8 * 1024**2
+    assert disk == sensor_bytes + 4 * 1024**2
     monkeypatch.setattr(batch_converter, 'available_memory_bytes', lambda: 2 * ram - 1)
     with pytest.raises(MemoryError):
         batch_converter._admit(source, 0, tmp_path, '.dng')
 
     # A renamed non-Fujifilm sensor may require the full LinearRaw path.
     source.write_bytes(b'other camera container')
-    assert batch_converter.estimate_job(source, ext='.dng') == batch_converter.estimate_job(source)
+    pixels = sensor_bytes // 2
+    compressed = source.stat().st_size
+    assert batch_converter.estimate_job(source, ext='.dng') == (
+        pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2,
+    )
