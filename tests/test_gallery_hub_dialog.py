@@ -1585,3 +1585,114 @@ def test_honor_card_period_localization_and_dynamic_catalogs_announcements(qapp,
     assert fallback_dlg.reason_combo.count() == 7
     fallback_dlg.close()
     hub.close()
+
+
+def test_square_refetches_all_on_removed_tag_and_disabling_boost_guards_open_dialog(qapp):
+    from PyQt6 import sip
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
+    from utils.gallery_client import GalleryClient
+
+    class TagFeedClient(FakeGalleryClient):
+        def get_feed(self, *, cursor=None, tag=None, sort="latest", source=None):
+            self.feed_calls.append({"cursor": cursor, "tag": tag, "sort": sort, "source": source})
+            wid = "unfiltered" if tag is None else "filtered"
+            return {"items": [{"id": wid, "title": wid, "ai_tags": ["insects"]}], "next_cursor": None}
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="tok"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    client = TagFeedClient()
+    hub = GalleryHubDialog(client=client, state_store=store)
+    boost_dlg = None
+    try:
+        apply_config_snapshot(store, {
+            "boost_enabled": True,
+            "interest_catalog": [{"key": "insects"}],
+            "ai_tag_keys": ["insects", "other"],
+        })
+        apply_profile_snapshot(store, {"user_id": "qa", "points_balance": 5000})
+
+        # Selecting 'insects' then removing it from config refetches unfiltered All feed
+        hub.tag_chips["insects"].click()
+        assert hub.wait_for_idle()
+        assert client.feed_calls[-1]["tag"] == "insects"
+
+        apply_config_snapshot(store, {
+            "boost_enabled": True,
+            "interest_catalog": [{"key": "minerals"}],
+            "ai_tag_keys": ["minerals", "other"],
+        })
+        assert hub.tag_chips[None].isChecked() is True
+        assert hub.wait_for_idle()
+        assert client.feed_calls[-1]["tag"] is None
+        assert hub.findChild(QPushButton, "gallery_work_thumb_unfiltered") is not None
+
+        # Opening BoostWorkDialog then receiving boost_enabled=False prevents submission
+        hub.set_my_works([{"id": "my-work", "title": "My work", "author_id": "qa"}])
+        my_boost_btn = hub.findChild(QPushButton, "gallery_my_work_boost_my-work")
+        assert my_boost_btn is not None
+        my_boost_btn.click()
+        boost_dlg = hub.findChild(BoostWorkDialog)
+        assert boost_dlg is not None and boost_dlg.isVisible() and boost_dlg.confirm_btn.isEnabled()
+
+        apply_config_snapshot(store, {"boost_enabled": False})
+        qapp.processEvents()
+        assert hub.publish_boost_card.isHidden() is True
+        assert hub.open_boost_dialog({"id": "my-work"}) is None
+        if not sip.isdeleted(boost_dlg) and boost_dlg.isVisible():
+            boost_dlg.confirm_btn.click()
+            assert boost_dlg.wait_for_idle()
+        assert client.boost_calls == []
+    finally:
+        if boost_dlg is not None and not sip.isdeleted(boost_dlg):
+            boost_dlg.close()
+        hub.close()
+        store.shutdown()
+
+
+def test_work_detail_submits_dynamic_server_catalog_report_reason_via_gallery_client(qapp):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    reports: list[dict[str, Any]] = []
+    reason = "misleading_caption"
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if method == "POST" and path.endswith("/works/w-dyn/report"):
+            reports.append(json.loads(body.decode("utf-8")))
+            return HttpResponse(status=200, headers={}, body=b'{"ok": true}')
+        if method == "GET" and path.endswith("/works/w-dyn/comments"):
+            return HttpResponse(status=200, headers={}, body=b'{"items": []}')
+        return HttpResponse(status=200, headers={}, body=b"{}")
+
+    client = GalleryClient(token="tok", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    apply_config_snapshot(store, {
+        "report_reasons": [reason],
+        "report_reason_catalog": [{"key": reason, "labels": {"en": "Misleading caption", "zh": "误导性说明"}}],
+    })
+    detail = WorkDetailDialog({"id": "w-dyn", "title": "Sample"}, client=client, state_store=store)
+
+    def _submit():
+        dlg = QApplication.activeModalWidget()
+        if isinstance(dlg, ReportContentDialog):
+            btn = dlg.findChild(QPushButton, "btn_gallery_report_submit")
+            if btn is not None:
+                btn.click()
+                return
+        if dlg is not None:
+            dlg.reject()
+
+    try:
+        QTimer.singleShot(0, _submit)
+        detail.report_btn.click()
+        assert detail.wait_for_idle()
+        assert [r["reason"] for r in reports] == [reason]
+    finally:
+        detail.close()
+        store.shutdown()

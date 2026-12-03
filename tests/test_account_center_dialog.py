@@ -691,3 +691,97 @@ def test_account_center_dynamic_interest_badge_catalogs_and_epoch_notifications(
     assert any("2026-11-26T08:00:00Z" in txt for txt in labels)
     assert not any("1795680000" in txt for txt in labels)
     dlg.close()
+
+
+def test_account_center_empty_badge_catalog_restores_static_label_and_clears_tooltip(qapp):
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
+    from locales.gallery_i18n import translate_badge
+    from utils.gallery_client import GalleryClient
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="tok"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    try:
+        apply_config_snapshot(store, {
+            "badge_catalog": [
+                {
+                    "key": "pioneer_creator",
+                    "labels": {"en": "Founding Creator"},
+                    "description": {"en": "Campaign badge"},
+                }
+            ]
+        })
+        apply_profile_snapshot(store, {"user_id": "u1", "badges": ["pioneer_creator"]})
+        dlg = AccountCenterDialog(state_store=store)
+        try:
+            assert "Founding Creator" in dlg.badges_label.text()
+            assert "Campaign badge" in dlg.badges_label.toolTip()
+
+            apply_config_snapshot(store, {"badge_catalog": []})
+            assert translate_badge("pioneer_creator") in dlg.badges_label.text()
+            assert "Founding Creator" not in dlg.badges_label.text()
+            assert dlg.badges_label.toolTip() == ""
+        finally:
+            dlg.close()
+    finally:
+        store.shutdown()
+
+
+@pytest.mark.parametrize("server_has_count", [True, False], ids=["documented-count", "current-source-shape"])
+def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_has_count):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore, apply_profile_snapshot
+    from locales.gallery_i18n import t_gallery
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    reads: list[dict[str, Any]] = []
+    first_page = [
+        {
+            "id": f"n-{i}",
+            "type": "system_announcement",
+            "created_at": 1795680000 - i,
+            "read_at": None if i == 0 else 1795680000,
+        }
+        for i in range(20)
+    ]
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if method == "GET" and path.endswith("/account/notifications"):
+            payload: dict[str, Any] = {"items": first_page, "next_cursor": "page-2"}
+            if server_has_count:
+                payload["unread_count"] = 7
+            return HttpResponse(status=200, headers={}, body=json.dumps(payload).encode("utf-8"))
+        if method == "POST" and path.endswith("/account/notifications/read"):
+            reads.append(json.loads(body.decode("utf-8")))
+            resp = {"marked_count": 1, "unread_count": 6} if server_has_count else {"ok": True, "marked": 1}
+            return HttpResponse(status=200, headers={}, body=json.dumps(resp).encode("utf-8"))
+        return HttpResponse(status=200, headers={}, body=b"{}")
+
+    client = GalleryClient(token="tok", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    try:
+        apply_profile_snapshot(store, {"user_id": "u1", "unread_notifications_count": 7})
+        dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+        try:
+            assert store.refresh_notifications(bypass_backoff=True) is True
+            assert store.unread_notifications_count == 7
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=7)
+
+            mark_btn = next(
+                b for b in dlg.findChildren(QPushButton)
+                if b.property("controlId") == "account_notif_mark_read_n-0"
+            )
+            mark_btn.click()
+            assert dlg.wait_for_idle()
+            assert reads == [{"ids": ["n-0"]}]
+            assert store.unread_notifications_count == 6
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=6)
+            assert dlg.mark_all_read_btn.isEnabled() is True
+        finally:
+            dlg.close()
+    finally:
+        store.shutdown()

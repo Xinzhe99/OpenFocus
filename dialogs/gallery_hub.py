@@ -2250,6 +2250,9 @@ class BoostWorkDialog(QDialog):
             self._packages[0],
         )
         self._submitting = False
+        cfg = getattr(state_store, "config", None) if state_store is not None else None
+        raw_be = _get(cfg, "boost_enabled", True) if cfg is not None else True
+        self._boost_enabled = bool(raw_be) if isinstance(raw_be, bool) else True
         self._runner = _DialogTaskRunner(self, client)
 
         self.setWindowTitle(t_gallery("gallery_boost_dialog_title"))
@@ -2341,6 +2344,10 @@ class BoostWorkDialog(QDialog):
         root.addLayout(buttons)
 
         self._refresh_ui()
+        if self._state_store is not None:
+            cfg_sig = getattr(self._state_store, "config_changed", None)
+            if cfg_sig is not None and hasattr(cfg_sig, "connect"):
+                cfg_sig.connect(self._on_store_config_changed)
 
     @property
     def selected_package(self) -> BoostPackage:
@@ -2354,7 +2361,30 @@ class BoostWorkDialog(QDialog):
         return self._runner.wait_for_idle(timeout)
 
     def _shutdown_dialog(self) -> None:
+        if self._state_store is not None:
+            safe_disconnect(
+                getattr(self._state_store, "config_changed", None),
+                self._on_store_config_changed,
+            )
         self._runner.shutdown()
+
+    def _on_store_config_changed(self, cfg: Any) -> None:
+        if cfg is None:
+            return
+        raw_be = _get(cfg, "boost_enabled", True)
+        enabled = bool(raw_be) if isinstance(raw_be, bool) else True
+        self.set_boost_enabled(enabled)
+
+    def set_boost_enabled(self, enabled: bool) -> None:
+        self._boost_enabled = bool(enabled)
+        if not self._boost_enabled:
+            if is_qobject_alive(self.status_label):
+                self.status_label.setText(t_gallery("gallery_boost_unavailable"))
+            self._refresh_ui()
+            if self.isVisible():
+                self.reject()
+        else:
+            self._refresh_ui()
 
     def done(self, result: int) -> None:
         self._shutdown_dialog()
@@ -2385,10 +2415,18 @@ class BoostWorkDialog(QDialog):
         )
         insufficient = bal is not None and bal < self._selected_package.points
         self.insufficient_label.setVisible(insufficient)
-        self.confirm_btn.setEnabled((not self._submitting) and (not insufficient))
+        self.confirm_btn.setEnabled(self._boost_enabled and (not self._submitting) and (not insufficient))
 
     def _submit_boost(self) -> None:
         if self._submitting:
+            return
+        if self._state_store is not None:
+            cfg = getattr(self._state_store, "config", None)
+            if cfg is not None and _get(cfg, "boost_enabled", True) is False:
+                self._boost_enabled = False
+        if not self._boost_enabled:
+            self.status_label.setText(t_gallery("gallery_boost_unavailable"))
+            self._refresh_ui()
             return
         pkg = self._selected_package
         if self._client is None or not hasattr(self._client, "boost_work"):
@@ -2797,6 +2835,13 @@ class WorkDetailDialog(QDialog):
                     raw_reasons = _get(cfg, "report_reasons", None)
                     if isinstance(raw_reasons, Sequence) and not isinstance(raw_reasons, (str, bytes)) and len(raw_reasons) > 0:
                         report_reasons = raw_reasons
+        if report_reasons and self._client is not None:
+            sync_reasons = getattr(self._client, "set_allowed_report_reasons", None)
+            if callable(sync_reasons):
+                try:
+                    sync_reasons(report_reasons)
+                except (TypeError, ValueError):
+                    pass
         dlg = ReportContentDialog(self, theme=self._theme, report_reasons=report_reasons)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
@@ -3262,12 +3307,14 @@ class GalleryHubDialog(QDialog):
 
     def _on_store_config_changed(self, cfg: Any) -> None:
         if cfg is not None:
-            self._rebuild_tag_chips()
+            tag_reset = self._rebuild_tag_chips()
             self._rebuild_announcements()
             self._rebuild_publish_boost_tiers()
             self._sync_boost_visibility()
             self._refresh_points_summary()
             self.lb_reward_banner.setText(self._leaderboard_reward_text(self._active_period))
+            if tag_reset:
+                self.refresh_square()
 
     def _is_boost_enabled(self) -> bool:
         cfg = self._get_config()
@@ -3289,6 +3336,9 @@ class GalleryHubDialog(QDialog):
         for detail in self.findChildren(WorkDetailDialog):
             if is_qobject_alive(detail):
                 detail.set_boost_enabled(enabled)
+        for boost_dlg in self.findChildren(BoostWorkDialog):
+            if is_qobject_alive(boost_dlg):
+                boost_dlg.set_boost_enabled(enabled)
 
     def _get_boost_packages(self) -> list[BoostPackage]:
         cfg = self._get_config()
@@ -3437,9 +3487,10 @@ class GalleryHubDialog(QDialog):
 
         return tab
 
-    def _rebuild_tag_chips(self) -> None:
+    def _rebuild_tag_chips(self) -> bool:
         if not hasattr(self, "_chip_row"):
-            return
+            return False
+        prev_tag = self._active_tag
         _clear_layout(self._chip_row)
         self.tag_chips.clear()
 
@@ -3503,6 +3554,7 @@ class GalleryHubDialog(QDialog):
             self.tag_chips[tag_key] = btn
 
         self._chip_row.addStretch()
+        return prev_tag is not None and self._active_tag is None
 
     def _rebuild_announcements(self) -> None:
         if not hasattr(self, "_announcements_layout"):

@@ -1106,6 +1106,8 @@ class GalleryStateStore(QObject):
         self._profile: Optional[AccountProfile] = None
         self._feed_works: list[GalleryWork] = []
         self._notifications: list[GalleryNotification] = []
+        self._notifications_has_more: bool = False
+        self._unread_notifications_count: int = 0
         self._fallback_works: list[GalleryWork] = (
             list(fallback_works) if fallback_works is not None else build_builtin_fallback_works()
         )
@@ -1188,7 +1190,10 @@ class GalleryStateStore(QObject):
     def unread_notifications_count(self) -> int:
         if self._profile is not None:
             return self._profile.unread_notifications_count
-        return sum(1 for item in self._notifications if not item.is_read)
+        page_unread = sum(1 for item in self._notifications if not item.is_read)
+        if self._notifications_has_more:
+            return max(self._unread_notifications_count, page_unread)
+        return page_unread
 
     @property
     def fusion_busy(self) -> bool:
@@ -1305,6 +1310,8 @@ class GalleryStateStore(QObject):
         self._account_generation += 1
         self._profile = None
         self._notifications = []
+        self._notifications_has_more = False
+        self._unread_notifications_count = 0
         had_feed = bool(self._feed_works)
         self._feed_works = []
         self.profile_changed.emit(None)
@@ -1532,7 +1539,8 @@ class GalleryStateStore(QObject):
                     if isinstance(raw_unread, int) and not isinstance(raw_unread, bool)
                     else None
                 )
-                self._safe_emit("_notifications_loaded", generation, (parsed, server_unread))
+                has_more = bool(raw.get("next_cursor")) if isinstance(raw, Mapping) else False
+                self._safe_emit("_notifications_loaded", generation, (parsed, server_unread, has_more))
             except GalleryClientError as exc:
                 self._safe_emit("_operation_failed", generation, "notifications", exc.code)
             except Exception:
@@ -1548,6 +1556,15 @@ class GalleryStateStore(QObject):
             return
         prev_enabled = self._config.gallery_enabled
         self._config = cfg
+        sync_reasons = getattr(self._client, "set_allowed_report_reasons", None)
+        if callable(sync_reasons):
+            dynamic_reasons = list(cfg.report_reasons) + [
+                entry.key for entry in cfg.report_reason_catalog
+            ]
+            try:
+                sync_reasons(dynamic_reasons)
+            except (TypeError, ValueError):
+                _logger.debug("Failed to sync dynamic report reasons onto client", exc_info=True)
         self._danmaku_validator.update_limits(
             max_chars=cfg.danmaku_max_chars,
             cooldown_sec=cfg.danmaku_cooldown_sec,
@@ -1564,6 +1581,7 @@ class GalleryStateStore(QObject):
         if revision is not None and revision != self._profile_refresh_revision:
             return
         self._profile = profile
+        self._unread_notifications_count = profile.unread_notifications_count
         self.profile_changed.emit(profile)
         unacked = [card for card in profile.pending_honor_cards if not card.acknowledged]
         if unacked and generation == self._account_generation:
@@ -1580,21 +1598,34 @@ class GalleryStateStore(QObject):
     def _apply_notifications(
         self,
         generation: int,
-        notifications: list[GalleryNotification] | tuple[list[GalleryNotification], Optional[int]],
+        notifications: (
+            list[GalleryNotification]
+            | tuple[list[GalleryNotification], Optional[int]]
+            | tuple[list[GalleryNotification], Optional[int], bool]
+        ),
     ) -> None:
         if self._closed or generation != self._account_generation:
             return
         server_unread: Optional[int] = None
-        if isinstance(notifications, tuple) and len(notifications) == 2:
+        has_more = False
+        if isinstance(notifications, tuple) and len(notifications) == 3:
+            items_list, server_unread, has_more = notifications
+            self._notifications = list(items_list)
+        elif isinstance(notifications, tuple) and len(notifications) == 2:
             items_list, server_unread = notifications
             self._notifications = list(items_list)
         else:
             self._notifications = list(notifications)
-        unread = (
-            server_unread
-            if server_unread is not None
-            else sum(1 for item in self._notifications if not item.is_read)
-        )
+        page_unread = sum(1 for item in self._notifications if not item.is_read)
+        prev_unread = self.unread_notifications_count
+        if server_unread is not None:
+            unread = max(0, server_unread)
+        elif has_more:
+            unread = max(prev_unread, page_unread)
+        else:
+            unread = page_unread
+        self._notifications_has_more = bool(has_more)
+        self._unread_notifications_count = unread
         if self._profile is not None:
             self._profile = replace(self._profile, unread_notifications_count=unread)
         self.notifications_changed.emit(list(self._notifications), unread)
@@ -1603,6 +1634,9 @@ class GalleryStateStore(QObject):
         self,
         ids: Optional[Sequence[str]] = None,
         all: bool = False,
+        *,
+        unread_count: Optional[int] = None,
+        marked_count: Optional[int] = None,
     ) -> int:
         """Synchronize local notification read state and unread count without hitting the network."""
         if self._closed:
@@ -1612,23 +1646,39 @@ class GalleryStateStore(QObject):
         if not mark_all and not id_set:
             return self.unread_notifications_count
 
+        prev_unread = self.unread_notifications_count
+        newly_read = 0
         updated: list[GalleryNotification] = []
         for item in self._notifications:
             if not item.is_read and (mark_all or item.notification_id in id_set):
                 updated.append(replace(item, is_read=True))
+                newly_read += 1
             else:
                 updated.append(item)
         self._notifications = updated
 
-        if mark_all:
+        page_unread = sum(1 for item in self._notifications if not item.is_read)
+        if unread_count is not None and not isinstance(unread_count, bool):
+            unread = max(page_unread, int(unread_count))
+        elif mark_all:
             unread = 0
-        elif self._notifications:
-            unread = sum(1 for item in self._notifications if not item.is_read)
-        elif self._profile is not None:
-            unread = max(0, self._profile.unread_notifications_count - len(id_set))
         else:
-            unread = 0
+            delta = (
+                max(0, int(marked_count))
+                if marked_count is not None and not isinstance(marked_count, bool)
+                else newly_read
+            )
+            if self._notifications_has_more or prev_unread > page_unread + newly_read:
+                unread = max(page_unread, prev_unread - delta)
+            elif self._notifications:
+                unread = page_unread
+            elif self._profile is not None:
+                fallback_delta = delta if marked_count is not None else len(id_set)
+                unread = max(0, prev_unread - fallback_delta)
+            else:
+                unread = 0
 
+        self._unread_notifications_count = unread
         if self._profile is not None:
             self._profile = replace(self._profile, unread_notifications_count=unread)
         self.notifications_changed.emit(list(self._notifications), unread)
