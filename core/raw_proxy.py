@@ -31,6 +31,26 @@ def _linear_raw_strip_bytes(sampled_h: int, sampled_w: int) -> int:
     return min(sampled_h, chunk_rows) * max(1, sampled_w) * 3 * int(np.dtype(np.intp).itemsize)
 
 
+def _linear_raw_decode_staging_bytes(raw_page, raw_h: int, raw_w: int, itemsize: int) -> int:
+    """Estimate transient decoded+encoded strip/tile bytes held during compressed TIFF read."""
+    raw_comp = getattr(raw_page, "compression", 1)
+    compression = int(raw_comp) if raw_comp is not None else 1
+    if compression == 1:
+        return 0
+    if bool(getattr(raw_page, "is_tiled", False)):
+        chunk_h = min(raw_h, int(getattr(raw_page, "tilelength", 0) or raw_h))
+        chunk_w = min(raw_w, int(getattr(raw_page, "tilewidth", 0) or raw_w))
+    else:
+        chunk_h = min(raw_h, int(getattr(raw_page, "rowsperstrip", 0) or raw_h))
+        chunk_w = raw_w
+    decoded_chunk_bytes = max(0, chunk_h) * max(0, chunk_w) * 3 * itemsize
+    encoded_chunk_bytes = max(
+        (int(b) for b in (getattr(raw_page, "databytecounts", None) or ())),
+        default=0,
+    )
+    return decoded_chunk_bytes + encoded_chunk_bytes
+
+
 def _linear_raw_proxy_workspace_bytes(
     raw_h: int,
     raw_w: int,
@@ -44,6 +64,7 @@ def _linear_raw_proxy_workspace_bytes(
     is_luma: bool,
     out_dtype: np.dtype,
     orientation: int,
+    decode_staging_bytes: int = 0,
 ) -> int:
     """Return peak live buffer bytes across all sequential LinearRaw proxy phases."""
     stride_y = max(1, raw_h // max(1, pre_h * 2))
@@ -60,7 +81,10 @@ def _linear_raw_proxy_workspace_bytes(
         decode_peak = sampled_bytes
     else:
         full_ifd_bytes = raw_h * raw_w * 3 * itemsize
-        decode_peak = full_ifd_bytes + (sampled_bytes if stride > 1 else 0)
+        decode_peak = max(
+            full_ifd_bytes + decode_staging_bytes,
+            full_ifd_bytes + (sampled_bytes if stride > 1 else 0),
+        )
 
     # Read-only memmaps at stride==1 that need byteswap or calibration require a copy
     # unless the caller disabled mapping upfront; account for it conservatively here too.
@@ -92,6 +116,7 @@ def _linear_raw_proxy_plan(
     *,
     is_luma: bool,
     out_dtype: np.dtype,
+    decode_staging_bytes: int = 0,
 ):
     """Compute unified memmap eligibility and workspace budget for scheduler and decoder."""
     raw_h, raw_w = direct_info.height, direct_info.width
@@ -132,6 +157,7 @@ def _linear_raw_proxy_plan(
         is_luma=is_luma,
         out_dtype=out_dtype,
         orientation=orientation,
+        decode_staging_bytes=decode_staging_bytes,
     )
     return (
         pre_h,
@@ -478,6 +504,10 @@ def _read_linear_raw_tiff_proxy(
                 return None
 
             out_dtype = np.dtype(dtype)
+            page_dtype = np.dtype(raw_page.dtype)
+            staging_bytes = _linear_raw_decode_staging_bytes(
+                raw_page, raw_h, raw_w, int(page_dtype.itemsize),
+            )
             (
                 pre_h,
                 pre_w,
@@ -495,10 +525,11 @@ def _read_linear_raw_tiff_proxy(
                 source,
                 direct_info,
                 bool(raw_page.is_memmappable),
-                np.dtype(raw_page.dtype),
+                page_dtype,
                 target_width,
                 is_luma=is_luma,
                 out_dtype=out_dtype,
+                decode_staging_bytes=staging_bytes,
             )
             reserved_readonly_calib = use_memmap and stride == 1
             require_memory(required_bytes)
@@ -1143,7 +1174,14 @@ def _probe_linear_proxy_details(path: str):
             if found is None:
                 return None
             direct_info, raw_page = found
-            return direct_info, bool(raw_page.is_memmappable), np.dtype(raw_page.dtype)
+            page_dtype = np.dtype(raw_page.dtype)
+            staging_bytes = _linear_raw_decode_staging_bytes(
+                raw_page,
+                direct_info.height,
+                direct_info.width,
+                int(page_dtype.itemsize),
+            )
+            return direct_info, bool(raw_page.is_memmappable), page_dtype, staging_bytes
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         logger.debug("LinearRaw header probe fell back for %s: %s", path, exc, exc_info=True)
         return None
@@ -1168,7 +1206,7 @@ def estimate_raw_proxy_decode_bytes(
 
     details = _probe_linear_proxy_details(source.path)
     if details is not None and (is_luma or source.linear_metadata is not None):
-        direct_info, page_is_memmappable, page_dtype = details
+        direct_info, page_is_memmappable, page_dtype, staging_bytes = details
         raw_h, raw_w = direct_info.height, direct_info.width
         expected_shape = (raw_w, raw_h) if direct_info.orientation in (5, 6, 7, 8) else (raw_h, raw_w)
         if raw_h > 0 and raw_w > 0 and expected_shape == tuple(source.shape[:2]):
@@ -1180,6 +1218,7 @@ def estimate_raw_proxy_decode_bytes(
                 target_width,
                 is_luma=is_luma,
                 out_dtype=np.dtype(getattr(source, "dtype", np.uint16)),
+                decode_staging_bytes=staging_bytes,
             )
             return int(plan[-1])
 

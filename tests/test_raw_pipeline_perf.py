@@ -1133,3 +1133,76 @@ def test_linear_raw_scheduler_matches_decoder_admission_for_calibrated_uncompres
                 else:
                     raw_proxy.decode_raw_rgb_proxy(frame, target_width)
             assert seen == [planned]
+
+
+def test_linear_raw_strip_staging_accounting_distinguishes_single_and_multi_strip(
+    tmp_path: Path,
+) -> None:
+    import shutil
+    import tifffile
+    from core import resource_policy
+    from core.registration import ImageRegistration
+
+    height, width = 2048, 3072
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_strip.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    pixels = np.full((height, width, 3), 1036, dtype=np.uint16)
+    pixels[:, ::2] = 1012
+    frames_by_rps: dict[int, list[source_frames.SourceFrame]] = {}
+    for rps in (2048, 32):
+        p0 = tmp_path / f"strip_{rps}_0.dng"
+        tifffile.imwrite(
+            p0,
+            pixels,
+            byteorder="<",
+            photometric=34892,
+            planarconfig="contig",
+            metadata=None,
+            compression=8,
+            rowsperstrip=rps,
+            extratags=tags,
+        )
+        with tifffile.TiffFile(p0, mode="r+b") as tif:
+            tif.pages[0].tags[50714].overwrite((2049, 2) * 3)
+            tif.pages[0].tags[50717].overwrite(4095)
+        p1 = tmp_path / f"strip_{rps}_1.dng"
+        shutil.copyfile(p0, p1)
+        frames_by_rps[rps] = [source_frames.scan_source(str(p), linear=True, header_only=True)[0] for p in (p0, p1)]
+
+    est_single = raw_proxy.estimate_raw_proxy_decode_bytes(frames_by_rps[2048][0], None, is_luma=True)
+    est_multi = raw_proxy.estimate_raw_proxy_decode_bytes(frames_by_rps[32][0], None, is_luma=True)
+    assert est_single > (56 << 20)
+    assert est_multi <= (56 << 20)
+
+    budget = 56 << 20
+    envelope = resource_policy.ProcessBudget(comfortable_ram=budget, maximum_ram=budget)
+
+    reads_single: list[int] = []
+    orig_read = tifffile.TiffPage.asarray
+
+    def tracked_read(page, *args, **kwargs):
+        arr = orig_read(page, *args, **kwargs)
+        if int(page.photometric) == 34892:
+            reads_single.append(int(arr.nbytes))
+        return arr
+
+    with resource_policy.process_budget(envelope), mock.patch.object(tifffile.TiffPage, "asarray", tracked_read):
+        with pytest.raises(resource_policy.ResourceLimitError):
+            ImageRegistration(method="openfocus", defer_warps=True, use_gpu=False).process(
+                frames_by_rps[2048], thread_count=1,
+            )
+    assert reads_single == []
+
+    # 64-strip compressed DNG proxy decode stays admitted within the 56 MiB budget.
+    with resource_policy.process_budget(envelope):
+        luma = raw_proxy.decode_raw_luma_proxy(frames_by_rps[32][0], None, dtype=np.uint16)
+    assert luma is not None and luma.shape == (height, width) and luma.dtype == np.uint16
