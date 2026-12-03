@@ -771,7 +771,7 @@ async function usageRequest(request, env) {
       Object.keys(payload).sort().join(",") !== "installation_id,platform,version" ||
       typeof payload.installation_id !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.installation_id) ||
-      typeof payload.version !== "string" || !/^[0-9]+(?:\.[0-9]+){1,3}$/.test(payload.version) || payload.version.length > 40 ||
+      typeof payload.version !== "string" || !/^[0-9]+(?:\.[0-9]+){1,3}(?:-beta\.[1-9][0-9]*)?$/.test(payload.version) || payload.version.length > 40 ||
       !["windows", "macos", "linux"].includes(payload.platform)) {
     return textResponse("Invalid usage report", 400);
   }
