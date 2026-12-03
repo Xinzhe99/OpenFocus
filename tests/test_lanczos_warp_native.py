@@ -269,6 +269,33 @@ def test_binding_rejects_bad_layouts():
         mod.of_lanczos4_warp_u16_rows(src, src, minv, lw.weight_table(), 0, 40, True)  # overlap
 
 
+
+def _misaligned(shape, dtype, fill=None):
+    """An array of `dtype` whose data starts one byte past an aligned address."""
+    count = int(np.prod(shape))
+    raw = np.zeros(count * np.dtype(dtype).itemsize + 8, np.uint8)
+    arr = np.frombuffer(raw.data, dtype=dtype, count=count, offset=1).reshape(shape)
+    assert not arr.flags.aligned
+    if fill is not None:
+        arr[...] = fill
+    return arr
+
+
+@native
+@pytest.mark.parametrize('which', ['src', 'dst', 'minv', 'wtab'])
+def test_binding_rejects_misaligned_arrays(which):
+    mod = lw._native()
+    args = {
+        'src': np.zeros((40, 50, 3), np.uint16),
+        'dst': np.zeros((40, 50, 3), np.uint16),
+        'minv': np.eye(3).reshape(9),
+        'wtab': lw.weight_table(),
+    }
+    original = args[which]
+    args[which] = _misaligned(original.shape, original.dtype, original)
+    with pytest.raises(ValueError, match='aligned'):
+        mod.of_lanczos4_warp_u16_rows(args['src'], args['dst'], args['minv'], args['wtab'], 0, 40, True)
+
 @native
 def test_declines_rows_shorter_than_one_row():
     src = np.zeros((120, 1, 3), np.uint16).transpose(1, 0, 2)  # shape (1, 120, 3), strides (6, 6, 2)

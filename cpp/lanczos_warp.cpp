@@ -58,9 +58,11 @@ void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, in
         const uint16_t* s0 = src + sy * sstep + sx * cn;
         for (int k = 0; k < cn; ++k) {
             const float* w = weights;
-            const uint16_t* s = s0 + k;
             float sum = 0;
-            for (int r = 0; r < 8; ++r, s += sstep, w += 8) {
+            for (int r = 0; r < 8; ++r, w += 8) {
+                // Form each tap row's pointer directly: stepping past the eighth
+                // row could point beyond the end of an exactly sized buffer.
+                const uint16_t* s = s0 + k + r * sstep;
                 sum += s[0] * w[0] + s[cn] * w[1] + s[cn * 2] * w[2] + s[cn * 3] * w[3] +
                        s[cn * 4] * w[4] + s[cn * 5] * w[5] + s[cn * 6] * w[6] + s[cn * 7] * w[7];
             }
