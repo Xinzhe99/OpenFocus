@@ -1301,9 +1301,15 @@ test("usage accepts only bounded reports and stores no request metadata", async 
   assert.deepEqual(db.batches[0][1].values, Object.values(payload));
   assert.match(db.batches[0][1].sql, /ON CONFLICT.*DO NOTHING/);
   assert.match(db.batches[0][0].sql, /-89 days/);
+  for (const version of ["2.1.2", "2.1.2.0", "2.1.2-beta.1", "2.1.2-beta.12"]) {
+    assert.equal((await post({ ...payload, version })).status, 204, version);
+    assert.deepEqual(db.batches.at(-1)[1].values, [payload.installation_id, version, payload.platform], version);
+  }
   assert.equal((await post({ ...payload, filename: "private" })).status, 400);
   assert.equal((await post({ ...payload, installation_id: "8d5d5ea6-9e3c-1a5e-9e7d-444444444444" })).status, 400);
-  assert.equal((await post({ ...payload, version: "1.2.3/extra" })).status, 400);
+  for (const version of ["1.2.3/extra", "2.1.2-beta.0", "2.1.2-beta.01", "2.1.2-alpha.1", "2.1.2-BETA.1", "2.1.2-beta", "2.1.2-rc.1"]) {
+    assert.equal((await post({ ...payload, version })).status, 400, version);
+  }
   assert.equal((await post({ ...payload, platform: "other" })).status, 400);
   assert.equal((await post({ ...payload, version: "1".repeat(1100) })).status, 413);
   assert.equal((await run(url, { method: "POST", env, body: "{}" })).status, 415);
