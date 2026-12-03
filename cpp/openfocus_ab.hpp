@@ -188,4 +188,129 @@ void of_output_u16_to_f32_rows_cpp(
     int64_t start, int64_t stop, float factor
 );
 
+void of_a_process_frame_cpp(
+    const ArrayView& image,
+    const ArrayView& half_gray,
+    const ArrayView& laplacians,
+    int32_t* coarse_scratch,
+    int levels,
+    const ArrayView& best,
+    const ArrayView& output,
+    const ArrayView& background,
+    int32_t* band_state,
+    int64_t n_slots,
+    int64_t band,
+    int64_t scale,
+    bool first,
+    int num_threads
+);
+
+void of_a_blend_background_parallel_cpp(
+    const ArrayView& output,
+    const ArrayView& best,
+    const ArrayView& background,
+    const int32_t* band_state,
+    int64_t n_slots,
+    int64_t band,
+    int num_threads
+);
+
+void of_output_codes_parallel_cpp(
+    const ArrayView& code,
+    const ArrayView& output,
+    bool is_u8,
+    bool e37,
+    float factor,
+    int num_threads
+);
+
+void of_b_prepare_half_and_detail_cpp(
+    const ArrayView& source,
+    uint16_t* half_out, int64_t ho_sy, int64_t hh, int64_t hw,
+    uint16_t* detail_out, int64_t do_sy,
+    const int32_t* v_idx, int64_t vi_sy, int64_t v_taps,
+    const float* v_w, int64_t vw_sy,
+    const int32_t* v_cnt,
+    const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
+    const float* h_w, int64_t hw_sy,
+    const int32_t* h_cnt,
+    int64_t scale,
+    int num_threads
+);
+
+void of_b_activity_and_select_cpp(
+    const uint16_t* half_gray, int64_t hg_sy,
+    uint16_t* work_buf, int64_t wb_sy,
+    const uint16_t* detail_plane, int64_t dp_sy,
+    uint16_t* best, int64_t b_sy,
+    uint16_t* depth, int64_t d_sy,
+    uint16_t* votes, int64_t v_sy,
+    uint16_t* detail_best, int64_t db_sy,
+    uint16_t* detail_second, int64_t ds_sy,
+    uint16_t* detail_winner, int64_t dw_sy,
+    int64_t hh, int64_t hw,
+    uint32_t q_fine, uint32_t t_fine, int64_t r_fine,
+    uint32_t q_coarse, uint32_t t_coarse, int64_t r_coarse,
+    uint16_t code, int64_t reciprocal,
+    bool first, bool preserve_detail,
+    int num_threads
+);
+
+void of_depth_post_confidence_and_hist_cpp(
+    uint16_t* best, int64_t b_sy,
+    const uint16_t* votes, int64_t v_sy,
+    const uint16_t* detail_best, int64_t db_sy,
+    uint16_t* detail_second, int64_t ds_sy,
+    int64_t* hist_out,
+    int64_t hh, int64_t hw,
+    int num_threads
+);
+
+void of_depth_guide_parallel_cpp(
+    uint16_t* best, int64_t b_sy,
+    const float* lut,
+    int64_t hh, int64_t hw,
+    int num_threads
+);
+
+void of_depth_snap_and_detail_parallel_cpp(
+    uint16_t* depth, int64_t d_sy,
+    const int32_t* snap_lut, int64_t step,
+    const uint16_t* detail_second, int64_t ds_sy,
+    const uint16_t* detail_winner, int64_t dw_sy,
+    int64_t hh, int64_t hw,
+    int num_threads
+);
+
+void of_resample_u16_parallel_cpp(
+    const uint16_t* src, int64_t s_sy, int64_t sw,
+    uint16_t* out, int64_t o_sy, int64_t oh, int64_t ow,
+    const int32_t* v_idx, int64_t vi_sy, int64_t v_taps,
+    const float* v_w, int64_t vw_sy,
+    const int32_t* v_cnt,
+    const int32_t* h_idx, int64_t hi_sy, int64_t h_taps,
+    const float* h_w, int64_t hw_sy,
+    const int32_t* h_cnt,
+    int num_threads
+);
+
+void of_b_active_sources_parallel_cpp(
+    const uint16_t* depth, int64_t d_sy,
+    int64_t h, int64_t w,
+    int64_t step,
+    uint8_t* active, int64_t count,
+    uint8_t* tiles, int64_t tile_size,
+    int num_threads
+);
+
+void of_b_merge_frame_parallel_cpp(
+    const ArrayView& accumulator,
+    const ArrayView& image,
+    const uint16_t* depth, int64_t d_sy,
+    int64_t index, int64_t step,
+    int64_t scale, bool first,
+    const uint8_t* frame_tiles, int64_t n_tile_cols, int64_t tile_size,
+    int num_threads
+);
+
 }  // namespace openfocus

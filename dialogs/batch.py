@@ -68,6 +68,14 @@ def _track_import_worker(worker) -> None:
 
     def release(w=worker):
         _TRACKED_IMPORT_WORKERS.discard(w)
+        # The worker thread queues one finished delivery per receiver and can
+        # be preempted between them, so this can run before the dialog's
+        # handler is even queued. Deleting the worker now would leave that
+        # handler with no sender and the dialog busy for good. The thread is
+        # already finishing, so this wait is brief; afterwards every finished
+        # delivery is queued ahead of the deletion.
+        if isinstance(w, QThread):
+            w.wait()
         w.deleteLater()
 
     worker.finished.connect(release, Qt.ConnectionType.QueuedConnection)

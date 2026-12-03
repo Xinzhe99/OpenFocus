@@ -4,6 +4,7 @@
 #include <climits>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 #include "simd_dispatch.hpp"
 
@@ -57,9 +58,11 @@ void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, in
         const uint16_t* s0 = src + sy * sstep + sx * cn;
         for (int k = 0; k < cn; ++k) {
             const float* w = weights;
-            const uint16_t* s = s0 + k;
             float sum = 0;
-            for (int r = 0; r < 8; ++r, s += sstep, w += 8) {
+            for (int r = 0; r < 8; ++r, w += 8) {
+                // Form each tap row's pointer directly: stepping past the eighth
+                // row could point beyond the end of an exactly sized buffer.
+                const uint16_t* s = s0 + k + r * sstep;
                 sum += s[0] * w[0] + s[cn] * w[1] + s[cn * 2] * w[2] + s[cn * 3] * w[3] +
                        s[cn * 4] * w[4] + s[cn * 5] * w[5] + s[cn * 6] * w[6] + s[cn * 7] * w[7];
             }
@@ -125,6 +128,16 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
     const int bh0 = static_cast<int>(std::min<int64_t>(16, dh));
     const int bw0 = static_cast<int>(std::min<int64_t>(1024 / bh0, dw));
     const bool simd = allow_simd && cn == 3 && simd::use_avx2();
+    // Each phase's weights transposed, so one load gives a tap column's eight row weights.
+    std::vector<float> wtab_t;
+    if (simd) {
+        wtab_t.resize(static_cast<size_t>(kTabSize) * kTabSize * 64);
+        for (int p = 0; p < kTabSize * kTabSize; ++p) {
+            for (int r = 0; r < 8; ++r) {
+                for (int c = 0; c < 8; ++c) wtab_t[p * 64 + c * 8 + r] = wtab[p * 64 + r * 8 + c];
+            }
+        }
+    }
     int16_t xy[2 * 1024];
     uint16_t phase[1024];
     int interior[1024];
@@ -132,7 +145,11 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
         uint16_t* out_row = d + y * dst.stride[0];
         for (int64_t x = 0; x < dw; x += bw0) {
             const int bw = static_cast<int>(std::min<int64_t>(bw0, dw - x));
-            block_row_positions(minv, x, y, bw, xy, phase);
+            if (simd) {
+                simd::lanczos4_block_positions_avx2(minv, x, y, bw, xy, phase);
+            } else {
+                block_row_positions(minv, x, y, bw, xy, phase);
+            }
             int n = 0;
             for (int x1 = 0; x1 < bw; ++x1) {
                 const int64_t sx = xy[2 * x1] - 3, sy = xy[2 * x1 + 1] - 3;
@@ -143,7 +160,8 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
                                  out_row + (x + x1) * cn);
                 }
             }
-            if (n > 0) {
+            if (n > 0 && !simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t.data(), interior, n,
+                                                            out_row + x * 3)) {
                 simd::lanczos4_interior_c3_u16_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
             }
         }

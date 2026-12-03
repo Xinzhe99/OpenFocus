@@ -520,9 +520,9 @@ def test_iter_prefetched_order_context_serial_and_cancel():
 
 @pytest.mark.parametrize('free_mib,max_allocation,error', [
     (5681, 2_146_304_000, None),
-    (5400, 2_146_304_000, r'need 4,027,696,882 bytes, limit .*verified free VRAM'),
+    (4300, 2_146_304_000, r'need 3,213,641,458 bytes, limit .*verified free VRAM'),
     (5681, 1_221_083_135, r'needs a 1,221,083,136-byte buffer.*1,221,083,135 bytes'),
-    (None, 2_146_304_000, r'free memory is unknown.*need 4,027,696,882 bytes'),
+    (None, 2_146_304_000, r'free memory is unknown.*need 3,213,641,458 bytes'),
 ])
 def test_gpu_c_full_resolution_admission(monkeypatch, free_mib, max_allocation, error):
     from types import SimpleNamespace

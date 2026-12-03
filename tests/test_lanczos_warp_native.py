@@ -82,6 +82,22 @@ def test_every_phase_and_saturation():
     np.testing.assert_array_equal(lw.native_warp(src, M, (66, 66), flags), _reference(src, M, (66, 66), flags))
 
 
+@x86_parity
+@native
+@pytest.mark.parametrize('slope', [0.0, 1 / 64, 3.5 / 64, 4.5 / 64, 0.2])
+@pytest.mark.parametrize('scale', [1.0, 1.003, 3.9, 3.94, 3.95, 4.2])
+def test_source_row_bands_and_column_spans_around_the_kernel_limits(slope, scale):
+    # A 64-column block of interior pixels is computed from source columns gathered once
+    # per source row band, for up to 4 bands of up to 256 columns, and pixel by pixel
+    # otherwise. The slope sets how many bands a block crosses; the scale, how many columns.
+    rng = np.random.default_rng(zlib.crc32(repr((slope, scale)).encode()))
+    src = rng.integers(0, 65536, (330, 1100, 3), dtype=np.uint16)
+    M = np.array(((scale, 0.0, 0.37), (slope * scale, scale, 3.61), (0.0, 0.0, 1.0)))
+    flags = cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP
+    for dsize in ((256, 40), (131, 17)):
+        np.testing.assert_array_equal(lw.native_warp(src, M, dsize, flags), _reference(src, M, dsize, flags))
+
+
 @native
 @pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
 def test_gate_passes_and_the_native_path_runs(monkeypatch):
@@ -252,6 +268,33 @@ def test_binding_rejects_bad_layouts():
     with pytest.raises(ValueError):
         mod.of_lanczos4_warp_u16_rows(src, src, minv, lw.weight_table(), 0, 40, True)  # overlap
 
+
+
+def _misaligned(shape, dtype, fill=None):
+    """An array of `dtype` whose data starts one byte past an aligned address."""
+    count = int(np.prod(shape))
+    raw = np.zeros(count * np.dtype(dtype).itemsize + 8, np.uint8)
+    arr = np.frombuffer(raw.data, dtype=dtype, count=count, offset=1).reshape(shape)
+    assert not arr.flags.aligned
+    if fill is not None:
+        arr[...] = fill
+    return arr
+
+
+@native
+@pytest.mark.parametrize('which', ['src', 'dst', 'minv', 'wtab'])
+def test_binding_rejects_misaligned_arrays(which):
+    mod = lw._native()
+    args = {
+        'src': np.zeros((40, 50, 3), np.uint16),
+        'dst': np.zeros((40, 50, 3), np.uint16),
+        'minv': np.eye(3).reshape(9),
+        'wtab': lw.weight_table(),
+    }
+    original = args[which]
+    args[which] = _misaligned(original.shape, original.dtype, original)
+    with pytest.raises(ValueError, match='aligned'):
+        mod.of_lanczos4_warp_u16_rows(args['src'], args['dst'], args['minv'], args['wtab'], 0, 40, True)
 
 @native
 def test_declines_rows_shorter_than_one_row():

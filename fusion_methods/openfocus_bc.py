@@ -59,14 +59,19 @@ def _source_codes(source, img_resize, should_cancel):
     return frame_codes(frame, img_resize, should_cancel), 1
 
 
+def _as_nd(arr):
+    return None if arr is None else (arr if type(arr) is np.ndarray else arr.view(np.ndarray))
+
+
 def _merge_codes(accumulator, current, depth, index, count, should_cancel,
                  *, source_scale=1, gpu=None, tiles=None):
     """Ordered MergeWeighted bands, skipping inactive samples before color reads."""
+    import sys
     from fusion_methods.openfocus_ab import _check_cancel
-    from fusion_methods._openfocus_kernels import merge_rows
     step = 65535 // max(1, count - 1)
     first = index == 0
     if gpu is not None:
+        from fusion_methods._openfocus_kernels import merge_rows
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
         for start in range(0, current.shape[0], gpu.rows):
             _check_cancel(should_cancel)
@@ -88,6 +93,36 @@ def _merge_codes(accumulator, current, depth, index, count, should_cancel,
             merge_rows(accumulator, current, depth, index, step, start, stop,
                        source_scale, first, False)
         return gpu
+
+    km = sys.modules.get('fusion_methods._openfocus_kernels')
+    dm = sys.modules.get('fusion_methods._openfocus_depth_rows')
+    hooks_default = (
+        (km is None or km.merge_rows is getattr(km, '_DEFAULT_MERGE_ROWS', None))
+        and (dm is None or dm.merge_active_rows is getattr(dm, '_DEFAULT_MERGE_ACTIVE_ROWS', None))
+    )
+    if (hooks_default and accumulator.dtype == np.uint16
+            and current.dtype in (np.uint8, np.uint16)
+            and depth.dtype == np.uint16 and depth.strides[1] == 2):
+        from core._native import load_native
+        native = load_native()
+        if native is not None and hasattr(native, 'of_b_merge_frame_parallel'):
+            from fusion_methods._openfocus_execution import _current
+            job = _current.get()
+            n_threads = job.workers if (job is not None and job.row_mode) else 1
+            ft_u8 = None
+            if tiles is not None and not first:
+                ft = np.ascontiguousarray(tiles, dtype=np.bool_)
+                ft_u8 = ft.view(np.uint8)
+            _check_cancel(should_cancel)
+            native.of_b_merge_frame_parallel(
+                _as_nd(accumulator), _as_nd(current), _as_nd(depth),
+                int(index), int(step), int(source_scale), bool(first),
+                ft_u8, int(_MERGE_TILE), max(1, int(n_threads)),
+            )
+            _check_cancel(should_cancel)
+            return None
+
+    from fusion_methods._openfocus_kernels import merge_rows
     if tiles is not None and not first:
         from fusion_methods._openfocus_depth_rows import merge_active_rows
 
@@ -108,19 +143,41 @@ def _merge_codes(accumulator, current, depth, index, count, should_cancel,
 
 
 def _output_codes(codes, frames, should_cancel, *, source_scale=1):
+    import sys
     from fusion_methods.openfocus_ab import _check_cancel
     is_8bit = all(frame.dtype == np.uint8 for frame in frames)
     output = create_frame(codes.shape, np.uint8 if is_8bit else np.float32)
-    if (not is_8bit) and codes.dtype == np.uint16 and source_scale == 1:
-        from fusion_methods._openfocus_kernels import output_u16_to_f32_rows
-        factor = np.float32(255.0 / 65535.0)
+    if codes.dtype == np.uint16 and source_scale == 1:
+        km = sys.modules.get('fusion_methods._openfocus_kernels')
+        hooks_default = (
+            km is None
+            or (km.output_u16_to_f32_rows is getattr(km, '_DEFAULT_OUTPUT_U16_TO_F32_ROWS', None)
+                and km.output_u16_to_u8_rows is getattr(km, '_DEFAULT_OUTPUT_U16_TO_U8_ROWS', None))
+        )
+        if hooks_default and (codes.ndim != 2 or (codes.strides[1] == 2 and output.strides[1] == output.itemsize)):
+            from core._native import load_native
+            native = load_native()
+            if native is not None and hasattr(native, 'of_output_codes_parallel'):
+                from fusion_methods._openfocus_execution import _current
+                job = _current.get()
+                n_threads = job.workers if (job is not None and job.row_mode) else 1
+                _check_cancel(should_cancel)
+                native.of_output_codes_parallel(
+                    _as_nd(codes), _as_nd(output), bool(is_8bit), False,
+                    float(np.float32(255.0 / 65535.0)), max(1, int(n_threads)),
+                )
+                _check_cancel(should_cancel)
+                return output
+        if not is_8bit:
+            from fusion_methods._openfocus_kernels import output_u16_to_f32_rows
+            factor = np.float32(255.0 / 65535.0)
 
-        def convert_fast(start, stop):
-            _check_cancel(should_cancel)
-            output_u16_to_f32_rows(codes, output, start, stop, factor)
+            def convert_fast(start, stop):
+                _check_cancel(should_cancel)
+                output_u16_to_f32_rows(codes, output, start, stop, factor)
 
-        run_bands(codes.shape[0], 128, convert_fast)
-        return output
+            run_bands(codes.shape[0], 128, convert_fast)
+            return output
 
     def convert(start, stop):
         _check_cancel(should_cancel)
@@ -141,12 +198,32 @@ def _output_codes(codes, frames, should_cancel, *, source_scale=1):
 
 def _active_sources(depth, count, should_cancel, *, tiles=None):
     """Reject whole sources before decoding when no code band uses them."""
+    import sys
     import threading
     from fusion_methods.openfocus_ab import _check_cancel
-    from fusion_methods._openfocus_kernels import active_source_rows
     active = np.zeros(count, dtype=bool)
     active[0] = True  # The first merge initializes every output sample.
     step = 65535 // (count - 1)
+    km = sys.modules.get('fusion_methods._openfocus_kernels')
+    hooks_default = (km is None or km.active_source_rows is getattr(km, '_DEFAULT_ACTIVE_SOURCE_ROWS', None))
+    if (hooks_default and depth.dtype == np.uint16 and depth.strides[1] == 2
+            and (tiles is None or (tiles.dtype == np.bool_ and tiles.flags.c_contiguous))):
+        from core._native import load_native
+        native = load_native()
+        if native is not None and hasattr(native, 'of_b_active_sources_parallel'):
+            from fusion_methods._openfocus_execution import _current
+            job = _current.get()
+            n_threads = job.workers if (job is not None and job.row_mode) else 1
+            _check_cancel(should_cancel)
+            native.of_b_active_sources_parallel(
+                _as_nd(depth), int(step), _as_nd(active.view(np.uint8)),
+                None if tiles is None else _as_nd(tiles.view(np.uint8)),
+                int(_MERGE_TILE), max(1, int(n_threads)),
+            )
+            _check_cancel(should_cancel)
+            return active
+
+    from fusion_methods._openfocus_kernels import active_source_rows
     if tiles is None:
         lock = threading.Lock()
 

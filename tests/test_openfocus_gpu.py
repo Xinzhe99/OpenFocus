@@ -377,6 +377,56 @@ def test_openfocus_c_admits_one_scaled_source_under_job_cap(
                 gpu._fuse_locked(frames, shape, None, 4., None, None)
 
 
+@pytest.mark.parametrize('smoothing,expected_u16_full_planes', [
+    (4.0, 3),  # maxima[0] + weight + single ping-pong filter_scratch (no winner)
+    (0.0, 1),  # maxima[0] only when smoothing disables filtering
+])
+def test_openfocus_c_gpu_workspace_omits_horizontal_and_extra_filter_planes(
+        monkeypatch, smoothing, expected_u16_full_planes):
+    from types import SimpleNamespace
+    from core import resource_policy
+    from fusion_methods import _openfocus_gpu
+    from fusion_methods._openfocus_gpu_c import GpuC, _KERNEL_NAMES
+
+    assert {'c_down_packed', 'c_down_2d', 'c_first_packed',
+            'c_detail_first', 'c_detail_unfiltered'}.issubset(_KERNEL_NAMES)
+    assert {'c_down_h', 'c_down_v', 'c_up_h'}.isdisjoint(_KERNEL_NAMES)
+
+    mib = 1024 ** 2
+    shape = (256, 384, 3)
+    full_pixels = shape[0] * shape[1]
+    frames = [np.zeros(shape, dtype=np.uint16) for _ in range(3)]
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda: resource_policy.ResourceSnapshot(
+        available_ram=8 * 1024 * mib, total_ram=16 * 1024 * mib))
+    monkeypatch.setattr(_openfocus_gpu, '_free_vram', lambda device: (4 * 1024 * mib,) * 2)
+
+    allocated = []
+
+    class StopAfterWorkspace(Exception):
+        pass
+
+    def record_buffer(_ctx, flags, size):
+        allocated.append((flags, int(size)))
+        if flags == 2:  # READ_ONLY upload buffer marks end of workspace setup
+            raise StopAfterWorkspace
+        return SimpleNamespace(size=int(size), release=lambda: None)
+
+    gpu = GpuC.__new__(GpuC)
+    gpu.cl = SimpleNamespace(Buffer=record_buffer)
+    gpu.ctx = None
+    gpu.mf = SimpleNamespace(READ_WRITE=1, READ_ONLY=2, WRITE_ONLY=4)
+    gpu.device = SimpleNamespace(global_mem_size=4 * 1024 * mib,
+                                 max_mem_alloc_size=2 * 1024 * mib,
+                                 host_unified_memory=False)
+    with pytest.raises(StopAfterWorkspace):
+        gpu._fuse_locked(frames, shape, None, smoothing, None, None)
+
+    rw_sizes = [size for flags, size in allocated if flags == 1]
+    # Only accumulators[0] has full-res float32 size (no full-width horizontal scratch).
+    assert rw_sizes.count(full_pixels * 3 * 4) == 1
+    assert rw_sizes.count(full_pixels * 2) == expected_u16_full_planes
+
+
 def test_openfocus_c_gpu_single_pixel_keeps_first_frame_and_focus_index(monkeypatch):
     from fusion_methods import _openfocus_gpu
     from fusion_methods.openfocus_bc import openfocus_c_impl

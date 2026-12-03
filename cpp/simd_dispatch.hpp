@@ -16,6 +16,16 @@ std::string simd_info();
 void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
                                    uint16_t* out);
+// The same pixels and bytes, computed from source columns gathered once per source row
+// band. `wtab_t` holds each phase's 8x8 weights transposed (column-major). Returns false,
+// writing nothing, when the block's pixels span too many source rows or columns.
+// OpenCV's source positions for one block row: `bw` columns from (x, y) through the
+// inverse matrix `m`, as int16 pixel coordinates in `xy` and 1/32-pixel phases.
+void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw, int16_t* xy,
+                                   uint16_t* phase);
+bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
+                                 const uint16_t* phase, const float* wtab_t, const int* idx, int n,
+                                 uint16_t* out);
 
 void pyr_down_vertical_row_f32_avx2(
     const float* p0, const float* p1, const float* p2, const float* p3,
@@ -26,9 +36,51 @@ void pyr_reconstruct_row_f32_avx2(
     float* tr, int64_t elems,
     float w0, float w1, float w2, float w3, float w4, float point_one);
 
+void pyr_reconstruct_pair_f32_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    float* tr_even, float* tr_odd, int64_t elems,
+    float e0, float e1, float e2, float e3, float point_one);
+
+void pyr_reconstruct_output_row_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const float* tr, void* out_row, bool is_u8, int64_t elems,
+    float w0, float w1, float w2, float w3, float w4, float point_one);
+
+void pyr_reconstruct_output_pair_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const float* tr_even, const float* tr_odd,
+    void* out_even, void* out_odd, bool is_u8, int64_t elems,
+    float e0, float e1, float e2, float e3, float point_one);
+
 void pyr_detail_weight_3c_f32_avx2(
     const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
     float* target_row, uint16_t* w_row, int64_t width,
+    float w0, float w1, float w2, float w3, float w4, float point_one,
+    float w_scale, bool y_border);
+
+void pyr_detail_weight_3c_pair_f32_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    float* target_even, float* target_odd,
+    uint16_t* w_even, uint16_t* w_odd, int64_t width,
+    float e0, float e1, float e2, float e3, float point_one, float w_scale);
+
+void pyr_detail_first_3c_f32_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const float* fine_row, float* acc_row, uint16_t* best_row, int64_t width,
+    float w0, float w1, float w2, float w3, float w4, float point_one,
+    float w_scale, bool y_border);
+
+void pyr_detail_first_3c_pair_f32_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const float* fine_even, const float* fine_odd,
+    float* acc_even, float* acc_odd,
+    uint16_t* best_even, uint16_t* best_odd, int64_t width,
+    float e0, float e1, float e2, float e3, float point_one, float w_scale);
+
+void pyr_detail_unfiltered_merge_3c_f32_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const float* fine_row, float* acc_row, uint16_t* best_row, uint16_t* win_row,
+    int64_t width, uint16_t index, bool first,
     float w0, float w1, float w2, float w3, float w4, float point_one,
     float w_scale, bool y_border);
 
@@ -36,6 +88,32 @@ void pyr_level0_weights_3c_f32_from_raw_avx2(
     const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
     const void* raw_row, bool raw_is_u8, uint16_t* w_row, int64_t width,
     float factor, float w0, float w1, float w2, float w3, float w4, float point_one,
+    float w_scale, bool y_border);
+
+void pyr_level0_weights_3c_pair_from_raw_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const void* raw_even, const void* raw_odd, bool raw_is_u8,
+    uint16_t* w_even, uint16_t* w_odd, int64_t width,
+    float factor, float e0, float e1, float e2, float e3, float point_one, float w_scale);
+
+void pyr_level0_first_3c_from_raw_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const void* raw_row, bool raw_is_u8, float* acc_row, uint16_t* best_row, int64_t width,
+    float factor, float w0, float w1, float w2, float w3, float w4, float point_one,
+    float w_scale, bool y_border);
+
+void pyr_level0_first_3c_pair_from_raw_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const void* raw_even, const void* raw_odd, bool raw_is_u8,
+    float* acc_even, float* acc_odd,
+    uint16_t* best_even, uint16_t* best_odd, int64_t width,
+    float factor, float e0, float e1, float e2, float e3, float point_one, float w_scale);
+
+void pyr_level0_unfiltered_merge_3c_from_raw_avx2(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const void* raw_row, bool raw_is_u8, float* acc_row, uint16_t* best_row, uint16_t* win_row,
+    int64_t width, float factor, uint16_t index, bool first,
+    float w0, float w1, float w2, float w3, float w4, float point_one,
     float w_scale, bool y_border);
 
 void depth_axis_iir_y_unguided_avx2(
@@ -163,6 +241,13 @@ void pyr_level0_merge_3c_row_avx2(
     int64_t width, float factor, uint16_t index, bool first,
     float w0, float w1, float w2, float w3, float w4, float point_one);
 
+void pyr_level0_merge_3c_span_avx2(
+    const uint16_t* wr, uint16_t* br, uint16_t* win_row,
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    const void* raw_row, bool raw_is_u8, float* acc_row,
+    int64_t x_start, int64_t x_stop, float factor, uint16_t index, bool first,
+    float w0, float w1, float w2, float w3, float w4, float point_one);
+
 void pyr_merge_f32_3c_row_avx2(
     const uint16_t* wr, uint16_t* br, uint16_t* win_row,
     const float* dr, float* ar, int64_t width, uint16_t index);
@@ -275,6 +360,14 @@ void output_u16_to_u8_row_avx2(
 
 void output_u16_to_f32_row_avx2(
     const uint16_t* cr, float* orow, int64_t elems, float factor);
+
+void resample_u16_horiz_2tap_row_avx2_fma(
+    const float* row_buf, uint16_t* orow, int64_t ow,
+    const int32_t* h_idx, int64_t hi_sy,
+    const float* h_w, int64_t hw_sy);
+
+void guide_row_u16_avx2(
+    uint16_t* br, const float* lut, int64_t w);
 
 void tile_accumulate_3c_row_avx2(
     const void* tr, int src_kind, const float* wr,
