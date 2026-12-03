@@ -17,6 +17,47 @@ from PyQt6.QtWidgets import QApplication, QPushButton, QWidget
 from tests.test_control_channel import control_window  # noqa: F401
 
 
+def _request_output_tile(window, request, monkeypatch):
+    from PyQt6 import sip
+    from PyQt6.QtTest import QSignalSpy
+    from core.source_previews import SourceRegionWorker
+
+    key = window.lbl_result_img._source_key
+    app = QApplication.instance()
+    worker = ready = failed = None
+    submit = SourceRegionWorker.submit
+
+    def observe_submission(candidate, submitted):
+        nonlocal worker, ready, failed
+        if candidate.key == key and submitted == request:
+            worker = candidate
+            ready = QSignalSpy(candidate.ready)
+            failed = QSignalSpy(candidate.failed)
+        submit(candidate, submitted)
+
+    with monkeypatch.context() as patch:
+        # A small tile can finish before the manager's request call returns.
+        patch.setattr(SourceRegionWorker, "submit", observe_submission)
+        try:
+            window.output_manager._request_registration_region(key, request)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if failed is not None and len(failed):
+                    pytest.fail(f"Output tile failed: {failed[0][1]}")
+                if ready is not None:
+                    for completed_key, completed_request, pixels, rect in ready:
+                        if completed_key == key and completed_request == request:
+                            return pixels, rect
+                time.sleep(0.01)
+            pytest.fail(f"Output tile did not arrive for {request}")
+        finally:
+            if worker is not None and not sip.isdeleted(worker):
+                worker.request_cancel()
+                worker.wait(1000)
+            app.processEvents()
+
+
 def test_output_thumbnail_resizes_before_tonemap(monkeypatch):
     import controllers.output_manager as output_manager
     from utils import image_utils
@@ -290,8 +331,6 @@ def test_output_region_worker_matches_watermark_macros_and_transparent_bgra(
     manager.display_specific_fusion_result(image)
     assert view._source_key is not None and view._source_key[0] == "output"
 
-    captured_tiles = []
-    orig_request = manager._request_registration_region
     delivered = []
     orig_set_region = view.set_source_region
 
@@ -301,23 +340,8 @@ def test_output_region_worker_matches_watermark_macros_and_transparent_bgra(
 
     monkeypatch.setattr(view, "set_source_region", spy_region)
     req = ("viewport", 1, (0, 0, 700, 700), (700, 700))
-    orig_request(view._source_key, req)
-
-    # Intercept worker ready pixels directly for pixel-exact comparison with display_bgr_image.
-    worker = manager._registration_region_worker
-    worker.ready.connect(lambda _k, _r, pixels, rect: captured_tiles.append((pixels.copy(), rect)))
-
-    app = QApplication.instance()
-    deadline = time.monotonic() + 5.0
-    while (not delivered or not captured_tiles) and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
-
-    worker.request_cancel()
-    worker.wait(1000)
-
-    assert delivered and captured_tiles
-    tile_bgr, tile_rect = captured_tiles[-1]
+    tile_bgr, tile_rect = _request_output_tile(window, req, monkeypatch)
+    assert delivered
     assert tile_rect == (0, 0, 700, 700)
 
     expected_full = window.label_manager.display_bgr_image(
@@ -658,25 +682,9 @@ def test_output_icc_preference_and_annotation_order(
     # (a) ICC disabled: 1:1 tile must NOT alter pixels via p3_profile.
     window.enable_ui_icc_preview = False
     manager.display_specific_fusion_result(image)
-    captured = []
-    req = ("viewport", 1, (0, 0, 300, 300), (300, 300))
-    manager._request_registration_region(view._source_key, req)
-    worker = manager._registration_region_worker
-    worker.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
-
-    from PyQt6 import sip
     app = QApplication.instance()
-    deadline = time.monotonic() + 5.0
-    while not captured and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
-    if not sip.isdeleted(worker):
-        worker.request_cancel()
-        worker.wait(1000)
-    app.processEvents()
-
-    assert captured
-    tile_off, _ = captured[-1]
+    req = ("viewport", 1, (0, 0, 300, 300), (300, 300))
+    tile_off, _ = _request_output_tile(window, req, monkeypatch)
     expected_off = window.label_manager.display_bgr_image(
         "output", image, 0, output_id=record.output_id, source_shape=image.shape
     )[0:300, 0:300]
@@ -695,23 +703,8 @@ def test_output_icc_preference_and_annotation_order(
     window.enable_ui_icc_preview = True
     manager.display_specific_fusion_result(image)
     app.processEvents()
-    captured.clear()
     req2 = ("viewport", 2, (0, 0, 300, 300), (300, 300))
-    manager._request_registration_region(view._source_key, req2)
-    worker2 = manager._registration_region_worker
-    worker2.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
-
-    deadline = time.monotonic() + 5.0
-    while not captured and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
-    if not sip.isdeleted(worker2):
-        worker2.request_cancel()
-        worker2.wait(1000)
-    app.processEvents()
-
-    assert captured
-    tile_on, _ = captured[-1]
+    tile_on, _ = _request_output_tile(window, req2, monkeypatch)
     np.testing.assert_array_equal(tile_on, expected_saved_display[0:300, 0:300])
 
     # Also verify <= 1024 px fitted preview (below region bypass cap) matches saved PNG pixel-for-pixel.
@@ -758,21 +751,8 @@ def test_output_icc_preference_and_annotation_order(
     np.testing.assert_array_equal(fit_bgra[-60:, -120:], expected_fit_checker[-60:, -120:])
     expected_checker = composite_transparent_for_display(bgra)
 
-    captured.clear()
     req3 = ("viewport", 3, (0, 0, 300, 300), (300, 300))
-    manager._request_registration_region(view._source_key, req3)
-    worker3 = manager._registration_region_worker
-    worker3.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
-    deadline = time.monotonic() + 5.0
-    while not captured and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
-    if not sip.isdeleted(worker3):
-        worker3.request_cancel()
-        worker3.wait(1000)
-    app.processEvents()
-    assert captured
-    tile_bgra, _ = captured[-1]
+    tile_bgra, _ = _request_output_tile(window, req3, monkeypatch)
     # Transparent alpha=0 corner in 1:1 tile matches source-space checkerboard (never ICC-converted).
     np.testing.assert_array_equal(tile_bgra[240:300, 240:300], expected_checker[240:300, 240:300])
 
@@ -825,7 +805,6 @@ def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
 ):
     codec = pytest.importorskip("imagecodecs")
     import cv2
-    from PyQt6 import sip
     from core import color_management as color
     from core.image_loader import _read_icc_profile
     from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
@@ -876,28 +855,14 @@ def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
     view = window.lbl_result_img
     app = QApplication.instance()
 
-    def _fetch_tile(req):
-        captured = []
-        manager._request_registration_region(view._source_key, req)
-        worker = manager._registration_region_worker
-        worker.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
-        deadline = time.monotonic() + 5.0
-        while not captured and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.01)
-        if not sip.isdeleted(worker):
-            worker.request_cancel()
-            worker.wait(1000)
-        app.processEvents()
-        assert captured
-        return captured[-1][0]
-
     # (a) ICC ON: 1:1 native-depth decorated+ICC tile matches 16-bit saved PNG + embedded ICC with 0 diff.
     window.enable_ui_icc_preview = True
     manager.display_specific_fusion_result(image)
     app.processEvents()
     roi_x, roi_y, roi_w, roi_h = 500, 480, 560, 240
-    tile_on = _fetch_tile(("viewport", 1, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)))
+    tile_on, _ = _request_output_tile(
+        window, ("viewport", 1, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)), monkeypatch
+    )
     expected_on = color.convert_bgr_for_display(saved_u16, embedded_icc, srgb_profile)
     np.testing.assert_array_equal(
         tile_on, expected_on[roi_y:roi_y + roi_h, roi_x:roi_x + roi_w]
@@ -921,7 +886,9 @@ def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
     window.enable_ui_icc_preview = False
     manager.display_specific_fusion_result(image)
     app.processEvents()
-    tile_off = _fetch_tile(("viewport", 2, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)))
+    tile_off, _ = _request_output_tile(
+        window, ("viewport", 2, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)), monkeypatch
+    )
     expected_off = to_display_uint8(saved_u16)
     np.testing.assert_array_equal(
         tile_off, expected_off[roi_y:roi_y + roi_h, roi_x:roi_x + roi_w]
@@ -957,7 +924,6 @@ def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
 ):
     codec = pytest.importorskip("imagecodecs")
     import cv2
-    from PyQt6 import sip
     from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
     from tests.test_fusion_color import _p3
     from utils import scalebar, watermark
@@ -1005,22 +971,6 @@ def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
     view = window.lbl_result_img
     app = QApplication.instance()
 
-    def _fetch_tile(req):
-        captured = []
-        manager._request_registration_region(view._source_key, req)
-        worker = manager._registration_region_worker
-        worker.ready.connect(lambda _k, _r, pixels, rect: captured.append((pixels.copy(), rect)))
-        deadline = time.monotonic() + 5.0
-        while not captured and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.01)
-        if not sip.isdeleted(worker):
-            worker.request_cancel()
-            worker.wait(1000)
-        app.processEvents()
-        assert captured
-        return captured[-1][0]
-
     roi_x, roi_y, roi_w, roi_h = 500, 480, 560, 240
     for idx, enabled in enumerate((False, True), start=1):
         window.enable_ui_icc_preview = enabled
@@ -1040,7 +990,9 @@ def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
         np.testing.assert_array_equal(pixmap_to_cv2(view._base_pixmap), expected_fit)
 
         # 1:1 SourceRegionWorker tile keeps 2D grayscale luminance and matches saved uint16 PNG with 0 diff.
-        tile = _fetch_tile(("viewport", idx, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)))
+        tile, _ = _request_output_tile(
+            window, ("viewport", idx, (roi_x, roi_y, roi_w, roi_h), (roi_w, roi_h)), monkeypatch
+        )
         assert tile.ndim == 2 and tile.dtype == np.uint8
         np.testing.assert_array_equal(tile, expected_u8[roi_y:roi_y + roi_h, roi_x:roi_x + roi_w])
 
@@ -1059,8 +1011,8 @@ def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
     manager.display_specific_fusion_result(gray_u16)
     app.processEvents()
     corner_x, corner_y, corner_w, corner_h = 900, 900, 600, 300
-    corner_tile = _fetch_tile(
-        ("viewport", 3, (corner_x, corner_y, corner_w, corner_h), (corner_w, corner_h))
+    corner_tile, _ = _request_output_tile(
+        window, ("viewport", 3, (corner_x, corner_y, corner_w, corner_h), (corner_w, corner_h)), monkeypatch
     )
     assert corner_tile.ndim == 2 and corner_tile.dtype == np.uint8
     np.testing.assert_array_equal(

@@ -176,9 +176,17 @@ def _iter_tiff_ifds(tif):
 
 def _probe_raw_dng_header(path) -> tuple[bool, bool]:
     """Return ``(existing_dng, header_proves_cfa)`` strictly from file headers."""
-    if Path(path).suffix.lower() == '.x3f':
+    suffix = Path(path).suffix.lower()
+    if suffix == '.x3f':
         return False, False
     try:
+        if suffix == '.raf':
+            from utils.linear_dng import _raf_header_identity
+
+            # Native RAF identifies the sensor mosaic outside the TIFF IFDs.
+            # RawPy.raw_type and raw_pattern would unpack it before admission.
+            if _raf_header_identity(path) is not None:
+                return False, True
         with tifffile.TiffFile(path) as tif:
             if tif.is_dng:
                 return True, False

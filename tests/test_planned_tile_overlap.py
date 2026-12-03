@@ -332,8 +332,9 @@ def test_v3_refuses_an_unaffordable_minimum_before_cropping(monkeypatch):
     monkeypatch.setattr(source_frames, 'resolve_region', lambda *a, **k: pytest.fail('resolved a tile'))
     fusion = MultiFocusFusion('stackmffv3', use_gpu=False, exposure_match=False, tile_enabled=True,
                               tile_block_size=128, tile_threshold=32)
-    with pytest.raises(policy.ResourceLimitError, match='minimum 64px tile') as error:
+    with pytest.raises(policy.ResourceLimitError) as error:
         fusion.fuse(_stack((128, 130)), thread_count=1)
+    assert error.value.admission['resource_status'] == 'insufficient'
     assert error.value.admission['required_bytes'] > error.value.admission['ram_ceiling']
 
 
