@@ -1,4 +1,4 @@
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.1.3"
 CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
 
 

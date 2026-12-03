@@ -55,7 +55,7 @@
 ## 📢 Aktualności
 
 > [!NOTE]
-> **OpenFocus 2.1.2** wprowadza obsługę plików wideo obok folderów ze stosami w przetwarzaniu wsadowym (aplikacja i CLI), okna robocze z maksymalizacją i trybem pełnoekranowym F11 oraz mapą głębi z większym podglądem i rozwijanym oświetleniem, szybsze podglądy dużych stosów z pobieraniem szczegółów 1:1 na żądanie, większą responsywność Mapy głębi, Porównania, Retuszu i Podglądu na żywo, przyspieszone dekodowanie RAW, składanie, wyrównywanie i strumieniowanie CUDA StackMFF V4, ulepszoną naprawę skupisk trwałych defektów, obsługę w pełni nieprzezroczystych PNG z kanałem alfa oraz mniejsze aktualizacje w aplikacji z wersji 2.1.1 dla Windows, macOS Apple Silicon i Linux x86-64. [Pobierz](https://openfocus.top/#download) · [Historia zmian](../../CHANGELOG.md#212---2026-12-02)
+> **OpenFocus 2.1.3** eksportuje stosy wejściowe i wyrównane jako wideo. Klatki można zaznaczać przeciąganiem i przełączać grupowo, a etykiety mogą korzystać z daty i godziny w nazwie pliku. Poprawiono wyrównywanie ciemnych plików RAW i przyspieszono przygotowanie i scalanie. [Pobierz](https://openfocus.top/#download) · [Historia zmian](../../CHANGELOG.md#213---2026-12-03)
 
 Wcześniejsze wydania opisuje [historia zmian](../../CHANGELOG.md).
 

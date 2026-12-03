@@ -55,7 +55,7 @@
 ## 📢 Novidades
 
 > [!NOTE]
-> **OpenFocus 2.1.2** adiciona suporte a vídeos ao lado de pastas de pilhas no processamento em lote (desktop e CLI), janelas de trabalho maximizáveis e em ecrã inteiro com F11 com mapa de profundidade focado na prévia e controlos de iluminação expansíveis, prévias mais rápidas para pilhas grandes com detalhe 1:1 sob demanda, maior fluidez no Mapa de Profundidade, Comparação, Retoque e Pré-visualização ao Vivo, descodificação RAW, fusão, alinhamento e streaming CUDA StackMFF V4 mais rápidos, reparo aprimorado de grupos de defeitos persistentes, suporte a PNGs opacos com canal alfa e atualizações menores na aplicação a partir da 2.1.1 no Windows, macOS Apple Silicon e Linux x86-64. [Baixar](https://openfocus.top/#download) · [Alterações](../../CHANGELOG.md#212---2026-12-02)
+> **OpenFocus 2.1.3** exporta pilhas de entrada e alinhadas como vídeo, permite selecionar quadros por arraste e alternar o grupo na lista de origem, e usa data e hora dos nomes dos arquivos em rótulos. O alinhamento de RAW escuros ficou mais preciso, e a preparação e a fusão estão mais rápidas. [Baixar](https://openfocus.top/#download) · [Alterações](../../CHANGELOG.md#213---2026-12-03)
 
 As versões anteriores estão no [registro de alterações](../../CHANGELOG.md).
 

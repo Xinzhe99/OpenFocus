@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.2** adds video files alongside image-stack folders in Batch Processing (desktop and CLI), maximizable and F11 fullscreen workspace dialogs with a preview-first Depth Map layout and collapsible lighting controls, faster large-stack previews with on-demand 1:1 native detail, faster interactive Depth Map, Compare, Retouch, and Live Preview workflows, accelerated RAW decoding, fusion, alignment, and StackMFF V4 CUDA streaming, upgraded persistent defect cluster repair, opaque-alpha PNG handling, and smaller in-app updates from 2.1.1 on Windows, macOS Apple Silicon, and Linux x86-64. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#212---2026-12-02)
+> **OpenFocus 2.1.3** adds video export for input and registered stacks, drag selection and group toggles in the source list, and filename timestamps in labels. It improves dark RAW alignment and Bayer black-level handling, speeds up RAW preparation and OpenFocus fusion, and reduces OpenCL memory use for OpenFocus C. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md#213---2026-12-03)
 
 Earlier releases are in the [Changelog](./CHANGELOG.md).
 

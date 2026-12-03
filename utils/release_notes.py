@@ -10,6 +10,68 @@ LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "
 
 # Summaries of the shipped CHANGELOG section, not installation boilerplate.
 RELEASE_NOTES = {
+    "2.1.3": {
+        "en": """- Export input or registered image stacks as video from File → Save Stack.
+- Drag across the source list to select frames, use a selected checkbox or Space to toggle their inclusion in rendering, and use Ctrl+Drag to reorder. Labels can use timestamps from filenames. You can also copy source paths or reveal the files.
+- Use a 16-bit ECC proxy for more accurate alignment of dark RAW stacks. Bayer RAW scaling now accounts for all four black levels.
+- Speed up RAW preparation and OpenFocus A/B/C fusion and depth-map processing. OpenFocus C uses less GPU memory with OpenCL.
+- Keep desktop sign-in responsive, improve Gallery handling, and prevent duplicate automatic reports when imports or renders fail.""",
+        "zh": """- 在「文件 → 保存堆栈」中将源图像堆栈或已配准堆栈导出为视频。
+- 在源图像列表中拖动可连续多选，点击已选行的复选框或按空格可批量切换是否参与渲染，按住 Ctrl 拖动可调整顺序。标签可使用文件名中的时间戳，也可从列表复制源路径或在文件管理器中显示源文件。
+- ECC 使用 16 位代理图像提高暗部 RAW 堆栈的配准精度。拜耳 RAW 缩放会计入全部四个黑位。
+- 加快 RAW 准备、OpenFocus A/B/C 融合及深度图处理，并降低 OpenFocus C 使用 OpenCL 时的显存占用。
+- 保持桌面登录流畅，改善图库内容处理，并防止导入或渲染失败时重复发送自动报告。""",
+        "ja": """- 「ファイル → スタックを保存」から、入力スタックまたは位置合わせ済みスタックを動画に書き出せます。
+- ソース一覧では、ドラッグで範囲選択、チェックボックスまたは Space キーで一括切り替え、Ctrl+ドラッグで並べ替えができます。ファイル名の日時をラベルに使ったり、ソースのパスをコピーしたり、ファイルの場所を開いたりできます。
+- 暗い RAW スタックの ECC 位置合わせに 16 ビットの縮小画像を使い、精度を高めました。ベイヤー RAW の階調変換には 4 つの黒レベルすべてを使用します。
+- RAW の準備、OpenFocus A/B/C の合成、深度マップ処理を高速化しました。OpenFocus C の OpenCL 処理に必要な GPU メモリも減りました。
+- デスクトップでのサインインとギャラリー表示を改善し、読み込みやレンダリングの失敗ごとに自動レポートを 1 件だけ送信します。""",
+        "es": """- Exporta como vídeo una pila de entrada o alineada desde Archivo → Guardar pila.
+- Arrastra para seleccionar fotogramas en la lista de origen. Usa una casilla o la barra espaciadora para cambiar el estado del grupo y Ctrl+arrastrar para reordenar. Las etiquetas pueden usar la fecha y hora del nombre de archivo. También puedes copiar las rutas o mostrar los archivos.
+- La alineación ECC usa una imagen reducida de 16 bits para mejorar la precisión en pilas RAW oscuras. La escala tonal de los RAW Bayer considera los cuatro niveles de negro.
+- Se aceleran la preparación de RAW, la fusión OpenFocus A/B/C y el mapa de profundidad. OpenFocus C usa menos memoria de GPU con OpenCL.
+- El inicio de sesión y la Galería funcionan mejor. Cada fallo de importación o renderizado genera un solo informe automático.""",
+        "de": """- Exportieren Sie Eingabe- oder ausgerichtete Bilderstapel über Datei → Stapel speichern als Video.
+- Ziehen Sie in der Quellliste über mehrere Bilder, schalten Sie die Auswahl mit einem Kontrollkästchen oder der Leertaste um und sortieren Sie mit Strg+Ziehen. Beschriftungen können Zeitstempel aus Dateinamen übernehmen. Quellpfade lassen sich kopieren und Dateien im Dateimanager anzeigen.
+- Die ECC-Ausrichtung verwendet ein verkleinertes 16-Bit-Bild für dunkle RAW-Stapel. Die Skalierung von Bayer-RAWs berücksichtigt alle vier Schwarzpegel.
+- RAW-Vorbereitung, OpenFocus-A/B/C-Fusion und Tiefenkarte sind schneller. OpenFocus C benötigt mit OpenCL weniger GPU-Speicher.
+- Die Anmeldung bleibt reaktionsschnell, die Galerie wurde verbessert und pro Import- oder Renderfehler wird ein automatischer Bericht gesendet.""",
+        "fr": """- Exportez en vidéo une pile source ou alignée depuis Fichier → Enregistrer la pile.
+- Faites glisser le pointeur dans la liste source pour sélectionner des images. Une case à cocher ou la barre d’espace change l’état du groupe et Ctrl+glisser modifie l’ordre. Les légendes peuvent reprendre la date et l’heure du nom de fichier. Vous pouvez aussi copier les chemins ou afficher les fichiers.
+- L’alignement ECC utilise une image réduite 16 bits pour mieux aligner les piles RAW sombres. L’échelle tonale des RAW Bayer tient compte des quatre niveaux de noir.
+- Accélération de la préparation des RAW, de la fusion OpenFocus A/B/C et des cartes de profondeur. OpenFocus C utilise moins de mémoire GPU avec OpenCL.
+- La connexion reste réactive et la Galerie est améliorée. Chaque échec d’importation ou de rendu déclenche un seul rapport automatique.""",
+        "ru": """- Экспортируйте исходный или выровненный стек в видео через меню «Файл → Сохранить стек».
+- Выделяйте кадры в списке перетаскиванием. Флажок или пробел изменяет состояние всей группы, а Ctrl с перетаскиванием меняет порядок кадров. В подписи можно вставлять дату и время из имени файла. Пути можно копировать, а файлы — показывать в файловом менеджере.
+- Для точного выравнивания тёмных стеков RAW методом ECC используются уменьшенные 16-битные изображения. При масштабировании Bayer RAW учитываются все четыре уровня чёрного.
+- Ускорены подготовка RAW, слияние OpenFocus A/B/C и расчёт карты глубины. OpenFocus C потребляет меньше видеопамяти при работе через OpenCL.
+- Улучшены вход в аккаунт и просмотр Галереи. При сбое импорта или рендеринга отправляется один автоматический отчёт.""",
+        "ko": """- 파일 → 스택 저장에서 입력 스택 또는 정합된 스택을 동영상으로 내보낼 수 있습니다.
+- 소스 목록에서 드래그해 여러 프레임을 선택하고, 체크박스나 스페이스바로 한 번에 전환하며, Ctrl 키를 누른 채 드래그해 순서를 바꿀 수 있습니다. 라벨에 파일명의 날짜와 시간을 넣거나 소스 경로를 복사하고 파일 위치를 열 수 있습니다.
+- 어두운 RAW 스택의 ECC 정합에 16비트 축소 이미지를 사용해 정확도를 높였습니다. Bayer RAW의 밝기 범위에는 네 가지 블랙 레벨이 모두 반영됩니다.
+- RAW 준비, OpenFocus A/B/C 합성, 깊이 맵 처리가 빨라졌습니다. OpenFocus C의 OpenCL 처리에 필요한 GPU 메모리도 줄었습니다.
+- 데스크톱 로그인과 갤러리를 개선했으며 가져오기나 렌더링 실패마다 자동 보고서를 한 번만 보냅니다.""",
+        "pt": """- Exporte a pilha de entrada ou a pilha alinhada como vídeo em Arquivo → Salvar pilha.
+- Arraste sobre a lista de origem para selecionar quadros. Use uma caixa de seleção ou a barra de espaço para alternar o grupo e Ctrl+arrastar para reordenar. Os rótulos podem usar a data e a hora do nome do arquivo. Também é possível copiar os caminhos ou mostrar os arquivos.
+- O alinhamento ECC usa uma imagem reduzida de 16 bits para obter maior precisão em pilhas RAW escuras. A escala tonal dos RAW Bayer considera os quatro níveis de preto.
+- A preparação de RAW, a fusão OpenFocus A/B/C e o mapa de profundidade estão mais rápidos. O OpenFocus C usa menos memória da GPU com OpenCL.
+- O acesso à conta e a Galeria foram melhorados. Cada falha de importação ou renderização gera apenas um relatório automático.""",
+        "it": """- Esporta lo stack di input o allineato come video da File → Salva stack.
+- Trascina nell’elenco sorgente per selezionare più fotogrammi. Una casella o la barra spaziatrice modifica tutto il gruppo e Ctrl+trascinamento cambia l’ordine. Le etichette possono usare data e ora dal nome file. Puoi anche copiare i percorsi o mostrare i file.
+- L’allineamento ECC usa un’immagine ridotta a 16 bit per una maggiore precisione negli stack RAW scuri. La scala tonale dei RAW Bayer tiene conto di tutti e quattro i livelli del nero.
+- Preparazione RAW, fusione OpenFocus A/B/C e mappe di profondità sono più rapide. OpenFocus C usa meno memoria GPU con OpenCL.
+- L’accesso e la Galleria sono stati migliorati. Ogni errore di importazione o rendering genera un solo rapporto automatico.""",
+        "nl": """- Exporteer de invoerstapel of uitgelijnde stapel als video via Bestand → Stapel opslaan.
+- Sleep over de bronlijst om beelden te selecteren. Gebruik een selectievakje of de spatiebalk om de groep om te schakelen en Ctrl+slepen om de volgorde te wijzigen. Labels kunnen de datum en tijd uit bestandsnamen gebruiken. Je kunt ook bronpaden kopiëren of de bestanden tonen.
+- ECC gebruikt een verkleind 16-bits beeld om donkere RAW-stapels nauwkeuriger uit te lijnen. De toonschaal van Bayer-RAW’s houdt rekening met alle vier de zwartniveaus.
+- RAW-voorbereiding, OpenFocus A/B/C-samenvoeging en dieptekaarten zijn sneller. OpenFocus C gebruikt minder GPU-geheugen met OpenCL.
+- Aanmelden en de Galerij werken beter. Per mislukte import- of rendertaak wordt één automatisch rapport verzonden.""",
+        "pl": """- Zapisuj stos wejściowy lub wyrównany jako film w menu Plik → Zapisz stos.
+- Przeciągnij po liście źródeł, aby zaznaczyć klatki. Pole wyboru lub spacja zmienia stan całej grupy, a Ctrl z przeciąganiem zmienia kolejność. Etykiety mogą korzystać z daty i godziny w nazwie pliku. Można też kopiować ścieżki lub wyświetlać pliki źródłowe.
+- Wyrównywanie ECC wykorzystuje pomniejszony obraz 16-bitowy, co poprawia dokładność w ciemnych stosach RAW. Skala tonalna plików Bayer RAW uwzględnia wszystkie cztery poziomy czerni.
+- Przyspieszono przygotowanie RAW, scalanie OpenFocus A/B/C i tworzenie map głębi. OpenFocus C zużywa mniej pamięci GPU podczas pracy z OpenCL.
+- Usprawniono logowanie i Galerię. Każdy nieudany import lub renderowanie powoduje wysłanie jednego automatycznego zgłoszenia.""",
+    },
     "2.1.2": {
         "en": """- Batch processing accepts video files alongside image-stack folders in the desktop app and CLI. Fully opaque PNGs with an alpha channel work like ordinary color images.
 - Maximize workspace dialogs or press F11 for fullscreen. The Depth Map workspace gives more space to the preview and keeps lighting controls collapsed until needed.

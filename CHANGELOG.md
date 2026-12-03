@@ -5,7 +5,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-03
+
+### Added
+- Export the input stack or registered stack as video from **File → Save Stack**.
+- In the source list, drag to select a range, use a selected checkbox or Space
+  to toggle whether those frames participate in rendering, and use Ctrl+Drag
+  to reorder frames.
+- Insert capture dates and times from filenames into labels. Copy selected
+  source paths or reveal the files from the source list.
+
 ### Changed
+- Speed up RAW loading, previews, export, and batch processing while limiting
+  the number of full-size frames held in memory.
+- Improve how the desktop Gallery displays community content and handles links.
 - Reuse source columns when warping RGB frames with Lanczos4 on AVX2 CPUs,
   with identical pixels. On one 110-frame 20-megapixel stack, OpenFocus C
   fusion took 78 s instead of 100 s and the OpenFocus B snapshot took 108 s
@@ -25,6 +38,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory for a 24-megapixel stack, with output identical to the CPU path.
 
 ### Fixed
+- Keep account refresh off the desktop UI thread and open the matching browser
+  sign-in or email verification flow.
+- Prevent duplicate automatic reports when an import or render fails.
+- Explain when a memory allowance is zero and handle array-backed frames in
+  the render cache and exposure lookup.
 - Scale Bayer RAW files from the lowest of all four channel black levels again.
   Files whose second-green black level was the lowest, such as some OM-1 frames,
   decoded with a one-level-smaller sensor range, shifting every output code

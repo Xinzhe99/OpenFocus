@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.2** voegt video-invoer naast stapelmappen toe aan batchverwerking (desktop en CLI), maximaliseerbare en met F11 volledig scherm bruikbare werkvensters met een voorvertoning-gerichte dieptekaart en uitklapbare belichting, snellere voorvertoningen voor grote stapels met 1:1-details op aanvraag, vlottere respons in Dieptekaart, Vergelijken, Retoucheren en Live-voorvertoning, versnelde RAW-decodering, samenvoeging, uitlijning en StackMFF V4 CUDA-streaming, verbeterd herstel van blijvende defectclusters, verwerking van volledig ondoorzichtige alfa-PNG’s en kleinere in-app updates vanaf 2.1.1 op Windows, macOS Apple Silicon en Linux x86-64. [Downloaden](https://openfocus.top/#download) · [Wijzigingslogboek](../../CHANGELOG.md#212---2026-12-02)
+> **OpenFocus 2.1.3** exporteert invoerstapels en uitgelijnde stapels als video. In de bronlijst kun je beelden slepend selecteren en als groep omschakelen. Labels kunnen datum en tijd uit bestandsnamen gebruiken. Donkere RAW-stapels worden nauwkeuriger uitgelijnd en RAW-voorbereiding en samenvoeging zijn sneller. [Downloaden](https://openfocus.top/#download) · [Wijzigingslogboek](../../CHANGELOG.md#213---2026-12-03)
 
 Oudere versies staan in het [wijzigingslogboek](../../CHANGELOG.md).
 
