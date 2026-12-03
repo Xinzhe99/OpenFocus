@@ -719,6 +719,7 @@ def test_watch_folder_dialog_themes_and_menu_wiring(qapp, tmp_path):
         save_result_stack=stub,
         save_as_gif=stub,
         save_stack_as_multipage_tiff=stub,
+        save_as_video=stub,
         save_processed_input_stack=stub,
     )
     host.output_manager = SimpleNamespace(export_all_results=stub)

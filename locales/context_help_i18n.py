@@ -352,6 +352,11 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
         "Bundles aligned source slices (and optional fused frame) into one self-contained HTML5 viewer so clients can scrub through focus planes in any browser.",
         "• WebP at 1280 px usually cuts file size dramatically with crisp web sharpness.|• Include Fused Frame adds an instant comparison toggle inside the browser viewer.",
     ),
+    "stack_video_export": (
+        "Export Focus Stack as Video",
+        "Streams the aligned or input focus stack directly to MP4, MOV, MKV, AVI, or WebM with custom frame rate, quality preset, resolution scaling, and forward, reverse, or ping-pong playback.",
+        "• MP4 (H.264) at Balanced quality plays reliably across desktop, web, and mobile devices.|• Ping-Pong sweeps smoothly from front to back and back again without repeating end frames.|• 1080p is selected automatically for stacks wider than 1920 px to keep files fast and shareable.",
+    ),
     "raw_preview": (
         "Live Camera RAW Preview",
         "Previews demosaiced 16-bit RAW adjustments in real time on a chosen stack frame before batch decoding.",
@@ -814,6 +819,11 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
         "交互式 HTML5 对焦浏览页导出",
         "将对齐后的焦栈切片与可选融合成品打包为一个可离线分享的交互网页，客户可直接用鼠标拖动体验整条景深对焦变化。",
         "• 默认 1280 px + WebP 格式兼顾高清晰度与极小体积，勾选“包含融合成品”可在网页内一键对比前后。",
+    ),
+    "stack_video_export": (
+        "焦栈导出为视频",
+        "将配准后图像栈或输入图像栈流式编码导出为 MP4、MOV、MKV、AVI 或 WebM 视频，支持自定义帧率、画质档位、分辨率缩放与正序/往返/倒序播放。",
+        "• MP4 (H.264) 配合“均衡”画质在桌面、网页与手机端兼容性最佳。|• 往返（Ping-Pong）模式会从首帧平滑扫到尾帧再折返，不重复端帧。|• 当源图长边超过 1920 px 时默认选择 1080p，兼顾清晰度与导出速度。",
     ),
     "raw_preview": (
         "相机 RAW 实时解片预览",

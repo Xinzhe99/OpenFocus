@@ -33,6 +33,7 @@ def _menu_window(qapp):
         "save_result_stack": staticmethod(stub),
         "save_as_gif": staticmethod(stub),
         "save_stack_as_multipage_tiff": staticmethod(stub),
+        "save_as_video": staticmethod(stub),
         "save_processed_input_stack": staticmethod(stub),
         "export_html_animation": staticmethod(stub),
     })()

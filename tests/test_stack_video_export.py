@@ -1,0 +1,1170 @@
+"""Comprehensive unit, integration, and GUI tests for Image Stack Video Export."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import threading
+
+import cv2
+import numpy as np
+import pytest
+
+from core import stack_video_export as sve
+from core.stack_video_export import (
+    VideoExportCancelled,
+    VideoExportOptions,
+    build_playback_indices,
+    compute_duration_seconds,
+    compute_output_dimensions,
+    effective_frame_count,
+    export_stack_video,
+    smart_default_resolution,
+)
+
+
+def _read_video_frames(path: Path) -> tuple[list[np.ndarray], float, int, int]:
+    cap = cv2.VideoCapture(str(path))
+    assert cap.isOpened(), f"VideoCapture failed to open {path}"
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS))
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        frames: list[np.ndarray] = []
+        while True:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            frames.append(frame)
+        return frames, fps, width, height
+    finally:
+        cap.release()
+
+
+def _solid_stack(
+    count: int,
+    h: int = 64,
+    w: int = 96,
+    dtype=np.uint8,
+) -> list[np.ndarray]:
+    """Build frames with distinct blue-channel steps for deterministic order checks."""
+    frames = []
+    for idx in range(count):
+        b = int(30 + idx * (200 / max(1, count - 1))) if count > 1 else 120
+        g = int(220 - idx * (160 / max(1, count - 1))) if count > 1 else 120
+        r = 90
+        if dtype == np.uint16:
+            color = (b * 257, g * 257, r * 257)
+            arr = np.full((h, w, 3), color, dtype=np.uint16)
+        elif dtype == np.float32:
+            color = (b / 255.0, g / 255.0, r / 255.0)
+            arr = np.full((h, w, 3), color, dtype=np.float32)
+        else:
+            arr = np.full((h, w, 3), (b, g, r), dtype=np.uint8)
+        frames.append(arr)
+    return frames
+
+
+# ---------------------------------------------------------------------------
+# Pure geometry & sequence helpers
+# ---------------------------------------------------------------------------
+
+def test_dimension_and_playback_helpers():
+    assert smart_default_resolution(4000, 3000) == "1080p"
+    assert smart_default_resolution(1920, 1080) == "original"
+    assert smart_default_resolution(1280, 720) == "original"
+
+    assert compute_output_dimensions(1920, 1080, "original") == (1920, 1080, False)
+    assert compute_output_dimensions(101, 73, "original") == (102, 74, True)
+    assert compute_output_dimensions(4000, 3000, "1080p") == (1920, 1440, False)
+    assert compute_output_dimensions(4000, 3000, "720p") == (1280, 960, False)
+    assert compute_output_dimensions(6000, 4000, "4k") == (3840, 2560, False)
+    # Portrait 4K -> 1080p keeps long edge <= 1920 and even
+    ow, oh, _ = compute_output_dimensions(3000, 4000, "1080p")
+    assert (ow, oh) == (1440, 1920)
+    assert ow % 2 == 0 and oh % 2 == 0
+
+    assert build_playback_indices(4, "forward") == [0, 1, 2, 3]
+    assert build_playback_indices(4, "reverse") == [3, 2, 1, 0]
+    assert build_playback_indices(4, "ping_pong") == [0, 1, 2, 3, 2, 1]
+    assert build_playback_indices(2, "ping_pong") == [0, 1]
+    assert build_playback_indices(1, "ping_pong") == [0]
+    assert effective_frame_count(5, "ping_pong") == 8
+    assert pytest.approx(compute_duration_seconds(5, 16.0, "ping_pong")) == 0.5
+
+
+# ---------------------------------------------------------------------------
+# All 5 container formats & custom FPS readback
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("container", ["mp4", "mov", "mkv", "avi", "webm"])
+@pytest.mark.parametrize("quality", ["balanced"])
+def test_export_all_containers_ffmpeg_readback(tmp_path, container, quality):
+    if sve.find_ffmpeg_exe() is None:
+        pytest.skip("FFmpeg executable not available")
+    frames = _solid_stack(5, h=64, w=96)
+    out = tmp_path / f"stack.{container}"
+    opts = VideoExportOptions(fps=15.0, container=container, quality=quality)
+    res = export_stack_video(frames, str(out), opts)
+
+    assert res.backend == "ffmpeg"
+    assert res.width == 96 and res.height == 64
+    assert res.frame_count == 5
+    assert out.is_file() and out.stat().st_size > 0
+
+    read_frames, fps, w, h = _read_video_frames(out)
+    assert (w, h) == (96, 64)
+    assert len(read_frames) == 5
+    assert abs(fps - 15.0) < 0.5
+
+
+@pytest.mark.parametrize("quality", ["high", "balanced", "compact"])
+def test_export_quality_presets_mp4(tmp_path, quality):
+    frames = _solid_stack(4, h=64, w=96)
+    out = tmp_path / f"q_{quality}.mp4"
+    res = export_stack_video(frames, str(out), VideoExportOptions(fps=15.0, container="mp4", quality=quality))
+    assert res.frame_count == 4
+    assert out.stat().st_size > 0
+
+
+@pytest.mark.parametrize("target_fps", [2.5, 15.0, 24.0, 60.0])
+def test_export_custom_fps_readback(tmp_path, target_fps):
+    frames = _solid_stack(5, h=64, w=96)
+    out = tmp_path / f"fps_{target_fps}.mp4"
+    res = export_stack_video(frames, str(out), VideoExportOptions(fps=target_fps, container="mp4"))
+    assert pytest.approx(res.fps) == target_fps
+    read_frames, fps, w, h = _read_video_frames(out)
+    assert len(read_frames) == 5
+    assert (w, h) == (96, 64)
+    assert abs(fps - target_fps) < 0.25
+
+
+# ---------------------------------------------------------------------------
+# Playback modes: Forward, Reverse, Ping-Pong (RAM-cached & streaming fallback)
+# ---------------------------------------------------------------------------
+
+def test_playback_modes_order_and_ping_pong_cache_vs_streaming(tmp_path):
+    # Distinct blue channel values: 30, 96, 163, 230
+    frames = _solid_stack(4, h=64, w=96)
+
+    # 1. Forward
+    fwd_path = tmp_path / "fwd.avi"
+    export_stack_video(frames, str(fwd_path), VideoExportOptions(fps=10.0, container="avi", playback_mode="forward"))
+    fwd_read, _, _, _ = _read_video_frames(fwd_path)
+    fwd_blues = [float(f[:, :, 0].mean()) for f in fwd_read]
+    assert len(fwd_blues) == 4
+    assert fwd_blues[0] < fwd_blues[1] < fwd_blues[2] < fwd_blues[3]
+
+    # 2. Reverse
+    rev_path = tmp_path / "rev.avi"
+    export_stack_video(frames, str(rev_path), VideoExportOptions(fps=10.0, container="avi", playback_mode="reverse"))
+    rev_read, _, _, _ = _read_video_frames(rev_path)
+    rev_blues = [float(f[:, :, 0].mean()) for f in rev_read]
+    assert len(rev_blues) == 4
+    assert rev_blues[0] > rev_blues[1] > rev_blues[2] > rev_blues[3]
+
+    # 3. Ping-Pong with RAM cache (0, 1, 2, 3, 2, 1) -> 6 frames
+    pp_cached_path = tmp_path / "pp_cached.avi"
+    res_cached = export_stack_video(
+        frames,
+        str(pp_cached_path),
+        VideoExportOptions(fps=10.0, container="avi", playback_mode="ping_pong"),
+    )
+    assert res_cached.used_ping_pong_cache is True
+    assert res_cached.frame_count == 6
+    pp_read, _, _, _ = _read_video_frames(pp_cached_path)
+    pp_blues = [float(f[:, :, 0].mean()) for f in pp_read]
+    assert len(pp_blues) == 6
+    assert pp_blues[0] < pp_blues[1] < pp_blues[2] < pp_blues[3]
+    assert abs(pp_blues[4] - pp_blues[2]) < 8.0
+    assert abs(pp_blues[5] - pp_blues[1]) < 8.0
+
+    # 4. Ping-Pong streaming fallback (ping_pong_cache_cap=0) -> identical order, cache disabled
+    pp_stream_path = tmp_path / "pp_stream.avi"
+    res_stream = export_stack_video(
+        frames,
+        str(pp_stream_path),
+        VideoExportOptions(fps=10.0, container="avi", playback_mode="ping_pong"),
+        ping_pong_cache_cap=0,
+    )
+    assert res_stream.used_ping_pong_cache is False
+    assert res_stream.frame_count == 6
+    pp_stream_read, _, _, _ = _read_video_frames(pp_stream_path)
+    stream_blues = [float(f[:, :, 0].mean()) for f in pp_stream_read]
+    assert len(stream_blues) == 6
+    for a, b in zip(pp_blues, stream_blues):
+        assert abs(a - b) < 2.0
+
+
+def test_ping_pong_cache_decodes_each_source_once(tmp_path, monkeypatch):
+    frames = _solid_stack(5, h=64, w=96)
+    calls: list[int] = []
+    orig_prepare = sve._prepare_video_frame
+
+    def spy_prepare(frame, source_index, **kwargs):
+        calls.append(source_index)
+        return orig_prepare(frame, source_index, **kwargs)
+
+    monkeypatch.setattr(sve, "_prepare_video_frame", spy_prepare)
+    out = tmp_path / "pp_once.mp4"
+    res = export_stack_video(
+        frames,
+        str(out),
+        VideoExportOptions(fps=15.0, container="mp4", playback_mode="ping_pong"),
+        max_workers=1,
+    )
+    assert res.used_ping_pong_cache is True
+    assert res.frame_count == 8
+    assert calls == [0, 1, 2, 3, 4]
+
+
+# ---------------------------------------------------------------------------
+# Resolution presets, odd dimensions, heterogeneous input stack
+# ---------------------------------------------------------------------------
+
+def test_resolution_presets_and_odd_dimension_padding(tmp_path):
+    # Odd original dimensions: 101x73 -> padded cleanly to 102x74
+    odd_frames = [np.full((73, 101, 3), (50, 120, 200), dtype=np.uint8) for _ in range(3)]
+    odd_out = tmp_path / "odd.mp4"
+    res_odd = export_stack_video(odd_frames, str(odd_out), VideoExportOptions(resolution="original"))
+    assert (res_odd.width, res_odd.height) == (102, 74)
+    read_odd, _, w, h = _read_video_frames(odd_out)
+    assert (w, h) == (102, 74) and len(read_odd) == 3
+
+    # Downscale 2400x1600 -> 720p (1280x854 even-aligned)
+    big_frames = [np.full((1600, 2400, 3), (40, 100, 180), dtype=np.uint8) for _ in range(2)]
+    down_out = tmp_path / "down_720p.mp4"
+    res_down = export_stack_video(big_frames, str(down_out), VideoExportOptions(resolution="720p"))
+    assert res_down.width == 1280 and res_down.height % 2 == 0 and res_down.height <= 1280
+    read_down, _, dw, dh = _read_video_frames(down_out)
+    assert (dw, dh) == (res_down.width, res_down.height) and len(read_down) == 2
+
+
+def test_heterogeneous_input_stack_letterboxes_cleanly(tmp_path):
+    # Frame 0 locks canvas at 160x120; frame 1 is wide 240x60; frame 2 is tall 60x240
+    f0 = np.full((120, 160, 3), (200, 200, 200), dtype=np.uint8)
+    f1 = np.full((60, 240, 3), (240, 240, 240), dtype=np.uint8)
+    f2 = np.full((240, 60, 3), (240, 240, 240), dtype=np.uint8)
+    out = tmp_path / "hetero.avi"
+    res = export_stack_video([f0, f1, f2], str(out), VideoExportOptions(container="avi", resolution="original"))
+    assert (res.width, res.height) == (160, 120)
+    assert res.frame_count == 3
+
+    read_frames, _, w, h = _read_video_frames(out)
+    assert (w, h) == (160, 120) and len(read_frames) == 3
+    # Wide frame 1: top & bottom letterbox bars are black, center strip is bright
+    assert float(read_frames[1][2, 80].mean()) < 15.0
+    assert float(read_frames[1][60, 80].mean()) > 200.0
+    # Tall frame 2: left & right pillarbox bars are black, center column is bright
+    assert float(read_frames[2][60, 2].mean()) < 15.0
+    assert float(read_frames[2][60, 80].mean()) > 200.0
+
+
+# ---------------------------------------------------------------------------
+# Bit depths, grayscale, LinearRaw, RAW proxy, zero SOURCE_CACHE growth
+# ---------------------------------------------------------------------------
+
+def test_bit_depths_grayscale_and_linear_dng(tmp_path, monkeypatch):
+    # uint16
+    out16 = tmp_path / "u16.mp4"
+    res16 = export_stack_video(_solid_stack(3, dtype=np.uint16), str(out16))
+    assert res16.frame_count == 3 and out16.stat().st_size > 0
+
+    # float32
+    outf = tmp_path / "f32.mp4"
+    resf = export_stack_video(_solid_stack(3, dtype=np.float32), str(outf))
+    assert resf.frame_count == 3 and outf.stat().st_size > 0
+
+    # 2D grayscale & 3D single-channel
+    gray_frames = [np.full((64, 96), 80 + i * 40, dtype=np.uint8) for i in range(3)]
+    outg = tmp_path / "gray.mp4"
+    resg = export_stack_video(gray_frames, str(outg))
+    assert resg.frame_count == 3 and outg.stat().st_size > 0
+
+    ch1_frames = [np.full((64, 96, 1), 100, dtype=np.uint8) for _ in range(2)]
+    outc1 = tmp_path / "ch1.mp4"
+    resc1 = export_stack_video(ch1_frames, str(outc1))
+    assert resc1.frame_count == 2
+
+    # linear_dng_metadata calls develop_linear
+    from utils import linear_dng
+
+    developed_calls = []
+
+    def fake_develop(arr, meta):
+        developed_calls.append(meta)
+        return np.full_like(arr, 32000, dtype=np.uint16)
+
+    monkeypatch.setattr(linear_dng, "develop_linear", fake_develop)
+    out_lin = tmp_path / "linear.mp4"
+    res_lin = export_stack_video(
+        _solid_stack(3, dtype=np.uint16),
+        str(out_lin),
+        linear_dng_metadata={"sentinel": True},
+    )
+    assert res_lin.frame_count == 3
+    assert len(developed_calls) == 3
+
+
+def test_raw_proxy_fast_path_and_zero_source_cache_growth(tmp_path, monkeypatch):
+    from core import raw_proxy
+    from core.source_frames import SOURCE_CACHE, SourceFrame, _fingerprint
+
+    # Create a real PNG on disk wrapped as a SourceFrame to test zero SOURCE_CACHE growth
+    img_paths = []
+    for i in range(4):
+        p = tmp_path / f"img_{i}.png"
+        arr = np.full((120, 160, 3), (40 + i * 50, 120, 180), dtype=np.uint8)
+        ok, buf = cv2.imencode(".png", arr)
+        assert ok
+        p.write_bytes(buf.tobytes())
+        img_paths.append(p)
+
+    SOURCE_CACHE.clear()
+    src_frames = [
+        SourceFrame(
+            path=str(p),
+            page=0,
+            fingerprint=_fingerprint(str(p)),
+            shape=(120, 160, 3),
+            dtype=np.dtype(np.uint8),
+            preview=None,
+        )
+        for p in img_paths
+    ]
+    out_png = tmp_path / "source_frames.mp4"
+    res = export_stack_video(src_frames, str(out_png), VideoExportOptions(resolution="original"))
+    assert res.frame_count == 4
+    assert SOURCE_CACHE.bytes == 0, "Streaming video export must not bloat SOURCE_CACHE"
+
+    # Test RAW proxy fast path activation when downscaled <= 1/2 sensor size
+    raw_file = tmp_path / "sample.dng"
+    raw_file.write_bytes(b"fake-raw")
+    raw_frame = SourceFrame(
+        path=str(raw_file),
+        page=0,
+        fingerprint=_fingerprint(str(raw_file)),
+        shape=(3000, 4000, 3),
+        dtype=np.dtype(np.uint16),
+        preview=None,
+    )
+    proxy_calls: list[tuple[int, object]] = []
+
+    monkeypatch.setattr(raw_proxy, "unwrap_raw_proxy_source", lambda f: f if f is raw_frame else None)
+
+    def fake_proxy(frame, target_width, *, dtype=None, should_cancel=None):
+        proxy_calls.append((target_width, dtype))
+        return np.full((960, 1280, 3), (100, 150, 200), dtype=np.uint8)
+
+    monkeypatch.setattr(raw_proxy, "decode_raw_rgb_proxy", fake_proxy)
+    out_raw = tmp_path / "raw_proxy.mp4"
+    res_raw = export_stack_video([raw_frame], str(out_raw), VideoExportOptions(resolution="720p"))
+    assert res_raw.raw_proxy_frames == 1
+    assert proxy_calls == [(1280, np.uint8)]
+
+
+# ---------------------------------------------------------------------------
+# Annotations (labels, scalebar, watermark) and RGBA rejection
+# ---------------------------------------------------------------------------
+
+def test_labels_scalebar_watermark_and_rgba_rejection(tmp_path):
+    frames = _solid_stack(3, h=240, w=320)
+    label_calls: list[tuple[str, int]] = []
+
+    class DummyLabels:
+        def applicable_labels(self, target, index):
+            return [True]
+
+        def prepare_bgr_image(self, target, image, index):
+            label_calls.append((target, index))
+            out = image.copy()
+            out[0:12, 0:12] = (255, 255, 255)
+            return out
+
+    scale_cfg = {
+        "px_um": 1.0,
+        "position": "bottom-right",
+        "color": "white",
+        "font_size": 14,
+        "font_bold": False,
+        "text_align": "auto",
+    }
+    watermark_cfg = {
+        "text": "OpenFocus",
+        "size_percent": 8.0,
+        "opacity": 0.4,
+        "color": "white",
+        "angle": -25.0,
+        "density": "sparse",
+    }
+    out = tmp_path / "annotated.avi"
+    res = export_stack_video(
+        frames,
+        str(out),
+        VideoExportOptions(container="avi"),
+        target_type="input",
+        label_manager=DummyLabels(),
+        scale_cfg=scale_cfg,
+        watermark_cfg=watermark_cfg,
+    )
+    assert res.frame_count == 3
+    assert sorted(label_calls) == [("input", 0), ("input", 1), ("input", 2)]
+    read_frames, _, _, _ = _read_video_frames(out)
+    # Top-left 12x12 corner painted white by DummyLabels survived into encoded output
+    assert float(read_frames[0][2:10, 2:10].mean()) > 200.0
+
+    # Transparent RGBA rejected without replacing existing destination
+    rgba_frames = [np.full((64, 96, 4), (10, 20, 30, 128), dtype=np.uint8)]
+    existing = tmp_path / "keep_me.mp4"
+    existing.write_bytes(b"ORIGINAL_CONTENT")
+    with pytest.raises(ValueError):
+        export_stack_video(rgba_frames, str(existing))
+    assert existing.read_bytes() == b"ORIGINAL_CONTENT"
+
+
+# ---------------------------------------------------------------------------
+# Dual-backend: OpenCV fallback & VP9 -> VP8 fallback
+# ---------------------------------------------------------------------------
+
+def test_opencv_fallback_and_unavailable_format_error(tmp_path, monkeypatch):
+    frames = _solid_stack(4, h=64, w=96)
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: None)
+
+    out_avi = tmp_path / "fallback.avi"
+    res_avi = export_stack_video(frames, str(out_avi), VideoExportOptions(fps=12.0, container="avi"))
+    assert res_avi.backend == "opencv"
+    assert res_avi.frame_count == 4
+    read_frames, fps, w, h = _read_video_frames(out_avi)
+    assert (w, h) == (96, 64) and len(read_frames) == 4 and abs(fps - 12.0) < 0.5
+
+    # Simulate cv2.VideoWriter failing to open any fourcc -> clear localized RuntimeError
+    class ClosedWriter:
+        def isOpened(self):
+            return False
+
+        def release(self):
+            return None
+
+    monkeypatch.setattr(cv2, "VideoWriter", lambda *a, **k: ClosedWriter())
+    with pytest.raises(RuntimeError):
+        export_stack_video(frames, str(tmp_path / "nope.webm"), VideoExportOptions(container="webm"))
+
+
+def test_webm_falls_back_to_libvpx_when_vp9_missing(tmp_path, monkeypatch):
+    if sve.find_ffmpeg_exe() is None:
+        pytest.skip("FFmpeg executable not available")
+    frames = _solid_stack(3, h=64, w=96)
+    orig_probe = sve._ffmpeg_has_encoder
+
+    def fake_probe(exe, enc):
+        if enc == "libvpx-vp9":
+            return False
+        return orig_probe(exe, enc)
+
+    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", fake_probe)
+    out = tmp_path / "vp8_fallback.webm"
+    res = export_stack_video(frames, str(out), VideoExportOptions(fps=10.0, container="webm"))
+    assert res.backend == "ffmpeg"
+    assert res.codec == "libvpx"
+    assert out.is_file() and out.stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# Mid-export cancellation, atomic safety, tight ProcessBudget & low disk
+# ---------------------------------------------------------------------------
+
+def test_mid_export_cancellation_cleans_temp_and_preserves_existing(tmp_path):
+    frames = _solid_stack(10, h=64, w=96)
+    dest = tmp_path / "existing.mp4"
+    dest.write_bytes(b"KEEP_EXISTING_VIDEO")
+
+    cancel_flag = threading.Event()
+    progress_seen: list[tuple[int, int]] = []
+
+    def on_progress(done, total):
+        progress_seen.append((done, total))
+        if done >= 2:
+            cancel_flag.set()
+
+    with pytest.raises(VideoExportCancelled):
+        export_stack_video(
+            frames,
+            str(dest),
+            VideoExportOptions(container="mp4"),
+            progress_callback=on_progress,
+            should_cancel=cancel_flag.is_set,
+            max_workers=1,
+        )
+
+    assert dest.read_bytes() == b"KEEP_EXISTING_VIDEO"
+    leftovers = [p for p in tmp_path.iterdir() if p.name.startswith(".openfocus-video-")]
+    assert leftovers == []
+
+
+def test_tight_process_budget_and_low_disk_refusal_before_decode(tmp_path, monkeypatch):
+    from core import frame_storage, resource_policy
+
+    decoded = []
+
+    class TrackingFrame:
+        shape = (1080, 1920, 3)
+        dtype = np.dtype(np.uint8)
+
+        def __array__(self, dtype=None):
+            decoded.append(True)
+            return np.zeros(self.shape, dtype=self.dtype)
+
+    # 1. Tight ProcessBudget refuses before decoding
+    tight_budget = resource_policy.ProcessBudget(
+        comfortable_ram=1024 * 1024,
+        maximum_ram=1024 * 1024,
+        frame_ram=1024 * 1024,
+    )
+    with resource_policy.process_budget(tight_budget):
+        with pytest.raises(resource_policy.ResourceLimitError):
+            export_stack_video([TrackingFrame()], str(tmp_path / "tight.mp4"))
+    assert decoded == []
+
+    # 2. Low destination disk space refuses before decoding
+    def low_disk(size, directory=None):
+        raise frame_storage.ScratchSpaceError(directory or str(tmp_path), size, 128)
+
+    monkeypatch.setattr(frame_storage, "require_disk_space", low_disk)
+    dest = tmp_path / "low_disk.mp4"
+    dest.write_bytes(b"INTACT")
+    with pytest.raises(frame_storage.ScratchSpaceError):
+        export_stack_video([TrackingFrame()], str(dest))
+    assert decoded == []
+    assert dest.read_bytes() == b"INTACT"
+
+
+# ---------------------------------------------------------------------------
+# GUI tests: StackVideoExportDialog, VideoSaverWorker, ExportManager, Menus
+# ---------------------------------------------------------------------------
+
+def test_stack_video_export_dialog_gui_presets_summary_persistence_and_themes(qapp, tmp_path):
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+    from ui import styles as ui_styles
+
+    ini_path = str(tmp_path / "video_prefs.ini")
+    settings = QSettings(ini_path, QSettings.Format.IniFormat)
+    settings.clear()
+
+    # Large 4K odd source -> smart default 1080p
+    dlg = StackVideoExportDialog(
+        target_type="registered",
+        frame_count=24,
+        source_size=(4001, 3001),
+        settings=settings,
+    )
+    try:
+        assert dlg.options().resolution == "1080p"
+        assert dlg.options().container == "mp4"
+        assert dlg.options().quality == "balanced"
+        assert dlg.options().playback_mode == "forward"
+        assert pytest.approx(dlg.options().fps) == 15.0
+        assert dlg.fps_preset_buttons[15].isChecked() is True
+        assert dlg.effective_frames() == 24
+        assert "1920" in dlg.output_summary_label.text()
+
+        # Click 24 FPS preset button
+        dlg.fps_preset_buttons[24].click()
+        assert pytest.approx(dlg.options().fps) == 24.0
+        assert dlg.fps_preset_buttons[24].isChecked() is True
+        assert dlg.fps_preset_buttons[15].isChecked() is False
+
+        # Custom fractional FPS unchecks presets and updates live duration
+        dlg.fps_spin.setValue(12.5)
+        assert not any(btn.isChecked() for btn in dlg.fps_preset_buttons.values())
+
+        # Switch to Original on odd dimensions -> even-aligned note appears
+        idx_orig = dlg.resolution_combo.findData("original")
+        dlg.resolution_combo.setCurrentIndex(idx_orig)
+        assert dlg.output_dimensions() == (4002, 3002, True)
+        assert "4002" in dlg.output_summary_label.text()
+
+        # Switch to Ping-Pong -> effective frames = 2*24 - 2 = 46
+        idx_pp = dlg.playback_combo.findData("ping_pong")
+        dlg.playback_combo.setCurrentIndex(idx_pp)
+        assert dlg.effective_frames() == 46
+        assert "46" in dlg.output_summary_label.text()
+
+        # Switch format to WebM and quality to High and accept -> persists to QSettings
+        dlg.format_combo.setCurrentIndex(dlg.format_combo.findData("webm"))
+        dlg.quality_combo.setCurrentIndex(dlg.quality_combo.findData("high"))
+        dlg.accept()
+
+        # Apply Light, Dark, Neutral Gray stylesheets without error
+        for theme in ("light", "dark", "gray"):
+            dlg.setStyleSheet(ui_styles.build_stylesheet(theme))
+            qapp.processEvents()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+    # Reopen with same QSettings -> remembers all choices
+    dlg2 = StackVideoExportDialog(
+        target_type="input",
+        frame_count=10,
+        source_size=(1280, 720),
+        settings=settings,
+    )
+    try:
+        opts2 = dlg2.options()
+        assert pytest.approx(opts2.fps) == 12.5
+        assert opts2.container == "webm"
+        assert opts2.quality == "high"
+        assert opts2.resolution == "original"
+        assert opts2.playback_mode == "ping_pong"
+    finally:
+        dlg2.close()
+        dlg2.deleteLater()
+
+    # Fresh QSettings with small stack -> smart default Original
+    fresh_settings = QSettings(str(tmp_path / "fresh.ini"), QSettings.Format.IniFormat)
+    fresh_settings.clear()
+    dlg3 = StackVideoExportDialog(
+        target_type="input",
+        frame_count=8,
+        source_size=(1280, 960),
+        settings=fresh_settings,
+    )
+    try:
+        assert dlg3.options().resolution == "original"
+    finally:
+        dlg3.close()
+        dlg3.deleteLater()
+    qapp.processEvents()
+
+
+def test_video_saver_worker_runs_and_emits_signals(qapp, tmp_path):
+    from PyQt6.QtCore import QEventLoop
+    from core.workers import VideoSaverWorker
+
+    frames = _solid_stack(4, h=64, w=96)
+    out = tmp_path / "worker.mp4"
+    progress_events: list[tuple[int, int]] = []
+    finished_events: list[tuple[bool, str, object]] = []
+
+    worker = VideoSaverWorker(
+        frames,
+        str(out),
+        VideoExportOptions(fps=15.0, container="mp4"),
+        label_manager=None,
+        target_type="registered",
+    )
+    loop = QEventLoop()
+    worker.progress_signal.connect(lambda d, t: progress_events.append((d, t)))
+    worker.finished_signal.connect(lambda ok, msg, res: finished_events.append((ok, msg, res)))
+    worker.finished.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    worker.wait()
+
+    assert len(finished_events) == 1
+    ok, msg, res = finished_events[0]
+    assert ok is True
+    assert Path(msg) == out
+    assert res is not None and res.frame_count == 4
+    assert progress_events and progress_events[-1] == (4, 4)
+
+
+def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QEventLoop
+    from PyQt6.QtWidgets import QMainWindow
+    from controllers import export_manager as em_mod
+    from ui.menus import setup_menus
+
+    class DummyWindow(QMainWindow):
+        def __init__(self):
+            super().__init__()
+            self.ui_objs = {}
+            self.registration_results = []
+            self.raw_images = []
+            self.image_source_paths = []
+            self.linear_dng_metadata = None
+            self.output_name_prefix = ""
+            self.output_filename_template = ""
+            self.label_manager = SimpleNamespace(
+                snapshot=lambda: None,
+                show_add_label_dialog=lambda *a, **k: None,
+                delete_registered_labels=lambda *a, **k: None,
+                delete_input_labels=lambda *a, **k: None,
+                delete_output_labels=lambda *a, **k: None,
+                delete_all_labels=lambda *a, **k: None,
+            )
+            self.output_manager = SimpleNamespace(export_all_results=lambda *a, **k: None)
+            self.source_manager = SimpleNamespace(
+                clear_image_stack=lambda *a, **k: None,
+                reset_current_stack=lambda *a, **k: None,
+                prompt_and_load_frames=lambda *a, **k: None,
+            )
+
+        def current_fusion_method(self):
+            return "openfocus_b"
+
+        def current_alignment_method(self):
+            return "ecc"
+
+    win = DummyWindow()
+    for name in (
+        "open_folder_dialog", "open_video_dialog", "open_project_dialog",
+        "save_project_dialog", "open_template_dialog", "save_template_dialog",
+        "undo", "redo", "rotate_stack", "flip_stack", "resize_all_images",
+        "show_retouch_dialog", "show_standalone_retouch", "show_batch_processing_dialog",
+        "show_compare_dialog", "show_depth_map_dialog", "show_scale_bar_dialog",
+        "show_watermark_dialog", "remove_watermark", "remove_scale_bar",
+        "show_advanced_settings_dialog", "restore_default_settings", "set_use_gpu",
+        "apply_theme", "set_language", "check_for_updates", "install_update_now",
+        "show_quick_start", "show_feedback_dialog", "show_contact_info",
+        "show_account_dialog",
+    ):
+        setattr(win, name, lambda *a, **k: None)
+
+    manager = em_mod.ExportManager(win)
+    win.export_manager = manager
+    setup_menus(win)
+
+    try:
+        # Menu placement: right below Save as Multi-page TIFF in both submenus
+        reg_actions = win.ui_objs["menu_registered_stack"].actions()
+        assert reg_actions.index(win.ui_objs["action_save_video_reg"]) == (
+            reg_actions.index(win.ui_objs["action_save_mtiff_reg"]) + 1
+        )
+        inp_actions = win.ui_objs["menu_input_stack"].actions()
+        assert inp_actions.index(win.ui_objs["action_save_video_input"]) == (
+            inp_actions.index(win.ui_objs["action_save_mtiff_input"]) + 1
+        )
+
+        # Empty-stack warnings for both registered and input
+        warnings: list[tuple[str, str]] = []
+        monkeypatch.setattr(em_mod, "show_warning_box", lambda _w, t, m: warnings.append((t, m)))
+        win.ui_objs["action_save_video_reg"].trigger()
+        win.ui_objs["action_save_video_input"].trigger()
+        assert len(warnings) == 2
+
+        # End-to-end save_as_video("registered") and save_as_video("input")
+        win.registration_results = _solid_stack(4, h=64, w=96)
+        win.raw_images = _solid_stack(3, h=64, w=96)
+
+        saved_boxes: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            em_mod,
+            "_show_saved_box_with_open_folder",
+            lambda _w, title, text, info, path: saved_boxes.append((text, path)),
+        )
+        monkeypatch.setattr(em_mod.scalebar, "export_cfg", lambda *a, **k: None)
+        from utils import watermark as wm_mod
+        monkeypatch.setattr(wm_mod, "export_cfg", lambda *a, **k: None)
+
+        class FakeDialog:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def exec(self):
+                return True
+
+            def options(self):
+                return VideoExportOptions(fps=15.0, container="mp4", playback_mode="forward")
+
+        monkeypatch.setattr(em_mod, "StackVideoExportDialog", FakeDialog, raising=False)
+
+        for target_type, fname in (("registered", "reg_out.mp4"), ("input", "inp_out.mp4")):
+            out_path = tmp_path / fname
+            monkeypatch.setattr(
+                em_mod.FileDialog,
+                "getSaveFileName",
+                staticmethod(lambda *a, _p=str(out_path), **k: (_p, "MP4 Video (*.mp4)")),
+            )
+            loop = QEventLoop()
+            manager.save_as_video(target_type=target_type)
+            assert manager.video_worker is not None
+            manager.video_worker.finished.connect(loop.quit)
+            loop.exec()
+            qapp.processEvents()
+            assert out_path.is_file() and out_path.stat().st_size > 0
+
+        assert len(saved_boxes) == 2
+        assert Path(saved_boxes[0][1]) == tmp_path / "reg_out.mp4"
+        assert Path(saved_boxes[1][1]) == tmp_path / "inp_out.mp4"
+
+        # Overwrite protection against source file
+        src_guard = tmp_path / "source_frame.mp4"
+        src_guard.write_bytes(b"SOURCE")
+        win.image_source_paths = [str(src_guard)]
+        errors: list[str] = []
+        monkeypatch.setattr(em_mod, "show_error_box", lambda _w, _t, _m, info="": errors.append(info))
+        monkeypatch.setattr(
+            em_mod.FileDialog,
+            "getSaveFileName",
+            staticmethod(lambda *a, **k: (str(src_guard), "MP4 Video (*.mp4)")),
+        )
+        manager.save_as_video(target_type="input")
+        assert manager.video_worker is None
+        assert len(errors) == 1
+        assert src_guard.read_bytes() == b"SOURCE"
+    finally:
+        win.close()
+        win.deleteLater()
+        qapp.processEvents()
+
+
+# ---------------------------------------------------------------------------
+# QA Boundary Regressions: Unconfirmed overwrite & FFmpeg write/close cancel
+# ---------------------------------------------------------------------------
+
+def test_save_picker_rejects_unsupported_suffix_without_overwriting_existing(qapp, tmp_path, monkeypatch):
+    """Real Qt picker choosing clip.other under All Files (*) must never overwrite clip.mp4."""
+    import time
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QMainWindow
+    from controllers import export_manager as em
+    from dialogs.stack_video_export import StackVideoExportDialog
+    from utils import file_dialogs, settings_store, watermark
+
+    old_path = tmp_path / "clip.mp4"
+    chosen_path = tmp_path / "clip.other"
+    marker = b"PREVIOUS VIDEO CONTENT"
+    old_path.write_bytes(marker)
+
+    window = QMainWindow()
+    window.raw_images = _solid_stack(3, h=48, w=64)
+    window.image_source_paths = []
+    window.linear_dng_metadata = None
+    window.label_manager = SimpleNamespace(snapshot=lambda: None)
+    manager = em.ExportManager(window)
+
+    monkeypatch.setattr(file_dialogs, "_use_native_file_dialog", lambda: False)
+    monkeypatch.setattr(settings_store, "image_save_default", lambda name: str(tmp_path / name))
+    monkeypatch.setattr(em.scalebar, "export_cfg", lambda *a, **k: None)
+    monkeypatch.setattr(watermark, "export_cfg", lambda *a, **k: None)
+    error_boxes: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        em,
+        "show_error_box",
+        lambda _w, title, text, info="": error_boxes.append((text, info)),
+    )
+    saved: list[str] = []
+    monkeypatch.setattr(
+        em,
+        "_show_saved_box_with_open_folder",
+        lambda *args: saved.append(args[-1]),
+    )
+
+    selected: list[Path] = []
+    driver_errors: list[BaseException] = []
+    timer = QTimer(window, interval=5)
+    deadline = time.monotonic() + 5.0
+
+    def drive_modal():
+        dialog = QApplication.activeModalWidget()
+        try:
+            if time.monotonic() > deadline:
+                raise AssertionError("unexpected modal dialog remained open")
+            if isinstance(dialog, StackVideoExportDialog):
+                dialog.format_combo.setCurrentIndex(dialog.format_combo.findData("mp4"))
+                dialog.accept()
+            elif isinstance(dialog, file_dialogs.FileDialog) and not selected:
+                dialog.selectNameFilter("All Files (*)")
+                dialog.selectFile(str(chosen_path))
+                picked = Path(dialog.selectedFiles()[0])
+                assert picked == chosen_path and not picked.exists()
+                selected.append(picked)
+                dialog.accept()
+        except BaseException as exc:
+            driver_errors.append(exc)
+            if dialog is not None:
+                dialog.reject()
+
+    timer.timeout.connect(drive_modal)
+    try:
+        window.show()
+        timer.start()
+        manager.save_as_video("input")
+        timer.stop()
+        wait_deadline = time.monotonic() + 4.0
+        while manager.video_worker is not None and time.monotonic() < wait_deadline:
+            QTest.qWait(5)
+        assert not driver_errors
+        assert selected == [chosen_path]
+        assert manager.video_worker is None
+        assert not saved
+        assert len(error_boxes) == 1
+        assert ".other" in error_boxes[0][1]
+        assert old_path.read_bytes() == marker
+        assert not chosen_path.exists()
+    finally:
+        timer.stop()
+        for worker in manager.active_workers():
+            worker.cancel()
+            worker.wait(3000)
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_bare_filename_existing_destination_requires_explicit_confirmation(qapp, tmp_path, monkeypatch):
+    """Bare filename without extension must prompt before overwriting existing <stem>.mp4."""
+    from PyQt6.QtWidgets import QMainWindow, QMessageBox
+    from controllers import export_manager as em
+
+    existing = tmp_path / "clip.mp4"
+    existing.write_bytes(b"KEEP_EXISTING")
+
+    window = QMainWindow()
+    window.raw_images = _solid_stack(3, h=48, w=64)
+    window.image_source_paths = []
+    window.linear_dng_metadata = None
+    window.label_manager = SimpleNamespace(snapshot=lambda: None)
+    manager = em.ExportManager(window)
+
+    monkeypatch.setattr(em.scalebar, "export_cfg", lambda *a, **k: None)
+    from utils import watermark as wm_mod
+    monkeypatch.setattr(wm_mod, "export_cfg", lambda *a, **k: None)
+
+    class FakeDialog:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return True
+
+        def options(self):
+            return VideoExportOptions(fps=15.0, container="mp4")
+
+    monkeypatch.setattr(em, "StackVideoExportDialog", FakeDialog, raising=False)
+    monkeypatch.setattr(
+        em.FileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *a, **k: (str(tmp_path / "clip"), "MP4 Video (*.mp4)")),
+    )
+
+    prompted: list[str] = []
+
+    def decline_overwrite(self):
+        prompted.append(self.text())
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "exec", decline_overwrite)
+    try:
+        manager.save_as_video("input")
+        assert len(prompted) == 1
+        assert manager.video_worker is None
+        assert existing.read_bytes() == b"KEEP_EXISTING"
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_cancel_terminates_ffmpeg_during_close_finalization(tmp_path, monkeypatch):
+    """Cancel during FFmpeg close() finalization terminates subprocess promptly (<1.5s)."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    import sys
+    import time
+
+    waiting = tmp_path / "encoder-finalizing"
+    output = tmp_path / "existing.mp4"
+    output.write_bytes(b"PREVIOUS VIDEO CONTENT")
+    cancel = threading.Event()
+    processes = []
+    real_popen = sve.subprocess.Popen
+    sentinel = "test-ffmpeg-finalizer"
+    script = (
+        "from pathlib import Path\n"
+        "import sys, time\n"
+        "sys.stdin.buffer.read()\n"
+        "Path(sys.argv[1]).touch()\n"
+        "time.sleep(6)\n"
+    )
+
+    def slow_finalize(cmd, *args, **kwargs):
+        if not isinstance(cmd, list) or cmd[0] != sentinel:
+            return real_popen(cmd, *args, **kwargs)
+        proc = real_popen([sys.executable, "-B", "-c", script, str(waiting)], *args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
+    monkeypatch.setattr(sve.subprocess, "Popen", slow_finalize)
+    frames = [np.full((16, 16, 3), 120, dtype=np.uint8)]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(export_stack_video, frames, str(output), should_cancel=cancel.is_set)
+        try:
+            deadline = time.monotonic() + 3.0
+            while not waiting.exists():
+                assert time.monotonic() < deadline, "encoder never reached finalization"
+                time.sleep(0.01)
+            assert len(processes) == 1
+            cancel.set()
+            try:
+                with pytest.raises(VideoExportCancelled):
+                    future.result(timeout=1.5)
+            except FutureTimeout:
+                pytest.fail("Cancel hung while waiting for FFmpeg finalization")
+            assert processes[0].poll() is not None
+            assert output.read_bytes() == b"PREVIOUS VIDEO CONTENT"
+            assert not list(tmp_path.glob(".openfocus-video-*"))
+        finally:
+            cancel.set()
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def test_cancel_breaks_blocked_ffmpeg_stdin_write(tmp_path, monkeypatch):
+    """Cancel while FFmpeg stops draining stdin breaks blocked write() promptly (<1.5s)."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    import sys
+    import time
+
+    started = tmp_path / "encoder-stalled"
+    output = tmp_path / "existing_write.mp4"
+    output.write_bytes(b"PREVIOUS VIDEO CONTENT")
+    cancel = threading.Event()
+    processes = []
+    real_popen = sve.subprocess.Popen
+    sentinel = "test-ffmpeg-stalled-stdin"
+    # Never reads stdin so the OS pipe buffer fills up and blocks write().
+    script = (
+        "from pathlib import Path\n"
+        "import sys, time\n"
+        "Path(sys.argv[1]).touch()\n"
+        "time.sleep(8)\n"
+    )
+
+    def stalled_reader(cmd, *args, **kwargs):
+        if not isinstance(cmd, list) or cmd[0] != sentinel:
+            return real_popen(cmd, *args, **kwargs)
+        proc = real_popen([sys.executable, "-B", "-c", script, str(started)], *args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
+    monkeypatch.setattr(sve.subprocess, "Popen", stalled_reader)
+    # 512x512x3 = 768 KiB/frame — far larger than the OS pipe buffer (~4–64 KiB).
+    frames = [np.full((512, 512, 3), 90, dtype=np.uint8) for _ in range(4)]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            export_stack_video,
+            frames,
+            str(output),
+            should_cancel=cancel.is_set,
+            max_workers=1,
+        )
+        try:
+            deadline = time.monotonic() + 3.0
+            while not started.exists():
+                assert time.monotonic() < deadline, "stalled encoder never started"
+                time.sleep(0.01)
+            # Let writer enter blocked stdin.write()
+            time.sleep(0.15)
+            assert len(processes) == 1
+            assert not future.done(), "writer should be blocked on full stdin pipe"
+            cancel.set()
+            try:
+                with pytest.raises(VideoExportCancelled):
+                    future.result(timeout=1.5)
+            except FutureTimeout:
+                pytest.fail("Cancel hung during blocked FFmpeg stdin.write()")
+            assert processes[0].poll() is not None
+            assert output.read_bytes() == b"PREVIOUS VIDEO CONTENT"
+            assert not list(tmp_path.glob(".openfocus-video-*"))
+        finally:
+            cancel.set()
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def test_reduced_jpeg_rejects_source_replaced_during_read(tmp_path, monkeypatch):
+    """Mid-read source replacement in reduced-JPEG fast path must raise OSError and keep output intact."""
+    from core.source_frames import scan_source
+
+    source = tmp_path / "source.jpg"
+    newer = tmp_path / "replacement.jpg"
+    old_pixels = np.full((512, 768, 3), (30, 40, 150), dtype=np.uint8)
+    new_pixels = np.random.default_rng(2).integers(0, 255, old_pixels.shape, dtype=np.uint8)
+    ok1, buf1 = cv2.imencode(".jpg", old_pixels)
+    ok2, buf2 = cv2.imencode(".jpg", new_pixels)
+    assert ok1 and ok2
+    source.write_bytes(buf1.tobytes())
+    newer.write_bytes(buf2.tobytes())
+    assert source.stat().st_size != newer.stat().st_size
+
+    frame = scan_source(str(source), header_only=True, page_index=0)[0]
+    real_fromfile = np.fromfile
+    replaced = []
+
+    def change_source(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and Path(path) == source and not replaced:
+            newer.replace(source)
+            replaced.append(True)
+        return real_fromfile(path, *args, **kwargs)
+
+    monkeypatch.setattr(np, "fromfile", change_source)
+    output = tmp_path / "existing.mp4"
+    marker = b"PREVIOUS VIDEO CONTENT"
+    output.write_bytes(marker)
+
+    with pytest.raises(OSError, match="Source changed"):
+        export_stack_video(
+            [frame],
+            str(output),
+            VideoExportOptions(max_edge=256),
+        )
+    assert output.read_bytes() == marker
+    assert not list(tmp_path.glob(".openfocus-video-*"))
+
+
+def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp_path, monkeypatch):
+    """Dialog shows H.264 + enabled quality with FFmpeg, and OpenCV fallback labels + disabled quality without."""
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    settings = QSettings(str(tmp_path / "backend_prefs.ini"), QSettings.Format.IniFormat)
+    settings.clear()
+
+    # 1. With FFmpeg available
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "/usr/bin/ffmpeg")
+    assert sve.has_ffmpeg_backend() is True
+    dlg_ff = StackVideoExportDialog(
+        target_type="registered",
+        frame_count=10,
+        source_size=(1280, 720),
+        settings=settings,
+    )
+    try:
+        ff_labels = [dlg_ff.format_combo.itemText(i) for i in range(dlg_ff.format_combo.count())]
+        assert any("H.264" in lbl for lbl in ff_labels)
+        assert dlg_ff.quality_combo.isEnabled() is True
+        assert dlg_ff.fallback_notice_label.isHidden() is True
+    finally:
+        dlg_ff.close()
+        dlg_ff.deleteLater()
+
+    # 2. Without FFmpeg (OpenCV fallback)
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: None)
+    assert sve.has_ffmpeg_backend() is False
+    dlg_cv = StackVideoExportDialog(
+        target_type="registered",
+        frame_count=10,
+        source_size=(1280, 720),
+        settings=settings,
+    )
+    try:
+        cv_labels = [dlg_cv.format_combo.itemText(i) for i in range(dlg_cv.format_combo.count())]
+        assert not any("H.264" in lbl for lbl in cv_labels)
+        assert not any("VP9" in lbl for lbl in cv_labels)
+        assert all("OpenCV" in lbl for lbl in cv_labels)
+        assert dlg_cv.quality_combo.isEnabled() is False
+        assert dlg_cv.fallback_notice_label.isHidden() is False
+        assert "OpenCV" in dlg_cv.fallback_notice_label.text()
+    finally:
+        dlg_cv.close()
+        dlg_cv.deleteLater()
+    qapp.processEvents()

@@ -32,6 +32,7 @@ _LAZY_EXPORTS = {
     'RawDevelopDialog': 'raw_develop',
     'RenderSubstacksDialog': 'render_substacks',
     'HtmlAnimationDialog': 'html_animation',
+    'StackVideoExportDialog': 'stack_video_export',
 }
 
 
