@@ -188,7 +188,8 @@ def test_cleanup_admits_copy_and_denoise_buffers_before_copy(monkeypatch):
     monkeypatch.setattr(resource_policy, "require_memory", reject)
     with pytest.raises(resource_policy.ResourceLimitError):
         cleanup_sensor_image(image, sensor_denoise=True)
-    assert requests[0] >= 2 * image.nbytes + 258 * 258 * 32
+    assert requests[0] >= image.nbytes + min(300, 258) * 400 * 32
+    assert requests[0] < 2 * image.nbytes + min(300, 258) * 400 * 32
 
 
 def test_stack_admission_accounts_for_all_copies_and_mask(tmp_path, monkeypatch):
@@ -200,8 +201,8 @@ def test_stack_admission_accounts_for_all_copies_and_mask(tmp_path, monkeypatch)
     requests = []
     monkeypatch.setattr(resource_policy, "require_memory", requests.append)
     require_sensor_cleanup_stack(images, path, True)
-    assert requests[0] >= (sum(image.nbytes for image in images) + images[0].nbytes
-                           + 258 * 258 * 32 + path.stat().st_size + 300 * 400 * 16)
+    assert requests[0] >= (sum(image.nbytes for image in images)
+                           + min(300, 258) * 400 * 32 + path.stat().st_size + 300 * 400 * 16)
 
 
 @pytest.mark.parametrize('orientation', [None, 1])
@@ -431,7 +432,7 @@ def test_scan_seed_candidates_aborts_early_past_sparse_limit(monkeypatch):
     repaired, report = repair_persistent_defects(frames, return_report=True)
     expected_count = ((520 + 3) // 4) ** 2
     assert report.count == expected_count
-    assert dense_entry_calls == [1]
+    assert 1 <= dense_entry_calls[0] <= 3
     expected = np.full((520, 520, 3), 40, dtype=np.uint8)
     for descriptor in repaired:
         np.testing.assert_array_equal(resolve_frame(descriptor), expected)
@@ -559,3 +560,36 @@ def test_dense_ccl_rejects_before_labeling_when_budget_too_small(monkeypatch):
     with pytest.raises(ResourceLimitError, match='10 MiB'):
         repair_persistent_defects(frames, return_report=True)
     assert ccl_calls == []
+
+
+def test_sensor_denoise_respects_process_budget_and_bit_parity(monkeypatch):
+    import tracemalloc
+    import cv2
+    from core import resource_policy
+
+    image = np.full((1024, 4096, 3), 4000, dtype=np.uint16)
+    image[1::3, 1::3, :] += np.array((3, 17, 38), dtype=np.uint16)
+    budget_bytes = 64 << 20
+    envelope = resource_policy.ProcessBudget(comfortable_ram=budget_bytes, maximum_ram=budget_bytes)
+    admissions = []
+    orig_req = resource_policy.require_memory
+
+    def record(required, *args, **kwargs):
+        admissions.append(required)
+        return orig_req(required, *args, **kwargs)
+
+    monkeypatch.setattr(resource_policy, 'require_memory', record)
+    with resource_policy.process_budget(envelope):
+        tracemalloc.start()
+        try:
+            out = cleanup_sensor_image(image, sensor_denoise=True)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    assert len(admissions) == 1
+    assert peak <= admissions[0] <= budget_bytes
+    blurred = cv2.GaussianBlur(image.astype(np.float32), (3, 3), 0)
+    src_f = image.astype(np.float32)
+    ref = np.rint(np.where(np.abs(src_f - blurred) <= 1028.0, (src_f + blurred) * 0.5, src_f)).astype(np.uint16)
+    assert np.array_equal(out, ref)

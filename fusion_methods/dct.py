@@ -272,9 +272,22 @@ def dct_focus_stack_fusion(
             return var_map
 
         if image.dtype == np.uint16:
-            image = image.astype(np.float32) * (255.0 / 65535.0)
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        del image
+            if image.ndim == 3 and image.shape[2] >= 3:
+                code = cv2.COLOR_BGRA2GRAY if image.shape[2] == 4 else cv2.COLOR_BGR2GRAY
+                gray_u16 = cv2.cvtColor(image, code)
+                del image
+                gray = gray_u16.astype(np.float32) * np.float32(255.0 / 65535.0)
+                del gray_u16
+            else:
+                gray = image.astype(np.float32) * np.float32(255.0 / 65535.0)
+                del image
+        else:
+            if image.ndim == 3 and image.shape[2] >= 3:
+                code = cv2.COLOR_BGRA2GRAY if image.shape[2] == 4 else cv2.COLOR_BGR2GRAY
+                gray = cv2.cvtColor(image, code)
+            else:
+                gray = image
+            del image
 
         if kernels is not None:
             var_map = np.empty((map_h, map_w), dtype=np.float32)

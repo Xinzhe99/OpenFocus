@@ -445,13 +445,16 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
         raw = _resolve_raw(index)
         return _extract_channel_from_raw(raw, ch)
 
-    # Dominant channel selection from frame 0 without retaining a full float32 BGR copy on uint8.
+    # Dominant channel selection from frame 0 without retaining a full float32 BGR copy.
     first_raw = _resolve_raw(0)
     if first_raw.ndim == 2:
         channel_idx = 0
-    elif first_raw.ndim == 3 and first_raw.shape[2] >= 3 and first_raw.dtype == np.uint8:
+    elif first_raw.ndim == 3 and first_raw.shape[2] >= 3 and first_raw.dtype in (np.uint8, np.uint16):
         sums = [int(first_raw[:, :, c].sum(dtype=np.uint64)) for c in range(3)]
         channel_idx = int(np.argmax(sums))
+    elif first_raw.ndim == 3 and first_raw.shape[2] >= 3 and np.issubdtype(first_raw.dtype, np.floating):
+        sums_f = [float(first_raw[:, :, c].sum(dtype=np.float64)) for c in range(3)]
+        channel_idx = int(np.argmax(sums_f))
     else:
         first_bgr = _ensure_color_image(first_raw)
         first_norm = normalized_pixels(first_bgr)

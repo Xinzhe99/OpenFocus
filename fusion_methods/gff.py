@@ -253,7 +253,9 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
             if kernels is not None and img_resize is None:
                 if _valid_raw_channels(raw) and raw.dtype in (np.uint8, np.uint16, np.float32, np.float64):
                     _check_shape(raw.shape)
-                    contig = np.ascontiguousarray(raw)
+                    contig = (raw if type(raw) is np.ndarray
+                              else raw.view(np.ndarray) if isinstance(raw, np.ndarray)
+                              else np.ascontiguousarray(raw))
                     del raw
                     img_sum = np.empty((rows, cols), dtype=np.float32)
                     if contig.dtype == np.uint8:
@@ -400,10 +402,13 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
             def contributes(k):
                 if wins[k]:
                     return True
+                src = stack_ori[k]
+                if np.dtype(src.dtype) in (np.uint8, np.uint16):
+                    return False
                 from core.source_frames import resolve_frame, without_source_cache_growth
 
                 with without_source_cache_growth():
-                    frame = resolve_frame(stack_ori[k], should_cancel=should_cancel)
+                    frame = resolve_frame(src, should_cancel=should_cancel)
                 if frame.dtype in (np.uint8, np.uint16):
                     return False
                 if frame.dtype.kind == 'f':
@@ -417,7 +422,9 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                         and _valid_raw_channels(raw)
                         and raw.dtype in (np.uint8, np.uint16, np.float32, np.float64)):
                     _check_shape(raw.shape)
-                    contig = np.ascontiguousarray(raw)
+                    contig = (raw if type(raw) is np.ndarray
+                              else raw.view(np.ndarray) if isinstance(raw, np.ndarray)
+                              else np.ascontiguousarray(raw))
                     out_bgr = np.empty((rh, rw, 3), dtype=np.float32)
                     if contig.dtype == np.uint8:
                         _dispatch_strips(

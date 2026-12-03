@@ -706,11 +706,47 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     large_stack = not within_retention_limit(images)
 
     def get_features_task(img):
+        from core.raw_proxy import decode_raw_rgb_proxy
         from core.source_frames import resolve_frame, without_source_cache_growth
         from core.openfocus_alignment import _can_use_file_digest
         source = img
         use_file_digest = _can_use_file_digest(source)
         identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
+        proxy_gray = None
+        if roi is None or roi[2] > downscale_width:
+            proxy_target_w = (downscale_width if roi is None
+                              else max(1, int(round(w_orig * downscale_width / float(roi[2])))))
+            if w_orig > proxy_target_w:
+                proxy_rgb = decode_raw_rgb_proxy(
+                    source, proxy_target_w, dtype=np.uint8, should_cancel=should_cancel,
+                )
+                if proxy_rgb is not None:
+                    proxy_gray = _registration_gray(proxy_rgb)
+                    del proxy_rgb
+        if proxy_gray is not None:
+            if identity is None:
+                cache_scope = without_source_cache_growth() if large_stack else nullcontext()
+                with cache_scope, deferred_warp_threads(1):
+                    full_img = resolve_frame(source, should_cancel=should_cancel)
+                identity = _perspective_source(source, full_img, should_cancel)
+                del full_img
+            scale_x = proxy_gray.shape[1] / float(w_orig)
+            scale_y = proxy_gray.shape[0] / float(h_orig)
+            if roi is not None:
+                rx, ry, rw, rh = roi
+                px0 = max(0, min(proxy_gray.shape[1] - 1, int(round(rx * scale_x))))
+                py0 = max(0, min(proxy_gray.shape[0] - 1, int(round(ry * scale_y))))
+                px1 = min(proxy_gray.shape[1], max(px0 + 1, int(round((rx + rw) * scale_x))))
+                py1 = min(proxy_gray.shape[0], max(py0 + 1, int(round((ry + rh) * scale_y))))
+                gray = np.ascontiguousarray(proxy_gray[py0:py1, px0:px1])
+                scale = gray.shape[1] / float(rw)
+            else:
+                gray = proxy_gray
+                scale = scale_x
+            local_detector = cv2.SIFT_create()
+            kps, des = local_detector.detectAndCompute(gray, None)
+            return kps, des, scale, identity
+
         cache_scope = without_source_cache_growth() if large_stack else nullcontext()
         with cache_scope, deferred_warp_threads(1):
             img = resolve_frame(img, should_cancel=should_cancel)
@@ -867,9 +903,29 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             finally:
                 cv2.setNumThreads(serial if previous == 1 else previous)
 
+    from core.raw_proxy import estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
+    has_raw_frames = any(
+        getattr(img, 'raw_sensor_shape', ()) or is_raw_proxy_candidate(img)
+        for img in images
+    )
+    feature_workers = min(4, max_workers) if has_raw_frames else max_workers
+    if feature_workers > 1 and has_raw_frames:
+        from core import resource_policy
+
+        snap = resource_policy.probe_memory()
+        if snap.ram_known:
+            ceiling = resource_policy.ram_ceiling(snap)
+            per_worker = max(
+                (estimate_raw_proxy_decode_bytes(img, downscale_width if roi is None else None, is_luma=False)
+                 for img in images if is_raw_proxy_candidate(img)),
+                default=0,
+            )
+            if per_worker > 0:
+                feature_workers = max(1, min(feature_workers, int(ceiling // per_worker)))
+
     # Matching retains its last accepted reference, including failed frames.
     with _clamped_opencv_threads(), _bounded_registration_map(
-            get_features_task, images, max_workers, should_cancel,
+            get_features_task, images, feature_workers, should_cancel,
             stage='registration.features') as features:
         try:
             last_kps, last_des, last_scale, identity = next(features)
@@ -2244,6 +2300,10 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
     workers = max(1, min(ceiling, len(images) - 1,
                          (ram - gray_bytes) // (solve_bytes + gray_bytes),
                          (ram - gray_bytes - prepare_bytes) // gray_bytes))
+    if not jpeg_inputs and any(
+            getattr(f, 'raw_sensor_shape', ()) or getattr(f, 'linear_metadata', None) is not None
+            for f in images):
+        workers = min(4, workers)
     task_bytes = ram - (workers + 1) * gray_bytes
     log_action('registration_plan', method='ecc', frames=len(images), shape=images[0].shape,
                workers=workers, native_threads=1, ram_budget=ram, vram_budget=0,
@@ -2349,6 +2409,7 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
     # 预处理函数：转灰度 + 降采样 + 高斯模糊 + 归一化
     def preprocess(source):
         from core.openfocus_alignment import _can_use_file_digest, _is_bgr_rev
+        from core.raw_proxy import decode_raw_luma_proxy
         from core.source_frames import resolve_frame, source_area_resizer, without_source_cache_growth
         # Resizing during JPEG decode avoids loading and transferring full-size
         # color pixels. Keep OpenCL area resizing for sources that need it.
@@ -2359,42 +2420,77 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             pixels, identity = _decode_jpeg_ecc(source, jpeg, should_cancel)
             scale = jpeg.scale
         else:
-            # Replace each intermediate so a deferred full-size decode can be
-            # released as soon as resize or color conversion no longer needs it.
-            use_file_digest = _can_use_file_digest(source)
-            identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
-            cache_scope = without_source_cache_growth() if large_stack else nullcontext()
-            with cache_scope, source_area_resizer(area_gpu):
-                pixels = resolve_frame(source, should_cancel=should_cancel)
-            if identity is None:
-                identity = _perspective_source(source, pixels, should_cancel)
-            is_rgb = False
-            if roi is not None:
-                rx, ry, rw, rh = roi
-                pixels = pixels[ry:ry + rh, rx:rx + rw]
-            target_height, _, scale = _ecc_resize_geometry(pixels.shape, downscale_width)
-            if scale < 1.0:
-                resized = None
-                # ExactAreaGpu only beats parallel CPU INTER_AREA on >=16MP 8-bit inputs;
-                # smaller or 16-bit stacks incur OpenCL compile + queue-lock overhead.
-                if (area_gpu is not None and target_height > 0
-                        and target_height / pixels.shape[0] == scale
-                        and pixels.dtype == np.uint8
-                        and pixels.shape[0] * pixels.shape[1] >= 16_000_000):
-                    # An explicit size preserves OpenCV's scale only at this geometry.
-                    resized = area_gpu.resize(pixels, (downscale_width, target_height))
-                if resized is not None:
-                    pixels = resized
+            raw_proxy = None
+            raw_target_w = (downscale_width if roi is None
+                            else max(1, int(round(w_orig * downscale_width / float(roi[2])))))
+            if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
+                raw_proxy = decode_raw_luma_proxy(
+                    source, raw_target_w, dtype=np.uint8, should_cancel=should_cancel,
+                )
+            if raw_proxy is not None:
+                use_file_digest = _can_use_file_digest(source)
+                identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
+                if identity is None:
+                    cache_scope = without_source_cache_growth() if large_stack else nullcontext()
+                    with cache_scope:
+                        full_img = resolve_frame(source, should_cancel=should_cancel)
+                    identity = _perspective_source(source, full_img, should_cancel)
+                    del full_img
+                if roi is not None:
+                    rx, ry, rw, rh = roi
+                    sx = raw_proxy.shape[1] / float(w_orig)
+                    sy = raw_proxy.shape[0] / float(h_orig)
+                    px0 = max(0, min(raw_proxy.shape[1] - 1, int(round(rx * sx))))
+                    py0 = max(0, min(raw_proxy.shape[0] - 1, int(round(ry * sy))))
+                    px1 = min(raw_proxy.shape[1], max(px0 + 1, int(round((rx + rw) * sx))))
+                    py1 = min(raw_proxy.shape[0], max(py0 + 1, int(round((ry + rh) * sy))))
+                    pixels = np.ascontiguousarray(raw_proxy[py0:py1, px0:px1])
+                    target_h_roi, target_w_roi, scale = _ecc_resize_geometry((rh, rw), downscale_width)
+                    if pixels.shape[:2] != (target_h_roi, target_w_roi):
+                        pixels = cv2.resize(pixels, (target_w_roi, target_h_roi), interpolation=cv2.INTER_AREA)
                 else:
-                    is_rgb = _is_bgr_rev(pixels)
-                    if is_rgb:
-                        pixels = pixels[..., ::-1]
-                    if pixels.dtype == np.float16:
-                        pixels = pixels.astype(np.float32)
-                    # Resize color first to preserve exact integer rounding in the ECC inputs.
-                    pixels = cv2.resize(pixels, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-                del resized
-            pixels = _registration_gray(pixels, is_rgb=is_rgb)
+                    target_h, target_w, scale = _ecc_resize_geometry(source.shape, downscale_width)
+                    if raw_proxy.shape[:2] != (target_h, target_w):
+                        pixels = cv2.resize(raw_proxy, (target_w, target_h), interpolation=cv2.INTER_AREA)
+                    else:
+                        pixels = raw_proxy
+            else:
+                # Replace each intermediate so a deferred full-size decode can be
+                # released as soon as resize or color conversion no longer needs it.
+                use_file_digest = _can_use_file_digest(source)
+                identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
+                cache_scope = without_source_cache_growth() if large_stack else nullcontext()
+                with cache_scope, source_area_resizer(area_gpu):
+                    pixels = resolve_frame(source, should_cancel=should_cancel)
+                if identity is None:
+                    identity = _perspective_source(source, pixels, should_cancel)
+                is_rgb = False
+                if roi is not None:
+                    rx, ry, rw, rh = roi
+                    pixels = pixels[ry:ry + rh, rx:rx + rw]
+                target_height, _, scale = _ecc_resize_geometry(pixels.shape, downscale_width)
+                if scale < 1.0:
+                    resized = None
+                    # ExactAreaGpu only beats parallel CPU INTER_AREA on >=16MP 8-bit inputs;
+                    # smaller or 16-bit stacks incur OpenCL compile + queue-lock overhead.
+                    if (area_gpu is not None and target_height > 0
+                            and target_height / pixels.shape[0] == scale
+                            and pixels.dtype == np.uint8
+                            and pixels.shape[0] * pixels.shape[1] >= 16_000_000):
+                        # An explicit size preserves OpenCV's scale only at this geometry.
+                        resized = area_gpu.resize(pixels, (downscale_width, target_height))
+                    if resized is not None:
+                        pixels = resized
+                    else:
+                        is_rgb = _is_bgr_rev(pixels)
+                        if is_rgb:
+                            pixels = pixels[..., ::-1]
+                        if pixels.dtype == np.float16:
+                            pixels = pixels.astype(np.float32)
+                        # Resize color first to preserve exact integer rounding in the ECC inputs.
+                        pixels = cv2.resize(pixels, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                    del resized
+                pixels = _registration_gray(pixels, is_rgb=is_rgb)
         pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
         # findTransformECC 的数值稳定性依赖归一化的浮点输入：uint8 的
         # 大幅值梯度会让优化步长过大，常见于小位移场景直接不收敛
@@ -2553,8 +2649,24 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 if index == 0:
                     scale_of.append(prepared[1])
 
+            from core.raw_proxy import estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
+            ecc_has_raw = any(getattr(img, 'raw_sensor_shape', ()) or is_raw_proxy_candidate(img) for img in images)
+            ecc_workers = min(4, max_workers) if ecc_has_raw else max_workers
+            if ecc_workers > 1 and ecc_has_raw:
+                from core import resource_policy
+
+                snap = resource_policy.probe_memory()
+                if snap.ram_known:
+                    ceiling = resource_policy.ram_ceiling(snap)
+                    per_worker = max(
+                        (estimate_raw_proxy_decode_bytes(img, downscale_width if roi is None else None, is_luma=True)
+                         for img in images if is_raw_proxy_candidate(img)),
+                        default=0,
+                    )
+                    if per_worker > 0:
+                        ecc_workers = max(1, min(ecc_workers, int(ceiling // per_worker)))
             pair_transforms, prepared_identities = _prepare_and_estimate_pairs(
-                images, prepare_frame, estimate_pair, max_workers, should_cancel,
+                images, prepare_frame, estimate_pair, ecc_workers, should_cancel,
                 on_prepared=remember_scale, budget=stage_budget,
                 progress_callback=progress_callback)
             source_identities.extend(prepared_identities)

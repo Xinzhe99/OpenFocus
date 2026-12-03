@@ -248,29 +248,38 @@ def _file_digest(path, should_cancel):
 def _can_use_file_digest(frame, *, allow_mapped_tiff=False):
     from core.source_frames import SourceFrame, is_direct_rgb_tiff
 
-    return (type(frame) is SourceFrame and not frame.transforms and not frame.raw_sensor_shape
-            and frame.linear_metadata is None and frame.scale == 1.0
+    return (type(frame) is SourceFrame and not frame.transforms and frame.scale == 1.0
             and bool(frame.path) and bool(frame.fingerprint)
             and (allow_mapped_tiff or not is_direct_rgb_tiff(frame)))
+
+
+def _build_file_source_fingerprint(frame, should_cancel, *, include_context=True):
+    """Build a file-backed SourceFingerprint without requiring decoded pixels."""
+    path, page, file_stamp = _source_file_identity(frame)
+    shape = tuple(frame.shape)
+    dtype_str = np.dtype(frame.dtype).str
+    context = _source_context(frame) if include_context else ''
+    from core import frame_resolution_cache
+    digest = frame_resolution_cache.file_digest(
+        frame, lambda: _file_digest(path, should_cancel))
+    identity = SourceFingerprint(shape, dtype_str, digest, path, page, file_stamp,
+                                 context, digest_kind='file')
+    identity.validate_file()
+    return identity
 
 
 def _build_source_fingerprint(frame, image, should_cancel, *, include_context=True):
     """Build a pixel identity or use encoded bytes for an unmodified file source."""
     use_file_digest = _can_use_file_digest(frame)
+    if use_file_digest:
+        return _build_file_source_fingerprint(frame, should_cancel, include_context=True)
     path, page, file_stamp = _source_file_identity(frame)
     shape = tuple(image.shape)
     dtype_str = image.dtype.str
-    context = _source_context(frame) if include_context or use_file_digest else ''
-    if use_file_digest:
-        from core import frame_resolution_cache
-        digest = frame_resolution_cache.file_digest(
-            frame, lambda: _file_digest(path, should_cancel))
-        identity = SourceFingerprint(shape, dtype_str, digest, path, page, file_stamp,
-                                     context, digest_kind='file')
-    else:
-        identity = SourceFingerprint(shape, dtype_str,
-                                     _pixel_digest(image, should_cancel, source=frame),
-                                     path, page, file_stamp, context)
+    context = _source_context(frame) if include_context else ''
+    identity = SourceFingerprint(shape, dtype_str,
+                                 _pixel_digest(image, should_cancel, source=frame),
+                                 path, page, file_stamp, context)
     identity.validate_file()
     return identity
 
@@ -351,7 +360,17 @@ class SourceFingerprint:
                 self._validate_file_digest(should_cancel)
                 resource_policy.require_memory(math.prod(self.shape[:2]) * 32 + self.file_stamp[0] * 2)
                 gray = len(self.shape) == 2
-                if os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
+                has_linear = False
+                if self.context:
+                    import json
+                    try:
+                        has_linear = bool(json.loads(self.context).get('linear_metadata'))
+                    except (ValueError, TypeError, AttributeError):
+                        has_linear = False
+                if has_linear:
+                    from utils.linear_dng import load_linear_raw
+                    disk_pixels, _ = load_linear_raw(self.path)
+                elif os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
                     disk_pixels = decode_tiff_page(self.path, self.page, preserve_grayscale=gray)
                 else:
                     disk_pixels = decode_image(self.path, allow_transparent_png=True,
@@ -1320,7 +1339,8 @@ def _cnt_step(rng, div, grid_half):
 
 
 def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
-                  divisor=4, max_rounds=16, verbose=False, tag="", should_cancel=None):
+                  divisor=4, max_rounds=16, verbose=False, tag="", should_cancel=None,
+                  *, _div_scale=1.0):
     """Search a single pyramid level.
 
     base8 is the initial eight-value candidate; ranges4 contains search ranges.
@@ -1335,9 +1355,10 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
     coef_eff = F32(0.2) if coef == F32(1.0) else F32(0.5)
     half_dim = F32(max(W, H) // 2)
     M = half_dim
-    div_shift = F32(coef_eff * _HALF_F32 / M)
-    div_mag = F32(coef_eff / M)
-    div_rot = _div_rot(coef_eff, half_dim)
+    inv_scale = 1.0 / max(1.0, float(_div_scale))
+    div_shift = F32(float(coef_eff) * float(_HALF_F32) / float(M) * inv_scale)
+    div_mag = F32(float(coef_eff) / float(M) * inv_scale)
+    div_rot = F32(float(_div_rot(coef_eff, half_dim)) * inv_scale)
     divs = (div_shift, div_shift, div_mag, div_rot)
 
     # Clamp the full image rectangle to both images.
@@ -1471,7 +1492,7 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
 def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
                     mag_pct=6.0, min_dim=64, divisor=100, grid_half=8,
                     max_rounds=24, verbose=False, should_cancel=None, initial_f8=None,
-                    *, _a_pyr=None, _b_pyr=None):
+                    *, _a_pyr=None, _b_pyr=None, _proxy_scale=1.0):
     """Coarse-to-fine 4D search over the shared pyramid.
 
     Coarsest level: grid_level_4d with the user percentage ranges (same
@@ -1515,8 +1536,9 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         if lvl == n - 1:
             shift_frac = [F32(h_pct) / F32(100.0), F32(v_pct) / F32(100.0)]
         else:
-            fine_step = F32(1.5 / max(float(A_pyr[0].shape[1]),
-                                      float(A_pyr[0].shape[0])))
+            proxy_factor = max(1.0, float(_proxy_scale))
+            fine_step = F32(1.5 / (max(float(A_pyr[0].shape[1]),
+                                       float(A_pyr[0].shape[0])) * proxy_factor))
             shift_frac = [F32(0.0) if h_pct == 0 else fine_step,
                           F32(0.0) if v_pct == 0 else fine_step]
         # Rotation and magnification ranges scale with the level, remaining
@@ -1536,10 +1558,12 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
             # the true basin entirely before quarter-pixel refinement starts.
             radius = F32(F32(max(sfx, sfy)) * F32(max(A.shape) // 2) * F32(2))
             level_grid = max(grid_half, math.ceil(float(radius)))
+        div_scale = float(_proxy_scale) if (lvl == 0 and float(_proxy_scale) > 1.0) else 1.0
         f8, _r, rounds = grid_level_4d(A, B, base_lvl, rng, coef=1.0,
                                        grid_half=level_grid, divisor=divisor,
                                        max_rounds=max_rounds, verbose=verbose,
-                                       tag=f"wide{lvl}", should_cancel=should_cancel)
+                                       tag=f"wide{lvl}", should_cancel=should_cancel,
+                                       _div_scale=div_scale)
         rounds_total += rounds
         base = f8.copy()
         # carry back to full-res coordinates
@@ -1574,6 +1598,10 @@ def _source_context(frame):
 
     context = {key: plain(getattr(frame, key, None)) for key in (
         'linear_metadata', 'scale', 'orientation', 'transforms', 'native_shape')}
+    if getattr(frame, 'raw_sensor_shape', ()):
+        from core.raw_develop import load_raw_develop_settings
+
+        context['raw_develop'] = load_raw_develop_settings().to_dict()
     if not isinstance(frame, np.ndarray) and hasattr(frame, 'source'):
         context['source'] = _source_context(frame.source)
     return json.dumps(context, sort_keys=True, separators=(',', ':'), allow_nan=False)
@@ -1933,23 +1961,30 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
         if accelerated is not None:
             return accelerated
 
-    out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
-    output = np.empty(out_shape, dtype=work_src.dtype)
+    from core import _lanczos_warp
+
     flags = interpolation_flag(interpolation) | cv2.WARP_INVERSE_MAP
     threads = _warp_thread_budget()
-    if should_cancel is None or height <= 512:
-        cv2.warpPerspective(
-            work_src, m3, (width, height), dst=output,
-            flags=flags, borderMode=cv2.BORDER_CONSTANT,
-        )
-    else:
-        # A row-mode fusion job lends its idle workers to the bands, as it
-        # does for ECC. Elsewhere producers stay one thread per frame.
-        _run_row_bands(
-            height, 512, should_cancel, _warp_cv_band, work_src, output, m3, flags,
-            parallel_pixels=0 if threads <= 1 else height * width,
-            workers=1 if threads <= 1 else threads,
-        )
+    output = _lanczos_warp.warp(
+        work_src, m3, (width, height), flags,
+        threads=threads, should_cancel=should_cancel,
+    )
+    if output is None:
+        out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
+        output = np.empty(out_shape, dtype=work_src.dtype)
+        if should_cancel is None or height <= 512:
+            cv2.warpPerspective(
+                work_src, m3, (width, height), dst=output,
+                flags=flags, borderMode=cv2.BORDER_CONSTANT,
+            )
+        else:
+            # A row-mode fusion job lends its idle workers to the bands, as it
+            # does for ECC. Elsewhere producers stay one thread per frame.
+            _run_row_bands(
+                height, 512, should_cancel, _warp_cv_band, work_src, output, m3, flags,
+                parallel_pixels=0 if threads <= 1 else height * width,
+                workers=1 if threads <= 1 else threads,
+            )
     warped = output[:, :, None] if singleton else output
     if is_bgr_rev and warped.ndim == 3 and warped.shape[2] == 3:
         if _native_kernels.available() and warped.dtype in (np.uint8, np.uint16):
@@ -2282,15 +2317,64 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     if alignment_roi is not None:
         from core.registration import normalize_alignment_roi
         roi = normalize_alignment_roi(alignment_roi, (h, w))
-    decode_peak = max(_decode_bytes(frame) for frame in sources)
-    needed = _alignment_memory(h, w, decode_peak)
     if not isinstance(reference_frame, (int, np.integer)) or not 1 <= reference_frame <= len(sources):
         raise ValueError(f'OpenFocus reference frame {reference_frame} is outside the stack of {len(sources)} frames')
+    ref = reference_frame - 1
+    active_search = bool(rx or ry or rotation or magnification)
+
+    from core.raw_proxy import decode_raw_luma_proxy, estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
+    use_raw_proxy = (
+        len(sources) >= 2
+        and min(h, w) >= 256
+        and (roi is None or min(roi[2], roi[3]) >= 128)
+        and all(
+            is_raw_proxy_candidate(frame) and _can_use_file_digest(frame)
+            for frame in sources
+        )
+    )
+    if use_raw_proxy:
+        from core import frame_resolution_cache as _frc
+        _sc = _frc.current()
+        if all((_sc is not None and _sc.get(frame, should_cancel=should_cancel) is not None)
+               or frame.cached_pixels() is not None for frame in sources):
+            use_raw_proxy = False
+
+    proxy_ref_full = None
+    proxy_w = (w + 1) // 2
+    proxy_h = (h + 1) // 2
+    scale_x = scale_y = 1.0
+    if use_raw_proxy:
+        proxy_ref_full = decode_raw_luma_proxy(
+            sources[ref], None, dtype=np.uint16, should_cancel=should_cancel,
+        )
+        if proxy_ref_full is None or min(proxy_ref_full.shape[:2]) < 64:
+            proxy_ref_full = None
+            use_raw_proxy = False
+        else:
+            proxy_h, proxy_w = proxy_ref_full.shape[:2]
+            scale_x = float(w) / float(proxy_w)
+            scale_y = float(h) / float(proxy_h)
+
+    est_h, est_w = (proxy_h, proxy_w) if use_raw_proxy else (h, w)
+    if use_raw_proxy:
+        sensor_pixels = max(
+            (math.prod(frame.raw_sensor_shape) if getattr(frame, 'raw_sensor_shape', ())
+             else est_h * est_w)
+            for frame in sources
+        )
+        proxy_decode = max(
+            (estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources),
+            default=0,
+        )
+        decode_peak = max(int(sensor_pixels * 2 + est_h * est_w * 4), proxy_decode)
+    else:
+        decode_peak = max(_decode_bytes(frame) for frame in sources)
+    needed = _alignment_memory(est_h, est_w, decode_peak)
     low_ram_spill = False
     snapshot = resource_policy.probe_resources()
     try:
         plan = resource_policy.plan_execution(resource_policy.Workload(
-            algorithm='openfocus_alignment', frames=len(sources), height=h, width=w,
+            algorithm='openfocus_alignment', frames=len(sources), height=est_h, width=est_w,
             fixed_bytes=needed, per_worker_bytes=0, outer_tasks=1),
             snapshot=snapshot, user_threads=1)
     except resource_policy.ResourceLimitError:
@@ -2308,11 +2392,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         if ceiling_now <= 0:
             raise
         plane_cap = resource_policy.frame_ram_budget(snap)
-        min_needed = _alignment_memory(h, w, decode_peak, plane_cap)
+        min_needed = _alignment_memory(est_h, est_w, decode_peak, plane_cap)
         if min_needed > ceiling_now:
             raise
         plan = resource_policy.plan_execution(resource_policy.Workload(
-            algorithm='openfocus_alignment', frames=len(sources), height=h, width=w,
+            algorithm='openfocus_alignment', frames=len(sources), height=est_h, width=est_w,
             fixed_bytes=min_needed, per_worker_bytes=0, outer_tasks=1), user_threads=1)
         low_ram_spill = True
         log_action('openfocus_alignment_low_ram_degrade',
@@ -2321,36 +2405,92 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     prefetch_workers = 0
     search_threads = nullcontext()
     if not low_ram_spill and len(sources) >= 2 and host_budget > needed:
-        align_workers = min(_alignment_workers(h * w, min_items=1),
+        align_workers = min(_alignment_workers(est_h * est_w, min_items=1),
                             resource_policy.cpu_capacity(snapshot, resource_policy.PREFERENCE_BALANCED))
         if align_workers > 1:
             # In-flight preparations also own hashing and gray-conversion scratch.
-            scratch_bytes = max(_HASH_CHUNK_BYTES, w * 16)
-            if any(np.dtype(frame.dtype).kind == 'f' for frame in sources):
-                scratch_bytes = max(2 * _HASH_CHUNK_BYTES, w * 512)
-            gray_bytes = h * w * 2
-            pyramid_bytes = _alignment_pyramid_bytes(h, w)
+            scratch_bytes = max(_HASH_CHUNK_BYTES, est_w * 16)
+            if not use_raw_proxy and any(np.dtype(frame.dtype).kind == 'f' for frame in sources):
+                scratch_bytes = max(2 * _HASH_CHUNK_BYTES, est_w * 512)
+            gray_bytes = est_h * est_w * 2
+            pyramid_bytes = _alignment_pyramid_bytes(est_h, est_w)
             per_prefetch_bytes = max(decode_peak + gray_bytes + scratch_bytes,
-                                     pyramid_bytes + w * 64)
-            spare = host_budget - needed - source_cache_growth_bytes(sources)
+                                     pyramid_bytes + est_w * 64)
+            cache_growth = 0 if use_raw_proxy else source_cache_growth_bytes(sources)
+            spare = host_budget - needed - cache_growth
             prefetch_workers = max(0, min(4, len(sources) - 1, align_workers // 2,
                                           spare // per_prefetch_bytes))
             if prefetch_workers:
                 from core.registration import deferred_warp_threads
 
                 search_threads = deferred_warp_threads(align_workers - prefetch_workers)
-    ref = reference_frame - 1
     has_right_chain = 0 < ref < len(sources) - 1
     order = (ref, *range(ref - 1, -1, -1), *range(ref + 1, len(sources)))
     transforms = [None] * len(sources)
     previous = anchor = None
     prev_pyr = anchor_pyr = None
     previous_index = ref
-    active_search = bool(rx or ry or rotation or magnification)
+
+    if roi is not None:
+        rx0, ry0, rw, rh = roi
+        roi_span = float(max(rw, rh))
+        h_pct = min(50.0, (w * rx / roi_span) * 100.0) if rx > 0 else 0.0
+        v_pct = min(50.0, (h * ry / roi_span) * 100.0) if ry > 0 else 0.0
+        if use_raw_proxy:
+            rx0_p = max(0, min(proxy_w - 2, int(round(rx0 / scale_x))))
+            ry0_p = max(0, min(proxy_h - 2, int(round(ry0 / scale_y))))
+            rw_p = max(2, min(proxy_w - rx0_p, int(round(rw / scale_x))))
+            rh_p = max(2, min(proxy_h - ry0_p, int(round(rh / scale_y))))
+        else:
+            rx0_p, ry0_p, rw_p, rh_p = rx0, ry0, rw, rh
+    else:
+        rx0 = ry0 = rx0_p = ry0_p = 0
+        rw_p, rh_p = est_w, est_h
+        h_pct = rx * 100.0
+        v_pct = ry * 100.0
+
+    def _finish_proxy(frame, proxy_full, cancelled):
+        identity = _build_file_source_fingerprint(frame, cancelled, include_context=True)
+        if roi is not None:
+            gray = np.ascontiguousarray(proxy_full[ry0_p:ry0_p + rh_p, rx0_p:rx0_p + rw_p])
+        else:
+            gray = np.ascontiguousarray(proxy_full)
+        pyr = (build_pyramid(gray, 64, cancelled, spillable=False)
+               if (prefetch_workers and active_search and min(gray.shape) >= 2)
+               else None)
+        return identity, gray, pyr
 
     def prepare_source(source_index, cancelled):
+        nonlocal proxy_ref_full
         _check_cancel(cancelled)
         frame = sources[source_index]
+        if use_raw_proxy:
+            if source_index == ref and proxy_ref_full is not None:
+                proxy_full = proxy_ref_full
+                proxy_ref_full = None
+                return _finish_proxy(frame, proxy_full, cancelled)
+            proxy_full = decode_raw_luma_proxy(
+                frame, proxy_w, dtype=np.uint16, should_cancel=cancelled,
+            )
+            if proxy_full is not None:
+                if proxy_full.shape[:2] != (proxy_h, proxy_w):
+                    import cv2
+
+                    proxy_full = cv2.resize(proxy_full, (proxy_w, proxy_h), interpolation=cv2.INTER_AREA)
+                return _finish_proxy(frame, proxy_full, cancelled)
+            # Rare fallback if an individual frame fails proxy decode: resize
+            # full-res gray16 to match the stack's proxy geometry.
+            with without_source_cache_growth():
+                image = resolve_frame(frame, should_cancel=cancelled)
+            _check_cancel(cancelled)
+            gray_full = _alignment_gray16(image, cancelled, spillable=False)
+            del image
+            import cv2
+
+            resized_full = cv2.resize(gray_full, (proxy_w, proxy_h), interpolation=cv2.INTER_AREA)
+            del gray_full
+            return _finish_proxy(frame, resized_full, cancelled)
+
         with without_source_cache_growth() if low_ram_spill else nullcontext():
             image = resolve_frame(frame, should_cancel=cancelled)
         _check_cancel(cancelled)
@@ -2362,8 +2502,8 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                 raise UnsupportedTransparency('Registration of transparent images is unsupported')
         identity = _build_source_fingerprint(frame, image, cancelled, include_context=True)
         if roi is not None:
-            rx0, ry0, rw, rh = roi
-            gray = _alignment_gray16(image[ry0:ry0 + rh, rx0:rx0 + rw], cancelled, spillable=low_ram_spill)
+            rx0_i, ry0_i, rw_i, rh_i = roi
+            gray = _alignment_gray16(image[ry0_i:ry0_i + rh_i, rx0_i:rx0_i + rw_i], cancelled, spillable=low_ram_spill)
         else:
             gray = _alignment_gray16(image, cancelled, spillable=low_ram_spill)
         del image
@@ -2412,16 +2552,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                     fut.cancel()
                 pending.clear()
 
-    if roi is not None:
-        rx0, ry0, rw, rh = roi
-        roi_span = float(max(rw, rh))
-        h_pct = min(50.0, (w * rx / roi_span) * 100.0) if rx > 0 else 0.0
-        v_pct = min(50.0, (h * ry / roi_span) * 100.0) if ry > 0 else 0.0
-    else:
-        rx0 = ry0 = 0
-        h_pct = rx * 100.0
-        v_pct = ry * 100.0
-
+    proxy_scale = max(scale_x, scale_y) if use_raw_proxy else 1.0
     with search_threads, closing(iter_prepared()) as prepared_stream:
         for done, index in enumerate(order):
             _check_cancel(should_cancel)
@@ -2441,7 +2572,13 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                 if curr_pyr is None:
                     curr_pyr = build_pyramid(gray, 64, should_cancel, spillable=low_ram_spill)
                 init_f8 = transforms[previous_index].f8
-                if roi is not None:
+                if use_raw_proxy:
+                    init_roi = (
+                        init_f8[0] / scale_x - rx0_p, init_f8[1] / scale_y - ry0_p,
+                        init_f8[2] / scale_x - rx0_p, init_f8[3] / scale_y - ry0_p,
+                        *init_f8[4:],
+                    )
+                elif roi is not None:
                     init_roi = (
                         init_f8[0] - rx0, init_f8[1] - ry0,
                         init_f8[2] - rx0, init_f8[3] - ry0,
@@ -2455,8 +2592,15 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                         rot_deg=rotation, mag_pct=magnification,
                         should_cancel=should_cancel, initial_f8=init_roi,
                         _a_pyr=prev_pyr, _b_pyr=curr_pyr,
+                        _proxy_scale=proxy_scale,
                     )
-                    if roi is not None:
+                    if use_raw_proxy:
+                        pair = pair_roi.copy()
+                        pair[0] = F32((float(pair_roi[0]) + rx0_p) * scale_x)
+                        pair[1] = F32((float(pair_roi[1]) + ry0_p) * scale_y)
+                        pair[2] = F32((float(pair_roi[2]) + rx0_p) * scale_x)
+                        pair[3] = F32((float(pair_roi[3]) + ry0_p) * scale_y)
+                    elif roi is not None:
                         pair = pair_roi.copy()
                         pair[0] = F32(float(pair[0]) + rx0)
                         pair[1] = F32(float(pair[1]) + ry0)
@@ -2478,7 +2622,13 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             transform = AlignmentTransform(index, tuple(float(v) for v in total),
                 tuple(float(v) for v in pair), identity, previous_index, rounds, failure)
             transforms[index] = transform
-            if roi is not None:
+            if use_raw_proxy:
+                warp_f8 = (
+                    float(total[0]) / scale_x - rx0_p, float(total[1]) / scale_y - ry0_p,
+                    float(total[2]) / scale_x - rx0_p, float(total[3]) / scale_y - ry0_p,
+                    *(float(v) for v in total[4:]),
+                )
+            elif roi is not None:
                 warp_f8 = (
                     float(total[0]) - rx0, float(total[1]) - ry0,
                     float(total[2]) - rx0, float(total[3]) - ry0,
