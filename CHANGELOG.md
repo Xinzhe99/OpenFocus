@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Use direct 2D OpenCL kernels for OpenFocus C's pyramid and drop its full-size
+  horizontal buffer and one of two filter planes, about 180 MiB less GPU
+  memory for a 24-megapixel stack, with output identical to the CPU path.
+
 ## [2.1.2] - 2026-12-02
 
 ### Added
