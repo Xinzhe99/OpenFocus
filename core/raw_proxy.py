@@ -22,6 +22,13 @@ logger = get_logger(__name__)
 
 _LINEAR_RAW_PHOTOMETRIC = 34892
 _RAW_FLIP_TO_EXIF = (1, 2, 4, 3, 5, 8, 6, 7)
+_CALIBRATE_STRIP_PIXELS = 262_144
+
+
+def _linear_raw_strip_bytes(sampled_h: int, sampled_w: int) -> int:
+    """Estimate chunked ``np.take`` temporary index workspace for uint16 calibration."""
+    chunk_rows = max(1, _CALIBRATE_STRIP_PIXELS // max(1, sampled_w * 3))
+    return min(sampled_h, chunk_rows) * max(1, sampled_w) * 3 * int(np.dtype(np.intp).itemsize)
 
 
 def _check_cancel(should_cancel) -> None:
@@ -377,14 +384,25 @@ def _read_linear_raw_tiff_proxy(
             stride_y = max(1, raw_h // max(1, pre_h * 2))
             stride_x = max(1, raw_w // max(1, pre_w * 2))
             stride = min(stride_y, stride_x)
+            sampled_h = (raw_h + stride - 1) // stride
+            sampled_w = (raw_w + stride - 1) // stride
+            itemsize = int(raw_page.dtype.itemsize)
+            sampled_bytes = sampled_h * sampled_w * 3 * itemsize
+            needs_resize = (sampled_h, sampled_w) != (pre_h, pre_w)
+            resize_bytes = (pre_h * pre_w * 3 * itemsize) if needs_resize else 0
+            strip_bytes = _linear_raw_strip_bytes(sampled_h, sampled_w)
+            reserved_readonly_calib = False
             if raw_page.is_memmappable:
-                est_bytes = ((raw_h + stride - 1) // stride) * ((raw_w + stride - 1) // stride) * 3 * raw_page.dtype.itemsize * 2
-                require_memory(est_bytes)
+                reserved_readonly_calib = stride == 1
+                calib_workspace = sampled_bytes if reserved_readonly_calib else strip_bytes
+                require_memory(sampled_bytes + calib_workspace + resize_bytes)
                 mm = raw_page.asarray(out="memmap")
                 sampled = np.ascontiguousarray(mm[::stride, ::stride])
                 del mm
             else:
-                require_memory(raw_h * raw_w * 3 * raw_page.dtype.itemsize * 2)
+                full_ifd_bytes = raw_h * raw_w * 3 * itemsize
+                stride_bytes = sampled_bytes if stride > 1 else 0
+                require_memory(full_ifd_bytes + stride_bytes + strip_bytes + resize_bytes)
                 full = raw_page.asarray(maxworkers=1)
                 sampled = np.ascontiguousarray(full[::stride, ::stride])
                 del full
@@ -399,27 +417,47 @@ def _read_linear_raw_tiff_proxy(
         return None
 
     _check_cancel(should_cancel)
+    out_dtype = np.dtype(dtype)
+    # Calibrate & clip in uint16 BEFORE area downscale so alternating shadow/black
+    # codes cannot cancel each other during spatial averaging.
+    if sampled.dtype == np.uint16:
+        gamma_a, gamma_b = (1.0, 0.0) if source.linear_metadata is not None else (2.4, 12.92)
+        if black_val > 0.0 or white_val < 65535.0 or gamma_a > 1.0:
+            lut_u16 = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, np.dtype(np.uint16).str)
+            rows, cols = int(sampled.shape[0]), int(sampled.shape[1])
+            chunk_rows = max(1, _CALIBRATE_STRIP_PIXELS // max(1, cols * 3))
+            if sampled.flags.writeable:
+                for r0 in range(0, rows, chunk_rows):
+                    r1 = min(rows, r0 + chunk_rows)
+                    np.take(lut_u16, sampled[r0:r1], out=sampled[r0:r1])
+            else:
+                if not reserved_readonly_calib:
+                    require_memory(int(sampled.nbytes) + resize_bytes)
+                calibrated = np.empty_like(sampled)
+                for r0 in range(0, rows, chunk_rows):
+                    r1 = min(rows, r0 + chunk_rows)
+                    np.take(lut_u16, sampled[r0:r1], out=calibrated[r0:r1])
+                sampled = calibrated
+                del calibrated
+
     if (sampled.shape[0], sampled.shape[1]) != (pre_h, pre_w):
         sampled = cv2.resize(sampled, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
 
     if orientation != 1:
         sampled = _apply_orientation_value(sampled, orientation)
 
-    out_dtype = np.dtype(dtype)
-    # Apply black/white normalization (+ sRGB gamma if linear_metadata is None).
-    if sampled.dtype == np.uint16:
-        gamma_a, gamma_b = (1.0, 0.0) if source.linear_metadata is not None else (2.4, 12.92)
-        if black_val > 0.0 or white_val < 65535.0 or gamma_a > 1.0 or out_dtype != np.uint16:
-            lut = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, out_dtype.str)
-            sampled = lut[sampled]
-    elif out_dtype != sampled.dtype:
-        scale = float(np.iinfo(out_dtype).max) / float(np.iinfo(sampled.dtype).max)
-        sampled = np.rint(sampled.astype(np.float32) * scale).astype(out_dtype)
-
     if is_luma:
-        gray = cv2.cvtColor(sampled, cv2.COLOR_RGB2GRAY)
-        return gray
-    return cv2.cvtColor(sampled, cv2.COLOR_RGB2BGR)
+        out = cv2.cvtColor(sampled, cv2.COLOR_RGB2GRAY)
+    else:
+        out = cv2.cvtColor(sampled, cv2.COLOR_RGB2BGR)
+
+    if out.dtype != out_dtype:
+        if out.dtype == np.uint16 and out_dtype == np.uint8:
+            out = np.right_shift(out, 8).astype(np.uint8)
+        else:
+            scale = float(np.iinfo(out_dtype).max) / float(np.iinfo(out.dtype).max)
+            out = np.rint(out.astype(np.float32) * scale).astype(out_dtype)
+    return out
 
 
 def _raw_oriented_shape(sizes) -> tuple[int, int, int]:
@@ -1003,12 +1041,16 @@ def estimate_raw_proxy_decode_bytes(
         stride_y = max(1, raw_h // max(1, pre_h * 2))
         stride_x = max(1, raw_w // max(1, pre_w * 2))
         stride = min(stride_y, stride_x)
-        sampled_bytes = ((raw_h + stride - 1) // stride) * ((raw_w + stride - 1) // stride) * 3 * 2
+        sampled_h = (raw_h + stride - 1) // stride
+        sampled_w = (raw_w + stride - 1) // stride
+        sampled_bytes = sampled_h * sampled_w * 3 * 2
+        strip_bytes = _linear_raw_strip_bytes(sampled_h, sampled_w)
         if direct_info.is_memmappable:
-            return sampled_bytes + out_plane_bytes * 2
+            calib_workspace = sampled_bytes if stride == 1 else strip_bytes
+            return sampled_bytes + calib_workspace + out_plane_bytes * 2
         # Compressed / non-memmappable LinearRaw IFDs materialize full-res RGB before striding.
         full_ifd_bytes = raw_w * raw_h * 3 * 2
-        return full_ifd_bytes + sampled_bytes + out_plane_bytes
+        return full_ifd_bytes + sampled_bytes + strip_bytes + out_plane_bytes
 
     sensor_shape: tuple[int, ...] = tuple(getattr(source, "raw_sensor_shape", ()) or ())
     if len(sensor_shape) >= 2:

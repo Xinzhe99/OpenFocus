@@ -935,3 +935,51 @@ def test_exposure_workers_respect_process_budget_for_raw_proxies(
         gains = fusion._exposure_gains_for_source(frames, thread_count=4)
     assert gains == [1.0, 1.0, 1.0, 1.0]
     assert max_live == 1
+
+
+@pytest.mark.parametrize("compression", [None, 8], ids=["uncompressed", "deflate"])
+def test_linear_raw_proxy_calibrates_shadows_before_resize(tmp_path: Path, compression: int | None) -> None:
+    import tifffile
+
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_shadow.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    frames = []
+    for name, even_code in (("ref", 1036), ("shadow", 1012)):
+        path = tmp_path / f"{name}_{compression or 'raw'}.dng"
+        pixels = np.full((256, 2048, 3), 1036, dtype=np.uint16)
+        pixels[:, ::2] = even_code
+        tifffile.imwrite(
+            path,
+            pixels,
+            photometric=34892,
+            planarconfig="contig",
+            metadata=None,
+            compression=compression,
+            extratags=tags,
+        )
+        with tifffile.TiffFile(path, mode="r+b") as tif:
+            tif.pages[0].tags[50714].overwrite((2049, 2) * 3)
+            tif.pages[0].tags[50717].overwrite(4095)
+        frames.append(source_frames.scan_source(str(path), linear=True, header_only=True)[0])
+
+    proxy_rgb = raw_proxy.decode_raw_rgb_proxy(frames[1], 1024)
+    proxy_luma = raw_proxy.decode_raw_luma_proxy(frames[1], 1024, dtype=np.uint16)
+    assert proxy_rgb is not None and proxy_luma is not None
+    assert proxy_rgb.shape == (128, 1024, 3)
+    assert proxy_luma.shape == (128, 1024)
+    assert int(proxy_rgb.mean()) >= 120
+    assert int(proxy_luma.mean()) >= 120
+
+    fusion = MultiFocusFusion(algorithm="dct", exposure_match=True, base_frame="first", use_gpu=False)
+    gains = fusion._exposure_gains_for_source(frames, thread_count=1)
+    assert gains[0] == 1.0
+    assert gains[1] == pytest.approx(2.0, abs=0.02)
