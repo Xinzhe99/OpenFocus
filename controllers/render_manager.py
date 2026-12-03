@@ -3358,7 +3358,7 @@ class RenderManager:
         self._hide_progress_bar()
 
         import logging
-        logging.getLogger("openfocus").error("render failed: %s", error_message)
+        logging.getLogger("openfocus").warning("render failed: %s", error_message)
 
         if failed_queue_job is not None:
             detail = _alignment_detail(*self.alignment_diagnostics) or str(error_message)

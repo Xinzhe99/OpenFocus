@@ -335,3 +335,59 @@ def test_image_result_fingerprint_matches_c_order_pixels(view):
     details = logs.image_result_details(image)
     assert details == {'shape': image.shape, 'dtype': 'uint16',
                        'sha256': hashlib.sha256(image.tobytes(order='C')).hexdigest()}
+
+
+def test_nested_log_operation_marks_duplicate_outer_failure_for_auto_report_skip(log_folder):
+    import logging
+
+    records = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    root = logs.get_logger()
+    handler = Capture()
+    root.addHandler(handler)
+    try:
+        with logs.log_operation("stack_load", source="files") as outer:
+            try:
+                with logs.log_operation("source_manifest"):
+                    raise OSError("disk read failed")
+            except OSError:
+                outer.fail()
+    finally:
+        root.removeHandler(handler)
+        handler.close()
+
+    failed = [record for record in records if getattr(record, "event", "").endswith(".failed")]
+    assert [record.event for record in failed] == ["source_manifest.failed", "stack_load.failed"]
+    assert not getattr(failed[0], "report_skip_auto", False)
+    assert getattr(failed[1], "report_skip_auto", False) is True
+    assert failed[0].exc_info[0] is OSError and failed[1].exc_info[0] is OSError
+
+
+def test_operation_fail_attaches_structured_failure_details(log_folder):
+    import logging
+
+    records = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    root = logs.get_logger()
+    handler = Capture()
+    root.addHandler(handler)
+    try:
+        with logs.log_operation("stack_load", source="folder") as operation:
+            operation.fail(load_outcome="no_supported_files", source="folder")
+    finally:
+        root.removeHandler(handler)
+        handler.close()
+
+    failed, = [record for record in records if getattr(record, "event", None) == "stack_load.failed"]
+    payload = json.loads(failed.getMessage().split(" ", 1)[1])
+    assert payload["load_outcome"] == "no_supported_files"
+    assert payload["source"] == "folder"
+    assert failed.report_event_details == {"load_outcome": "no_supported_files", "source": "folder"}

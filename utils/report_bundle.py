@@ -39,7 +39,7 @@ ort_operator_trace render_child_error resource_admission diagnostic_failure
 render.state render_dispatch render_dispatch.worker_started render_dispatch.admitted
 render_dispatch.ipc_ready render_dispatch.request_encoded render_dispatch.spawn_started
 render_dispatch.spawn_completed'''.split())
-_NUMBERS = frozenset('''elapsed_ms seconds frame_count frames loaded_frames file_count
+_NUMBERS = frozenset('''elapsed_ms seconds frame_count frames loaded_frames file_count failed_count
 folder_count count workers preview_threads thread_count native_threads page pages files
 success total index column stack_index scale scale_factor reg_downscale_width duration_sec
 block_requested block_after_image_clamp block_after_memory_plan block block_size
@@ -66,8 +66,29 @@ _BOOL_FIELDS = frozenset(('preview', 'use_gpu', 'gpu_requested', 'cancelled', 't
 _CONTROLS = frozenset('''fusion_method alignment_method render compare_all quick_preview
 exposure_match base_correct reverse_order sharpen_output wipe source_frame result_frame roi'''.split())
 _CONTROL_ID = re.compile(r'^[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*){0,20}$')
+LOAD_OUTCOMES = frozenset((
+    'partial_decode',
+    'invalid_directory',
+    'no_supported_files',
+    'no_file_paths',
+    'unsupported_transparency',
+    'no_images_loaded',
+    'preview_failed',
+    'linear_raw_invalid',
+    'linear_raw_unknown_camera',
+    'linear_raw_mismatch',
+    'video_not_found',
+    'unsupported_video_format',
+    'video_open_failed',
+    'no_video_frames',
+    'video_decoder_exited',
+    'video_decode_failed',
+    'load_failed',
+))
 _ENUMS = {
     'origin': frozenset(('render', 'batch', 'batch_group', 'cli', 'comparison')),
+    'source': frozenset(('folder', 'video', 'files')),
+    'load_outcome': LOAD_OUTCOMES,
     'base_frame': frozenset(('none', 'first', 'last')),
     'sort_mode': frozenset(('asc', 'desc', 'off')),
     'registration_brightness_reference': frozenset(('first', 'last')),
@@ -451,7 +472,8 @@ def _excerpt(events):
 def _pack_report(events, error, capture, facts, platform, signature, has_error, occurred_at,
                  app_version=None, build_channel=None):
     kind = error['kind']
-    display_kind = f"{kind} ({error['native_kind']})" if 'native_kind' in error else kind
+    qualifier = error.get('native_kind') or error.get('outcome')
+    display_kind = f"{kind} ({qualifier})" if qualifier else kind
     summary = f"{display_kind}; {len(error['stack_lines'])} stack frames"
     output = io.BytesIO()
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -486,17 +508,29 @@ def snapshot_failure(record, facts):
     stamp = datetime.datetime.fromtimestamp(record.created).isoformat(timespec='milliseconds')
     frames = []
     kind, message = 'Error', ''
-    if record.exc_info and record.exc_info[0] is not None:
+    has_exc = bool(record.exc_info and record.exc_info[0] is not None)
+    if has_exc:
         exc_type, exc, tb = record.exc_info
         kind, message = exc_type.__name__, str(exc) if exc is not None else ''
         frames = [(f.f_code.co_filename, line, f.f_code.co_name) for f, line in traceback.walk_tb(tb)]
-    if not frames:
-        frames = [(record.pathname, record.lineno, record.funcName)]
+    event_details = _numeric_fields(getattr(record, 'report_event_details', None))
+    outcome = event_details.get('load_outcome')
     platform = _platform()
     child = _safe_child_failure(getattr(record, 'report_child_evidence', None))
-    error = child.get('error', safe_exception(kind, frames))
-    parameters = dict(child)
-    if admission := _safe_admission(getattr(record.exc_info[1], 'admission', None) if record.exc_info else None):
+    operation = getattr(record, 'event', None)
+    failed_event = (operation if isinstance(operation, str) and operation.endswith('.failed')
+                    and _known_event(operation) else None)
+    if not frames and not (not has_exc and not child and outcome):
+        frames = [(record.pathname, record.lineno, record.funcName)]
+    if child:
+        error = child.get('error', safe_exception(kind, frames))
+    elif not has_exc and outcome:
+        error = {'kind': 'StackLoadError', 'outcome': outcome, 'stack_lines': []}
+    else:
+        error = safe_exception(kind, frames)
+    parameters = dict(event_details)
+    parameters.update(child)
+    if admission := _safe_admission(getattr(record.exc_info[1], 'admission', None) if has_exc else None):
         parameters.setdefault('admission', admission)
     if child:
         child_frames = [(f['file'], f['line'], f['function']) for f in error.get('stack', ())]
@@ -504,11 +538,18 @@ def snapshot_failure(record, facts):
         category = ':'.join(str(child[k]) for k in ('error_origin', 'error_category', 'exit_code') if k in child)
         fingerprint_kind = f"{error['kind']}:{category}"
         signature = _fingerprint(fingerprint_kind, platform, child_frames or frames, '' if child_frames else message)
+    elif not has_exc and outcome:
+        fingerprint_fields = {}
+        if failed_event:
+            fingerprint_fields['failed_event'] = failed_event
+        fingerprint_fields['load_outcome'] = outcome
+        if 'source' in event_details:
+            fingerprint_fields['source'] = event_details['source']
+        signature = _fingerprint(f"{error['kind']}:{outcome}", platform, (), _json_text(fingerprint_fields))
     else:
         signature = _fingerprint(kind, platform, frames, message)
-    operation = getattr(record, 'event', None)
-    if isinstance(operation, str) and operation.endswith('.failed') and _known_event(operation):
-        parameters['failed_event'] = operation
+    if failed_event:
+        parameters['failed_event'] = failed_event
     error['timestamp'] = stamp
     workload = _numeric_fields(getattr(record, 'report_workload', None))
     parameters.update(workload)

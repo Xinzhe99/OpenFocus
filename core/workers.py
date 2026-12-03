@@ -95,8 +95,34 @@ def _downscale_for_preview(img):
 
 _LOADER_STATE_FIELDS = ('images', 'image_paths', 'px_size_um', 'source_exif',
                         'source_exifs', 'source_icc_profile', 'source_icc_profiles',
-                        'linear_dng_metadata', 'failed_count', 'skipped_derived_count')
+                        'linear_dng_metadata', 'failed_count', 'last_load_outcome',
+                        'skipped_derived_count')
 _MISSING_LOADER_FIELD = object()
+
+
+def _stack_load_failure_outcome(loader, ok, msg, *, image_load):
+    """Map an unsuccessful or partial stack load to an allowlisted outcome."""
+    if ok:
+        return 'partial_decode'
+    if not image_load:
+        from core.video_import import video_failure_outcome
+        return video_failure_outcome(msg)
+    from utils.report_bundle import LOAD_OUTCOMES
+    outcome = getattr(loader, 'last_load_outcome', None)
+    if isinstance(outcome, str) and outcome in LOAD_OUTCOMES:
+        return outcome
+    text = str(msg or '')
+    if text == 'Selected path is not a valid directory':
+        return 'invalid_directory'
+    if text == 'No supported image files found in the folder':
+        return 'no_supported_files'
+    if text == 'No file paths provided':
+        return 'no_file_paths'
+    if text == 'Could not load any image files':
+        return 'no_images_loaded'
+    if text.startswith('Could not load source preview:'):
+        return 'preview_failed'
+    return 'load_failed'
 
 
 def _image_write_failure_text(exc):
@@ -194,7 +220,8 @@ class StackLoadWorker(QThread):
 
     def run(self):
         from core.image_loader import SourceExifTooLarge
-        with log_operation("stack_load", source="folder" if self.folder else "video" if self.video else "files",
+        source = "folder" if self.folder else "video" if self.video else "files"
+        with log_operation("stack_load", source=source,
                            folder=self.folder, video=self.video, scale=self.scale,
                            thread_count=self.thread_count, resource_preference=self.resource_preference,
                            file_count=len(self.filepaths) if self.filepaths is not None else None) as operation:
@@ -255,14 +282,20 @@ class StackLoadWorker(QThread):
                     if ok:
                         self.source_icc_profiles = tuple(getattr(self.loader, 'source_icc_profiles', ()))
                     log_action("stack_load.decoded", **frame_details(imgs))
-                    # Video decoding does not populate the image failure counter.
+                    # Only a successful image load publishes a fresh failure count.
                     image_load = bool(self.folder) or not self.video
-                    if not ok or (image_load and getattr(self.loader, 'failed_count', 0)):
+                    failed_count = getattr(self.loader, 'failed_count', 0) if image_load and ok else 0
+                    if not ok or failed_count:
                         if self.is_cancelled or msg == 'CANCELLED':
                             operation.cancel()
                         else:
-                            operation.fail()
-                            logger.error("stack load failed: %s", msg)
+                            outcome = _stack_load_failure_outcome(
+                                self.loader, ok, msg, image_load=image_load)
+                            failure_details = {'load_outcome': outcome, 'source': source}
+                            if isinstance(failed_count, int) and failed_count > 0:
+                                failure_details['failed_count'] = failed_count
+                            operation.fail(**failure_details)
+                            logger.warning("stack load failed (%s): %s", outcome, msg)
                     if ok and self.prepare_result is not None and not self.is_cancelled:
                         loaded_images = imgs
                         self.preparing.emit()
@@ -1629,6 +1662,7 @@ class BatchImportWorker(QThread):
         self.resource_preference = resource_preference
         self.exclude_paths = tuple(path for path in exclude_paths if path)
         self.is_cancelled = False
+        self._load_failure_details = {}
 
     def cancel(self):
         self.is_cancelled = True
@@ -1640,6 +1674,7 @@ class BatchImportWorker(QThread):
         return loader
 
     def run(self):
+        self._load_failure_details = {}
         with log_operation("batch_import", mode=self.mode, folder=self.folder_path,
                            scale_factor=self.scale_factor, sort_by=self.sort_by,
                            folder_count=len(self.folder_paths), thread_count=self.thread_count,
@@ -1647,13 +1682,13 @@ class BatchImportWorker(QThread):
             try:
                 with heavy_job(lambda: self.is_cancelled):
                     if self.mode == 'stack':
-                        ok = self._load_stack()
+                        ok, error = self._load_stack(), None
                     else:
-                        ok = self._load_thumbnails()
+                        ok, error = self._load_thumbnails()
                 if self.is_cancelled:
                     operation.cancel()
                 elif ok is False:
-                    operation.fail()
+                    operation.fail(error, **self._load_failure_details)
             except RegistrationCancelled:
                 operation.cancel()
             except Exception as exc:  # noqa: BLE001 - surfaced by the dialog
@@ -1671,6 +1706,7 @@ class BatchImportWorker(QThread):
         cancelled = lambda: self.is_cancelled
         first = None
         full_edge = None
+        error = None
         try:
             frames = scan_source(path, page_index=0, should_cancel=cancelled)
             if frames:
@@ -1679,9 +1715,9 @@ class BatchImportWorker(QThread):
                 if getattr(frame, 'preview_is_available', True):
                     first = ensure_preview(frame, should_cancel=cancelled)
         except InterruptedError:
-            return None
-        except Exception:
-            first = None
+            return None, None
+        except Exception as exc:
+            error = exc
         if first is None and not self.is_cancelled:
             from PIL import Image
             try:
@@ -1695,10 +1731,11 @@ class BatchImportWorker(QThread):
                 pass
             try:
                 first = decode_image(path)
-            except Exception:
-                logger.exception('batch thumbnail decode failed: %s', path)
+            except Exception as exc:
+                logger.warning('batch thumbnail decode failed: %s', path, exc_info=True)
+                return None, exc
         if first is None:
-            return None
+            return None, error
         height, width = first.shape[:2]
         full_edge = full_edge or max(height, width)
         factor = self.scale_factor if 0 < self.scale_factor < 1.0 else 1.0
@@ -1708,7 +1745,7 @@ class BatchImportWorker(QThread):
             first = cv2.resize(
                 first, (max(1, round(width * ratio)), max(1, round(height * ratio))),
                 interpolation=cv2.INTER_AREA)
-        return first
+        return first, None
 
     def _load_thumbnails(self):
         from contextlib import ExitStack
@@ -1717,7 +1754,8 @@ class BatchImportWorker(QThread):
         loader = self._loader()
         excluded = PathIdentitySet(self.exclude_paths)
         results = []
-        failed = False
+        failed_count = 0
+        failure = None
         video_session = None
         with ExitStack() as stack:
             def get_video_session():
@@ -1729,8 +1767,11 @@ class BatchImportWorker(QThread):
             for folder in self.folder_paths:
                 if self.is_cancelled:
                     break
+                source = 'folder'
+                error = None
                 try:
                     if os.path.isfile(folder) and is_video_file(folder):
+                        source = 'video'
                         first = extract_video_thumbnail(
                             folder, self.scale_factor, lambda: self.is_cancelled,
                             session=get_video_session(), max_edge=60,
@@ -1742,22 +1783,27 @@ class BatchImportWorker(QThread):
                         for _, path in files:
                             if self.is_cancelled:
                                 break
-                            first = self._decode_bounded_thumbnail(path)
+                            first, decode_error = self._decode_bounded_thumbnail(path)
                             if first is not None:
                                 break
-                    results.append((folder, first))
-                    failed |= first is None
-                    if not self.is_cancelled:
-                        self.folder_loaded.emit(folder, first)
-                except Exception:
-                    logger.exception('batch folder thumbnail failed: %s', folder)
-                    results.append((folder, None))
-                    failed = True
-                    if not self.is_cancelled:
-                        self.folder_loaded.emit(folder, None)
+                            if error is None:
+                                error = decode_error
+                except Exception as exc:
+                    logger.warning('batch folder thumbnail failed: %s', folder, exc_info=True)
+                    first, error = None, exc
+                if first is None:
+                    if failed_count == 0 or (failure is None and error is not None):
+                        failure = error
+                        self._load_failure_details = {'load_outcome': 'preview_failed', 'source': source}
+                    failed_count += 1
+                results.append((folder, first))
+                if not self.is_cancelled:
+                    self.folder_loaded.emit(folder, first)
         if not self.is_cancelled:
             self.folders_loaded.emit(results)
-        return not failed
+        if failed_count:
+            self._load_failure_details['failed_count'] = failed_count
+        return failed_count == 0, failure
 
     def _load_stack(self):
         loader = self._loader()
@@ -1772,7 +1818,12 @@ class BatchImportWorker(QThread):
         if self.is_cancelled:
             return
         if not ok or loader.failed_count:
-            logger.error("batch stack import failed: %s", message)
+            outcome = _stack_load_failure_outcome(loader, ok, message, image_load=True)
+            details = {'load_outcome': outcome, 'source': 'folder'}
+            if isinstance(loader.failed_count, int) and loader.failed_count > 0:
+                details['failed_count'] = loader.failed_count
+            self._load_failure_details = details
+            logger.warning("batch stack import failed (%s): %s", outcome, message)
             self.stack_loaded.emit(self.folder_path or "", [],
                                    message or "load failed")
             return False
