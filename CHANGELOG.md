@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected
+  keyword argument 'scale'" when the installed imagecodecs cannot decode JPEG
+  at reduced scale; previews fall back to Pillow.
+
 ## [2.1.3] - 2026-12-03
 
 ### Added
