@@ -34,6 +34,7 @@ incremental peak before any analysis arrays are allocated.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import math
 from dataclasses import dataclass, field
@@ -1940,8 +1941,9 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     from core.resource_policy import (Workload, plan_execution, probe_memory, probe_resources,
                                       ram_budget, require_memory)
     from core.source_frames import (frame_resolution_bytes, materialize_for_repeated_access,
-                                    resolve_frame, select_frame_scratch, source_tiff_workers,
-                                    validate_frame_source, without_source_cache_growth)
+                                    resolve_frame, resolve_frames_in_order, select_frame_scratch,
+                                    source_tiff_workers, validate_frame_source,
+                                    without_source_cache_growth)
 
     if cancelled is not None and cancelled():
         raise BackgroundFillCancelled()
@@ -1954,7 +1956,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         from ._background_focus_gpu import device_available
         gpu_focus = device_available()
     resident = background_working_set_bytes(H, W, N, use_gpu=gpu_focus, decode_bytes=decode)
-    plan_preparation = clean and decode > 0 and thread_count not in (None, 1)
+    plan_preparation = decode > 0 and thread_count not in (None, 1)
     snapshot = probe_resources() if plan_preparation else probe_memory()
     disk_backed = resident > ram_budget(snapshot)
     required = (background_working_set_bytes(H, W, N, disk_backed=True,
@@ -2031,32 +2033,44 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     frame_medians = []
     valid_ends = None
     g = np.empty((H, W), np.float32)
-    for k in range(N):
-        if cancelled is not None and cancelled():
-            raise BackgroundFillCancelled()
-        f = load_frame(k)
-        for y0 in range(0, H, 128):
-            if y0 and cancelled is not None and cancelled():
+    if prepare_workers > 1 and any(frame_resolution_bytes(f, metadata_only=True) for f in frames):
+        # Sources still to decode (Faithful mode, or no room for snapshots):
+        # decode ahead on the planned workers, then reduce in stack order.
+        reads = contextlib.ExitStack()
+        reads.enter_context(without_source_cache_growth())
+        reads.enter_context(source_tiff_workers(1))
+        loaded = reads.enter_context(contextlib.closing(resolve_frames_in_order(
+            frames, prepare_workers, should_cancel=cancelled, thread_count=thread_count,
+            resource_preference=resource_preference)))
+    else:
+        reads = contextlib.nullcontext()
+        loaded = (load_frame(k) for k in range(N))
+    with reads:
+        for k, f in enumerate(loaded):
+            if cancelled is not None and cancelled():
                 raise BackgroundFillCancelled()
-            y1 = min(H, y0 + 128)
-            band_f32 = _u16(f[y0:y1]).astype(np.float32)
-            band_f32 /= np.float32(65535.0)
-            cv2.cvtColor(band_f32, cv2.COLOR_BGR2GRAY, dst=g[y0:y1])
-        cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA, dst=G[k])
-        if k in (near_end, known_far):
-            valid = load_mask(k, f)
-            if valid is not None:
-                # A half-size cell is valid only when all its source pixels are.
-                np.logical_not(valid, out=g)
-                valid = cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA) == 0
-                if valid_ends is None:
-                    valid_ends = valid
-                else:
-                    valid_ends &= valid
-        frame_medians.append(np.median(G[k]))
-        del f
-        if progress is not None:
-            advance(0.5 + 0.5 * (k + 1) / N)
+            for y0 in range(0, H, 128):
+                if y0 and cancelled is not None and cancelled():
+                    raise BackgroundFillCancelled()
+                y1 = min(H, y0 + 128)
+                band_f32 = _u16(f[y0:y1]).astype(np.float32)
+                band_f32 /= np.float32(65535.0)
+                cv2.cvtColor(band_f32, cv2.COLOR_BGR2GRAY, dst=g[y0:y1])
+            cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA, dst=G[k])
+            if k in (near_end, known_far):
+                valid = load_mask(k, f)
+                if valid is not None:
+                    # A half-size cell is valid only when all its source pixels are.
+                    np.logical_not(valid, out=g)
+                    valid = cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA) == 0
+                    if valid_ends is None:
+                        valid_ends = valid
+                    else:
+                        valid_ends &= valid
+            frame_medians.append(np.median(G[k]))
+            del f
+            if progress is not None:
+                advance(0.5 + 0.5 * (k + 1) / N)
     del g
     step("analysing focus")
     measures, idx = focus_measures(

@@ -2948,18 +2948,89 @@ def scratch_source_headers(paths, should_cancel=None):
     return headers
 
 
+def resolve_frames_in_order(frames, workers, *, should_cancel=None, thread_count=None,
+                            resource_preference='balanced'):
+    """Yield ``resolve_frame(frame)`` for each frame, in order, decoding ahead.
+
+    Up to ``workers`` frames resolve concurrently; a finished frame waits until
+    every earlier one has been yielded, so at most ``workers`` resolved frames
+    are alive at once, counting the one the caller holds. Close the generator
+    (or exhaust it) to stop the pool.
+    """
+    from contextvars import copy_context
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threadpoolctl import threadpool_limits
+    from core import resource_policy as policy
+    from core.registration import RegistrationCancelled, deferred_warp_threads, exchange_opencv_threads
+
+    def check_cancel():
+        if should_cancel is not None and should_cancel():
+            raise RegistrationCancelled()
+
+    def resolve_with_threads(frame, threads):
+        with deferred_warp_threads(threads):
+            return resolve_frame(frame, should_cancel=should_cancel)
+
+    workers = max(1, int(workers))
+    cpu_cap = max(1, policy.native_thread_ceiling(resource_preference, thread_count or 0))
+    inner_threads = max(1, cpu_cap // workers)
+
+    def init_worker():
+        # OpenMP limits may be thread-local for the RAW decoder.
+        threadpool_limits(limits=inner_threads)
+
+    previous_cv_threads = exchange_opencv_threads(0)
+    pending = deque()
+    iterator = iter(frames)
+    try:
+        with threadpool_limits(limits=inner_threads):
+            pool = ThreadPoolExecutor(max_workers=workers, initializer=init_worker)
+            try:
+                exhausted = False
+                while pending or not exhausted:
+                    check_cancel()
+                    while not exhausted and len(pending) < workers:
+                        try:
+                            frame = next(iterator)
+                        except StopIteration:
+                            exhausted = True
+                            break
+                        context = copy_context()
+                        pending.append((frame, pool.submit(context.run, resolve_with_threads, frame, inner_threads)))
+                    if not pending:
+                        break
+                    # Surface a later failure without waiting for earlier work.
+                    for _, future in pending:
+                        if future.done() and future.exception() is not None:
+                            future.result()
+                    frame, future = pending[0]
+                    if not future.done():
+                        wait((future,), timeout=0.05)
+                        continue
+                    pending.popleft()
+                    image = future.result()
+                    del future
+                    yield image
+                    del image
+            finally:
+                for _, future in pending:
+                    future.cancel()
+                pool.shutdown(wait=True, cancel_futures=True)
+    finally:
+        exchange_opencv_threads(0 if previous_cv_threads == 1 else previous_cv_threads)
+
+
 def materialize_frames(frames, should_cancel=None, *, staging_bytes=0,
                        preferred_staging_bytes=0, thread_count=None, max_in_flight=None,
                        resource_preference='balanced', progress_callback=None, prefer_ram=True,
                        parallel_processed=False):
     """Prepare ordered frames with bounded decoding and an explicit storage preference."""
-    from contextvars import copy_context
-    from collections import deque
     from collections.abc import Sequence
-    from concurrent.futures import ThreadPoolExecutor, wait
+    from contextlib import closing
     from core import resource_policy as policy
     from core.frame_storage import scratch_directory, select_scratch
-    from core.registration import RegistrationCancelled, deferred_warp_threads, exchange_opencv_threads
+    from core.registration import RegistrationCancelled, deferred_warp_threads
 
     def check_cancel():
         if should_cancel is not None and should_cancel():
@@ -3032,54 +3103,12 @@ def materialize_frames(frames, should_cancel=None, *, staging_bytes=0,
                                policy.native_thread_ceiling(resource_preference, thread_count))
                     append(resolve_with_threads(frame, threads))
             else:
-                from threadpoolctl import threadpool_limits
-
-                cpu_cap = max(1, policy.native_thread_ceiling(resource_preference, thread_count or 0))
-                inner_threads = max(1, cpu_cap // max(1, workers))
-
-                def init_worker():
-                    # OpenMP limits may be thread-local for the RAW decoder.
-                    threadpool_limits(limits=inner_threads)
-
-                previous_cv_threads = exchange_opencv_threads(0)
-                pending = deque()
-                iterator = iter(frames)
-                try:
-                    with threadpool_limits(limits=inner_threads):
-                        pool = ThreadPoolExecutor(max_workers=workers, initializer=init_worker)
-                        try:
-                            exhausted = False
-                            while pending or not exhausted:
-                                check_cancel()
-                                while not exhausted and len(pending) < workers:
-                                    try:
-                                        frame = next(iterator)
-                                    except StopIteration:
-                                        exhausted = True
-                                        break
-                                    context = copy_context()
-                                    pending.append((frame, pool.submit(context.run, resolve_with_threads, frame, inner_threads)))
-                                if not pending:
-                                    break
-                                # Surface a later failure without waiting for earlier work.
-                                for _, future in pending:
-                                    if future.done() and future.exception() is not None:
-                                        future.result()
-                                frame, future = pending[0]
-                                if not future.done():
-                                    wait((future,), timeout=0.05)
-                                    continue
-                                pending.popleft()
-                                image = future.result()
-                                del future
-                                append(image)
-                                del image
-                        finally:
-                            for _, future in pending:
-                                future.cancel()
-                            pool.shutdown(wait=True, cancel_futures=True)
-                finally:
-                    exchange_opencv_threads(0 if previous_cv_threads == 1 else previous_cv_threads)
+                with closing(resolve_frames_in_order(
+                        frames, workers, should_cancel=should_cancel, thread_count=thread_count,
+                        resource_preference=resource_preference)) as resolved:
+                    for image in resolved:
+                        append(image)
+                        del image
             check_cancel()
             return result
     finally:

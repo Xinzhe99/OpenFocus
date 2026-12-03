@@ -420,9 +420,11 @@ def test_guided_filter_color_matches_linalg_solve_reference(r, eps):
     np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("clean", [True, False])
 @pytest.mark.parametrize("extra,expected_workers", [(0, 1), (1, 2), (6, 3)])
 def test_background_preparation_admits_extra_decodes(preservation_scene, monkeypatch, tmp_path,
-                                                      extra, expected_workers):
+                                                      extra, expected_workers, clean):
+    """Clean snapshots and Faithful's ordered read-ahead share one worker plan."""
     from concurrent.futures import ThreadPoolExecutor
     from core import resource_policy as policy, source_frames as sources
     from core.frame_storage import scratch_directory
@@ -441,7 +443,7 @@ def test_background_preparation_admits_extra_decodes(preservation_scene, monkeyp
         return ThreadPoolExecutor(*args, max_workers=max_workers, **kwargs)
 
     monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor", observe_pool)
-    expected = bf.replace_background(frames, fused, use_gpu=False)
+    expected = bf.replace_background(frames, fused, use_gpu=False, clean=clean)
     limit = base + extra * decode
     admitted = []
     original = policy.require_memory
@@ -454,7 +456,7 @@ def test_background_preparation_admits_extra_decodes(preservation_scene, monkeyp
     progress = []
     with (policy.process_budget(policy.ProcessBudget(comfortable_ram=limit, maximum_ram=limit)),
           scratch_directory(separate=True, explicit_directory=str(tmp_path))):
-        actual = bf.replace_background(lazy, fused, use_gpu=False, thread_count=3,
+        actual = bf.replace_background(lazy, fused, use_gpu=False, thread_count=3, clean=clean,
                                        progress=lambda fraction, stage: progress.append(fraction))
 
     assert pools == ([expected_workers] if expected_workers > 1 else [])
