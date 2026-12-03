@@ -585,6 +585,8 @@ def _restore_storage_directory(window):
 class OpenFocus(QMainWindow):
     storage_fallback_notice = pyqtSignal(str, str, str)
     account_session_loaded = pyqtSignal(object, object)
+    account_session_changed = pyqtSignal(object)
+    _account_session_verified = pyqtSignal(object, bool)
     _developer_grant_revalidated = pyqtSignal(object)
     source_revision_changed = pyqtSignal()
 
@@ -699,6 +701,10 @@ class OpenFocus(QMainWindow):
         _apply_application_appearance(self.ui_theme, points)
         from ui.status_bar import WorkspaceStatusBar
         self.setStatusBar(WorkspaceStatusBar(self))
+        self._account_verify_thread = None
+        self._account_session_verified.connect(
+            self._on_account_session_verified, Qt.ConnectionType.QueuedConnection
+        )
         self._start_account_load()
         storage_warning = _restore_storage_directory(self)
         from core import scratch_registry
@@ -4589,9 +4595,11 @@ class OpenFocus(QMainWindow):
         if error is not None:
             from utils.account_client import log_sign_in_failure
             log_sign_in_failure('restore', error)
+        should_verify = False
         if error is None and getattr(self, '_account_client', None) is None:
             self._account_client = client
             if client.is_signed_in() and not getattr(self, '_shutting_down', False):
+                should_verify = True
                 from dialogs.account import enable_disclosed_reports
                 from utils.report_client import ReportError
                 try:
@@ -4601,17 +4609,104 @@ class OpenFocus(QMainWindow):
                     get_logger(__name__).warning('Could not restore automatic reporting: %s', type(exc).__name__)
                     self.statusBar().showMessage(trans.t('report_cleanup_failed'), 5000)
         if not getattr(self, '_shutting_down', False):
+            if should_verify:
+                self._start_account_session_verify(client)
             self.account_session_loaded.emit(getattr(self, '_account_client', None), error)
             self._refresh_account_action()
 
-    def _refresh_account_action(self) -> None:
-        action = getattr(self, 'ui_objs', {}).get('action_account')
-        if action is None:
+    def _start_account_session_verify(self, client) -> None:
+        """Asynchronously verify a restored local session via /v1/me off the UI thread.
+
+        Runs even when Community is disabled so revoked or device-evicted sessions
+        are cleared promptly without blocking startup. Transient network or 5xx
+        errors preserve the cached offline session.
+        """
+        if (getattr(self, '_shutting_down', False)
+                or client is None
+                or not hasattr(client, 'is_signed_in')
+                or not client.is_signed_in()
+                or not callable(getattr(client, 'me', None))):
             return
+        import threading
+        initial_generation = getattr(client, '_generation', None)
+
+        def _is_invalid_session(exc) -> bool:
+            return (
+                getattr(exc, 'status', None) == 401
+                or getattr(exc, 'category', None) in (
+                    'account_disabled', 'invalid_token', 'token_revoked', 'session_revoked'
+                )
+            )
+
+        def _worker() -> None:
+            if getattr(self, '_shutting_down', False):
+                return
+            from utils.account_client import AccountError
+            invalidated = False
+            try:
+                client.me()
+            except AccountError as exc:
+                if _is_invalid_session(exc):
+                    invalidated = True
+                    if (client.is_signed_in()
+                            and not getattr(client, 'logout_cleanup_pending', False)
+                            and getattr(client, '_generation', None) == initial_generation):
+                        try:
+                            if callable(getattr(client, 'clear_local_session', None)):
+                                client.clear_local_session()
+                            elif (getattr(client, 'store', None) is not None
+                                  and callable(getattr(client.store, 'clear', None))):
+                                client.store.clear()
+                        except (AccountError, OSError) as clear_exc:
+                            from utils.logging_setup import get_logger
+                            get_logger(__name__).debug(
+                                'startup local session clear failed: %s',
+                                type(clear_exc).__name__,
+                            )
+                elif exc.status in (401, 403) and not client.is_signed_in():
+                    invalidated = True
+                else:
+                    from utils.logging_setup import get_logger
+                    get_logger(__name__).debug(
+                        'startup account session verification skipped (%s, status=%s)',
+                        exc.category,
+                        exc.status,
+                    )
+            except Exception as exc:
+                from utils.logging_setup import get_logger
+                get_logger(__name__).debug(
+                    'startup account session verification failed: %s',
+                    type(exc).__name__,
+                )
+            if not getattr(self, '_shutting_down', False):
+                try:
+                    self._account_session_verified.emit(client, invalidated)
+                except RuntimeError:
+                    pass
+
+        thread = threading.Thread(target=_worker, daemon=True, name='openfocus-account-verify')
+        self._account_verify_thread = thread
+        thread.start()
+
+    def _on_account_session_verified(self, client, _invalidated: bool) -> None:
+        thread = getattr(self, '_account_verify_thread', None)
+        if thread is not None and not thread.is_alive():
+            self._account_verify_thread = None
+        if getattr(self, '_shutting_down', False):
+            return
+        if getattr(self, '_account_client', None) is not client:
+            return
+        self._refresh_account_action()
+        self.account_session_changed.emit(client)
+
+    def _refresh_account_action(self) -> None:
         client = getattr(self, '_account_client', None)
         gallery = getattr(self, 'gallery_controller', None)
         if gallery is not None:
             gallery.sync_account_session(client)
+        action = getattr(self, 'ui_objs', {}).get('action_account')
+        if action is None:
+            return
         if client is not None and getattr(client, 'logout_cleanup_pending', False):
             text = trans.t('account_cleanup_pending')
         elif client is not None and client.is_signed_in():
@@ -4648,9 +4743,14 @@ class OpenFocus(QMainWindow):
         if client is not None and client.is_signed_in():
             return True
         from dialogs.account import AccountDialog
-        AccountDialog(self, required=True).exec()
-        client = getattr(self, '_account_client', None)
-        return client is not None and client.is_signed_in()
+        while not getattr(self, '_shutting_down', False):
+            result = AccountDialog(self, required=True).exec()
+            client = getattr(self, '_account_client', None)
+            if client is not None and client.is_signed_in():
+                return True
+            if result != QDialog.DialogCode.Accepted:
+                return False
+        return False
 
     def show_account_dialog(self) -> None:
         """Manage the account and require another sign-in after sign-out."""
@@ -4734,15 +4834,15 @@ class OpenFocus(QMainWindow):
 
         import threading
         client = getattr(self, "_account_client", None)
-        bearer = None
-        if client is not None and hasattr(client, "is_signed_in"):
-            try:
-                if client.is_signed_in() and hasattr(client, "token"):
-                    bearer = client.token()
-            except Exception:
-                bearer = None
 
         def _worker() -> None:
+            bearer = None
+            if client is not None and hasattr(client, "is_signed_in"):
+                try:
+                    if client.is_signed_in() and hasattr(client, "token"):
+                        bearer = client.token()
+                except Exception:
+                    bearer = None
             try:
                 result = revalidate_saved_developer_grant(bearer_token=bearer)
             except Exception:
@@ -4756,9 +4856,13 @@ class OpenFocus(QMainWindow):
         threading.Thread(target=_worker, daemon=True, name="openfocus-dev-revalidate").start()
 
     def _on_developer_grant_revalidated(self, result: object) -> None:
-        if getattr(self, "_shutting_down", False) or result is None:
+        if getattr(self, "_shutting_down", False):
             return
-        if getattr(result, "revoked", False):
+        self._refresh_account_action()
+        client = getattr(self, "_account_client", None)
+        if client is not None:
+            self.account_session_changed.emit(client)
+        if result is not None and getattr(result, "revoked", False):
             self.apply_community_feature_state(start_remote=False)
 
     def show_feedback_dialog(self) -> None:

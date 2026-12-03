@@ -91,6 +91,7 @@ ZH = {
     "account_device_limit": "此账号已注册 3 台电脑。请先在账号中心移除一台设备，然后重试。",
     "account_signed_out": "已在此设备退出登录。",
     "account_email_unverified": "需要已验证的邮箱，请尝试邮箱登录。",
+    "account_provider_email_required": "登录服务未提供已验证的邮箱地址。请授予邮箱权限，或选择其他登录方式。",
     "recommended": "推荐",
     "source_hover_page": "页码",
     "source_hover_working": "工作分辨率",

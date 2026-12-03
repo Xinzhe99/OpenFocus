@@ -87,6 +87,7 @@ PACK = {
     "account_disabled": "이 계정을 사용할 수 없습니다. support@openfocus.top으로 문의하세요.",
     "account_signed_out": "이 기기에서 로그아웃했습니다.",
     "account_email_unverified": "인증된 이메일 주소가 필요합니다. 이메일 로그인을 시도해 보세요.",
+    "account_provider_email_required": "로그인 제공업체가 인증된 이메일 주소를 공유하지 않았습니다. 이메일 권한을 허용하거나 다른 로그인 방법을 선택하세요.",
     "recommended": "권장",
     "source_hover_page": "페이지",
     "source_hover_working": "작업 해상도",

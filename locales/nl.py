@@ -87,6 +87,7 @@ PACK = {
     "account_disabled": "Dit account is niet beschikbaar. Neem contact op via support@openfocus.top.",
     "account_signed_out": "Afgemeld op dit apparaat.",
     "account_email_unverified": "Een geverifieerd e-mailadres is vereist. Probeer je aan te melden via e-mail.",
+    "account_provider_email_required": "De aanmeldprovider heeft geen geverifieerd e-mailadres gedeeld. Geef toestemming voor je e-mailadres of kies een andere aanmeldmethode.",
     "recommended": "Aanbevolen",
     "source_hover_page": "Pagina",
     "source_hover_working": "Werkresolutie",

@@ -91,6 +91,7 @@ EN = {
     "account_device_limit": "This account is already registered on 3 computers. Remove a device in the account center, then try again.",
     "account_signed_out": "Signed out on this device.",
     "account_email_unverified": "A verified email address is required. Try email sign-in.",
+    "account_provider_email_required": "The sign-in provider did not share a verified email address. Grant email permission or choose another sign-in method.",
     "recommended": "Recommended",
     "source_hover_page": "Page",
     "source_hover_working": "Working resolution",

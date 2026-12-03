@@ -87,6 +87,7 @@ PACK = {
     "account_disabled": "Questo account non è disponibile. Contatta support@openfocus.top.",
     "account_signed_out": "Accesso disconnesso su questo dispositivo.",
     "account_email_unverified": "È necessario un indirizzo email verificato. Prova ad accedere via email.",
+    "account_provider_email_required": "Il provider di accesso non ha condiviso un indirizzo email verificato. Concedi l’autorizzazione per l’email o scegli un altro metodo di accesso.",
     "recommended": "Consigliato",
     "source_hover_page": "Pagina",
     "source_hover_working": "Risoluzione di lavoro",

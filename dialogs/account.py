@@ -260,6 +260,9 @@ class AccountDialog(QDialog):
         self.close_button.clicked.connect(self._close_dialog)
         root.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignHCenter)
         self._refresh_controls(busy=True)
+        session_changed = getattr(window_main, 'account_session_changed', None)
+        if session_changed is not None:
+            session_changed.connect(self._on_session_changed)
         if self.client is None:
             shared_load = getattr(window_main, '_account_load_job', None)
             if shared_load is None:
@@ -272,6 +275,14 @@ class AccountDialog(QDialog):
             self._refresh_controls()
             if self.required and self.client.is_signed_in():
                 self._accept_timer.start(0)
+
+    def _on_session_changed(self, client):
+        if self.client is None or self.client is not client:
+            return
+        if not self.client.is_signed_in() and self._accept_timer.isActive():
+            self._accept_timer.stop()
+        if self._job is None:
+            self._refresh_controls()
 
     def _retry_account_load(self):
         if self._job is None and self.client is None:
@@ -508,6 +519,8 @@ class AccountDialog(QDialog):
             key = 'account_terms_required'
         elif error.category == 'verified_email_required':
             key = 'account_email_unverified'
+        elif error.category == 'email_required':
+            key = 'account_provider_email_required'
         elif error.category == 'account_disabled':
             key = 'account_disabled'
         elif error.category == 'device_limit_reached':
