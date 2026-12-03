@@ -646,8 +646,9 @@ def expand_exif_macros(
 
     raw_date = _format_date(source.get("date"))
     exif_time, exif_time_ms, exif_dt = _split_exif_date_time(raw_date)
-    time_val = _clean_text(source.get("time")) or exif_time
-    time_ms_val = _clean_text(source.get("time_ms")) or time_val or exif_time_ms
+    explicit_time = _clean_text(source.get("time"))
+    time_val = explicit_time or exif_time
+    time_ms_val = _clean_text(source.get("time_ms")) or explicit_time or exif_time_ms or exif_time
     datetime_val = _clean_text(source.get("datetime")) or exif_dt
     date_val = raw_date or datetime_val
 

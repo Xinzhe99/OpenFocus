@@ -314,6 +314,9 @@ def test_macro_extraction_filename_vs_exif_and_toggle():
         expand_exif_macros("{datetime} ({time_ms})", None, filename=fn, extract_time_from_filename=False)
         == " ()"
     )
+    # Direct mapping with fractional seconds in `date` preserves subseconds in `{time_ms}`.
+    assert expand_exif_macros("{time_ms}", {"date": "2026-12-03 13:36:34.750"}) == "13:36:34.750"
+    assert expand_exif_macros("{time}", {"date": "2026-12-03 13:36:34.750"}) == "13:36:34"
 
 
 # ---------------------------------------------------------------------------
