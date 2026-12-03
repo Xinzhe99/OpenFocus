@@ -249,9 +249,38 @@ class LabelManager:
         return None
 
     def _selected_registered_record(self):
-        """Return the selected output record only when it owns an aligned stack."""
-        record = self._selected_output()
-        return record if record is not None and getattr(record, "kind", None) == "aligned" else None
+        """Return the owning aligned OutputRecord for the active registration stack."""
+        reg_frames = getattr(self.window, "registration_results", None) or ()
+
+        def _matches_registration(record) -> bool:
+            if record is None or getattr(record, "kind", None) != "aligned":
+                return False
+            aligned = getattr(record, "aligned_frames", None) or ()
+            if not reg_frames:
+                return True
+            return (
+                len(aligned) == len(reg_frames)
+                and all(a is b for a, b in zip(aligned, reg_frames))
+            )
+
+        selected = self._selected_output()
+        if _matches_registration(selected):
+            return selected
+        if not reg_frames:
+            return None
+        manager = getattr(self.window, "output_manager", None)
+        widget = getattr(self.window, "output_list", None)
+        if (
+            manager is not None
+            and widget is not None
+            and callable(getattr(widget, "count", None))
+            and callable(getattr(manager, "record_for_row", None))
+        ):
+            for row in range(widget.count() - 1, -1, -1):
+                candidate = manager.record_for_row(row)
+                if _matches_registration(candidate):
+                    return candidate
+        return None
 
     def _output_record(self, output_id):
         record = self._selected_output()
@@ -259,7 +288,12 @@ class LabelManager:
             return record
         manager = getattr(self.window, "output_manager", None)
         widget = getattr(self.window, "output_list", None)
-        if manager is not None and widget is not None:
+        if (
+            manager is not None
+            and widget is not None
+            and callable(getattr(widget, "count", None))
+            and callable(getattr(manager, "record_for_row", None))
+        ):
             for row in range(widget.count()):
                 record = manager.record_for_row(row)
                 if record is not None and record.output_id == output_id:
@@ -554,7 +588,12 @@ class LabelManager:
             )
         manager = getattr(window, "output_manager", None)
         widget = getattr(window, "output_list", None)
-        if manager is not None and widget is not None:
+        if (
+            manager is not None
+            and widget is not None
+            and callable(getattr(widget, "count", None))
+            and callable(getattr(manager, "record_for_row", None))
+        ):
             for row in range(widget.count()):
                 rec = manager.record_for_row(row)
                 oid = getattr(rec, "output_id", None) if rec is not None else None

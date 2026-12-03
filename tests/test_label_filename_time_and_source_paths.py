@@ -898,16 +898,24 @@ def test_historical_fusion_selection_does_not_hijack_registered_metadata(qapp, m
         ),
     )
     try:
-        # With historical fusion selected: registered metadata stays 16:40:00 while output uses 08:15:00.
+        # With historical fusion selected and inputs replaced by a third stack (11:50:00):
+        # registered keeps aligned's 16:40:00, output keeps historical fusion's 08:15:00,
+        # and input uses the new stack's 11:50:00.
+        window.raw_images = [np.full_like(frame, 74)]
+        window.image_filenames = ["new_stack.tif"]
+        window.image_source_exifs = [_make_exif("2026:11:30 11:50:00")]
         output_list.setCurrentRow(0)
         assert manager._exif_meta_for("registered", 0, extract_time_from_filename=False)["time"] == "16:40:00"
         assert manager._exif_meta_for("output", 0, extract_time_from_filename=False)["time"] == "08:15:00"
+        assert manager._exif_meta_for("input", 0, extract_time_from_filename=False)["time"] == "11:50:00"
 
         snap = manager.snapshot()
         assert snap._exif_meta_for("registered", 0, extract_time_from_filename=False)["time"] == "16:40:00"
         assert snap._exif_meta_for("output", 0, extract_time_from_filename=False)["time"] == "08:15:00"
+        assert snap._exif_meta_for("input", 0, extract_time_from_filename=False)["time"] == "11:50:00"
 
         # Dialog availability scan also ignores historical fusion EXIF when registered stack has no EXIF.
+        aligned.frame_exif = (b"",)
         window.image_source_exifs = [b""]
         window.image_loader = SimpleNamespace(source_exif=b"")
 
