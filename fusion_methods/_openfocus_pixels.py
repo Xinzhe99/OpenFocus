@@ -97,12 +97,34 @@ def frame_gray_codes(source, img_resize, should_cancel, *, depth_color=False):
 
 def output_codes(code, frames, should_cancel, *, e37=False):
     """Return u8 or the common float32 domain consumed by quantize_fuse_output."""
+    import sys
     from fusion_methods.openfocus_ab import _check_cancel
 
     is_u8 = all(source.dtype == np.uint8 for source in frames)
     output = create_frame(code.shape, np.uint8 if is_u8 else np.float32)
     u16_source = code.dtype == np.uint16
     if u16_source:
+        km = sys.modules.get('fusion_methods._openfocus_kernels')
+        hooks_default = (
+            km is None
+            or (km.output_u16_to_u8_rows is getattr(km, '_DEFAULT_OUTPUT_U16_TO_U8_ROWS', None)
+                and km.output_u16_to_f32_rows is getattr(km, '_DEFAULT_OUTPUT_U16_TO_F32_ROWS', None))
+        )
+        if hooks_default and (code.ndim != 2 or (code.strides[1] == 2 and output.strides[1] == output.itemsize)):
+            from core._native import load_native
+            native = load_native()
+            if native is not None and hasattr(native, 'of_output_codes_parallel'):
+                from fusion_methods._openfocus_execution import _current
+                job = _current.get()
+                n_threads = job.workers if (job is not None and job.row_mode) else 1
+                code_nd = code if type(code) is np.ndarray else code.view(np.ndarray)
+                out_nd = output if type(output) is np.ndarray else output.view(np.ndarray)
+                _check_cancel(should_cancel)
+                native.of_output_codes_parallel(code_nd, out_nd, bool(is_u8), bool(e37),
+                                                float(np.float32(1.0 / 257.0)), max(1, int(n_threads)))
+                _check_cancel(should_cancel)
+                return output
+
         from fusion_methods._openfocus_execution import run_bands
         from fusion_methods._openfocus_kernels import (
             output_u16_to_f32_rows, output_u16_to_u8_rows,

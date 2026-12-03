@@ -1471,6 +1471,17 @@ def output_u16_to_u8_rows(code, output, start, stop, e37=False):
     _nb_output_u16_to_u8_rows(code, output, start, stop, e37)
 
 
+_DEFAULT_GRAY_ROWS = gray_rows
+_DEFAULT_DOWN2_ROWS = down2_rows
+_DEFAULT_BURT_LAPLACIAN_ROWS = burt_laplacian_rows
+_DEFAULT_SELECT_ROWS = select_rows
+_DEFAULT_BLEND_LOW_RESPONSE_ROWS = blend_low_response_rows
+_DEFAULT_MERGE_ROWS = merge_rows
+_DEFAULT_ACTIVE_SOURCE_ROWS = active_source_rows
+_DEFAULT_OUTPUT_U16_TO_F32_ROWS = output_u16_to_f32_rows
+_DEFAULT_OUTPUT_U16_TO_U8_ROWS = output_u16_to_u8_rows
+
+
 # External Numba callers (e.g. _openfocus_depth_rows) import _nb_merge_rows into
 # their own module globals, so resolve it via __getattr__ to return a compiled dispatcher.
 _EXPORTED_LAZY_FUNCS = {"_nb_merge_rows"}

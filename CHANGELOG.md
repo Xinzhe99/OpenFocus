@@ -5,6 +5,36 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Reuse source columns when warping RGB frames with Lanczos4 on AVX2 CPUs,
+  with identical pixels. On one 110-frame 20-megapixel stack, OpenFocus C
+  fusion took 78 s instead of 100 s and the OpenFocus B snapshot took 108 s
+  instead of 129 s.
+- Run OpenFocus C's pyramid passes as fused native passes on the shared
+  worker pool, with AVX2 kernels and smaller per-row scratch. On a 6-frame
+  24-megapixel 16-bit stack at 2 threads, fusion took 0.73 s instead of
+  1.04 s and peaked about 70 MiB lower, with identical output.
+- Fuse OpenFocus A, B and depth-map row passes into native passes that build
+  the gray and half-size planes in cache-sized strips instead of full-size
+  planes. At 2 threads on a 6-frame 24-megapixel 16-bit stack, OpenFocus B
+  took 0.40 s instead of 0.65 s and the depth map 0.27 s instead of 0.40 s,
+  with identical output. A 52-frame 20-megapixel ORF render with OpenFocus B
+  spent 2.9 s instead of 3.9 s in full-frame fusion, same output.
+- Use direct 2D OpenCL kernels for OpenFocus C's pyramid and drop its full-size
+  horizontal buffer and one of two filter planes, about 180 MiB less GPU
+  memory for a 24-megapixel stack, with output identical to the CPU path.
+
+### Fixed
+- Keep Batch Processing responsive when a folder or video is added while an
+  earlier thumbnail is still loading. On a busy machine the finished import
+  worker could be released before the dialog saw it finish, leaving the dialog
+  busy and the later thumbnails never loaded.
+- Harden the native Lanczos4 warp: the scalar path no longer steps a pointer
+  past the end of the source image, and the native call rejects arrays that
+  are misaligned for their element size.
+- Prevent MinGW builds from crashing when OpenFocus native workers exit after
+  CPU fusion or depth map processing.
+
 ## [2.1.2] - 2026-12-02
 
 ### Added

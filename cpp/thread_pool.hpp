@@ -38,13 +38,21 @@ class PersistentThreadPool {
 public:
     template <typename Fn>
     void run(int workers, Fn&& worker_loop) {
+        auto indexed_loop = [&](int) {
+            worker_loop();
+        };
+        run_indexed(workers, indexed_loop);
+    }
+
+    template <typename Fn>
+    void run_indexed(int workers, Fn&& worker_loop) {
         std::unique_lock<std::mutex> dispatch_lock(dispatch_mutex_);
         const int helpers = workers - 1;
         ensure_workers_locked(helpers);
 
         // Bind a type-erased trampoline to avoid std::function heap allocation.
-        auto trampoline = [](void* ctx) {
-            (*static_cast<std::remove_reference_t<Fn>*>(ctx))();
+        auto trampoline = [](void* ctx, int slot) {
+            (*static_cast<std::remove_reference_t<Fn>*>(ctx))(slot);
         };
 
         {
@@ -59,7 +67,7 @@ public:
 
         // The dispatching caller takes bands too and must bypass nested dispatch.
         g_in_pool_worker = true;
-        worker_loop();
+        worker_loop(0);
         g_in_pool_worker = false;
 
         if (remaining_helpers_.load(std::memory_order_acquire) != 0) {
@@ -107,7 +115,7 @@ private:
                 g_in_pool_worker = true;
                 uint64_t seen_gen = initial_gen;
                 for (;;) {
-                    void (*fn)(void*) = nullptr;
+                    void (*fn)(void*, int) = nullptr;
                     void* ctx = nullptr;
                     {
                         std::unique_lock<std::mutex> ul(state_mutex_);
@@ -124,7 +132,7 @@ private:
                         }
                     }
                     if (fn != nullptr) {
-                        fn(ctx);
+                        fn(ctx, id + 1);
                         if (remaining_helpers_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                             std::lock_guard<std::mutex> ul(state_mutex_);
                             cv_done_.notify_one();
@@ -140,7 +148,7 @@ private:
     std::condition_variable cv_start_;
     std::condition_variable cv_done_;
     std::vector<std::thread> threads_;
-    void (*job_fn_)(void*) = nullptr;
+    void (*job_fn_)(void*, int) = nullptr;
     void* job_ctx_ = nullptr;
     int active_helpers_ = 0;
     std::atomic<int> remaining_helpers_{0};
@@ -221,6 +229,73 @@ inline void parallel_bands(
     };
 
     detail::global_thread_pool().run(workers, worker_loop);
+
+    if (first_error) {
+        std::rethrow_exception(first_error);
+    }
+    check_cancel();
+}
+
+template <typename Fn>
+inline void parallel_bands_indexed(
+    int64_t total,
+    int64_t band,
+    int num_threads,
+    Fn&& fn,
+    const std::atomic<bool>* cancel_flag = nullptr
+) {
+    if (total <= 0) {
+        return;
+    }
+    const int64_t step = std::max<int64_t>(1, band);
+    const int64_t num_tasks = (total + step - 1) / step;
+    const int workers = detail::g_in_pool_worker ? 1 : clamp_threads(num_threads, num_tasks);
+
+    auto check_cancel = [cancel_flag]() {
+        if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_relaxed)) {
+            throw CancelRequested();
+        }
+    };
+
+    if (workers <= 1) {
+        for (int64_t start = 0; start < total; start += step) {
+            check_cancel();
+            const int64_t stop = std::min<int64_t>(total, start + step);
+            fn(0, start, stop);
+        }
+        check_cancel();
+        return;
+    }
+
+    std::atomic<int64_t> next_task{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr first_error = nullptr;
+    std::mutex err_mutex;
+
+    auto worker_loop = [&](int slot) noexcept {
+        try {
+            while (!failed.load(std::memory_order_relaxed)) {
+                if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_relaxed)) {
+                    throw CancelRequested();
+                }
+                const int64_t task_idx = next_task.fetch_add(1, std::memory_order_relaxed);
+                if (task_idx >= num_tasks) {
+                    break;
+                }
+                const int64_t start = task_idx * step;
+                const int64_t stop = std::min<int64_t>(total, start + step);
+                fn(slot, start, stop);
+            }
+        } catch (...) {
+            failed.store(true, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> lock(err_mutex);
+            if (!first_error) {
+                first_error = std::current_exception();
+            }
+        }
+    };
+
+    detail::global_thread_pool().run_indexed(workers, worker_loop);
 
     if (first_error) {
         std::rethrow_exception(first_error);

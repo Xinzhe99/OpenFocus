@@ -70,8 +70,8 @@ def openfocus_c_resources(height, width, parameters, frames):
 
     native = native_available()
     fixed = (4 * 1024 * 1024
-             + min(height, 128) * width * (96 if native else 192))
-    return fixed, height * width * (12 if native else 16)
+             + min(height, 128) * width * (48 if native else 192))
+    return fixed, height * width * (8 if native else 16)
 
 
 def guided_resources(height, width, parameters, frames):
