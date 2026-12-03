@@ -49,6 +49,14 @@ def _linear_raw_decode_staging_bytes(
     if compression == 1 and is_contiguous:
         return 0
 
+    offsets = tuple(int(o) for o in (getattr(raw_page, "dataoffsets", None) or ()))
+    bytecounts = tuple(int(b) for b in (getattr(raw_page, "databytecounts", None) or ()))
+    n_segs = min(len(offsets), len(bytecounts))
+    max_seg_bytes = max(
+        (max(0, bytecounts[i]) for i in range(n_segs) if offsets[i] > 0 and bytecounts[i] > 0),
+        default=0,
+    )
+
     if bool(getattr(raw_page, "is_tiled", False)):
         chunk_h = min(raw_h, int(getattr(raw_page, "tilelength", 0) or raw_h))
         chunk_w = min(raw_w, int(getattr(raw_page, "tilewidth", 0) or raw_w))
@@ -56,19 +64,21 @@ def _linear_raw_decode_staging_bytes(
         chunk_h = min(raw_h, int(getattr(raw_page, "rowsperstrip", 0) or raw_h))
         chunk_w = raw_w
     decoded_chunk_bytes = max(0, chunk_h) * max(0, chunk_w) * 3 * itemsize
-    decoded_staging = 0
-    if compression != 1:
-        # Decompression creates the strip/tile buffer; BE -> native casts allocate a second copy.
-        decoded_staging = decoded_chunk_bytes * (2 if needs_byteswap else 1)
-    elif needs_byteswap:
-        decoded_staging = decoded_chunk_bytes
+    bps_raw = getattr(raw_page, "bitspersample", itemsize * 8)
+    bps = int(bps_raw) if isinstance(bps_raw, (int, np.integer)) else itemsize * 8
+    is_packed = bps != itemsize * 8
+    fillorder_raw = getattr(raw_page, "fillorder", 1)
+    fillorder_extra = max_seg_bytes if (int(fillorder_raw) if fillorder_raw is not None else 1) == 2 else 0
     pred_raw = getattr(raw_page, "predictor", 1)
-    if (int(pred_raw) if pred_raw is not None else 1) in (3, 34894, 34895):
-        decoded_staging += decoded_chunk_bytes
+    pred_extra = decoded_chunk_bytes if (int(pred_raw) if pred_raw is not None else 1) in (3, 34894, 34895) else 0
+    decoded_staging = (
+        fillorder_extra
+        + (decoded_chunk_bytes if compression != 1 else 0)
+        + (decoded_chunk_bytes if is_packed else 0)
+        + (decoded_chunk_bytes if needs_byteswap else 0)
+        + pred_extra
+    )
 
-    offsets = tuple(int(o) for o in (getattr(raw_page, "dataoffsets", None) or ()))
-    bytecounts = tuple(int(b) for b in (getattr(raw_page, "databytecounts", None) or ()))
-    n_segs = min(len(offsets), len(bytecounts))
     if n_segs == 0:
         return decoded_staging
     if n_segs == 1:
@@ -91,25 +101,32 @@ def _linear_raw_decode_staging_bytes(
             segs_contig = False
             break
 
-    batches: list[int] = []
+    batches: list[tuple[int, int]] = []
     idx = 0
     while idx < n_segs:
-        batch = 0
-        while batch <= _TIFF_READ_BUFFERSIZE and idx < n_segs:
+        batch_sum = 0
+        last_seg = 0
+        while batch_sum <= _TIFF_READ_BUFFERSIZE and idx < n_segs:
             o, b = segments[idx]
             if o > 0 and b > 0:
-                batch += b
+                batch_sum += b
+                last_seg = b
             idx += 1
-        batches.append(batch)
+        batches.append((batch_sum, last_seg))
 
     if not segs_contig:
-        return max(decoded_staging + batch for batch in batches)
+        max_decode = max(decoded_staging + batch_sum for batch_sum, _ in batches)
+        max_handoff = max(
+            (last_seg0 + batch_sum1 for (_, last_seg0), (batch_sum1, _) in zip(batches, batches[1:])),
+            default=0,
+        )
+        return max(max_decode, max_handoff)
 
     # Contiguous read_segments keeps both `data` and `result` slice list alive during yield,
     # and holds `2 * batch_k + batch_{k+1}` momentarily when reading the next batch.
-    max_decode = max((2 * batch + decoded_staging) for batch in batches)
+    max_decode = max((2 * batch_sum + decoded_staging) for batch_sum, _ in batches)
     max_handoff = max(
-        ((2 * b0 + b1) for b0, b1 in zip(batches, batches[1:])),
+        ((2 * b0 + b1) for (b0, _), (b1, _) in zip(batches, batches[1:])),
         default=0,
     )
     return max(max_decode, max_handoff)

@@ -1361,3 +1361,85 @@ def test_linear_raw_staging_sorts_reversed_strips_and_accounts_for_batch_handoff
     del encoded
     mb_frame = source_frames.scan_source(str(mb0), linear=True, header_only=True)[0]
     assert raw_proxy.estimate_raw_proxy_decode_bytes(mb_frame, None, is_luma=True) > (832 << 20)
+
+
+def test_linear_raw_staging_accounts_for_packed12_and_noncontig_handoff(
+    tmp_path: Path,
+) -> None:
+    import shutil
+    import tifffile
+    from core import resource_policy
+    from core.registration import ImageRegistration
+
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_uncomp.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    # 1. Packed 12-bit uncompressed TIFF triggers decode_other packints_decode allocation.
+    packed_path = tmp_path / "packed12_0.dng"
+    payload = bytes.fromhex("40c3f4") * (2048 * 3072 * 3 // 2)
+    tifffile.imwrite(
+        packed_path,
+        iter((payload,)),
+        shape=(2048, 3072, 3),
+        dtype=np.uint16,
+        byteorder="<",
+        photometric=34892,
+        planarconfig="contig",
+        metadata=None,
+        extratags=tags,
+        bitspersample=12,
+    )
+    del payload
+    packed1 = tmp_path / "packed12_1.dng"
+    shutil.copyfile(packed_path, packed1)
+    packed_frames = [source_frames.scan_source(str(p), linear=True, header_only=True)[0] for p in (packed_path, packed1)]
+    assert raw_proxy.estimate_raw_proxy_decode_bytes(packed_frames[0], None, is_luma=True) > (80 << 20)
+
+    reads: list[int] = []
+    orig_read = tifffile.TiffPage.asarray
+
+    def tracked_read(page, *args, **kwargs):
+        arr = orig_read(page, *args, **kwargs)
+        if int(page.photometric) == 34892:
+            reads.append(int(arr.nbytes))
+        return arr
+
+    budget_packed = resource_policy.ProcessBudget(comfortable_ram=80 << 20, maximum_ram=80 << 20)
+    with resource_policy.process_budget(budget_packed), mock.patch.object(tifffile.TiffPage, "asarray", tracked_read):
+        with pytest.raises(resource_policy.ResourceLimitError):
+            ImageRegistration(method="openfocus", defer_warps=True, use_gpu=False).process(
+                packed_frames, thread_count=1,
+            )
+    assert reads == []
+
+    # 2. Non-contiguous uncompressed TIFF with multi-batch segments holds last_seg_0 + batch_sum_1.
+    gapped_path = tmp_path / "gapped16.dng"
+    g_h, g_w, g_rows = 12288, 8192, 1024
+    tifffile.imwrite(
+        gapped_path,
+        shape=(g_h, g_w, 3),
+        dtype=np.uint16,
+        byteorder="<",
+        photometric=34892,
+        planarconfig="contig",
+        metadata=None,
+        extratags=tags,
+        rowsperstrip=g_rows,
+    )
+    gap_off = gapped_path.stat().st_size + 4096
+    with gapped_path.open("r+b") as handle:
+        handle.seek(gap_off + g_rows * g_w * 3 * 2 - 1)
+        handle.write(b"\x00")
+    with tifffile.TiffFile(gapped_path, mode="r+b") as tif:
+        pg = tif.pages[0]
+        pg.tags[273].overwrite((*pg.dataoffsets[:-1], gap_off))
+    g_frame = source_frames.scan_source(str(gapped_path), linear=True, header_only=True)[0]
+    assert raw_proxy.estimate_raw_proxy_decode_bytes(g_frame, None, is_luma=True) > (880 << 20)
