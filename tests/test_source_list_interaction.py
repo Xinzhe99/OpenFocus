@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.test_control_channel import control_window as control_window
+
 QtCore = pytest.importorskip("PyQt6.QtCore")
 QtGui = pytest.importorskip("PyQt6.QtGui")
 QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
@@ -167,17 +169,24 @@ def test_plain_drag_downward_and_upward_selects_contiguous_range_without_reorder
     drag_calls = []
     monkeypatch.setattr(view, "startDrag", lambda *args: drag_calls.append(args))
 
-    # Downward swipe from row 1 -> row 5.
+    # Downward swipe from row 1 -> row 5: currentRowChanged must stay coalesced
+    # at anchor during move and jump once to final row 5 on release.
+    row_changes: list[int] = []
+    view.currentRowChanged.connect(row_changes.append)
     p1 = _item_body_pos(view, 1)
     p3 = _item_body_pos(view, 3)
     p5 = _item_body_pos(view, 5)
     view.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, p1))
+    assert row_changes == [1]
     view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p3))
     view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p5))
+    assert row_changes == [1]
+    assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4, 5]
     view.mouseReleaseEvent(
         _mouse_event(QEvent.Type.MouseButtonRelease, p5, buttons=Qt.MouseButton.NoButton)
     )
 
+    assert row_changes == [1, 5]
     assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4, 5]
     assert view.currentRow() == 5
     assert window.stack_slider.value == 5
@@ -565,30 +574,102 @@ def test_right_panel_wires_source_list_and_all_12_locale_hints(qapp):
         trans.set_language(prev_lang)
 
 
-def test_large_stack_1200_frames_drag_select_and_batch_check_performance(qapp):
-    """Benchmark drag-selecting 500 frames and batch-toggling 500 frames on 1,200 rows."""
-    window, manager, view = _make_source_setup(1200)
+def test_combined_source_tooltip_survives_stack_load_and_language_switch(control_window):
+    from locales import trans
 
-    # 1. Drag-select across 500 contiguous rows [100..599].
-    tracemalloc.start()
-    t0 = time.perf_counter()
-    view._swipe_active = True
-    view._swipe_anchor = 100
-    view._swipe_last_row = 100
-    for row in range(100, 600):
-        view._swipe_last_row = row
-        view._select_contiguous_range(100, row)
-    view._stop_swipe()
-    drag_ms = (time.perf_counter() - t0) * 1000.0
-    _, drag_peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    window = control_window
+    prev_lang = trans.current_lang
+    try:
+        names = ["a.png", "b.png", "c.png"]
+        window.raw_images = [np.zeros((8, 8, 3), dtype=np.uint8) for _ in names]
+        window.base_images = list(window.raw_images)
+        window.image_filenames = list(names)
+        window.excluded_frames = set()
+        window.source_manager.update_file_list(names, [QPixmap()] * len(names))
+
+        for lang in ("en", "zh", "de"):
+            trans.set_language(lang)
+            window.update_ui_text()
+            expected_hint = trans.t("source_list_interaction_hint")
+            expected_include = trans.t("source_include_all")
+            expected_exclude = trans.t("source_exclude_all")
+            expected_review = trans.t("stack_review_action")
+            for text in (
+                window.file_list.toolTip(),
+                window.source_images_label.toolTip(),
+                window.file_list.accessibleDescription(),
+            ):
+                assert expected_hint in text
+                assert expected_include in text
+                assert expected_exclude in text
+                assert expected_review in text
+            # Re-running refresh_review_text (triggered on stack load / check changes)
+            # must preserve both the interaction hint and shortcut lines.
+            window.source_manager.refresh_review_text()
+            assert expected_hint in window.file_list.toolTip()
+            assert expected_include in window.file_list.toolTip()
+    finally:
+        trans.set_language(prev_lang)
+        window.update_ui_text()
+
+
+def test_real_window_1000_frames_swipe_select_and_batch_check_performance(control_window):
+    """Benchmark swipe-selecting 500 rows and batch-toggling 500 rows in a real OpenFocus window."""
+    window = control_window
+    view = window.file_list
+    manager = window.source_manager
+
+    count = 1000
+    names = [f"frame_{i:04d}.png" for i in range(count)]
+    frame = np.zeros((16, 16, 3), dtype=np.uint8)
+    window.raw_images = [frame] * count
+    window.base_images = [frame] * count
+    window.stack_images = [frame] * count
+    window.image_filenames = list(names)
+    window.image_source_paths = [f"/stack/{n}" for n in names]
+    window.image_source_exifs = [b""] * count
+    window.image_icc_profiles = [b""] * count
+    window.excluded_frames = set()
+    window.current_display_index = 0
+    manager.update_file_list(names, [QPixmap()] * count)
+    QApplication.processEvents()
+
+    row_changes: list[int] = []
+    view.currentRowChanged.connect(row_changes.append)
+    try:
+        # 1. Swipe-select 500 contiguous rows [100..599] (499 incremental moves + release).
+        tracemalloc.start()
+        t0 = time.perf_counter()
+        view._swipe_active = True
+        view._swipe_anchor = 100
+        view._swipe_last_row = 100
+        view._select_single_row(100)
+        for row in range(101, 600):
+            view._swipe_last_row = row
+            view._select_contiguous_range(100, row)
+        view.mouseReleaseEvent(
+            _mouse_event(
+                QEvent.Type.MouseButtonRelease,
+                QPoint(10, 10),
+                buttons=Qt.MouseButton.NoButton,
+            )
+        )
+        swipe_ms = (time.perf_counter() - t0) * 1000.0
+        _, swipe_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    finally:
+        view.currentRowChanged.disconnect(row_changes.append)
 
     selected = manager._selected_source_rows()
     assert len(selected) == 500
     assert min(selected) == 100 and max(selected) == 599
-    assert drag_ms < 500.0  # Generous CI guard; typical local is < 25ms.
+    # Only anchor press (100) and final release (599) trigger currentRowChanged.
+    assert row_changes == [100, 599]
+    assert view.currentRow() == 599
+    assert swipe_ms < 500.0
 
-    # 2. Batch-uncheck all 500 selected rows in one shot.
+    # 2. Batch-uncheck all 500 selected rows in a single undo step.
+    undo_before = len(window._undo_stack)
     tracemalloc.start()
     t1 = time.perf_counter()
     view._trigger_batch_check(sorted(selected), Qt.CheckState.Unchecked)
@@ -597,13 +678,12 @@ def test_large_stack_1200_frames_drag_select_and_batch_check_performance(qapp):
     tracemalloc.stop()
 
     assert len(window.excluded_frames) == 500
-    assert len(window._undo_calls) == 1
+    assert len(window._undo_stack) == undo_before + 1
     assert manager._selected_source_rows() == selected
-    assert batch_ms < 250.0  # Generous CI guard; typical local is < 30ms.
+    assert batch_ms < 250.0
 
     print(
-        f"[BENCH 1200 frames / 500 selected] "
-        f"drag_500_steps={drag_ms:.2f}ms (peak={drag_peak / 1024:.1f}KiB), "
+        f"[REAL WINDOW BENCH 1000 frames / 500 selected] "
+        f"swipe_500={swipe_ms:.2f}ms ({swipe_ms / 499:.3f}ms/step, peak={swipe_peak / 1024:.1f}KiB), "
         f"batch_toggle_500={batch_ms:.2f}ms (peak={batch_peak / 1024:.1f}KiB)"
     )
-    view.close()

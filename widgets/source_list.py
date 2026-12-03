@@ -163,16 +163,16 @@ class SourceListWidget(QListWidget):
         lo, hi = (anchor, target) if anchor <= target else (target, anchor)
         top_idx = model.index(lo, 0)
         bot_idx = model.index(hi, 0)
-        target_idx = model.index(target, 0)
-        if not top_idx.isValid() or not bot_idx.isValid() or not target_idx.isValid():
+        if not top_idx.isValid() or not bot_idx.isValid():
             return
+        # Update only the selection range during swipe; defer moving the current
+        # row until mouse release so expensive frame preview/slider updates run once.
         selection = QItemSelection(top_idx, bot_idx)
         sel_model.select(
             selection,
             QItemSelectionModel.SelectionFlag.ClearAndSelect
             | QItemSelectionModel.SelectionFlag.Rows,
         )
-        sel_model.setCurrentIndex(target_idx, QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def _row_at_y(self, y: int) -> int:
         count = self.count()
@@ -442,7 +442,17 @@ class SourceListWidget(QListWidget):
             return
 
         if self._swipe_active and event.button() == Qt.MouseButton.LeftButton:
+            final_row = self._swipe_last_row
             self._stop_swipe()
+            if 0 <= final_row < self.count() and final_row != self.currentRow():
+                model = self.model()
+                sel_model = self.selectionModel()
+                if model is not None and sel_model is not None:
+                    idx = model.index(final_row, 0)
+                    if idx.isValid():
+                        sel_model.setCurrentIndex(
+                            idx, QItemSelectionModel.SelectionFlag.NoUpdate
+                        )
             event.accept()
             return
 

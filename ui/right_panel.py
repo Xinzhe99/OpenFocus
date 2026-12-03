@@ -1113,11 +1113,14 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     components.file_list.currentRowChanged.connect(window.source_manager.sync_slider_from_list)
     components.file_list.itemChanged.connect(window.source_manager.on_item_changed)
     if hasattr(components.file_list, "batchCheckRequested"):
-        components.file_list.batchCheckRequested.connect(
-            window.source_manager.on_batch_check_requested)
+        batch_handler = getattr(window.source_manager, "on_batch_check_requested", None)
+        if callable(batch_handler):
+            components.file_list.batchCheckRequested.connect(batch_handler)
     # Plain left-drag swipe-selects contiguous rows; Ctrl+Drag temporarily enables
     # InternalMove and emits order_changed so the manager remaps the data arrays.
-    components.file_list.order_changed.connect(window.source_manager.apply_list_order)
+    order_handler = getattr(window.source_manager, "apply_list_order", None)
+    if callable(order_handler):
+        components.file_list.order_changed.connect(order_handler)
     components.output_list.customContextMenuRequested.connect(window.output_manager.show_output_context_menu)
     components.output_list.currentRowChanged.connect(window.output_manager.sync_output_slider_from_list)
     # Selection changes cover mouse, keyboard and programmatic navigation;

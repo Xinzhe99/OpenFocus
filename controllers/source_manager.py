@@ -314,9 +314,11 @@ class SourceManager(QObject):
         self._exclude_all_action.setText(trans.t('source_exclude_all'))
         self._exclude_all_action.setEnabled(excluded < total)
         actions = (self._include_all_action, self._exclude_all_action, self._review_action)
-        hint = '\n'.join(
+        lines = [trans.t('source_list_interaction_hint')]
+        lines.extend(
             f'{action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)}  {action.text()}'
             for action in actions)
+        hint = '\n'.join(line for line in lines if line)
         self.window.source_images_label.setToolTip(hint)
         self.window.file_list.setToolTip(hint)
         self.window.file_list.setAccessibleDescription(hint)
