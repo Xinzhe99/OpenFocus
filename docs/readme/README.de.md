@@ -55,7 +55,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.2** unterstützt Videodateien neben Bildstapel-Ordnern in der Stapelverarbeitung (Desktop und CLI), maximierbare und per F11 im Vollbild nutzbare Arbeitsdialoge mit vorschauorientierter Tiefenkarte und ausklappbarer Beleuchtungssteuerung, schnellere Vorschauen großer Stapel mit 1:1-Detailabruf bei Bedarf, flüssigere Abläufe in Tiefenkarte, Vergleich, Retusche und Live-Vorschau, beschleunigte RAW-Dekodierung, Fusion, Ausrichtung und StackMFF-V4-CUDA-Streaming, verbesserte Reparatur dauerhafter Defektcluster, Behandlung deckender Alpha-PNGs sowie kleinere In-App-Updates von 2.1.1 unter Windows, macOS Apple Silicon und Linux x86-64. [Download](https://openfocus.top/#download) · [Änderungsprotokoll](../../CHANGELOG.md#212---2026-12-02)
+> **OpenFocus 2.1.3** exportiert Eingabe- und ausgerichtete Stapel als Video. In der Quellliste lassen sich mehrere Bilder per Ziehen auswählen und gemeinsam umschalten. Beschriftungen können Zeitstempel aus Dateinamen übernehmen. Dunkle RAW-Stapel werden genauer ausgerichtet, und RAW-Vorbereitung und Fusion laufen schneller. [Download](https://openfocus.top/#download) · [Änderungsprotokoll](../../CHANGELOG.md#213---2026-12-03)
 
 Ältere Versionen stehen im [Änderungsprotokoll](../../CHANGELOG.md).
 

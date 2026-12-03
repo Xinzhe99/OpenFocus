@@ -55,7 +55,7 @@
 ## 📢 Novità
 
 > [!NOTE]
-> **OpenFocus 2.1.2** aggiunge il supporto ai file video accanto alle cartelle di stack nell’elaborazione in serie (desktop e CLI), finestre di lavoro massimizzabili e a schermo intero con F11 con mappa di profondità orientata all’anteprima e controlli luce espandibili, anteprime più rapide per grandi stack con dettaglio 1:1 su richiesta, maggiore reattività in Mappa di profondità, Confronto, Ritocco e Anteprima dal vivo, decodifica RAW, fusione, allineamento e streaming CUDA StackMFF V4 più veloci, riparazione potenziata dei cluster di difetti persistenti, gestione dei PNG opachi con canale alfa e aggiornamenti in-app più compatti dalla 2.1.1 su Windows, macOS Apple Silicon e Linux x86-64. [Scarica](https://openfocus.top/#download) · [Modifiche](../../CHANGELOG.md#212---2026-12-02)
+> **OpenFocus 2.1.3** esporta stack di input e allineati come video, supporta la selezione per trascinamento e l’attivazione in gruppo nell’elenco sorgente e usa data e ora dei nomi file nelle etichette. Migliora anche l’allineamento dei RAW scuri e accelera preparazione e fusione. [Scarica](https://openfocus.top/#download) · [Modifiche](../../CHANGELOG.md#213---2026-12-03)
 
 Le versioni precedenti sono nel [registro delle modifiche](../../CHANGELOG.md).
 
