@@ -22,8 +22,10 @@ from locales import trans
 
 _LAZY_IMPORTS = {
     'GifSaverWorker': ('core.workers', 'GifSaverWorker'),
+    'VideoSaverWorker': ('core.workers', 'VideoSaverWorker'),
     'DurationDialog': ('dialogs', 'DurationDialog'),
     'HtmlAnimationDialog': ('dialogs.html_animation', 'HtmlAnimationDialog'),
+    'StackVideoExportDialog': ('dialogs.stack_video_export', 'StackVideoExportDialog'),
 }
 
 
@@ -368,6 +370,8 @@ class ExportManager:
         self.window = window
         self.gif_progress_dialog: Optional[QProgressDialog] = None
         self.gif_worker: Optional[Any] = None
+        self.video_progress_dialog: Optional[Any] = None
+        self.video_worker: Optional[Any] = None
         self.layered_worker: Optional[LayeredTiffWorker] = None
         self.layered_progress_dialog: Optional[QProgressDialog] = None
         self._layered_record = None
@@ -378,13 +382,15 @@ class ExportManager:
         self.html_anim_progress_dialog: Optional[Any] = None
 
     def active_workers(self):
-        return tuple(worker for worker in (self.gif_worker, self.layered_worker,
+        return tuple(worker for worker in (self.gif_worker, self.video_worker, self.layered_worker,
                                             self.psd_worker, self.html_anim_worker)
                      if worker is not None)
 
     def cancel_active_exports(self):
         if self.gif_worker is not None:
             self._cancel_gif()
+        if self.video_worker is not None:
+            self._cancel_video()
         if self.layered_worker is not None:
             self._cancel_layered_tiff()
         if self.psd_worker is not None:
@@ -1543,6 +1549,208 @@ class ExportManager:
                 trans.t("msg_error"),
                 trans.t("msg_gif_save_failed_text"),
                 trans.t("msg_gif_save_failed_info").format(message=message),
+                QMessageBox.Icon.Critical,
+            )
+
+    def save_as_video(self, target_type: str = "registered") -> None:
+        """Export the registered or input image stack as a video file."""
+        window = self.window
+        if self.video_worker is not None:
+            return
+
+        if target_type == "registered":
+            if not window.registration_results:
+                show_warning_box(
+                    window,
+                    trans.t("msg_no_registered_images_title"),
+                    trans.t("msg_no_registered_images_text"),
+                )
+                return
+            images_to_save = window.registration_results
+        else:
+            if not window.raw_images:
+                show_warning_box(
+                    window,
+                    trans.t("msg_no_input_images_title"),
+                    trans.t("msg_no_input_images_text"),
+                )
+                return
+            images_to_save = window.raw_images
+        images_to_save = tuple(images_to_save)
+        record = self._registered_record() if target_type == "registered" else None
+        metadata = (
+            getattr(record, "linear_dng_metadata", None)
+            if record is not None
+            else getattr(window, "linear_dng_metadata", None)
+        )
+        baked = bool(record and record.annotations_baked)
+        labels = None if baked else window.label_manager.snapshot()
+        scale_cfg = None if baked else scalebar.export_cfg(
+            window,
+            target="source" if target_type == "input" else "registered",
+            record=record,
+        )
+        from utils import watermark
+        wm_cfg = (
+            None
+            if (record and record.watermark_baked)
+            else watermark.export_cfg(
+                window,
+                target="source" if target_type == "input" else "registered",
+                record=record,
+            )
+        )
+
+        from core.stack_video_export import (
+            VIDEO_FORMAT_ORDER,
+            VIDEO_FORMAT_SPECS,
+            infer_source_dimensions,
+        )
+
+        source_size = infer_source_dimensions(images_to_save)
+        video_dialog = _resolve_lazy("StackVideoExportDialog")(
+            window,
+            target_type=target_type,
+            frame_count=len(images_to_save),
+            source_size=source_size,
+        )
+        if not video_dialog.exec():
+            return
+
+        options = video_dialog.options()
+        spec = options.format_spec
+        if target_type == "registered":
+            default_filename = self.generate_default_filename() + spec.extension
+        else:
+            default_filename = (
+                f"Input_Stack_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+                f"{spec.extension}"
+            )
+
+        ordered_specs = [spec] + [
+            VIDEO_FORMAT_SPECS[fmt_id]
+            for fmt_id in VIDEO_FORMAT_ORDER
+            if fmt_id != spec.id
+        ]
+        filters = ";;".join(s.file_filter for s in ordered_specs) + ";;All Files (*)"
+
+        from utils.settings_store import image_save_default, remember_image_save
+        file_path, _selected_filter = FileDialog.getSaveFileName(
+            window,
+            trans.t("action_save_video"),
+            image_save_default(default_filename),
+            filters,
+        )
+        if file_path:
+            remember_image_save(file_path)
+
+        if not file_path or self.video_worker is not None or _window_unavailable(window):
+            return
+
+        root, ext = os.path.splitext(file_path)
+        ext_lower = ext.lower()
+        ext_container = ext_lower.lstrip(".")
+        if ext_container in VIDEO_FORMAT_SPECS:
+            options = replace(options, container=ext_container).normalized()
+            file_path = root + VIDEO_FORMAT_SPECS[ext_container].extension
+        else:
+            file_path = root + spec.extension
+
+        try:
+            self._safe_export_path(
+                file_path, record.source_paths if record is not None else ()
+            )
+        except ValueError as exc:
+            show_error_box(
+                window,
+                trans.t("msg_save_failed_title"),
+                trans.t("msg_save_failed_text"),
+                str(exc),
+            )
+            return
+
+        from utils.frame_pixels import _PixelProgress
+        self.video_progress_dialog = _PixelProgress(
+            window, trans.t("msg_video_saving_text"), cancellable=True
+        )
+        self.video_progress_dialog.setWindowTitle(trans.t("msg_video_processing_title"))
+        self.video_progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        self.video_progress_dialog.canceled.connect(self._cancel_video)
+        self.video_progress_dialog.show()
+
+        self.video_worker = _resolve_lazy("VideoSaverWorker")(
+            images_to_save,
+            file_path,
+            options,
+            labels,
+            target_type,
+            scale_cfg=scale_cfg,
+            watermark_cfg=wm_cfg,
+            linear_dng_metadata=metadata,
+        )
+        self.video_worker.progress_signal.connect(self._on_video_progress)
+        self.video_worker.finished_signal.connect(self.on_video_saved)
+        self.video_worker.finished.connect(self._video_thread_finished)
+        self.video_worker.start()
+
+    def _on_video_progress(self, done: int, total: int) -> None:
+        dialog = self.video_progress_dialog
+        if not is_qobject_alive(dialog):
+            return
+        if self.video_worker is not None and getattr(self.video_worker, "is_cancelled", False):
+            return
+        dialog.set_progress(done, total)
+
+    def _cancel_video(self) -> None:
+        if self.video_worker is not None:
+            self.video_worker.cancel()
+        if is_qobject_alive(self.video_progress_dialog):
+            self.video_progress_dialog.mark_cancelling()
+
+    def _video_thread_finished(self) -> None:
+        worker = self.video_worker
+        self.video_worker = None
+        if worker is not None:
+            worker.deleteLater()
+
+    def on_video_saved(self, success: bool, message: str, result: Any = None) -> None:
+        window = self.window
+
+        dialog, self.video_progress_dialog = self.video_progress_dialog, None
+        if is_qobject_alive(dialog):
+            dialog.finish()
+            dialog.deleteLater()
+
+        if _window_unavailable(window):
+            return
+
+        if message == "CANCELLED":
+            window.statusBar().showMessage(trans.t("compare_cancelled"), 8000)
+            return
+
+        if success:
+            frames = getattr(result, "frame_count", 0) if result is not None else 0
+            fps_val = getattr(result, "fps", 0.0) if result is not None else 0.0
+            duration_val = getattr(result, "duration_sec", 0.0) if result is not None else 0.0
+            info_text = trans.t("msg_video_saved_info").format(
+                path=message,
+                frames=frames,
+                fps=f"{float(fps_val):.1f}",
+                duration=f"{float(duration_val):.1f}",
+            )
+            _show_saved_box_with_open_folder(
+                window,
+                trans.t("msg_success"),
+                trans.t("msg_video_saved_text"),
+                info_text,
+                message if os.path.exists(str(message or "")) else "",
+            )
+        else:
+            show_message_box(
+                window,
+                trans.t("msg_error"),
+                trans.t("msg_video_save_failed_text"),
+                trans.t("msg_video_save_failed_info").format(message=message),
                 QMessageBox.Icon.Critical,
             )
 

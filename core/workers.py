@@ -2995,6 +2995,94 @@ class GifSaverWorker(QThread):
                     os.remove(temporary)
 
 
+class VideoSaverWorker(QThread):
+    """Background worker that streams an image stack to a video file."""
+
+    progress_signal = pyqtSignal(int, int)  # done, total
+    finished_signal = pyqtSignal(bool, str, object)  # success, message_or_path, VideoExportResult | None
+
+    def __init__(
+        self,
+        images,
+        file_path: str,
+        options,
+        label_manager=None,
+        target_type: str = "registered",
+        *,
+        scale_cfg=None,
+        watermark_cfg=None,
+        linear_dng_metadata=None,
+        prefer_ffmpeg: bool = True,
+    ):
+        super().__init__()
+        configure_native_worker_stack(self)
+        self.images = tuple(images)
+        self.file_path = file_path
+        self.options = options
+        self.label_manager = label_manager
+        self.target_type = target_type
+        self.scale_cfg = scale_cfg
+        self.watermark_cfg = watermark_cfg
+        self.linear_dng_metadata = linear_dng_metadata
+        self.prefer_ffmpeg = bool(prefer_ffmpeg)
+        self.is_cancelled = False
+
+    def cancel(self):
+        self.is_cancelled = True
+
+    def run(self):
+        from core.stack_video_export import (
+            VideoExportCancelled,
+            VideoExportOptions,
+            export_stack_video,
+        )
+
+        opts = (
+            self.options.normalized()
+            if isinstance(self.options, VideoExportOptions)
+            else VideoExportOptions().normalized()
+        )
+        with log_operation(
+            "video_save",
+            file_path=self.file_path,
+            fps=opts.fps,
+            container=opts.container,
+            quality=opts.quality,
+            resolution=opts.resolution,
+            playback_mode=opts.playback_mode,
+            target_type=self.target_type,
+            scale_cfg=self.scale_cfg,
+            **frame_details(self.images),
+        ) as operation:
+            try:
+                result = export_stack_video(
+                    self.images,
+                    self.file_path,
+                    opts,
+                    target_type=self.target_type,
+                    label_manager=self.label_manager,
+                    scale_cfg=self.scale_cfg,
+                    watermark_cfg=self.watermark_cfg,
+                    linear_dng_metadata=self.linear_dng_metadata,
+                    progress_callback=lambda done, total: (
+                        None if self.is_cancelled else self.progress_signal.emit(int(done), int(total))
+                    ),
+                    should_cancel=lambda: self.is_cancelled,
+                    prefer_ffmpeg=self.prefer_ffmpeg,
+                )
+                self.finished_signal.emit(True, result.output_path, result)
+            except (VideoExportCancelled, RegistrationCancelled):
+                operation.cancel()
+                self.finished_signal.emit(False, "CANCELLED", None)
+            except Exception as exc:
+                if self.is_cancelled:
+                    operation.cancel()
+                    self.finished_signal.emit(False, "CANCELLED", None)
+                else:
+                    operation.fail()
+                    self.finished_signal.emit(False, str(exc) or type(exc).__name__, None)
+
+
 class PartialWriteError(Exception):
     """Some, but not all, required artifacts of one task were written."""
 

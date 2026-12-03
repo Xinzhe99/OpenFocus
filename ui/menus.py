@@ -234,6 +234,13 @@ def setup_menus(window: QMainWindow) -> None:
     registered_stack_menu.addAction(save_reg_mtiff_action)
     window.ui_objs['action_save_mtiff_reg'] = save_reg_mtiff_action
 
+    save_reg_video_action = QAction(trans.t('action_save_video'), window)
+    save_reg_video_action.triggered.connect(
+        lambda: window.export_manager.save_as_video(target_type="registered"))
+    save_reg_video_action.setProperty("trans_key", 'action_save_video')
+    registered_stack_menu.addAction(save_reg_video_action)
+    window.ui_objs['action_save_video_reg'] = save_reg_video_action
+
     input_stack_menu = save_stack_menu.addMenu(trans.t('menu_input_stack'))
     window.ui_objs['menu_input_stack'] = input_stack_menu
 
@@ -255,6 +262,13 @@ def setup_menus(window: QMainWindow) -> None:
     save_input_mtiff_action.setProperty("trans_key", 'action_save_multipage_tiff')
     input_stack_menu.addAction(save_input_mtiff_action)
     window.ui_objs['action_save_mtiff_input'] = save_input_mtiff_action
+
+    save_input_video_action = QAction(trans.t('action_save_video'), window)
+    save_input_video_action.triggered.connect(
+        lambda: window.export_manager.save_as_video(target_type="input"))
+    save_input_video_action.setProperty("trans_key", 'action_save_video')
+    input_stack_menu.addAction(save_input_video_action)
+    window.ui_objs['action_save_video_input'] = save_input_video_action
 
     export_html_action = QAction(trans.t('action_export_html_animation'), window)
     export_html_action.setProperty("trans_key", 'action_export_html_animation')
