@@ -585,6 +585,7 @@ def _restore_storage_directory(window):
 class OpenFocus(QMainWindow):
     storage_fallback_notice = pyqtSignal(str, str, str)
     account_session_loaded = pyqtSignal(object, object)
+    account_session_changed = pyqtSignal(object)
     _account_session_verified = pyqtSignal(object, bool)
     _developer_grant_revalidated = pyqtSignal(object)
     source_revision_changed = pyqtSignal()
@@ -4608,10 +4609,10 @@ class OpenFocus(QMainWindow):
                     get_logger(__name__).warning('Could not restore automatic reporting: %s', type(exc).__name__)
                     self.statusBar().showMessage(trans.t('report_cleanup_failed'), 5000)
         if not getattr(self, '_shutting_down', False):
-            self.account_session_loaded.emit(getattr(self, '_account_client', None), error)
-            self._refresh_account_action()
             if should_verify:
                 self._start_account_session_verify(client)
+            self.account_session_loaded.emit(getattr(self, '_account_client', None), error)
+            self._refresh_account_action()
 
     def _start_account_session_verify(self, client) -> None:
         """Asynchronously verify a restored local session via /v1/me off the UI thread.
@@ -4696,6 +4697,7 @@ class OpenFocus(QMainWindow):
         if getattr(self, '_account_client', None) is not client:
             return
         self._refresh_account_action()
+        self.account_session_changed.emit(client)
 
     def _refresh_account_action(self) -> None:
         client = getattr(self, '_account_client', None)
@@ -4741,9 +4743,14 @@ class OpenFocus(QMainWindow):
         if client is not None and client.is_signed_in():
             return True
         from dialogs.account import AccountDialog
-        AccountDialog(self, required=True).exec()
-        client = getattr(self, '_account_client', None)
-        return client is not None and client.is_signed_in()
+        while not getattr(self, '_shutting_down', False):
+            result = AccountDialog(self, required=True).exec()
+            client = getattr(self, '_account_client', None)
+            if client is not None and client.is_signed_in():
+                return True
+            if result != QDialog.DialogCode.Accepted:
+                return False
+        return False
 
     def show_account_dialog(self) -> None:
         """Manage the account and require another sign-in after sign-out."""
@@ -4852,6 +4859,9 @@ class OpenFocus(QMainWindow):
         if getattr(self, "_shutting_down", False):
             return
         self._refresh_account_action()
+        client = getattr(self, "_account_client", None)
+        if client is not None:
+            self.account_session_changed.emit(client)
         if result is not None and getattr(result, "revoked", False):
             self.apply_community_feature_state(start_remote=False)
 
