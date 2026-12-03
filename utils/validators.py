@@ -164,10 +164,13 @@ class LabelConfig:
         self.transparent_bg: bool = True
         self.bg_color: Tuple[int, int, int] = (0, 0, 0)
         self.font_color: Tuple[int, int, int] = (255, 255, 255)
+        self.extract_time_from_filename: bool = True
 
     def update_config(self, config_dict: Dict[str, Any]) -> None:
         for key, value in config_dict.items():
             if hasattr(self, key):
+                if key == "extract_time_from_filename":
+                    value = bool(value)
                 setattr(self, key, value)
 
 
@@ -190,9 +193,10 @@ def build_label_text(format_str: str, fallback_text: str,
     """Resolve what a label actually says.
 
     Rules, in order:
-      * A non-empty format string expands supported EXIF/render macros
-        (``{value}``, ``{date}``, ``{camera}``, ``{lens}``, ``{aperture}``,
-        ``{shutter}``, ``{iso}``, ``{focal_length}``, ``{method}``, ``{frames}``).
+      * A non-empty format string expands supported EXIF/filename/render macros
+        (``{value}``, ``{date}``, ``{time}``, ``{time_ms}``, ``{datetime}``,
+        ``{camera}``, ``{lens}``, ``{aperture}``, ``{shutter}``, ``{iso}``,
+        ``{focal_length}``, ``{method}``, ``{frames}``).
       * An empty format string falls back to ``fallback_text`` (also expanded).
 
     Returning "" means "draw nothing", which the caller treats as a no-op.

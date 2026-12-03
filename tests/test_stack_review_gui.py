@@ -345,7 +345,8 @@ def test_cancel_discards_even_a_late_result(qapp, monkeypatch, start_from_menu):
         assert [action.text() for action in actions] == [trans.t(key) for key in (
             review_key, 'source_include_selected', 'source_exclude_selected',
             'source_set_exposure_reference', 'source_reset_exposure_reference',
-            'action_render_substacks', 'action_delete')]
+            'action_render_substacks', 'source_copy_file_path',
+            'source_open_in_folder', 'action_delete')]
         assert actions[3].isEnabled() and not actions[4].isEnabled()
         assert actions[0].shortcut() == QKeySequence('Ctrl+Shift+F')
         assert actions[0].isShortcutVisibleInContextMenu()
