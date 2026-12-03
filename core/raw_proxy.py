@@ -31,6 +31,53 @@ def _linear_raw_strip_bytes(sampled_h: int, sampled_w: int) -> int:
     return min(sampled_h, chunk_rows) * max(1, sampled_w) * 3 * int(np.dtype(np.intp).itemsize)
 
 
+def _linear_raw_proxy_workspace_bytes(
+    raw_h: int,
+    raw_w: int,
+    pre_h: int,
+    pre_w: int,
+    *,
+    itemsize: int,
+    is_memmappable: bool,
+    is_luma: bool,
+    out_dtype: np.dtype,
+    orientation: int,
+) -> int:
+    """Return peak live buffer bytes across all sequential LinearRaw proxy phases."""
+    stride_y = max(1, raw_h // max(1, pre_h * 2))
+    stride_x = max(1, raw_w // max(1, pre_w * 2))
+    stride = min(stride_y, stride_x)
+    sampled_h = (raw_h + stride - 1) // stride
+    sampled_w = (raw_w + stride - 1) // stride
+    sampled_bytes = sampled_h * sampled_w * 3 * itemsize
+    needs_resize = (sampled_h, sampled_w) != (pre_h, pre_w)
+    pre_rgb_bytes = pre_h * pre_w * 3 * itemsize
+    strip_bytes = _linear_raw_strip_bytes(sampled_h, sampled_w)
+
+    if is_memmappable:
+        decode_peak = sampled_bytes
+    else:
+        full_ifd_bytes = raw_h * raw_w * 3 * itemsize
+        decode_peak = full_ifd_bytes + (sampled_bytes if stride > 1 else 0)
+
+    calib_peak = (
+        sampled_bytes * 2
+        if (is_memmappable and stride == 1)
+        else sampled_bytes + strip_bytes
+    )
+    resize_peak = (sampled_bytes + pre_rgb_bytes) if needs_resize else 0
+    orient_peak = (pre_rgb_bytes * 2) if orientation != 1 else 0
+    out_channels = 1 if is_luma else 3
+    cvt_out_bytes = pre_h * pre_w * out_channels * itemsize
+    cvt_peak = pre_rgb_bytes + cvt_out_bytes
+    cast_peak = (
+        cvt_out_bytes + pre_h * pre_w * out_channels * int(np.dtype(out_dtype).itemsize)
+        if int(np.dtype(out_dtype).itemsize) != itemsize
+        else 0
+    )
+    return max(decode_peak, calib_peak, resize_peak, orient_peak, cvt_peak, cast_peak)
+
+
 def _check_cancel(should_cancel) -> None:
     if should_cancel is not None and should_cancel():
         from core.registration import RegistrationCancelled
@@ -387,22 +434,32 @@ def _read_linear_raw_tiff_proxy(
             sampled_h = (raw_h + stride - 1) // stride
             sampled_w = (raw_w + stride - 1) // stride
             itemsize = int(raw_page.dtype.itemsize)
-            sampled_bytes = sampled_h * sampled_w * 3 * itemsize
-            needs_resize = (sampled_h, sampled_w) != (pre_h, pre_w)
-            resize_bytes = (pre_h * pre_w * 3 * itemsize) if needs_resize else 0
-            strip_bytes = _linear_raw_strip_bytes(sampled_h, sampled_w)
-            reserved_readonly_calib = False
-            if raw_page.is_memmappable:
-                reserved_readonly_calib = stride == 1
-                calib_workspace = sampled_bytes if reserved_readonly_calib else strip_bytes
-                require_memory(sampled_bytes + calib_workspace + resize_bytes)
+            out_dtype = np.dtype(dtype)
+            resize_bytes = (
+                pre_h * pre_w * 3 * itemsize
+                if (sampled_h, sampled_w) != (pre_h, pre_w)
+                else 0
+            )
+            is_memmappable = bool(raw_page.is_memmappable)
+            reserved_readonly_calib = is_memmappable and stride == 1
+            require_memory(
+                _linear_raw_proxy_workspace_bytes(
+                    raw_h,
+                    raw_w,
+                    pre_h,
+                    pre_w,
+                    itemsize=itemsize,
+                    is_memmappable=is_memmappable,
+                    is_luma=is_luma,
+                    out_dtype=out_dtype,
+                    orientation=orientation,
+                )
+            )
+            if is_memmappable:
                 mm = raw_page.asarray(out="memmap")
                 sampled = np.ascontiguousarray(mm[::stride, ::stride])
                 del mm
             else:
-                full_ifd_bytes = raw_h * raw_w * 3 * itemsize
-                stride_bytes = sampled_bytes if stride > 1 else 0
-                require_memory(full_ifd_bytes + stride_bytes + strip_bytes + resize_bytes)
                 full = raw_page.asarray(maxworkers=1)
                 sampled = np.ascontiguousarray(full[::stride, ::stride])
                 del full
@@ -417,7 +474,6 @@ def _read_linear_raw_tiff_proxy(
         return None
 
     _check_cancel(should_cancel)
-    out_dtype = np.dtype(dtype)
     # Calibrate & clip in uint16 BEFORE area downscale so alternating shadow/black
     # codes cannot cancel each other during spatial averaging.
     if sampled.dtype == np.uint16:
@@ -450,6 +506,7 @@ def _read_linear_raw_tiff_proxy(
         out = cv2.cvtColor(sampled, cv2.COLOR_RGB2GRAY)
     else:
         out = cv2.cvtColor(sampled, cv2.COLOR_RGB2BGR)
+    del sampled
 
     if out.dtype != out_dtype:
         if out.dtype == np.uint16 and out_dtype == np.uint8:
@@ -1028,29 +1085,27 @@ def estimate_raw_proxy_decode_bytes(
 
     oriented_h, oriented_w = int(source.shape[0]), int(source.shape[1])
     out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
-    out_plane_bytes = out_h * out_w * (2 if is_luma else 6)
-    try:
-        file_bytes = os.path.getsize(source.path)
-    except OSError:
-        file_bytes = 0
 
     direct_info = _probe_linear_direct_header(source.path)
     if direct_info is not None and direct_info.samplesperpixel == 3 and (is_luma or source.linear_metadata is not None):
         raw_h, raw_w = direct_info.height, direct_info.width
         pre_h, pre_w = (out_w, out_h) if direct_info.orientation in (5, 6, 7, 8) else (out_h, out_w)
-        stride_y = max(1, raw_h // max(1, pre_h * 2))
-        stride_x = max(1, raw_w // max(1, pre_w * 2))
-        stride = min(stride_y, stride_x)
-        sampled_h = (raw_h + stride - 1) // stride
-        sampled_w = (raw_w + stride - 1) // stride
-        sampled_bytes = sampled_h * sampled_w * 3 * 2
-        strip_bytes = _linear_raw_strip_bytes(sampled_h, sampled_w)
-        if direct_info.is_memmappable:
-            calib_workspace = sampled_bytes if stride == 1 else strip_bytes
-            return sampled_bytes + calib_workspace + out_plane_bytes * 2
-        # Compressed / non-memmappable LinearRaw IFDs materialize full-res RGB before striding.
-        full_ifd_bytes = raw_w * raw_h * 3 * 2
-        return full_ifd_bytes + sampled_bytes + strip_bytes + out_plane_bytes
+        return _linear_raw_proxy_workspace_bytes(
+            raw_h,
+            raw_w,
+            pre_h,
+            pre_w,
+            itemsize=2,
+            is_memmappable=bool(direct_info.is_memmappable),
+            is_luma=is_luma,
+            out_dtype=np.dtype(getattr(source, "dtype", np.uint16)),
+            orientation=direct_info.orientation,
+        )
+
+    try:
+        file_bytes = os.path.getsize(source.path)
+    except OSError:
+        file_bytes = 0
 
     sensor_shape: tuple[int, ...] = tuple(getattr(source, "raw_sensor_shape", ()) or ())
     if len(sensor_shape) >= 2:

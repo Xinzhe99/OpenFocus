@@ -983,3 +983,53 @@ def test_linear_raw_proxy_calibrates_shadows_before_resize(tmp_path: Path, compr
     gains = fusion._exposure_gains_for_source(frames, thread_count=1)
     assert gains[0] == 1.0
     assert gains[1] == pytest.approx(2.0, abs=0.02)
+
+
+def test_linear_raw_luma_proxy_rejects_tight_budget_before_tiff_decode(tmp_path: Path) -> None:
+    import shutil
+    import tifffile
+    from core import resource_policy
+    from core.registration import ImageRegistration
+
+    height, width = 2048, 3072
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_tight.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    src = tmp_path / "tight_0.dng"
+    pixels = np.full((height, width, 3), 2048, dtype=np.uint16)
+    tifffile.imwrite(
+        src,
+        pixels,
+        photometric=34892,
+        planarconfig="contig",
+        metadata=None,
+        compression=8,
+        extratags=tags,
+    )
+    src1 = tmp_path / "tight_1.dng"
+    shutil.copyfile(src, src1)
+    frames = [source_frames.scan_source(str(p), linear=True, header_only=True)[0] for p in (src, src1)]
+
+    reads: list[int] = []
+    orig_read = tifffile.TiffPage.asarray
+
+    def tracked_read(page, *args, **kwargs):
+        arr = orig_read(page, *args, **kwargs)
+        if int(page.photometric) == 34892:
+            reads.append(int(arr.nbytes))
+        return arr
+
+    budget = 44 << 20
+    envelope = resource_policy.ProcessBudget(comfortable_ram=budget, maximum_ram=budget)
+    with resource_policy.process_budget(envelope), mock.patch.object(tifffile.TiffPage, "asarray", tracked_read):
+        with pytest.raises(resource_policy.ResourceLimitError):
+            ImageRegistration(method="openfocus", defer_warps=True, use_gpu=False).process(frames, thread_count=1)
+    assert reads == []
