@@ -1,5 +1,6 @@
 #include "openfocus_c.hpp"
 #include "simd_dispatch.hpp"
+#include "thread_pool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,7 +36,19 @@ inline float read_raw_scaled(const ArrayView& v, int64_t y, int64_t x, int64_t c
     if (v.itemsize == 1) {
         return static_cast<float>(static_cast<const uint8_t*>(v.data)[off]) * factor;
     }
-    return static_cast<float>(static_cast<const uint16_t*>(v.data)[off]) * factor;
+    if (v.itemsize == 2) {
+        return static_cast<float>(static_cast<const uint16_t*>(v.data)[off]) * factor;
+    }
+    if (v.itemsize == 4) {
+        if (v.is_float) {
+            return static_cast<const float*>(v.data)[off] * factor;
+        }
+        if (v.is_signed) {
+            return static_cast<float>(static_cast<const int32_t*>(v.data)[off]) * factor;
+        }
+        return static_cast<float>(static_cast<const uint32_t*>(v.data)[off]) * factor;
+    }
+    return static_cast<float>(static_cast<const double*>(v.data)[off]) * factor;
 }
 
 inline float read_f32(const ArrayView& v, int64_t y, int64_t x, int64_t c) {
@@ -1024,6 +1037,1266 @@ void of_pyr_output_f32_cpp(
             }
         }
     }
+}
+
+namespace {
+
+constexpr int64_t kRingDownBand = 32;
+constexpr int64_t kRingUpBand = 64;
+
+inline int pyr_threads(int64_t pixels, int num_threads) {
+    if (num_threads <= 1 || pixels < 196608) {
+        return 1;
+    }
+    const int64_t wanted = pixels / 131072;
+    return static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(num_threads, wanted)));
+}
+
+inline int64_t down_ring_band(int64_t /*out_h*/, int /*threads*/) {
+    return kRingDownBand;
+}
+
+inline int64_t up_ring_band(int64_t /*height*/, int /*threads*/) {
+    return kRingUpBand;
+}
+
+inline int iir_axis_threads(int64_t pixels, int axis, int num_threads) {
+    if (num_threads <= 1) {
+        return 1;
+    }
+    int64_t wanted = 1;
+    if (axis != 0) {
+        wanted = pixels / (128 * 1024);
+    } else if (pixels >= 256 * 1024) {
+        wanted = pixels / (128 * 1024);
+    }
+    return static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(num_threads, wanted)));
+}
+
+struct RowRingCache {
+    float* base = nullptr;
+    int64_t row_stride = 0;
+    int slots = 0;
+    int64_t cached_y[5] = {-1, -1, -1, -1, -1};
+
+    void init(float* buf, int64_t stride, int n_slots) {
+        base = buf;
+        row_stride = stride;
+        slots = n_slots;
+        for (int i = 0; i < 5; ++i) {
+            cached_y[i] = -1;
+        }
+    }
+
+    template <typename ComputeFn>
+    float* get(int64_t sy, ComputeFn&& compute_row) {
+        const int slot = static_cast<int>(sy % slots);
+        float* ptr = base + static_cast<int64_t>(slot) * row_stride;
+        if (cached_y[slot] != sy) {
+            compute_row(sy, ptr);
+            cached_y[slot] = sy;
+        }
+        return ptr;
+    }
+};
+
+inline ArrayView make_one_row_f32_view(float* ptr, int64_t width, int64_t channels) {
+    ArrayView v{};
+    v.data = ptr;
+    v.shape[0] = 1;
+    v.shape[1] = width;
+    v.shape[2] = channels;
+    v.stride[0] = width * channels;
+    v.stride[1] = channels;
+    v.stride[2] = 1;
+    v.ndim = 3;
+    v.itemsize = sizeof(float);
+    v.is_signed = true;
+    v.is_float = true;
+    return v;
+}
+
+template <bool ScaledRaw>
+void parallel_down_ring(
+    const ArrayView& source,
+    const ArrayView& output,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    float factor,
+    int num_threads
+) {
+    const int64_t height = source.shape[0];
+    const int64_t out_h = output.shape[0];
+    const int64_t out_w = output.shape[1];
+    const int64_t channels = output.shape[2];
+    if (height <= 0 || out_h <= 0 || out_w <= 0) {
+        return;
+    }
+    const bool out_packed = (output.stride[2] == 1 && output.stride[1] == channels);
+    const int64_t elems = out_w * channels;
+    const int threads = pyr_threads(out_h * out_w, num_threads);
+    const int64_t band = down_ring_band(out_h, threads);
+
+    parallel_bands_indexed(out_h, band, threads, [&](int slot, int64_t start, int64_t stop) {
+        RowRingCache ring;
+        ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 4);
+        auto compute_h = [&](int64_t sy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, out_w, channels);
+            down_horizontal_impl<ScaledRaw>(source, one, sy, 1, factor);
+        };
+        for (int64_t y = start; y < stop; ++y) {
+            const float* p0 = ring.get(clamp_idx(2 * y - 1, height - 1), compute_h);
+            const float* p1 = ring.get(clamp_idx(2 * y, height - 1), compute_h);
+            const float* p2 = ring.get(clamp_idx(2 * y + 1, height - 1), compute_h);
+            const float* p3 = ring.get(clamp_idx(2 * y + 2, height - 1), compute_h);
+            if (out_packed) {
+                float* dst = static_cast<float*>(output.data) + y * output.stride[0];
+                if (simd::use_avx2() && elems >= 8) {
+                    simd::pyr_down_vertical_row_f32_avx2(p0, p1, p2, p3, dst, elems, kD0, kD1);
+                } else {
+                    for (int64_t i = 0; i < elems; ++i) {
+                        float v = p0[i] * kD0;
+                        v += p1[i] * kD1;
+                        v += p2[i] * kD1;
+                        dst[i] = v + p3[i] * kD0;
+                    }
+                }
+            } else {
+                for (int64_t x = 0; x < out_w; ++x) {
+                    for (int64_t c = 0; c < channels; ++c) {
+                        const int64_t idx = x * channels + c;
+                        float v = p0[idx] * kD0;
+                        v += p1[idx] * kD1;
+                        v += p2[idx] * kD1;
+                        write_f32(output, y, x, c, v + p3[idx] * kD0);
+                    }
+                }
+            }
+        }
+    });
+}
+
+void up_horiz_3c_span(
+    const float* sr,
+    float* dr,
+    int64_t coarse_w,
+    int64_t out_w,
+    int64_t x_start,
+    int64_t x_stop
+) {
+    const int64_t ix_start = std::min(out_w, int64_t{4});
+    const int64_t raw_stop = (coarse_w >= 3) ? std::min(out_w, 2 * (coarse_w - 2)) : ix_start;
+    const int64_t pair_stop = ix_start + (std::max(int64_t{0}, raw_stop - ix_start) & ~int64_t{1});
+
+    const int64_t left_end = std::min(x_stop, ix_start);
+    for (int64_t x = x_start; x < left_end; ++x) {
+        const float* w = (x & 1) ? kOddWeights : kEvenWeights;
+        const int64_t left = x / 2 - 2;
+        const int64_t first = std::max(int64_t{0}, -left);
+        const int64_t last = std::min(int64_t{5}, coarse_w - left);
+        float total = 0.0f;
+        for (int64_t k = first; k < last; ++k) total += w[k];
+        for (int64_t c = 0; c < 3; ++c) {
+            float val = 0.0f;
+            for (int64_t k = first; k < last; ++k) {
+                val += sr[(left + k) * 3 + c] * w[k];
+            }
+            dr[x * 3 + c] = val / total;
+        }
+    }
+
+    const int64_t mid_start = std::max(x_start, ix_start);
+    const int64_t mid_stop = std::min(x_stop, pair_stop);
+    if (mid_stop > mid_start) {
+        // Align mid_start down and mid_stop up within [ix_start, pair_stop] so pairs stay even.
+        const int64_t even_start = ix_start + ((mid_start - ix_start) & ~int64_t{1});
+        const int64_t even_stop = std::min(pair_stop, ix_start + (((mid_stop - ix_start) + 1) & ~int64_t{1}));
+        if (simd::use_avx2() && (even_stop - even_start) >= 4) {
+            simd::pyr_up_horiz_3c_row_avx2(sr, dr, even_start, even_stop, kE0, kE1, kE2, kE3);
+        } else {
+            for (int64_t x = even_start; x < even_stop; x += 2) {
+                const float* p = sr + (x / 2 - 2) * 3;
+                float* d0 = dr + x * 3;
+                float* d1 = dr + (x + 1) * 3;
+                for (int64_t c = 0; c < 3; ++c) {
+                    float ve = (p[c] * kE0 + p[3 + c] * kE1) + p[6 + c] * kE2;
+                    d0[c] = (ve + p[9 + c] * kE3) + 0.0f;
+                    float vo = (0.0f + p[3 + c] * kE3) + p[6 + c] * kE2;
+                    d1[c] = (vo + p[9 + c] * kE1) + p[12 + c] * kE0;
+                }
+            }
+        }
+    }
+
+    const int64_t right_start = std::max(x_start, pair_stop);
+    for (int64_t x = right_start; x < x_stop; ++x) {
+        const float* w = (x & 1) ? kOddWeights : kEvenWeights;
+        const int64_t left = x / 2 - 2;
+        const int64_t first = std::max(int64_t{0}, -left);
+        const int64_t last = std::min(int64_t{5}, coarse_w - left);
+        float total = 0.0f;
+        for (int64_t k = first; k < last; ++k) total += w[k];
+        for (int64_t c = 0; c < 3; ++c) {
+            float val = 0.0f;
+            for (int64_t k = first; k < last; ++k) {
+                val += sr[(left + k) * 3 + c] * w[k];
+            }
+            dr[x * 3 + c] = val / total;
+        }
+    }
+}
+
+template <bool ScaledRaw>
+void synth_scalar_row(
+    const float* const* hr_ptrs,
+    int64_t first_k,
+    int64_t last_k,
+    const float* wt,
+    const ArrayView& src_view,
+    const ArrayView* dst_detail,
+    uint16_t* w_row,
+    uint16_t* best_row,
+    uint16_t* win_row,
+    int64_t y,
+    int64_t height,
+    int64_t width,
+    int64_t channels,
+    float factor,
+    bool write_detail,
+    bool unfiltered_merge,
+    bool first_frame,
+    uint16_t index
+) {
+    const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+    float total = 0.0f;
+    for (int64_t k = first_k; k < last_k; ++k) {
+        total += wt[k];
+    }
+    for (int64_t x = 0; x < width; ++x) {
+        const bool is_border = y_border || (width > 2 && (x == 0 || x == width - 1));
+        float vals[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float strength = 0.0f;
+        for (int64_t c = 0; c < channels; ++c) {
+            float lower = 0.0f;
+            for (int64_t k = first_k; k < last_k; ++k) {
+                lower += hr_ptrs[k][x * channels + c] * wt[k];
+            }
+            lower /= total;
+            const float sample = ScaledRaw
+                ? read_raw_scaled(src_view, y, x, c, factor)
+                : read_f32(src_view, y, x, c);
+            const float value = (sample - lower) / (lower + kPointOne);
+            if (c < 4) vals[c] = value;
+            if (write_detail && !unfiltered_merge) {
+                write_f32(*dst_detail, y, x, c, value);
+            }
+            if (c < 3) {
+                strength += std::abs(value);
+            }
+        }
+        const uint16_t wval = encode_weight(strength, channels, is_border);
+        if (unfiltered_merge) {
+            if (first_frame || wval > best_row[x]) {
+                best_row[x] = wval;
+                if (win_row != nullptr) {
+                    win_row[x] = index;
+                }
+                for (int64_t c = 0; c < channels; ++c) {
+                    write_f32(*dst_detail, y, x, c, vals[c]);
+                }
+            }
+        } else if (w_row != nullptr) {
+            w_row[x] = wval;
+        }
+    }
+}
+
+}  // namespace
+
+int64_t of_pyr_worker_scratch_floats(int64_t /*height*/, int64_t width, int64_t channels) {
+    const int64_t cw = (width + 1) / 2;
+    const int64_t need = std::max(int64_t{4} * cw * channels, int64_t{5} * width * channels);
+    return ((need + 15) & ~int64_t{15}) + 16;
+}
+
+void of_pyr_normalize_parallel_cpp(
+    const ArrayView& source,
+    const ArrayView& output,
+    float factor,
+    int num_threads
+) {
+    const int64_t height = output.shape[0];
+    const int64_t width = output.shape[1];
+    const int64_t channels = output.shape[2];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const bool s_packed = (source.ndim == 2)
+        ? (channels == 1 && source.stride[1] == 1)
+        : (source.stride[2] == 1 && source.stride[1] == channels);
+    const bool o_packed = (output.stride[2] == 1 && output.stride[1] == channels);
+    const int64_t elems = width * channels;
+    const int threads = pyr_threads(height * width, num_threads);
+
+    parallel_bands(height, 64, threads, [&](int64_t start, int64_t stop) {
+        for (int64_t y = start; y < stop; ++y) {
+            if (s_packed && o_packed && !source.is_float
+                    && (source.itemsize == 1 || source.itemsize == 2 || (source.itemsize == 4 && source.is_signed))) {
+                float* dr = static_cast<float*>(output.data) + y * output.stride[0];
+                if (source.itemsize == 1) {
+                    const uint8_t* sr = static_cast<const uint8_t*>(source.data) + y * source.stride[0];
+                    for (int64_t i = 0; i < elems; ++i) {
+                        dr[i] = static_cast<float>(sr[i]) * factor;
+                    }
+                } else if (source.itemsize == 2) {
+                    const uint16_t* sr = static_cast<const uint16_t*>(source.data) + y * source.stride[0];
+                    for (int64_t i = 0; i < elems; ++i) {
+                        dr[i] = static_cast<float>(sr[i]) * factor;
+                    }
+                } else {
+                    const int32_t* sr = static_cast<const int32_t*>(source.data) + y * source.stride[0];
+                    for (int64_t i = 0; i < elems; ++i) {
+                        dr[i] = static_cast<float>(sr[i]) * factor;
+                    }
+                }
+            } else {
+                for (int64_t x = 0; x < width; ++x) {
+                    for (int64_t c = 0; c < channels; ++c) {
+                        write_f32(output, y, x, c, read_raw_scaled(source, y, x, c, factor));
+                    }
+                }
+            }
+        }
+    });
+}
+
+void of_pyr_process_level0_raw_cpp(
+    const ArrayView& source,
+    const ArrayView& coarse0,
+    const ArrayView& accumulator0,
+    const ArrayView& best0,
+    const ArrayView* weight0,
+    uint16_t* winner,
+    int64_t winner_sy,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    float factor,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads
+) {
+    const int64_t height = source.shape[0];
+    const int64_t width = source.shape[1];
+    const int64_t channels = accumulator0.shape[2];
+    const int64_t coarse_h = coarse0.shape[0];
+    const int64_t coarse_w = coarse0.shape[1];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+
+    // 1. Downsample raw -> coarse0 using 4-row L1/L2 ring cache.
+    parallel_down_ring<true>(source, coarse0, scratch_pool, scratch_stride_floats, factor, num_threads);
+
+    const int64_t elems = width * channels;
+    const int threads = pyr_threads(height * width, num_threads);
+    const int64_t up_band = up_ring_band(height, threads);
+    const bool packed3 = (channels == 3 && source.ndim == 3
+                          && source.stride[2] == 1 && source.stride[1] == 3
+                          && accumulator0.stride[2] == 1 && accumulator0.stride[1] == 3
+                          && coarse0.stride[2] == 1 && coarse0.stride[1] == 3
+                          && (source.itemsize == 1 || source.itemsize == 2));
+    const bool use_avx2_3c = packed3 && simd::use_avx2() && width >= 8;
+    const bool raw_u8 = (source.itemsize == 1);
+    uint16_t* best_base = static_cast<uint16_t*>(best0.data);
+    const int64_t best_sy = best0.stride[0];
+
+    // 2A. Unfiltered mode (q == 0): single-pass detail + weight + merge!
+    if (q == 0) {
+        parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+            RowRingCache ring;
+            ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+            auto compute_u = [&](int64_t cy, float* dst_row) {
+                const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+                up_horizontal_impl(coarse0, one, cy, 1);
+            };
+            for (int64_t y = start; y < stop; ++y) {
+                const int64_t top = y / 2 - 2;
+                const int odd = static_cast<int>(y & 1);
+                const int64_t first_k = std::max(int64_t{0}, -top);
+                const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+                const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+                uint16_t* br = best_base + y * best_sy;
+                uint16_t* win_r = (winner != nullptr) ? (winner + y * winner_sy) : nullptr;
+
+                if (first_k == 0 && last_k == 5 && use_avx2_3c) {
+                    if (!first && y_border) {
+                        continue;
+                    }
+                    const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                    const float* hr1 = ring.get(top + 1, compute_u);
+                    const float* hr2 = ring.get(top + 2, compute_u);
+                    const float* hr3 = ring.get(top + 3, compute_u);
+                    const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                    const void* raw_r = raw_u8
+                        ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + y * source.stride[0])
+                        : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + y * source.stride[0]);
+                    float* acc_r = static_cast<float*>(accumulator0.data) + y * accumulator0.stride[0];
+                    simd::pyr_level0_unfiltered_merge_3c_from_raw_avx2(
+                        hr0, hr1, hr2, hr3, hr4, raw_r, raw_u8, acc_r, br, win_r,
+                        width, factor, index, first,
+                        odd ? 0.0f : kE0, odd ? kE3 : kE1, kE2, odd ? kE1 : kE3, odd ? kE0 : 0.0f,
+                        kPointOne, kWScale, y_border);
+                } else {
+                    const float* hr_ptrs[5] = {};
+                    for (int64_t k = first_k; k < last_k; ++k) {
+                        hr_ptrs[k] = ring.get(top + k, compute_u);
+                    }
+                    synth_scalar_row<true>(
+                        hr_ptrs, first_k, last_k, odd ? kOddWeights : kEvenWeights,
+                        source, &accumulator0, nullptr, br, win_r,
+                        y, height, width, channels, factor, true, true, first, index);
+                }
+            }
+        });
+        return;
+    }
+
+    // 2B. Smoothed mode on Frame 0 (q > 0 && first == true):
+    // Compute detail -> accumulator0 and unfiltered weight -> best0 in ONE pass, then IIR-filter best0 in-place!
+    if (first) {
+        parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+            RowRingCache ring;
+            ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+            auto compute_u = [&](int64_t cy, float* dst_row) {
+                const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+                up_horizontal_impl(coarse0, one, cy, 1);
+            };
+            for (int64_t y = start; y < stop; ++y) {
+                if (winner != nullptr) {
+                    std::fill_n(winner + y * winner_sy, width, index);
+                }
+                const int64_t top = y / 2 - 2;
+                const int odd = static_cast<int>(y & 1);
+                const int64_t first_k = std::max(int64_t{0}, -top);
+                const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+                const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+
+                // Pairwise even+odd interior fast path (5 loads for 2 rows instead of 10!)
+                if (!odd && y + 1 < stop && !y_border
+                        && !(height > 2 && y + 1 == height - 1)
+                        && first_k == 0 && last_k == 5 && use_avx2_3c) {
+                    if (winner != nullptr) {
+                        std::fill_n(winner + (y + 1) * winner_sy, width, index);
+                    }
+                    const float* hr0 = ring.get(top, compute_u);
+                    const float* hr1 = ring.get(top + 1, compute_u);
+                    const float* hr2 = ring.get(top + 2, compute_u);
+                    const float* hr3 = ring.get(top + 3, compute_u);
+                    const float* hr4 = ring.get(top + 4, compute_u);
+                    const void* raw_e = raw_u8
+                        ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + y * source.stride[0])
+                        : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + y * source.stride[0]);
+                    const void* raw_o = raw_u8
+                        ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + (y + 1) * source.stride[0])
+                        : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + (y + 1) * source.stride[0]);
+                    float* acc_e = static_cast<float*>(accumulator0.data) + y * accumulator0.stride[0];
+                    float* acc_o = static_cast<float*>(accumulator0.data) + (y + 1) * accumulator0.stride[0];
+                    simd::pyr_level0_first_3c_pair_from_raw_avx2(
+                        hr0, hr1, hr2, hr3, hr4, raw_e, raw_o, raw_u8,
+                        acc_e, acc_o, best_base + y * best_sy, best_base + (y + 1) * best_sy,
+                        width, factor, kE0, kE1, kE2, kE3, kPointOne, kWScale);
+                    ++y;
+                    continue;
+                }
+
+                uint16_t* br = best_base + y * best_sy;
+                if (first_k == 0 && last_k == 5 && use_avx2_3c) {
+                    const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                    const float* hr1 = ring.get(top + 1, compute_u);
+                    const float* hr2 = ring.get(top + 2, compute_u);
+                    const float* hr3 = ring.get(top + 3, compute_u);
+                    const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                    const void* raw_r = raw_u8
+                        ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + y * source.stride[0])
+                        : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + y * source.stride[0]);
+                    float* acc_r = static_cast<float*>(accumulator0.data) + y * accumulator0.stride[0];
+                    simd::pyr_level0_first_3c_from_raw_avx2(
+                        hr0, hr1, hr2, hr3, hr4, raw_r, raw_u8, acc_r, br, width, factor,
+                        odd ? 0.0f : kE0, odd ? kE3 : kE1, kE2, odd ? kE1 : kE3, odd ? kE0 : 0.0f,
+                        kPointOne, kWScale, y_border);
+                } else {
+                    const float* hr_ptrs[5] = {};
+                    for (int64_t k = first_k; k < last_k; ++k) {
+                        hr_ptrs[k] = ring.get(top + k, compute_u);
+                    }
+                    synth_scalar_row<true>(
+                        hr_ptrs, first_k, last_k, odd ? kOddWeights : kEvenWeights,
+                        source, &accumulator0, br, nullptr, nullptr,
+                        y, height, width, channels, factor, true, false, true, index);
+                }
+            }
+        });
+        of_depth_axis_iir_cpp(
+            best_base, best_sy, nullptr, 0, best_base, best_sy,
+            height, width, q, t, 0, 0, filter_count, 1,
+            iir_axis_threads(height * width, 1, num_threads));
+        of_depth_axis_iir_cpp(
+            best_base, best_sy, nullptr, 0, best_base, best_sy,
+            height, width, q, t, 0, 0, filter_count, 0,
+            iir_axis_threads(height * width, 0, num_threads));
+        return;
+    }
+
+    // 2C. Smoothed mode on Frames 1..K-1 (q > 0 && first == false):
+    uint16_t* w_base = static_cast<uint16_t*>(weight0->data);
+    const int64_t w_sy = weight0->stride[0];
+
+    // Step 1: Pairwise Level-0 weights using 5-row L2 ring cache.
+    parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+        RowRingCache ring;
+        ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+        auto compute_u = [&](int64_t cy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+            up_horizontal_impl(coarse0, one, cy, 1);
+        };
+        for (int64_t y = start; y < stop; ++y) {
+            const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+            if (y_border) {
+                std::memset(w_base + y * w_sy, 0, static_cast<size_t>(width) * sizeof(uint16_t));
+                continue;
+            }
+            const int64_t top = y / 2 - 2;
+            const int odd = static_cast<int>(y & 1);
+            const int64_t first_k = std::max(int64_t{0}, -top);
+            const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+
+            if (!odd && y + 1 < stop && !(height > 2 && y + 1 == height - 1)
+                    && first_k == 0 && last_k == 5 && use_avx2_3c) {
+                const float* hr0 = ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = ring.get(top + 4, compute_u);
+                const void* raw_e = raw_u8
+                    ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + y * source.stride[0])
+                    : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + y * source.stride[0]);
+                const void* raw_o = raw_u8
+                    ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + (y + 1) * source.stride[0])
+                    : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + (y + 1) * source.stride[0]);
+                simd::pyr_level0_weights_3c_pair_from_raw_avx2(
+                    hr0, hr1, hr2, hr3, hr4, raw_e, raw_o, raw_u8,
+                    w_base + y * w_sy, w_base + (y + 1) * w_sy,
+                    width, factor, kE0, kE1, kE2, kE3, kPointOne, kWScale);
+                ++y;
+                continue;
+            }
+
+            uint16_t* wr = w_base + y * w_sy;
+            if (first_k == 0 && last_k == 5 && use_avx2_3c) {
+                const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                const void* raw_r = raw_u8
+                    ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + y * source.stride[0])
+                    : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + y * source.stride[0]);
+                simd::pyr_level0_weights_3c_f32_from_raw_avx2(
+                    hr0, hr1, hr2, hr3, hr4, raw_r, raw_u8, wr, width, factor,
+                    odd ? 0.0f : kE0, odd ? kE3 : kE1, kE2, odd ? kE1 : kE3, odd ? kE0 : 0.0f,
+                    kPointOne, kWScale, false);
+            } else {
+                const float* hr_ptrs[5] = {};
+                for (int64_t k = first_k; k < last_k; ++k) {
+                    hr_ptrs[k] = ring.get(top + k, compute_u);
+                }
+                synth_scalar_row<true>(
+                    hr_ptrs, first_k, last_k, odd ? kOddWeights : kEvenWeights,
+                    source, nullptr, wr, nullptr, nullptr,
+                    y, height, width, channels, factor, false, false, false, index);
+            }
+        }
+    });
+
+    // Step 2: In-place IIR smoothing on weight0.
+    of_depth_axis_iir_cpp(
+        w_base, w_sy, nullptr, 0, w_base, w_sy,
+        height, width, q, t, 0, 0, filter_count, 1,
+        iir_axis_threads(height * width, 1, num_threads));
+    of_depth_axis_iir_cpp(
+        w_base, w_sy, nullptr, 0, w_base, w_sy,
+        height, width, q, t, 0, 0, filter_count, 0,
+        iir_axis_threads(height * width, 0, num_threads));
+
+    // Step 3: Sparse 64-column-block + 5-row ring Level-0 merge.
+    const bool avx2_skip = simd::use_avx2() && width >= 16;
+    const int64_t num_blks = (width + 63) / 64;
+
+    parallel_bands_indexed(height, kRingUpBand, threads, [&](int slot, int64_t band_start, int64_t band_stop) {
+        float* worker_buf = scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats;
+
+        // Fast 3-channel path with 16-row sub-bands & 64-pixel horizontal block masks (up to width 16384).
+        if (use_avx2_3c && num_blks <= 256) {
+            for (int64_t s0 = band_start; s0 < band_stop; s0 += 16) {
+                const int64_t s1 = std::min(band_stop, s0 + 16);
+                const int n_rows = static_cast<int>(s1 - s0);
+                uint16_t row_active_bits = 0;
+                uint64_t band_blks[4] = {0, 0, 0, 0};
+                uint64_t row_blks[16][4] = {};
+
+                for (int r = 0; r < n_rows; ++r) {
+                    const int64_t y = s0 + r;
+                    const uint16_t* wr = w_base + y * w_sy;
+                    const uint16_t* br = best_base + y * best_sy;
+                    bool any_r = false;
+                    for (int64_t blk = 0; blk < num_blks; ++blk) {
+                        const int64_t bx = blk * 64;
+                        const int64_t bw = std::min<int64_t>(64, width - bx);
+                        bool blk_gt = false;
+                        if (bw >= 16) {
+                            blk_gt = simd::pyr_any_gt_u16_avx2(wr + bx, br + bx, bw);
+                        } else {
+                            for (int64_t k = 0; k < bw; ++k) {
+                                if (wr[bx + k] > br[bx + k]) {
+                                    blk_gt = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (blk_gt) {
+                            any_r = true;
+                            const uint64_t bit = uint64_t{1} << (blk & 63);
+                            band_blks[blk >> 6] |= bit;
+                            row_blks[r][blk >> 6] |= bit;
+                        }
+                    }
+                    if (any_r) {
+                        row_active_bits |= static_cast<uint16_t>(1u << r);
+                    }
+                }
+                if (row_active_bits == 0) {
+                    continue;
+                }
+
+                RowRingCache ring;
+                ring.init(worker_buf, elems, 5);
+                auto compute_u_spans = [&](int64_t cy, float* dst_row) {
+                    const float* sr = static_cast<const float*>(coarse0.data) + cy * coarse0.stride[0];
+                    int64_t blk = 0;
+                    while (blk < num_blks) {
+                        if (((band_blks[blk >> 6] >> (blk & 63)) & 1u) == 0u) {
+                            ++blk;
+                            continue;
+                        }
+                        const int64_t b_start = blk;
+                        while (blk < num_blks && ((band_blks[blk >> 6] >> (blk & 63)) & 1u) != 0u) {
+                            ++blk;
+                        }
+                        up_horiz_3c_span(sr, dst_row, coarse_w, width,
+                                         b_start * 64, std::min(width, blk * 64));
+                    }
+                };
+
+                for (int r = 0; r < n_rows; ++r) {
+                    if (((row_active_bits >> r) & 1u) == 0u) {
+                        continue;
+                    }
+                    const int64_t y = s0 + r;
+                    const int64_t top = y / 2 - 2;
+                    const int odd = static_cast<int>(y & 1);
+                    const int64_t first_k = std::max(int64_t{0}, -top);
+                    const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+                    const uint16_t* wr = w_base + y * w_sy;
+                    uint16_t* br = best_base + y * best_sy;
+                    uint16_t* win_r = (winner != nullptr) ? (winner + y * winner_sy) : nullptr;
+
+                    if (first_k == 0 && last_k == 5) {
+                        const float* hr0 = odd ? ring.base : ring.get(top, compute_u_spans);
+                        const float* hr1 = ring.get(top + 1, compute_u_spans);
+                        const float* hr2 = ring.get(top + 2, compute_u_spans);
+                        const float* hr3 = ring.get(top + 3, compute_u_spans);
+                        const float* hr4 = odd ? ring.get(top + 4, compute_u_spans) : ring.base;
+                        const void* raw_r = raw_u8
+                            ? static_cast<const void*>(static_cast<const uint8_t*>(source.data) + y * source.stride[0])
+                            : static_cast<const void*>(static_cast<const uint16_t*>(source.data) + y * source.stride[0]);
+                        float* acc_r = static_cast<float*>(accumulator0.data) + y * accumulator0.stride[0];
+                        const float w0 = odd ? 0.0f : kE0;
+                        const float w1 = odd ? kE3 : kE1;
+                        const float w2 = kE2;
+                        const float w3 = odd ? kE1 : kE3;
+                        const float w4 = odd ? kE0 : 0.0f;
+
+                        int64_t blk = 0;
+                        while (blk < num_blks) {
+                            if (((row_blks[r][blk >> 6] >> (blk & 63)) & 1u) == 0u) {
+                                ++blk;
+                                continue;
+                            }
+                            const int64_t b_start = blk;
+                            while (blk < num_blks && ((row_blks[r][blk >> 6] >> (blk & 63)) & 1u) != 0u) {
+                                ++blk;
+                            }
+                            simd::pyr_level0_merge_3c_span_avx2(
+                                wr, br, win_r, hr0, hr1, hr2, hr3, hr4, raw_r, raw_u8, acc_r,
+                                b_start * 64, std::min(width, blk * 64),
+                                factor, index, false, w0, w1, w2, w3, w4, kPointOne);
+                        }
+                    } else {
+                        const float* wt = odd ? kOddWeights : kEvenWeights;
+                        const float* hr_ptrs[5] = {};
+                        for (int64_t k = first_k; k < last_k; ++k) {
+                            hr_ptrs[k] = ring.get(top + k, compute_u_spans);
+                        }
+                        float total = 0.0f;
+                        for (int64_t k = first_k; k < last_k; ++k) total += wt[k];
+                        for (int64_t x = 0; x < width; ++x) {
+                            const uint16_t wval = wr[x];
+                            if (wval <= br[x]) continue;
+                            br[x] = wval;
+                            if (win_r != nullptr) win_r[x] = index;
+                            for (int64_t c = 0; c < 3; ++c) {
+                                float lower = 0.0f;
+                                for (int64_t k = first_k; k < last_k; ++k) {
+                                    lower += hr_ptrs[k][x * 3 + c] * wt[k];
+                                }
+                                lower /= total;
+                                const float sample = read_raw_scaled(source, y, x, c, factor);
+                                write_f32(accumulator0, y, x, c, (sample - lower) / (lower + kPointOne));
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // General channel/layout path using lazy 5-row ring cache.
+        RowRingCache ring;
+        ring.init(worker_buf, elems, 5);
+        auto compute_u = [&](int64_t cy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+            up_horizontal_impl(coarse0, one, cy, 1);
+        };
+        for (int64_t y = band_start; y < band_stop; ++y) {
+            const uint16_t* wr = w_base + y * w_sy;
+            uint16_t* br = best_base + y * best_sy;
+            bool row_active = false;
+            if (avx2_skip) {
+                row_active = simd::pyr_any_gt_u16_avx2(wr, br, width);
+            } else {
+                for (int64_t x = 0; x < width; ++x) {
+                    if (wr[x] > br[x]) {
+                        row_active = true;
+                        break;
+                    }
+                }
+            }
+            if (!row_active) {
+                continue;
+            }
+            const int64_t top = y / 2 - 2;
+            const int odd = static_cast<int>(y & 1);
+            const float* wt = odd ? kOddWeights : kEvenWeights;
+            const int64_t first_k = std::max(int64_t{0}, -top);
+            const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+            uint16_t* win_r = (winner != nullptr) ? (winner + y * winner_sy) : nullptr;
+            const float* hr_ptrs[5] = {};
+            for (int64_t k = first_k; k < last_k; ++k) {
+                hr_ptrs[k] = ring.get(top + k, compute_u);
+            }
+            float total = 0.0f;
+            for (int64_t k = first_k; k < last_k; ++k) total += wt[k];
+            for (int64_t x = 0; x < width; ++x) {
+                const uint16_t wval = wr[x];
+                if (wval <= br[x]) continue;
+                br[x] = wval;
+                if (win_r != nullptr) win_r[x] = index;
+                for (int64_t c = 0; c < channels; ++c) {
+                    float lower = 0.0f;
+                    for (int64_t k = first_k; k < last_k; ++k) {
+                        lower += hr_ptrs[k][x * channels + c] * wt[k];
+                    }
+                    lower /= total;
+                    const float sample = read_raw_scaled(source, y, x, c, factor);
+                    write_f32(accumulator0, y, x, c, (sample - lower) / (lower + kPointOne));
+                }
+            }
+        }
+    });
+}
+
+void of_pyr_process_level_f32_cpp(
+    const ArrayView& fine,
+    const ArrayView& coarse,
+    const ArrayView& accumulator,
+    const ArrayView& best,
+    const ArrayView* weight,
+    uint16_t* winner,
+    int64_t winner_sy,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads
+) {
+    const int64_t height = fine.shape[0];
+    const int64_t width = fine.shape[1];
+    const int64_t channels = fine.shape[2];
+    const int64_t coarse_h = coarse.shape[0];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+
+    // 1. Downsample fine -> coarse using 4-row L1/L2 ring cache.
+    parallel_down_ring<false>(fine, coarse, scratch_pool, scratch_stride_floats, 1.0f, num_threads);
+
+    const int64_t elems = width * channels;
+    const int threads = pyr_threads(height * width, num_threads);
+    const int64_t up_band = up_ring_band(height, threads);
+    const bool packed3 = (channels == 3
+                          && fine.stride[2] == 1 && fine.stride[1] == 3
+                          && accumulator.stride[2] == 1 && accumulator.stride[1] == 3
+                          && coarse.stride[2] == 1 && coarse.stride[1] == 3);
+    const bool use_avx2_3c = packed3 && simd::use_avx2() && width >= 8;
+    uint16_t* best_base = static_cast<uint16_t*>(best.data);
+    const int64_t best_sy = best.stride[0];
+
+    // 2A. Unfiltered mode (q == 0): single-pass detail + weight + merge without touching fine or weight!
+    if (q == 0) {
+        parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+            RowRingCache ring;
+            ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+            auto compute_u = [&](int64_t cy, float* dst_row) {
+                const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+                up_horizontal_impl(coarse, one, cy, 1);
+            };
+            for (int64_t y = start; y < stop; ++y) {
+                const int64_t top = y / 2 - 2;
+                const int odd = static_cast<int>(y & 1);
+                const int64_t first_k = std::max(int64_t{0}, -top);
+                const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+                const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+                uint16_t* br = best_base + y * best_sy;
+                uint16_t* win_r = (winner != nullptr) ? (winner + y * winner_sy) : nullptr;
+
+                if (first_k == 0 && last_k == 5 && use_avx2_3c) {
+                    if (!first && y_border) {
+                        continue;
+                    }
+                    const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                    const float* hr1 = ring.get(top + 1, compute_u);
+                    const float* hr2 = ring.get(top + 2, compute_u);
+                    const float* hr3 = ring.get(top + 3, compute_u);
+                    const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                    const float* fine_r = static_cast<const float*>(fine.data) + y * fine.stride[0];
+                    float* acc_r = static_cast<float*>(accumulator.data) + y * accumulator.stride[0];
+                    simd::pyr_detail_unfiltered_merge_3c_f32_avx2(
+                        hr0, hr1, hr2, hr3, hr4, fine_r, acc_r, br, win_r,
+                        width, index, first,
+                        odd ? 0.0f : kE0, odd ? kE3 : kE1, kE2, odd ? kE1 : kE3, odd ? kE0 : 0.0f,
+                        kPointOne, kWScale, y_border);
+                } else {
+                    const float* hr_ptrs[5] = {};
+                    for (int64_t k = first_k; k < last_k; ++k) {
+                        hr_ptrs[k] = ring.get(top + k, compute_u);
+                    }
+                    synth_scalar_row<false>(
+                        hr_ptrs, first_k, last_k, odd ? kOddWeights : kEvenWeights,
+                        fine, &accumulator, nullptr, br, win_r,
+                        y, height, width, channels, 1.0f, true, true, first, index);
+                }
+            }
+        });
+        return;
+    }
+
+    // 2B. Smoothed mode on Frame 0 (q > 0 && first == true):
+    // Write detail directly to accumulator and unfiltered weight directly to best, then IIR-filter best!
+    if (first) {
+        parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+            RowRingCache ring;
+            ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+            auto compute_u = [&](int64_t cy, float* dst_row) {
+                const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+                up_horizontal_impl(coarse, one, cy, 1);
+            };
+            for (int64_t y = start; y < stop; ++y) {
+                if (winner != nullptr) {
+                    std::fill_n(winner + y * winner_sy, width, index);
+                }
+                const int64_t top = y / 2 - 2;
+                const int odd = static_cast<int>(y & 1);
+                const int64_t first_k = std::max(int64_t{0}, -top);
+                const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+                const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+
+                if (!odd && y + 1 < stop && !y_border
+                        && !(height > 2 && y + 1 == height - 1)
+                        && first_k == 0 && last_k == 5 && use_avx2_3c) {
+                    if (winner != nullptr) {
+                        std::fill_n(winner + (y + 1) * winner_sy, width, index);
+                    }
+                    const float* hr0 = ring.get(top, compute_u);
+                    const float* hr1 = ring.get(top + 1, compute_u);
+                    const float* hr2 = ring.get(top + 2, compute_u);
+                    const float* hr3 = ring.get(top + 3, compute_u);
+                    const float* hr4 = ring.get(top + 4, compute_u);
+                    const float* fe = static_cast<const float*>(fine.data) + y * fine.stride[0];
+                    const float* fo = static_cast<const float*>(fine.data) + (y + 1) * fine.stride[0];
+                    float* ae = static_cast<float*>(accumulator.data) + y * accumulator.stride[0];
+                    float* ao = static_cast<float*>(accumulator.data) + (y + 1) * accumulator.stride[0];
+                    simd::pyr_detail_first_3c_pair_f32_avx2(
+                        hr0, hr1, hr2, hr3, hr4, fe, fo, ae, ao,
+                        best_base + y * best_sy, best_base + (y + 1) * best_sy,
+                        width, kE0, kE1, kE2, kE3, kPointOne, kWScale);
+                    ++y;
+                    continue;
+                }
+
+                uint16_t* br = best_base + y * best_sy;
+                if (first_k == 0 && last_k == 5 && use_avx2_3c) {
+                    const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                    const float* hr1 = ring.get(top + 1, compute_u);
+                    const float* hr2 = ring.get(top + 2, compute_u);
+                    const float* hr3 = ring.get(top + 3, compute_u);
+                    const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                    const float* fr = static_cast<const float*>(fine.data) + y * fine.stride[0];
+                    float* ar = static_cast<float*>(accumulator.data) + y * accumulator.stride[0];
+                    simd::pyr_detail_first_3c_f32_avx2(
+                        hr0, hr1, hr2, hr3, hr4, fr, ar, br, width,
+                        odd ? 0.0f : kE0, odd ? kE3 : kE1, kE2, odd ? kE1 : kE3, odd ? kE0 : 0.0f,
+                        kPointOne, kWScale, y_border);
+                } else {
+                    const float* hr_ptrs[5] = {};
+                    for (int64_t k = first_k; k < last_k; ++k) {
+                        hr_ptrs[k] = ring.get(top + k, compute_u);
+                    }
+                    synth_scalar_row<false>(
+                        hr_ptrs, first_k, last_k, odd ? kOddWeights : kEvenWeights,
+                        fine, &accumulator, br, nullptr, nullptr,
+                        y, height, width, channels, 1.0f, true, false, true, index);
+                }
+            }
+        });
+        of_depth_axis_iir_cpp(
+            best_base, best_sy, nullptr, 0, best_base, best_sy,
+            height, width, q, t, 0, 0, filter_count, 1,
+            iir_axis_threads(height * width, 1, num_threads));
+        of_depth_axis_iir_cpp(
+            best_base, best_sy, nullptr, 0, best_base, best_sy,
+            height, width, q, t, 0, 0, filter_count, 0,
+            iir_axis_threads(height * width, 0, num_threads));
+        return;
+    }
+
+    // 2C. Smoothed mode on Frames 1..K-1 (q > 0 && first == false):
+    uint16_t* w_base = static_cast<uint16_t*>(weight->data);
+    const int64_t w_sy = weight->stride[0];
+
+    parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+        RowRingCache ring;
+        ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+        auto compute_u = [&](int64_t cy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+            up_horizontal_impl(coarse, one, cy, 1);
+        };
+        for (int64_t y = start; y < stop; ++y) {
+            const int64_t top = y / 2 - 2;
+            const int odd = static_cast<int>(y & 1);
+            const int64_t first_k = std::max(int64_t{0}, -top);
+            const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+            const bool y_border = (height > 2) && (y == 0 || y == height - 1);
+
+            if (!odd && y + 1 < stop && !y_border
+                    && !(height > 2 && y + 1 == height - 1)
+                    && first_k == 0 && last_k == 5 && use_avx2_3c) {
+                const float* hr0 = ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = ring.get(top + 4, compute_u);
+                float* te = static_cast<float*>(fine.data) + y * fine.stride[0];
+                float* to = static_cast<float*>(fine.data) + (y + 1) * fine.stride[0];
+                simd::pyr_detail_weight_3c_pair_f32_avx2(
+                    hr0, hr1, hr2, hr3, hr4, te, to,
+                    w_base + y * w_sy, w_base + (y + 1) * w_sy,
+                    width, kE0, kE1, kE2, kE3, kPointOne, kWScale);
+                ++y;
+                continue;
+            }
+
+            uint16_t* wr = w_base + y * w_sy;
+            if (first_k == 0 && last_k == 5 && use_avx2_3c) {
+                const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                float* tr = static_cast<float*>(fine.data) + y * fine.stride[0];
+                simd::pyr_detail_weight_3c_f32_avx2(
+                    hr0, hr1, hr2, hr3, hr4, tr, wr, width,
+                    odd ? 0.0f : kE0, odd ? kE3 : kE1, kE2, odd ? kE1 : kE3, odd ? kE0 : 0.0f,
+                    kPointOne, kWScale, y_border);
+            } else {
+                const float* hr_ptrs[5] = {};
+                for (int64_t k = first_k; k < last_k; ++k) {
+                    hr_ptrs[k] = ring.get(top + k, compute_u);
+                }
+                synth_scalar_row<false>(
+                    hr_ptrs, first_k, last_k, odd ? kOddWeights : kEvenWeights,
+                    fine, &fine, wr, nullptr, nullptr,
+                    y, height, width, channels, 1.0f, true, false, false, index);
+            }
+        }
+    });
+
+    of_depth_axis_iir_cpp(
+        w_base, w_sy, nullptr, 0, w_base, w_sy,
+        height, width, q, t, 0, 0, filter_count, 1,
+        iir_axis_threads(height * width, 1, num_threads));
+    of_depth_axis_iir_cpp(
+        w_base, w_sy, nullptr, 0, w_base, w_sy,
+        height, width, q, t, 0, 0, filter_count, 0,
+        iir_axis_threads(height * width, 0, num_threads));
+
+    parallel_bands(height, 64, threads, [&](int64_t start, int64_t stop) {
+        of_pyr_merge_f32_cpp(fine, *weight, accumulator, best, winner, winner_sy, false, index, start, stop);
+    });
+}
+
+void of_pyr_reconstruct_level_f32_cpp(
+    const ArrayView& coarse,
+    const ArrayView& target,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    int num_threads
+) {
+    const int64_t height = target.shape[0];
+    const int64_t width = target.shape[1];
+    const int64_t channels = target.shape[2];
+    const int64_t coarse_h = coarse.shape[0];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const bool packed = (target.stride[2] == 1 && target.stride[1] == channels);
+    const int64_t elems = width * channels;
+    const bool use_avx2_rec = packed && simd::use_avx2() && elems >= 8;
+    const int threads = pyr_threads(height * width, num_threads);
+
+    parallel_bands_indexed(height, up_ring_band(height, threads), threads, [&](int slot, int64_t start, int64_t stop) {
+        RowRingCache ring;
+        ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+        auto compute_u = [&](int64_t cy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+            up_horizontal_impl(coarse, one, cy, 1);
+        };
+        for (int64_t y = start; y < stop; ++y) {
+            const int64_t top = y / 2 - 2;
+            const int odd = static_cast<int>(y & 1);
+            const int64_t first_k = std::max(int64_t{0}, -top);
+            const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+
+            if (!odd && y + 1 < stop && first_k == 0 && last_k == 5 && use_avx2_rec) {
+                const float* hr0 = ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = ring.get(top + 4, compute_u);
+                float* te = static_cast<float*>(target.data) + y * target.stride[0];
+                float* to = static_cast<float*>(target.data) + (y + 1) * target.stride[0];
+                simd::pyr_reconstruct_pair_f32_avx2(hr0, hr1, hr2, hr3, hr4, te, to, elems, kE0, kE1, kE2, kE3, kPointOne);
+                ++y;
+                continue;
+            }
+
+            if (first_k == 0 && last_k == 5 && packed) {
+                const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                float* tr = static_cast<float*>(target.data) + y * target.stride[0];
+                const float w0 = odd ? 0.0f : kE0;
+                const float w1 = odd ? kE3 : kE1;
+                const float w2 = kE2;
+                const float w3 = odd ? kE1 : kE3;
+                const float w4 = odd ? kE0 : 0.0f;
+                if (use_avx2_rec) {
+                    simd::pyr_reconstruct_row_f32_avx2(hr0, hr1, hr2, hr3, hr4, tr, elems, w0, w1, w2, w3, w4, kPointOne);
+                } else {
+                    for (int64_t i = 0; i < elems; ++i) {
+                        float lo = (w4 == 0.0f)
+                            ? (((hr0[i] * w0 + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + 0.0f)
+                            : (((0.0f + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + hr4[i] * w4);
+                        const float val = (lo + kPointOne) * tr[i] + lo;
+                        tr[i] = val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val);
+                    }
+                }
+            } else {
+                const float* wt = odd ? kOddWeights : kEvenWeights;
+                const float* hr_ptrs[5] = {};
+                for (int64_t k = first_k; k < last_k; ++k) {
+                    hr_ptrs[k] = ring.get(top + k, compute_u);
+                }
+                float total = 0.0f;
+                for (int64_t k = first_k; k < last_k; ++k) total += wt[k];
+                for (int64_t x = 0; x < width; ++x) {
+                    for (int64_t c = 0; c < channels; ++c) {
+                        float lo = 0.0f;
+                        for (int64_t k = first_k; k < last_k; ++k) {
+                            lo += hr_ptrs[k][x * channels + c] * wt[k];
+                        }
+                        lo /= total;
+                        const float val = (lo + kPointOne) * read_f32(target, y, x, c) + lo;
+                        write_f32(target, y, x, c, val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val));
+                    }
+                }
+            }
+        }
+    });
+}
+
+void of_pyr_reconstruct_and_output_cpp(
+    const ArrayView& coarse,
+    const ArrayView& detail,
+    const ArrayView& output,
+    bool is_u8,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    int num_threads
+) {
+    const int64_t height = detail.shape[0];
+    const int64_t width = detail.shape[1];
+    const int64_t channels = detail.shape[2];
+    const int64_t coarse_h = coarse.shape[0];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const bool packed = (detail.stride[2] == 1 && detail.stride[1] == channels
+                         && output.stride[2] == 1 && output.stride[1] == channels);
+    const int64_t elems = width * channels;
+    const bool use_avx2_ro = packed && simd::use_avx2() && elems >= 8;
+    const int threads = pyr_threads(height * width, num_threads);
+
+    parallel_bands_indexed(height, up_ring_band(height, threads), threads, [&](int slot, int64_t start, int64_t stop) {
+        RowRingCache ring;
+        ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+        auto compute_u = [&](int64_t cy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+            up_horizontal_impl(coarse, one, cy, 1);
+        };
+        for (int64_t y = start; y < stop; ++y) {
+            const int64_t top = y / 2 - 2;
+            const int odd = static_cast<int>(y & 1);
+            const int64_t first_k = std::max(int64_t{0}, -top);
+            const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+
+            if (!odd && y + 1 < stop && first_k == 0 && last_k == 5 && use_avx2_ro) {
+                const float* hr0 = ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = ring.get(top + 4, compute_u);
+                const float* de = static_cast<const float*>(detail.data) + y * detail.stride[0];
+                const float* d_odd = static_cast<const float*>(detail.data) + (y + 1) * detail.stride[0];
+                void* oe = is_u8
+                    ? static_cast<void*>(static_cast<uint8_t*>(output.data) + y * output.stride[0])
+                    : static_cast<void*>(static_cast<float*>(output.data) + y * output.stride[0]);
+                void* oo = is_u8
+                    ? static_cast<void*>(static_cast<uint8_t*>(output.data) + (y + 1) * output.stride[0])
+                    : static_cast<void*>(static_cast<float*>(output.data) + (y + 1) * output.stride[0]);
+                simd::pyr_reconstruct_output_pair_avx2(
+                    hr0, hr1, hr2, hr3, hr4, de, d_odd, oe, oo, is_u8, elems, kE0, kE1, kE2, kE3, kPointOne);
+                ++y;
+                continue;
+            }
+
+            if (first_k == 0 && last_k == 5 && packed) {
+                const float* hr0 = odd ? ring.base : ring.get(top, compute_u);
+                const float* hr1 = ring.get(top + 1, compute_u);
+                const float* hr2 = ring.get(top + 2, compute_u);
+                const float* hr3 = ring.get(top + 3, compute_u);
+                const float* hr4 = odd ? ring.get(top + 4, compute_u) : ring.base;
+                const float* dr = static_cast<const float*>(detail.data) + y * detail.stride[0];
+                void* out_r = is_u8
+                    ? static_cast<void*>(static_cast<uint8_t*>(output.data) + y * output.stride[0])
+                    : static_cast<void*>(static_cast<float*>(output.data) + y * output.stride[0]);
+                const float w0 = odd ? 0.0f : kE0;
+                const float w1 = odd ? kE3 : kE1;
+                const float w2 = kE2;
+                const float w3 = odd ? kE1 : kE3;
+                const float w4 = odd ? kE0 : 0.0f;
+                if (use_avx2_ro) {
+                    simd::pyr_reconstruct_output_row_avx2(hr0, hr1, hr2, hr3, hr4, dr, out_r, is_u8, elems, w0, w1, w2, w3, w4, kPointOne);
+                } else {
+                    uint8_t* o8 = static_cast<uint8_t*>(out_r);
+                    float* of = static_cast<float*>(out_r);
+                    for (int64_t i = 0; i < elems; ++i) {
+                        float lo = (w4 == 0.0f)
+                            ? (((hr0[i] * w0 + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + 0.0f)
+                            : (((0.0f + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + hr4[i] * w4);
+                        const float rv = (lo + kPointOne) * dr[i] + lo;
+                        const float v = rv < 0.0f ? 0.0f : (rv > 1.0f ? 1.0f : rv);
+                        if (is_u8) {
+                            o8[i] = static_cast<uint8_t>(static_cast<int32_t>(v * kF65535) >> 8);
+                        } else {
+                            of[i] = std::nearbyintf(v * kF65535) * kInv257;
+                        }
+                    }
+                }
+            } else {
+                const float* wt = odd ? kOddWeights : kEvenWeights;
+                const float* hr_ptrs[5] = {};
+                for (int64_t k = first_k; k < last_k; ++k) {
+                    hr_ptrs[k] = ring.get(top + k, compute_u);
+                }
+                float total = 0.0f;
+                for (int64_t k = first_k; k < last_k; ++k) total += wt[k];
+                for (int64_t x = 0; x < width; ++x) {
+                    for (int64_t c = 0; c < channels; ++c) {
+                        float lo = 0.0f;
+                        for (int64_t k = first_k; k < last_k; ++k) {
+                            lo += hr_ptrs[k][x * channels + c] * wt[k];
+                        }
+                        lo /= total;
+                        const float rv = (lo + kPointOne) * read_f32(detail, y, x, c) + lo;
+                        const float v = rv < 0.0f ? 0.0f : (rv > 1.0f ? 1.0f : rv);
+                        const float code = v * kF65535;
+                        if (is_u8) {
+                            const int64_t off = y * output.stride[0] + x * output.stride[1] + c * output.stride[2];
+                            static_cast<uint8_t*>(output.data)[off] =
+                                static_cast<uint8_t>(static_cast<int32_t>(code) >> 8);
+                        } else {
+                            write_f32(output, y, x, c, std::nearbyintf(code) * kInv257);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+void of_pyr_output_parallel_f32_cpp(
+    const ArrayView& source,
+    const ArrayView& output,
+    bool is_u8,
+    int num_threads
+) {
+    const int64_t height = source.shape[0];
+    const int64_t width = source.shape[1];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const int threads = pyr_threads(height * width, num_threads);
+    parallel_bands(height, 64, threads, [&](int64_t start, int64_t stop) {
+        of_pyr_output_f32_cpp(source, output, is_u8, start, stop);
+    });
 }
 
 }  // namespace openfocus

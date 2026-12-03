@@ -99,19 +99,23 @@ def configure_rows(frames, img_resize, algorithm, thread_count, should_cancel):
     native = native_available()
     channels = frames[0].shape[2] if len(frames[0].shape) == 3 else 1
     plane_cap = policy.frame_ram_budget(policy.probe_memory())
-    plane_bytes = min(h * w * (48 if algorithm == 'openfocus_c' else 24), plane_cap)
+    c_plane_factor = 28 if native else 48
+    plane_bytes = min(h * w * (c_plane_factor if algorithm == 'openfocus_c' else 24), plane_cap)
     fixed = (4 * 1024 * 1024 + plane_bytes
              + max((frame_resolution_bytes(frame) for frame in frames), default=0))
     if img_resize is not None:
         fixed += max((frame.shape[0] * frame.shape[1] * channels * 8
                       for frame in frames), default=0) + h * w * channels * 8
-    per_worker = max(
-        max(h, w) * 64 * 12,
-        min(h, 128) * w * (
-            (32 if native else 64) if algorithm == 'openfocus_a'
-            else max(12 if native else 16, channels * (6 if native else 8))
-        ),
-    )
+    if algorithm == 'openfocus_c' and native:
+        per_worker = max(max(h, w) * 32 * 8, w * max(64, channels * 24))
+    else:
+        per_worker = max(
+            max(h, w) * 64 * 12,
+            min(h, 128) * w * (
+                (32 if native else 64) if algorithm == 'openfocus_a'
+                else max(12 if native else 16, channels * (6 if native else 8))
+            ),
+        )
     try:
         plan = job.plan(max(1, (max(h, w) + 63) // 64), per_worker, fixed)
     except policy.ResourceLimitError:

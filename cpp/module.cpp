@@ -611,6 +611,191 @@ void of_pyr_output_f32_py(ConstAnyCpuArray source, AnyCpuArray output, bool is_u
     openfocus::of_pyr_output_f32_cpp(sv, ov, is_u8, start, stop);
 }
 
+using F32_2D = nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+inline void validate_pyr_scratch_pool(
+    F32_2D scratch_pool,
+    int64_t height,
+    int64_t width,
+    int64_t channels,
+    int num_threads
+) {
+    const int64_t need_slots = std::max<int64_t>(1, num_threads);
+    const int64_t need_floats = openfocus::of_pyr_worker_scratch_floats(height, width, channels);
+    if (static_cast<int64_t>(scratch_pool.shape(0)) < need_slots
+            || static_cast<int64_t>(scratch_pool.shape(1)) < need_floats) {
+        throw std::invalid_argument("scratch_pool is too small for pyramid dimensions/threads");
+    }
+}
+
+int64_t of_pyr_worker_scratch_floats_py(int64_t height, int64_t width, int64_t channels) {
+    return openfocus::of_pyr_worker_scratch_floats(height, width, channels);
+}
+
+void of_pyr_normalize_parallel_py(
+    ConstAnyCpuArray source,
+    AnyCpuArray output,
+    float factor,
+    int num_threads
+) {
+    const auto sv = make_array_view(source);
+    const auto ov = make_array_view(output);
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_normalize_parallel_cpp(sv, ov, factor, num_threads);
+}
+
+void of_pyr_process_level0_raw_py(
+    ConstAnyCpuArray source,
+    AnyCpuArray coarse0,
+    AnyCpuArray accumulator0,
+    U16_2D best0,
+    nb::object weight0_obj,
+    nb::object winner_obj,
+    F32_2D scratch_pool,
+    float factor,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads
+) {
+    if (best0.stride(1) != 1) {
+        throw std::invalid_argument("best0 must have unit x-stride");
+    }
+    openfocus::ArrayView wv{};
+    const openfocus::ArrayView* wv_ptr = nullptr;
+    if (!weight0_obj.is_none()) {
+        auto w_arr = nb::cast<U16_2D>(weight0_obj);
+        if (w_arr.stride(1) != 1) {
+            throw std::invalid_argument("weight0 must have unit x-stride");
+        }
+        wv = make_array_view(w_arr);
+        wv_ptr = &wv;
+    } else if (q > 0 && !first) {
+        throw std::invalid_argument("weight0 is required when q > 0 and not first");
+    }
+    uint16_t* win_ptr = nullptr;
+    int64_t win_sy = 0;
+    if (!winner_obj.is_none()) {
+        auto win_arr = nb::cast<U16_2D>(winner_obj);
+        if (win_arr.stride(1) != 1) {
+            throw std::invalid_argument("winner must have unit x-stride");
+        }
+        win_ptr = win_arr.data();
+        win_sy = win_arr.stride(0);
+    }
+    const auto sv = make_array_view(source);
+    const auto cv = make_array_view(coarse0);
+    const auto av = make_array_view(accumulator0);
+    const auto bv = make_array_view(best0);
+    validate_pyr_scratch_pool(scratch_pool, av.shape[0], av.shape[1], av.shape[2], num_threads);
+    float* sp_ptr = scratch_pool.data();
+    const int64_t sp_stride = static_cast<int64_t>(scratch_pool.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_process_level0_raw_cpp(
+        sv, cv, av, bv, wv_ptr, win_ptr, win_sy, sp_ptr, sp_stride,
+        factor, first, index, q, t, filter_count, num_threads);
+}
+
+void of_pyr_process_level_f32_py(
+    AnyCpuArray fine,
+    AnyCpuArray coarse,
+    AnyCpuArray accumulator,
+    U16_2D best,
+    nb::object weight_obj,
+    nb::object winner_obj,
+    F32_2D scratch_pool,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads
+) {
+    if (best.stride(1) != 1) {
+        throw std::invalid_argument("best must have unit x-stride");
+    }
+    openfocus::ArrayView wv{};
+    const openfocus::ArrayView* wv_ptr = nullptr;
+    if (!weight_obj.is_none()) {
+        auto w_arr = nb::cast<U16_2D>(weight_obj);
+        if (w_arr.stride(1) != 1) {
+            throw std::invalid_argument("weight must have unit x-stride");
+        }
+        wv = make_array_view(w_arr);
+        wv_ptr = &wv;
+    } else if (q > 0 && !first) {
+        throw std::invalid_argument("weight is required when q > 0 and not first");
+    }
+    uint16_t* win_ptr = nullptr;
+    int64_t win_sy = 0;
+    if (!winner_obj.is_none()) {
+        auto win_arr = nb::cast<U16_2D>(winner_obj);
+        if (win_arr.stride(1) != 1) {
+            throw std::invalid_argument("winner must have unit x-stride");
+        }
+        win_ptr = win_arr.data();
+        win_sy = win_arr.stride(0);
+    }
+    const auto fv = make_array_view(fine);
+    const auto cv = make_array_view(coarse);
+    const auto av = make_array_view(accumulator);
+    const auto bv = make_array_view(best);
+    validate_pyr_scratch_pool(scratch_pool, fv.shape[0], fv.shape[1], fv.shape[2], num_threads);
+    float* sp_ptr = scratch_pool.data();
+    const int64_t sp_stride = static_cast<int64_t>(scratch_pool.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_process_level_f32_cpp(
+        fv, cv, av, bv, wv_ptr, win_ptr, win_sy, sp_ptr, sp_stride,
+        first, index, q, t, filter_count, num_threads);
+}
+
+void of_pyr_reconstruct_level_f32_py(
+    ConstAnyCpuArray coarse,
+    AnyCpuArray target,
+    F32_2D scratch_pool,
+    int num_threads
+) {
+    const auto cv = make_array_view(coarse);
+    const auto tv = make_array_view(target);
+    validate_pyr_scratch_pool(scratch_pool, tv.shape[0], tv.shape[1], tv.shape[2], num_threads);
+    float* sp_ptr = scratch_pool.data();
+    const int64_t sp_stride = static_cast<int64_t>(scratch_pool.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_reconstruct_level_f32_cpp(cv, tv, sp_ptr, sp_stride, num_threads);
+}
+
+void of_pyr_reconstruct_and_output_py(
+    ConstAnyCpuArray coarse,
+    ConstAnyCpuArray detail,
+    AnyCpuArray output,
+    bool is_u8,
+    F32_2D scratch_pool,
+    int num_threads
+) {
+    const auto cv = make_array_view(coarse);
+    const auto dv = make_array_view(detail);
+    const auto ov = make_array_view(output);
+    validate_pyr_scratch_pool(scratch_pool, dv.shape[0], dv.shape[1], dv.shape[2], num_threads);
+    float* sp_ptr = scratch_pool.data();
+    const int64_t sp_stride = static_cast<int64_t>(scratch_pool.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_reconstruct_and_output_cpp(cv, dv, ov, is_u8, sp_ptr, sp_stride, num_threads);
+}
+
+void of_pyr_output_parallel_f32_py(
+    ConstAnyCpuArray source,
+    AnyCpuArray output,
+    bool is_u8,
+    int num_threads
+) {
+    const auto sv = make_array_view(source);
+    const auto ov = make_array_view(output);
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_output_parallel_f32_cpp(sv, ov, is_u8, num_threads);
+}
+
 void of_table_rows_py(ConstAnyCpuArray image, ConstAnyCpuArray table, AnyCpuArray output,
                       int64_t start, int64_t stop) {
     const auto iv = make_array_view(image);
@@ -1181,6 +1366,76 @@ NB_MODULE(_openfocus_native, m) {
     );
     m.def("of_pyr_reconstruct_f32", &of_pyr_reconstruct_f32_py);
     m.def("of_pyr_output_f32", &of_pyr_output_f32_py);
+    m.def("of_pyr_worker_scratch_floats", &of_pyr_worker_scratch_floats_py);
+    m.def(
+        "of_pyr_normalize_parallel",
+        &of_pyr_normalize_parallel_py,
+        nb::arg("source"),
+        nb::arg("output"),
+        nb::arg("factor"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_process_level0_raw",
+        &of_pyr_process_level0_raw_py,
+        nb::arg("source"),
+        nb::arg("coarse0"),
+        nb::arg("accumulator0"),
+        nb::arg("best0"),
+        nb::arg("weight0").none(),
+        nb::arg("winner").none(),
+        nb::arg("scratch_pool"),
+        nb::arg("factor"),
+        nb::arg("first"),
+        nb::arg("index"),
+        nb::arg("q"),
+        nb::arg("t"),
+        nb::arg("filter_count"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_process_level_f32",
+        &of_pyr_process_level_f32_py,
+        nb::arg("fine"),
+        nb::arg("coarse"),
+        nb::arg("accumulator"),
+        nb::arg("best"),
+        nb::arg("weight").none(),
+        nb::arg("winner").none(),
+        nb::arg("scratch_pool"),
+        nb::arg("first"),
+        nb::arg("index"),
+        nb::arg("q"),
+        nb::arg("t"),
+        nb::arg("filter_count"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_reconstruct_level_f32",
+        &of_pyr_reconstruct_level_f32_py,
+        nb::arg("coarse"),
+        nb::arg("target"),
+        nb::arg("scratch_pool"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_reconstruct_and_output",
+        &of_pyr_reconstruct_and_output_py,
+        nb::arg("coarse"),
+        nb::arg("detail"),
+        nb::arg("output"),
+        nb::arg("is_u8"),
+        nb::arg("scratch_pool"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_output_parallel_f32",
+        &of_pyr_output_parallel_f32_py,
+        nb::arg("source"),
+        nb::arg("output"),
+        nb::arg("is_u8"),
+        nb::arg("num_threads") = 1
+    );
     m.def("of_table_rows", &of_table_rows_py);
     m.def("of_fill_half_axis", &of_fill_half_axis_py);
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);
