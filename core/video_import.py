@@ -22,6 +22,22 @@ def is_video_file(filepath: str) -> bool:
     return os.path.splitext(os.fspath(filepath))[1].lower() in SUPPORTED_VIDEO_FORMATS
 
 
+def video_failure_outcome(message: str | None) -> str:
+    """Map a video import failure message to an allowlisted diagnostic outcome."""
+    text = str(message or '')
+    if text == 'Video file does not exist':
+        return 'video_not_found'
+    if text.startswith('Unsupported video format:'):
+        return 'unsupported_video_format'
+    if text == 'Failed to open video file':
+        return 'video_open_failed'
+    if text == 'No frames could be extracted from the video':
+        return 'no_video_frames'
+    if text.startswith('Video decoder exited unexpectedly'):
+        return 'video_decoder_exited'
+    return 'video_decode_failed'
+
+
 def _available_disk_bytes(directory: Path) -> int:
     usage = shutil.disk_usage(directory)
     reserve = max(1024 ** 3, min(usage.total // 20, 4 * 1024 ** 3))

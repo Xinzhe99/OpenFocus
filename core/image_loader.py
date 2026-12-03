@@ -1781,6 +1781,7 @@ class ImageStackLoader:
         self.should_cancel = lambda: False
         self.progress_callback = None
         self.failed_count = 0
+        self.last_load_outcome = None
         # `*_registered*` copies found beside their originals and skipped
         self.skipped_derived_count = 0
 
@@ -1818,8 +1819,10 @@ class ImageStackLoader:
         # Camera calibration is inspected while building the source manifest.
         from utils.scalebar import detect_px_size_um
 
+        self.last_load_outcome = None
         paths = list(filepaths)
         if not paths:
+            self.last_load_outcome = "linear_raw_invalid"
             return False, trans.t("linear_raw_invalid"), [], []
         images = []
         px_sizes = []
@@ -1831,6 +1834,7 @@ class ImageStackLoader:
                     or (profile.camera_make, profile.camera_model) == ("OpenFocus", "Linear RAW"))
 
         if expected_metadata is not None and unknown_camera(expected_metadata):
+            self.last_load_outcome = "linear_raw_unknown_camera"
             return False, trans.t("linear_raw_unknown_camera"), [], []
         if self.should_cancel():
             return False, 'CANCELLED', [], []
@@ -1868,15 +1872,19 @@ class ImageStackLoader:
             except Exception as exc:
                 if self.should_cancel():
                     return False, 'CANCELLED', [], []
+                self.last_load_outcome = "linear_raw_invalid"
                 return False, f"{trans.t('linear_raw_invalid')}\n{paths[0]}: {exc}", [], []
             if self.should_cancel():
                 return False, 'CANCELLED', [], []
             if scanned is None:
+                self.last_load_outcome = "linear_raw_invalid"
                 return False, trans.t("linear_raw_invalid"), [], []
             profile = scanned.linear_metadata
             if expected_metadata is not None and unknown_camera(profile):
+                self.last_load_outcome = "linear_raw_unknown_camera"
                 return False, f"{trans.t('linear_raw_unknown_camera')}\n{paths[0]}", [], []
             if metadata is not None and not linear_raw_metadata_matches(metadata, profile):
+                self.last_load_outcome = "linear_raw_mismatch"
                 return False, f"{trans.t('linear_raw_mismatch')}\n{paths[0]}", [], []
             metadata = profile if metadata is None else metadata
             px_sizes.append(px_um)
@@ -1907,15 +1915,19 @@ class ImageStackLoader:
                     except Exception as exc:
                         if self.should_cancel():
                             return False, 'CANCELLED', [], []
+                        self.last_load_outcome = "linear_raw_invalid"
                         return False, f"{trans.t('linear_raw_invalid')}\n{path}: {exc}", [], []
                     if self.should_cancel():
                         return False, 'CANCELLED', [], []
                     if image is None:
+                        self.last_load_outcome = "linear_raw_invalid"
                         return False, trans.t("linear_raw_invalid"), [], []
                     profile = image.linear_metadata
                     if (expected_metadata is not None or len(paths) > 1) and unknown_camera(profile):
+                        self.last_load_outcome = "linear_raw_unknown_camera"
                         return False, f"{trans.t('linear_raw_unknown_camera')}\n{path}", [], []
                     if metadata is not None and not linear_raw_metadata_matches(metadata, profile):
+                        self.last_load_outcome = "linear_raw_mismatch"
                         return False, f"{trans.t('linear_raw_mismatch')}\n{path}", [], []
                     metadata = profile if metadata is None else metadata
                     px_sizes.append(px_um)
@@ -1933,6 +1945,7 @@ class ImageStackLoader:
         except InterruptedError:
             return False, 'CANCELLED', [], []
         except (OSError, ValueError) as exc:
+            self.last_load_outcome = "preview_failed"
             return False, f'Could not load source preview: {exc}', [], []
         if self.should_cancel():
             return False, 'CANCELLED', [], []
@@ -1966,13 +1979,16 @@ class ImageStackLoader:
                          resource_preference: str = "balanced", exclude_paths=(),
                          ) -> Tuple[bool, str, List[np.ndarray], List[str]]:
         self.failed_count = 0
+        self.last_load_outcome = None
         self.skipped_derived_count = 0
         if not os.path.isdir(folder_path):
+            self.last_load_outcome = "invalid_directory"
             return False, "Selected path is not a valid directory", [], []
 
         image_files = self.folder_image_files(folder_path, exclude_paths)
 
         if not image_files:
+            self.last_load_outcome = "no_supported_files"
             return False, "No supported image files found in the folder", [], []
 
         image_files.sort(key=lambda x: natural_sort_key(x[0]))
@@ -1986,6 +2002,8 @@ class ImageStackLoader:
         return result
 
     def load_from_video(self, video_path: str, scale_factor: float = 1.0) -> Tuple[bool, str, List[np.ndarray], List[str]]:
+        from core.video_import import video_failure_outcome
+        self.last_load_outcome = None
         loaded_images = []
 
         def append_frame(frame):
@@ -1993,6 +2011,8 @@ class ImageStackLoader:
 
         ok, message = self._decode_video(video_path, scale_factor, append_frame)
         if not ok:
+            if message != 'CANCELLED':
+                self.last_load_outcome = video_failure_outcome(message)
             return False, message, [], []
         filenames = self._set_video_frames(video_path, loaded_images)
         return True, message, loaded_images, filenames
@@ -2076,8 +2096,10 @@ class ImageStackLoader:
         from utils.logging_setup import log_operation
         from utils.scalebar import detect_px_size_um
 
+        self.last_load_outcome = None
         sources = _collapse_repeats(list(filepaths))
         if not sources:
+            self.last_load_outcome = "no_file_paths"
             return False, "No file paths provided", [], []
         images, names, paths, px_sizes, exifs, profiles = [], [], [], [], [], []
         failed = 0
@@ -2137,6 +2159,7 @@ class ImageStackLoader:
                                 return False, 'CANCELLED', [], []
                             if isinstance(error, UnsupportedTransparency):
                                 from locales import trans
+                                self.last_load_outcome = "unsupported_transparency"
                                 return False, trans.t('transparent_desktop_unsupported').format(path=path), [], []
                             failed += 1
                             from utils.logging_setup import get_logger
@@ -2180,6 +2203,7 @@ class ImageStackLoader:
                     if first_preview_future is not None:
                         first_preview_future.cancel()
         if not images:
+            self.last_load_outcome = "no_images_loaded"
             return False, 'Could not load any image files', [], []
         if self.should_cancel():
             return False, 'CANCELLED', [], []
@@ -2192,8 +2216,10 @@ class ImageStackLoader:
             return False, 'CANCELLED', [], []
         except UnsupportedTransparency:
             from locales import trans
+            self.last_load_outcome = "unsupported_transparency"
             return False, trans.t('transparent_desktop_unsupported').format(path=images[0].path), [], []
         except (OSError, ValueError) as exc:
+            self.last_load_outcome = "preview_failed"
             return False, f'Could not load source preview: {exc}', [], []
         if self.should_cancel():
             return False, 'CANCELLED', [], []
@@ -2204,6 +2230,7 @@ class ImageStackLoader:
         self.source_icc_profiles = tuple(profiles)
         self.source_icc_profile = common_profile_values(profiles)
         self.failed_count = failed
+        self.last_load_outcome = "partial_decode" if failed else None
         message = f'Loaded {len(images)} image(s)'
         if failed:
             message += f' (failed: {failed})'

@@ -161,7 +161,9 @@ class _FailureReports(logging.Handler):
         return filtered
 
     def emit(self, record):
-        if getattr(self.local, 'capturing', False) or getattr(record, 'report_previous_crash', False):
+        if (getattr(self.local, 'capturing', False)
+                or getattr(record, 'report_previous_crash', False)
+                or getattr(record, 'report_skip_auto', False)):
             return
         self.local.capturing = True
         try:

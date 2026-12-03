@@ -246,7 +246,7 @@ def get_logger(name: str = "openfocus") -> logging.Logger:
     return logging.getLogger(name)
 
 
-def _event(event, details, *, level=logging.INFO, exc_info=None):
+def _event(event, details, *, level=logging.INFO, exc_info=None, extra=None):
     if event.endswith('.failed'):
         mark_session_error()
     context = _context.get()
@@ -254,9 +254,12 @@ def _event(event, details, *, level=logging.INFO, exc_info=None):
         payload = json.dumps(details, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         payload = '{"details_unavailable": true}'
+    record_extra = {"event": event, "session_id": session_id(),
+                    "operation_id": context.operation_id if context else "-"}
+    if extra:
+        record_extra.update(extra)
     _logger.log(level, "event=%s %s", event, payload, exc_info=exc_info,
-                extra={"event": event, "session_id": session_id(),
-                       "operation_id": context.operation_id if context else "-"})
+                extra=record_extra)
 
 
 def log_action(event: str, **details) -> None:
@@ -341,23 +344,47 @@ def image_result_details(image) -> dict:
 
 
 class _Operation:
-    def __init__(self, name):
+    def __init__(self, name, parent=None):
         from uuid import uuid4
         self.name = name
         self.operation_id = uuid4().hex[:12]
         self.status = "completed"
         self.exc_info = None
+        self.details = {}
+        self._parent = parent
+        self._reported_errors = set()
+        self._child_failed = False
 
     def cancel(self):
         if self.status != "failed":
             self.status = "cancelled"
 
-    def fail(self, error=None):
+    def fail(self, error=None, **details):
         self.status = "failed"
+        if details:
+            self.details.update(details)
         info = ((type(error), error, error.__traceback__) if error is not None
                 else sys.exc_info())
         if info[0] is not None:
             self.exc_info = info
+
+    def _note_child_failure(self, exc=None):
+        current = self
+        while current is not None:
+            current._child_failed = True
+            if exc is not None:
+                current._reported_errors.add(exc)
+            current = current._parent
+
+    def _already_reported_by_child(self):
+        if self.exc_info is not None and self.exc_info[1] is not None:
+            exc = self.exc_info[1]
+            while exc is not None:
+                if exc in self._reported_errors:
+                    return True
+                exc = getattr(exc, "__cause__", None)
+            return False
+        return self._child_failed and not self.details
 
 
 @contextmanager
@@ -368,8 +395,8 @@ def log_operation(name: str, *, cancel_on=(), **details):
     block. Use cancel_on for the operation's cooperative cancellation exceptions.
     These choices preserve processing, signals and exception propagation.
     """
-    operation = _Operation(name)
     parent = _context.get()
+    operation = _Operation(name, parent=parent)
     token = _context.set(operation)
     started = time.perf_counter()
     try:
@@ -387,12 +414,30 @@ def log_operation(name: str, *, cancel_on=(), **details):
                 operation.fail()
             raise
         finally:
+            terminal_details = {"elapsed_ms": round((time.perf_counter() - started) * 1000, 3)}
+            extra = None
+            if operation.status == "failed":
+                if operation.details:
+                    terminal_details = {**operation.details, **terminal_details}
+                extra = {}
+                if operation.details:
+                    extra["report_event_details"] = dict(operation.details)
+                if operation._already_reported_by_child():
+                    extra["report_skip_auto"] = True
+                if not extra:
+                    extra = None
             _event(f"{name}.{operation.status}",
-                   {"elapsed_ms": round((time.perf_counter() - started) * 1000, 3)},
+                   terminal_details,
                    level=logging.ERROR if operation.status == "failed" else logging.INFO,
-                   exc_info=operation.exc_info)
+                   exc_info=operation.exc_info,
+                   extra=extra)
+            if operation.status == "failed" and parent is not None:
+                parent._note_child_failure(
+                    operation.exc_info[1] if operation.exc_info is not None else None)
     finally:
         operation.exc_info = None  # Do not retain image stacks via traceback frames.
+        operation._reported_errors.clear()
+        operation._parent = None
         _context.reset(token)
 
 

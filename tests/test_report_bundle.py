@@ -296,3 +296,62 @@ def test_traceback_timestamp_requires_adjacent_error_header():
     assert 'timestamp' not in error(header.replace('ERROR', 'INFO') + trace)
     assert 'timestamp' not in error(header.replace('2026-11-10', '2026-99-99') + trace)
     assert 'timestamp' not in error(header + trace + trace)
+
+
+def test_load_outcome_snapshot_sanitizes_and_fingerprints_by_outcome(monkeypatch):
+    import logging
+
+    monkeypatch.setattr(report_bundle.logging_setup, 'session_log_excerpt', lambda _limit: '')
+
+    def _record(outcome, source='files', **extra_details):
+        record = logging.LogRecord(
+            'openfocus', logging.ERROR, __file__, 123, 'event=stack_load.failed {}', (), None,
+        )
+        record.event = 'stack_load.failed'
+        record.report_event_details = {'load_outcome': outcome, 'source': source, **extra_details}
+        return record
+
+    no_images = report_bundle.snapshot_failure(_record('no_images_loaded', message='/private/photo.png'), {})
+    partial = report_bundle.snapshot_failure(_record('partial_decode', source='folder', failed_count=2), {})
+    untrusted = report_bundle.snapshot_failure(_record('/private/outcome', source='/private/src'), {})
+
+    no_images_contents = _contents(no_images)
+    partial_contents = _contents(partial)
+    untrusted_contents = _contents(untrusted)
+
+    assert no_images_contents['error.json']['kind'] == 'StackLoadError'
+    assert no_images_contents['error.json']['outcome'] == 'no_images_loaded'
+    assert no_images_contents['error.json']['stack_lines'] == []
+    assert 'no_images_loaded' in no_images.summary
+    assert no_images_contents['events.json'][-1]['parameters']['load_outcome'] == 'no_images_loaded'
+    assert no_images_contents['events.json'][-1]['parameters']['failed_event'] == 'stack_load.failed'
+    assert '/private/photo.png' not in repr(no_images_contents) + no_images.subject + no_images.summary
+
+    assert partial_contents['error.json']['kind'] == 'StackLoadError'
+    assert partial_contents['error.json']['outcome'] == 'partial_decode'
+    assert partial_contents['events.json'][-1]['parameters']['failed_count'] == 2
+    assert partial_contents['events.json'][-1]['parameters']['source'] == 'folder'
+    assert no_images.fingerprint != partial.fingerprint
+
+    assert 'load_outcome' not in untrusted_contents['events.json'][-1]['parameters']
+    assert 'source' not in untrusted_contents['events.json'][-1]['parameters']
+    assert '/private/' not in repr(untrusted_contents) + untrusted.subject + untrusted.summary
+    assert untrusted_contents['error.json']['kind'] == 'Error'
+
+
+def test_build_report_bundle_allowlists_stack_load_outcome_fields():
+    text = _event('stack_load.failed', {
+        'elapsed_ms': 12.5, 'load_outcome': 'unsupported_transparency',
+        'source': 'files', 'failed_count': 1, 'path': '/private/alpha.png',
+    })
+    text += _event('stack_load.failed', {
+        'elapsed_ms': 1.0, 'load_outcome': '/private/secret', 'source': '/private/src',
+    })
+    bundle = report_bundle.build_report_bundle(log_text=text, crash_text='', facts={})
+    events = _contents(bundle)['events.json']
+    assert events[0]['parameters'] == {
+        'elapsed_ms': 12.5, 'load_outcome': 'unsupported_transparency',
+        'source': 'files', 'failed_count': 1,
+    }
+    assert events[1]['parameters'] == {'elapsed_ms': 1.0}
+    assert '/private/' not in repr(events)

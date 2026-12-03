@@ -983,9 +983,10 @@ class RenderProcessWorker(RenderWorker):
                                             'frame_count': len(self.raw_images), 'preview': self.preview},
                     })
             else:
-                if isinstance(exc, MemoryError):
-                    self.failure_category = _render_error_category(exc)
-                logger.exception('could not complete isolated render')
+                if not self.is_cancelled:
+                    if isinstance(exc, MemoryError):
+                        self.failure_category = _render_error_category(exc)
+                    logger.exception('could not complete isolated render')
             error = str(exc)
         self._live_preview_mailbox = None
         if self.is_cancelled:
