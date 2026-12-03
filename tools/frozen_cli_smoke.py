@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,21 +33,31 @@ from utils.image_utils import imwrite_auto  # noqa: E402
 
 
 @contextmanager
-def _synthetic_session(profile: Path):
-    """Use the same profile-derived backend and identity as the frozen child."""
+def _offline_session(profile: Path):
+    """Seed an isolated cached session and run the desktop offline."""
     # On macOS the default store uses a Keychain account derived from the
     # profile path; an explicit TokenStore(path) would instead use a file.
     with patch.dict(os.environ, {"OPENFOCUS_DATA_DIR": str(profile)}):
         store = TokenStore()
     session = {
         "token": "synthetic-test-token", "token_type": "Bearer",
-        "expires_at": 1, "user": {"id": "synthetic-test-user"},
+        "expires_at": int(time.time()) + 2 * 86400, "user": {"id": "synthetic-test-user"},
     }
-    try:
-        store.save(session)
-        yield
-    finally:
-        store.clear()
+    environment = {
+        name: value for name, value in os.environ.items()
+        if name.upper() not in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "PYTHONPATH")
+    }
+    # Reserve a port without listening so network calls fail even when the
+    # machine has a working Internet connection or a configured proxy.
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        proxy = f"http://127.0.0.1:{unavailable.getsockname()[1]}"
+        environment.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy)
+        try:
+            store.save(session)
+            yield environment
+        finally:
+            store.clear()
 
 
 def _call(executable: Path, environment: dict, *arguments: str) -> dict:
@@ -407,7 +418,7 @@ def run(executable: Path, resources: Path | None = None, *, headless_wayland: bo
         data_dir.mkdir()
         profile = data_dir / f"smoke-{uuid.uuid4().hex}"
         profile.mkdir()
-        sessions.enter_context(_synthetic_session(profile))
+        environment = sessions.enter_context(_offline_session(profile))
         settings = QSettings(
             str(profile / "settings.ini"), QSettings.Format.IniFormat,
         )
@@ -421,8 +432,6 @@ def run(executable: Path, resources: Path | None = None, *, headless_wayland: bo
         with tempfile.TemporaryDirectory(prefix="openfocus_packaged_smoke_") as td:
             root = Path(td)
             shape = _create_stack(root / "stack")
-            environment = os.environ.copy()
-            environment.pop("PYTHONPATH", None)
             environment["OPENFOCUS_DATA_DIR"] = str(profile)
             environment["OPENFOCUS_CONTROL_FILE"] = str(root / "control.json")
             environment["OPENFOCUS_LOG_DIR"] = str(root / "logs")
@@ -533,13 +542,11 @@ def run_installed_startup(executable: Path) -> None:
         root = Path(td)
         data = root / "data"
         data.mkdir()
-        sessions.enter_context(_synthetic_session(data))
+        environment = sessions.enter_context(_offline_session(data))
         settings = QSettings(str(data / "settings.ini"), QSettings.Format.IniFormat)
         settings.setValue("updates/last_check_epoch", 9999999999)
         settings.setValue("usage/enabled", False)
         settings.sync()
-        environment = os.environ.copy()
-        environment.pop("PYTHONPATH", None)
         environment["OPENFOCUS_DATA_DIR"] = str(data)
         environment["OPENFOCUS_CONTROL_FILE"] = str(root / "control.json")
         environment["OPENFOCUS_INSTANCE_NAME"] = f"OpenFocus-smoke-{uuid.uuid4().hex}"
