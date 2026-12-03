@@ -10,6 +10,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   worker pool, with AVX2 kernels and smaller per-row scratch. On a 6-frame
   24-megapixel 16-bit stack at 2 threads, fusion took 0.73 s instead of
   1.04 s and peaked about 70 MiB lower, with identical output.
+- Fuse OpenFocus A, B and depth-map row passes into native passes that build
+  the gray and half-size planes in cache-sized strips instead of full-size
+  planes. At 2 threads on a 6-frame 24-megapixel 16-bit stack, OpenFocus B
+  took 0.40 s instead of 0.65 s and the depth map 0.27 s instead of 0.40 s,
+  with identical output. A 52-frame 20-megapixel ORF render with OpenFocus B
+  spent 2.9 s instead of 3.9 s in full-frame fusion, same output.
 
 ## [2.1.2] - 2026-12-02
 
