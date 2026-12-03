@@ -1305,6 +1305,7 @@ class RetouchDocument:
                             cancelled, progress, use_gpu, near_end=None, thread_count=1,
                             *, resource_preference="balanced"):
         from core.background_fill import replace_background
+        from core.frame_resolution_cache import borrow_retained_frame
         from core.resource_policy import heavy_job
 
         if progress is not None:
@@ -1314,8 +1315,10 @@ class RetouchDocument:
                 if message != 'done':
                     progress(0.96 * fraction, message)
 
+            # Aligned pixels the window still retains for this render are the
+            # same samples the descriptors would decode and warp again.
             return replace_background(
-                [frame.image for frame in self.frames], stacked, preset=preset,
+                [borrow_retained_frame(frame.image) for frame in self.frames], stacked, preset=preset,
                 aligned=[frame.aligned for frame in self.frames], clean=clean,
                 keep_soft_parts=keep_soft_parts, near_end=near_end,
                 composite_onto=None if stacked is self.base and not self.is_dirty else self.working,

@@ -2792,6 +2792,10 @@ class RenderManager:
             )
             if registration_performed and alignment_matches_ui:
                 window.aligned_images = processed_images
+                # Retouch Auto background can borrow these pixels while the
+                # window keeps them; the render context deliberately does not.
+                from core.frame_resolution_cache import publish_retained_frames
+                publish_retained_frames(processed_images)
                 window.is_images_aligned = True
                 window.last_alignment_options = context["alignment_identity"]
                 # A fusion-only relaxation must not satisfy alignment-only,

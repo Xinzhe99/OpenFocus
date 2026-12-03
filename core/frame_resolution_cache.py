@@ -24,6 +24,7 @@ import contextlib
 import os
 import threading
 import time
+import weakref
 
 import numpy as np
 
@@ -100,6 +101,45 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
             scratch_bytes=0, pixels=pixels))
         count += 1
     logger.info('retained aligned frames=%d/%d', count, len(frames))
+    return retained
+
+
+# Descriptor -> weak reference to the RetainedFrame that holds its pixels.
+# Render contexts drop retained pixels so their history never pins a mapping;
+# a later reader of the same descriptor (Retouch Auto background) can still
+# borrow the pixels while the window keeps that aligned stack alive.
+_published_retained = weakref.WeakKeyDictionary()
+_published_lock = threading.Lock()
+
+
+def publish_retained_frames(frames):
+    """Let later readers of these frames' descriptors borrow their retained pixels.
+
+    Only weak references are kept: publishing never extends a mapping's life.
+    """
+    from core.source_frames import RetainedFrame
+
+    with _published_lock:
+        for frame in frames:
+            if isinstance(frame, RetainedFrame) and frame.source is not None:
+                _published_retained[frame.source] = weakref.ref(frame)
+
+
+def borrow_retained_frame(frame):
+    """The live RetainedFrame published for ``frame``'s descriptor, else ``frame``.
+
+    The borrowed frame resolves to the same pixels as the descriptor and still
+    validates the original source on every access.
+    """
+    try:
+        with _published_lock:
+            ref = _published_retained.get(frame)
+    except TypeError:          # arrays and other unhashable or non-weakref frames
+        return frame
+    retained = None if ref is None else ref()
+    if (retained is None or retained.shape != getattr(frame, 'shape', None)
+            or retained.dtype != getattr(frame, 'dtype', None)):
+        return frame
     return retained
 
 

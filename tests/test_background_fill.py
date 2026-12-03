@@ -1081,3 +1081,45 @@ def test_batch_plan_stays_unique_when_resume_would_skip_a_folder(scene, tmp_path
                     "--save-stacked"]) == EXIT_USAGE
     assert (out / "stack.png").read_bytes() == previous
     assert sorted(path.name for path in out.iterdir()) == ["stack.png"]
+
+
+def test_retouch_auto_background_borrows_published_aligned_pixels(scene, tmp_path, monkeypatch):
+    """A render's retained aligned stack feeds Retouch without decoding again."""
+    from core import frame_resolution_cache as cache, frame_storage, image_loader, source_frames
+    from core.render_context import build_render_context
+    from utils.image_utils import imwrite_auto
+    from utils.retouch import RetouchDocument
+
+    monkeypatch.setattr(frame_storage, '_storage_directory', str(tmp_path))
+    frames, fused, _ = scene
+    descriptors = []
+    for index, frame in enumerate(frames):
+        path = tmp_path / f'f{index}.tif'
+        assert imwrite_auto(str(path), frame)
+        source = source_frames.scan_source(str(path), header_only=True)[0]
+        descriptors.append(source_frames.crop_frame(source, 0, 0, W, H))
+
+    def run(publish):
+        retained = None
+        if publish:
+            with cache.render_scope([frame.source for frame in descriptors]):
+                for frame in descriptors:
+                    source_frames.resolve_frame(frame)
+                retained = cache.retain_aligned_frames(descriptors)
+            assert all(isinstance(frame, source_frames.RetainedFrame) for frame in retained)
+            cache.publish_retained_frames(retained)
+            monkeypatch.setattr(image_loader, 'decode_image',
+                                lambda *a, **k: pytest.fail('decoded a retained frame'))
+        context = build_render_context(retained or descriptors, fused, algorithm='test',
+                                       filenames=[f'f{i}.tif' for i in range(len(frames))])
+        doc = RetouchDocument(fused, context)
+        assert doc.auto_background(use_gpu=False) == 'committed'
+        return doc.working.copy(), doc.background_fill, retained
+
+    image, fill, _ = run(False)
+    borrowed_image, borrowed_fill, keep_alive = run(True)
+    np.testing.assert_array_equal(borrowed_image, image)
+    assert borrowed_fill.background_frame == fill.background_frame
+    for (_, a, _c), (_, b, _d) in zip(fill.missing.layers(), borrowed_fill.missing.layers()):
+        np.testing.assert_array_equal(a, b)
+    del keep_alive

@@ -332,3 +332,44 @@ def test_skipping_aligned_storage_keeps_matched_pixels(tmp_path, monkeypatch):
                 results.append([np.array(sources.resolve_frame(frame)) for frame in matched])
     for skipped, stored in zip(*results):
         np.testing.assert_array_equal(skipped, stored)
+
+
+def test_render_context_frames_borrow_published_pixels_without_decode(tmp_path, monkeypatch):
+    from core import image_loader
+    from core.render_context import build_render_context
+    retained, expected, path = _retained(tmp_path, monkeypatch)
+    context = build_render_context([retained], expected)
+    descriptor = context.frames[0].image
+    assert not isinstance(descriptor, sources.RetainedFrame)
+    assert cache.borrow_retained_frame(descriptor) is descriptor
+    cache.publish_retained_frames([retained])
+    borrowed = cache.borrow_retained_frame(descriptor)
+    assert borrowed is retained
+    monkeypatch.setattr(image_loader, 'decode_image', lambda *a, **k: pytest.fail('decoded'))
+    np.testing.assert_array_equal(sources.resolve_frame(borrowed), expected)
+    path.write_bytes(b'changed')
+    with pytest.raises(OSError, match='Source changed'):
+        sources.resolve_frame(borrowed)
+
+
+def test_publishing_never_keeps_a_released_mapping(tmp_path, monkeypatch):
+    from core.render_context import build_render_context
+    retained, expected, _ = _retained(tmp_path, monkeypatch)
+    mapping = Path(storage.describe_frame(retained.pixels)['path'])
+    context = build_render_context([retained], expected)
+    cache.publish_retained_frames([retained])
+    del retained
+    sources.SOURCE_CACHE.clear()
+    gc.collect()
+    assert not mapping.exists()
+    descriptor = context.frames[0].image
+    assert cache.borrow_retained_frame(descriptor) is descriptor
+    np.testing.assert_array_equal(sources.resolve_frame(descriptor), expected)
+
+
+def test_borrowing_ignores_arrays_and_unpublished_frames(tmp_path, monkeypatch):
+    retained, expected, _ = _retained(tmp_path, monkeypatch)
+    cache.publish_retained_frames([retained, expected])
+    assert cache.borrow_retained_frame(expected) is expected
+    other = sources.crop_frame(retained.source, 0, 0, 8, 6)
+    assert cache.borrow_retained_frame(other) is other
