@@ -518,3 +518,18 @@ def snap_rows(depth, lut, step, start, stop):
         native.of_snap_rows(_as_ndarray(depth), _as_ndarray(lut_i32), int(step), int(start), int(stop))
         return
     _nb_snap_rows(depth, lut, step, start, stop)
+
+
+_DEFAULT_MERGE_ACTIVE_ROWS = merge_active_rows
+_DEFAULT_ACTIVITY_ROWS = activity_rows
+_DEFAULT_DETAIL_ROWS = detail_rows
+_DEFAULT_SMOOTH_DETAIL_ROWS = smooth_detail_rows
+_DEFAULT_INITIALIZE_DETAIL_ROWS = initialize_detail_rows
+_DEFAULT_SELECT_DETAIL_ROWS = select_detail_rows
+_DEFAULT_DETAIL_CONFIDENCE_ROWS = detail_confidence_rows
+_DEFAULT_APPLY_DETAIL_ROWS = apply_detail_rows
+_DEFAULT_INITIALIZE_ACTIVITY_ROWS = initialize_activity_rows
+_DEFAULT_SELECT_ACTIVITY_ROWS = select_activity_rows
+_DEFAULT_CONFIDENCE_HIST_ROWS = confidence_hist_rows
+_DEFAULT_GUIDE_ROWS = guide_rows
+_DEFAULT_SNAP_ROWS = snap_rows

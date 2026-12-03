@@ -495,6 +495,341 @@ void of_output_u16_to_f32_rows_py(ConstAnyCpuArray code, AnyCpuArray output,
     openfocus::of_output_u16_to_f32_rows_cpp(cv, ov, start, stop, factor);
 }
 
+void of_a_process_frame_py(
+    ConstAnyCpuArray image,
+    AnyCpuArray half_gray,
+    AnyCpuArray laplacians,
+    nb::ndarray<int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> coarse_scratch,
+    int levels,
+    AnyCpuArray best,
+    AnyCpuArray output,
+    AnyCpuArray background,
+    nb::ndarray<int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> band_state,
+    int64_t band,
+    int64_t scale,
+    bool first,
+    int num_threads
+) {
+    const auto iv = make_array_view(image);
+    const auto hgv = make_array_view(half_gray);
+    const auto lv = make_array_view(laplacians);
+    const auto bv = make_array_view(best);
+    const auto ov = make_array_view(output);
+    const auto bgv = make_array_view(background);
+    const int64_t n_slots = static_cast<int64_t>(band_state.shape(0));
+    nb::gil_scoped_release release;
+    openfocus::of_a_process_frame_cpp(
+        iv, hgv, lv, coarse_scratch.data(), levels,
+        bv, ov, bgv, band_state.data(), n_slots, band, scale, first, num_threads);
+}
+
+void of_a_blend_background_parallel_py(
+    AnyCpuArray output,
+    ConstAnyCpuArray best,
+    ConstAnyCpuArray background,
+    nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> band_state,
+    int64_t band,
+    int num_threads
+) {
+    const auto ov = make_array_view(output);
+    const auto bv = make_array_view(best);
+    const auto bgv = make_array_view(background);
+    const int64_t n_slots = static_cast<int64_t>(band_state.shape(0));
+    nb::gil_scoped_release release;
+    openfocus::of_a_blend_background_parallel_cpp(
+        ov, bv, bgv, band_state.data(), n_slots, band, num_threads);
+}
+
+void of_output_codes_parallel_py(
+    ConstAnyCpuArray code,
+    AnyCpuArray output,
+    bool is_u8,
+    bool e37,
+    float factor,
+    int num_threads
+) {
+    const auto cv = make_array_view(code);
+    const auto ov = make_array_view(output);
+    nb::gil_scoped_release release;
+    openfocus::of_output_codes_parallel_cpp(cv, ov, is_u8, e37, factor, num_threads);
+}
+
+void of_b_prepare_half_and_detail_py(
+    ConstAnyCpuArray source,
+    U16_2D half_out,
+    nb::object detail_obj,
+    nb::ndarray<const int32_t, nb::ndim<2>, nb::device::cpu> v_idx,
+    nb::ndarray<const float, nb::ndim<2>, nb::device::cpu> v_w,
+    nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> v_cnt,
+    nb::ndarray<const int32_t, nb::ndim<2>, nb::device::cpu> h_idx,
+    nb::ndarray<const float, nb::ndim<2>, nb::device::cpu> h_w,
+    nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> h_cnt,
+    int64_t scale,
+    int num_threads
+) {
+    if (half_out.stride(1) != 1) {
+        throw std::invalid_argument("half_out must have unit x-stride");
+    }
+    const auto sv = make_array_view(source);
+    uint16_t* det_ptr = nullptr;
+    int64_t det_sy = 0;
+    if (!detail_obj.is_none()) {
+        auto det_arr = nb::cast<U16_2D>(detail_obj);
+        if (det_arr.stride(1) != 1) {
+            throw std::invalid_argument("detail_out must have unit x-stride");
+        }
+        det_ptr = det_arr.data();
+        det_sy = det_arr.stride(0);
+    }
+    const int64_t hh = static_cast<int64_t>(half_out.shape(0));
+    const int64_t hw = static_cast<int64_t>(half_out.shape(1));
+    const int64_t vt = static_cast<int64_t>(v_idx.shape(1));
+    const int64_t ht = static_cast<int64_t>(h_idx.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_b_prepare_half_and_detail_cpp(
+        sv, half_out.data(), half_out.stride(0), hh, hw,
+        det_ptr, det_sy,
+        v_idx.data(), v_idx.stride(0), vt,
+        v_w.data(), v_w.stride(0), v_cnt.data(),
+        h_idx.data(), h_idx.stride(0), ht,
+        h_w.data(), h_w.stride(0), h_cnt.data(),
+        scale, num_threads);
+}
+
+void of_b_activity_and_select_py(
+    ConstU16_2D half_gray,
+    U16_2D work_buf,
+    nb::object detail_obj,
+    U16_2D best,
+    U16_2D depth,
+    nb::object votes_obj,
+    nb::object detail_best_obj,
+    nb::object detail_second_obj,
+    nb::object detail_winner_obj,
+    uint32_t q_fine, uint32_t t_fine, int64_t r_fine,
+    uint32_t q_coarse, uint32_t t_coarse, int64_t r_coarse,
+    uint16_t code, int64_t reciprocal,
+    bool first, bool preserve_detail,
+    int num_threads
+) {
+    auto req_u16_1 = [](const auto& a, const char* msg) {
+        if (a.stride(1) != 1) throw std::invalid_argument(msg);
+    };
+    req_u16_1(half_gray, "half_gray must have unit x-stride");
+    req_u16_1(work_buf, "work_buf must have unit x-stride");
+    req_u16_1(best, "best must have unit x-stride");
+    req_u16_1(depth, "depth must have unit x-stride");
+
+    const uint16_t* dp_ptr = nullptr; int64_t dp_sy = 0;
+    if (!detail_obj.is_none()) {
+        auto a = nb::cast<ConstU16_2D>(detail_obj);
+        req_u16_1(a, "detail_plane must have unit x-stride");
+        dp_ptr = a.data(); dp_sy = a.stride(0);
+    }
+    uint16_t* v_ptr = nullptr; int64_t v_sy = 0;
+    if (!votes_obj.is_none()) {
+        auto a = nb::cast<U16_2D>(votes_obj);
+        req_u16_1(a, "votes must have unit x-stride");
+        v_ptr = a.data(); v_sy = a.stride(0);
+    }
+    uint16_t* db_ptr = nullptr; int64_t db_sy = 0;
+    uint16_t* ds_ptr = nullptr; int64_t ds_sy = 0;
+    uint16_t* dw_ptr = nullptr; int64_t dw_sy = 0;
+    if (preserve_detail) {
+        auto db = nb::cast<U16_2D>(detail_best_obj);
+        auto ds = nb::cast<U16_2D>(detail_second_obj);
+        auto dw = nb::cast<U16_2D>(detail_winner_obj);
+        req_u16_1(db, "detail_best must have unit x-stride");
+        req_u16_1(ds, "detail_second must have unit x-stride");
+        req_u16_1(dw, "detail_winner must have unit x-stride");
+        db_ptr = db.data(); db_sy = db.stride(0);
+        ds_ptr = ds.data(); ds_sy = ds.stride(0);
+        dw_ptr = dw.data(); dw_sy = dw.stride(0);
+    }
+    const int64_t hh = static_cast<int64_t>(half_gray.shape(0));
+    const int64_t hw = static_cast<int64_t>(half_gray.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_b_activity_and_select_cpp(
+        half_gray.data(), half_gray.stride(0),
+        work_buf.data(), work_buf.stride(0),
+        dp_ptr, dp_sy,
+        best.data(), best.stride(0),
+        depth.data(), depth.stride(0),
+        v_ptr, v_sy,
+        db_ptr, db_sy,
+        ds_ptr, ds_sy,
+        dw_ptr, dw_sy,
+        hh, hw,
+        q_fine, t_fine, r_fine,
+        q_coarse, t_coarse, r_coarse,
+        code, reciprocal, first, preserve_detail, num_threads);
+}
+
+void of_depth_post_confidence_and_hist_py(
+    U16_2D best,
+    nb::object votes_obj,
+    nb::object detail_best_obj,
+    nb::object detail_second_obj,
+    nb::object hist_obj,
+    int num_threads
+) {
+    if (best.stride(1) != 1) throw std::invalid_argument("best must have unit x-stride");
+    const uint16_t* v_ptr = nullptr; int64_t v_sy = 0;
+    if (!votes_obj.is_none()) {
+        auto a = nb::cast<ConstU16_2D>(votes_obj);
+        if (a.stride(1) != 1) throw std::invalid_argument("votes must have unit x-stride");
+        v_ptr = a.data(); v_sy = a.stride(0);
+    }
+    const uint16_t* db_ptr = nullptr; int64_t db_sy = 0;
+    uint16_t* ds_ptr = nullptr; int64_t ds_sy = 0;
+    if (!detail_best_obj.is_none() && !detail_second_obj.is_none()) {
+        auto db = nb::cast<ConstU16_2D>(detail_best_obj);
+        auto ds = nb::cast<U16_2D>(detail_second_obj);
+        if (db.stride(1) != 1 || ds.stride(1) != 1) {
+            throw std::invalid_argument("detail planes must have unit x-stride");
+        }
+        db_ptr = db.data(); db_sy = db.stride(0);
+        ds_ptr = ds.data(); ds_sy = ds.stride(0);
+    }
+    int64_t* h_ptr = nullptr;
+    if (!hist_obj.is_none()) {
+        auto h = nb::cast<nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>>(hist_obj);
+        if (h.shape(0) < 65536) throw std::invalid_argument("hist must have length >= 65536");
+        h_ptr = h.data();
+    }
+    const int64_t hh = static_cast<int64_t>(best.shape(0));
+    const int64_t hw = static_cast<int64_t>(best.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_depth_post_confidence_and_hist_cpp(
+        best.data(), best.stride(0), v_ptr, v_sy, db_ptr, db_sy, ds_ptr, ds_sy,
+        h_ptr, hh, hw, num_threads);
+}
+
+void of_depth_guide_parallel_py(
+    U16_2D best,
+    nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> lut,
+    int num_threads
+) {
+    if (best.stride(1) != 1) throw std::invalid_argument("best must have unit x-stride");
+    const int64_t hh = static_cast<int64_t>(best.shape(0));
+    const int64_t hw = static_cast<int64_t>(best.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_depth_guide_parallel_cpp(best.data(), best.stride(0), lut.data(), hh, hw, num_threads);
+}
+
+void of_depth_snap_and_detail_parallel_py(
+    U16_2D depth,
+    nb::object snap_lut_obj,
+    int64_t step,
+    nb::object detail_second_obj,
+    nb::object detail_winner_obj,
+    int num_threads
+) {
+    if (depth.stride(1) != 1) throw std::invalid_argument("depth must have unit x-stride");
+    const int32_t* lut_ptr = nullptr;
+    if (!snap_lut_obj.is_none()) {
+        auto lut = nb::cast<nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>>(snap_lut_obj);
+        if (lut.shape(0) < 1025) throw std::invalid_argument("snap_lut must have length >= 1025");
+        lut_ptr = lut.data();
+    }
+    const uint16_t* ds_ptr = nullptr; int64_t ds_sy = 0;
+    const uint16_t* dw_ptr = nullptr; int64_t dw_sy = 0;
+    if (!detail_second_obj.is_none() && !detail_winner_obj.is_none()) {
+        auto ds = nb::cast<ConstU16_2D>(detail_second_obj);
+        auto dw = nb::cast<ConstU16_2D>(detail_winner_obj);
+        if (ds.stride(1) != 1 || dw.stride(1) != 1) {
+            throw std::invalid_argument("detail planes must have unit x-stride");
+        }
+        ds_ptr = ds.data(); ds_sy = ds.stride(0);
+        dw_ptr = dw.data(); dw_sy = dw.stride(0);
+    }
+    const int64_t hh = static_cast<int64_t>(depth.shape(0));
+    const int64_t hw = static_cast<int64_t>(depth.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_depth_snap_and_detail_parallel_cpp(
+        depth.data(), depth.stride(0), lut_ptr, step,
+        ds_ptr, ds_sy, dw_ptr, dw_sy, hh, hw, num_threads);
+}
+
+void of_resample_u16_parallel_py(
+    ConstU16_2D src, U16_2D out,
+    nb::ndarray<const int32_t, nb::ndim<2>, nb::device::cpu> v_idx,
+    nb::ndarray<const float, nb::ndim<2>, nb::device::cpu> v_w,
+    nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> v_cnt,
+    nb::ndarray<const int32_t, nb::ndim<2>, nb::device::cpu> h_idx,
+    nb::ndarray<const float, nb::ndim<2>, nb::device::cpu> h_w,
+    nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> h_cnt,
+    int num_threads
+) {
+    if (src.stride(1) != 1 || out.stride(1) != 1) {
+        throw std::invalid_argument("src and out must have unit x-stride");
+    }
+    const int64_t sw = static_cast<int64_t>(src.shape(1));
+    const int64_t oh = static_cast<int64_t>(out.shape(0));
+    const int64_t ow = static_cast<int64_t>(out.shape(1));
+    const int64_t vt = static_cast<int64_t>(v_idx.shape(1));
+    const int64_t ht = static_cast<int64_t>(h_idx.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_resample_u16_parallel_cpp(
+        src.data(), src.stride(0), sw,
+        out.data(), out.stride(0), oh, ow,
+        v_idx.data(), v_idx.stride(0), vt,
+        v_w.data(), v_w.stride(0), v_cnt.data(),
+        h_idx.data(), h_idx.stride(0), ht,
+        h_w.data(), h_w.stride(0), h_cnt.data(),
+        num_threads);
+}
+
+void of_b_active_sources_parallel_py(
+    ConstU16_2D depth,
+    int64_t step,
+    nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> active,
+    nb::object tiles_obj,
+    int64_t tile_size,
+    int num_threads
+) {
+    if (depth.stride(1) != 1) throw std::invalid_argument("depth must have unit x-stride");
+    uint8_t* t_ptr = nullptr;
+    if (!tiles_obj.is_none()) {
+        auto tiles = nb::cast<nb::ndarray<uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>>(tiles_obj);
+        t_ptr = tiles.data();
+    }
+    const int64_t h = static_cast<int64_t>(depth.shape(0));
+    const int64_t w = static_cast<int64_t>(depth.shape(1));
+    const int64_t count = static_cast<int64_t>(active.shape(0));
+    nb::gil_scoped_release release;
+    openfocus::of_b_active_sources_parallel_cpp(
+        depth.data(), depth.stride(0), h, w, step, active.data(), count, t_ptr, tile_size, num_threads);
+}
+
+void of_b_merge_frame_parallel_py(
+    AnyCpuArray accumulator,
+    ConstAnyCpuArray image,
+    ConstU16_2D depth,
+    int64_t index,
+    int64_t step,
+    int64_t scale,
+    bool first,
+    nb::object frame_tiles_obj,
+    int64_t tile_size,
+    int num_threads
+) {
+    if (depth.stride(1) != 1) throw std::invalid_argument("depth must have unit x-stride");
+    const auto av = make_array_view(accumulator);
+    const auto iv = make_array_view(image);
+    const uint8_t* ft_ptr = nullptr;
+    int64_t n_tile_cols = 0;
+    if (!frame_tiles_obj.is_none()) {
+        auto ft = nb::cast<nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>>(frame_tiles_obj);
+        ft_ptr = ft.data();
+        n_tile_cols = static_cast<int64_t>(ft.shape(1));
+    }
+    nb::gil_scoped_release release;
+    openfocus::of_b_merge_frame_parallel_cpp(
+        av, iv, depth.data(), depth.stride(0),
+        index, step, scale, first, ft_ptr, n_tile_cols, tile_size, num_threads);
+}
+
 void of_pyr_down_from_raw_py(ConstAnyCpuArray source, AnyCpuArray output, AnyCpuArray scratch,
                              float factor, int64_t start, int64_t stop) {
     const auto sv = make_array_view(source);
@@ -1436,6 +1771,39 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("is_u8"),
         nb::arg("num_threads") = 1
     );
+    m.def("of_a_process_frame", &of_a_process_frame_py);
+    m.def("of_a_blend_background_parallel", &of_a_blend_background_parallel_py);
+    m.def("of_output_codes_parallel", &of_output_codes_parallel_py);
+    m.def("of_b_prepare_half_and_detail", &of_b_prepare_half_and_detail_py,
+          nb::arg("source"), nb::arg("half_out"), nb::arg("detail_out").none(),
+          nb::arg("v_idx"), nb::arg("v_w"), nb::arg("v_cnt"),
+          nb::arg("h_idx"), nb::arg("h_w"), nb::arg("h_cnt"),
+          nb::arg("scale"), nb::arg("num_threads") = 1);
+    m.def("of_b_activity_and_select", &of_b_activity_and_select_py,
+          nb::arg("half_gray"), nb::arg("work_buf"), nb::arg("detail_plane").none(),
+          nb::arg("best"), nb::arg("depth"), nb::arg("votes").none(),
+          nb::arg("detail_best").none(), nb::arg("detail_second").none(), nb::arg("detail_winner").none(),
+          nb::arg("q_fine"), nb::arg("t_fine"), nb::arg("r_fine"),
+          nb::arg("q_coarse"), nb::arg("t_coarse"), nb::arg("r_coarse"),
+          nb::arg("code"), nb::arg("reciprocal"),
+          nb::arg("first"), nb::arg("preserve_detail"), nb::arg("num_threads") = 1);
+    m.def("of_depth_post_confidence_and_hist", &of_depth_post_confidence_and_hist_py,
+          nb::arg("best"), nb::arg("votes").none(),
+          nb::arg("detail_best").none(), nb::arg("detail_second").none(),
+          nb::arg("hist").none(), nb::arg("num_threads") = 1);
+    m.def("of_depth_guide_parallel", &of_depth_guide_parallel_py);
+    m.def("of_depth_snap_and_detail_parallel", &of_depth_snap_and_detail_parallel_py,
+          nb::arg("depth"), nb::arg("snap_lut").none(), nb::arg("step"),
+          nb::arg("detail_second").none(), nb::arg("detail_winner").none(),
+          nb::arg("num_threads") = 1);
+    m.def("of_resample_u16_parallel", &of_resample_u16_parallel_py);
+    m.def("of_b_active_sources_parallel", &of_b_active_sources_parallel_py,
+          nb::arg("depth"), nb::arg("step"), nb::arg("active"),
+          nb::arg("tiles").none(), nb::arg("tile_size"), nb::arg("num_threads") = 1);
+    m.def("of_b_merge_frame_parallel", &of_b_merge_frame_parallel_py,
+          nb::arg("accumulator"), nb::arg("image"), nb::arg("depth"),
+          nb::arg("index"), nb::arg("step"), nb::arg("scale"), nb::arg("first"),
+          nb::arg("frame_tiles").none(), nb::arg("tile_size"), nb::arg("num_threads") = 1);
     m.def("of_table_rows", &of_table_rows_py);
     m.def("of_fill_half_axis", &of_fill_half_axis_py);
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);

@@ -4476,46 +4476,42 @@ void resample_u16_horiz_rep_row_avx2_fma(
     const int32_t* h_idx_first, const float* h_w_first,
     int64_t h_taps, int64_t hi_sy, int64_t hw_sy
 ) {
+    (void)sums_buf;
     (void)hi_sy;
     (void)hw_sy;
-    std::memset(sums_buf, 0, static_cast<size_t>(nrep) * sizeof(float));
-    for (int64_t tap = 0; tap < h_taps; tap += 2) {
-        const __m256 v_even = _mm256_set1_ps(h_w_first[tap]);
-        const __m256 v_odd = _mm256_set1_ps(h_w_first[tap + 1]);
-        const float even_s = h_w_first[tap];
-        const float odd_s = h_w_first[tap + 1];
-        const float* line = row_buf + h_idx_first[tap];
-        int64_t x = 0;
-        for (; x + 8 <= nrep; x += 8) {
-            const __m256 a = _mm256_loadu_ps(line + 2 * x);
-            const __m256 b = _mm256_loadu_ps(line + 2 * x + 8);
-            const __m256 even_v = _mm256_castsi256_ps(_mm256_permute4x64_epi64(
-                _mm256_castps_si256(_mm256_shuffle_ps(a, b, 0x88)), 0xD8));
-            const __m256 odd_v = _mm256_castsi256_ps(_mm256_permute4x64_epi64(
-                _mm256_castps_si256(_mm256_shuffle_ps(a, b, 0xDD)), 0xD8));
-            const __m256 prev = _mm256_loadu_ps(sums_buf + x);
-            const __m256 next = _mm256_fmadd_ps(
-                v_odd, odd_v, _mm256_fmadd_ps(v_even, even_v, prev));
-            _mm256_storeu_ps(sums_buf + x, next);
-        }
-        for (; x < nrep; ++x) {
-            sums_buf[x] = std::fmaf(
-                odd_s, line[2 * x + 1], std::fmaf(even_s, line[2 * x], sums_buf[x]));
-        }
-    }
     const __m256 v_half = _mm256_set1_ps(0.5f);
     const __m256 v_zero = _mm256_setzero_ps();
     const __m256 v_max = _mm256_set1_ps(65535.0f);
     uint16_t* dst = orow + first;
     int64_t x = 0;
     for (; x + 8 <= nrep; x += 8) {
-        const __m256 r = _mm256_add_ps(_mm256_loadu_ps(sums_buf + x), v_half);
+        __m256 acc = v_zero;
+        for (int64_t tap = 0; tap < h_taps; tap += 2) {
+            const __m256 v_even = _mm256_set1_ps(h_w_first[tap]);
+            const __m256 v_odd = _mm256_set1_ps(h_w_first[tap + 1]);
+            const float* line = row_buf + h_idx_first[tap] + 2 * x;
+            const __m256 a = _mm256_loadu_ps(line);
+            const __m256 b = _mm256_loadu_ps(line + 8);
+            const __m256 even_v = _mm256_castsi256_ps(_mm256_permute4x64_epi64(
+                _mm256_castps_si256(_mm256_shuffle_ps(a, b, 0x88)), 0xD8));
+            const __m256 odd_v = _mm256_castsi256_ps(_mm256_permute4x64_epi64(
+                _mm256_castps_si256(_mm256_shuffle_ps(a, b, 0xDD)), 0xD8));
+            acc = _mm256_fmadd_ps(v_odd, odd_v, _mm256_fmadd_ps(v_even, even_v, acc));
+        }
+        const __m256 r = _mm256_add_ps(acc, v_half);
         __m256 c = _mm256_blendv_ps(r, v_zero, _mm256_cmp_ps(r, v_zero, _CMP_LE_OQ));
         c = _mm256_blendv_ps(c, v_max, _mm256_cmp_ps(c, v_max, _CMP_GE_OQ));
         store_u32x8_as_u16(_mm256_cvttps_epi32(c), dst + x);
     }
     for (; x < nrep; ++x) {
-        const float rounded = sums_buf[x] + 0.5f;
+        float acc = 0.0f;
+        for (int64_t tap = 0; tap < h_taps; tap += 2) {
+            const float* line = row_buf + h_idx_first[tap];
+            acc = std::fmaf(
+                h_w_first[tap + 1], line[2 * x + 1],
+                std::fmaf(h_w_first[tap], line[2 * x], acc));
+        }
+        const float rounded = acc + 0.5f;
         if (rounded <= 0.0f) {
             dst[x] = 0;
         } else if (rounded >= 65535.0f) {
@@ -4523,6 +4519,97 @@ void resample_u16_horiz_rep_row_avx2_fma(
         } else {
             dst[x] = static_cast<uint16_t>(static_cast<int32_t>(rounded));
         }
+    }
+}
+
+#if !defined(_MSC_VER)
+__attribute__((target("fma")))
+#endif
+void resample_u16_horiz_2tap_row_avx2_fma(
+    const float* row_buf, uint16_t* orow, int64_t ow,
+    const int32_t* h_idx, int64_t hi_sy,
+    const float* h_w, int64_t hw_sy
+) {
+    const __m256 v_half = _mm256_set1_ps(0.5f);
+    const __m256 v_zero = _mm256_setzero_ps();
+    const __m256 v_max = _mm256_set1_ps(65535.0f);
+    int64_t x = 0;
+    if (hi_sy == 2 && hw_sy == 2) {
+        alignas(32) float r0[8], r1[8];
+        for (; x + 8 <= ow; x += 8) {
+            const int32_t* ip = h_idx + 2 * x;
+            for (int k = 0; k < 8; ++k) {
+                r0[k] = row_buf[ip[2 * k]];
+                r1[k] = row_buf[ip[2 * k + 1]];
+            }
+            const __m256 wa = _mm256_loadu_ps(h_w + 2 * x);
+            const __m256 wb = _mm256_loadu_ps(h_w + 2 * x + 8);
+            const __m256 vw0 = _mm256_castsi256_ps(_mm256_permute4x64_epi64(
+                _mm256_castps_si256(_mm256_shuffle_ps(wa, wb, 0x88)), 0xD8));
+            const __m256 vw1 = _mm256_castsi256_ps(_mm256_permute4x64_epi64(
+                _mm256_castps_si256(_mm256_shuffle_ps(wa, wb, 0xDD)), 0xD8));
+            const __m256 vr0 = _mm256_load_ps(r0);
+            const __m256 vr1 = _mm256_load_ps(r1);
+            const __m256 acc = _mm256_fmadd_ps(vw1, vr1, _mm256_fmadd_ps(vw0, vr0, v_zero));
+            const __m256 r = _mm256_add_ps(acc, v_half);
+            __m256 c = _mm256_blendv_ps(r, v_zero, _mm256_cmp_ps(r, v_zero, _CMP_LE_OQ));
+            c = _mm256_blendv_ps(c, v_max, _mm256_cmp_ps(c, v_max, _CMP_GE_OQ));
+            store_u32x8_as_u16(_mm256_cvttps_epi32(c), orow + x);
+        }
+    }
+    for (; x < ow; ++x) {
+        const int32_t* hi = h_idx + x * hi_sy;
+        const float* hw = h_w + x * hw_sy;
+        const float acc = std::fmaf(hw[1], row_buf[hi[1]], std::fmaf(hw[0], row_buf[hi[0]], 0.0f));
+        const float rounded = acc + 0.5f;
+        if (rounded <= 0.0f) {
+            orow[x] = 0;
+        } else if (rounded >= 65535.0f) {
+            orow[x] = 65535;
+        } else {
+            orow[x] = static_cast<uint16_t>(static_cast<int32_t>(rounded));
+        }
+    }
+}
+
+void guide_row_u16_avx2(uint16_t* br, const float* lut, int64_t w) {
+    constexpr float kRatio = 4095.0f / 65535.0f;
+    const __m256 v_ratio = _mm256_set1_ps(kRatio);
+    const __m256 v_one = _mm256_set1_ps(1.0f);
+    const __m256 v_zero = _mm256_setzero_ps();
+    const __m256 v_max = _mm256_set1_ps(65535.0f);
+    const __m256i vi_zero = _mm256_setzero_si256();
+    const __m256i vi_4094 = _mm256_set1_epi32(4094);
+    alignas(32) int32_t idx_buf[8];
+    alignas(32) float l0_buf[8], l1_buf[8];
+    int64_t x = 0;
+    for (; x + 8 <= w; x += 8) {
+        const __m256 vb = _mm256_cvtepi32_ps(
+            _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(br + x))));
+        const __m256 pos = _mm256_mul_ps(vb, v_ratio);
+        const __m256i idx = _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(pos), vi_zero), vi_4094);
+        const __m256 frac = _mm256_sub_ps(pos, _mm256_cvtepi32_ps(idx));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(idx_buf), idx);
+        for (int k = 0; k < 8; ++k) {
+            const int32_t ii = idx_buf[k];
+            l0_buf[k] = lut[ii];
+            l1_buf[k] = lut[ii + 1];
+        }
+        const __m256 l0 = _mm256_load_ps(l0_buf);
+        const __m256 l1 = _mm256_load_ps(l1_buf);
+        const __m256 val = _mm256_add_ps(
+            _mm256_mul_ps(l0, _mm256_sub_ps(v_one, frac)),
+            _mm256_mul_ps(l1, frac));
+        __m256 clamped = _mm256_blendv_ps(val, v_zero, _mm256_cmp_ps(val, v_zero, _CMP_LE_OQ));
+        clamped = _mm256_blendv_ps(clamped, v_max, _mm256_cmp_ps(clamped, v_max, _CMP_GE_OQ));
+        store_u32x8_as_u16(_mm256_cvttps_epi32(clamped), br + x);
+    }
+    for (; x < w; ++x) {
+        const float pos = static_cast<float>(br[x]) * kRatio;
+        const int32_t idx = std::clamp<int32_t>(static_cast<int32_t>(pos), 0, 4094);
+        const float frac = pos - static_cast<float>(idx);
+        const float val = lut[idx] * (1.0f - frac) + lut[idx + 1] * frac;
+        br[x] = static_cast<uint16_t>(std::clamp<int64_t>(static_cast<int64_t>(val), 0, 65535));
     }
 }
 
@@ -6774,6 +6861,8 @@ void align_score_chunk_packed_avx2(const uint16_t*, int64_t, const uint16_t*, in
 void align_score_grid_4d_packed_avx2(const uint16_t*, int64_t, const uint16_t*, int64_t, int64_t, int64_t, const float*, int64_t, const float*, int64_t, float, float, const float*, const float*, const float*, int64_t, int64_t, const float*, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t*, float*, int64_t) {}
 void resample_u16_vert_acc_row_avx2_fma(const uint16_t*, float*, int64_t, float) {}
 void resample_u16_horiz_rep_row_avx2_fma(const float*, float*, uint16_t*, int64_t, int64_t, const int32_t*, const float*, int64_t, int64_t, int64_t) {}
+void resample_u16_horiz_2tap_row_avx2_fma(const float*, uint16_t*, int64_t, const int32_t*, int64_t, const float*, int64_t) {}
+void guide_row_u16_avx2(uint16_t*, const float*, int64_t) {}
 void activity_row_u16_avx2(const uint16_t*, const uint16_t*, uint16_t*, int64_t) {}
 void detail_row_u16_avx2(const uint16_t*, const uint16_t*, uint16_t*, int64_t) {}
 void select_activity_row_u16_avx2(const uint16_t*, uint16_t*, uint16_t*, uint16_t*, int64_t, uint16_t, uint32_t) {}

@@ -361,6 +361,14 @@ void output_u16_to_u8_row_avx2(
 void output_u16_to_f32_row_avx2(
     const uint16_t* cr, float* orow, int64_t elems, float factor);
 
+void resample_u16_horiz_2tap_row_avx2_fma(
+    const float* row_buf, uint16_t* orow, int64_t ow,
+    const int32_t* h_idx, int64_t hi_sy,
+    const float* h_w, int64_t hw_sy);
+
+void guide_row_u16_avx2(
+    uint16_t* br, const float* lut, int64_t w);
+
 void tile_accumulate_3c_row_avx2(
     const void* tr, int src_kind, const float* wr,
     float* ar, float* war, int64_t fw);
