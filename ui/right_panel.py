@@ -280,6 +280,7 @@ def set_panel_label(button, text: str, tooltip: str = None) -> None:
 
 
 from widgets.output_list import OutputListWidget
+from widgets.source_list import SourceListWidget
 
 def fusion_items():
     return (("none", "radio_no_fusion", "radio_no_fusion_hint"),) + tuple(
@@ -309,20 +310,8 @@ def label_recommended(combo: QComboBox, method: str) -> None:
         combo.setItemText(index, f"{combo.itemText(index)} ({trans.t('recommended')})")
 
 
-class _SourceListWidget(QListWidget):
-    order_changed = pyqtSignal()
-
-    def dropEvent(self, event) -> None:
-        if event.source() is not self:
-            super().dropEvent(event)
-            return
-        # Qt may change the current row before the final permutation exists.
-        blocked = self.blockSignals(True)
-        try:
-            super().dropEvent(event)
-        finally:
-            self.blockSignals(blocked)
-        self.order_changed.emit()
+# Backward-compatible alias for code referencing the previous private subclass.
+_SourceListWidget = SourceListWidget
 
 
 class ElidingLabel(QLabel):
@@ -899,9 +888,10 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     source_list_layout = QVBoxLayout(source_list_widget)
     source_list_layout.setContentsMargins(10, 10, 10, 10)
     source_images_label = QLabel(trans.t('label_source_images').format(0))
+    source_images_label.setToolTip(trans.t('source_list_interaction_hint'))
     source_list_layout.addWidget(source_images_label)
 
-    file_list = _SourceListWidget()
+    file_list = SourceListWidget()
     file_list.setIconSize(QSize(40, 40))
     file_list.setUniformItemSizes(True)
     file_list.setMinimumHeight(file_list.iconSize().height() + 8)
@@ -909,6 +899,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     file_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     file_list.setObjectName("sourceList")
     file_list.setFrameShape(QFrame.Shape.NoFrame)
+    file_list.setToolTip(trans.t('source_list_interaction_hint'))
     # A QListWidget paints its own border under the viewport, so the visible
     # frame has to come from a wrapping card.
     file_card = QFrame()
@@ -1121,11 +1112,15 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     components.file_list.customContextMenuRequested.connect(window.source_manager.show_source_context_menu)
     components.file_list.currentRowChanged.connect(window.source_manager.sync_slider_from_list)
     components.file_list.itemChanged.connect(window.source_manager.on_item_changed)
-    # Drag rows to reorder the stack; the list reports the move, the manager
-    # maps it back onto the data arrays.
-    components.file_list.setDragDropMode(
-        QAbstractItemView.DragDropMode.InternalMove)
-    components.file_list.order_changed.connect(window.source_manager.apply_list_order)
+    if hasattr(components.file_list, "batchCheckRequested"):
+        batch_handler = getattr(window.source_manager, "on_batch_check_requested", None)
+        if callable(batch_handler):
+            components.file_list.batchCheckRequested.connect(batch_handler)
+    # Plain left-drag swipe-selects contiguous rows; Ctrl+Drag temporarily enables
+    # InternalMove and emits order_changed so the manager remaps the data arrays.
+    order_handler = getattr(window.source_manager, "apply_list_order", None)
+    if callable(order_handler):
+        components.file_list.order_changed.connect(order_handler)
     components.output_list.customContextMenuRequested.connect(window.output_manager.show_output_context_menu)
     components.output_list.currentRowChanged.connect(window.output_manager.sync_output_slider_from_list)
     # Selection changes cover mouse, keyboard and programmatic navigation;
