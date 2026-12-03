@@ -31,12 +31,24 @@ def _linear_raw_strip_bytes(sampled_h: int, sampled_w: int) -> int:
     return min(sampled_h, chunk_rows) * max(1, sampled_w) * 3 * int(np.dtype(np.intp).itemsize)
 
 
-def _linear_raw_decode_staging_bytes(raw_page, raw_h: int, raw_w: int, itemsize: int) -> int:
-    """Estimate transient decoded+encoded strip/tile bytes held during compressed TIFF read."""
+_TIFF_READ_BUFFERSIZE = 268_435_456
+
+
+def _linear_raw_decode_staging_bytes(
+    raw_page,
+    raw_h: int,
+    raw_w: int,
+    itemsize: int,
+    *,
+    needs_byteswap: bool,
+) -> int:
+    """Estimate transient encoded+decoded strip/tile staging held by ``tifffile.asarray``."""
     raw_comp = getattr(raw_page, "compression", 1)
     compression = int(raw_comp) if raw_comp is not None else 1
-    if compression == 1:
+    is_contiguous = bool(getattr(raw_page, "is_contiguous", False))
+    if compression == 1 and is_contiguous:
         return 0
+
     if bool(getattr(raw_page, "is_tiled", False)):
         chunk_h = min(raw_h, int(getattr(raw_page, "tilelength", 0) or raw_h))
         chunk_w = min(raw_w, int(getattr(raw_page, "tilewidth", 0) or raw_w))
@@ -44,11 +56,47 @@ def _linear_raw_decode_staging_bytes(raw_page, raw_h: int, raw_w: int, itemsize:
         chunk_h = min(raw_h, int(getattr(raw_page, "rowsperstrip", 0) or raw_h))
         chunk_w = raw_w
     decoded_chunk_bytes = max(0, chunk_h) * max(0, chunk_w) * 3 * itemsize
-    encoded_chunk_bytes = max(
-        (int(b) for b in (getattr(raw_page, "databytecounts", None) or ())),
-        default=0,
-    )
-    return decoded_chunk_bytes + encoded_chunk_bytes
+    decoded_staging = 0
+    if compression != 1:
+        # Decompression creates the strip/tile buffer; BE -> native casts allocate a second copy.
+        decoded_staging = decoded_chunk_bytes * (2 if needs_byteswap else 1)
+    elif needs_byteswap:
+        decoded_staging = decoded_chunk_bytes
+    pred_raw = getattr(raw_page, "predictor", 1)
+    if (int(pred_raw) if pred_raw is not None else 1) in (3, 34894, 34895):
+        decoded_staging += decoded_chunk_bytes
+
+    offsets = tuple(int(o) for o in (getattr(raw_page, "dataoffsets", None) or ()))
+    bytecounts = tuple(int(b) for b in (getattr(raw_page, "databytecounts", None) or ()))
+    n_segs = min(len(offsets), len(bytecounts))
+    if n_segs == 0:
+        encoded_batch_bytes = 0
+    elif n_segs == 1:
+        encoded_batch_bytes = max(0, bytecounts[0])
+    else:
+        segs_contig = True
+        for i in range(n_segs - 1):
+            o, b, no = offsets[i], bytecounts[i], offsets[i + 1]
+            if o == 0 or b == 0 or no == 0:
+                continue
+            if o + b != no:
+                segs_contig = False
+                break
+        max_batch = 0
+        idx = 0
+        while idx < n_segs:
+            batch = 0
+            while batch <= _TIFF_READ_BUFFERSIZE and idx < n_segs:
+                o, b = offsets[idx], bytecounts[idx]
+                if o > 0 and b > 0:
+                    batch += b
+                idx += 1
+            if batch > max_batch:
+                max_batch = batch
+        # Contiguous read_segments holds both the contiguous batch read and its per-segment slices.
+        encoded_batch_bytes = max_batch * (2 if segs_contig else 1)
+
+    return decoded_staging + encoded_batch_bytes
 
 
 def _linear_raw_proxy_workspace_bytes(
@@ -505,8 +553,13 @@ def _read_linear_raw_tiff_proxy(
 
             out_dtype = np.dtype(dtype)
             page_dtype = np.dtype(raw_page.dtype)
+            needs_byteswap = not page_dtype.newbyteorder(direct_info.byteorder).isnative
             staging_bytes = _linear_raw_decode_staging_bytes(
-                raw_page, raw_h, raw_w, int(page_dtype.itemsize),
+                raw_page,
+                raw_h,
+                raw_w,
+                int(page_dtype.itemsize),
+                needs_byteswap=needs_byteswap,
             )
             (
                 pre_h,
@@ -1175,11 +1228,13 @@ def _probe_linear_proxy_details(path: str):
                 return None
             direct_info, raw_page = found
             page_dtype = np.dtype(raw_page.dtype)
+            needs_byteswap = not page_dtype.newbyteorder(direct_info.byteorder).isnative
             staging_bytes = _linear_raw_decode_staging_bytes(
                 raw_page,
                 direct_info.height,
                 direct_info.width,
                 int(page_dtype.itemsize),
+                needs_byteswap=needs_byteswap,
             )
             return direct_info, bool(raw_page.is_memmappable), page_dtype, staging_bytes
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:

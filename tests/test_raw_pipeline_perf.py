@@ -1206,3 +1206,70 @@ def test_linear_raw_strip_staging_accounting_distinguishes_single_and_multi_stri
     with resource_policy.process_budget(envelope):
         luma = raw_proxy.decode_raw_luma_proxy(frames_by_rps[32][0], None, dtype=np.uint16)
     assert luma is not None and luma.shape == (height, width) and luma.dtype == np.uint16
+
+
+def test_linear_raw_staging_accounts_for_noisy_multistrip_and_be_byteswap(
+    tmp_path: Path,
+) -> None:
+    import shutil
+    import tifffile
+    from core import resource_policy
+    from core.registration import ImageRegistration
+
+    height, width = 2048, 3072
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_staging.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    noisy_px = np.random.default_rng(509).integers(0, 4096, (height, width, 3), dtype=np.uint16)
+    be_px = np.full((height, width, 3), 1036, dtype=np.uint16)
+    be_px[:, ::2] = 1012
+
+    cases = (
+        ("noisy", noisy_px, "<", 32, 56 << 20),
+        ("big", be_px, ">", 2048, 88 << 20),
+    )
+    for label, px, order, rps, budget in cases:
+        p0 = tmp_path / f"{label}_0.dng"
+        tifffile.imwrite(
+            p0,
+            px,
+            byteorder=order,
+            photometric=34892,
+            planarconfig="contig",
+            metadata=None,
+            compression=8,
+            rowsperstrip=rps,
+            extratags=tags,
+        )
+        with tifffile.TiffFile(p0, mode="r+b") as tif:
+            tif.pages[0].tags[50714].overwrite((2049, 2) * 3)
+            tif.pages[0].tags[50717].overwrite(4095)
+        p1 = tmp_path / f"{label}_1.dng"
+        shutil.copyfile(p0, p1)
+        frames = [source_frames.scan_source(str(p), linear=True, header_only=True)[0] for p in (p0, p1)]
+
+        assert raw_proxy.estimate_raw_proxy_decode_bytes(frames[0], None, is_luma=True) > budget
+        reads: list[int] = []
+        orig_read = tifffile.TiffPage.asarray
+
+        def tracked_read(page, *args, **kwargs):
+            arr = orig_read(page, *args, **kwargs)
+            if int(page.photometric) == 34892:
+                reads.append(int(arr.nbytes))
+            return arr
+
+        envelope = resource_policy.ProcessBudget(comfortable_ram=budget, maximum_ram=budget)
+        with resource_policy.process_budget(envelope), mock.patch.object(tifffile.TiffPage, "asarray", tracked_read):
+            with pytest.raises(resource_policy.ResourceLimitError):
+                ImageRegistration(method="openfocus", defer_warps=True, use_gpu=False).process(
+                    frames, thread_count=1,
+                )
+        assert reads == []
