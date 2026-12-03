@@ -1310,3 +1310,502 @@ def test_hub_unwrap_envelopes_return_pressed_send_disable_append_and_theme(qapp,
     prompt.close()
     detail.close()
     hub.close()
+
+
+def test_square_ad_cards_render_ad_badge_hide_social_controls_and_open_safe_https_only(qapp, monkeypatch):
+    from PyQt6.QtGui import QDesktopServices
+    from core.gallery_state import GalleryWork
+
+    opened_urls: list[str] = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        staticmethod(lambda qurl: opened_urls.append(qurl.toString()) or True),
+    )
+
+    get_work_calls: list[str] = []
+
+    class GuardedClient(FakeGalleryClient):
+        def get_work(self, work_id: str):
+            get_work_calls.append(work_id)
+            return {"work": {"id": work_id, "title": "Should not be fetched"}}
+
+    client = GuardedClient()
+    hub = GalleryHubDialog(client=client, state_store=FakeStateStore())
+    ad_valid = GalleryWork.from_dict({
+        "id": "ad_promo_1",
+        "ad_id": "promo_1",
+        "is_ad": True,
+        "source_badge": "ad",
+        "title": "Precision Macro Stage",
+        "thumb_url": "https://cdn.openfocus.top/ad_stage.webp",
+        "target_url": "https://openfocus.top/partners/stage",
+        "placement": "square",
+    })
+    ad_unsafe_js = GalleryWork.from_dict({
+        "id": "ad_bad_js",
+        "ad_id": "bad_js",
+        "is_ad": True,
+        "title": "Unsafe JS Ad",
+        "target_url": "javascript:alert(1)",
+        "placement": "square",
+    })
+    ad_unsafe_http = GalleryWork.from_dict({
+        "id": "ad_bad_http",
+        "ad_id": "bad_http",
+        "is_ad": True,
+        "title": "Insecure HTTP Ad",
+        "target_url": "http://insecure.example/promo",
+        "placement": "square",
+    })
+    normal_work = GalleryWork.from_dict({
+        "id": "w_real_1",
+        "title": "Real Spider",
+        "author_id": "u_2",
+        "author_nickname": "SpiderFan",
+        "likes_count": 9,
+    })
+    hub.set_square_works([ad_valid, ad_unsafe_js, ad_unsafe_http, normal_work])
+
+    # Ad card displays subtle localized Ad badge and hides/omits author & like buttons
+    ad_card = hub.findChild(QLabel, "badgeAd")
+    assert ad_card is not None
+    assert ad_card.property("controlId") == "gallery_work_ad_badge_ad_promo_1"
+    assert ad_card.text() == t_gallery("gallery_ad_badge")
+    assert hub.findChild(QPushButton, "gallery_work_like_ad_promo_1") is None
+    assert hub.findChild(QPushButton, "gallery_work_like_w_real_1") is not None
+
+    ad_frame = next(
+        w for w in hub._square_grid_host.findChildren(QPushButton)
+        if w.property("controlId") == "gallery_work_thumb_ad_promo_1"
+    ).parentWidget()
+    assert ad_frame is not None
+    assert not [
+        btn for btn in ad_frame.findChildren(QPushButton)
+        if btn.property("cardAuthor") is True
+    ]
+
+    # Clicking valid https:// ad opens external URL via QDesktopServices without WorkDetailDialog
+    ad_thumb_valid = next(
+        b for b in hub._square_grid_host.findChildren(QPushButton)
+        if b.property("controlId") == "gallery_work_thumb_ad_promo_1"
+    )
+    ad_thumb_valid.click()
+    assert opened_urls == ["https://openfocus.top/partners/stage"]
+    assert hub.findChild(WorkDetailDialog) is None
+    assert client.liked_works == []
+    assert get_work_calls == []
+
+    # Unsafe target_url schemes (javascript:, http:) are ignored silently
+    for bad_cid in ("gallery_work_thumb_ad_bad_js", "gallery_work_thumb_ad_bad_http"):
+        bad_btn = next(
+            b for b in hub._square_grid_host.findChildren(QPushButton)
+            if b.property("controlId") == bad_cid
+        )
+        bad_btn.click()
+    assert opened_urls == ["https://openfocus.top/partners/stage"]
+    assert hub.findChild(WorkDetailDialog) is None
+
+    # open_work_detail and open_work_by_id guard against ad cards & ad_ IDs
+    assert hub.open_work_detail(ad_valid) is None
+    assert opened_urls == [
+        "https://openfocus.top/partners/stage",
+        "https://openfocus.top/partners/stage",
+    ]
+    assert hub.open_work_detail({"id": "ad_raw_99", "title": "Raw Ad"}) is None
+    assert hub.open_work_by_id("ad_unknown_404") is None
+    assert hub.findChild(WorkDetailDialog) is None
+    assert get_work_calls == []
+    hub.close()
+
+
+def test_leaderboard_reward_text_shapes_and_boost_enabled_false_hides_all_boost_ui(qapp):
+    from core.gallery_state import GalleryConfig
+
+    store = FakeStateStore()
+    store.config = GalleryConfig.from_dict({
+        "boost_enabled": False,
+        "leaderboard_rewards": {
+            "weekly": [300, 200, 100],
+            "monthly": [500, 300, 200],
+            "yearly": [1500, 1000, 500],
+        },
+    })
+    client = FakeGalleryClient()
+    hub = GalleryHubDialog(client=client, state_store=store)
+
+    # Canonical array payload mapped from 7d/1m/1y and direct weekly/monthly/yearly
+    weekly_txt = hub._leaderboard_reward_text("7d")
+    assert "300" in weekly_txt and "200" in weekly_txt and "100" in weekly_txt
+    assert hub._leaderboard_reward_text("weekly") == weekly_txt
+
+    monthly_txt = hub._leaderboard_reward_text("1m")
+    assert "500" in monthly_txt and "300" in monthly_txt and "200" in monthly_txt
+    assert hub._leaderboard_reward_text("monthly") == monthly_txt
+
+    yearly_txt = hub._leaderboard_reward_text("1y")
+    assert "1500" in yearly_txt and "1000" in yearly_txt and "500" in yearly_txt
+    assert hub._leaderboard_reward_text("yearly") == yearly_txt
+
+    # Localized ZH formatting
+    trans.set_language("zh")
+    zh_txt = hub._leaderboard_reward_text("7d")
+    assert "300" in zh_txt and "200" in zh_txt and "100" in zh_txt and "积分" in zh_txt
+    trans.set_language("en")
+
+    # Legacy dict ({first, second, third}, {first}) and scalar shapes remain supported
+    store.config = {
+        "boost_enabled": False,
+        "leaderboard_rewards": {
+            "7d": {"first": 350, "second": 250, "third": 150},
+            "1m": {"first": 800},
+            "1y": 2000,
+        },
+    }
+    podium_dict_txt = hub._leaderboard_reward_text("7d")
+    assert "350" in podium_dict_txt and "250" in podium_dict_txt and "150" in podium_dict_txt
+    assert "800" in hub._leaderboard_reward_text("1m")
+    assert "2000" in hub._leaderboard_reward_text("1y")
+
+    # boost_enabled=False hides boost UI in Publish tab, My Showcase, and WorkDetailDialog
+    assert hub.publish_boost_card.isHidden() is True
+    assert hub.active_publish_boost_package() is None
+
+    hub.set_my_works([{"id": "mine-1", "title": "My Beetle", "author_id": "user-self"}])
+    my_boost_btn = hub.findChild(QPushButton, "gallery_my_work_boost_mine-1")
+    assert my_boost_btn is not None and my_boost_btn.isHidden() is True
+    assert hub.open_boost_dialog({"id": "mine-1", "title": "My Beetle"}) is None
+
+    detail = hub.open_work_detail({"id": "mine-1", "title": "My Beetle", "author_id": "user-self"})
+    assert detail is not None
+    assert detail.boost_btn.isHidden() is True
+    assert detail._open_boost_dialog() is None
+
+    # Dynamically toggling boost_enabled=True restores visibility, then False hides again
+    store.config["boost_enabled"] = True
+    hub._on_store_config_changed(store.config)
+    assert hub.publish_boost_card.isHidden() is False
+    assert my_boost_btn.isHidden() is False
+    assert detail.boost_btn.isHidden() is False
+
+    hub.boost_enable_check.setChecked(True)
+    store.config["boost_enabled"] = False
+    hub._on_store_config_changed(store.config)
+    assert hub.publish_boost_card.isHidden() is True
+    assert hub.boost_enable_check.isChecked() is False
+    assert my_boost_btn.isHidden() is True
+    assert detail.boost_btn.isHidden() is True
+
+    detail.close()
+    hub.close()
+
+
+def test_honor_card_period_localization_and_dynamic_catalogs_announcements(qapp, monkeypatch):
+    from PyQt6.QtGui import QDesktopServices
+    from core.gallery_state import GalleryConfig
+
+    # HonorCardDialog localizes server period names ("weekly"/"monthly"/"yearly") in EN and ZH
+    card = {
+        "id": "hc_weekly_1",
+        "author_nickname": "Ada",
+        "period": "weekly",
+        "rank": 1,
+        "points_awarded": 300,
+    }
+    honor_en = HonorCardDialog(card)
+    assert "7 Days" in honor_en.rank_label.text()
+    assert "weekly" not in honor_en.rank_label.text()
+    honor_en.close()
+
+    trans.set_language("zh")
+    honor_zh = HonorCardDialog(card)
+    assert "7 天榜" in honor_zh.rank_label.text()
+    assert "weekly" not in honor_zh.rank_label.text()
+    honor_zh.close()
+    trans.set_language("en")
+
+    # Dynamic catalogs & announcements in GalleryHubDialog + ReportContentDialog
+    opened_urls: list[str] = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        staticmethod(lambda qurl: opened_urls.append(qurl.toString()) or True),
+    )
+
+    store = FakeStateStore()
+    store.config = GalleryConfig.from_dict({
+        "ai_tag_keys": ["insects", "amber_fossil"],
+        "interest_catalog": [
+            {"key": "insects", "labels": {"en": "Insects", "zh": "昆虫"}},
+            {"key": "amber_fossil", "labels": {"en": "Amber Fossil", "zh": "琥珀化石"}},
+        ],
+        "report_reason_catalog": [
+            {"key": "ai_generated", "labels": {"en": "Unmarked AI image", "zh": "未标注 AI 图像"}},
+            {"key": "spam_advertising", "labels": {"en": "Spam / Ads", "zh": "垃圾广告"}},
+        ],
+        "announcements": [
+            {
+                "id": "ann_spring",
+                "level": "info",
+                "title": {"en": "Spring Contest", "zh": "春季大赛"},
+                "body": {"en": "Share your best macro stack.", "zh": "分享你的微距佳作。"},
+                "link_url": "https://openfocus.top/contest",
+            },
+            {
+                "id": "ann_unsafe_link",
+                "level": "notice",
+                "title": {"en": "Maintenance Notice", "zh": "维护通知"},
+                "body": {"en": "Brief upgrade tonight.", "zh": "今晚短时维护。"},
+                "link_url": "javascript:alert(1)",
+            },
+        ],
+    })
+    hub = GalleryHubDialog(client=FakeGalleryClient(), state_store=store)
+    assert set(hub.tag_chips.keys()) == {None, "insects", "amber_fossil"}
+    assert hub.tag_chips["amber_fossil"].text() == "Amber Fossil"
+
+    assert hub.announcements_container.isHidden() is False
+    ann_open_btn = hub.findChild(QPushButton, "gallery_announcement_link_ann_spring")
+    assert ann_open_btn is not None
+    ann_open_btn.click()
+    assert opened_urls == ["https://openfocus.top/contest"]
+    # Unsafe announcement link_url must NOT create an Open button
+    assert hub.findChild(QPushButton, "gallery_announcement_link_ann_unsafe_link") is None
+
+    # ReportContentDialog renders custom report_reason_catalog & falls back when empty
+    report_dlg = ReportContentDialog(report_reasons=store.config.report_reason_catalog)
+    items = [
+        (report_dlg.reason_combo.itemData(i), report_dlg.reason_combo.itemText(i))
+        for i in range(report_dlg.reason_combo.count())
+    ]
+    assert items == [("ai_generated", "Unmarked AI image"), ("spam_advertising", "Spam / Ads")]
+    report_dlg.close()
+
+    fallback_dlg = ReportContentDialog(report_reasons=[])
+    assert fallback_dlg.reason_combo.count() == 7
+    fallback_dlg.close()
+    hub.close()
+
+
+def test_square_refetches_all_on_removed_tag_and_disabling_boost_guards_open_dialog(qapp):
+    from PyQt6 import sip
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
+    from utils.gallery_client import GalleryClient
+
+    class TagFeedClient(FakeGalleryClient):
+        def get_feed(self, *, cursor=None, tag=None, sort="latest", source=None):
+            self.feed_calls.append({"cursor": cursor, "tag": tag, "sort": sort, "source": source})
+            wid = "unfiltered" if tag is None else "filtered"
+            return {"items": [{"id": wid, "title": wid, "ai_tags": ["insects"]}], "next_cursor": None}
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="tok"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    client = TagFeedClient()
+    hub = GalleryHubDialog(client=client, state_store=store)
+    boost_dlg = None
+    try:
+        apply_config_snapshot(store, {
+            "boost_enabled": True,
+            "interest_catalog": [{"key": "insects"}],
+            "ai_tag_keys": ["insects", "other"],
+        })
+        apply_profile_snapshot(store, {"user_id": "qa", "points_balance": 5000})
+
+        # Selecting 'insects' then removing it from config refetches unfiltered All feed
+        hub.tag_chips["insects"].click()
+        assert hub.wait_for_idle()
+        assert client.feed_calls[-1]["tag"] == "insects"
+
+        apply_config_snapshot(store, {
+            "boost_enabled": True,
+            "interest_catalog": [{"key": "minerals"}],
+            "ai_tag_keys": ["minerals", "other"],
+        })
+        assert hub.tag_chips[None].isChecked() is True
+        assert hub.wait_for_idle()
+        assert client.feed_calls[-1]["tag"] is None
+        assert hub.findChild(QPushButton, "gallery_work_thumb_unfiltered") is not None
+
+        # Opening BoostWorkDialog then receiving boost_enabled=False prevents submission
+        hub.set_my_works([{"id": "my-work", "title": "My work", "author_id": "qa"}])
+        my_boost_btn = hub.findChild(QPushButton, "gallery_my_work_boost_my-work")
+        assert my_boost_btn is not None
+        my_boost_btn.click()
+        boost_dlg = hub.findChild(BoostWorkDialog)
+        assert boost_dlg is not None and boost_dlg.isVisible() and boost_dlg.confirm_btn.isEnabled()
+
+        apply_config_snapshot(store, {"boost_enabled": False})
+        qapp.processEvents()
+        assert hub.publish_boost_card.isHidden() is True
+        assert hub.open_boost_dialog({"id": "my-work"}) is None
+        if not sip.isdeleted(boost_dlg) and boost_dlg.isVisible():
+            boost_dlg.confirm_btn.click()
+            assert boost_dlg.wait_for_idle()
+        assert client.boost_calls == []
+    finally:
+        if boost_dlg is not None and not sip.isdeleted(boost_dlg):
+            boost_dlg.close()
+        hub.close()
+        store.shutdown()
+
+
+def test_work_detail_submits_dynamic_server_catalog_report_reason_via_gallery_client(qapp):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    reports: list[dict[str, Any]] = []
+    reason = "misleading_caption"
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if method == "POST" and path.endswith("/works/w-dyn/report"):
+            reports.append(json.loads(body.decode("utf-8")))
+            return HttpResponse(status=200, headers={}, body=b'{"ok": true}')
+        if method == "GET" and path.endswith("/works/w-dyn/comments"):
+            return HttpResponse(status=200, headers={}, body=b'{"items": []}')
+        return HttpResponse(status=200, headers={}, body=b"{}")
+
+    client = GalleryClient(token="tok", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    apply_config_snapshot(store, {
+        "report_reasons": [reason],
+        "report_reason_catalog": [{"key": reason, "labels": {"en": "Misleading caption", "zh": "误导性说明"}}],
+    })
+    detail = WorkDetailDialog({"id": "w-dyn", "title": "Sample"}, client=client, state_store=store)
+
+    def _submit():
+        dlg = QApplication.activeModalWidget()
+        if isinstance(dlg, ReportContentDialog):
+            btn = dlg.findChild(QPushButton, "btn_gallery_report_submit")
+            if btn is not None:
+                btn.click()
+                return
+        if dlg is not None:
+            dlg.reject()
+
+    try:
+        QTimer.singleShot(0, _submit)
+        detail.report_btn.click()
+        assert detail.wait_for_idle()
+        assert [r["reason"] for r in reports] == [reason]
+    finally:
+        detail.close()
+        store.shutdown()
+
+
+def test_removed_tag_discards_inflight_square_pagination_page(qapp):
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot
+    from utils.gallery_client import GalleryClient
+
+    old_page_started = Event()
+    release_old_page = Event()
+
+    class RacyFeedClient(FakeGalleryClient):
+        def get_feed(self, *, cursor=None, tag=None, sort="latest", source=None):
+            self.feed_calls.append({"tag": tag, "cursor": cursor})
+            if cursor == "old-page-2":
+                old_page_started.set()
+                assert release_old_page.wait(5)
+                return {
+                    "items": [{"id": "old-page-item", "title": "Stale filtered page"}],
+                    "next_cursor": "old-page-3",
+                }
+            if tag == "insects":
+                return {
+                    "items": [{"id": "old-first", "title": "Insects"}],
+                    "next_cursor": "old-page-2",
+                }
+            if cursor is None:
+                return {
+                    "items": [{"id": "all-first", "title": "All works"}],
+                    "next_cursor": "all-page-2",
+                }
+            return {"items": [{"id": "all-second", "title": "More works"}], "next_cursor": None}
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="qa"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    apply_config_snapshot(store, {"ai_tag_keys": ["insects", "other"]})
+    feed = RacyFeedClient()
+    hub = GalleryHubDialog(client=feed, state_store=store)
+    try:
+        hub.tag_chips["insects"].click()
+        assert hub.wait_for_idle()
+        hub.load_more_btn.click()
+        assert old_page_started.wait(2)
+
+        apply_config_snapshot(store, {"ai_tag_keys": ["minerals", "other"]})
+        assert hub.tag_chips[None].isChecked() is True
+        deadline = time.monotonic() + 2.0
+        while hub.findChild(QPushButton, "gallery_work_thumb_all-first") is None:
+            assert time.monotonic() < deadline
+            QTest.qWait(5)
+
+        release_old_page.set()
+        assert hub.wait_for_idle()
+        assert hub.findChild(QPushButton, "gallery_work_thumb_old-page-item") is None
+
+        hub.load_more_btn.click()
+        assert hub.wait_for_idle()
+        assert feed.feed_calls[-1] == {"tag": None, "cursor": "all-page-2"}
+    finally:
+        release_old_page.set()
+        hub.close()
+        store.shutdown()
+
+
+def test_refresh_square_clears_stale_cursor_and_hides_load_more_while_inflight(qapp):
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot
+    from utils.gallery_client import GalleryClient
+
+    first_page_requested = Event()
+    release_first_page = Event()
+    calls: list[tuple[str | None, str | None]] = []
+
+    class SlowResetFeed(FakeGalleryClient):
+        def get_feed(self, *, cursor=None, tag=None, sort="latest", source=None):
+            calls.append((tag, cursor))
+            if tag == "insects":
+                return {"items": [{"id": "insects-first", "title": "Insects"}], "next_cursor": "insects-page-2"}
+            if cursor is None:
+                first_page_requested.set()
+                assert release_first_page.wait(5)
+                return {"items": [{"id": "all-first", "title": "All"}], "next_cursor": "all-page-2"}
+            return {"items": [{"id": "all-second", "title": "More"}], "next_cursor": None}
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="qa"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    apply_config_snapshot(store, {"ai_tag_keys": ["insects", "other"]})
+    hub = GalleryHubDialog(client=SlowResetFeed(), state_store=store)
+    try:
+        hub.tag_chips["insects"].click()
+        assert hub.wait_for_idle()
+        assert not hub.load_more_btn.isHidden() and hub.load_more_btn.isEnabled()
+
+        apply_config_snapshot(store, {"ai_tag_keys": ["minerals", "other"]})
+        assert first_page_requested.wait(2)
+        assert hub.load_more_btn.isHidden() and not hub.load_more_btn.isEnabled()
+        hub.load_more_btn.click()
+
+        release_first_page.set()
+        assert hub.wait_for_idle()
+        assert (None, "insects-page-2") not in calls
+        assert not hub.load_more_btn.isHidden() and hub.load_more_btn.isEnabled()
+
+        hub.load_more_btn.click()
+        assert hub.wait_for_idle()
+        assert calls[-1] == (None, "all-page-2")
+    finally:
+        release_first_page.set()
+        hub.close()
+        store.shutdown()

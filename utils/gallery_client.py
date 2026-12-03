@@ -247,6 +247,7 @@ _TRANSIENT_ERROR_CODES: frozenset[str] = frozenset({
 })
 _TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
 _EDGE_REQUEST_ID_PATTERN = re.compile(r"[0-9a-f]{16}-[A-Z]{3}")
+_REPORT_REASON_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _MAX_AGE_RE = re.compile(r"(?:^|,)\s*max-age\s*=\s*(\d+)", re.IGNORECASE)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _FORBIDDEN_PRESIGNED_HEADERS = frozenset({
@@ -876,6 +877,7 @@ class GalleryClient:
         self._config_cache: Optional[dict[str, Any]] = None
         self._config_expires_at: float = 0.0
         self._config_etag: Optional[str] = None
+        self._dynamic_report_reasons: frozenset[str] = frozenset()
 
     def _get_https_handlers(self) -> tuple[Any, ...]:
         with self._tls_lock:
@@ -1265,7 +1267,62 @@ class GalleryClient:
                 self._config_cache = None
                 self._config_expires_at = 0.0
                 self._config_etag = None
+        self._sync_report_reasons_from_config(data)
         return data
+
+    @staticmethod
+    def _extract_valid_report_reasons(raw: Any) -> frozenset[str]:
+        if not isinstance(raw, (list, tuple, set, frozenset)):
+            return frozenset()
+        parsed: set[str] = set()
+        for item in raw:
+            if isinstance(item, Mapping):
+                if item.get("enabled") is False:
+                    continue
+                key = item.get("key") or item.get("id")
+            elif isinstance(item, str):
+                key = item
+            else:
+                key = getattr(item, "key", None)
+            if isinstance(key, str):
+                cleaned = key.strip()
+                if cleaned and _REPORT_REASON_SLUG_RE.fullmatch(cleaned):
+                    parsed.add(cleaned)
+        return frozenset(parsed)
+
+    def set_allowed_report_reasons(self, reasons: Sequence[Any]) -> None:
+        """Update dynamic server-configured report reasons accepted by report APIs."""
+        parsed = self._extract_valid_report_reasons(reasons)
+        with self._config_lock:
+            self._dynamic_report_reasons = parsed
+
+    def _sync_report_reasons_from_config(self, config_data: Any) -> None:
+        if not isinstance(config_data, Mapping):
+            return
+        if "report_reasons" not in config_data and "report_reason_catalog" not in config_data:
+            return
+        parsed = (
+            self._extract_valid_report_reasons(config_data.get("report_reasons"))
+            | self._extract_valid_report_reasons(config_data.get("report_reason_catalog"))
+        )
+        with self._config_lock:
+            self._dynamic_report_reasons = parsed
+
+    def _validate_report_reason(self, reason: Any) -> str:
+        if not isinstance(reason, str):
+            raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
+        cleaned = reason.strip()
+        if not cleaned:
+            raise GalleryClientError("invalid_request", "Report reason is empty")
+        with self._config_lock:
+            allowed = self._dynamic_report_reasons
+        if allowed:
+            if cleaned in allowed and _REPORT_REASON_SLUG_RE.fullmatch(cleaned):
+                return cleaned
+            raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
+        if cleaned in REPORT_REASONS:
+            return cleaned
+        raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
 
     # ---- Account, Profile, Credits & Notifications ----
 
@@ -1868,10 +1925,9 @@ class GalleryClient:
         detail: Optional[str] = None,
     ) -> dict[str, Any]:
         """POST /api/v1/gallery/works/:work_id/report"""
-        if reason not in REPORT_REASONS:
-            raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
+        cleaned_reason = self._validate_report_reason(reason)
         path = ROUTES["work_report"].format(work_id=_quote_path_segment(work_id, "work_id"))
-        body: dict[str, Any] = {"reason": reason}
+        body: dict[str, Any] = {"reason": cleaned_reason}
         if detail is not None and str(detail).strip():
             body["detail"] = str(detail).strip()
         data, _ = self._request_json("POST", path, json_body=body, auth_required=True)
@@ -1976,10 +2032,9 @@ class GalleryClient:
         detail: Optional[str] = None,
     ) -> dict[str, Any]:
         """POST /api/v1/gallery/comments/:comment_id/report"""
-        if reason not in REPORT_REASONS:
-            raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
+        cleaned_reason = self._validate_report_reason(reason)
         path = ROUTES["comment_report"].format(comment_id=_quote_path_segment(comment_id, "comment_id"))
-        body: dict[str, Any] = {"reason": reason}
+        body: dict[str, Any] = {"reason": cleaned_reason}
         if detail is not None and str(detail).strip():
             body["detail"] = str(detail).strip()
         data, _ = self._request_json("POST", path, json_body=body, auth_required=True)

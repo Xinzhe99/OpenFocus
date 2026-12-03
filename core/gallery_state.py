@@ -18,6 +18,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import copy
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import re
@@ -35,6 +37,7 @@ from utils.gallery_client import (
     GalleryClient,
     GalleryClientError,
     INTEREST_KEYS,
+    REPORT_REASONS,
 )
 from utils.logging_setup import get_logger
 
@@ -95,6 +98,38 @@ def _as_str(value: Any, default: str = "") -> str:
     return value if isinstance(value, str) else default
 
 
+def _as_timestamp_str(value: Any, default: str = "") -> str:
+    """Convert Unix epoch seconds/milliseconds or ISO strings into a clean timestamp string."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    if not math.isfinite(value) or value <= 0:
+        return default
+    seconds = float(value) / 1000.0 if abs(value) >= 1e12 else float(value)
+    try:
+        dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return default
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_lang_map(value: Any) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    result: dict[str, str] = {}
+    for raw_lang, raw_text in value.items():
+        if not isinstance(raw_text, str):
+            continue
+        cleaned = raw_text.strip()
+        if not cleaned:
+            continue
+        code = normalize_lang_code(raw_lang)
+        if code:
+            result[code] = cleaned
+    return result
+
+
 def _as_str_tuple(value: Any, default: tuple[str, ...] = ()) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         return default
@@ -106,6 +141,164 @@ def _badge_keys(value: Any) -> tuple[str, ...]:
         return ()
     keys = (item.get("badge_key") if isinstance(item, Mapping) else item for item in value)
     return tuple(key for key in keys if isinstance(key, str) and key)
+
+
+@dataclass(frozen=True)
+class CatalogEntry:
+    """Server-driven localized catalog descriptor (interest, badge, or report reason)."""
+
+    key: str
+    labels: dict[str, str] = field(default_factory=dict)
+    description: dict[str, str] = field(default_factory=dict)
+    icon: str = ""
+
+    def localized_label(self, lang: str = "en", fallback: str = "") -> str:
+        code = normalize_lang_code(lang) or "en"
+        label = self.labels.get(code) or self.labels.get("en")
+        if not label and self.labels:
+            label = next((v for v in self.labels.values() if v), "")
+        return label or fallback or self.key.replace("_", " ").title()
+
+    def localized_description(self, lang: str = "en") -> str:
+        code = normalize_lang_code(lang) or "en"
+        desc = self.description.get(code) or self.description.get("en")
+        if not desc and self.description:
+            desc = next((v for v in self.description.values() if v), "")
+        return desc or ""
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "CatalogEntry":
+        if isinstance(data, cls):
+            return data
+        if isinstance(data, str):
+            return cls(key=data.strip())
+        if not isinstance(data, Mapping):
+            return cls(key="")
+        key = (_as_str(data.get("key")) or _as_str(data.get("id"))).strip()
+        labels = _parse_lang_map(data.get("labels"))
+        if not labels:
+            for lang_k in ("en", "zh"):
+                text = _as_str(data.get(lang_k)).strip()
+                if text:
+                    labels[lang_k] = text
+            raw_lbl = _as_str(data.get("label")).strip()
+            if raw_lbl and "en" not in labels:
+                labels["en"] = raw_lbl
+        desc = _parse_lang_map(data.get("description"))
+        if not desc:
+            for lang_k, src_k in (("en", "description_en"), ("zh", "description_zh")):
+                text = _as_str(data.get(src_k)).strip()
+                if text:
+                    desc[lang_k] = text
+        return cls(
+            key=key,
+            labels=labels,
+            description=desc,
+            icon=_as_str(data.get("icon")).strip(),
+        )
+
+
+def _parse_catalog_entries(value: Any) -> tuple[CatalogEntry, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    entries: list[CatalogEntry] = []
+    seen: set[str] = set()
+    for item in value:
+        if isinstance(item, Mapping) and item.get("enabled") is False:
+            continue
+        entry = CatalogEntry.from_dict(item)
+        if entry.key and entry.key not in seen:
+            seen.add(entry.key)
+            entries.append(entry)
+    return tuple(entries)
+
+
+@dataclass(frozen=True)
+class GalleryAnnouncement:
+    """Server-driven active community announcement."""
+
+    announcement_id: str
+    level: str = "info"
+    title: dict[str, str] = field(default_factory=dict)
+    body: dict[str, str] = field(default_factory=dict)
+    link_url: str = ""
+    starts_at: str = ""
+    ends_at: str = ""
+
+    @property
+    def id(self) -> str:
+        return self.announcement_id
+
+    def localized_title(self, lang: str = "en") -> str:
+        code = normalize_lang_code(lang) or "en"
+        return (
+            self.title.get(code)
+            or self.title.get("en")
+            or next((v for v in self.title.values() if v), "")
+        )
+
+    def localized_body(self, lang: str = "en") -> str:
+        code = normalize_lang_code(lang) or "en"
+        return (
+            self.body.get(code)
+            or self.body.get("en")
+            or next((v for v in self.body.values() if v), "")
+        )
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "GalleryAnnouncement":
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, Mapping):
+            return cls(announcement_id="")
+        ann_id = (_as_str(data.get("id")) or _as_str(data.get("announcement_id"))).strip()
+        level = _as_str(data.get("level"), "info").strip().lower() or "info"
+        if level not in ("info", "notice", "warning", "maintenance"):
+            level = "info"
+        title = _parse_lang_map(data.get("title"))
+        if not title:
+            for lang_k, src_k in (("en", "title_en"), ("zh", "title_zh")):
+                text = _as_str(data.get(src_k)).strip()
+                if text:
+                    title[lang_k] = text
+            raw_title = data.get("title")
+            if isinstance(raw_title, str) and raw_title.strip():
+                title["en"] = raw_title.strip()
+        body = _parse_lang_map(data.get("body"))
+        if not body:
+            for lang_k, src_k in (("en", "body_en"), ("zh", "body_zh")):
+                text = _as_str(data.get(src_k)).strip()
+                if text:
+                    body[lang_k] = text
+            raw_body = data.get("body")
+            if isinstance(raw_body, str) and raw_body.strip():
+                body["en"] = raw_body.strip()
+        return cls(
+            announcement_id=ann_id,
+            level=level,
+            title=title,
+            body=body,
+            link_url=_as_str(data.get("link_url")).strip(),
+            starts_at=_as_timestamp_str(data.get("starts_at")),
+            ends_at=_as_timestamp_str(data.get("ends_at")),
+        )
+
+
+def _parse_announcements(value: Any) -> tuple[GalleryAnnouncement, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    parsed: list[GalleryAnnouncement] = []
+    seen: set[str] = set()
+    for item in value:
+        ann = GalleryAnnouncement.from_dict(item)
+        if not ann.title and not ann.body:
+            continue
+        if ann.announcement_id:
+            if ann.announcement_id in seen:
+                continue
+            seen.add(ann.announcement_id)
+        parsed.append(ann)
+    return tuple(parsed)
 
 
 @dataclass(frozen=True)
@@ -186,6 +379,13 @@ class GalleryConfig:
     payment_region: str = "global"
     ai_tag_keys: tuple[str, ...] = AI_TAG_KEYS
     interest_keys: tuple[str, ...] = INTEREST_KEYS
+    interest_catalog: tuple[CatalogEntry, ...] = ()
+    badge_catalog: tuple[CatalogEntry, ...] = ()
+    report_reasons: tuple[str, ...] = REPORT_REASONS
+    report_reason_catalog: tuple[CatalogEntry, ...] = ()
+    announcements: tuple[GalleryAnnouncement, ...] = ()
+    leaderboard_window_30d: bool = False
+    leaderboard_min_likes: int = 0
     leaderboard_rewards: dict[str, Any] = field(default_factory=dict)
     boost_enabled: bool = True
     boost_packages: tuple[BoostPackage, ...] = DEFAULT_BOOST_PACKAGES
@@ -203,6 +403,15 @@ class GalleryConfig:
             if "upload_cost_points" in data
             else data.get("publish_cost", 0)
         )
+        interest_catalog = _parse_catalog_entries(data.get("interest_catalog"))
+        badge_catalog = _parse_catalog_entries(data.get("badge_catalog"))
+        report_reason_catalog = _parse_catalog_entries(data.get("report_reason_catalog"))
+        parsed_interest_keys = _as_str_tuple(data.get("interest_keys"), ())
+        if not parsed_interest_keys and interest_catalog:
+            parsed_interest_keys = tuple(entry.key for entry in interest_catalog)
+        parsed_report_reasons = _as_str_tuple(data.get("report_reasons"), ())
+        if not parsed_report_reasons and report_reason_catalog:
+            parsed_report_reasons = tuple(entry.key for entry in report_reason_catalog)
         return cls(
             gallery_enabled=_as_bool(data.get("gallery_enabled"), True),
             slide_interval_sec=_as_int(data.get("slide_interval_sec"), 5, minimum=1, maximum=3600),
@@ -222,7 +431,14 @@ class GalleryConfig:
             gallery_terms_version=_as_str(data.get("gallery_terms_version"), ""),
             payment_region=region,
             ai_tag_keys=_as_str_tuple(data.get("ai_tag_keys"), AI_TAG_KEYS) or AI_TAG_KEYS,
-            interest_keys=_as_str_tuple(data.get("interest_keys"), INTEREST_KEYS) or INTEREST_KEYS,
+            interest_keys=parsed_interest_keys or INTEREST_KEYS,
+            interest_catalog=interest_catalog,
+            badge_catalog=badge_catalog,
+            report_reasons=parsed_report_reasons or REPORT_REASONS,
+            report_reason_catalog=report_reason_catalog,
+            announcements=_parse_announcements(data.get("announcements")),
+            leaderboard_window_30d=_as_bool(data.get("leaderboard_window_30d"), False),
+            leaderboard_min_likes=_as_int(data.get("leaderboard_min_likes"), 0, minimum=0),
             leaderboard_rewards=copy.deepcopy(dict(rewards)) if isinstance(rewards, Mapping) else {},
             boost_enabled=_as_bool(data.get("boost_enabled"), True),
             boost_packages=_parse_boost_packages(data.get("boost_packages")),
@@ -236,6 +452,7 @@ class HonorCard:
     card_id: str
     badge_key: str = ""
     period: str = ""
+    period_key: str = ""
     rank: int = 1
     work_id: str = ""
     work_title: str = ""
@@ -257,12 +474,16 @@ class HonorCard:
             card_id=card_id,
             badge_key=_as_str(data.get("badge_key")),
             period=_as_str(data.get("period")),
+            period_key=_as_str(data.get("period_key")),
             rank=_as_int(data.get("rank"), 1, minimum=1),
             work_id=_as_str(data.get("work_id")),
             work_title=_as_str(data.get("work_title")),
             work_thumb_url=_as_str(data.get("work_thumb_url")),
             points_awarded=_as_int(data.get("points_awarded"), 0, minimum=0),
-            awarded_at=_as_str(data.get("awarded_at")),
+            awarded_at=(
+                _as_timestamp_str(data.get("awarded_at"))
+                or _as_timestamp_str(data.get("created_at"))
+            ),
             acknowledged=_as_bool(data.get("acknowledged"), False),
         )
 
@@ -401,6 +622,10 @@ class GalleryWork:
     rank: Optional[int] = None
     showcase_impressions_remaining: int = 0
     showcase_impressions_total: int = 0
+    is_ad: bool = False
+    ad_id: str = ""
+    target_url: str = ""
+    placement: str = ""
 
     @property
     def id(self) -> str:
@@ -418,6 +643,42 @@ class GalleryWork:
     def author_followed_by_me(self) -> bool:
         return self.viewer_following
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "work_id": self.work_id,
+            "id": self.work_id,
+            "author_id": self.author_id,
+            "author_nickname": self.author_nickname,
+            "author_avatar_url": self.author_avatar_url,
+            "author_badges": list(self.author_badges),
+            "title": self.title,
+            "full_url": self.full_url,
+            "thumb_url": self.thumb_url,
+            "local_path": self.local_path,
+            "width": self.width,
+            "height": self.height,
+            "exif": copy.deepcopy(self.exif),
+            "ai_tags": list(self.ai_tags),
+            "source_badge": self.source_badge,
+            "openfocus_badge": self.openfocus_badge,
+            "watermark_enabled": self.watermark_enabled,
+            "allow_download": self.allow_download,
+            "likes_count": self.likes_count,
+            "comments_count": self.comments_count,
+            "downloads_count": self.downloads_count,
+            "viewer_liked": self.viewer_liked,
+            "viewer_following": self.viewer_following,
+            "created_at": self.created_at,
+            "is_builtin_fallback": self.is_builtin_fallback,
+            "rank": self.rank,
+            "showcase_impressions_remaining": self.showcase_impressions_remaining,
+            "showcase_impressions_total": self.showcase_impressions_total,
+            "is_ad": self.is_ad,
+            "ad_id": self.ad_id,
+            "target_url": self.target_url,
+            "placement": self.placement,
+        }
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "GalleryWork":
         if not isinstance(data, Mapping):
@@ -429,8 +690,13 @@ class GalleryWork:
         author_avatar_url = _as_str(data.get("author_avatar_url")) or _as_str(author.get("avatar_url"))
         author_badges = _badge_keys(data.get("author_badges")) or _badge_keys(author.get("badges"))
 
+        ad_id = _as_str(data.get("ad_id"))
+        target_url = _as_str(data.get("target_url"))
+        placement = _as_str(data.get("placement"))
+        is_ad = _as_bool(data.get("is_ad"), False) or bool(ad_id) or work_id.startswith("ad_")
+
         raw_badge = data.get("source_badge")
-        source_badge = raw_badge if raw_badge in ("ad", "following") else None
+        source_badge = raw_badge if raw_badge in ("ad", "following") else ("ad" if is_ad else None)
 
         raw_tags = data.get("ai_tags") if data.get("ai_tags") is not None else data.get("tags")
         raw_liked = data.get("viewer_liked") if "viewer_liked" in data else data.get("liked_by_me")
@@ -451,7 +717,7 @@ class GalleryWork:
             author_badges=author_badges,
             title=_as_str(data.get("title")),
             full_url=_as_str(data.get("full_url")) or _as_str(data.get("image_url")) or _as_str(data.get("url")),
-            thumb_url=_as_str(data.get("thumb_url")) or _as_str(data.get("thumbnail_url")),
+            thumb_url=_as_str(data.get("thumb_url")) or _as_str(data.get("thumbnail_url")) or _as_str(data.get("image_url")),
             local_path=_as_str(data.get("local_path")),
             width=_as_int(data.get("width"), 0, minimum=0),
             height=_as_int(data.get("height"), 0, minimum=0),
@@ -466,7 +732,7 @@ class GalleryWork:
             downloads_count=_as_int(data.get("downloads_count", data.get("download_count", 0)), 0, minimum=0),
             viewer_liked=_as_bool(raw_liked, False),
             viewer_following=_as_bool(raw_following, False),
-            created_at=_as_str(data.get("created_at")),
+            created_at=_as_timestamp_str(data.get("created_at")),
             is_builtin_fallback=_as_bool(data.get("is_builtin_fallback"), False),
             rank=rank,
             showcase_impressions_remaining=_as_int(
@@ -475,6 +741,10 @@ class GalleryWork:
             showcase_impressions_total=_as_int(
                 data.get("showcase_impressions_total", 0), 0, minimum=0
             ),
+            is_ad=is_ad,
+            ad_id=ad_id,
+            target_url=target_url,
+            placement=placement,
         )
 
 
@@ -538,7 +808,7 @@ class GalleryComment:
             upvotes=_as_int(data.get("up_count", data.get("upvotes", data.get("upvote_count", 0))), 0, minimum=0),
             downvotes=_as_int(data.get("down_count", data.get("downvotes", data.get("downvote_count", 0))), 0, minimum=0),
             viewer_vote=raw_vote,
-            created_at=_as_str(data.get("created_at")),
+            created_at=_as_timestamp_str(data.get("created_at")),
             is_author_reply=_as_bool(data.get("is_author_reply"), False),
             src_lang=normalize_lang_code(data.get("src_lang")),
             translated_content=_as_str(data.get("translated_content")),
@@ -579,12 +849,12 @@ class GalleryNotification:
             notification_id=_as_str(data.get("notification_id")) or _as_str(data.get("id")),
             type=_as_str(data.get("type"), "system_announcement"),
             is_read=_as_bool(data.get("is_read", data.get("read", bool(data.get("read_at")))), False),
-            created_at=_as_str(data.get("created_at")),
+            created_at=_as_timestamp_str(data.get("created_at")),
             actor_id=_as_str(data.get("actor_id")) or _as_str(actor.get("user_id")) or _as_str(actor.get("id")),
             actor_nickname=_as_str(data.get("actor_nickname")) or _as_str(actor.get("nickname")),
-            work_id=_as_str(data.get("work_id")),
-            work_title=_as_str(data.get("work_title")),
-            work_thumb_url=_as_str(data.get("work_thumb_url")),
+            work_id=_as_str(data.get("work_id")) or _as_str(raw_params.get("work_id")),
+            work_title=_as_str(data.get("work_title")) or _as_str(raw_params.get("work_title")),
+            work_thumb_url=_as_str(data.get("work_thumb_url")) or _as_str(raw_params.get("work_thumb_url")),
             comment_id=_as_str(data.get("comment_id")),
             params=copy.deepcopy(dict(raw_params)),
         )
@@ -836,6 +1106,8 @@ class GalleryStateStore(QObject):
         self._profile: Optional[AccountProfile] = None
         self._feed_works: list[GalleryWork] = []
         self._notifications: list[GalleryNotification] = []
+        self._notifications_has_more: bool = False
+        self._unread_notifications_count: int = 0
         self._fallback_works: list[GalleryWork] = (
             list(fallback_works) if fallback_works is not None else build_builtin_fallback_works()
         )
@@ -918,7 +1190,10 @@ class GalleryStateStore(QObject):
     def unread_notifications_count(self) -> int:
         if self._profile is not None:
             return self._profile.unread_notifications_count
-        return sum(1 for item in self._notifications if not item.is_read)
+        page_unread = sum(1 for item in self._notifications if not item.is_read)
+        if self._notifications_has_more:
+            return max(self._unread_notifications_count, page_unread)
+        return page_unread
 
     @property
     def fusion_busy(self) -> bool:
@@ -1035,6 +1310,8 @@ class GalleryStateStore(QObject):
         self._account_generation += 1
         self._profile = None
         self._notifications = []
+        self._notifications_has_more = False
+        self._unread_notifications_count = 0
         had_feed = bool(self._feed_works)
         self._feed_works = []
         self.profile_changed.emit(None)
@@ -1256,7 +1533,14 @@ class GalleryStateStore(QObject):
                             note = GalleryNotification.from_dict(item)
                             if note.notification_id:
                                 parsed.append(note)
-                self._safe_emit("_notifications_loaded", generation, parsed)
+                raw_unread = raw.get("unread_count") if isinstance(raw, Mapping) else None
+                server_unread = (
+                    max(0, int(raw_unread))
+                    if isinstance(raw_unread, int) and not isinstance(raw_unread, bool)
+                    else None
+                )
+                has_more = bool(raw.get("next_cursor")) if isinstance(raw, Mapping) else False
+                self._safe_emit("_notifications_loaded", generation, (parsed, server_unread, has_more))
             except GalleryClientError as exc:
                 self._safe_emit("_operation_failed", generation, "notifications", exc.code)
             except Exception:
@@ -1272,6 +1556,15 @@ class GalleryStateStore(QObject):
             return
         prev_enabled = self._config.gallery_enabled
         self._config = cfg
+        sync_reasons = getattr(self._client, "set_allowed_report_reasons", None)
+        if callable(sync_reasons):
+            dynamic_reasons = list(cfg.report_reasons) + [
+                entry.key for entry in cfg.report_reason_catalog
+            ]
+            try:
+                sync_reasons(dynamic_reasons)
+            except (TypeError, ValueError):
+                _logger.debug("Failed to sync dynamic report reasons onto client", exc_info=True)
         self._danmaku_validator.update_limits(
             max_chars=cfg.danmaku_max_chars,
             cooldown_sec=cfg.danmaku_cooldown_sec,
@@ -1288,6 +1581,7 @@ class GalleryStateStore(QObject):
         if revision is not None and revision != self._profile_refresh_revision:
             return
         self._profile = profile
+        self._unread_notifications_count = profile.unread_notifications_count
         self.profile_changed.emit(profile)
         unacked = [card for card in profile.pending_honor_cards if not card.acknowledged]
         if unacked and generation == self._account_generation:
@@ -1301,11 +1595,37 @@ class GalleryStateStore(QObject):
         self._feed_works = list(works)
         self.feed_changed.emit(self.effective_showcase_works())
 
-    def _apply_notifications(self, generation: int, notifications: list[GalleryNotification]) -> None:
+    def _apply_notifications(
+        self,
+        generation: int,
+        notifications: (
+            list[GalleryNotification]
+            | tuple[list[GalleryNotification], Optional[int]]
+            | tuple[list[GalleryNotification], Optional[int], bool]
+        ),
+    ) -> None:
         if self._closed or generation != self._account_generation:
             return
-        self._notifications = list(notifications)
-        unread = sum(1 for item in self._notifications if not item.is_read)
+        server_unread: Optional[int] = None
+        has_more = False
+        if isinstance(notifications, tuple) and len(notifications) == 3:
+            items_list, server_unread, has_more = notifications
+            self._notifications = list(items_list)
+        elif isinstance(notifications, tuple) and len(notifications) == 2:
+            items_list, server_unread = notifications
+            self._notifications = list(items_list)
+        else:
+            self._notifications = list(notifications)
+        page_unread = sum(1 for item in self._notifications if not item.is_read)
+        prev_unread = self.unread_notifications_count
+        if server_unread is not None:
+            unread = max(0, server_unread)
+        elif has_more:
+            unread = max(prev_unread, page_unread)
+        else:
+            unread = page_unread
+        self._notifications_has_more = bool(has_more)
+        self._unread_notifications_count = unread
         if self._profile is not None:
             self._profile = replace(self._profile, unread_notifications_count=unread)
         self.notifications_changed.emit(list(self._notifications), unread)
@@ -1314,6 +1634,9 @@ class GalleryStateStore(QObject):
         self,
         ids: Optional[Sequence[str]] = None,
         all: bool = False,
+        *,
+        unread_count: Optional[int] = None,
+        marked_count: Optional[int] = None,
     ) -> int:
         """Synchronize local notification read state and unread count without hitting the network."""
         if self._closed:
@@ -1323,23 +1646,39 @@ class GalleryStateStore(QObject):
         if not mark_all and not id_set:
             return self.unread_notifications_count
 
+        prev_unread = self.unread_notifications_count
+        newly_read = 0
         updated: list[GalleryNotification] = []
         for item in self._notifications:
             if not item.is_read and (mark_all or item.notification_id in id_set):
                 updated.append(replace(item, is_read=True))
+                newly_read += 1
             else:
                 updated.append(item)
         self._notifications = updated
 
-        if mark_all:
+        page_unread = sum(1 for item in self._notifications if not item.is_read)
+        if unread_count is not None and not isinstance(unread_count, bool):
+            unread = max(page_unread, int(unread_count))
+        elif mark_all:
             unread = 0
-        elif self._notifications:
-            unread = sum(1 for item in self._notifications if not item.is_read)
-        elif self._profile is not None:
-            unread = max(0, self._profile.unread_notifications_count - len(id_set))
         else:
-            unread = 0
+            delta = (
+                max(0, int(marked_count))
+                if marked_count is not None and not isinstance(marked_count, bool)
+                else newly_read
+            )
+            if self._notifications_has_more or prev_unread > page_unread + newly_read:
+                unread = max(page_unread, prev_unread - delta)
+            elif self._notifications:
+                unread = page_unread
+            elif self._profile is not None:
+                fallback_delta = delta if marked_count is not None else len(id_set)
+                unread = max(0, prev_unread - fallback_delta)
+            else:
+                unread = 0
 
+        self._unread_notifications_count = unread
         if self._profile is not None:
             self._profile = replace(self._profile, unread_notifications_count=unread)
         self.notifications_changed.emit(list(self._notifications), unread)

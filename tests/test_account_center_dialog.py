@@ -639,3 +639,244 @@ def test_account_center_preserves_unsaved_edits_non_work_read_sync_and_theme(qap
     dlg.apply_theme("light")
     assert dlg._theme == "light"
     dlg.close()
+
+
+def test_account_center_dynamic_interest_badge_catalogs_and_epoch_notifications(qapp):
+    from core.gallery_state import GalleryConfig
+
+    store = FakeStateStore()
+    store.config = GalleryConfig.from_dict({
+        "payment_region": "global",
+        "interest_catalog": [
+            {"key": "minerals", "labels": {"en": "Minerals & Gems", "zh": "矿物宝石"}},
+            {"key": "amber_fossil", "labels": {"en": "Amber Fossil", "zh": "琥珀化石"}},
+        ],
+        "badge_catalog": [
+            {
+                "key": "pioneer_creator",
+                "labels": {"en": "Founding Creator", "zh": "创始创作者"},
+                "description": {"en": "Early community contributor", "zh": "早期社区贡献者"},
+            },
+            {
+                "key": "macro_legend",
+                "labels": {"en": "Macro Legend", "zh": "微距传奇"},
+                "description": {"en": "Annual top stacker", "zh": "年度微距大师"},
+            },
+        ],
+    })
+    store.profile["badges"] = ["pioneer_creator", "macro_legend"]
+    store.profile["interests"] = ["amber_fossil"]
+
+    dlg = AccountCenterDialog(state_store=store)
+    assert set(dlg.interest_chips.keys()) == {"minerals", "amber_fossil"}
+    assert dlg.interest_chips["minerals"].text() == "Minerals & Gems"
+    assert dlg.interest_chips["amber_fossil"].text() == "Amber Fossil"
+    assert dlg.interest_chips["amber_fossil"].isChecked() is True
+    assert "Founding Creator" in dlg.badges_label.text()
+    assert "Macro Legend" in dlg.badges_label.text()
+    assert "Annual top stacker" in dlg.badges_label.toolTip()
+
+    # Raw notification dict with integer epoch created_at & points_awarded formats cleanly
+    dlg.set_notifications([
+        {
+            "id": "n-epoch-1",
+            "type": "honor_card_awarded",
+            "is_read": False,
+            "created_at": 1795680000,
+            "payload": {"period": "weekly", "rank": 1, "points_awarded": 300},
+        }
+    ])
+    labels = [w.text() for w in dlg._messages_host.findChildren(QLabel)]
+    assert any("7 Days" in txt and "+300" in txt for txt in labels)
+    assert any("2026-11-26T08:00:00Z" in txt for txt in labels)
+    assert not any("1795680000" in txt for txt in labels)
+    dlg.close()
+
+
+def test_account_center_empty_badge_catalog_restores_static_label_and_clears_tooltip(qapp):
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
+    from locales.gallery_i18n import translate_badge
+    from utils.gallery_client import GalleryClient
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="tok"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    try:
+        apply_config_snapshot(store, {
+            "badge_catalog": [
+                {
+                    "key": "pioneer_creator",
+                    "labels": {"en": "Founding Creator"},
+                    "description": {"en": "Campaign badge"},
+                }
+            ]
+        })
+        apply_profile_snapshot(store, {"user_id": "u1", "badges": ["pioneer_creator"]})
+        dlg = AccountCenterDialog(state_store=store)
+        try:
+            assert "Founding Creator" in dlg.badges_label.text()
+            assert "Campaign badge" in dlg.badges_label.toolTip()
+
+            apply_config_snapshot(store, {"badge_catalog": []})
+            assert translate_badge("pioneer_creator") in dlg.badges_label.text()
+            assert "Founding Creator" not in dlg.badges_label.text()
+            assert dlg.badges_label.toolTip() == ""
+        finally:
+            dlg.close()
+    finally:
+        store.shutdown()
+
+
+@pytest.mark.parametrize("server_has_count", [True, False], ids=["documented-count", "current-source-shape"])
+def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_has_count):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore, apply_profile_snapshot
+    from locales.gallery_i18n import t_gallery
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    reads: list[dict[str, Any]] = []
+    first_page = [
+        {
+            "id": f"n-{i}",
+            "type": "system_announcement",
+            "created_at": 1795680000 - i,
+            "read_at": None if i == 0 else 1795680000,
+        }
+        for i in range(20)
+    ]
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if method == "GET" and path.endswith("/account/notifications"):
+            payload: dict[str, Any] = {"items": first_page, "next_cursor": "page-2"}
+            if server_has_count:
+                payload["unread_count"] = 7
+            return HttpResponse(status=200, headers={}, body=json.dumps(payload).encode("utf-8"))
+        if method == "POST" and path.endswith("/account/notifications/read"):
+            reads.append(json.loads(body.decode("utf-8")))
+            resp = {"marked_count": 1, "unread_count": 6} if server_has_count else {"ok": True, "marked": 1}
+            return HttpResponse(status=200, headers={}, body=json.dumps(resp).encode("utf-8"))
+        return HttpResponse(status=200, headers={}, body=b"{}")
+
+    client = GalleryClient(token="tok", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    try:
+        apply_profile_snapshot(store, {"user_id": "u1", "unread_notifications_count": 7})
+        dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+        try:
+            assert store.refresh_notifications(bypass_backoff=True) is True
+            assert store.unread_notifications_count == 7
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=7)
+
+            mark_btn = next(
+                b for b in dlg.findChildren(QPushButton)
+                if b.property("controlId") == "account_notif_mark_read_n-0"
+            )
+            mark_btn.click()
+            assert dlg.wait_for_idle()
+            assert reads == [{"ids": ["n-0"]}]
+            assert store.unread_notifications_count == 6
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=6)
+            assert dlg.mark_all_read_btn.isEnabled() is True
+        finally:
+            dlg.close()
+    finally:
+        store.shutdown()
+
+
+def test_profile_poll_updates_open_message_box_unread_badge_and_mark_all_btn(qapp):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore
+    from locales.gallery_i18n import t_gallery
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    inbox_total = 0
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if path.endswith("/account/me"):
+            return HttpResponse(
+                status=200,
+                headers={},
+                body=json.dumps({"user_id": "qa", "unread_notifications_count": inbox_total}).encode("utf-8"),
+            )
+        return HttpResponse(
+            status=200,
+            headers={},
+            body=json.dumps({"items": [], "next_cursor": None, "unread_count": 0}).encode("utf-8"),
+        )
+
+    client = GalleryClient(token="qa", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+    try:
+        assert store.refresh_account_silently() is True
+        assert store.refresh_notifications(bypass_backoff=True) is True
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
+        assert dlg.mark_all_read_btn.isEnabled() is False
+
+        inbox_total = 3
+        assert store.refresh_account_silently() is True
+        assert store.unread_notifications_count == 3
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
+        assert dlg.mark_all_read_btn.isEnabled() is True
+    finally:
+        dlg.close()
+        store.shutdown()
+
+
+def test_profile_poll_clears_unread_badge_when_read_on_another_device(qapp):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore
+    from locales.gallery_i18n import t_gallery
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    unread = 3
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if path.endswith("/account/me"):
+            return HttpResponse(
+                status=200,
+                headers={},
+                body=json.dumps({"user_id": "qa", "unread_notifications_count": unread}).encode("utf-8"),
+            )
+        items = [
+            {
+                "id": f"n-{i}",
+                "type": "system_announcement",
+                "read_at": None if i < unread else 1795680000,
+            }
+            for i in range(3)
+        ]
+        return HttpResponse(
+            status=200,
+            headers={},
+            body=json.dumps({"items": items, "next_cursor": None}).encode("utf-8"),
+        )
+
+    client = GalleryClient(token="qa", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+    try:
+        dlg.show()
+        assert dlg.wait_for_idle()
+        assert store.refresh_account_silently() is True
+        assert store.refresh_notifications(bypass_backoff=True) is True
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
+        assert dlg.mark_all_read_btn.isEnabled() is True
+
+        unread = 0
+        assert store.refresh_account_silently() is True
+        assert dlg.wait_for_idle()
+        assert store.unread_notifications_count == 0
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
+        assert dlg.mark_all_read_btn.isEnabled() is False
+    finally:
+        dlg.close()
+        store.shutdown()

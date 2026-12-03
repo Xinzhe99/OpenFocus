@@ -19,9 +19,10 @@ import uuid
 from typing import Any, Callable, Mapping, Sequence
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QEventLoop, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QEventLoop, QObject, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
+    QDesktopServices,
     QFont,
     QFontMetrics,
     QIcon,
@@ -63,7 +64,12 @@ from core.gallery_media import (
     format_exif_summary,
     prepare_gallery_upload,
 )
-from core.gallery_state import BoostPackage, DEFAULT_BOOST_PACKAGES
+from core.gallery_state import (
+    BoostPackage,
+    CatalogEntry,
+    DEFAULT_BOOST_PACKAGES,
+    GalleryAnnouncement,
+)
 from locales import trans
 from locales.gallery_i18n import (
     AI_TAG_KEYS,
@@ -143,6 +149,109 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
 
 def _work_id(work: Any) -> str:
     return str(_get(work, "work_id", "") or _get(work, "id", ""))
+
+
+def _is_ad_work(work: Any) -> bool:
+    """Return True for Square feed ad cards (never real gallery works)."""
+    if work is None:
+        return False
+    if bool(_get(work, "is_ad", False)):
+        return True
+    if str(_get(work, "ad_id", "") or "").strip():
+        return True
+    return _work_id(work).startswith("ad_")
+
+
+def _is_safe_https_url(url: Any) -> bool:
+    """Strictly allow only https:// URLs with a non-empty network location."""
+    if not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() == "https" and bool(parsed.netloc)
+
+
+_PERIOD_REWARD_KEYS: dict[str, tuple[str, ...]] = {
+    "7d": ("7d", "weekly"),
+    "1m": ("1m", "monthly"),
+    "6m": ("6m", "half_yearly"),
+    "1y": ("1y", "yearly"),
+    "3y": ("3y",),
+    "5y": ("5y",),
+    "weekly": ("weekly", "7d"),
+    "monthly": ("monthly", "1m"),
+    "half_yearly": ("half_yearly", "6m"),
+    "yearly": ("yearly", "1y"),
+}
+
+
+def _resolve_catalog_entry(
+    raw: Any,
+    lang: str,
+    fallback_fn: Callable[[str], str],
+    i18n_prefix: str,
+) -> tuple[str, str] | None:
+    """Resolve ``(key, localized_label)`` from a CatalogEntry, mapping, or string key."""
+    code = normalize_lang_code(lang) or "en"
+    if isinstance(raw, CatalogEntry):
+        key = raw.key.strip()
+        if not key:
+            return None
+        label = raw.labels.get(code) or raw.labels.get("en") or ""
+        if not label:
+            translated = fallback_fn(key)
+            label = key.replace("_", " ").title() if translated == f"{i18n_prefix}{key}" else translated
+        return key, label
+    if isinstance(raw, Mapping):
+        if raw.get("enabled") is False:
+            return None
+        key = str(raw.get("key") or raw.get("id") or "").strip()
+        if not key:
+            return None
+        labels = raw.get("labels") if isinstance(raw.get("labels"), Mapping) else {}
+        label = str(
+            labels.get(code)
+            or labels.get("en")
+            or raw.get(code)
+            or raw.get("en")
+            or raw.get("label")
+            or ""
+        ).strip()
+        if not label:
+            translated = fallback_fn(key)
+            label = key.replace("_", " ").title() if translated == f"{i18n_prefix}{key}" else translated
+        return key, label
+    key = str(raw or "").strip()
+    if not key:
+        return None
+    translated = fallback_fn(key)
+    label = key.replace("_", " ").title() if translated == f"{i18n_prefix}{key}" else translated
+    return key, label
+
+
+def _resolve_announcement_parts(ann: Any, lang: str) -> tuple[str, str, str, str]:
+    """Extract ``(id, localized_title, localized_body, link_url)`` from an announcement."""
+    if isinstance(ann, GalleryAnnouncement):
+        return (
+            ann.announcement_id,
+            ann.localized_title(lang),
+            ann.localized_body(lang),
+            ann.link_url,
+        )
+    if isinstance(ann, Mapping):
+        parsed = GalleryAnnouncement.from_dict(ann)
+        return (
+            parsed.announcement_id,
+            parsed.localized_title(lang),
+            parsed.localized_body(lang),
+            parsed.link_url,
+        )
+    return ("", "", "", "")
 
 
 def _work_title(work: Any) -> str:
@@ -1252,6 +1361,30 @@ def _dialog_stylesheet(theme: str = "dark") -> str:
             border-radius: {r['xs']}px;
             padding: 2px 6px;
         }}
+        QLabel#badgeAd {{
+            background: {c['surfaceHover']};
+            color: {c['textMuted']};
+            border: 1px solid {c['border']};
+            border-radius: {r['xs']}px;
+            padding: 1px 6px;
+            font-size: 8pt;
+            font-weight: 600;
+        }}
+        QFrame#announcementBanner {{
+            background: {c['accentSoft']};
+            border: 1px solid {c['border']};
+            border-left: 3px solid {c['accent']};
+            border-radius: {r['sm']}px;
+        }}
+        QLabel#announcementTitle {{
+            color: {c['text']};
+            font-weight: 600;
+            font-size: 9pt;
+        }}
+        QLabel#announcementBody {{
+            color: {c['textMuted']};
+            font-size: 8.5pt;
+        }}
         QFrame#publishCostCard, QFrame#publishBoostCard {{
             background: {c['surface']};
             border: 1px solid {c['border']};
@@ -1456,7 +1589,13 @@ class GalleryAgreementDialog(QDialog):
 class ReportContentDialog(QDialog):
     """Structured content report dialog using canonical English reason keys."""
 
-    def __init__(self, parent: QWidget | None = None, *, theme: str = "dark"):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        theme: str = "dark",
+        report_reasons: Sequence[Any] | None = None,
+    ):
         super().__init__(parent)
         _set_cid(self, "gallery_report_dialog", object_name="galleryReportDialog")
         self.setWindowTitle(t_gallery("gallery_report_dialog_title"))
@@ -1470,8 +1609,21 @@ class ReportContentDialog(QDialog):
         root.addWidget(QLabel(t_gallery("gallery_report_reason_label")))
         self.reason_combo = QComboBox()
         _set_cid(self.reason_combo, "gallery_report_reason_combo")
-        for key in REPORT_REASON_KEYS:
-            self.reason_combo.addItem(translate_report_reason(key), key)
+        lang = current_ui_language()
+        seen_keys: set[str] = set()
+        raw_specs = report_reasons if report_reasons else REPORT_REASON_KEYS
+        for raw in raw_specs:
+            resolved = _resolve_catalog_entry(
+                raw, lang, translate_report_reason, "gallery_report_reason_"
+            )
+            if resolved is None or resolved[0] in seen_keys:
+                continue
+            key, label = resolved
+            seen_keys.add(key)
+            self.reason_combo.addItem(label, key)
+        if self.reason_combo.count() == 0:
+            for key in REPORT_REASON_KEYS:
+                self.reason_combo.addItem(translate_report_reason(key), key)
         root.addWidget(self.reason_combo)
 
         self.detail_edit = QPlainTextEdit()
@@ -1641,11 +1793,7 @@ class HonorCardDialog(QDialog):
         if not author:
             author = t_gallery("gallery_author_label")
         period_raw = str(_get(card, "period", "7d") or "7d")
-        period_label = (
-            translate_period(period_raw)
-            if period_raw in LEADERBOARD_PERIOD_KEYS
-            else period_raw
-        )
+        period_label = translate_period(period_raw) or period_raw
         rank = int(_get(card, "rank", 1) or 1)
         points = int(
             _get(card, "points_awarded", 0)
@@ -2102,6 +2250,9 @@ class BoostWorkDialog(QDialog):
             self._packages[0],
         )
         self._submitting = False
+        cfg = getattr(state_store, "config", None) if state_store is not None else None
+        raw_be = _get(cfg, "boost_enabled", True) if cfg is not None else True
+        self._boost_enabled = bool(raw_be) if isinstance(raw_be, bool) else True
         self._runner = _DialogTaskRunner(self, client)
 
         self.setWindowTitle(t_gallery("gallery_boost_dialog_title"))
@@ -2193,6 +2344,10 @@ class BoostWorkDialog(QDialog):
         root.addLayout(buttons)
 
         self._refresh_ui()
+        if self._state_store is not None:
+            cfg_sig = getattr(self._state_store, "config_changed", None)
+            if cfg_sig is not None and hasattr(cfg_sig, "connect"):
+                cfg_sig.connect(self._on_store_config_changed)
 
     @property
     def selected_package(self) -> BoostPackage:
@@ -2206,7 +2361,30 @@ class BoostWorkDialog(QDialog):
         return self._runner.wait_for_idle(timeout)
 
     def _shutdown_dialog(self) -> None:
+        if self._state_store is not None:
+            safe_disconnect(
+                getattr(self._state_store, "config_changed", None),
+                self._on_store_config_changed,
+            )
         self._runner.shutdown()
+
+    def _on_store_config_changed(self, cfg: Any) -> None:
+        if cfg is None:
+            return
+        raw_be = _get(cfg, "boost_enabled", True)
+        enabled = bool(raw_be) if isinstance(raw_be, bool) else True
+        self.set_boost_enabled(enabled)
+
+    def set_boost_enabled(self, enabled: bool) -> None:
+        self._boost_enabled = bool(enabled)
+        if not self._boost_enabled:
+            if is_qobject_alive(self.status_label):
+                self.status_label.setText(t_gallery("gallery_boost_unavailable"))
+            self._refresh_ui()
+            if self.isVisible():
+                self.reject()
+        else:
+            self._refresh_ui()
 
     def done(self, result: int) -> None:
         self._shutdown_dialog()
@@ -2237,10 +2415,18 @@ class BoostWorkDialog(QDialog):
         )
         insufficient = bal is not None and bal < self._selected_package.points
         self.insufficient_label.setVisible(insufficient)
-        self.confirm_btn.setEnabled((not self._submitting) and (not insufficient))
+        self.confirm_btn.setEnabled(self._boost_enabled and (not self._submitting) and (not insufficient))
 
     def _submit_boost(self) -> None:
         if self._submitting:
+            return
+        if self._state_store is not None:
+            cfg = getattr(self._state_store, "config", None)
+            if cfg is not None and _get(cfg, "boost_enabled", True) is False:
+                self._boost_enabled = False
+        if not self._boost_enabled:
+            self.status_label.setText(t_gallery("gallery_boost_unavailable"))
+            self._refresh_ui()
             return
         pkg = self._selected_package
         if self._client is None or not hasattr(self._client, "boost_work"):
@@ -2327,6 +2513,7 @@ class WorkDetailDialog(QDialog):
         current_user_id: str = "",
         points_balance: int | None = None,
         boost_packages: Sequence[Any] | None = None,
+        boost_enabled: bool | None = None,
         parent: QWidget | None = None,
         theme: str = "dark",
         translation_mode: str | None = None,
@@ -2341,6 +2528,12 @@ class WorkDetailDialog(QDialog):
         self._current_user_id = str(current_user_id or "").strip()
         self._points_balance = points_balance
         self._boost_packages = _normalize_boost_packages(boost_packages)
+        if boost_enabled is not None:
+            self._boost_enabled = bool(boost_enabled)
+        else:
+            cfg = getattr(state_store, "config", None) if state_store is not None else None
+            raw_be = _get(cfg, "boost_enabled", True) if cfg is not None else True
+            self._boost_enabled = bool(raw_be) if isinstance(raw_be, bool) else True
         self._theme = theme
         self._liked = _work_liked(work)
         self._likes_count = int(
@@ -2403,6 +2596,7 @@ class WorkDetailDialog(QDialog):
         self.follow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.follow_btn.clicked.connect(self._toggle_follow)
         is_owner = bool(self._current_user_id and author_id and self._current_user_id == author_id)
+        self._is_owner = is_owner
         self.follow_btn.setVisible(bool(author_id) and not is_owner)
         self._refresh_follow_btn()
         info_row.addWidget(self.follow_btn)
@@ -2454,7 +2648,7 @@ class WorkDetailDialog(QDialog):
         _set_cid(self.boost_btn, "work_detail_boost_btn")
         self.boost_btn.setAutoDefault(False)
         self.boost_btn.setProperty("primary", True)
-        self.boost_btn.setVisible(is_owner)
+        self.boost_btn.setVisible(is_owner and self._boost_enabled)
         self.boost_btn.clicked.connect(self._open_boost_dialog)
         actions.addWidget(self.boost_btn)
 
@@ -2545,7 +2739,14 @@ class WorkDetailDialog(QDialog):
 
         self._runner.submit(_call, key="work_detail_follow", on_error=_on_error)
 
-    def _open_boost_dialog(self) -> BoostWorkDialog:
+    def set_boost_enabled(self, enabled: bool) -> None:
+        self._boost_enabled = bool(enabled)
+        if is_qobject_alive(self.boost_btn):
+            self.boost_btn.setVisible(self._is_owner and self._boost_enabled)
+
+    def _open_boost_dialog(self) -> BoostWorkDialog | None:
+        if not self._boost_enabled:
+            return None
         dlg = BoostWorkDialog(
             self.work,
             client=self._client,
@@ -2623,7 +2824,25 @@ class WorkDetailDialog(QDialog):
         self.download_requested.emit(self.work)
 
     def _on_report(self) -> None:
-        dlg = ReportContentDialog(self, theme=self._theme)
+        report_reasons: Sequence[Any] | None = None
+        if self._state_store is not None:
+            cfg = getattr(self._state_store, "config", None)
+            if cfg is not None:
+                catalog = _get(cfg, "report_reason_catalog", None)
+                if isinstance(catalog, Sequence) and not isinstance(catalog, (str, bytes)) and len(catalog) > 0:
+                    report_reasons = catalog
+                else:
+                    raw_reasons = _get(cfg, "report_reasons", None)
+                    if isinstance(raw_reasons, Sequence) and not isinstance(raw_reasons, (str, bytes)) and len(raw_reasons) > 0:
+                        report_reasons = raw_reasons
+        if report_reasons and self._client is not None:
+            sync_reasons = getattr(self._client, "set_allowed_report_reasons", None)
+            if callable(sync_reasons):
+                try:
+                    sync_reasons(report_reasons)
+                except (TypeError, ValueError):
+                    pass
+        dlg = ReportContentDialog(self, theme=self._theme, report_reasons=report_reasons)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         reason = dlg.selected_reason
@@ -2865,9 +3084,11 @@ class GalleryHubDialog(QDialog):
         self._active_period: str = "7d"
         self._square_works: list[Any] = []
         self._square_next_cursor: str | None = None
+        self._square_feed_generation: int = 0
         self._leaderboard_works: list[Any] = []
         self._my_works: list[Any] = []
         self._my_work_checkboxes: dict[str, QCheckBox] = {}
+        self._my_work_boost_buttons: dict[str, QPushButton] = {}
         self._publish_queue: list[PublishQueueItem] = []
         self._publishing = False
         self._cached_profile: Any = {}
@@ -3087,9 +3308,38 @@ class GalleryHubDialog(QDialog):
 
     def _on_store_config_changed(self, cfg: Any) -> None:
         if cfg is not None:
+            tag_reset = self._rebuild_tag_chips()
+            self._rebuild_announcements()
             self._rebuild_publish_boost_tiers()
+            self._sync_boost_visibility()
             self._refresh_points_summary()
             self.lb_reward_banner.setText(self._leaderboard_reward_text(self._active_period))
+            if tag_reset:
+                self.refresh_square()
+
+    def _is_boost_enabled(self) -> bool:
+        cfg = self._get_config()
+        raw = _get(cfg, "boost_enabled", True)
+        return bool(raw) if isinstance(raw, bool) else True
+
+    def _sync_boost_visibility(self) -> None:
+        enabled = self._is_boost_enabled()
+        if hasattr(self, "publish_boost_card") and is_qobject_alive(self.publish_boost_card):
+            self.publish_boost_card.setVisible(enabled)
+        if not enabled and hasattr(self, "boost_enable_check") and is_qobject_alive(self.boost_enable_check):
+            with block_signals(self.boost_enable_check):
+                self.boost_enable_check.setChecked(False)
+            if hasattr(self, "_publish_boost_tiers_host") and is_qobject_alive(self._publish_boost_tiers_host):
+                self._publish_boost_tiers_host.setVisible(False)
+        for btn in list(self._my_work_boost_buttons.values()):
+            if is_qobject_alive(btn):
+                btn.setVisible(enabled)
+        for detail in self.findChildren(WorkDetailDialog):
+            if is_qobject_alive(detail):
+                detail.set_boost_enabled(enabled)
+        for boost_dlg in self.findChildren(BoostWorkDialog):
+            if is_qobject_alive(boost_dlg):
+                boost_dlg.set_boost_enabled(enabled)
 
     def _get_boost_packages(self) -> list[BoostPackage]:
         cfg = self._get_config()
@@ -3197,36 +3447,22 @@ class GalleryHubDialog(QDialog):
         chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         chip_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         chip_host = QWidget()
-        chip_row = QHBoxLayout(chip_host)
-        chip_row.setContentsMargins(0, 2, 0, 2)
-        chip_row.setSpacing(SPACE["sm"])
-
+        self._chip_row = QHBoxLayout(chip_host)
+        self._chip_row.setContentsMargins(0, 2, 0, 2)
+        self._chip_row.setSpacing(SPACE["sm"])
         self.tag_chips: dict[str | None, QPushButton] = {}
-        all_btn = QPushButton(t_gallery("gallery_filter_all"))
-        all_btn.setCheckable(True)
-        all_btn.setChecked(True)
-        all_btn.setAutoDefault(False)
-        all_btn.setProperty("chip", True)
-        all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        _set_cid(all_btn, "gallery_tag_chip_all")
-        all_btn.clicked.connect(lambda: self.select_tag_filter(None))
-        chip_row.addWidget(all_btn)
-        self.tag_chips[None] = all_btn
-
-        for tag_key in AI_TAG_KEYS:
-            btn = QPushButton(translate_tag(tag_key))
-            btn.setCheckable(True)
-            btn.setAutoDefault(False)
-            btn.setProperty("chip", True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            _set_cid(btn, f"gallery_tag_chip_{tag_key}")
-            btn.clicked.connect(lambda _=False, tk=tag_key: self.select_tag_filter(tk))
-            chip_row.addWidget(btn)
-            self.tag_chips[tag_key] = btn
-
-        chip_row.addStretch()
+        self._rebuild_tag_chips()
         chip_scroll.setWidget(chip_host)
         layout.addWidget(chip_scroll)
+
+        self.announcements_container = QWidget()
+        _set_cid(self.announcements_container, "gallery_square_announcements")
+        self._announcements_layout = QVBoxLayout(self.announcements_container)
+        self._announcements_layout.setContentsMargins(0, 0, 0, 0)
+        self._announcements_layout.setSpacing(SPACE["xs"])
+        self.announcements_container.setVisible(False)
+        layout.addWidget(self.announcements_container)
+        self._rebuild_announcements()
 
         self.square_scroll = QScrollArea()
         self.square_scroll.setWidgetResizable(True)
@@ -3252,6 +3488,129 @@ class GalleryHubDialog(QDialog):
 
         return tab
 
+    def _rebuild_tag_chips(self) -> bool:
+        if not hasattr(self, "_chip_row"):
+            return False
+        prev_tag = self._active_tag
+        _clear_layout(self._chip_row)
+        self.tag_chips.clear()
+
+        cfg = self._get_config()
+        lang = current_ui_language()
+        catalog_map: dict[str, str] = {}
+        raw_catalog = _get(cfg, "interest_catalog", None)
+        if isinstance(raw_catalog, Sequence) and not isinstance(raw_catalog, (str, bytes)):
+            for raw in raw_catalog:
+                resolved = _resolve_catalog_entry(raw, lang, translate_tag, "gallery_tag_")
+                if resolved is not None and resolved[0] not in catalog_map:
+                    catalog_map[resolved[0]] = resolved[1]
+
+        raw_tags = _get(cfg, "ai_tag_keys", None)
+        tag_specs: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        if isinstance(raw_tags, Sequence) and not isinstance(raw_tags, (str, bytes)) and len(raw_tags) > 0:
+            for raw in raw_tags:
+                key = str(raw or "").strip()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                if key in catalog_map:
+                    tag_specs.append((key, catalog_map[key]))
+                else:
+                    resolved = _resolve_catalog_entry(key, lang, translate_tag, "gallery_tag_")
+                    if resolved is not None:
+                        tag_specs.append(resolved)
+        elif catalog_map:
+            tag_specs = list(catalog_map.items())
+            seen.update(catalog_map.keys())
+        else:
+            for key in AI_TAG_KEYS:
+                tag_specs.append((key, translate_tag(key)))
+                seen.add(key)
+
+        if self._active_tag is not None and self._active_tag not in seen:
+            self._active_tag = None
+
+        all_btn = QPushButton(t_gallery("gallery_filter_all"))
+        all_btn.setCheckable(True)
+        all_btn.setChecked(self._active_tag is None)
+        all_btn.setAutoDefault(False)
+        all_btn.setProperty("chip", True)
+        all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        _set_cid(all_btn, "gallery_tag_chip_all")
+        all_btn.clicked.connect(lambda: self.select_tag_filter(None))
+        self._chip_row.addWidget(all_btn)
+        self.tag_chips[None] = all_btn
+
+        for tag_key, label in tag_specs:
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setChecked(self._active_tag == tag_key)
+            btn.setAutoDefault(False)
+            btn.setProperty("chip", True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            _set_cid(btn, f"gallery_tag_chip_{tag_key}")
+            btn.clicked.connect(lambda _=False, tk=tag_key: self.select_tag_filter(tk))
+            self._chip_row.addWidget(btn)
+            self.tag_chips[tag_key] = btn
+
+        self._chip_row.addStretch()
+        return prev_tag is not None and self._active_tag is None
+
+    def _rebuild_announcements(self) -> None:
+        if not hasattr(self, "_announcements_layout"):
+            return
+        _clear_layout(self._announcements_layout)
+        cfg = self._get_config()
+        raw_anns = _get(cfg, "announcements", None)
+        if not isinstance(raw_anns, Sequence) or isinstance(raw_anns, (str, bytes)):
+            self.announcements_container.setVisible(False)
+            return
+
+        lang = current_ui_language()
+        shown = 0
+        for idx, ann in enumerate(raw_anns):
+            ann_id, title_txt, body_txt, link_url = _resolve_announcement_parts(ann, lang)
+            if not title_txt and not body_txt:
+                continue
+            banner = QFrame()
+            cid_suffix = ann_id or str(idx)
+            _set_cid(banner, f"gallery_announcement_{cid_suffix}", object_name="announcementBanner")
+            b_row = QHBoxLayout(banner)
+            b_row.setContentsMargins(SPACE["sm"], SPACE["xs"] + 2, SPACE["sm"], SPACE["xs"] + 2)
+            b_row.setSpacing(SPACE["sm"])
+
+            text_col = QVBoxLayout()
+            text_col.setContentsMargins(0, 0, 0, 0)
+            text_col.setSpacing(2)
+            if title_txt:
+                t_lbl = QLabel(title_txt)
+                t_lbl.setObjectName("announcementTitle")
+                t_lbl.setWordWrap(True)
+                text_col.addWidget(t_lbl)
+            if body_txt:
+                b_lbl = QLabel(body_txt)
+                b_lbl.setObjectName("announcementBody")
+                b_lbl.setWordWrap(True)
+                text_col.addWidget(b_lbl)
+            b_row.addLayout(text_col, 1)
+
+            if _is_safe_https_url(link_url):
+                open_btn = QPushButton(t_gallery("gallery_btn_open"))
+                _set_cid(open_btn, f"gallery_announcement_link_{cid_suffix}")
+                open_btn.setFlat(True)
+                open_btn.setAutoDefault(False)
+                open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                open_btn.clicked.connect(
+                    lambda _=False, target=link_url.strip(): QDesktopServices.openUrl(QUrl(target))
+                )
+                b_row.addWidget(open_btn)
+
+            self._announcements_layout.addWidget(banner)
+            shown += 1
+
+        self.announcements_container.setVisible(shown > 0)
+
     def _schedule_search_query(self, _text: str) -> None:
         self._search_debounce_timer.start()
 
@@ -3271,6 +3630,8 @@ class GalleryHubDialog(QDialog):
         if not q:
             return True
         title = _work_title(work).casefold()
+        if _is_ad_work(work):
+            return q in title
         _, author_name, _ = _work_author(work)
         tags_text = " ".join(
             f"{tk} {translate_tag(tk)}" for tk in _work_tags(work)
@@ -3302,24 +3663,42 @@ class GalleryHubDialog(QDialog):
         return fn(**base_kwargs)
 
     def refresh_square(self) -> None:
+        self._square_feed_generation += 1
+        gen = self._square_feed_generation
         if self._client is None or not hasattr(self._client, "get_feed"):
             self.set_square_works(self._square_works)
             return
+        self._square_next_cursor = None
+        if is_qobject_alive(self.load_more_btn):
+            self.load_more_btn.setEnabled(False)
+            self.load_more_btn.setVisible(False)
 
         def _fetch() -> Any:
             return self._call_get_feed()
 
         def _apply(resp: Any) -> None:
+            if gen != self._square_feed_generation:
+                return
             items = _get(resp, "items", resp) if isinstance(resp, Mapping) else resp
             next_cur = _get(resp, "next_cursor", None) if isinstance(resp, Mapping) else None
             self._square_next_cursor = str(next_cur) if next_cur else None
+            if is_qobject_alive(self.load_more_btn):
+                self.load_more_btn.setEnabled(True)
             self.set_square_works(list(items or ()))
+
+        def _on_err(_exc: Exception) -> None:
+            if gen != self._square_feed_generation:
+                return
+            self._square_next_cursor = None
+            if is_qobject_alive(self.load_more_btn):
+                self.load_more_btn.setEnabled(True)
+            self.set_square_works([])
 
         self._runner.submit(
             _fetch,
             key="square_feed",
             on_success=_apply,
-            on_error=lambda _exc: self.set_square_works([]),
+            on_error=_on_err,
         )
 
     def load_more_square(self) -> None:
@@ -3327,12 +3706,15 @@ class GalleryHubDialog(QDialog):
         cursor = self._square_next_cursor
         if not cursor or self._client is None or not hasattr(self._client, "get_feed"):
             return
+        gen = self._square_feed_generation
         self.load_more_btn.setEnabled(False)
 
         def _fetch() -> Any:
             return self._call_get_feed(cursor=cursor)
 
         def _apply(resp: Any) -> None:
+            if gen != self._square_feed_generation:
+                return
             items = _get(resp, "items", resp) if isinstance(resp, Mapping) else resp
             next_cur = _get(resp, "next_cursor", None) if isinstance(resp, Mapping) else None
             self._square_next_cursor = str(next_cur) if next_cur else None
@@ -3358,11 +3740,15 @@ class GalleryHubDialog(QDialog):
                 self._square_grid.addWidget(card, idx // columns, idx % columns, Qt.AlignmentFlag.AlignTop)
             self.load_more_btn.setVisible(bool(self._square_next_cursor))
 
+        def _on_finally() -> None:
+            if gen == self._square_feed_generation and is_qobject_alive(self.load_more_btn):
+                self.load_more_btn.setEnabled(True)
+
         self._runner.submit(
             _fetch,
             key="square_feed_more",
             on_success=_apply,
-            on_finally=lambda: self.load_more_btn.setEnabled(True),
+            on_finally=_on_finally,
         )
 
     def set_square_works(self, works: Sequence[Any]) -> None:
@@ -3386,8 +3772,16 @@ class GalleryHubDialog(QDialog):
             card = self._build_work_card(work)
             self._square_grid.addWidget(card, idx // columns, idx % columns, Qt.AlignmentFlag.AlignTop)
 
+    def _open_ad_target(self, work: Any) -> bool:
+        """Open a Square ad card's validated https:// target_url in the system browser."""
+        target_url = str(_get(work, "target_url", "") or "").strip()
+        if not _is_safe_https_url(target_url):
+            return False
+        return bool(QDesktopServices.openUrl(QUrl(target_url)))
+
     def _build_work_card(self, work: Any) -> QFrame:
         wid = _work_id(work)
+        is_ad = _is_ad_work(work)
         card = QFrame()
         _set_cid(card, f"gallery_work_card_{wid}", object_name="discoveryCard")
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -3402,11 +3796,14 @@ class GalleryHubDialog(QDialog):
             _work_title(work),
             theme=self._theme,
             aspect_ratio=ratio,
-            source_badge=_get(work, "source_badge", None),
-            openfocus_badge=bool(_get(work, "openfocus_badge", False)),
+            source_badge="ad" if is_ad else _get(work, "source_badge", None),
+            openfocus_badge=False if is_ad else bool(_get(work, "openfocus_badge", False)),
         )
         _set_cid(thumb_btn, f"gallery_work_thumb_{wid}")
-        thumb_btn.clicked.connect(lambda _=False, w=work: self.open_work_detail(w))
+        if is_ad:
+            thumb_btn.clicked.connect(lambda _=False, w=work: self._open_ad_target(w))
+        else:
+            thumb_btn.clicked.connect(lambda _=False, w=work: self.open_work_detail(w))
         lay.addWidget(thumb_btn)
 
         def _apply_cover(pix: QPixmap, btn: _RoundedCoverButton = thumb_btn) -> None:
@@ -3424,12 +3821,25 @@ class GalleryHubDialog(QDialog):
         title_lbl.setWordWrap(True)
         title_lbl.setMaximumHeight(42)
         title_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
-        title_lbl.mousePressEvent = lambda _ev, w=work: self.open_work_detail(w)
+        if is_ad:
+            title_lbl.mousePressEvent = lambda _ev, w=work: self._open_ad_target(w)
+        else:
+            title_lbl.mousePressEvent = lambda _ev, w=work: self.open_work_detail(w)
         body.addWidget(title_lbl)
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(6)
+
+        if is_ad:
+            ad_badge = QLabel(t_gallery("gallery_ad_badge"))
+            _set_cid(ad_badge, f"gallery_work_ad_badge_{wid}", object_name="badgeAd")
+            ad_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            footer.addWidget(ad_badge)
+            footer.addStretch(1)
+            body.addLayout(footer)
+            lay.addLayout(body)
+            return card
 
         author_id, author_name, _badges = _work_author(work)
         avatar = _AuthorAvatarDot(author_name, theme=self._theme)
@@ -3508,7 +3918,10 @@ class GalleryHubDialog(QDialog):
             if dialog.isVisible():
                 dialog.set_danmaku_translation_mode(mode)
 
-    def open_work_detail(self, work: Any) -> WorkDetailDialog:
+    def open_work_detail(self, work: Any) -> WorkDetailDialog | None:
+        if _is_ad_work(work):
+            self._open_ad_target(work)
+            return None
         dlg = WorkDetailDialog(
             work,
             client=self._client,
@@ -3517,6 +3930,7 @@ class GalleryHubDialog(QDialog):
             current_user_id=self._current_user_id(),
             points_balance=self._current_points_balance(),
             boost_packages=self._get_boost_packages(),
+            boost_enabled=self._is_boost_enabled(),
             parent=self,
             theme=self._theme,
             translation_mode=self._danmaku_translation_mode,
@@ -3530,6 +3944,12 @@ class GalleryHubDialog(QDialog):
 
     def open_work_by_id(self, work_id: str) -> WorkDetailDialog | None:
         """Open work detail by ID (fetches off-thread if not yet loaded locally)."""
+        if str(work_id or "").startswith("ad_"):
+            for work in self._square_works:
+                if _work_id(work) == work_id:
+                    self._open_ad_target(work)
+                    break
+            return None
         for collection in (self._square_works, self._leaderboard_works, self._my_works):
             for work in collection:
                 if _work_id(work) == work_id:
@@ -3610,17 +4030,63 @@ class GalleryHubDialog(QDialog):
         return tab
 
     def _leaderboard_reward_text(self, period: str) -> str:
+        hint = t_gallery("gallery_leaderboard_rewards_hint")
         cfg = self._get_config()
         rewards = _get(cfg, "leaderboard_rewards", None)
-        if isinstance(rewards, Mapping) and period in rewards:
-            tier = rewards[period]
-            pts = tier.get("first", tier.get("champion", 0)) if isinstance(tier, Mapping) else tier
-            if pts:
-                return (
-                    f"{t_gallery('gallery_leaderboard_rewards_hint')} "
-                    f"({t_gallery('gallery_leaderboard_champion_reward', points=pts)})"
+        if not isinstance(rewards, Mapping):
+            return hint
+
+        tier: Any = None
+        for key in _PERIOD_REWARD_KEYS.get(period, (period,)):
+            if key in rewards:
+                tier = rewards[key]
+                break
+        if tier is None:
+            return hint
+
+        detail = ""
+        if isinstance(tier, Sequence) and not isinstance(tier, (str, bytes)):
+            nums = [
+                int(x)
+                for x in tier
+                if isinstance(x, (int, float)) and not isinstance(x, bool)
+            ]
+            if len(nums) >= 3 and any(n > 0 for n in nums[:3]):
+                detail = t_gallery(
+                    "gallery_leaderboard_podium_rewards",
+                    first=nums[0],
+                    second=nums[1],
+                    third=nums[2],
                 )
-        return t_gallery("gallery_leaderboard_rewards_hint")
+            elif len(nums) >= 1 and nums[0] > 0:
+                detail = t_gallery("gallery_leaderboard_champion_reward", points=nums[0])
+        elif isinstance(tier, Mapping):
+            first = tier.get("first", tier.get("champion", 0))
+            second = tier.get("second")
+            third = tier.get("third")
+            if (
+                isinstance(first, (int, float))
+                and not isinstance(first, bool)
+                and isinstance(second, (int, float))
+                and not isinstance(second, bool)
+                and isinstance(third, (int, float))
+                and not isinstance(third, bool)
+                and (first > 0 or second > 0 or third > 0)
+            ):
+                detail = t_gallery(
+                    "gallery_leaderboard_podium_rewards",
+                    first=int(first),
+                    second=int(second),
+                    third=int(third),
+                )
+            elif isinstance(first, (int, float)) and not isinstance(first, bool) and first > 0:
+                detail = t_gallery("gallery_leaderboard_champion_reward", points=int(first))
+        elif isinstance(tier, (int, float)) and not isinstance(tier, bool) and tier > 0:
+            detail = t_gallery("gallery_leaderboard_champion_reward", points=int(tier))
+
+        if detail:
+            return f"{hint} ({detail})"
+        return hint
 
     def select_leaderboard_period(self, period: str) -> None:
         if period not in LEADERBOARD_PERIOD_KEYS:
@@ -3873,7 +4339,8 @@ class GalleryHubDialog(QDialog):
         right_col.addWidget(cost_card)
 
         boost_card = QFrame()
-        boost_card.setObjectName("publishBoostCard")
+        _set_cid(boost_card, "gallery_publish_boost_card", object_name="publishBoostCard")
+        self.publish_boost_card = boost_card
         boost_lay = QVBoxLayout(boost_card)
         boost_lay.setContentsMargins(SPACE["sm"], SPACE["sm"], SPACE["sm"], SPACE["sm"])
         boost_lay.setSpacing(SPACE["xs"])
@@ -3898,6 +4365,7 @@ class GalleryHubDialog(QDialog):
         boost_lay.addWidget(self._publish_boost_tiers_host)
         right_col.addWidget(boost_card)
         self._rebuild_publish_boost_tiers()
+        self._sync_boost_visibility()
 
         self.publish_feedback_label = QLabel("")
         _set_cid(self.publish_feedback_label, "gallery_publish_feedback")
@@ -4011,6 +4479,8 @@ class GalleryHubDialog(QDialog):
         self._refresh_points_summary()
 
     def active_publish_boost_package(self) -> BoostPackage | None:
+        if not self._is_boost_enabled():
+            return None
         if hasattr(self, "boost_enable_check") and self.boost_enable_check.isChecked():
             return self._selected_publish_boost
         return None
@@ -4292,8 +4762,13 @@ class GalleryHubDialog(QDialog):
             self.boost_enable_check.setText(t_gallery("gallery_publish_boost_enable"))
         if hasattr(self, "boost_hint_label"):
             self.boost_hint_label.setText(t_gallery("gallery_publish_boost_hint"))
+        self._rebuild_tag_chips()
+        self._rebuild_announcements()
         self._rebuild_publish_boost_tiers()
+        self._sync_boost_visibility()
         self._refresh_points_summary()
+        if hasattr(self, "lb_reward_banner"):
+            self.lb_reward_banner.setText(self._leaderboard_reward_text(self._active_period))
 
     def _refresh_points_summary(self) -> None:
         balance = self._current_points_balance()
@@ -4794,6 +5269,7 @@ class GalleryHubDialog(QDialog):
     def set_my_works(self, works: Sequence[Any]) -> None:
         self._my_works = list(works)
         self._my_work_checkboxes.clear()
+        self._my_work_boost_buttons.clear()
         _clear_layout(self._my_showcase_layout)
 
         if not self._my_works:
@@ -4865,7 +5341,9 @@ class GalleryHubDialog(QDialog):
             boost_btn.setProperty("primary", True)
             boost_btn.setAutoDefault(False)
             boost_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            boost_btn.setVisible(self._is_boost_enabled())
             boost_btn.clicked.connect(lambda _=False, w=work: self.open_boost_dialog(w))
+            self._my_work_boost_buttons[wid] = boost_btn
             row.addWidget(boost_btn)
 
             del_btn = QPushButton(t_gallery("gallery_my_works_delete"))
@@ -4879,8 +5357,10 @@ class GalleryHubDialog(QDialog):
 
         self._my_showcase_layout.addStretch()
 
-    def open_boost_dialog(self, work: Any) -> BoostWorkDialog:
+    def open_boost_dialog(self, work: Any) -> BoostWorkDialog | None:
         """Open the optional Fusion-Showcase Exposure Boost dialog for a published work."""
+        if not self._is_boost_enabled():
+            return None
         dlg = BoostWorkDialog(
             work,
             client=self._client,

@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.gallery_state import CatalogEntry, _as_timestamp_str
 from dialogs.gallery_hub import (
     AuthorShowcaseDialog,
     _BoundedMediaLoader,
@@ -66,6 +67,7 @@ from locales.gallery_i18n import (
 )
 from utils.design_tokens import RADIUS, SPACE, palette
 from utils.frame_pixels import block_signals, is_qobject_alive, safe_disconnect
+from utils.gallery_client import _accepted_kwargs
 
 DEFAULT_NICKNAME_MAX_CHARS = 32
 
@@ -110,13 +112,31 @@ def _extract_badge_key(entry: Any) -> str:
 
 
 def _parse_interest_spec(raw: Any, lang: str) -> tuple[str, str] | None:
-    """Resolve ``(key, localized_label)`` from a server string key or descriptor mapping."""
+    """Resolve ``(key, localized_label)`` from a CatalogEntry, descriptor mapping, or string key."""
+    if isinstance(raw, CatalogEntry):
+        key = raw.key.strip()
+        if not key:
+            return None
+        label = raw.labels.get(lang) or raw.labels.get("en") or ""
+        if not label:
+            translated = translate_tag(key)
+            label = key.replace("_", " ").title() if translated == f"gallery_tag_{key}" else translated
+        return key, label
     if isinstance(raw, Mapping):
+        if raw.get("enabled") is False:
+            return None
         key = str(raw.get("key") or raw.get("id") or "").strip()
         if not key:
             return None
         labels = raw.get("labels") if isinstance(raw.get("labels"), Mapping) else {}
-        label = str(labels.get(lang) or labels.get("en") or raw.get("label") or "").strip()
+        label = str(
+            labels.get(lang)
+            or labels.get("en")
+            or raw.get(lang)
+            or raw.get("en")
+            or raw.get("label")
+            or ""
+        ).strip()
         if not label:
             translated = translate_tag(key)
             label = key.replace("_", " ").title() if translated == f"gallery_tag_{key}" else translated
@@ -295,6 +315,8 @@ class AccountCenterDialog(QDialog):
         self._selected_interest_keys: set[str] = set()
         self._interests_dirty: bool = False
         self._interest_specs: tuple[Any, ...] = tuple(INTEREST_KEYS)
+        self._badge_catalog: dict[str, CatalogEntry] = {}
+        self._badge_keys: list[str] = []
         self._activity_loaded_tabs: set[int] = set()
         self._last_saved_privacy: dict[str, bool] = {
             "show_gallery": True,
@@ -306,6 +328,7 @@ class AccountCenterDialog(QDialog):
         self._following: list[Any] = []
         self._followers: list[Any] = []
         self._notifications: list[dict[str, Any]] = []
+        self._unread_count_override: int | None = None
 
         self.setWindowTitle(t_gallery("account_center_title"))
         self.resize(900, 620)
@@ -413,6 +436,8 @@ class AccountCenterDialog(QDialog):
         self.apply_profile(profile)
         if profile is None:
             self._manual_refresh_pending = False
+            self._unread_count_override = 0
+            self._refresh_unread_header()
             return
         if self._manual_refresh_pending:
             self._manual_refresh_pending = False
@@ -429,12 +454,41 @@ class AccountCenterDialog(QDialog):
         )
         self._nickname_max_chars = max_chars
         self.nickname_input.setMaxLength(max_chars)
-        interest_keys = _get(cfg, "interest_keys", None)
-        if isinstance(interest_keys, Sequence) and not isinstance(interest_keys, (str, bytes)) and len(interest_keys) > 0:
-            self._rebuild_interest_chips(interest_keys)
+        interest_catalog = _get(cfg, "interest_catalog", None)
+        if (
+            isinstance(interest_catalog, Sequence)
+            and not isinstance(interest_catalog, (str, bytes))
+            and len(interest_catalog) > 0
+        ):
+            self._rebuild_interest_chips(interest_catalog)
+        else:
+            interest_keys = _get(cfg, "interest_keys", None)
+            if (
+                isinstance(interest_keys, Sequence)
+                and not isinstance(interest_keys, (str, bytes))
+                and len(interest_keys) > 0
+            ):
+                self._rebuild_interest_chips(interest_keys)
 
-    def _on_store_notifications_changed(self, notifications: Sequence[Any], _unread: int = 0) -> None:
-        self.set_notifications(notifications)
+        badge_catalog = _get(cfg, "badge_catalog", None)
+        if isinstance(badge_catalog, Sequence) and not isinstance(badge_catalog, (str, bytes)):
+            parsed_badges: dict[str, CatalogEntry] = {}
+            for raw in badge_catalog:
+                entry = CatalogEntry.from_dict(raw)
+                if entry.key:
+                    parsed_badges[entry.key] = entry
+            self._badge_catalog = parsed_badges
+            self._render_badges()
+
+    def _on_store_notifications_changed(
+        self, notifications: Sequence[Any], unread: int | None = None
+    ) -> None:
+        unread_opt = (
+            max(0, int(unread))
+            if isinstance(unread, int) and not isinstance(unread, bool)
+            else None
+        )
+        self.set_notifications(notifications, unread_count=unread_opt)
 
     def _on_store_sync_error(self, operation: str, error_code: str) -> None:
         if operation in ("profile", "account", "me") and self._manual_refresh_pending:
@@ -528,15 +582,21 @@ class AccountCenterDialog(QDialog):
 
             if not store_handles_notifs and hasattr(self._client, "get_notifications"):
 
-                def _fetch_notifs() -> list[Any]:
+                def _fetch_notifs() -> tuple[list[Any], int | None]:
                     resp = self._client.get_notifications()
                     items = _get(resp, "items", resp) if isinstance(resp, Mapping) else resp
-                    return list(items or ())
+                    raw_unread = _get(resp, "unread_count", None) if isinstance(resp, Mapping) else None
+                    unread_opt = (
+                        max(0, int(raw_unread))
+                        if isinstance(raw_unread, int) and not isinstance(raw_unread, bool)
+                        else None
+                    )
+                    return list(items or ()), unread_opt
 
                 self._runner.submit(
                     _fetch_notifs,
                     key="account_notifications",
-                    on_success=self.set_notifications,
+                    on_success=lambda res: self.set_notifications(res[0], unread_count=res[1]),
                 )
 
             if self._pages_stack.currentWidget() is self._activity_tab:
@@ -556,9 +616,18 @@ class AccountCenterDialog(QDialog):
         )
         if profile is not None:
             self.apply_profile(profile)
+        store_unread = getattr(self._state_store, "unread_notifications_count", None)
+        unread_opt = (
+            max(0, int(store_unread))
+            if isinstance(store_unread, int) and not isinstance(store_unread, bool)
+            else None
+        )
         notifs = getattr(self._state_store, "notifications", None)
         if notifs:
-            self.set_notifications(notifs)
+            self.set_notifications(notifs, unread_count=unread_opt)
+        elif unread_opt is not None:
+            self._unread_count_override = unread_opt
+            self._render_notifications()
 
     def _on_main_tab_changed(self, index: int) -> None:
         activity_tab = getattr(self, "_activity_tab", None)
@@ -1023,24 +1092,14 @@ class AccountCenterDialog(QDialog):
         if not self.nickname_input.hasFocus() and not self.nickname_input.isModified():
             self.nickname_input.setText(nickname)
 
+        badge_keys: list[str] = []
         if badges:
-            badge_keys: list[str] = []
             for entry in badges:
                 key = _extract_badge_key(entry)
                 if key and key not in badge_keys:
                     badge_keys.append(key)
-            if badge_keys:
-                badge_txt = " · ".join(translate_badge(k) for k in badge_keys)
-                self.badges_label.setText(
-                    f"{t_gallery('account_center_badges_label')}: {badge_txt}"
-                )
-                self.badges_label.setVisible(True)
-            else:
-                self.badges_label.setText("")
-                self.badges_label.setVisible(False)
-        else:
-            self.badges_label.setText("")
-            self.badges_label.setVisible(False)
+        self._badge_keys = badge_keys
+        self._render_badges()
 
         if not self._interests_dirty:
             self._selected_interest_keys = set(interests)
@@ -1058,6 +1117,45 @@ class AccountCenterDialog(QDialog):
         }
         self._last_saved_privacy = dict(saved_privacy)
         self._set_privacy_checkboxes(saved_privacy)
+
+        raw_unread = _get(profile, "unread_notifications_count", None)
+        if isinstance(raw_unread, int) and not isinstance(raw_unread, bool):
+            self._unread_count_override = max(0, raw_unread)
+            self._refresh_unread_header()
+
+    def _resolve_badge_label(self, key: str, lang: str) -> str:
+        entry = self._badge_catalog.get(key)
+        if entry is not None:
+            label = entry.labels.get(lang) or entry.labels.get("en") or ""
+            if label:
+                return label
+        translated = translate_badge(key)
+        if translated != f"gallery_badge_{key}":
+            return translated
+        return key.replace("_", " ").title()
+
+    def _render_badges(self) -> None:
+        if not hasattr(self, "badges_label") or not is_qobject_alive(self.badges_label):
+            return
+        if not self._badge_keys:
+            self.badges_label.setText("")
+            self.badges_label.setToolTip("")
+            self.badges_label.setVisible(False)
+            return
+        lang = current_ui_language()
+        labels = [self._resolve_badge_label(k, lang) for k in self._badge_keys]
+        self.badges_label.setText(
+            f"{t_gallery('account_center_badges_label')}: {' · '.join(labels)}"
+        )
+        tips: list[str] = []
+        for k, lbl in zip(self._badge_keys, labels):
+            entry = self._badge_catalog.get(k)
+            if entry is not None:
+                desc = entry.localized_description(lang)
+                if desc:
+                    tips.append(f"{lbl}: {desc}")
+        self.badges_label.setToolTip("\n".join(tips))
+        self.badges_label.setVisible(True)
 
     def _on_interest_chip_toggled(self, key: str, checked: bool) -> None:
         self._interests_dirty = True
@@ -1455,7 +1553,16 @@ class AccountCenterDialog(QDialog):
         self.set_notifications([])
         return tab
 
-    def set_notifications(self, notifications: Sequence[Any]) -> None:
+    def set_notifications(
+        self,
+        notifications: Sequence[Any],
+        *,
+        unread_count: int | None = None,
+    ) -> None:
+        if unread_count is not None and not isinstance(unread_count, bool):
+            self._unread_count_override = max(0, int(unread_count))
+        elif self._state_store is None:
+            self._unread_count_override = None
         normalized: list[dict[str, Any]] = []
         for notif in notifications:
             if isinstance(notif, Mapping):
@@ -1504,13 +1611,27 @@ class AccountCenterDialog(QDialog):
         self._notifications = normalized
         self._render_notifications()
 
+    def _effective_unread_count(self) -> int:
+        if self._unread_count_override is not None:
+            return max(0, int(self._unread_count_override))
+        if self._state_store is not None:
+            store_unread = getattr(self._state_store, "unread_notifications_count", None)
+            if isinstance(store_unread, int) and not isinstance(store_unread, bool):
+                return max(0, store_unread)
+        return sum(1 for n in self._notifications if not n.get("is_read", False))
+
+    def _refresh_unread_header(self) -> None:
+        unread = self._effective_unread_count()
+        if hasattr(self, "unread_badge_label") and is_qobject_alive(self.unread_badge_label):
+            self.unread_badge_label.setText(
+                t_gallery("account_center_unread_badge", count=unread)
+            )
+        if hasattr(self, "mark_all_read_btn") and is_qobject_alive(self.mark_all_read_btn):
+            self.mark_all_read_btn.setEnabled(unread > 0)
+
     def _render_notifications(self) -> None:
         self._clear_layout(self._messages_layout)
-        unread = sum(1 for n in self._notifications if not n.get("is_read", False))
-        self.unread_badge_label.setText(
-            t_gallery("account_center_unread_badge", count=unread)
-        )
-        self.mark_all_read_btn.setEnabled(unread > 0)
+        self._refresh_unread_header()
 
         if not self._notifications:
             empty = QLabel(t_gallery("account_center_messages_empty"))
@@ -1558,7 +1679,7 @@ class AccountCenterDialog(QDialog):
             msg_lbl.setWordWrap(True)
             text_col.addWidget(msg_lbl)
 
-            ts = str(notif.get("created_at") or "")
+            ts = _as_timestamp_str(notif.get("created_at"))
             if ts:
                 ts_lbl = QLabel(ts)
                 ts_lbl.setObjectName("mutedLabel")
@@ -1589,14 +1710,26 @@ class AccountCenterDialog(QDialog):
         self._messages_layout.addStretch()
 
     def _sync_notification_read_to_store(
-        self, *, ids: Sequence[str] | None = None, all: bool = False
+        self,
+        *,
+        ids: Sequence[str] | None = None,
+        all: bool = False,
+        unread_count: int | None = None,
+        marked_count: int | None = None,
     ) -> None:
         if self._state_store is None:
             return
         mark_local = getattr(self._state_store, "mark_notifications_read_local", None)
         if callable(mark_local):
+            extra = _accepted_kwargs(
+                mark_local,
+                {"unread_count": unread_count, "marked_count": marked_count},
+            )
             try:
-                mark_local(ids=ids, all=all)
+                updated_unread = mark_local(ids=ids, all=all, **extra)
+                if isinstance(updated_unread, int) and not isinstance(updated_unread, bool):
+                    self._unread_count_override = max(0, updated_unread)
+                    self._render_notifications()
             except Exception:
                 pass
             return
@@ -1609,28 +1742,57 @@ class AccountCenterDialog(QDialog):
 
     def _on_notification_clicked(self, notif_id: str, work_id: str) -> None:
         prev_states: dict[str, bool] = {}
+        prev_override = self._unread_count_override
+        newly_marked = 0
         for n in self._notifications:
             nid = str(n.get("id") or "")
             if nid == notif_id:
-                prev_states[nid] = bool(n.get("is_read", False))
+                was_read = bool(n.get("is_read", False))
+                prev_states[nid] = was_read
+                if not was_read:
+                    newly_marked += 1
                 n["is_read"] = True
+        if self._unread_count_override is not None and newly_marked > 0:
+            self._unread_count_override = max(0, self._unread_count_override - newly_marked)
         self._render_notifications()
         if self._client is not None and hasattr(self._client, "mark_notifications_read"):
+            def _on_success(res: Any) -> None:
+                resp_unread: int | None = None
+                resp_marked: int | None = None
+                if isinstance(res, Mapping):
+                    raw_unread = res.get("unread_count")
+                    if isinstance(raw_unread, int) and not isinstance(raw_unread, bool):
+                        resp_unread = max(0, raw_unread)
+                    raw_marked = res.get("marked_count", res.get("marked"))
+                    if isinstance(raw_marked, int) and not isinstance(raw_marked, bool):
+                        resp_marked = max(0, raw_marked)
+                if resp_unread is not None:
+                    self._unread_count_override = resp_unread
+                elif prev_override is not None and resp_marked is not None:
+                    self._unread_count_override = max(0, prev_override - resp_marked)
+                self._sync_notification_read_to_store(
+                    ids=[notif_id],
+                    unread_count=resp_unread,
+                    marked_count=resp_marked,
+                )
+                self._render_notifications()
+
             def _rollback(_exc: Exception) -> None:
                 for n in self._notifications:
                     nid = str(n.get("id") or "")
                     if nid in prev_states:
                         n["is_read"] = prev_states[nid]
+                self._unread_count_override = prev_override
                 self._render_notifications()
 
             self._runner.submit(
                 lambda: self._client.mark_notifications_read(ids=[notif_id]),
                 key=f"account_mark_read_{notif_id}",
-                on_success=lambda _res: self._sync_notification_read_to_store(ids=[notif_id]),
+                on_success=_on_success,
                 on_error=_rollback,
             )
         else:
-            self._sync_notification_read_to_store(ids=[notif_id])
+            self._sync_notification_read_to_store(ids=[notif_id], marked_count=newly_marked)
         self._jump_to_work(work_id)
 
     def _jump_to_work(self, work_id: str) -> None:
@@ -1644,8 +1806,9 @@ class AccountCenterDialog(QDialog):
         def _apply_all_read() -> None:
             for n in self._notifications:
                 n["is_read"] = True
+            self._unread_count_override = 0
             self._render_notifications()
-            self._sync_notification_read_to_store(all=True)
+            self._sync_notification_read_to_store(all=True, unread_count=0)
 
         if self._client is None or not hasattr(self._client, "mark_notifications_read"):
             _apply_all_read()
@@ -1657,9 +1820,7 @@ class AccountCenterDialog(QDialog):
             key="account_mark_all_read",
             on_success=lambda _res: _apply_all_read(),
             on_finally=lambda: (
-                self.mark_all_read_btn.setEnabled(
-                    any(not n.get("is_read", False) for n in self._notifications)
-                )
+                self.mark_all_read_btn.setEnabled(self._effective_unread_count() > 0)
                 if is_qobject_alive(self.mark_all_read_btn)
                 else None
             ),

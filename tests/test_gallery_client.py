@@ -1091,3 +1091,50 @@ def test_get_feed_forwards_search_query_when_non_empty():
     qs2 = urllib.parse.parse_qs(urllib.parse.urlsplit(urls[1]).query)
     assert qs1["q"] == ["jumping spider"]
     assert "q" not in qs2
+
+
+def test_dynamic_server_report_reasons_accepted_while_malformed_and_unlisted_rejected():
+    submitted: list[tuple[str, dict[str, Any]]] = []
+
+    def transport(method, url, headers, body, timeout):
+        path = urllib.parse.urlsplit(url).path
+        if path.endswith("/api/v1/config"):
+            return _json_response({
+                "report_reasons": ["misleading_caption", "bad reason!"],
+                "report_reason_catalog": [
+                    {"key": "ai_unlabeled", "labels": {"en": "Unlabeled AI"}},
+                    {"key": "disabled_reason", "enabled": False},
+                ],
+            })
+        submitted.append((path, json.loads(body.decode("utf-8"))))
+        return _json_response({"ok": True})
+
+    client = gc.GalleryClient(token="tok", transport=transport)
+    # Before config sync, dynamic key is rejected
+    with pytest.raises(gc.GalleryClientError) as pre:
+        client.report_work("w1", "misleading_caption")
+    assert pre.value.code == "invalid_request"
+
+    # After get_config(), valid server slug keys are accepted for both work & comment reports
+    client.get_config(force_refresh=True)
+    client.report_work("w1", "misleading_caption", detail="Wrong lens metadata")
+    client.report_comment("c1", "ai_unlabeled")
+    assert submitted == [
+        ("/api/v1/gallery/works/w1/report", {"reason": "misleading_caption", "detail": "Wrong lens metadata"}),
+        ("/api/v1/gallery/comments/c1/report", {"reason": "ai_unlabeled"}),
+    ]
+
+    # Malformed, disabled, empty, unlisted, and omitted built-in reasons are rejected
+    for invalid in ("bad reason!", "disabled_reason", "", "   ", "not_in_catalog", "spam_advertising"):
+        with pytest.raises(gc.GalleryClientError) as err:
+            client.report_work("w1", invalid)
+        assert err.value.code == "invalid_request"
+        with pytest.raises(gc.GalleryClientError) as c_err:
+            client.report_comment("c1", invalid)
+        assert c_err.value.code == "invalid_request"
+    assert len(submitted) == 2
+
+    # Empty server report reason list restores static REPORT_REASONS fallback
+    client.set_allowed_report_reasons([])
+    client.report_work("w1", "spam_advertising")
+    assert submitted[-1] == ("/api/v1/gallery/works/w1/report", {"reason": "spam_advertising"})
