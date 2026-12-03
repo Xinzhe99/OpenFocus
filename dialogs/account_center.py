@@ -1612,14 +1612,13 @@ class AccountCenterDialog(QDialog):
         self._render_notifications()
 
     def _effective_unread_count(self) -> int:
-        page_unread = sum(1 for n in self._notifications if not n.get("is_read", False))
         if self._unread_count_override is not None:
-            return max(page_unread, self._unread_count_override)
+            return max(0, int(self._unread_count_override))
         if self._state_store is not None:
             store_unread = getattr(self._state_store, "unread_notifications_count", None)
             if isinstance(store_unread, int) and not isinstance(store_unread, bool):
-                return max(page_unread, store_unread)
-        return page_unread
+                return max(0, store_unread)
+        return sum(1 for n in self._notifications if not n.get("is_read", False))
 
     def _refresh_unread_header(self) -> None:
         unread = self._effective_unread_count()

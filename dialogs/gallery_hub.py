@@ -3668,6 +3668,10 @@ class GalleryHubDialog(QDialog):
         if self._client is None or not hasattr(self._client, "get_feed"):
             self.set_square_works(self._square_works)
             return
+        self._square_next_cursor = None
+        if is_qobject_alive(self.load_more_btn):
+            self.load_more_btn.setEnabled(False)
+            self.load_more_btn.setVisible(False)
 
         def _fetch() -> Any:
             return self._call_get_feed()

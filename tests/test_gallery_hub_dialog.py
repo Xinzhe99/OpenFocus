@@ -1759,3 +1759,53 @@ def test_removed_tag_discards_inflight_square_pagination_page(qapp):
         release_old_page.set()
         hub.close()
         store.shutdown()
+
+
+def test_refresh_square_clears_stale_cursor_and_hides_load_more_while_inflight(qapp):
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot
+    from utils.gallery_client import GalleryClient
+
+    first_page_requested = Event()
+    release_first_page = Event()
+    calls: list[tuple[str | None, str | None]] = []
+
+    class SlowResetFeed(FakeGalleryClient):
+        def get_feed(self, *, cursor=None, tag=None, sort="latest", source=None):
+            calls.append((tag, cursor))
+            if tag == "insects":
+                return {"items": [{"id": "insects-first", "title": "Insects"}], "next_cursor": "insects-page-2"}
+            if cursor is None:
+                first_page_requested.set()
+                assert release_first_page.wait(5)
+                return {"items": [{"id": "all-first", "title": "All"}], "next_cursor": "all-page-2"}
+            return {"items": [{"id": "all-second", "title": "More"}], "next_cursor": None}
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="qa"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    apply_config_snapshot(store, {"ai_tag_keys": ["insects", "other"]})
+    hub = GalleryHubDialog(client=SlowResetFeed(), state_store=store)
+    try:
+        hub.tag_chips["insects"].click()
+        assert hub.wait_for_idle()
+        assert not hub.load_more_btn.isHidden() and hub.load_more_btn.isEnabled()
+
+        apply_config_snapshot(store, {"ai_tag_keys": ["minerals", "other"]})
+        assert first_page_requested.wait(2)
+        assert hub.load_more_btn.isHidden() and not hub.load_more_btn.isEnabled()
+        hub.load_more_btn.click()
+
+        release_first_page.set()
+        assert hub.wait_for_idle()
+        assert (None, "insects-page-2") not in calls
+        assert not hub.load_more_btn.isHidden() and hub.load_more_btn.isEnabled()
+
+        hub.load_more_btn.click()
+        assert hub.wait_for_idle()
+        assert calls[-1] == (None, "all-page-2")
+    finally:
+        release_first_page.set()
+        hub.close()
+        store.shutdown()

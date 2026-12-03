@@ -827,3 +827,56 @@ def test_profile_poll_updates_open_message_box_unread_badge_and_mark_all_btn(qap
     finally:
         dlg.close()
         store.shutdown()
+
+
+def test_profile_poll_clears_unread_badge_when_read_on_another_device(qapp):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore
+    from locales.gallery_i18n import t_gallery
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    unread = 3
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if path.endswith("/account/me"):
+            return HttpResponse(
+                status=200,
+                headers={},
+                body=json.dumps({"user_id": "qa", "unread_notifications_count": unread}).encode("utf-8"),
+            )
+        items = [
+            {
+                "id": f"n-{i}",
+                "type": "system_announcement",
+                "read_at": None if i < unread else 1795680000,
+            }
+            for i in range(3)
+        ]
+        return HttpResponse(
+            status=200,
+            headers={},
+            body=json.dumps({"items": items, "next_cursor": None}).encode("utf-8"),
+        )
+
+    client = GalleryClient(token="qa", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+    try:
+        dlg.show()
+        assert dlg.wait_for_idle()
+        assert store.refresh_account_silently() is True
+        assert store.refresh_notifications(bypass_backoff=True) is True
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
+        assert dlg.mark_all_read_btn.isEnabled() is True
+
+        unread = 0
+        assert store.refresh_account_silently() is True
+        assert dlg.wait_for_idle()
+        assert store.unread_notifications_count == 0
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
+        assert dlg.mark_all_read_btn.isEnabled() is False
+    finally:
+        dlg.close()
+        store.shutdown()
