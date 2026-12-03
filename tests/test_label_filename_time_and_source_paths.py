@@ -859,3 +859,73 @@ def test_registered_subset_label_dialog_uses_registered_source_exif(
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_historical_fusion_selection_does_not_hijack_registered_metadata(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QDialog, QListWidget, QListWidgetItem
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
+    from core.render_context import build_render_context
+
+    frame = np.full((144, 256, 3), 52, dtype=np.uint8)
+    old_context = build_render_context(
+        [frame], frame, filenames=["old.tif"], frame_exif=(_make_exif("2026:11:10 08:15:00"),)
+    )
+    old_fusion = OutputRecord.create(frame, "Earlier fused result", context=old_context)
+    aligned = OutputRecord.create(None, "Current registered stack", kind="aligned")
+    aligned.aligned_frames = (frame,)
+    aligned.aligned_names = ("current.tif",)
+    aligned.aligned_source_indices = (0,)
+    aligned.frame_exif = (_make_exif("2026:11:20 16:40:00"),)
+
+    window, manager = _make_label_manager(qapp, monkeypatch, ["current.tif"])
+    window.raw_images = [frame]
+    window.registration_results = [frame]
+    window.registration_filenames = ["current.tif"]
+    window.registered_source_indices = [0]
+    window.image_source_exifs = list(aligned.frame_exif)
+
+    output_list = QListWidget()
+    for rec in (old_fusion, aligned):
+        item = QListWidgetItem(rec.label, output_list)
+        item.setData(OUTPUT_RECORD_ROLE, rec)
+    window.output_list = output_list
+    window.output_manager = SimpleNamespace(
+        record_for_item=lambda item: item.data(OUTPUT_RECORD_ROLE) if item is not None else None,
+        record_for_row=lambda row: (
+            output_list.item(row).data(OUTPUT_RECORD_ROLE)
+            if 0 <= row < output_list.count()
+            else None
+        ),
+    )
+    try:
+        # With historical fusion selected: registered metadata stays 16:40:00 while output uses 08:15:00.
+        output_list.setCurrentRow(0)
+        assert manager._exif_meta_for("registered", 0, extract_time_from_filename=False)["time"] == "16:40:00"
+        assert manager._exif_meta_for("output", 0, extract_time_from_filename=False)["time"] == "08:15:00"
+
+        snap = manager.snapshot()
+        assert snap._exif_meta_for("registered", 0, extract_time_from_filename=False)["time"] == "16:40:00"
+        assert snap._exif_meta_for("output", 0, extract_time_from_filename=False)["time"] == "08:15:00"
+
+        # Dialog availability scan also ignores historical fusion EXIF when registered stack has no EXIF.
+        window.image_source_exifs = [b""]
+        window.image_loader = SimpleNamespace(source_exif=b"")
+
+        def _interact(dialog):
+            manager.target_stack_combo.setCurrentIndex(
+                manager.target_stack_combo.findData("registered")
+            )
+            manager.extract_filename_time_checkbox.setChecked(False)
+            manager.format_edit.setText("{time}")
+            qapp.processEvents()
+            assert not manager._ok_button.isEnabled()
+            dialog.reject()
+
+        monkeypatch.setattr(QDialog, "exec", lambda dlg: (_interact(dlg), dlg.result())[1])
+        manager.show_add_label_dialog()
+    finally:
+        output_list.close()
+        output_list.deleteLater()
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()

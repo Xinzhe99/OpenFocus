@@ -178,8 +178,17 @@ def effective_text(config: WatermarkConfig, exif_meta=None, *, value=None) -> st
     return "© " + raw
 
 
+def _aligned_record_only(record):
+    """Return ``record`` only when it represents an aligned/registered stack."""
+    if record is None:
+        return None
+    return record if getattr(record, "kind", None) == "aligned" else None
+
+
 def _resolve_context_filename(window, target: str, record, frame_index: int) -> str:
     """Resolve the per-frame filename for filename-timestamp extraction."""
+    if target == "registered":
+        record = _aligned_record_only(record)
     ctx = getattr(record, "context", None) if record is not None else None
     if target in ("source", "input") and window is not None:
         names = getattr(window, "image_filenames", None) or ()
@@ -255,15 +264,17 @@ def resolve_frame_exif_bytes(window, target: str = "output", record=None, frame_
         return b""
 
     if target == "registered":
+        reg_record = _aligned_record_only(record)
+        reg_ctx = getattr(reg_record, "context", None) if reg_record is not None else None
         frame_exifs = ()
-        if ctx is not None and getattr(ctx, "frame_exif", None):
-            frame_exifs = tuple(ctx.frame_exif)
-        elif record is not None and getattr(record, "frame_exif", None):
-            frame_exifs = tuple(record.frame_exif)
+        if reg_ctx is not None and getattr(reg_ctx, "frame_exif", None):
+            frame_exifs = tuple(reg_ctx.frame_exif)
+        elif reg_record is not None and getattr(reg_record, "frame_exif", None):
+            frame_exifs = tuple(reg_record.frame_exif)
         if 0 <= frame_index < len(frame_exifs):
             return bytes(frame_exifs[frame_index] or b"")
-        if record is not None:
-            rec_exif = getattr(record, "source_exif", b"") or b""
+        if reg_record is not None:
+            rec_exif = getattr(reg_record, "source_exif", b"") or b""
             if rec_exif:
                 return bytes(rec_exif)
         if window is not None:
@@ -316,8 +327,9 @@ def context_exif_meta(
         if ctx is not None and getattr(ctx, "frames", None):
             frames_count = len(ctx.frames)
     elif target == "registered":
-        if record is not None and getattr(record, "aligned_frames", None):
-            frames_count = len(record.aligned_frames)
+        reg_record = _aligned_record_only(record)
+        if reg_record is not None and getattr(reg_record, "aligned_frames", None):
+            frames_count = len(reg_record.aligned_frames)
     if not method and window is not None:
         fn = getattr(window, "current_fusion_method", None)
         if callable(fn):

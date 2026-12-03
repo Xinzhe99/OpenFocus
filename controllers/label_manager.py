@@ -248,6 +248,11 @@ class LabelManager:
             return manager.record_for_item(widget.currentItem())
         return None
 
+    def _selected_registered_record(self):
+        """Return the selected output record only when it owns an aligned stack."""
+        record = self._selected_output()
+        return record if record is not None and getattr(record, "kind", None) == "aligned" else None
+
     def _output_record(self, output_id):
         record = self._selected_output()
         if not output_id or (record is not None and record.output_id == output_id):
@@ -327,7 +332,7 @@ class LabelManager:
                     input_names[idx] if 0 <= int(idx) < len(input_names) else ""
                     for idx in reg_indices
                 ]
-            record = self._selected_output()
+            record = self._selected_registered_record()
             if record is not None:
                 aligned_names = getattr(record, "aligned_names", None) or ()
                 if aligned_names:
@@ -401,7 +406,7 @@ class LabelManager:
         reg_indices = getattr(window, "registered_source_indices", None) or ()
         if index < len(reg_indices):
             return self._input_filename_at(int(reg_indices[index]))
-        record = self._selected_output()
+        record = self._selected_registered_record()
         if record is not None:
             aligned_names = getattr(record, "aligned_names", None) or ()
             if index < len(aligned_names) and aligned_names[index]:
@@ -500,15 +505,16 @@ class LabelManager:
         loader_exif = bytes(getattr(loader, "source_exif", b"") or b"")
         output_fallback_exif = next((e for e in source_exifs if e), loader_exif)
 
+        reg_rec = self._selected_registered_record()
         reg_exifs = ()
         reg_fallback_exif = loader_exif
-        if selected_rec is not None:
-            ctx = getattr(selected_rec, "context", None)
-            raw_reg_exifs = (getattr(ctx, "frame_exif", None) if ctx is not None else None) or getattr(selected_rec, "frame_exif", None)
+        if reg_rec is not None:
+            ctx = getattr(reg_rec, "context", None)
+            raw_reg_exifs = (getattr(ctx, "frame_exif", None) if ctx is not None else None) or getattr(reg_rec, "frame_exif", None)
             if raw_reg_exifs:
                 reg_exifs = tuple(bytes(e) if e else b"" for e in raw_reg_exifs)
-            elif getattr(selected_rec, "source_exif", b""):
-                reg_fallback_exif = bytes(selected_rec.source_exif)
+            elif getattr(reg_rec, "source_exif", b""):
+                reg_fallback_exif = bytes(reg_rec.source_exif)
         if not reg_exifs:
             reg_indices = tuple(getattr(window, "registered_source_indices", None) or ())
             if reg_indices and source_exifs:
@@ -523,8 +529,8 @@ class LabelManager:
         raw_imgs = getattr(window, "raw_images", None) or ()
         raw_count = len(raw_imgs) if raw_imgs else None
         reg_count = (
-            len(getattr(selected_rec, "aligned_frames", None) or ())
-            if selected_rec is not None and getattr(selected_rec, "aligned_frames", None)
+            len(getattr(reg_rec, "aligned_frames", None) or ())
+            if reg_rec is not None and getattr(reg_rec, "aligned_frames", None)
             else raw_count
         )
         frozen._snapshot_exifs = {
@@ -572,7 +578,11 @@ class LabelManager:
         frozen._snapshot_output_id = output_id if wanted == "output" else None
         filename = self._frame_filename_at(wanted, index, output_id)
         wm_target = "source" if wanted == "input" else wanted
-        record = self._output_record(output_id) if wanted == "output" else self._selected_output()
+        record = (
+            self._output_record(output_id)
+            if wanted == "output"
+            else (self._selected_registered_record() if wanted == "registered" else None)
+        )
         from utils import watermark
         base_meta = watermark.context_exif_meta(
             self.window,
@@ -679,7 +689,11 @@ class LabelManager:
 
         from utils import watermark
         wm_target = "source" if wanted == "input" else wanted
-        record = self._output_record(output_id) if wanted == "output" else self._selected_output()
+        record = (
+            self._output_record(output_id)
+            if wanted == "output"
+            else (self._selected_registered_record() if wanted == "registered" else None)
+        )
         filename = self._frame_filename_at(wanted, index, output_id)
         return watermark.context_exif_meta(
             self.window,
@@ -1922,7 +1936,7 @@ class LabelManager:
             # 2. Only inspect per-frame EXIF when non-empty EXIF blobs actually exist,
             # using the exact same per-frame addressing as live metadata.
             window = self.window
-            record = self._selected_output() if wanted == "registered" else None
+            record = self._selected_registered_record() if wanted == "registered" else None
             ctx = getattr(record, "context", None) if record is not None else None
             has_any_exif_source = bool(
                 getattr(window, "image_source_exifs", None)
