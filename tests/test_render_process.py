@@ -631,6 +631,8 @@ def test_failed_render_preserves_parent_cache_and_cleans_child_scratch(
         qapp, tmp_path, scratch, monkeypatch, caplog, target, message, category):
     from core import frame_storage, render_process
 
+    monkeypatch.setattr(render_process.trans, 'current_lang', 'en')
+
     parent_cache = [frame_storage.store_frame(
         np.full((8, 9), 137, np.uint16), prefer_ram=False)]
     parent_path = Path(frame_storage.describe_frame(parent_cache[0])['path'])

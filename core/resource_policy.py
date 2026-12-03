@@ -561,17 +561,135 @@ def ram_ceiling(snapshot: ResourceSnapshot) -> int:
     return _apply_maximum(_detected_ram_ceiling(snapshot))
 
 
+def _desktop_reserve(snapshot: ResourceSnapshot) -> int:
+    """Physical RAM kept for the operating system and desktop."""
+    if not snapshot.ram_known:
+        return 0
+    return max(RESERVE_BYTES,
+               min(int(RESERVE_RATIO * snapshot.total_ram), RESERVE_CAP_BYTES))
+
+
 def _detected_ram_ceiling(snapshot: ResourceSnapshot) -> int:
     """Reserve-protected headroom the machine offers, before any envelope."""
     if not snapshot.ram_known:
         return 0
-    reserve = max(RESERVE_BYTES,
-                  min(int(RESERVE_RATIO * snapshot.total_ram), RESERVE_CAP_BYTES))
+    reserve = _desktop_reserve(snapshot)
     ceiling = max(0, int(snapshot.available_ram - reserve))
     for headroom in (snapshot.commit_headroom, snapshot.process_commit_headroom):
         if headroom is not None:
             ceiling = min(ceiling, max(0, headroom))
     return ceiling
+
+
+_MEMORY_LIMIT_FALLBACKS = {
+    'memory_limit_unknown': (
+        "Available physical memory could not be determined, so OpenFocus could not "
+        "verify whether enough memory is free. Check system memory availability or "
+        "restart OpenFocus and retry."
+    ),
+    'memory_limit_desktop_reserve_zero': (
+        "Insufficient memory: need {required} of new allocations, and OpenFocus can "
+        "allocate 0 MB right now. The operating system reports {available} of available "
+        "physical RAM, which is below the {reserve} OpenFocus reserves to keep the "
+        "system responsive. Close other applications or large stacks to free physical "
+        "RAM, then retry."
+    ),
+    'memory_limit_physical': (
+        "Insufficient memory: need {required} of new allocations, but OpenFocus can "
+        "allocate at most {ceiling} (the operating system reports {available} of "
+        "available physical RAM, and OpenFocus reserves {reserve} for the system). "
+        "Close other applications or large stacks to free physical RAM, then retry."
+    ),
+    'memory_limit_commit': (
+        "Insufficient memory: need {required} of new allocations, but the operating "
+        "system's commit limit (RAM and page file) allows at most {ceiling} (even "
+        "though {available} of physical RAM is reported available). Close other "
+        "applications or increase the system page file / virtual memory limit, then "
+        "retry."
+    ),
+    'memory_limit_process_commit': (
+        "Insufficient memory: need {required} of new allocations, but this process's "
+        "OS memory limit allows at most {ceiling} (the operating system reports "
+        "{available} of available physical RAM). Close other open stacks or restart "
+        "OpenFocus and retry."
+    ),
+    'memory_limit_budget_cap': (
+        "Insufficient memory: need {required} of new allocations, but the active "
+        "memory limit allows at most {ceiling}. Close other large stacks or retry "
+        "with a lower image scale or smaller tile size."
+    ),
+}
+
+
+def _format_memory_amount(value_bytes: int) -> str:
+    """Human-readable memory quantity consistent with OpenFocus's MB/GB units."""
+    value = max(0, int(value_bytes))
+    if value == 0:
+        return "0 MB"
+    if value >= 1024 ** 3:
+        return f"{value / (1024 ** 3):.2f} GB"
+    if value >= 1024 ** 2:
+        return f"{memory.mb(value):.0f} MB"
+    return "< 1 MB"
+
+
+def _memory_limit_template(key: str) -> str:
+    try:
+        from locales import trans
+        text = trans.t(key)
+        if isinstance(text, str) and text and text != key:
+            return text
+    except (ImportError, AttributeError, RuntimeError):
+        log_debug('memory_limit_translation_unavailable', key=key)
+    return _MEMORY_LIMIT_FALLBACKS[key]
+
+
+def _format_memory_limit_error(required_bytes: int, snapshot: ResourceSnapshot,
+                               ceiling: int) -> str:
+    """Build a localized, cause-specific explanation for a rejected RAM admission."""
+    if not snapshot.ram_known:
+        return _memory_limit_template('memory_limit_unknown')
+
+    reserve = _desktop_reserve(snapshot)
+    physical_ceiling = max(0, int(snapshot.available_ram - reserve))
+    system_commit = (max(0, int(snapshot.commit_headroom))
+                     if snapshot.commit_headroom is not None else None)
+    process_commit = (max(0, int(snapshot.process_commit_headroom))
+                      if snapshot.process_commit_headroom is not None else None)
+    commit_limits = [v for v in (system_commit, process_commit) if v is not None]
+    commit_ceiling = min(commit_limits) if commit_limits else None
+    detected_ceiling = (min(physical_ceiling, commit_ceiling)
+                        if commit_ceiling is not None else physical_ceiling)
+    effective_ceiling = max(0, int(ceiling))
+
+    fields = {
+        'required': _format_memory_amount(required_bytes),
+        'ceiling': _format_memory_amount(effective_ceiling),
+        'available': _format_memory_amount(snapshot.available_ram),
+        'reserve': _format_memory_amount(reserve),
+    }
+
+    if effective_ceiling < detected_ceiling:
+        key = 'memory_limit_budget_cap'
+    elif (process_commit is not None
+          and effective_ceiling == process_commit
+          and process_commit < physical_ceiling
+          and (system_commit is None or process_commit < system_commit)):
+        key = 'memory_limit_process_commit'
+    elif (commit_ceiling is not None
+          and effective_ceiling == commit_ceiling
+          and commit_ceiling < physical_ceiling):
+        key = 'memory_limit_commit'
+    elif physical_ceiling == 0:
+        key = 'memory_limit_desktop_reserve_zero'
+    else:
+        key = 'memory_limit_physical'
+
+    template = _memory_limit_template(key)
+    try:
+        return template.format(**fields)
+    except (KeyError, ValueError, IndexError):
+        return _MEMORY_LIMIT_FALLBACKS[key].format(**fields)
 
 
 _ADMISSION_BYTES_LIMIT = 10**15
@@ -625,15 +743,14 @@ def require_memory(required_bytes: int, snapshot: Optional[ResourceSnapshot] = N
         budget = min(budget, max(0, int(user_limit)))
         ceiling = min(ceiling, max(0, int(user_limit)))
     if not snapshot.ram_known:
-        raise ResourceLimitError("Available physical memory could not be determined",
+        raise ResourceLimitError(_format_memory_limit_error(required_bytes, snapshot, ceiling),
                                  admission=_memory_rejection_details(required_bytes, snapshot, ceiling))
     if budget > 0 and required_bytes <= budget:
         return budget
     if ceiling > 0 and required_bytes <= ceiling:
         return max(1, int(required_bytes))
     raise ResourceLimitError(
-        f"Insufficient memory: need {memory.mb(required_bytes):.0f} MB "
-        f"of new allocations; at most {memory.mb(ceiling):.0f} MB is available",
+        _format_memory_limit_error(required_bytes, snapshot, ceiling),
         admission=_memory_rejection_details(required_bytes, snapshot, ceiling))
 
 
@@ -1000,9 +1117,7 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             device_fallback=fallback,
             reasons=(f'neural tile {block}px, {kind}',))
     raise ResourceLimitError(
-        f'Insufficient memory for neural fusion: minimum {minimum}px tile '
-        f'and output need {memory.mb(required):.0f} MB of new allocations; '
-        f'at most {memory.mb(ceiling):.0f} MB is available',
+        _format_memory_limit_error(required, snapshot, ceiling),
         admission=_memory_rejection_details(required, snapshot, ceiling))
 
 

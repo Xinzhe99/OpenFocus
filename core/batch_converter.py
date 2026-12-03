@@ -619,8 +619,10 @@ def page_count(path):
 def _error_text(exc):
     detail = str(exc)
     if isinstance(exc, MemoryError):
+        admission = getattr(exc, 'admission', None)
         unknown = (detail == trans.t('converter_memory_unknown') or
-                   detail == 'Available physical memory could not be determined')
+                   detail == 'Available physical memory could not be determined' or
+                   (isinstance(admission, dict) and admission.get('resource_status') == 'unknown'))
         message = trans.t('converter_memory_unknown' if unknown else 'converter_memory_error')
     elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
         message = trans.t('converter_space_error')
