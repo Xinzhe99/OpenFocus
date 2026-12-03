@@ -785,3 +785,45 @@ def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_
             dlg.close()
     finally:
         store.shutdown()
+
+
+def test_profile_poll_updates_open_message_box_unread_badge_and_mark_all_btn(qapp):
+    import json
+    from urllib.parse import urlsplit
+    from core.gallery_state import GalleryStateStore
+    from locales.gallery_i18n import t_gallery
+    from utils.gallery_client import GalleryClient, HttpResponse
+
+    inbox_total = 0
+
+    def transport(method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if path.endswith("/account/me"):
+            return HttpResponse(
+                status=200,
+                headers={},
+                body=json.dumps({"user_id": "qa", "unread_notifications_count": inbox_total}).encode("utf-8"),
+            )
+        return HttpResponse(
+            status=200,
+            headers={},
+            body=json.dumps({"items": [], "next_cursor": None, "unread_count": 0}).encode("utf-8"),
+        )
+
+    client = GalleryClient(token="qa", transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+    try:
+        assert store.refresh_account_silently() is True
+        assert store.refresh_notifications(bypass_backoff=True) is True
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
+        assert dlg.mark_all_read_btn.isEnabled() is False
+
+        inbox_total = 3
+        assert store.refresh_account_silently() is True
+        assert store.unread_notifications_count == 3
+        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
+        assert dlg.mark_all_read_btn.isEnabled() is True
+    finally:
+        dlg.close()
+        store.shutdown()

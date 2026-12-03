@@ -436,6 +436,8 @@ class AccountCenterDialog(QDialog):
         self.apply_profile(profile)
         if profile is None:
             self._manual_refresh_pending = False
+            self._unread_count_override = 0
+            self._refresh_unread_header()
             return
         if self._manual_refresh_pending:
             self._manual_refresh_pending = False
@@ -1116,6 +1118,11 @@ class AccountCenterDialog(QDialog):
         self._last_saved_privacy = dict(saved_privacy)
         self._set_privacy_checkboxes(saved_privacy)
 
+        raw_unread = _get(profile, "unread_notifications_count", None)
+        if isinstance(raw_unread, int) and not isinstance(raw_unread, bool):
+            self._unread_count_override = max(0, raw_unread)
+            self._refresh_unread_header()
+
     def _resolve_badge_label(self, key: str, lang: str) -> str:
         entry = self._badge_catalog.get(key)
         if entry is not None:
@@ -1614,13 +1621,18 @@ class AccountCenterDialog(QDialog):
                 return max(page_unread, store_unread)
         return page_unread
 
+    def _refresh_unread_header(self) -> None:
+        unread = self._effective_unread_count()
+        if hasattr(self, "unread_badge_label") and is_qobject_alive(self.unread_badge_label):
+            self.unread_badge_label.setText(
+                t_gallery("account_center_unread_badge", count=unread)
+            )
+        if hasattr(self, "mark_all_read_btn") and is_qobject_alive(self.mark_all_read_btn):
+            self.mark_all_read_btn.setEnabled(unread > 0)
+
     def _render_notifications(self) -> None:
         self._clear_layout(self._messages_layout)
-        unread = self._effective_unread_count()
-        self.unread_badge_label.setText(
-            t_gallery("account_center_unread_badge", count=unread)
-        )
-        self.mark_all_read_btn.setEnabled(unread > 0)
+        self._refresh_unread_header()
 
         if not self._notifications:
             empty = QLabel(t_gallery("account_center_messages_empty"))

@@ -3084,6 +3084,7 @@ class GalleryHubDialog(QDialog):
         self._active_period: str = "7d"
         self._square_works: list[Any] = []
         self._square_next_cursor: str | None = None
+        self._square_feed_generation: int = 0
         self._leaderboard_works: list[Any] = []
         self._my_works: list[Any] = []
         self._my_work_checkboxes: dict[str, QCheckBox] = {}
@@ -3662,6 +3663,8 @@ class GalleryHubDialog(QDialog):
         return fn(**base_kwargs)
 
     def refresh_square(self) -> None:
+        self._square_feed_generation += 1
+        gen = self._square_feed_generation
         if self._client is None or not hasattr(self._client, "get_feed"):
             self.set_square_works(self._square_works)
             return
@@ -3670,16 +3673,28 @@ class GalleryHubDialog(QDialog):
             return self._call_get_feed()
 
         def _apply(resp: Any) -> None:
+            if gen != self._square_feed_generation:
+                return
             items = _get(resp, "items", resp) if isinstance(resp, Mapping) else resp
             next_cur = _get(resp, "next_cursor", None) if isinstance(resp, Mapping) else None
             self._square_next_cursor = str(next_cur) if next_cur else None
+            if is_qobject_alive(self.load_more_btn):
+                self.load_more_btn.setEnabled(True)
             self.set_square_works(list(items or ()))
+
+        def _on_err(_exc: Exception) -> None:
+            if gen != self._square_feed_generation:
+                return
+            self._square_next_cursor = None
+            if is_qobject_alive(self.load_more_btn):
+                self.load_more_btn.setEnabled(True)
+            self.set_square_works([])
 
         self._runner.submit(
             _fetch,
             key="square_feed",
             on_success=_apply,
-            on_error=lambda _exc: self.set_square_works([]),
+            on_error=_on_err,
         )
 
     def load_more_square(self) -> None:
@@ -3687,12 +3702,15 @@ class GalleryHubDialog(QDialog):
         cursor = self._square_next_cursor
         if not cursor or self._client is None or not hasattr(self._client, "get_feed"):
             return
+        gen = self._square_feed_generation
         self.load_more_btn.setEnabled(False)
 
         def _fetch() -> Any:
             return self._call_get_feed(cursor=cursor)
 
         def _apply(resp: Any) -> None:
+            if gen != self._square_feed_generation:
+                return
             items = _get(resp, "items", resp) if isinstance(resp, Mapping) else resp
             next_cur = _get(resp, "next_cursor", None) if isinstance(resp, Mapping) else None
             self._square_next_cursor = str(next_cur) if next_cur else None
@@ -3718,11 +3736,15 @@ class GalleryHubDialog(QDialog):
                 self._square_grid.addWidget(card, idx // columns, idx % columns, Qt.AlignmentFlag.AlignTop)
             self.load_more_btn.setVisible(bool(self._square_next_cursor))
 
+        def _on_finally() -> None:
+            if gen == self._square_feed_generation and is_qobject_alive(self.load_more_btn):
+                self.load_more_btn.setEnabled(True)
+
         self._runner.submit(
             _fetch,
             key="square_feed_more",
             on_success=_apply,
-            on_finally=lambda: self.load_more_btn.setEnabled(True),
+            on_finally=_on_finally,
         )
 
     def set_square_works(self, works: Sequence[Any]) -> None:

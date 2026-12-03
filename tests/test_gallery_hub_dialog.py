@@ -1696,3 +1696,66 @@ def test_work_detail_submits_dynamic_server_catalog_report_reason_via_gallery_cl
     finally:
         detail.close()
         store.shutdown()
+
+
+def test_removed_tag_discards_inflight_square_pagination_page(qapp):
+    from core.gallery_state import GalleryStateStore, apply_config_snapshot
+    from utils.gallery_client import GalleryClient
+
+    old_page_started = Event()
+    release_old_page = Event()
+
+    class RacyFeedClient(FakeGalleryClient):
+        def get_feed(self, *, cursor=None, tag=None, sort="latest", source=None):
+            self.feed_calls.append({"tag": tag, "cursor": cursor})
+            if cursor == "old-page-2":
+                old_page_started.set()
+                assert release_old_page.wait(5)
+                return {
+                    "items": [{"id": "old-page-item", "title": "Stale filtered page"}],
+                    "next_cursor": "old-page-3",
+                }
+            if tag == "insects":
+                return {
+                    "items": [{"id": "old-first", "title": "Insects"}],
+                    "next_cursor": "old-page-2",
+                }
+            if cursor is None:
+                return {
+                    "items": [{"id": "all-first", "title": "All works"}],
+                    "next_cursor": "all-page-2",
+                }
+            return {"items": [{"id": "all-second", "title": "More works"}], "next_cursor": None}
+
+    store = GalleryStateStore(
+        client=GalleryClient(token="qa"),
+        fallback_works=[],
+        background_runner=lambda fn: fn(),
+    )
+    apply_config_snapshot(store, {"ai_tag_keys": ["insects", "other"]})
+    feed = RacyFeedClient()
+    hub = GalleryHubDialog(client=feed, state_store=store)
+    try:
+        hub.tag_chips["insects"].click()
+        assert hub.wait_for_idle()
+        hub.load_more_btn.click()
+        assert old_page_started.wait(2)
+
+        apply_config_snapshot(store, {"ai_tag_keys": ["minerals", "other"]})
+        assert hub.tag_chips[None].isChecked() is True
+        deadline = time.monotonic() + 2.0
+        while hub.findChild(QPushButton, "gallery_work_thumb_all-first") is None:
+            assert time.monotonic() < deadline
+            QTest.qWait(5)
+
+        release_old_page.set()
+        assert hub.wait_for_idle()
+        assert hub.findChild(QPushButton, "gallery_work_thumb_old-page-item") is None
+
+        hub.load_more_btn.click()
+        assert hub.wait_for_idle()
+        assert feed.feed_calls[-1] == {"tag": None, "cursor": "all-page-2"}
+    finally:
+        release_old_page.set()
+        hub.close()
+        store.shutdown()

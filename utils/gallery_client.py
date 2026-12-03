@@ -1314,11 +1314,13 @@ class GalleryClient:
         cleaned = reason.strip()
         if not cleaned:
             raise GalleryClientError("invalid_request", "Report reason is empty")
-        if cleaned in REPORT_REASONS:
-            return cleaned
         with self._config_lock:
             allowed = self._dynamic_report_reasons
-        if cleaned in allowed and _REPORT_REASON_SLUG_RE.fullmatch(cleaned):
+        if allowed:
+            if cleaned in allowed and _REPORT_REASON_SLUG_RE.fullmatch(cleaned):
+                return cleaned
+            raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
+        if cleaned in REPORT_REASONS:
             return cleaned
         raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
 

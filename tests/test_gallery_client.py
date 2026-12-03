@@ -1124,8 +1124,17 @@ def test_dynamic_server_report_reasons_accepted_while_malformed_and_unlisted_rej
         ("/api/v1/gallery/comments/c1/report", {"reason": "ai_unlabeled"}),
     ]
 
-    # Malformed, disabled, empty, and unlisted reasons remain rejected
-    for invalid in ("bad reason!", "disabled_reason", "", "   ", "not_in_catalog"):
+    # Malformed, disabled, empty, unlisted, and omitted built-in reasons are rejected
+    for invalid in ("bad reason!", "disabled_reason", "", "   ", "not_in_catalog", "spam_advertising"):
         with pytest.raises(gc.GalleryClientError) as err:
             client.report_work("w1", invalid)
         assert err.value.code == "invalid_request"
+        with pytest.raises(gc.GalleryClientError) as c_err:
+            client.report_comment("c1", invalid)
+        assert c_err.value.code == "invalid_request"
+    assert len(submitted) == 2
+
+    # Empty server report reason list restores static REPORT_REASONS fallback
+    client.set_allowed_report_reasons([])
+    client.report_work("w1", "spam_advertising")
+    assert submitted[-1] == ("/api/v1/gallery/works/w1/report", {"reason": "spam_advertising"})
