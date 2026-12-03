@@ -243,3 +243,76 @@ def test_community_naming_across_all_12_locales():
         if lang != "pl":
             for key, value in GALLERY_TRANSLATIONS[lang].items():
                 assert "Społeczność" not in value, f"Polish leak in {lang}.{key}: {value!r}"
+
+
+def test_period_aliases_points_awarded_and_moderation_reasons_in_en_and_zh():
+    # Server period names (weekly/monthly/yearly) normalize cleanly across all 12 locales
+    for lang in GALLERY_LANGUAGES:
+        assert translate_period("weekly", lang=lang) == translate_period("7d", lang=lang)
+        assert translate_period("monthly", lang=lang) == translate_period("1m", lang=lang)
+        assert translate_period("yearly", lang=lang) == translate_period("1y", lang=lang)
+        assert translate_rejection_reason("moderation_takedown", lang=lang) != translate_error("internal_error", lang=lang)
+        for report_key in REPORT_REASON_KEYS:
+            assert translate_rejection_reason(report_key, lang=lang) != translate_error("internal_error", lang=lang)
+
+    # leaderboard_ranked with server "weekly" period
+    lb_en = format_notification(
+        {"type": "leaderboard_ranked", "payload": {"period": "weekly", "rank": 2, "work_title": "Jumping Spider"}},
+        lang="en",
+    )
+    assert "7 Days" in lb_en and "weekly" not in lb_en and "#2" in lb_en
+    lb_zh = format_notification(
+        {"type": "leaderboard_ranked", "payload": {"period": "weekly", "rank": 2, "work_title": "跳蛛"}},
+        lang="zh",
+    )
+    assert "7 天榜" in lb_zh and "weekly" not in lb_zh and "第 2 名" in lb_zh
+
+    # honor_card_awarded with period="weekly" and points_awarded=300
+    hc_en = format_notification(
+        {"type": "honor_card_awarded", "payload": {"period": "weekly", "rank": 1, "points_awarded": 300}},
+        lang="en",
+    )
+    assert "7 Days" in hc_en and "+300" in hc_en and "weekly" not in hc_en
+    hc_zh = format_notification(
+        {"type": "honor_card_awarded", "payload": {"period": "weekly", "rank": 1, "points_awarded": 300}},
+        lang="zh",
+    )
+    assert "7 天榜" in hc_zh and "+300" in hc_zh and "weekly" not in hc_zh
+
+    # Explicit integer 0 in points must not be overwritten by points_awarded
+    hc_zero = format_notification(
+        {"type": "honor_card_awarded", "points": 0, "payload": {"period": "monthly", "rank": 3, "points_awarded": 200}},
+        lang="en",
+    )
+    assert "1 Month" in hc_zero and "+0" in hc_zero
+
+    # work_removed with reason="moderation_takedown"
+    removed_en = format_notification(
+        {"type": "work_removed", "work_title": "Test Stack", "payload": {"reason": "moderation_takedown"}},
+        lang="en",
+    )
+    assert "Removed by moderator" in removed_en
+    assert "unexpected server error" not in removed_en.lower()
+    removed_zh = format_notification(
+        {"type": "work_removed", "work_title": "测试作品", "payload": {"reason": "moderation_takedown"}},
+        lang="zh",
+    )
+    assert "已被管理员下架" in removed_zh
+    assert "服务器" not in removed_zh
+
+    # comment_removed with report reasons (e.g. spam_advertising, harassment_hate)
+    for reason_key in REPORT_REASON_KEYS:
+        cmt_en = format_notification(
+            {"type": "comment_removed", "payload": {"reason": reason_key}},
+            lang="en",
+        )
+        assert "unexpected server error" not in cmt_en.lower()
+        assert translate_rejection_reason(reason_key, lang="en") in cmt_en
+        cmt_zh = format_notification(
+            {"type": "comment_removed", "payload": {"reason": reason_key}},
+            lang="zh",
+        )
+        assert translate_rejection_reason(reason_key, lang="zh") in cmt_zh
+        if reason_key not in CONTENT_REJECTION_REASON_KEYS:
+            assert translate_report_reason(reason_key, lang="en") in cmt_en
+            assert translate_report_reason(reason_key, lang="zh") in cmt_zh

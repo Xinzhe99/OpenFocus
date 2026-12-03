@@ -169,6 +169,7 @@ _EN: dict[str, str] = {
 
     # Showcase & Danmaku overlay & settings
     "gallery_source_ad": "Sponsored",
+    "gallery_ad_badge": "Ad",
     "gallery_source_following": "Following",
     "gallery_badge_openfocus": "OpenFocus Studio",
     "gallery_btn_like": "Like",
@@ -275,6 +276,7 @@ _EN: dict[str, str] = {
     "gallery_leaderboard_rewards_hint": "Top works earn bonus points and an exclusive Honor Card.",
     "gallery_leaderboard_empty": "No ranked works for this period yet.",
     "gallery_leaderboard_champion_reward": "Champion reward: +{points} pts",
+    "gallery_leaderboard_podium_rewards": "Rewards: 1st +{first} · 2nd +{second} · 3rd +{third} pts",
 
     # Publish Work tab
     "gallery_publish_add_files": "Add Images…",
@@ -481,6 +483,7 @@ _EN: dict[str, str] = {
     "gallery_reject_reason_hate_symbol": "Hate symbol or offensive imagery detected",
     "gallery_reject_reason_spam_watermark": "Promotional spam or unauthorized watermark detected",
     "gallery_reject_reason_policy_violation": "Community policy violation",
+    "gallery_reject_reason_moderation_takedown": "Removed by moderator",
 
     # Canonical Badges (9)
     "gallery_badge_pioneer_creator": "Pioneer Creator",
@@ -575,6 +578,7 @@ def _build_zh() -> dict[str, str]:
         "gallery_btn_save": "保存",
 
         "gallery_source_ad": "推广",
+        "gallery_ad_badge": "广告",
         "gallery_source_following": "已关注",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "点赞",
@@ -677,6 +681,7 @@ def _build_zh() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "上榜作品可获得积分奖励与专属荣誉贺卡。",
         "gallery_leaderboard_empty": "该周期暂无上榜作品。",
         "gallery_leaderboard_champion_reward": "榜首奖励：+{points} 积分",
+        "gallery_leaderboard_podium_rewards": "奖励：第 1 名 +{first} · 第 2 名 +{second} · 第 3 名 +{third} 积分",
 
         "gallery_publish_add_files": "选择图片…",
         "gallery_publish_clear": "清空列表",
@@ -871,6 +876,7 @@ def _build_zh() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "检测到仇恨符号或冒犯性图像",
         "gallery_reject_reason_spam_watermark": "检测到推广广告或违规水印",
         "gallery_reject_reason_policy_violation": "违反社区内容规范",
+        "gallery_reject_reason_moderation_takedown": "已被管理员下架",
 
         "gallery_badge_pioneer_creator": "先锋创作者",
         "gallery_badge_top_7d": "周榜优胜",
@@ -962,6 +968,7 @@ def _build_ja() -> dict[str, str]:
         "gallery_btn_save": "保存",
 
         "gallery_source_ad": "広告",
+        "gallery_ad_badge": "広告",
         "gallery_source_following": "フォロー中",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "いいね",
@@ -1064,6 +1071,7 @@ def _build_ja() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "上位作品にはボーナスポイントと専用オナーカードが贈られます。",
         "gallery_leaderboard_empty": "この期間のランキング作品はまだありません。",
         "gallery_leaderboard_champion_reward": "1 位報酬：+{points} pt",
+        "gallery_leaderboard_podium_rewards": "報酬：1位 +{first} · 2位 +{second} · 3位 +{third} pt",
 
         "gallery_publish_add_files": "画像を追加…",
         "gallery_publish_clear": "リストをクリア",
@@ -1259,6 +1267,7 @@ def _build_ja() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "ヘイトシンボルまたは不適切な画像が検出されました",
         "gallery_reject_reason_spam_watermark": "スパム宣伝または不正な透かしが検出されました",
         "gallery_reject_reason_policy_violation": "コミュニティポリシー違反",
+        "gallery_reject_reason_moderation_takedown": "モデレーターにより削除されました",
 
         "gallery_badge_pioneer_creator": "パイオニアクリエイター",
         "gallery_badge_top_7d": "週間トップ",
@@ -1350,6 +1359,7 @@ def _build_es() -> dict[str, str]:
         "gallery_btn_save": "Guardar",
 
         "gallery_source_ad": "Patrocinado",
+        "gallery_ad_badge": "Anuncio",
         "gallery_source_following": "Siguiendo",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Me gusta",
@@ -1452,6 +1462,7 @@ def _build_es() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Las mejores obras obtienen puntos extra y una tarjeta de honor.",
         "gallery_leaderboard_empty": "Todavía no hay obras clasificadas en este periodo.",
         "gallery_leaderboard_champion_reward": "Premio al campeón: +{points} pts",
+        "gallery_leaderboard_podium_rewards": "Recompensas: 1.º +{first} · 2.º +{second} · 3.º +{third} pts",
 
         "gallery_publish_add_files": "Añadir imágenes…",
         "gallery_publish_clear": "Limpiar lista",
@@ -1647,6 +1658,7 @@ def _build_es() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Se detectó un símbolo de odio o imagen ofensiva",
         "gallery_reject_reason_spam_watermark": "Se detectó spam promocional o marca de agua no autorizada",
         "gallery_reject_reason_policy_violation": "Infracción de las normas comunitarias",
+        "gallery_reject_reason_moderation_takedown": "Eliminado por un moderador",
 
         "gallery_badge_pioneer_creator": "Creador pionero",
         "gallery_badge_top_7d": "Top 7 días",
@@ -1738,6 +1750,7 @@ def _build_de() -> dict[str, str]:
         "gallery_btn_save": "Speichern",
 
         "gallery_source_ad": "Gesponsert",
+        "gallery_ad_badge": "Anzeige",
         "gallery_source_following": "Gefolgt",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Gefällt mir",
@@ -1840,6 +1853,7 @@ def _build_de() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Top-Werke erhalten Bonuspunkte und eine Ehrenkarte.",
         "gallery_leaderboard_empty": "Für diesen Zeitraum gibt es noch keine platzierten Werke.",
         "gallery_leaderboard_champion_reward": "Siegerprämie: +{points} Pkt.",
+        "gallery_leaderboard_podium_rewards": "Belohnungen: 1. +{first} · 2. +{second} · 3. +{third} Pkt.",
 
         "gallery_publish_add_files": "Bilder hinzufügen…",
         "gallery_publish_clear": "Liste leeren",
@@ -2035,6 +2049,7 @@ def _build_de() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Hasssymbol oder anstößiges Bild erkannt",
         "gallery_reject_reason_spam_watermark": "Werbe-Spam oder unzulässiges Wasserzeichen erkannt",
         "gallery_reject_reason_policy_violation": "Verstoß gegen die Community-Richtlinien",
+        "gallery_reject_reason_moderation_takedown": "Von einem Moderator entfernt",
 
         "gallery_badge_pioneer_creator": "Pionier-Ersteller",
         "gallery_badge_top_7d": "Top 7 Tage",
@@ -2126,6 +2141,7 @@ def _build_fr() -> dict[str, str]:
         "gallery_btn_save": "Enregistrer",
 
         "gallery_source_ad": "Sponsorisé",
+        "gallery_ad_badge": "Publicité",
         "gallery_source_following": "Abonné",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "J'aime",
@@ -2228,6 +2244,7 @@ def _build_fr() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Les meilleures œuvres reçoivent des points bonus et une carte d'honneur.",
         "gallery_leaderboard_empty": "Aucune œuvre classée pour cette période.",
         "gallery_leaderboard_champion_reward": "Récompense du champion : +{points} pts",
+        "gallery_leaderboard_podium_rewards": "Récompenses : 1er +{first} · 2e +{second} · 3e +{third} pts",
 
         "gallery_publish_add_files": "Ajouter des images…",
         "gallery_publish_clear": "Vider la liste",
@@ -2423,6 +2440,7 @@ def _build_fr() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Symbole haineux ou image offensante détecté",
         "gallery_reject_reason_spam_watermark": "Spam promotionnel ou filigrane non autorisé détecté",
         "gallery_reject_reason_policy_violation": "Violation des règles de la communauté",
+        "gallery_reject_reason_moderation_takedown": "Retiré par un modérateur",
 
         "gallery_badge_pioneer_creator": "Créateur pionnier",
         "gallery_badge_top_7d": "Top 7 jours",
@@ -2514,6 +2532,7 @@ def _build_it() -> dict[str, str]:
         "gallery_btn_save": "Salva",
 
         "gallery_source_ad": "Sponsorizzato",
+        "gallery_ad_badge": "Annuncio",
         "gallery_source_following": "Seguiti",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Mi piace",
@@ -2616,6 +2635,7 @@ def _build_it() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Le opere migliori ricevono punti bonus e una Carta d'Onore esclusiva.",
         "gallery_leaderboard_empty": "Nessuna opera in classifica per questo periodo.",
         "gallery_leaderboard_champion_reward": "Premio campione: +{points} pt",
+        "gallery_leaderboard_podium_rewards": "Premi: 1° +{first} · 2° +{second} · 3° +{third} pt",
 
         "gallery_publish_add_files": "Aggiungi immagini…",
         "gallery_publish_clear": "Svuota elenco",
@@ -2811,6 +2831,7 @@ def _build_it() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Rilevato simbolo d'odio o immagine offensiva",
         "gallery_reject_reason_spam_watermark": "Rilevato spam promozionale o filigrana non autorizzata",
         "gallery_reject_reason_policy_violation": "Violazione delle linee guida della community",
+        "gallery_reject_reason_moderation_takedown": "Rimosso da un moderatore",
 
         "gallery_badge_pioneer_creator": "Creatore pioniere",
         "gallery_badge_top_7d": "Top 7 giorni",
@@ -2902,6 +2923,7 @@ def _build_ko() -> dict[str, str]:
         "gallery_btn_save": "저장",
 
         "gallery_source_ad": "스폰서",
+        "gallery_ad_badge": "광고",
         "gallery_source_following": "팔로잉",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "좋아요",
@@ -3004,6 +3026,7 @@ def _build_ko() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "상위 작품에는 보너스 포인트와 전용 명예 카드가 수여됩니다.",
         "gallery_leaderboard_empty": "이 기간에 순위에 오른 작품이 아직 없습니다.",
         "gallery_leaderboard_champion_reward": "1위 보상: +{points} pt",
+        "gallery_leaderboard_podium_rewards": "보상: 1위 +{first} · 2위 +{second} · 3위 +{third} 포인트",
 
         "gallery_publish_add_files": "이미지 추가…",
         "gallery_publish_clear": "목록 비우기",
@@ -3199,6 +3222,7 @@ def _build_ko() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "혐오 상징 또는 불쾌한 이미지가 감지되었습니다",
         "gallery_reject_reason_spam_watermark": "홍보성 스팸 또는 무단 워터마크가 감지되었습니다",
         "gallery_reject_reason_policy_violation": "커뮤니티 정책 위반",
+        "gallery_reject_reason_moderation_takedown": "관리자에 의해 삭제됨",
 
         "gallery_badge_pioneer_creator": "개척 크리에이터",
         "gallery_badge_top_7d": "주간 톱",
@@ -3290,6 +3314,7 @@ def _build_nl() -> dict[str, str]:
         "gallery_btn_save": "Opslaan",
 
         "gallery_source_ad": "Gesponsord",
+        "gallery_ad_badge": "Advertentie",
         "gallery_source_following": "Volgend",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Vind ik leuk",
@@ -3392,6 +3417,7 @@ def _build_nl() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Topwerken verdienen bonuspunten en een exclusieve Erekaart.",
         "gallery_leaderboard_empty": "Nog geen gerangschikte werken voor deze periode.",
         "gallery_leaderboard_champion_reward": "Kampioensbeloning: +{points} ptn",
+        "gallery_leaderboard_podium_rewards": "Beloningen: 1e +{first} · 2e +{second} · 3e +{third} ptn",
 
         "gallery_publish_add_files": "Afbeeldingen toevoegen…",
         "gallery_publish_clear": "Lijst wissen",
@@ -3587,6 +3613,7 @@ def _build_nl() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Haatsymbool of aanstootgevend beeld gedetecteerd",
         "gallery_reject_reason_spam_watermark": "Reclamespam of ongeoorloofd watermerk gedetecteerd",
         "gallery_reject_reason_policy_violation": "Schending van communityrichtlijnen",
+        "gallery_reject_reason_moderation_takedown": "Verwijderd door een moderator",
 
         "gallery_badge_pioneer_creator": "Pionier-maker",
         "gallery_badge_top_7d": "Top 7 dagen",
@@ -3678,6 +3705,7 @@ def _build_pl() -> dict[str, str]:
         "gallery_btn_save": "Zapisz",
 
         "gallery_source_ad": "Sponsorowane",
+        "gallery_ad_badge": "Reklama",
         "gallery_source_following": "Obserwowani",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Lubię to",
@@ -3780,6 +3808,7 @@ def _build_pl() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Najlepsze prace zdobywają punkty bonusowe i wyjątkową Kartę Honorową.",
         "gallery_leaderboard_empty": "Brak sklasyfikowanych prac w tym okresie.",
         "gallery_leaderboard_champion_reward": "Nagroda lidera: +{points} pkt",
+        "gallery_leaderboard_podium_rewards": "Nagrody: 1. +{first} · 2. +{second} · 3. +{third} pkt",
 
         "gallery_publish_add_files": "Dodaj obrazy…",
         "gallery_publish_clear": "Wyczyść listę",
@@ -3975,6 +4004,7 @@ def _build_pl() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Wykryto symbol nienawiści lub obraźliwy obraz",
         "gallery_reject_reason_spam_watermark": "Wykryto spam reklamowy lub nieautoryzowany znak wodny",
         "gallery_reject_reason_policy_violation": "Naruszenie zasad społeczności",
+        "gallery_reject_reason_moderation_takedown": "Usunięto przez moderatora",
 
         "gallery_badge_pioneer_creator": "Twórca pionier",
         "gallery_badge_top_7d": "Top 7 dni",
@@ -4066,6 +4096,7 @@ def _build_pt() -> dict[str, str]:
         "gallery_btn_save": "Salvar",
 
         "gallery_source_ad": "Patrocinado",
+        "gallery_ad_badge": "Anúncio",
         "gallery_source_following": "Seguindo",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Curtir",
@@ -4168,6 +4199,7 @@ def _build_pt() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "As melhores obras ganham pontos bônus e um Cartão de Honra exclusivo.",
         "gallery_leaderboard_empty": "Ainda não há obras ranqueadas neste período.",
         "gallery_leaderboard_champion_reward": "Prêmio do campeão: +{points} pts",
+        "gallery_leaderboard_podium_rewards": "Recompensas: 1.º +{first} · 2.º +{second} · 3.º +{third} pts",
 
         "gallery_publish_add_files": "Adicionar imagens…",
         "gallery_publish_clear": "Limpar lista",
@@ -4363,6 +4395,7 @@ def _build_pt() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Símbolo de ódio ou imagem ofensiva detectada",
         "gallery_reject_reason_spam_watermark": "Spam promocional ou marca d'água não autorizada detectada",
         "gallery_reject_reason_policy_violation": "Violação das diretrizes da comunidade",
+        "gallery_reject_reason_moderation_takedown": "Removido por um moderador",
 
         "gallery_badge_pioneer_creator": "Criador pioneiro",
         "gallery_badge_top_7d": "Top 7 dias",
@@ -4454,6 +4487,7 @@ def _build_ru() -> dict[str, str]:
         "gallery_btn_save": "Сохранить",
 
         "gallery_source_ad": "Реклама",
+        "gallery_ad_badge": "Реклама",
         "gallery_source_following": "Подписки",
         "gallery_badge_openfocus": "OpenFocus Studio",
         "gallery_btn_like": "Нравится",
@@ -4556,6 +4590,7 @@ def _build_ru() -> dict[str, str]:
         "gallery_leaderboard_rewards_hint": "Лучшие работы получают бонусные баллы и именную Карту Почёта.",
         "gallery_leaderboard_empty": "В этом периоде пока нет работ в рейтинге.",
         "gallery_leaderboard_champion_reward": "Награда лидеру: +{points} бал.",
+        "gallery_leaderboard_podium_rewards": "Награды: 1-е +{first} · 2-е +{second} · 3-е +{third} б.",
 
         "gallery_publish_add_files": "Добавить изображения…",
         "gallery_publish_clear": "Очистить список",
@@ -4751,6 +4786,7 @@ def _build_ru() -> dict[str, str]:
         "gallery_reject_reason_hate_symbol": "Обнаружена символика ненависти или оскорбительное изображение",
         "gallery_reject_reason_spam_watermark": "Обнаружен рекламный спам или недопустимый водяной знак",
         "gallery_reject_reason_policy_violation": "Нарушение правил сообщества",
+        "gallery_reject_reason_moderation_takedown": "Удалено модератором",
 
         "gallery_badge_pioneer_creator": "Автор-первопроходец",
         "gallery_badge_top_7d": "Топ 7 дней",
@@ -4949,6 +4985,21 @@ def t_gallery(key: str, lang: str | None = None, **kwargs: Any) -> str:
     return template
 
 
+_PERIOD_ALIASES: dict[str, str] = {
+    "weekly": "7d",
+    "monthly": "1m",
+    "half_yearly": "6m",
+    "yearly": "1y",
+    "annual": "1y",
+}
+
+
+def normalize_period_key(period_key: Any) -> str:
+    """Normalize server period names (e.g. weekly/monthly/yearly) to canonical keys."""
+    raw = str(period_key or "").strip().lower()
+    return _PERIOD_ALIASES.get(raw, raw)
+
+
 def translate_tag(tag_key: str, lang: str | None = None) -> str:
     """Translate a canonical AI tag / interest key."""
     return t_gallery(f"gallery_tag_{tag_key}", lang=lang)
@@ -4956,14 +5007,23 @@ def translate_tag(tag_key: str, lang: str | None = None) -> str:
 
 def translate_report_reason(reason_key: str, lang: str | None = None) -> str:
     """Translate a canonical report reason key."""
-    return t_gallery(f"gallery_report_reason_{reason_key}", lang=lang)
+    report_key = f"gallery_report_reason_{reason_key}"
+    if report_key in GALLERY_TRANSLATIONS["en"]:
+        return t_gallery(report_key, lang=lang)
+    reject_key = f"gallery_reject_reason_{reason_key}"
+    if reject_key in GALLERY_TRANSLATIONS["en"]:
+        return t_gallery(reject_key, lang=lang)
+    return t_gallery(report_key, lang=lang)
 
 
 def translate_rejection_reason(reason_key: str, lang: str | None = None) -> str:
-    """Translate a canonical content_rejected details.reason key."""
+    """Translate a canonical rejection, moderation takedown, or report reason key."""
     key = f"gallery_reject_reason_{reason_key}"
     if key in GALLERY_TRANSLATIONS["en"]:
         return t_gallery(key, lang=lang)
+    report_key = f"gallery_report_reason_{reason_key}"
+    if report_key in GALLERY_TRANSLATIONS["en"]:
+        return t_gallery(report_key, lang=lang)
     return translate_error(reason_key, lang=lang)
 
 
@@ -4973,8 +5033,12 @@ def translate_badge(badge_key: str, lang: str | None = None) -> str:
 
 
 def translate_period(period_key: str, lang: str | None = None) -> str:
-    """Translate a canonical UTC leaderboard period key (7d, 1m, ...)."""
-    return t_gallery(f"gallery_period_{period_key}", lang=lang)
+    """Translate a canonical UTC leaderboard period key (7d/weekly, 1m/monthly, ...)."""
+    normalized = normalize_period_key(period_key)
+    key = f"gallery_period_{normalized}"
+    if key in GALLERY_TRANSLATIONS["en"]:
+        return t_gallery(key, lang=lang)
+    return str(period_key or "")
 
 
 def translate_error(error_code: str, lang: str | None = None) -> str:
@@ -4997,7 +5061,7 @@ def format_notification(notification: Any, lang: str | None = None) -> str:
     Accepts either a dict or dataclass/object with structured fields such as
     ``type`` / ``notification_type``, ``actor`` / ``actor_name`` / ``actors``,
     ``count`` / ``actor_count``, ``work_title``, ``period``, ``rank``,
-    ``points``, ``reason``, and ``detail``.
+    ``points`` / ``points_awarded``, ``reason``, and ``detail``.
     """
     notif_type = str(
         _field(notification, "type")
@@ -5021,7 +5085,11 @@ def format_notification(notification: Any, lang: str | None = None) -> str:
         return default if val is None else val
 
     actors = _get("actors", None)
-    actor = _get("actor_nickname", "") or _get("actor_name", "") or _get("actor", "")
+    actor_raw = _get("actor_nickname", "") or _get("actor_name", "") or _get("actor", "")
+    if isinstance(actor_raw, Mapping):
+        actor = str(actor_raw.get("nickname") or actor_raw.get("name") or "")
+    else:
+        actor = str(actor_raw or "")
     if not actor and isinstance(actors, (list, tuple)) and actors:
         first = actors[0]
         actor = str(first.get("nickname", first) if isinstance(first, Mapping) else first)
@@ -5039,13 +5107,12 @@ def format_notification(notification: Any, lang: str | None = None) -> str:
 
     work_title = str(_get("work_title", "") or t_gallery("gallery_untitled_work", lang=lang))
     period_raw = str(_get("period", "7d") or "7d")
-    period = (
-        translate_period(period_raw, lang=lang)
-        if period_raw in LEADERBOARD_PERIOD_KEYS
-        else period_raw
-    )
+    period = translate_period(period_raw, lang=lang) or period_raw
     rank = _get("rank", 1)
-    points = _get("points", 0)
+    points_val = _get("points", None)
+    if points_val is None or points_val == "":
+        points_val = _get("points_awarded", None)
+    points = 0 if (points_val is None or points_val == "") else points_val
     reason_raw = str(_get("reason", "") or "policy_violation")
     reason = translate_rejection_reason(reason_raw, lang=lang)
     detail = str(_get("detail", "") or _get("message_key", ""))

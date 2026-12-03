@@ -631,3 +631,180 @@ def test_free_upload_defaults_boost_packages_and_local_boost_update(qapp):
         assert store.feed_works[0].showcase_impressions_total == 1000
     finally:
         store.shutdown()
+
+
+def test_square_ad_card_metadata_preserved_in_from_dict_and_to_dict():
+    ad = gs.GalleryWork.from_dict({
+        "id": "ad_promo_9",
+        "ad_id": "promo_9",
+        "is_ad": True,
+        "source_badge": "ad",
+        "title": "Macro Rail Pro",
+        "image_url": "https://cdn.openfocus.top/ad_9.webp",
+        "target_url": "https://openfocus.top/partners/macro-rail",
+        "placement": "square",
+    })
+    assert ad.work_id == "ad_promo_9"
+    assert ad.is_ad is True
+    assert ad.ad_id == "promo_9"
+    assert ad.source_badge == "ad"
+    assert ad.target_url == "https://openfocus.top/partners/macro-rail"
+    assert ad.placement == "square"
+    assert ad.full_url == "https://cdn.openfocus.top/ad_9.webp"
+    assert ad.thumb_url == "https://cdn.openfocus.top/ad_9.webp"
+
+    serialized = ad.to_dict()
+    assert serialized["is_ad"] is True
+    assert serialized["ad_id"] == "promo_9"
+    assert serialized["target_url"] == "https://openfocus.top/partners/macro-rail"
+    assert serialized["placement"] == "square"
+    assert serialized["source_badge"] == "ad"
+
+    # Prefixed ad_ work id is treated as an ad even if is_ad is omitted
+    ad_prefixed = gs.GalleryWork.from_dict({"id": "ad_legacy_1", "title": "Legacy Ad"})
+    assert ad_prefixed.is_ad is True
+    assert ad_prefixed.source_badge == "ad"
+
+    # A boosted real showcase work with only source_badge="ad" is NOT an injected ad card
+    boosted = gs.GalleryWork.from_dict({
+        "id": "w_boosted_1",
+        "title": "Boosted Spider",
+        "source_badge": "ad",
+    })
+    assert boosted.is_ad is False
+    assert boosted.source_badge == "ad"
+
+
+def test_gallery_config_dynamic_catalogs_announcements_and_leaderboard_flags():
+    cfg = gs.GalleryConfig.from_dict({
+        "boost_enabled": False,
+        "leaderboard_window_30d": True,
+        "leaderboard_min_likes": 5,
+        "leaderboard_rewards": {
+            "weekly": [300, 200, 100],
+            "monthly": [500, 300, 200],
+            "yearly": [1500, 1000, 500],
+        },
+        "interest_catalog": [
+            {"key": "amber_fossil", "labels": {"en": "Amber Fossil", "zh": "琥珀化石"}},
+            {"key": "hidden_topic", "labels": {"en": "Hidden"}, "enabled": False},
+        ],
+        "badge_catalog": [
+            {
+                "key": "macro_legend",
+                "labels": {"en": "Macro Legend", "zh": "微距传奇"},
+                "description": {"en": "Top annual contributor", "zh": "年度杰出创作者"},
+                "icon": "trophy",
+            }
+        ],
+        "report_reason_catalog": [
+            {"key": "ai_generated_unmarked", "labels": {"en": "Unlabeled AI image", "zh": "未标注 AI 图像"}},
+            {"key": "spam_advertising", "labels": {"en": "Spam", "zh": "广告垃圾"}},
+        ],
+        "announcements": [
+            {
+                "id": "ann_1",
+                "level": "info",
+                "title": {"en": "Spring Challenge", "zh": "春季挑战赛"},
+                "body": {"en": "Submit botanical stacks!", "zh": "欢迎提交植物微距作品！"},
+                "link_url": "https://openfocus.top/events/spring",
+                "starts_at": 1795680000,
+                "ends_at": 1796284800000,
+            }
+        ],
+    })
+    assert cfg.boost_enabled is False
+    assert cfg.leaderboard_window_30d is True
+    assert cfg.leaderboard_min_likes == 5
+    assert cfg.leaderboard_rewards["weekly"] == [300, 200, 100]
+    assert [e.key for e in cfg.interest_catalog] == ["amber_fossil"]
+    assert cfg.interest_catalog[0].localized_label("zh") == "琥珀化石"
+    assert cfg.interest_keys == ("amber_fossil",)
+    assert len(cfg.badge_catalog) == 1
+    assert cfg.badge_catalog[0].localized_label("en") == "Macro Legend"
+    assert cfg.badge_catalog[0].localized_description("zh") == "年度杰出创作者"
+    assert cfg.badge_catalog[0].icon == "trophy"
+    assert [r.key for r in cfg.report_reason_catalog] == ["ai_generated_unmarked", "spam_advertising"]
+    assert cfg.report_reasons == ("ai_generated_unmarked", "spam_advertising")
+    assert len(cfg.announcements) == 1
+    assert cfg.announcements[0].id == "ann_1"
+    assert cfg.announcements[0].localized_title("zh") == "春季挑战赛"
+    assert cfg.announcements[0].starts_at == "2026-11-26T08:00:00Z"
+    assert cfg.announcements[0].ends_at == "2026-12-03T08:00:00Z"
+
+    # Malformed values degrade cleanly to typed defaults
+    malformed = gs.GalleryConfig.from_dict({
+        "interest_catalog": "not-a-list",
+        "badge_catalog": 123,
+        "report_reason_catalog": None,
+        "announcements": [{"id": "empty_ann"}],
+        "leaderboard_window_30d": "yes",
+        "leaderboard_min_likes": -7,
+    })
+    assert malformed.interest_catalog == ()
+    assert malformed.badge_catalog == ()
+    assert malformed.report_reason_catalog == ()
+    assert malformed.announcements == ()
+    assert malformed.leaderboard_window_30d is False
+    assert malformed.leaderboard_min_likes == 0
+
+
+def test_epoch_timestamps_parsed_as_utc_iso_strings_across_models(qapp):
+    # Integer seconds, float seconds, integer milliseconds, existing string, and invalid values
+    work = gs.GalleryWork.from_dict({"id": "w_ts", "created_at": 1795680000})
+    assert work.created_at == "2026-11-26T08:00:00Z"
+
+    comment = gs.GalleryComment.from_dict({"id": "c_ts", "content": "Nice", "created_at": 1795680000.0})
+    assert comment.created_at == "2026-11-26T08:00:00Z"
+
+    notif = gs.GalleryNotification.from_dict({
+        "id": "n_ts",
+        "type": "honor_card_awarded",
+        "created_at": 1795680000000,
+        "payload": {
+            "work_title": "Amber Ant",
+            "work_thumb_url": "https://cdn.openfocus.top/ant.webp",
+            "points_awarded": 300,
+        },
+    })
+    assert notif.created_at == "2026-11-26T08:00:00Z"
+    assert notif.work_title == "Amber Ant"
+    assert notif.work_thumb_url == "https://cdn.openfocus.top/ant.webp"
+
+    card_from_created = gs.HonorCard.from_dict({
+        "id": "hc_epoch",
+        "period": "weekly",
+        "period_key": "2026-W48",
+        "rank": 1,
+        "points_awarded": 300,
+        "work_title": "Dewdrop",
+        "work_thumb_url": "https://cdn.openfocus.top/dew.webp",
+        "created_at": 1795680000,
+    })
+    assert card_from_created.awarded_at == "2026-11-26T08:00:00Z"
+    assert card_from_created.period_key == "2026-W48"
+    assert card_from_created.work_title == "Dewdrop"
+    assert card_from_created.work_thumb_url == "https://cdn.openfocus.top/dew.webp"
+
+    card_str = gs.HonorCard.from_dict({"id": "hc_str", "awarded_at": "2026-11-25 12:00 UTC"})
+    assert card_str.awarded_at == "2026-11-25 12:00 UTC"
+
+    for bad in (None, False, True, 0, -5, float("nan"), float("inf"), {}):
+        assert gs._as_timestamp_str(bad) == ""
+
+    # Server unread_count in notifications envelope is respected when provided
+    def transport(method, url, headers, body, timeout):
+        return _json_response({
+            "items": [{"id": "n1", "type": "work_liked", "created_at": 1795680000}],
+            "unread_count": 7,
+        })
+
+    client = gc.GalleryClient(token="tok", transport=transport)
+    store = gs.GalleryStateStore(client=client, background_runner=lambda fn: fn())
+    try:
+        gs.apply_profile_snapshot(store, {"user_id": "u1", "unread_notifications_count": 1})
+        assert store.refresh_notifications(bypass_backoff=True) is True
+        assert store.unread_notifications_count == 7
+        assert store.notifications[0].created_at == "2026-11-26T08:00:00Z"
+    finally:
+        store.shutdown()

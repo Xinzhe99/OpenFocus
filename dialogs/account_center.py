@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.gallery_state import CatalogEntry, _as_timestamp_str
 from dialogs.gallery_hub import (
     AuthorShowcaseDialog,
     _BoundedMediaLoader,
@@ -110,13 +111,31 @@ def _extract_badge_key(entry: Any) -> str:
 
 
 def _parse_interest_spec(raw: Any, lang: str) -> tuple[str, str] | None:
-    """Resolve ``(key, localized_label)`` from a server string key or descriptor mapping."""
+    """Resolve ``(key, localized_label)`` from a CatalogEntry, descriptor mapping, or string key."""
+    if isinstance(raw, CatalogEntry):
+        key = raw.key.strip()
+        if not key:
+            return None
+        label = raw.labels.get(lang) or raw.labels.get("en") or ""
+        if not label:
+            translated = translate_tag(key)
+            label = key.replace("_", " ").title() if translated == f"gallery_tag_{key}" else translated
+        return key, label
     if isinstance(raw, Mapping):
+        if raw.get("enabled") is False:
+            return None
         key = str(raw.get("key") or raw.get("id") or "").strip()
         if not key:
             return None
         labels = raw.get("labels") if isinstance(raw.get("labels"), Mapping) else {}
-        label = str(labels.get(lang) or labels.get("en") or raw.get("label") or "").strip()
+        label = str(
+            labels.get(lang)
+            or labels.get("en")
+            or raw.get(lang)
+            or raw.get("en")
+            or raw.get("label")
+            or ""
+        ).strip()
         if not label:
             translated = translate_tag(key)
             label = key.replace("_", " ").title() if translated == f"gallery_tag_{key}" else translated
@@ -295,6 +314,8 @@ class AccountCenterDialog(QDialog):
         self._selected_interest_keys: set[str] = set()
         self._interests_dirty: bool = False
         self._interest_specs: tuple[Any, ...] = tuple(INTEREST_KEYS)
+        self._badge_catalog: dict[str, CatalogEntry] = {}
+        self._badge_keys: list[str] = []
         self._activity_loaded_tabs: set[int] = set()
         self._last_saved_privacy: dict[str, bool] = {
             "show_gallery": True,
@@ -429,9 +450,32 @@ class AccountCenterDialog(QDialog):
         )
         self._nickname_max_chars = max_chars
         self.nickname_input.setMaxLength(max_chars)
-        interest_keys = _get(cfg, "interest_keys", None)
-        if isinstance(interest_keys, Sequence) and not isinstance(interest_keys, (str, bytes)) and len(interest_keys) > 0:
-            self._rebuild_interest_chips(interest_keys)
+        interest_catalog = _get(cfg, "interest_catalog", None)
+        if (
+            isinstance(interest_catalog, Sequence)
+            and not isinstance(interest_catalog, (str, bytes))
+            and len(interest_catalog) > 0
+        ):
+            self._rebuild_interest_chips(interest_catalog)
+        else:
+            interest_keys = _get(cfg, "interest_keys", None)
+            if (
+                isinstance(interest_keys, Sequence)
+                and not isinstance(interest_keys, (str, bytes))
+                and len(interest_keys) > 0
+            ):
+                self._rebuild_interest_chips(interest_keys)
+
+        badge_catalog = _get(cfg, "badge_catalog", None)
+        if isinstance(badge_catalog, Sequence) and not isinstance(badge_catalog, (str, bytes)):
+            parsed_badges: dict[str, CatalogEntry] = {}
+            for raw in badge_catalog:
+                entry = CatalogEntry.from_dict(raw)
+                if entry.key:
+                    parsed_badges[entry.key] = entry
+            if parsed_badges:
+                self._badge_catalog = parsed_badges
+                self._render_badges()
 
     def _on_store_notifications_changed(self, notifications: Sequence[Any], _unread: int = 0) -> None:
         self.set_notifications(notifications)
@@ -1023,24 +1067,14 @@ class AccountCenterDialog(QDialog):
         if not self.nickname_input.hasFocus() and not self.nickname_input.isModified():
             self.nickname_input.setText(nickname)
 
+        badge_keys: list[str] = []
         if badges:
-            badge_keys: list[str] = []
             for entry in badges:
                 key = _extract_badge_key(entry)
                 if key and key not in badge_keys:
                     badge_keys.append(key)
-            if badge_keys:
-                badge_txt = " · ".join(translate_badge(k) for k in badge_keys)
-                self.badges_label.setText(
-                    f"{t_gallery('account_center_badges_label')}: {badge_txt}"
-                )
-                self.badges_label.setVisible(True)
-            else:
-                self.badges_label.setText("")
-                self.badges_label.setVisible(False)
-        else:
-            self.badges_label.setText("")
-            self.badges_label.setVisible(False)
+        self._badge_keys = badge_keys
+        self._render_badges()
 
         if not self._interests_dirty:
             self._selected_interest_keys = set(interests)
@@ -1058,6 +1092,40 @@ class AccountCenterDialog(QDialog):
         }
         self._last_saved_privacy = dict(saved_privacy)
         self._set_privacy_checkboxes(saved_privacy)
+
+    def _resolve_badge_label(self, key: str, lang: str) -> str:
+        entry = self._badge_catalog.get(key)
+        if entry is not None:
+            label = entry.labels.get(lang) or entry.labels.get("en") or ""
+            if label:
+                return label
+        translated = translate_badge(key)
+        if translated != f"gallery_badge_{key}":
+            return translated
+        return key.replace("_", " ").title()
+
+    def _render_badges(self) -> None:
+        if not hasattr(self, "badges_label") or not is_qobject_alive(self.badges_label):
+            return
+        if not self._badge_keys:
+            self.badges_label.setText("")
+            self.badges_label.setToolTip("")
+            self.badges_label.setVisible(False)
+            return
+        lang = current_ui_language()
+        labels = [self._resolve_badge_label(k, lang) for k in self._badge_keys]
+        self.badges_label.setText(
+            f"{t_gallery('account_center_badges_label')}: {' · '.join(labels)}"
+        )
+        tips: list[str] = []
+        for k, lbl in zip(self._badge_keys, labels):
+            entry = self._badge_catalog.get(k)
+            if entry is not None:
+                desc = entry.localized_description(lang)
+                if desc:
+                    tips.append(f"{lbl}: {desc}")
+        self.badges_label.setToolTip("\n".join(tips))
+        self.badges_label.setVisible(True)
 
     def _on_interest_chip_toggled(self, key: str, checked: bool) -> None:
         self._interests_dirty = True
@@ -1558,7 +1626,7 @@ class AccountCenterDialog(QDialog):
             msg_lbl.setWordWrap(True)
             text_col.addWidget(msg_lbl)
 
-            ts = str(notif.get("created_at") or "")
+            ts = _as_timestamp_str(notif.get("created_at"))
             if ts:
                 ts_lbl = QLabel(ts)
                 ts_lbl.setObjectName("mutedLabel")

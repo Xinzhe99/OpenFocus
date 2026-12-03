@@ -639,3 +639,55 @@ def test_account_center_preserves_unsaved_edits_non_work_read_sync_and_theme(qap
     dlg.apply_theme("light")
     assert dlg._theme == "light"
     dlg.close()
+
+
+def test_account_center_dynamic_interest_badge_catalogs_and_epoch_notifications(qapp):
+    from core.gallery_state import GalleryConfig
+
+    store = FakeStateStore()
+    store.config = GalleryConfig.from_dict({
+        "payment_region": "global",
+        "interest_catalog": [
+            {"key": "minerals", "labels": {"en": "Minerals & Gems", "zh": "矿物宝石"}},
+            {"key": "amber_fossil", "labels": {"en": "Amber Fossil", "zh": "琥珀化石"}},
+        ],
+        "badge_catalog": [
+            {
+                "key": "pioneer_creator",
+                "labels": {"en": "Founding Creator", "zh": "创始创作者"},
+                "description": {"en": "Early community contributor", "zh": "早期社区贡献者"},
+            },
+            {
+                "key": "macro_legend",
+                "labels": {"en": "Macro Legend", "zh": "微距传奇"},
+                "description": {"en": "Annual top stacker", "zh": "年度微距大师"},
+            },
+        ],
+    })
+    store.profile["badges"] = ["pioneer_creator", "macro_legend"]
+    store.profile["interests"] = ["amber_fossil"]
+
+    dlg = AccountCenterDialog(state_store=store)
+    assert set(dlg.interest_chips.keys()) == {"minerals", "amber_fossil"}
+    assert dlg.interest_chips["minerals"].text() == "Minerals & Gems"
+    assert dlg.interest_chips["amber_fossil"].text() == "Amber Fossil"
+    assert dlg.interest_chips["amber_fossil"].isChecked() is True
+    assert "Founding Creator" in dlg.badges_label.text()
+    assert "Macro Legend" in dlg.badges_label.text()
+    assert "Annual top stacker" in dlg.badges_label.toolTip()
+
+    # Raw notification dict with integer epoch created_at & points_awarded formats cleanly
+    dlg.set_notifications([
+        {
+            "id": "n-epoch-1",
+            "type": "honor_card_awarded",
+            "is_read": False,
+            "created_at": 1795680000,
+            "payload": {"period": "weekly", "rank": 1, "points_awarded": 300},
+        }
+    ])
+    labels = [w.text() for w in dlg._messages_host.findChildren(QLabel)]
+    assert any("7 Days" in txt and "+300" in txt for txt in labels)
+    assert any("2026-11-26T08:00:00Z" in txt for txt in labels)
+    assert not any("1795680000" in txt for txt in labels)
+    dlg.close()
