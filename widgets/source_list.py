@@ -4,6 +4,7 @@ from __future__ import annotations
 from PyQt6.QtCore import (
     QItemSelection,
     QItemSelectionModel,
+    QPersistentModelIndex,
     QPoint,
     QRect,
     Qt,
@@ -58,12 +59,31 @@ class SourceListWidget(QListWidget):
         self._auto_scroll_timer.setInterval(self._AUTO_SCROLL_INTERVAL_MS)
         self._auto_scroll_timer.timeout.connect(self._on_auto_scroll)
 
-        self._pending_batch_check: tuple[int, list[int], Qt.CheckState] | None = None
+        self._pending_batch_check: (
+            tuple[QPersistentModelIndex, list[QPersistentModelIndex], Qt.CheckState] | None
+        ) = None
 
         self._ctrl_press_pos: QPoint | None = None
         self._ctrl_press_row = -1
         self._ctrl_drag_started = False
         self._internal_reordering = False
+
+        model = self.model()
+        if model is not None:
+            model.modelReset.connect(self._cancel_pending_gestures)
+            model.rowsRemoved.connect(self._cancel_pending_gestures)
+            model.rowsInserted.connect(self._cancel_pending_gestures)
+
+    def _cancel_pending_gestures(self, *_args: object) -> None:
+        if self._internal_reordering:
+            return
+        self._stop_swipe()
+        self._pending_batch_check = None
+        self._clear_ctrl_press()
+
+    def clear(self) -> None:
+        self._cancel_pending_gestures()
+        super().clear()
 
     # ------------------------------------------------------------------
     # Hit-testing & selection helpers
@@ -332,8 +352,19 @@ class SourceListWidget(QListWidget):
                     if item.checkState() == Qt.CheckState.Checked
                     else Qt.CheckState.Checked
                 )
-                self._pending_batch_check = (self.row(item), selected_rows, target_state)
-                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                model = self.model()
+                anchor_idx = self.indexFromItem(item)
+                if model is not None and anchor_idx.isValid():
+                    anchor_pidx = QPersistentModelIndex(anchor_idx)
+                    selected_pidxs = [
+                        QPersistentModelIndex(model.index(r, 0)) for r in selected_rows
+                    ]
+                    if anchor_pidx.isValid() and all(p.isValid() for p in selected_pidxs):
+                        self._pending_batch_check = (anchor_pidx, selected_pidxs, target_state)
+                        self.setFocus(Qt.FocusReason.MouseFocusReason)
+                        event.accept()
+                        return
+                self._pending_batch_check = None
                 event.accept()
                 return
             self._pending_batch_check = None
@@ -443,16 +474,19 @@ class SourceListWidget(QListWidget):
             return
 
         if self._pending_batch_check is not None and event.button() == Qt.MouseButton.LeftButton:
-            anchor_row, selected_rows, target_state = self._pending_batch_check
+            anchor_pidx, selected_pidxs, target_state = self._pending_batch_check
             self._pending_batch_check = None
             pos = event.position().toPoint()
-            released_item = self.itemAt(pos)
             if (
-                released_item is not None
-                and self.row(released_item) == anchor_row
-                and self._is_on_checkbox(released_item, pos)
+                anchor_pidx.isValid()
+                and self.indexAt(pos) == anchor_pidx
+                and all(p.isValid() for p in selected_pidxs)
             ):
-                self._trigger_batch_check(selected_rows, target_state)
+                released_item = self.item(anchor_pidx.row())
+                if released_item is not None and self._is_on_checkbox(released_item, pos):
+                    rows = sorted({p.row() for p in selected_pidxs})
+                    if rows:
+                        self._trigger_batch_check(rows, target_state)
             event.accept()
             return
 

@@ -486,6 +486,55 @@ def test_checkbox_release_outside_cancels_batch_edit_and_double_click_toggles_cl
         window.close()
 
 
+def test_checkbox_press_cancelled_when_stack_replaced_by_undo(control_window):
+    window = control_window
+    view = window.file_list
+    manager = window.source_manager
+    view.setMinimumHeight(230)
+    QApplication.setActiveWindow(window)
+
+    def replace_stack(prefix: str) -> list[str]:
+        names = [f"{prefix}-{row}.png" for row in range(6)]
+        frames = [np.full((16, 16, 3), row, dtype=np.uint8) for row in range(6)]
+        window.raw_images = frames
+        window.base_images = list(frames)
+        window.image_filenames = names
+        window.image_source_paths = [""] * len(names)
+        window.image_source_exifs = [b""] * len(names)
+        window.image_icc_profiles = [b""] * len(names)
+        window.excluded_frames = set()
+        assert window.transform_manager.reload_image_stack(initial_index=0)
+        QApplication.processEvents()
+        view.scrollToTop()
+        return names
+
+    restored = replace_stack("restored")
+    window.push_undo()
+    replace_stack("current")
+
+    viewport = view.viewport()
+    left = Qt.MouseButton.LeftButton
+    no_mod = Qt.KeyboardModifier.NoModifier
+    QTest.mouseClick(viewport, left, no_mod, _item_body_pos(view, 1))
+    QTest.mouseClick(viewport, left, Qt.KeyboardModifier.ShiftModifier, _item_body_pos(view, 3))
+    assert manager._selected_source_rows() == {1, 2, 3}
+
+    press = _item_checkbox_pos(view, 2)
+    QTest.mousePress(viewport, left, no_mod, press)
+    assert window.excluded_frames == set()
+
+    # Trigger Ctrl+Z undo while checkbox is still held -> swaps stack & clears pending gesture.
+    QTest.keyClick(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert window.image_filenames == restored
+    assert window.excluded_frames == set()
+    assert window._undo_stack == []
+
+    # Releasing at the exact same coordinates must NOT exclude rows in the restored stack.
+    QTest.mouseRelease(viewport, left, no_mod, press)
+    assert window.excluded_frames == set()
+    assert window._undo_stack == []
+
+
 def test_ctrl_drag_initiates_internal_reorder_and_restores_drag_disabled_state(qapp, monkeypatch):
     window, manager, view = _make_source_setup(6)
 
