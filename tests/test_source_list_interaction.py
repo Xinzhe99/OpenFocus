@@ -440,6 +440,52 @@ def test_batch_checkbox_toggle_unselected_click_and_space_key(qapp):
     view.close()
 
 
+def test_checkbox_release_outside_cancels_batch_edit_and_double_click_toggles_cleanly(qapp):
+    window, manager, view = _make_source_setup(8, with_icons=True)
+    try:
+        view.scrollToTop()
+        QTest.mouseClick(
+            view.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            _item_body_pos(view, 1),
+        )
+        QTest.mouseClick(
+            view.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            _item_body_pos(view, 3),
+        )
+        assert manager._selected_source_rows() == {1, 2, 3}
+
+        # Pressing a multi-selected checkbox then releasing outside cancels silently.
+        cb2 = _item_checkbox_pos(view, 2)
+        away = QPoint(cb2.x() + 70, cb2.y())
+        undo_before = len(window._undo_calls)
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, cb2)
+        QTest.mouseMove(view.viewport(), away)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, away)
+        assert window.excluded_frames == set()
+        assert len(window._undo_calls) == undo_before
+        assert manager._selected_source_rows() == {1, 2, 3}
+
+        # Rapid double-click (Press -> Release -> DblClick -> Release) toggles all 3 off then back on.
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, cb2)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, cb2)
+        assert window.excluded_frames == {1, 2, 3}
+        assert len(window._undo_calls) == undo_before + 1
+        assert manager._selected_source_rows() == {1, 2, 3}
+
+        QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, cb2)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, cb2)
+        assert window.excluded_frames == set()
+        assert len(window._undo_calls) == undo_before + 2
+        assert manager._selected_source_rows() == {1, 2, 3}
+    finally:
+        view.close()
+        window.close()
+
+
 def test_ctrl_drag_initiates_internal_reorder_and_restores_drag_disabled_state(qapp, monkeypatch):
     window, manager, view = _make_source_setup(6)
 
@@ -553,6 +599,7 @@ def test_ctrl_drag_initiates_internal_reorder_and_restores_drag_disabled_state(q
 
 def test_right_panel_wires_source_list_and_all_12_locale_hints(qapp):
     from locales import trans
+    from locales.context_help_i18n import CONTEXT_HELP_TRANSLATIONS
     from ui.right_panel import create_right_panel
     from widgets.source_list import SourceListWidget
 
@@ -563,6 +610,12 @@ def test_right_panel_wires_source_list_and_all_12_locale_hints(qapp):
             trans.set_language(lang)
             hint = trans.t("source_list_interaction_hint")
             assert hint and hint != "source_list_interaction_hint", f"Missing hint for {lang}"
+        for lang in ("en", "zh"):
+            pack = CONTEXT_HELP_TRANSLATIONS[lang]
+            combined = " ".join(
+                value for key, value in pack.items() if "source_list" in key
+            )
+            assert "Ctrl" in combined
         trans.set_language("en")
         parts = create_right_panel()
         assert isinstance(parts.file_list, SourceListWidget)

@@ -58,7 +58,7 @@ class SourceListWidget(QListWidget):
         self._auto_scroll_timer.setInterval(self._AUTO_SCROLL_INTERVAL_MS)
         self._auto_scroll_timer.timeout.connect(self._on_auto_scroll)
 
-        self._batch_check_consumed = False
+        self._pending_batch_check: tuple[int, list[int], Qt.CheckState] | None = None
 
         self._ctrl_press_pos: QPoint | None = None
         self._ctrl_press_row = -1
@@ -285,6 +285,7 @@ class SourceListWidget(QListWidget):
     # ------------------------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         if event is None or event.button() != Qt.MouseButton.LeftButton:
+            self._pending_batch_check = None
             super().mousePressEvent(event)
             return
 
@@ -298,6 +299,7 @@ class SourceListWidget(QListWidget):
         if has_shift:
             self._stop_swipe()
             self._clear_ctrl_press()
+            self._pending_batch_check = None
             super().mousePressEvent(event)
             return
 
@@ -305,6 +307,7 @@ class SourceListWidget(QListWidget):
         # release so dragging past startDragDistance reorders the selection.
         if has_ctrl:
             self._stop_swipe()
+            self._pending_batch_check = None
             if item is None or self._is_on_checkbox(item, pos):
                 self._clear_ctrl_press()
                 super().mousePressEvent(event)
@@ -318,7 +321,8 @@ class SourceListWidget(QListWidget):
 
         self._clear_ctrl_press()
 
-        # Plain LeftButton click on a checkbox indicator.
+        # Plain LeftButton click on a checkbox indicator: defer multi-selection
+        # batch toggle until release over the same row's checkbox indicator.
         if item is not None and self._is_on_checkbox(item, pos):
             self._stop_swipe()
             selected_rows = self._selected_rows()
@@ -328,17 +332,16 @@ class SourceListWidget(QListWidget):
                     if item.checkState() == Qt.CheckState.Checked
                     else Qt.CheckState.Checked
                 )
-                self._batch_check_consumed = True
+                self._pending_batch_check = (self.row(item), selected_rows, target_state)
                 self.setFocus(Qt.FocusReason.MouseFocusReason)
-                self._trigger_batch_check(selected_rows, target_state)
                 event.accept()
                 return
-            self._batch_check_consumed = False
+            self._pending_batch_check = None
             super().mousePressEvent(event)
             return
 
         # Plain LeftButton on an item body or empty space: start swipe multi-select.
-        self._batch_check_consumed = False
+        self._pending_batch_check = None
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         if self.count() == 0:
             super().mousePressEvent(event)
@@ -361,9 +364,33 @@ class SourceListWidget(QListWidget):
             self._swipe_last_pos = pos
         event.accept()
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        if (
+            event is not None
+            and event.button() == Qt.MouseButton.LeftButton
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            pos = event.position().toPoint()
+            item = self.itemAt(pos)
+            if (
+                item is not None
+                and self._is_on_checkbox(item, pos)
+                and item.isSelected()
+                and len(self._selected_rows()) > 1
+            ):
+                self.mousePressEvent(event)
+                return
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         if event is None:
             super().mouseMoveEvent(event)
+            return
+
+        if self._pending_batch_check is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._pending_batch_check = None
+            event.accept()
             return
 
         pos = event.position().toPoint()
@@ -415,8 +442,17 @@ class SourceListWidget(QListWidget):
             super().mouseReleaseEvent(event)
             return
 
-        if self._batch_check_consumed and event.button() == Qt.MouseButton.LeftButton:
-            self._batch_check_consumed = False
+        if self._pending_batch_check is not None and event.button() == Qt.MouseButton.LeftButton:
+            anchor_row, selected_rows, target_state = self._pending_batch_check
+            self._pending_batch_check = None
+            pos = event.position().toPoint()
+            released_item = self.itemAt(pos)
+            if (
+                released_item is not None
+                and self.row(released_item) == anchor_row
+                and self._is_on_checkbox(released_item, pos)
+            ):
+                self._trigger_batch_check(selected_rows, target_state)
             event.accept()
             return
 
@@ -508,14 +544,14 @@ class SourceListWidget(QListWidget):
 
     def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
         self._stop_swipe()
-        self._batch_check_consumed = False
+        self._pending_batch_check = None
         if not self._internal_reordering:
             self._clear_ctrl_press()
         super().hideEvent(event)
 
     def focusOutEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
         self._stop_swipe()
-        self._batch_check_consumed = False
+        self._pending_batch_check = None
         if not self._internal_reordering:
             self._clear_ctrl_press()
         super().focusOutEvent(event)
