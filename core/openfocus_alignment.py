@@ -2322,7 +2322,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     ref = reference_frame - 1
     active_search = bool(rx or ry or rotation or magnification)
 
-    from core.raw_proxy import decode_raw_luma_proxy, is_raw_proxy_candidate
+    from core.raw_proxy import decode_raw_luma_proxy, estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
     use_raw_proxy = (
         len(sources) >= 2
         and min(h, w) >= 256
@@ -2362,7 +2362,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
              else est_h * est_w)
             for frame in sources
         )
-        decode_peak = int(sensor_pixels * 2 + est_h * est_w * 4)
+        proxy_decode = max(
+            (estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources),
+            default=0,
+        )
+        decode_peak = max(int(sensor_pixels * 2 + est_h * est_w * 4), proxy_decode)
     else:
         decode_peak = max(_decode_bytes(frame) for frame in sources)
     needed = _alignment_memory(est_h, est_w, decode_peak)

@@ -903,12 +903,25 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             finally:
                 cv2.setNumThreads(serial if previous == 1 else previous)
 
-    from core.raw_proxy import is_raw_proxy_candidate
+    from core.raw_proxy import estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
     has_raw_frames = any(
         getattr(img, 'raw_sensor_shape', ()) or is_raw_proxy_candidate(img)
         for img in images
     )
     feature_workers = min(4, max_workers) if has_raw_frames else max_workers
+    if feature_workers > 1 and has_raw_frames:
+        from core import resource_policy
+
+        snap = resource_policy.probe_memory()
+        if snap.ram_known:
+            ceiling = resource_policy.ram_ceiling(snap)
+            per_worker = max(
+                (estimate_raw_proxy_decode_bytes(img, downscale_width if roi is None else None, is_luma=False)
+                 for img in images if is_raw_proxy_candidate(img)),
+                default=0,
+            )
+            if per_worker > 0:
+                feature_workers = max(1, min(feature_workers, int(ceiling // per_worker)))
 
     # Matching retains its last accepted reference, including failed frames.
     with _clamped_opencv_threads(), _bounded_registration_map(
@@ -2636,12 +2649,22 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 if index == 0:
                     scale_of.append(prepared[1])
 
-            from core.raw_proxy import is_raw_proxy_candidate
-            ecc_workers = (
-                min(4, max_workers)
-                if any(getattr(img, 'raw_sensor_shape', ()) or is_raw_proxy_candidate(img) for img in images)
-                else max_workers
-            )
+            from core.raw_proxy import estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
+            ecc_has_raw = any(getattr(img, 'raw_sensor_shape', ()) or is_raw_proxy_candidate(img) for img in images)
+            ecc_workers = min(4, max_workers) if ecc_has_raw else max_workers
+            if ecc_workers > 1 and ecc_has_raw:
+                from core import resource_policy
+
+                snap = resource_policy.probe_memory()
+                if snap.ram_known:
+                    ceiling = resource_policy.ram_ceiling(snap)
+                    per_worker = max(
+                        (estimate_raw_proxy_decode_bytes(img, downscale_width if roi is None else None, is_luma=True)
+                         for img in images if is_raw_proxy_candidate(img)),
+                        default=0,
+                    )
+                    if per_worker > 0:
+                        ecc_workers = max(1, min(ecc_workers, int(ceiling // per_worker)))
             pair_transforms, prepared_identities = _prepare_and_estimate_pairs(
                 images, prepare_frame, estimate_pair, ecc_workers, should_cancel,
                 on_prepared=remember_scale, budget=stage_budget,

@@ -269,19 +269,24 @@ def apply_proxy_geometry_ops(
 
 @lru_cache(maxsize=64)
 def _luma_lut(
-    black_int: int,
-    white_int: int,
+    black_val: float,
+    white_val: float,
     gamma_a: float,
     gamma_b: float,
     exp_shift: float,
     dtype_str: str,
 ) -> np.ndarray:
-    """Build a 65536-entry sensor-to-luma lookup table for Bayer green samples."""
+    """Build a 65536-entry sensor-to-luma lookup table preserving fractional endpoints."""
     out_dtype = np.dtype(dtype_str)
     max_out = float(np.iinfo(out_dtype).max)
-    denom = float(max(1, white_int - black_int))
+    denom = float(max(1.0, float(white_val) - float(black_val)))
     codes = np.arange(65536, dtype=np.float64)
-    x = np.clip((codes - float(black_int)) / denom, 0.0, 1.0)
+    if gamma_a <= 1.0 and exp_shift == 1.0:
+        return np.minimum(
+            np.rint(np.maximum(codes - float(black_val), 0.0) * (max_out / denom)),
+            max_out,
+        ).astype(out_dtype)
+    x = np.clip((codes - float(black_val)) / denom, 0.0, 1.0)
     if exp_shift != 1.0:
         x = np.clip(x * exp_shift, 0.0, 1.0)
     if gamma_a > 1.0:
@@ -405,7 +410,7 @@ def _read_linear_raw_tiff_proxy(
     if sampled.dtype == np.uint16:
         gamma_a, gamma_b = (1.0, 0.0) if source.linear_metadata is not None else (2.4, 12.92)
         if black_val > 0.0 or white_val < 65535.0 or gamma_a > 1.0 or out_dtype != np.uint16:
-            lut = _luma_lut(int(round(black_val)), int(round(white_val)), gamma_a, gamma_b, 1.0, out_dtype.str)
+            lut = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, out_dtype.str)
             sampled = lut[sampled]
     elif out_dtype != sampled.dtype:
         scale = float(np.iinfo(out_dtype).max) / float(np.iinfo(sampled.dtype).max)
@@ -609,8 +614,8 @@ def _bayer_luma_proxy(
     chroma_full = cv2.resize(chroma_half, (w, h), interpolation=cv2.INTER_LINEAR)
     del chroma_half
 
-    lut_g0 = _luma_lut(int(round(b_g0)), int(round(white_val)), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
-    lut_g1 = _luma_lut(int(round(b_g1)), int(round(white_val)), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
+    lut_g0 = _luma_lut(float(b_g0), float(white_val), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
+    lut_g1 = _luma_lut(float(b_g1), float(white_val), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
     g_full = _bayer_green_full_pair(vis, lut_g0, lut_g1, ((g0r, g0c), (g1r, g1c)))
 
     out = np.empty((h, w), dtype=out_dtype)

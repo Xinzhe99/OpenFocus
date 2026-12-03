@@ -947,22 +947,33 @@ class MultiFocusFusion:
             cpu_cap = min(4, len(frames), max(1, os.cpu_count() or 1))
             if requested_threads > 0:
                 cpu_cap = min(cpu_cap, requested_threads)
-            # Bound concurrent full-res fallback decodes by RAM ceiling; RAW proxies
-            # only allocate a small downscaled RGB buffer.
-            non_proxy_bytes = max(
-                (frame_resolution_bytes(f)
-                 if not isinstance(f, (np.ndarray, RetainedFrame, PreparedFrame))
-                 and unwrap_raw_geometry_chain(f) is None
-                 else 0
-                 for f in frames),
-                default=0,
-            )
+            # Bound concurrent exposure workers (both RAW proxy/fallback and
+            # non-RAW decodes) by active RAM ceiling / ProcessBudget.
+            from core.raw_proxy import estimate_raw_full_decode_bytes, estimate_raw_proxy_decode_bytes
+
+            def _exposure_worker_bytes(f):
+                if isinstance(f, (np.ndarray, RetainedFrame, PreparedFrame)):
+                    return 0
+                if (scope is not None and scope.get(f, should_cancel=should_cancel) is not None) or (
+                    isinstance(f, SourceFrame) and f.cached_pixels() is not None
+                ):
+                    return 0
+                chain = unwrap_raw_geometry_chain(f)
+                if chain is not None:
+                    root_source, _ = chain
+                    return max(
+                        estimate_raw_proxy_decode_bytes(root_source, 1024, is_luma=False),
+                        estimate_raw_full_decode_bytes(root_source),
+                    )
+                return frame_resolution_bytes(f)
+
+            worker_bytes = max((_exposure_worker_bytes(f) for f in frames), default=0)
             workers = cpu_cap
-            if non_proxy_bytes > 0:
+            if worker_bytes > 0:
                 snap = _policy.probe_memory()
                 if snap.ram_known:
                     ceiling = _policy.ram_ceiling(snap)
-                    workers = max(1, min(cpu_cap, int(ceiling // max(1, non_proxy_bytes))))
+                    workers = max(1, min(cpu_cap, int(ceiling // max(1, worker_bytes))))
             if workers <= 1:
                 means = [_measure_frame(frame) for frame in frames]
             else:
