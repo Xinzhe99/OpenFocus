@@ -805,3 +805,314 @@ def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatc
         win.close()
         win.deleteLater()
         qapp.processEvents()
+
+
+# ---------------------------------------------------------------------------
+# QA Boundary Regressions: Unconfirmed overwrite & FFmpeg write/close cancel
+# ---------------------------------------------------------------------------
+
+def test_save_picker_rejects_unsupported_suffix_without_overwriting_existing(qapp, tmp_path, monkeypatch):
+    """Real Qt picker choosing clip.other under All Files (*) must never overwrite clip.mp4."""
+    import time
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QMainWindow
+    from controllers import export_manager as em
+    from dialogs.stack_video_export import StackVideoExportDialog
+    from utils import file_dialogs, settings_store, watermark
+
+    old_path = tmp_path / "clip.mp4"
+    chosen_path = tmp_path / "clip.other"
+    marker = b"PREVIOUS VIDEO CONTENT"
+    old_path.write_bytes(marker)
+
+    window = QMainWindow()
+    window.raw_images = _solid_stack(3, h=48, w=64)
+    window.image_source_paths = []
+    window.linear_dng_metadata = None
+    window.label_manager = SimpleNamespace(snapshot=lambda: None)
+    manager = em.ExportManager(window)
+
+    monkeypatch.setattr(file_dialogs, "_use_native_file_dialog", lambda: False)
+    monkeypatch.setattr(settings_store, "image_save_default", lambda name: str(tmp_path / name))
+    monkeypatch.setattr(em.scalebar, "export_cfg", lambda *a, **k: None)
+    monkeypatch.setattr(watermark, "export_cfg", lambda *a, **k: None)
+    error_boxes: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        em,
+        "show_error_box",
+        lambda _w, title, text, info="": error_boxes.append((text, info)),
+    )
+    saved: list[str] = []
+    monkeypatch.setattr(
+        em,
+        "_show_saved_box_with_open_folder",
+        lambda *args: saved.append(args[-1]),
+    )
+
+    selected: list[Path] = []
+    driver_errors: list[BaseException] = []
+    timer = QTimer(window, interval=5)
+    deadline = time.monotonic() + 5.0
+
+    def drive_modal():
+        dialog = QApplication.activeModalWidget()
+        try:
+            if time.monotonic() > deadline:
+                raise AssertionError("unexpected modal dialog remained open")
+            if isinstance(dialog, StackVideoExportDialog):
+                dialog.format_combo.setCurrentIndex(dialog.format_combo.findData("mp4"))
+                dialog.accept()
+            elif isinstance(dialog, file_dialogs.FileDialog) and not selected:
+                dialog.selectNameFilter("All Files (*)")
+                dialog.selectFile(str(chosen_path))
+                picked = Path(dialog.selectedFiles()[0])
+                assert picked == chosen_path and not picked.exists()
+                selected.append(picked)
+                dialog.accept()
+        except BaseException as exc:
+            driver_errors.append(exc)
+            if dialog is not None:
+                dialog.reject()
+
+    timer.timeout.connect(drive_modal)
+    try:
+        window.show()
+        timer.start()
+        manager.save_as_video("input")
+        timer.stop()
+        wait_deadline = time.monotonic() + 4.0
+        while manager.video_worker is not None and time.monotonic() < wait_deadline:
+            QTest.qWait(5)
+        assert not driver_errors
+        assert selected == [chosen_path]
+        assert manager.video_worker is None
+        assert not saved
+        assert len(error_boxes) == 1
+        assert ".other" in error_boxes[0][1]
+        assert old_path.read_bytes() == marker
+        assert not chosen_path.exists()
+    finally:
+        timer.stop()
+        for worker in manager.active_workers():
+            worker.cancel()
+            worker.wait(3000)
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_bare_filename_existing_destination_requires_explicit_confirmation(qapp, tmp_path, monkeypatch):
+    """Bare filename without extension must prompt before overwriting existing <stem>.mp4."""
+    from PyQt6.QtWidgets import QMainWindow, QMessageBox
+    from controllers import export_manager as em
+
+    existing = tmp_path / "clip.mp4"
+    existing.write_bytes(b"KEEP_EXISTING")
+
+    window = QMainWindow()
+    window.raw_images = _solid_stack(3, h=48, w=64)
+    window.image_source_paths = []
+    window.linear_dng_metadata = None
+    window.label_manager = SimpleNamespace(snapshot=lambda: None)
+    manager = em.ExportManager(window)
+
+    monkeypatch.setattr(em.scalebar, "export_cfg", lambda *a, **k: None)
+    from utils import watermark as wm_mod
+    monkeypatch.setattr(wm_mod, "export_cfg", lambda *a, **k: None)
+
+    class FakeDialog:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return True
+
+        def options(self):
+            return VideoExportOptions(fps=15.0, container="mp4")
+
+    monkeypatch.setattr(em, "StackVideoExportDialog", FakeDialog, raising=False)
+    monkeypatch.setattr(
+        em.FileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *a, **k: (str(tmp_path / "clip"), "MP4 Video (*.mp4)")),
+    )
+
+    prompted: list[str] = []
+
+    def decline_overwrite(self):
+        prompted.append(self.text())
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "exec", decline_overwrite)
+    try:
+        manager.save_as_video("input")
+        assert len(prompted) == 1
+        assert manager.video_worker is None
+        assert existing.read_bytes() == b"KEEP_EXISTING"
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_cancel_terminates_ffmpeg_during_close_finalization(tmp_path, monkeypatch):
+    """Cancel during FFmpeg close() finalization terminates subprocess promptly (<1.5s)."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    import sys
+    import time
+
+    waiting = tmp_path / "encoder-finalizing"
+    output = tmp_path / "existing.mp4"
+    output.write_bytes(b"PREVIOUS VIDEO CONTENT")
+    cancel = threading.Event()
+    processes = []
+    real_popen = sve.subprocess.Popen
+    sentinel = "test-ffmpeg-finalizer"
+    script = (
+        "from pathlib import Path\n"
+        "import sys, time\n"
+        "sys.stdin.buffer.read()\n"
+        "Path(sys.argv[1]).touch()\n"
+        "time.sleep(6)\n"
+    )
+
+    def slow_finalize(cmd, *args, **kwargs):
+        if not isinstance(cmd, list) or cmd[0] != sentinel:
+            return real_popen(cmd, *args, **kwargs)
+        proc = real_popen([sys.executable, "-B", "-c", script, str(waiting)], *args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
+    monkeypatch.setattr(sve.subprocess, "Popen", slow_finalize)
+    frames = [np.full((16, 16, 3), 120, dtype=np.uint8)]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(export_stack_video, frames, str(output), should_cancel=cancel.is_set)
+        try:
+            deadline = time.monotonic() + 3.0
+            while not waiting.exists():
+                assert time.monotonic() < deadline, "encoder never reached finalization"
+                time.sleep(0.01)
+            assert len(processes) == 1
+            cancel.set()
+            try:
+                with pytest.raises(VideoExportCancelled):
+                    future.result(timeout=1.5)
+            except FutureTimeout:
+                pytest.fail("Cancel hung while waiting for FFmpeg finalization")
+            assert processes[0].poll() is not None
+            assert output.read_bytes() == b"PREVIOUS VIDEO CONTENT"
+            assert not list(tmp_path.glob(".openfocus-video-*"))
+        finally:
+            cancel.set()
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def test_cancel_breaks_blocked_ffmpeg_stdin_write(tmp_path, monkeypatch):
+    """Cancel while FFmpeg stops draining stdin breaks blocked write() promptly (<1.5s)."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    import sys
+    import time
+
+    started = tmp_path / "encoder-stalled"
+    output = tmp_path / "existing_write.mp4"
+    output.write_bytes(b"PREVIOUS VIDEO CONTENT")
+    cancel = threading.Event()
+    processes = []
+    real_popen = sve.subprocess.Popen
+    sentinel = "test-ffmpeg-stalled-stdin"
+    # Never reads stdin so the OS pipe buffer fills up and blocks write().
+    script = (
+        "from pathlib import Path\n"
+        "import sys, time\n"
+        "Path(sys.argv[1]).touch()\n"
+        "time.sleep(8)\n"
+    )
+
+    def stalled_reader(cmd, *args, **kwargs):
+        if not isinstance(cmd, list) or cmd[0] != sentinel:
+            return real_popen(cmd, *args, **kwargs)
+        proc = real_popen([sys.executable, "-B", "-c", script, str(started)], *args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
+    monkeypatch.setattr(sve.subprocess, "Popen", stalled_reader)
+    # 512x512x3 = 768 KiB/frame — far larger than the OS pipe buffer (~4–64 KiB).
+    frames = [np.full((512, 512, 3), 90, dtype=np.uint8) for _ in range(4)]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            export_stack_video,
+            frames,
+            str(output),
+            should_cancel=cancel.is_set,
+            max_workers=1,
+        )
+        try:
+            deadline = time.monotonic() + 3.0
+            while not started.exists():
+                assert time.monotonic() < deadline, "stalled encoder never started"
+                time.sleep(0.01)
+            # Let writer enter blocked stdin.write()
+            time.sleep(0.15)
+            assert len(processes) == 1
+            assert not future.done(), "writer should be blocked on full stdin pipe"
+            cancel.set()
+            try:
+                with pytest.raises(VideoExportCancelled):
+                    future.result(timeout=1.5)
+            except FutureTimeout:
+                pytest.fail("Cancel hung during blocked FFmpeg stdin.write()")
+            assert processes[0].poll() is not None
+            assert output.read_bytes() == b"PREVIOUS VIDEO CONTENT"
+            assert not list(tmp_path.glob(".openfocus-video-*"))
+        finally:
+            cancel.set()
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def test_reduced_jpeg_rejects_source_replaced_during_read(tmp_path, monkeypatch):
+    """Mid-read source replacement in reduced-JPEG fast path must raise OSError and keep output intact."""
+    from core.source_frames import scan_source
+
+    source = tmp_path / "source.jpg"
+    newer = tmp_path / "replacement.jpg"
+    old_pixels = np.full((512, 768, 3), (30, 40, 150), dtype=np.uint8)
+    new_pixels = np.random.default_rng(2).integers(0, 255, old_pixels.shape, dtype=np.uint8)
+    ok1, buf1 = cv2.imencode(".jpg", old_pixels)
+    ok2, buf2 = cv2.imencode(".jpg", new_pixels)
+    assert ok1 and ok2
+    source.write_bytes(buf1.tobytes())
+    newer.write_bytes(buf2.tobytes())
+    assert source.stat().st_size != newer.stat().st_size
+
+    frame = scan_source(str(source), header_only=True, page_index=0)[0]
+    real_fromfile = np.fromfile
+    replaced = []
+
+    def change_source(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and Path(path) == source and not replaced:
+            newer.replace(source)
+            replaced.append(True)
+        return real_fromfile(path, *args, **kwargs)
+
+    monkeypatch.setattr(np, "fromfile", change_source)
+    output = tmp_path / "existing.mp4"
+    marker = b"PREVIOUS VIDEO CONTENT"
+    output.write_bytes(marker)
+
+    with pytest.raises(OSError, match="Source changed"):
+        export_stack_video(
+            [frame],
+            str(output),
+            VideoExportOptions(max_edge=256),
+        )
+    assert output.read_bytes() == marker
+    assert not list(tmp_path.glob(".openfocus-video-*"))

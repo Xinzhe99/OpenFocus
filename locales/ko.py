@@ -1809,4 +1809,5 @@ PACK = {
     "msg_video_save_failed_text": "비디오를 저장하지 못했습니다.",
     "msg_video_save_failed_info": "비디오 파일을 쓸 수 없습니다:\n{message}",
     "video_export_format_unavailable": "현재 환경에서 {fmt} 비디오 인코더를 사용할 수 없습니다.",
+    "video_export_overwrite_confirm": "\"{name}\" 파일이 이미 존재합니다. 바꾸시겠습니까?",
 }

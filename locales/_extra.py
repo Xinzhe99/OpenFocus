@@ -1825,6 +1825,7 @@ EXTRA_TRANSLATIONS = {
         "msg_video_save_failed_text": "動画の保存に失敗しました。",
         "msg_video_save_failed_info": "動画ファイルを書き込めませんでした：\n{message}",
         "video_export_format_unavailable": "この環境では {fmt} 動画エンコーダーを利用できません。",
+        "video_export_overwrite_confirm": "ファイル「{name}」は既に存在します。置き換えますか？",
     },
     "es": {
         "menu_extensions": "Extensiones (en desarrollo)",
@@ -3640,5 +3641,6 @@ EXTRA_TRANSLATIONS = {
         "msg_video_save_failed_text": "No se pudo guardar el video.",
         "msg_video_save_failed_info": "Error al escribir el archivo de video:\n{message}",
         "video_export_format_unavailable": "El codificador de video {fmt} no está disponible en este entorno.",
+        "video_export_overwrite_confirm": "El archivo \"{name}\" ya existe. ¿Desea reemplazarlo?",
     },
 }

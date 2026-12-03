@@ -1832,4 +1832,5 @@ EN = {
     "msg_video_save_failed_text": "Failed to save video.",
     "msg_video_save_failed_info": "Could not write the video file:\n{message}",
     "video_export_format_unavailable": "The {fmt} video encoder is unavailable in this environment.",
+    "video_export_overwrite_confirm": "The file \"{name}\" already exists. Do you want to replace it?",
 }

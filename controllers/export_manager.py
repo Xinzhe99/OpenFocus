@@ -1635,26 +1635,60 @@ class ExportManager:
         filters = ";;".join(s.file_filter for s in ordered_specs) + ";;All Files (*)"
 
         from utils.settings_store import image_save_default, remember_image_save
-        file_path, _selected_filter = FileDialog.getSaveFileName(
+        file_path, selected_filter = FileDialog.getSaveFileName(
             window,
             trans.t("action_save_video"),
             image_save_default(default_filename),
             filters,
         )
-        if file_path:
-            remember_image_save(file_path)
 
         if not file_path or self.video_worker is not None or _window_unavailable(window):
             return
 
-        root, ext = os.path.splitext(file_path)
+        raw_path = file_path
+        root, ext = os.path.splitext(raw_path)
         ext_lower = ext.lower()
-        ext_container = ext_lower.lstrip(".")
-        if ext_container in VIDEO_FORMAT_SPECS:
-            options = replace(options, container=ext_container).normalized()
-            file_path = root + VIDEO_FORMAT_SPECS[ext_container].extension
+        if ext_lower:
+            ext_container = ext_lower.lstrip(".")
+            if ext_container in VIDEO_FORMAT_SPECS:
+                options = replace(options, container=ext_container).normalized()
+                file_path = raw_path
+            else:
+                supported = " / ".join(fmt_id.upper() for fmt_id in VIDEO_FORMAT_ORDER)
+                show_error_box(
+                    window,
+                    trans.t("msg_save_failed_title"),
+                    trans.t("msg_save_failed_text"),
+                    f'{trans.t("msg_save_failed_info_write")} {ext} · {supported}',
+                )
+                return
         else:
-            file_path = root + spec.extension
+            chosen_spec = spec
+            for candidate in ordered_specs:
+                if selected_filter and candidate.file_filter == selected_filter:
+                    chosen_spec = candidate
+                    break
+            options = replace(options, container=chosen_spec.id).normalized()
+            file_path = root + chosen_spec.extension
+            if os.path.exists(file_path):
+                confirm = QMessageBox(window)
+                confirm.setWindowTitle(trans.t("action_save_video"))
+                confirm.setIcon(QMessageBox.Icon.Question)
+                confirm.setText(
+                    trans.t("video_export_overwrite_confirm").format(
+                        name=os.path.basename(file_path)
+                    )
+                )
+                confirm.setInformativeText(file_path)
+                confirm.setStyleSheet(ui_styles.MESSAGE_BOX_STYLE)
+                confirm.setStandardButtons(
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                )
+                confirm.setDefaultButton(QMessageBox.StandardButton.No)
+                if confirm.exec() != QMessageBox.StandardButton.Yes:
+                    return
+
+        remember_image_save(file_path)
 
         try:
             self._safe_export_path(

@@ -448,7 +448,7 @@ def _format_unavailable_message(container: str) -> str:
 
 
 class _FfmpegVideoWriter:
-    """Streaming FFmpeg stdin-pipe writer with bounded deadlock-free stderr draining."""
+    """Streaming FFmpeg stdin-pipe writer with bounded stderr draining and cancel watchdog."""
 
     backend = "ffmpeg"
 
@@ -462,6 +462,8 @@ class _FfmpegVideoWriter:
         spec: VideoFormatSpec,
         quality: str,
         enc_threads: int,
+        *,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.codec, codec_args = _build_ffmpeg_codec_args(
             ffmpeg_exe, spec, quality, enc_threads,
@@ -482,6 +484,10 @@ class _FfmpegVideoWriter:
             "-f", spec.muxer,
             output_path,
         ]
+        self._should_cancel = should_cancel
+        self._cancelled = threading.Event()
+        self._done = threading.Event()
+        self._proc_lock = threading.Lock()
         self._stderr_buf = bytearray()
         self._stderr_lock = threading.Lock()
         self._closed = False
@@ -499,6 +505,54 @@ class _FfmpegVideoWriter:
             daemon=True,
         )
         self._stderr_thread.start()
+        self._cancel_thread: Optional[threading.Thread] = None
+        if self._should_cancel is not None:
+            self._cancel_thread = threading.Thread(
+                target=self._watch_cancel,
+                name="openfocus-ffmpeg-cancel",
+                daemon=True,
+            )
+            self._cancel_thread.start()
+
+    def _is_cancelled(self) -> bool:
+        if self._cancelled.is_set():
+            return True
+        if self._should_cancel is not None:
+            try:
+                if self._should_cancel():
+                    self._cancelled.set()
+                    return True
+            except Exception as exc:
+                logger.debug("FFmpeg cancel callback error: %s", exc)
+        return False
+
+    def _terminate_process(self) -> None:
+        """Terminate (and kill if stubborn) the FFmpeg child process safely."""
+        with self._proc_lock:
+            if self._proc.poll() is not None:
+                return
+            try:
+                self._proc.terminate()
+            except OSError as exc:
+                logger.debug("FFmpeg terminate ignored: %s", exc)
+            try:
+                self._proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    self._proc.kill()
+                except OSError as exc:
+                    logger.debug("FFmpeg kill ignored: %s", exc)
+                try:
+                    self._proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    logger.warning("FFmpeg subprocess did not exit after kill")
+
+    def _watch_cancel(self) -> None:
+        """Poll ``should_cancel`` while FFmpeg runs so blocked writes/waits break promptly."""
+        while not self._done.wait(0.03):
+            if self._is_cancelled():
+                self._terminate_process()
+                return
 
     def _drain_stderr(self) -> None:
         stream = self._proc.stderr
@@ -527,6 +581,9 @@ class _FfmpegVideoWriter:
             return self._stderr_buf.decode("utf-8", errors="replace").strip()
 
     def write(self, frame_bgr: np.ndarray) -> None:
+        if self._is_cancelled():
+            self.abort()
+            raise VideoExportCancelled()
         stdin = self._proc.stdin
         if stdin is None:
             raise RuntimeError("FFmpeg input pipe is closed")
@@ -535,30 +592,65 @@ class _FfmpegVideoWriter:
             written = 0
             total = len(view)
             while written < total:
+                if self._is_cancelled():
+                    self.abort()
+                    raise VideoExportCancelled()
                 n = stdin.write(view[written:])
                 if n is None or n <= 0:
                     raise OSError("Short write to FFmpeg stdin")
                 written += n
-        except (BrokenPipeError, OSError) as exc:
+        except VideoExportCancelled:
+            raise
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            if self._is_cancelled():
+                self.abort()
+                raise VideoExportCancelled() from exc
             self.abort()
             detail = self._stderr_text()
             raise RuntimeError(
                 f"FFmpeg encoding failed: {detail}" if detail else f"FFmpeg pipe write failed: {exc}"
             ) from exc
+        if self._is_cancelled():
+            self.abort()
+            raise VideoExportCancelled()
 
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         stdin = self._proc.stdin
         if stdin is not None:
+            self._proc.stdin = None
             try:
                 stdin.close()
-            except OSError as exc:
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                if self._is_cancelled():
+                    self.abort()
+                    raise VideoExportCancelled() from exc
                 logger.debug("FFmpeg stdin close error: %s", exc)
-            self._proc.stdin = None
-        rc = self._proc.wait()
-        self._stderr_thread.join(timeout=5.0)
+
+        rc: Optional[int] = None
+        try:
+            while True:
+                if self._is_cancelled():
+                    self.abort()
+                    raise VideoExportCancelled()
+                try:
+                    rc = self._proc.wait(timeout=0.05)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            self._done.set()
+            if (
+                self._cancel_thread is not None
+                and self._cancel_thread is not threading.current_thread()
+            ):
+                self._cancel_thread.join(timeout=2.0)
+            self._stderr_thread.join(timeout=5.0)
+            self._closed = True
+
+        if self._is_cancelled():
+            raise VideoExportCancelled()
         if rc != 0:
             detail = self._stderr_text()
             raise RuntimeError(
@@ -566,33 +658,22 @@ class _FfmpegVideoWriter:
             )
 
     def abort(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        self._done.set()
         stdin = self._proc.stdin
         if stdin is not None:
+            self._proc.stdin = None
             try:
                 stdin.close()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 logger.debug("FFmpeg abort stdin close ignored: %s", exc)
-            self._proc.stdin = None
-        if self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except OSError as exc:
-                logger.debug("FFmpeg terminate ignored: %s", exc)
-            try:
-                self._proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                try:
-                    self._proc.kill()
-                except OSError as exc:
-                    logger.debug("FFmpeg kill ignored: %s", exc)
-                try:
-                    self._proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    logger.warning("FFmpeg subprocess did not exit after kill")
+        self._terminate_process()
+        if (
+            self._cancel_thread is not None
+            and self._cancel_thread is not threading.current_thread()
+        ):
+            self._cancel_thread.join(timeout=2.0)
         self._stderr_thread.join(timeout=2.0)
+        self._closed = True
 
 
 class _OpenCvVideoWriter:
@@ -725,12 +806,16 @@ def _try_fast_raw_proxy(
 
     if unwrap_raw_proxy_source(frame) is None:
         return None
-    return decode_raw_rgb_proxy(
+    frame.validate_source()
+    proxy = decode_raw_rgb_proxy(
         frame,
         out_w,
         dtype=np.uint8,
         should_cancel=should_cancel,
     )
+    if proxy is not None:
+        frame.validate_source()
+    return proxy
 
 
 def _try_fast_reduced_jpeg(
@@ -777,8 +862,14 @@ def _try_fast_reduced_jpeg(
 
     try:
         raw = np.fromfile(frame.path, dtype=np.uint8)
-        if raw.size == 0:
-            return None
+    except OSError:
+        frame.validate_source()
+        return None
+    # Re-validate after reading bytes to catch mid-read source file replacement (TOCTOU).
+    frame.validate_source()
+    if raw.size == 0:
+        return None
+    try:
         decoded = cv2.imdecode(raw, flag)
     except Exception as exc:
         logger.debug("Reduced JPEG fast decode fell back to full path: %s", exc)
@@ -1266,6 +1357,7 @@ def export_stack_video(
                 spec,
                 opts.quality,
                 enc_threads,
+                should_cancel=should_cancel,
             )
         else:
             writer = _OpenCvVideoWriter(

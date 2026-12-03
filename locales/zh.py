@@ -1819,4 +1819,5 @@ ZH = {
     "msg_video_save_failed_text": "保存视频失败。",
     "msg_video_save_failed_info": "无法写入视频文件：\n{message}",
     "video_export_format_unavailable": "当前环境不支持 {fmt} 视频编码格式。",
+    "video_export_overwrite_confirm": "文件“{name}”已存在。是否替换？",
 }

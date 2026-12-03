@@ -1809,4 +1809,5 @@ PACK = {
     "msg_video_save_failed_text": "Impossibile salvare il video.",
     "msg_video_save_failed_info": "Errore durante la scrittura del file video:\n{message}",
     "video_export_format_unavailable": "Il codificatore video {fmt} non è disponibile in questo ambiente.",
+    "video_export_overwrite_confirm": "Il file \"{name}\" esiste già. Sostituirlo?",
 }

@@ -1809,4 +1809,5 @@ PACK = {
     "msg_video_save_failed_text": "Video konnte nicht gespeichert werden.",
     "msg_video_save_failed_info": "Videodatei konnte nicht geschrieben werden:\n{message}",
     "video_export_format_unavailable": "Der {fmt}-Video-Encoder ist in dieser Umgebung nicht verfügbar.",
+    "video_export_overwrite_confirm": "Die Datei „{name}“ existiert bereits. Möchten Sie sie ersetzen?",
 }

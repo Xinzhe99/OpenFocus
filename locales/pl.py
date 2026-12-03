@@ -1809,4 +1809,5 @@ PACK = {
     "msg_video_save_failed_text": "Nie udało się zapisać wideo.",
     "msg_video_save_failed_info": "Nie można zapisać pliku wideo:\n{message}",
     "video_export_format_unavailable": "Koder wideo {fmt} nie jest dostępny w tym środowisku.",
+    "video_export_overwrite_confirm": "Plik „{name}” już istnieje. Czy chcesz go zastąpić?",
 }

@@ -1809,4 +1809,5 @@ PACK = {
     "msg_video_save_failed_text": "Не удалось сохранить видео.",
     "msg_video_save_failed_info": "Не удалось записать видеофайл:\n{message}",
     "video_export_format_unavailable": "Видеокодер {fmt} недоступен в этой среде.",
+    "video_export_overwrite_confirm": "Файл «{name}» уже существует. Заменить его?",
 }

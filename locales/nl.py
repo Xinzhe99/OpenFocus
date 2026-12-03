@@ -1809,4 +1809,5 @@ PACK = {
     "msg_video_save_failed_text": "Opslaan van video mislukt.",
     "msg_video_save_failed_info": "Kan videobestand niet schrijven:\n{message}",
     "video_export_format_unavailable": "De {fmt}-video-encoder is niet beschikbaar in deze omgeving.",
+    "video_export_overwrite_confirm": "Het bestand \"{name}\" bestaat al. Wilt u het vervangen?",
 }
