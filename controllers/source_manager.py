@@ -15,6 +15,46 @@ from ui import styles as ui_styles
 from locales import trans
 from core.algorithms import get_fusion
 
+
+OPEN_FRAMES_FILTER_KEY = "ui/open_frames_filter"
+
+# File types offered on their own in the Open Image Frames picker. A folder
+# holding camera JPEGs next to their raw files can then show one kind only:
+# desktop pickers often describe both as just "Image". Raw files get an entry
+# for all raw formats and one per raw format (ORF, CR2, ...).
+_OPEN_FRAMES_TYPE_FILTERS = (
+    ("JPEG", (".jpg", ".jpeg", ".jpe", ".jfif")),
+    ("TIFF", (".tif", ".tiff", ".tf2", ".tf8", ".btf")),
+    ("PNG", (".png",)),
+    ("HEIF", (".heic", ".heif")),
+    ("WebP", (".webp",)),
+    ("BMP", (".bmp",)),
+)
+
+
+def _name_filter(name: str, suffixes) -> str:
+    return f"{name} ({' '.join(f'*{ext}' for ext in suffixes)})"
+
+
+def open_frames_filters(label: str, formats) -> list:
+    """Name filters for the frame picker: every supported format, one entry
+    per supported file type, all raw formats, each raw format, all files."""
+    from core.image_loader import RAW_FORMATS
+
+    formats = {ext.lower() for ext in formats}
+    filters = [_name_filter(label, sorted(formats))]
+    for name, suffixes in _OPEN_FRAMES_TYPE_FILTERS:
+        suffixes = sorted(formats & set(suffixes))
+        if suffixes:
+            filters.append(_name_filter(name, suffixes))
+    raw = sorted(formats & set(RAW_FORMATS))
+    if raw:
+        filters.append(_name_filter("All RAW", raw))
+        filters.extend(_name_filter(ext[1:].upper(), (ext,)) for ext in raw)
+    filters.append("All Files (*)")
+    return filters
+
+
 _LAZY_IMPORTS = {
     'StackLoadWorker': ('core.workers', 'StackLoadWorker'),
     'DownsampleDialog': ('dialogs', 'DownsampleDialog'),
@@ -1169,15 +1209,21 @@ class SourceManager(QObject):
         from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
         from utils.sorting import natural_sort_key
 
-        image_exts = ' '.join(f'*{ext}' for ext in sorted(ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES))
-        paths, _ = FileDialog.getOpenFileNames(
+        from utils.settings_store import get_settings
+
+        filters = open_frames_filters(trans.t("action_open_frames"),
+                                      ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES)
+        remembered = str(get_settings().value(OPEN_FRAMES_FILTER_KEY, "") or "")
+        paths, chosen = FileDialog.getOpenFileNames(
             self.window, trans.t("action_open_frames"), get_last_dialog_dir(),
-            f"{trans.t('action_open_frames')} ({image_exts});;All Files (*)",
-            "", FileDialog.Option.HideNameFilterDetails,
+            ";;".join(filters), remembered if remembered in filters else "",
+            FileDialog.Option.HideNameFilterDetails,
         )
         if not paths:
             return
         set_last_dialog_dir(paths[0])
+        if chosen in filters:
+            get_settings().setValue(OPEN_FRAMES_FILTER_KEY, chosen)
         paths = sorted(paths, key=lambda path: natural_sort_key(os.path.basename(path)))
         if self._offer_ome_import(paths):
             return
