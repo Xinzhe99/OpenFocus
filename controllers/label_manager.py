@@ -296,6 +296,135 @@ class LabelManager:
             return self._source_frame_id(index, names[index])
         return None
 
+    def _frame_filenames(self, target: str) -> list[str]:
+        """Per-frame filenames or paths aligned with the target stack."""
+        wanted = normalize_target(target)
+        if hasattr(self, "_snapshot_filenames"):
+            return list(self._snapshot_filenames.get(wanted, ()))
+        window = self.window
+        if wanted == "input":
+            names = list(getattr(window, "image_filenames", None) or ())
+            paths = list(getattr(window, "image_source_paths", None) or ())
+            raw = list(getattr(window, "raw_images", None) or ())
+            count = max(len(names), len(paths), len(raw))
+            result = []
+            for i in range(count):
+                name = names[i] if i < len(names) and names[i] else ""
+                if not name and i < len(paths) and paths[i]:
+                    name = paths[i]
+                if not name and i < len(raw):
+                    name = getattr(raw[i], "path", "") or ""
+                result.append(str(name))
+            return result
+        if wanted == "registered":
+            reg_names = list(getattr(window, "registration_filenames", None) or ())
+            if reg_names:
+                return [str(n or "") for n in reg_names]
+            reg_indices = list(getattr(window, "registered_source_indices", None) or ())
+            input_names = self._frame_filenames("input")
+            if reg_indices:
+                return [
+                    input_names[idx] if 0 <= int(idx) < len(input_names) else ""
+                    for idx in reg_indices
+                ]
+            record = self._selected_output()
+            if record is not None:
+                aligned_names = getattr(record, "aligned_names", None) or ()
+                if aligned_names:
+                    return [str(n or "") for n in aligned_names]
+                ctx = getattr(record, "context", None)
+                if ctx is not None and getattr(ctx, "frames", None):
+                    return [
+                        str(getattr(f, "name", "") or getattr(getattr(f, "source", None), "path", "") or "")
+                        for f in ctx.frames
+                    ]
+            return input_names
+        # output target
+        first = self._output_filename(self._selected_output())
+        return [first] if first else []
+
+    def _output_filename(self, record) -> str:
+        if record is not None:
+            aligned_names = getattr(record, "aligned_names", None) or ()
+            if aligned_names and aligned_names[0]:
+                return str(aligned_names[0])
+            ctx = getattr(record, "context", None)
+            if ctx is not None and getattr(ctx, "frames", None):
+                first = ctx.frames[0]
+                name = getattr(first, "name", "") or getattr(getattr(first, "source", None), "path", "")
+                if name:
+                    return str(name)
+        input_names = self._frame_filenames("input")
+        return input_names[0] if input_names else ""
+
+    def _frame_filename_at(self, target: str, index: int, output_id=None) -> str:
+        wanted = normalize_target(target)
+        if hasattr(self, "_snapshot_filenames"):
+            if wanted == "output":
+                oid = output_id if output_id is not None else getattr(self, "_snapshot_output_id", None)
+                output_meta = getattr(self, "_snapshot_output_meta", None) or {}
+                if oid and oid in output_meta and output_meta[oid].get("filename"):
+                    return str(output_meta[oid]["filename"])
+                names = self._snapshot_filenames.get("output", ())
+                return str(names[0]) if names else ""
+            names = self._snapshot_filenames.get(wanted, ())
+            return str(names[index]) if 0 <= index < len(names) else ""
+        if wanted == "output":
+            return self._output_filename(self._output_record(output_id))
+        names = self._frame_filenames(wanted)
+        return names[index] if 0 <= index < len(names) else ""
+
+    def _snapshot_method_name(self) -> str:
+        window = self.window
+        fn = getattr(window, "current_fusion_method", None)
+        if callable(fn):
+            try:
+                code = fn()
+                if code and code != "none":
+                    from core.algorithms import get_fusion
+                    return get_fusion(code).display_name
+            except (KeyError, ValueError, RuntimeError, AttributeError):
+                logger.debug("could not resolve fusion method for label snapshot", exc_info=True)
+        return ""
+
+    @staticmethod
+    def _record_snapshot_entry(record, fallback_filename: str, fallback_exif: bytes,
+                               fallback_method: str, fallback_frames: Optional[int]) -> dict:
+        ctx = getattr(record, "context", None) if record is not None else None
+        exif_bytes = (
+            getattr(ctx, "source_exif", b"")
+            or getattr(record, "source_exif", b"")
+            or fallback_exif
+            or b""
+        )
+        method = ""
+        alg = getattr(ctx, "algorithm", "") or getattr(getattr(record, "fusion_details", None), "algorithm", "")
+        if alg and alg != "unknown":
+            try:
+                from core.algorithms import get_fusion
+                method = get_fusion(alg).display_name
+            except Exception:
+                method = str(alg)
+        if not method:
+            method = fallback_method
+        frames_count = len(ctx.frames) if (ctx is not None and getattr(ctx, "frames", None)) else fallback_frames
+        filename = ""
+        if record is not None:
+            aligned_names = getattr(record, "aligned_names", None) or ()
+            if aligned_names and aligned_names[0]:
+                filename = str(aligned_names[0])
+            elif ctx is not None and getattr(ctx, "frames", None):
+                first = ctx.frames[0]
+                filename = str(getattr(first, "name", "") or getattr(getattr(first, "source", None), "path", "") or "")
+        if not filename:
+            filename = fallback_filename
+        return {
+            "exif": bytes(exif_bytes) if exif_bytes else b"",
+            "method": method,
+            "frames": frames_count,
+            "filename": filename,
+        }
+
     def snapshot(self, *, frame_ids_override=None):
         frozen = LabelManager(self.window)
         frozen._labels = self._labels.copy()
@@ -306,6 +435,81 @@ class LabelManager:
         frozen._snapshot_output_id = (self._snapshot_output_id
             if hasattr(self, "_snapshot_output_id") else
             getattr(self._selected_output(), "output_id", None))
+        if hasattr(self, "_snapshot_filenames"):
+            frozen._snapshot_filenames = dict(self._snapshot_filenames)
+            frozen._snapshot_exifs = dict(getattr(self, "_snapshot_exifs", {}))
+            frozen._snapshot_output_meta = dict(getattr(self, "_snapshot_output_meta", {}))
+            frozen._snapshot_method = getattr(self, "_snapshot_method", "")
+            frozen._snapshot_frames_count = dict(getattr(self, "_snapshot_frames_count", {}))
+            return frozen
+
+        window = self.window
+        input_names = tuple(self._frame_filenames("input"))
+        reg_names = tuple(self._frame_filenames("registered"))
+        selected_rec = self._selected_output()
+        out_name = self._output_filename(selected_rec)
+        frozen._snapshot_filenames = {
+            "input": input_names,
+            "registered": reg_names,
+            "output": (out_name,) if out_name else (),
+        }
+        source_exifs = tuple(bytes(e) if e else b"" for e in (getattr(window, "image_source_exifs", None) or ()))
+        loader = getattr(window, "image_loader", None)
+        loader_exif = bytes(getattr(loader, "source_exif", b"") or b"")
+        fallback_exif = next((e for e in source_exifs if e), loader_exif)
+
+        reg_exifs = ()
+        if selected_rec is not None:
+            ctx = getattr(selected_rec, "context", None)
+            raw_reg_exifs = (getattr(ctx, "frame_exif", None) if ctx is not None else None) or getattr(selected_rec, "frame_exif", None)
+            if raw_reg_exifs:
+                reg_exifs = tuple(bytes(e) if e else b"" for e in raw_reg_exifs)
+        if not reg_exifs:
+            reg_indices = tuple(getattr(window, "registered_source_indices", None) or ())
+            if reg_indices and source_exifs:
+                reg_exifs = tuple(
+                    source_exifs[int(i)] if 0 <= int(i) < len(source_exifs) else b""
+                    for i in reg_indices
+                )
+            else:
+                reg_exifs = source_exifs
+
+        method = self._snapshot_method_name()
+        raw_imgs = getattr(window, "raw_images", None) or ()
+        raw_count = len(raw_imgs) if raw_imgs else None
+        reg_count = (
+            len(getattr(selected_rec, "aligned_frames", None) or ())
+            if selected_rec is not None and getattr(selected_rec, "aligned_frames", None)
+            else raw_count
+        )
+        frozen._snapshot_exifs = {
+            "input": source_exifs,
+            "registered": reg_exifs,
+            "fallback": fallback_exif,
+        }
+        frozen._snapshot_method = method
+        frozen._snapshot_frames_count = {
+            "input": raw_count,
+            "registered": reg_count,
+            "output": raw_count,
+        }
+        output_meta = {}
+        first_input = input_names[0] if input_names else ""
+        if selected_rec is not None and getattr(selected_rec, "output_id", None):
+            output_meta[selected_rec.output_id] = self._record_snapshot_entry(
+                selected_rec, first_input, fallback_exif, method, raw_count
+            )
+        manager = getattr(window, "output_manager", None)
+        widget = getattr(window, "output_list", None)
+        if manager is not None and widget is not None:
+            for row in range(widget.count()):
+                rec = manager.record_for_row(row)
+                oid = getattr(rec, "output_id", None) if rec is not None else None
+                if oid and oid not in output_meta:
+                    output_meta[oid] = self._record_snapshot_entry(
+                        rec, first_input, fallback_exif, method, raw_count
+                    )
+        frozen._snapshot_output_meta = output_meta
         return frozen
 
     def applicable_labels(self, target: str, index: int, output_id=None):
@@ -333,13 +537,61 @@ class LabelManager:
             result.append(label)
         return result
 
-    def _exif_meta_for(self, target: str, index: int, output_id=None) -> dict:
-        from utils import watermark
+    def _exif_meta_for(
+        self,
+        target: str,
+        index: int,
+        output_id=None,
+        *,
+        extract_time_from_filename: bool = True,
+    ) -> dict:
         wanted = normalize_target(target)
+        if hasattr(self, "_snapshot_filenames"):
+            from core.exif_macros import extract_exif_metadata
+            filename = self._frame_filename_at(wanted, index, output_id)
+            exifs_map = getattr(self, "_snapshot_exifs", {})
+            fallback_exif = exifs_map.get("fallback", b"")
+            method = getattr(self, "_snapshot_method", "")
+            frames_map = getattr(self, "_snapshot_frames_count", {})
+            frames_count = frames_map.get(wanted)
+            exif_bytes = b""
+            if wanted == "output":
+                oid = output_id if output_id is not None else getattr(self, "_snapshot_output_id", None)
+                entry = (getattr(self, "_snapshot_output_meta", None) or {}).get(oid) if oid else None
+                if entry is not None:
+                    exif_bytes = entry.get("exif", b"") or fallback_exif
+                    method = entry.get("method", "") or method
+                    if entry.get("frames") is not None:
+                        frames_count = entry["frames"]
+                    if entry.get("filename"):
+                        filename = entry["filename"]
+                else:
+                    exif_bytes = fallback_exif
+            else:
+                seq = exifs_map.get(wanted, ())
+                if 0 <= index < len(seq) and seq[index]:
+                    exif_bytes = seq[index]
+                else:
+                    exif_bytes = fallback_exif
+            return extract_exif_metadata(
+                exif_bytes,
+                method=method,
+                frames=frames_count,
+                filename=filename,
+                extract_time_from_filename=extract_time_from_filename,
+            )
+
+        from utils import watermark
         wm_target = "source" if wanted == "input" else wanted
         record = self._output_record(output_id) if wanted == "output" else self._selected_output()
+        filename = self._frame_filename_at(wanted, index, output_id)
         return watermark.context_exif_meta(
-            self.window, target=wm_target, record=record, frame_index=index
+            self.window,
+            target=wm_target,
+            record=record,
+            frame_index=index,
+            filename=filename,
+            extract_time_from_filename=extract_time_from_filename,
         )
 
     def _draw_for(self, image, target: str, index: int, output_id=None, source_shape=None,
@@ -348,7 +600,7 @@ class LabelManager:
         wanted = normalize_target(target)
         index = 0 if wanted == "output" else index
         drawn, error = image, ""
-        exif_meta = None
+        exif_meta_by_mode: dict[bool, dict] = {}
         for label in self.applicable_labels(wanted, index, output_id):
             config = label.config
             adder = LabelAdder()
@@ -369,10 +621,18 @@ class LabelManager:
             elif source_shape is not None and source_shape[:2] != image.shape[:2]:
                 from utils.frame_pixels import preview_label_config
                 adder.config = preview_label_config(adder.config, source_shape, image.shape)
+            extract_fn = bool(getattr(adder.config, "extract_time_from_filename", True))
+            exif_meta = exif_meta_by_mode.get(extract_fn)
             if exif_meta is None:
                 from core.exif_macros import has_exif_macros
                 if has_exif_macros(adder.config.format) or has_exif_macros(adder.config.text):
-                    exif_meta = self._exif_meta_for(wanted, index, output_id)
+                    exif_meta = self._exif_meta_for(
+                        wanted,
+                        index,
+                        output_id,
+                        extract_time_from_filename=extract_fn,
+                    )
+                    exif_meta_by_mode[extract_fn] = exif_meta
             adder.exif_meta = exif_meta
             drawn = adder.add_label_to_image(drawn, index)
             error = error or adder.last_error
@@ -645,10 +905,38 @@ class LabelManager:
         text_form.addRow(self.macro_bar)
         self.macro_preview_label = create_macro_preview_label(dialog)
         text_form.addRow(self.macro_preview_label)
+
+        self.extract_filename_time_checkbox = QCheckBox(
+            trans.t('label_extract_filename_time'))
+        self.extract_filename_time_checkbox.setProperty(
+            "controlId", "label_extract_filename_time_checkbox")
+        self.extract_filename_time_checkbox.setToolTip(
+            trans.t('label_extract_filename_time_hint'))
+        self.extract_filename_time_checkbox.setChecked(True)
+        text_form.addRow(self.extract_filename_time_checkbox)
+
+        self.filename_time_status_label = QLabel("")
+        self.filename_time_status_label.setObjectName("mutedLabel")
+        self.filename_time_status_label.setProperty(
+            "controlId", "label_filename_time_status")
+        self.filename_time_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.filename_time_status_label.setWordWrap(True)
+        text_form.addRow(self.filename_time_status_label)
+
+        quick_actions = QHBoxLayout()
+        quick_actions.setSpacing(SPACE['xs'])
         insert_button = QPushButton(trans.t('label_insert_value'))
         insert_button.setToolTip(trans.t('label_format_hint'))
         insert_button.clicked.connect(self._insert_frame_number)
-        text_form.addRow(insert_button)
+        self.use_filename_time_button = QPushButton(trans.t('label_use_filename_time'))
+        self.use_filename_time_button.setProperty(
+            "controlId", "label_use_filename_time_button")
+        self.use_filename_time_button.setToolTip(trans.t('label_use_filename_time_hint'))
+        self.use_filename_time_button.clicked.connect(self._apply_filename_time_quick_action)
+        quick_actions.addWidget(insert_button)
+        quick_actions.addWidget(self.use_filename_time_button)
+        quick_actions.addStretch()
+        text_form.addRow(quick_actions)
 
         look_form = _group('label_group_look')
         self.font_size_spin = StepperSpinBox(
@@ -854,6 +1142,7 @@ class LabelManager:
             spin.valueChanged.connect(self._refresh_preview)
         self.font_family_combo.currentFontChanged.connect(self._on_font_family_changed)
         self.transparent_bg_checkbox.toggled.connect(self._refresh_preview)
+        self.extract_filename_time_checkbox.toggled.connect(self._refresh_preview)
         self.target_stack_combo.currentIndexChanged.connect(
             self._on_target_changed)
         self._output_scope.currentIndexChanged.connect(self._on_target_changed)
@@ -913,8 +1202,20 @@ class LabelManager:
             self._load_selected_label(widget.currentRow())
 
     def _label_summary(self, label: Label) -> str:
-        text = build_label_text(label.config.format, label.config.text, 1)
-        text = text or trans.t('label_preview_empty')
+        from core.exif_macros import has_exif_macros
+        fmt = (label.config.format or label.config.text or "").strip()
+        exif_meta = None
+        if has_exif_macros(fmt):
+            exif_meta = self._exif_meta_for(
+                label.target,
+                0,
+                label.config.output_id or None,
+                extract_time_from_filename=bool(
+                    getattr(label.config, "extract_time_from_filename", True)
+                ),
+            )
+        text = build_label_text(label.config.format, label.config.text, 1, exif_meta=exif_meta)
+        text = text or (fmt if has_exif_macros(fmt) else "") or trans.t('label_preview_empty')
         target = {
             "input": trans.t('label_target_input'),
             "registered": trans.t('label_target_registered'),
@@ -970,9 +1271,60 @@ class LabelManager:
         self._preview_hint.hide()
         self._first_applicable.hide()
         self._range_status.clear()
+        if getattr(self, "filename_time_status_label", None) is not None:
+            self.filename_time_status_label.clear()
 
     def _insert_frame_number(self) -> None:
         self.format_edit.insert("{value}")
+        self.format_edit.setFocus()
+
+    def _detected_filename_timestamp(self, target: str, index: int, output_id=None) -> tuple[str, dict[str, str]]:
+        from core.exif_macros import parse_filename_timestamp
+        filename = self._frame_filename_at(target, index, output_id)
+        parsed = parse_filename_timestamp(filename)
+        if not parsed:
+            return "", {}
+        date_s = parsed.get("date", "")
+        time_s = parsed.get("time", "")
+        time_ms_s = parsed.get("time_ms", "")
+        if date_s and time_ms_s and time_ms_s != time_s:
+            display = f"{date_s} {time_ms_s}"
+        elif parsed.get("datetime"):
+            display = parsed["datetime"]
+        elif time_ms_s:
+            display = time_ms_s
+        elif time_s:
+            display = time_s
+        else:
+            display = date_s
+        return display, parsed
+
+    def _apply_filename_time_quick_action(self) -> None:
+        if self.format_edit is None:
+            return
+        if self.extract_filename_time_checkbox is not None and not self.extract_filename_time_checkbox.isChecked():
+            self.extract_filename_time_checkbox.setChecked(True)
+        target = self._current_target()
+        output_id = (
+            (self._output_scope.currentData() or None)
+            if target == "output" and self._output_scope is not None
+            else None
+        )
+        index = self._preview_frame_index() if self._preview_index is not None else 0
+        _display, parsed = self._detected_filename_timestamp(target, index, output_id)
+        token = "{time}"
+        if parsed and "time" not in parsed and "date" in parsed:
+            token = "{date}"
+        current = self.format_edit.text()
+        stripped = current.strip()
+        if stripped in ("", "{value}"):
+            self.format_edit.setText(token)
+        elif not any(tok in current for tok in ("{time}", "{time_ms}", "{datetime}")):
+            pos = self.format_edit.cursorPosition()
+            prefix = " " if (pos > 0 and current[pos - 1] not in (" ", "\t", "-", "|", "/", "(", "[")) else ""
+            self.format_edit.insert(prefix + token)
+        else:
+            self._refresh_preview()
         self.format_edit.setFocus()
 
     def _move_preview_label(self, x: float, y: float) -> None:
@@ -1039,10 +1391,12 @@ class LabelManager:
                    self.range_edit, self.starting_value_spin,
                    self.interval_spin, self.font_size_spin,
                    self.x_location_spin, self.y_location_spin,
-                   self.transparent_bg_checkbox, self.font_family_combo,
+                   self.transparent_bg_checkbox, self.extract_filename_time_checkbox,
+                   self.font_family_combo,
                    self._range_mode, self._output_scope)
         for widget in widgets:
-            widget.blockSignals(True)
+            if widget is not None:
+                widget.blockSignals(True)
         try:
             index = self.target_stack_combo.findData(config.target)
             self.target_stack_combo.setCurrentIndex(max(0, index))
@@ -1072,6 +1426,10 @@ class LabelManager:
             self.y_location_spin.setValue(config.y_location)
             self.transparent_bg_checkbox.setChecked(
                 bool(config.transparent_bg))
+            if self.extract_filename_time_checkbox is not None:
+                self.extract_filename_time_checkbox.setChecked(
+                    bool(getattr(config, "extract_time_from_filename", True))
+                )
             self.font_family_combo.setCurrentFont(
                 QFont(config.font_family or "Arial"))
             self._font_family_binding = config.font_family
@@ -1083,7 +1441,8 @@ class LabelManager:
                                          *self._rgb(self.font_color_value))
         finally:
             for widget in widgets:
-                widget.blockSignals(False)
+                if widget is not None:
+                    widget.blockSignals(False)
             self._loading_editor = False
         for combo in (self.target_stack_combo, self._output_scope, self._range_mode,
                       self.font_family_combo):
@@ -1234,6 +1593,11 @@ class LabelManager:
             "text": "",
             "range": range_text,
             "transparent_bg": self.transparent_bg_checkbox.isChecked(),
+            "extract_time_from_filename": (
+                bool(self.extract_filename_time_checkbox.isChecked())
+                if getattr(self, "extract_filename_time_checkbox", None) is not None
+                else True
+            ),
             "bg_color": self.bg_color_value,
             "font_color": self.font_color_value,
             "frame_ids": bound_ids,
@@ -1323,7 +1687,9 @@ class LabelManager:
         error = self._range_error(config)
         if error:
             return error
-        if not build_label_text(config["format"], config.get("text", ""), 1):
+        fmt = (config.get("format") or "").strip()
+        fallback = (config.get("text") or "").strip()
+        if not fmt and not fallback:
             return trans.t('label_preview_empty')
         frames = self._collect_frames(config["target"], config.get("output_id", ""))["images"]
         if not frames:
@@ -1331,13 +1697,35 @@ class LabelManager:
         indices = self._applicable_indices(config, len(frames))
         if not indices:
             return trans.t('label_target_missing')
+        from core.exif_macros import has_exif_macros
+        needs_meta = has_exif_macros(fmt) or has_exif_macros(fallback)
+        extract_fn = bool(config.get("extract_time_from_filename", True))
         adder = LabelAdder()
         adder.config.update_config(config)
         adder.config.range = ""
+        any_text = False
         for index in indices:
-            adder.add_label_to_image(frames[index], index, validate_only=True)
+            meta = (
+                self._exif_meta_for(
+                    config["target"],
+                    index,
+                    config.get("output_id") or None,
+                    extract_time_from_filename=extract_fn,
+                )
+                if needs_meta
+                else None
+            )
+            current_value = (
+                int(round(float(config.get("starting_value", 1))))
+                + index * int(round(float(config.get("interval", 1))))
+            )
+            if build_label_text(fmt, fallback, current_value, exif_meta=meta):
+                any_text = True
+            adder.add_label_to_image(frames[index], index, validate_only=True, exif_meta=meta)
             if adder.last_error:
                 return self._draw_error_message(adder.last_error)
+        if not any_text:
+            return trans.t('label_preview_empty')
         return ""
 
     def _show_first_applicable(self) -> None:
@@ -1405,13 +1793,69 @@ class LabelManager:
                                       self._applicable_indices(config, len(images)), images)
 
     def _update_preview_feedback(self, config, label, index, indices, images) -> None:
+        from core.exif_macros import has_exif_macros
+        extract_fn = bool(config.get("extract_time_from_filename", True))
+        output_id = config.get("output_id") or None
+        exif_meta = self._exif_meta_for(
+            config["target"],
+            index,
+            output_id,
+            extract_time_from_filename=extract_fn,
+        )
+        if getattr(self, "macro_bar", None) is not None:
+            self.macro_bar.update_sample_meta(exif_meta)
+        if getattr(self, "filename_time_status_label", None) is not None:
+            detected_str, _parsed = self._detected_filename_timestamp(
+                config["target"], index, output_id
+            )
+            if detected_str:
+                self.filename_time_status_label.setText(
+                    trans.t("label_filename_time_detected").format(value=detected_str)
+                )
+            else:
+                self.filename_time_status_label.setText(
+                    trans.t("label_filename_time_not_found")
+                )
+        resolved_text = build_label_text(
+            config["format"], "",
+            config["starting_value"] + index * config["interval"],
+            exif_meta=exif_meta,
+        )
+        if getattr(self, "macro_preview_label", None) is not None:
+            if has_exif_macros(config["format"]):
+                self.macro_preview_label.setText(
+                    trans.t("exif_macro_preview_label").format(text=resolved_text or "—")
+                )
+                self.macro_preview_label.show()
+            else:
+                self.macro_preview_label.hide()
+
+        has_any_text = bool(resolved_text)
+        if not has_any_text and has_exif_macros(config["format"]) and indices:
+            for other in indices:
+                if other == index:
+                    continue
+                other_meta = self._exif_meta_for(
+                    config["target"],
+                    other,
+                    output_id,
+                    extract_time_from_filename=extract_fn,
+                )
+                if build_label_text(
+                    config["format"], "",
+                    config["starting_value"] + other * config["interval"],
+                    exif_meta=other_meta,
+                ):
+                    has_any_text = True
+                    break
+
         error = self._range_error(config) if label.enabled else ""
         if error:
             self._details_toggle.setChecked(True)
         if not error and label.enabled:
             if not 0 <= index < len(images):
                 error = trans.t('label_preview_no_target')
-            elif not build_label_text(config["format"], "", 1):
+            elif not has_any_text:
                 error = trans.t('label_preview_empty')
             elif index in indices and self.preview.draw_error():
                 error = self._draw_error_message(self.preview.draw_error())
@@ -1433,23 +1877,6 @@ class LabelManager:
         elif self.preview.substituted_font:
             status = trans.t('label_font_substituted').format(name=self.preview.substituted_font)
         else:
-            exif_meta = self._exif_meta_for(config["target"], index, config.get("output_id") or None)
-            if getattr(self, "macro_bar", None) is not None:
-                self.macro_bar.update_sample_meta(exif_meta)
-            resolved_text = build_label_text(
-                config["format"], "",
-                config["starting_value"] + index * config["interval"],
-                exif_meta=exif_meta,
-            )
-            if getattr(self, "macro_preview_label", None) is not None:
-                from core.exif_macros import has_exif_macros
-                if has_exif_macros(config["format"]):
-                    self.macro_preview_label.setText(
-                        trans.t("exif_macro_preview_label").format(text=resolved_text or "—")
-                    )
-                    self.macro_preview_label.show()
-                else:
-                    self.macro_preview_label.hide()
             status = trans.t('label_preview_hint').format(n=resolved_text)
         self._set_preview_caption(self.preview_status, status)
 
@@ -1600,6 +2027,9 @@ class LabelManager:
         self.format_edit: Optional[QLineEdit] = None
         self.macro_bar = None
         self.macro_preview_label = None
+        self.extract_filename_time_checkbox: Optional[QCheckBox] = None
+        self.filename_time_status_label: Optional[QLabel] = None
+        self.use_filename_time_button: Optional[QPushButton] = None
         self.starting_value_spin: Optional[QSpinBox] = None
         self.interval_spin: Optional[QSpinBox] = None
         self.x_location_spin: Optional[QSpinBox] = None

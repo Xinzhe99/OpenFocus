@@ -83,12 +83,16 @@ class Label:
         data["label_id"] = self.label_id
         data["target"] = self.config.target
         data["enabled"] = self.enabled
+        data["extract_time_from_filename"] = bool(
+            getattr(self.config, "extract_time_from_filename", True)
+        )
         return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Label":
         cfg = LabelConfig()
         cfg.update_config(data)
+        cfg.extract_time_from_filename = bool(data.get("extract_time_from_filename", True))
         if not cfg.format.strip() and cfg.text:
             cfg.format = cfg.text
         cfg.text = ""

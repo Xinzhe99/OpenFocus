@@ -14,6 +14,9 @@ from widgets.flow_layout import FlowPanel
 _TOKEN_TIP_KEYS = {
     "{value}": "exif_macro_tip_value",
     "{date}": "exif_macro_tip_date",
+    "{time}": "exif_macro_tip_time",
+    "{time_ms}": "exif_macro_tip_time_ms",
+    "{datetime}": "exif_macro_tip_datetime",
     "{camera}": "exif_macro_tip_camera",
     "{lens}": "exif_macro_tip_lens",
     "{aperture}": "exif_macro_tip_aperture",
