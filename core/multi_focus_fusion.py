@@ -1493,7 +1493,8 @@ class MultiFocusFusion:
             from core.raw_proxy import unwrap_raw_geometry_chain
             _scope_now = _current_cache()
             can_proxy_b_depth = all(
-                (_scope_now is None or _scope_now.get(frame, should_cancel=should_cancel) is None)
+                not isinstance(frame, np.ndarray)
+                and (_scope_now is None or _scope_now.get(frame, should_cancel=should_cancel) is None)
                 and not (hasattr(frame, 'cached_pixels') and frame.cached_pixels() is not None)
                 and unwrap_raw_geometry_chain(frame) is not None
                 for frame in input_source
@@ -1540,7 +1541,7 @@ class MultiFocusFusion:
                     else None
                 )
                 proxy_target = None
-                if (ref_frame is not None and not isinstance(ref_frame, (RetainedFrame, PreparedFrame))
+                if (ref_frame is not None and not isinstance(ref_frame, (np.ndarray, RetainedFrame, PreparedFrame))
                         and (scope is None or scope.get(ref_frame, should_cancel=should_cancel) is None)):
                     chain = unwrap_raw_geometry_chain(ref_frame)
                     if chain is not None:

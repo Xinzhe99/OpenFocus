@@ -602,3 +602,38 @@ def test_file_digest_outside_a_scope_is_always_computed(tmp_path):
     assert cache_module.file_digest(_source(tmp_path), compute) == 'digest'
     assert cache_module.file_digest(_source(tmp_path, 'b.png'), compute) == 'digest'
     assert len(computations) == 2
+
+
+def test_cache_ignores_ndarray_keys_and_preserves_cancellation(tmp_path):
+    from core.registration import RegistrationCancelled
+
+    frame = _source(tmp_path)
+    arr = np.zeros((8, 10, 3), dtype=np.uint8)
+
+    with cache_module.render_scope([frame]) as scope:
+        assert scope.get(arr) is None
+        assert scope.put(arr, arr) is None
+        assert scope.enabled is False
+
+        with _bound([frame]):
+            frame.full_resolution()
+            assert scope.enabled is True
+            assert scope.get(arr) is None
+            assert scope.put(arr, arr) is None
+            assert scope.degraded is False
+
+            with pytest.raises(RegistrationCancelled):
+                scope.get(arr, should_cancel=lambda: True)
+            with pytest.raises(RegistrationCancelled):
+                scope.put(arr, arr, should_cancel=lambda: True)
+
+    disk = cache_module.ResolutionCache(frame.nbytes)
+    try:
+        assert disk.get(arr) is None
+        assert disk.put(arr, arr) is None
+        with pytest.raises(RegistrationCancelled):
+            disk.get(arr, should_cancel=lambda: True)
+        with pytest.raises(RegistrationCancelled):
+            disk.put(arr, arr, should_cancel=lambda: True)
+    finally:
+        disk.close()

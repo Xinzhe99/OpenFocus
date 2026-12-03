@@ -1443,3 +1443,56 @@ def test_linear_raw_staging_accounts_for_packed12_and_noncontig_handoff(
         pg.tags[273].overwrite((*pg.dataoffsets[:-1], gap_off))
     g_frame = source_frames.scan_source(str(gapped_path), linear=True, header_only=True)[0]
     assert raw_proxy.estimate_raw_proxy_decode_bytes(g_frame, None, is_luma=True) > (880 << 20)
+
+
+def test_openfocus_exposure_match_on_ndarray_and_homography_in_render_scope(tmp_path: Path) -> None:
+    shifts = [(0.0, 0.0, 0.0), (2.0, -1.5, 0.0), (-1.5, 1.5, 0.0)]
+    gains = [1.0, 1.25, 0.85]
+    _, frames = _write_bayer_dng_stack(
+        tmp_path, count=3, height=288, width=384, shifts=shifts, exposure_gains=gains,
+    )
+    materialized = [np.array(source_frames.resolve_frame(f), copy=True) for f in frames]
+    expected_a = MultiFocusFusion(
+        algorithm="openfocus_a",
+        use_gpu=False,
+        exposure_match=True,
+        base_frame="first",
+    ).fuse(materialized, thread_count=2)
+
+    with frame_resolution_cache.render_scope(frames) as scope:
+        source_frames.select_frame_scratch(frames)
+        # Populate the scope so ScopedCache._cache is active and entries dict is live.
+        frames[0].full_resolution()
+        assert scope.enabled is True
+
+        for alg in ("openfocus_a", "openfocus_b"):
+            fused_arr = MultiFocusFusion(
+                algorithm=alg,
+                use_gpu=False,
+                exposure_match=True,
+                base_frame="first",
+            ).fuse(materialized, thread_count=2)
+            assert fused_arr is not None and fused_arr.shape == materialized[0].shape
+            if alg == "openfocus_a":
+                np.testing.assert_array_equal(fused_arr, expected_a)
+
+    for defer_warps in (False, True):
+        with frame_resolution_cache.render_scope(frames):
+            source_frames.select_frame_scratch(frames)
+            frames[0].full_resolution()
+            aligned = ImageRegistration(
+                method="homography",
+                downscale_width=200,
+                defer_warps=defer_warps,
+                use_gpu=False,
+            ).process(frames, thread_count=2)
+            assert len(aligned) == len(frames)
+            if not defer_warps:
+                assert all(isinstance(item, np.ndarray) for item in aligned)
+            fused_homog = MultiFocusFusion(
+                algorithm="openfocus_a",
+                use_gpu=False,
+                exposure_match=True,
+                base_frame="first",
+            ).fuse(aligned, thread_count=2)
+            assert fused_homog is not None and fused_homog.shape == aligned[0].shape
