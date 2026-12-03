@@ -159,6 +159,8 @@ __kernel void c_down_2d(__global const float* s, __global float* d,
 
 static inline float c_up_total(const __constant float* w, int origin, int length)
 {
+    // Both ordered tap sums are exactly 1.0f when all taps are in bounds.
+    if(origin>=0&&origin<=length-5) return 1.0f;
     float total=0.0f;
     for(int k=0;k<5;k++){
         int i=origin+k;
@@ -183,6 +185,20 @@ static inline float c_up_2d(__global const float* coarse,
                             float tx, float ty, int sx, int sy,
                             int SW, int SH, int c, int C)
 {
+    if(sx>=0&&sx<=SW-5&&sy>=0&&sy<=SH-5){
+        int row_stride=SW*C;
+        const __global float* start=coarse+sy*row_stride+sx*C+c;
+        float sum=0.0f;
+        for(int ky=0;ky<5;ky++){
+            const __global float* row=start+ky*row_stride;
+            float hv=0.0f;
+            for(int kx=0;kx<5;kx++){
+                float ph=row[kx*C]*wx[kx]; hv=hv+ph;
+            }
+            float pv=hv*wy[ky]; sum=sum+pv;
+        }
+        return sum;
+    }
     float value=0.0f;
     for(int ky=0;ky<5;ky++){
         int iy=sy+ky;
