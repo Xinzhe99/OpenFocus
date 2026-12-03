@@ -1866,15 +1866,15 @@ def test_stack_load_waits_for_gui_publication(server, stack_frames, outcome):
     from PyQt6.QtCore import QCoreApplication, QEvent
 
     manager = server.window.source_manager
-    during = {}
+    pending = None
     errors = []
 
     def prepare(options):
-        # Deliver the thread's queued finished signal inside preparation, as
-        # the nested event loop used by project restore can do on Windows.
-        during["thread_stopped"] = manager._load_worker.wait(5000)
+        nonlocal pending
+        # Deliver worker.finished inside GUI preparation, as the nested
+        # event loop used by project restore can do on Windows.
         QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
-        during["frames"] = call(server, "stack.frames")["result"]
+        pending = call(server, "stack.frames")["result"]
         if outcome == "failed":
             raise ValueError("Project frame could not be decoded")
         if outcome == "superseded":
@@ -1883,14 +1883,17 @@ def test_stack_load_waits_for_gui_publication(server, stack_frames, outcome):
 
     load_id = manager._start_load_worker(folder=str(stack_frames), prepare_options=prepare,
                                          on_error=errors.append)
-    assert wait_until(lambda: call(server, "stack.frames")["result"]["load"]["finished"])
-    assert during["thread_stopped"]
-    pending = during["frames"]
+    # Queue both completion signals before delivering them. A short polling
+    # deadline races the worker and the GUI under parallel CI load.
+    assert manager._load_worker.wait(30_000), "Source decode thread did not finish"
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
+    assert pending is not None
     assert pending["names"] == []
     assert pending["load"]["id"] == load_id
     assert pending["load"]["active"] and not pending["load"]["finished"]
     final = call(server, "stack.frames")["result"]
     assert final["load"]["id"] == load_id
+    assert final["load"]["finished"] is True
     assert not final["load"]["active"]
     if outcome == "published":
         assert final["names"] == ["f0.tif", "f1.tif", "f2.tif"]
