@@ -1810,4 +1810,10 @@ PACK = {
     "msg_video_save_failed_info": "Не удалось записать видеофайл:\n{message}",
     "video_export_format_unavailable": "Видеокодер {fmt} недоступен в этой среде.",
     "video_export_overwrite_confirm": "Файл «{name}» уже существует. Заменить его?",
+    "video_fmt_mp4_opencv": "MP4 (MPEG-4 / OpenCV)",
+    "video_fmt_mov_opencv": "MOV (MPEG-4 / OpenCV)",
+    "video_fmt_mkv_opencv": "MKV (MPEG-4 / OpenCV)",
+    "video_fmt_avi_opencv": "AVI (MJPEG / OpenCV)",
+    "video_fmt_webm_opencv": "WebM (OpenCV)",
+    "video_export_opencv_quality_note": "FFmpeg недоступен; используется резервный кодер OpenCV с фиксированным качеством.",
 }

@@ -1116,3 +1116,52 @@ def test_reduced_jpeg_rejects_source_replaced_during_read(tmp_path, monkeypatch)
         )
     assert output.read_bytes() == marker
     assert not list(tmp_path.glob(".openfocus-video-*"))
+
+
+def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp_path, monkeypatch):
+    """Dialog shows H.264 + enabled quality with FFmpeg, and OpenCV fallback labels + disabled quality without."""
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    settings = QSettings(str(tmp_path / "backend_prefs.ini"), QSettings.Format.IniFormat)
+    settings.clear()
+
+    # 1. With FFmpeg available
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "/usr/bin/ffmpeg")
+    assert sve.has_ffmpeg_backend() is True
+    dlg_ff = StackVideoExportDialog(
+        target_type="registered",
+        frame_count=10,
+        source_size=(1280, 720),
+        settings=settings,
+    )
+    try:
+        ff_labels = [dlg_ff.format_combo.itemText(i) for i in range(dlg_ff.format_combo.count())]
+        assert any("H.264" in lbl for lbl in ff_labels)
+        assert dlg_ff.quality_combo.isEnabled() is True
+        assert dlg_ff.fallback_notice_label.isHidden() is True
+    finally:
+        dlg_ff.close()
+        dlg_ff.deleteLater()
+
+    # 2. Without FFmpeg (OpenCV fallback)
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: None)
+    assert sve.has_ffmpeg_backend() is False
+    dlg_cv = StackVideoExportDialog(
+        target_type="registered",
+        frame_count=10,
+        source_size=(1280, 720),
+        settings=settings,
+    )
+    try:
+        cv_labels = [dlg_cv.format_combo.itemText(i) for i in range(dlg_cv.format_combo.count())]
+        assert not any("H.264" in lbl for lbl in cv_labels)
+        assert not any("VP9" in lbl for lbl in cv_labels)
+        assert all("OpenCV" in lbl for lbl in cv_labels)
+        assert dlg_cv.quality_combo.isEnabled() is False
+        assert dlg_cv.fallback_notice_label.isHidden() is False
+        assert "OpenCV" in dlg_cv.fallback_notice_label.text()
+    finally:
+        dlg_cv.close()
+        dlg_cv.deleteLater()
+    qapp.processEvents()

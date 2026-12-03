@@ -26,11 +26,12 @@ from core.stack_video_export import (
     QUALITY_PRESETS,
     RESOLUTION_ORDER,
     VIDEO_FORMAT_ORDER,
-    VIDEO_FORMAT_SPECS,
     VideoExportOptions,
     compute_duration_seconds,
     compute_output_dimensions,
     effective_frame_count,
+    format_label_key,
+    has_ffmpeg_backend,
     smart_default_resolution,
 )
 from locales import trans
@@ -73,6 +74,7 @@ class StackVideoExportDialog(QDialog):
         frame_count: int = 0,
         source_size: Optional[tuple[int, int]] = None,
         settings=None,
+        has_ffmpeg: Optional[bool] = None,
     ):
         super().__init__(parent)
         self._target_type = "input" if str(target_type).lower() == "input" else "registered"
@@ -85,6 +87,7 @@ class StackVideoExportDialog(QDialog):
         else:
             self._source_size = None
         self._settings = settings
+        self._has_ffmpeg = has_ffmpeg_backend() if has_ffmpeg is None else bool(has_ffmpeg)
 
         self.setWindowTitle(trans.t("video_export_dialog_title"))
         self.setMinimumWidth(460)
@@ -109,6 +112,13 @@ class StackVideoExportDialog(QDialog):
         self.output_summary_label.setObjectName("mutedLabel")
         self.output_summary_label.setWordWrap(True)
         card_layout.addWidget(self.output_summary_label)
+
+        self.fallback_notice_label = QLabel(self.summary_card)
+        self.fallback_notice_label.setObjectName("mutedLabel")
+        self.fallback_notice_label.setWordWrap(True)
+        self.fallback_notice_label.setText(trans.t("video_export_opencv_quality_note"))
+        self.fallback_notice_label.setVisible(not self._has_ffmpeg)
+        card_layout.addWidget(self.fallback_notice_label)
 
         layout.addWidget(self.summary_card)
 
@@ -151,8 +161,8 @@ class StackVideoExportDialog(QDialog):
         # Container / Format
         self.format_combo = QComboBox(self)
         for fmt_id in VIDEO_FORMAT_ORDER:
-            spec = VIDEO_FORMAT_SPECS[fmt_id]
-            self.format_combo.addItem(trans.t(spec.label_key), fmt_id)
+            label_key = format_label_key(fmt_id, has_ffmpeg=self._has_ffmpeg)
+            self.format_combo.addItem(trans.t(label_key), fmt_id)
         self.format_combo.setToolTip(trans.t("video_export_format_hint"))
         form.addRow(trans.t("video_export_format_label"), self.format_combo)
 
@@ -160,7 +170,11 @@ class StackVideoExportDialog(QDialog):
         self.quality_combo = QComboBox(self)
         for quality_id in QUALITY_PRESETS:
             self.quality_combo.addItem(trans.t(_QUALITY_KEYS[quality_id]), quality_id)
-        self.quality_combo.setToolTip(trans.t("video_export_quality_hint"))
+        if self._has_ffmpeg:
+            self.quality_combo.setToolTip(trans.t("video_export_quality_hint"))
+        else:
+            self.quality_combo.setEnabled(False)
+            self.quality_combo.setToolTip(trans.t("video_export_opencv_quality_note"))
         form.addRow(trans.t("video_export_quality_label"), self.quality_combo)
 
         # Resolution

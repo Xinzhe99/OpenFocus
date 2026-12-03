@@ -70,6 +70,7 @@ class VideoFormatSpec:
     muxer: str
     ffmpeg_codec: str
     label_key: str
+    fallback_label_key: str
     file_filter: str
     cv2_fourccs: tuple[str, ...]
     quality_values: dict[str, int]
@@ -83,6 +84,7 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         muxer="mp4",
         ffmpeg_codec="libx264",
         label_key="video_fmt_mp4",
+        fallback_label_key="video_fmt_mp4_opencv",
         file_filter="MP4 Video (*.mp4)",
         cv2_fourccs=("avc1", "mp4v", "H264"),
         quality_values={"high": 16, "balanced": 20, "compact": 26},
@@ -93,6 +95,7 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         muxer="mov",
         ffmpeg_codec="libx264",
         label_key="video_fmt_mov",
+        fallback_label_key="video_fmt_mov_opencv",
         file_filter="MOV Video (*.mov)",
         cv2_fourccs=("mp4v", "avc1"),
         quality_values={"high": 16, "balanced": 20, "compact": 26},
@@ -103,6 +106,7 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         muxer="matroska",
         ffmpeg_codec="libx264",
         label_key="video_fmt_mkv",
+        fallback_label_key="video_fmt_mkv_opencv",
         file_filter="MKV Video (*.mkv)",
         cv2_fourccs=("mp4v", "MJPG", "XVID"),
         quality_values={"high": 16, "balanced": 20, "compact": 26},
@@ -113,6 +117,7 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         muxer="avi",
         ffmpeg_codec="mjpeg",
         label_key="video_fmt_avi",
+        fallback_label_key="video_fmt_avi_opencv",
         file_filter="AVI Video (*.avi)",
         cv2_fourccs=("MJPG", "XVID"),
         quality_values={"high": 2, "balanced": 4, "compact": 7},
@@ -124,6 +129,7 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         muxer="webm",
         ffmpeg_codec="libvpx-vp9",
         label_key="video_fmt_webm",
+        fallback_label_key="video_fmt_webm_opencv",
         file_filter="WebM Video (*.webm)",
         cv2_fourccs=("VP90", "VP80"),
         quality_values={"high": 24, "balanced": 31, "compact": 38},
@@ -336,6 +342,18 @@ def find_ffmpeg_exe() -> Optional[str]:
         logger.debug("imageio_ffmpeg lookup unavailable: %s", exc)
     found = shutil.which("ffmpeg")
     return found if found and os.path.isfile(found) else None
+
+
+def has_ffmpeg_backend() -> bool:
+    """Return ``True`` when the primary FFmpeg encoder backend is available."""
+    return find_ffmpeg_exe() is not None
+
+
+def format_label_key(container: str, *, has_ffmpeg: Optional[bool] = None) -> str:
+    """Return the localized format label key appropriate for the active encoder backend."""
+    spec = format_spec_for(container)
+    use_ffmpeg = has_ffmpeg_backend() if has_ffmpeg is None else bool(has_ffmpeg)
+    return spec.label_key if use_ffmpeg else spec.fallback_label_key
 
 
 def _subprocess_creationflags() -> int:

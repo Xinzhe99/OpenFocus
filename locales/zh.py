@@ -1820,4 +1820,10 @@ ZH = {
     "msg_video_save_failed_info": "无法写入视频文件：\n{message}",
     "video_export_format_unavailable": "当前环境不支持 {fmt} 视频编码格式。",
     "video_export_overwrite_confirm": "文件“{name}”已存在。是否替换？",
+    "video_fmt_mp4_opencv": "MP4 (MPEG-4 / OpenCV)",
+    "video_fmt_mov_opencv": "MOV (MPEG-4 / OpenCV)",
+    "video_fmt_mkv_opencv": "MKV (MPEG-4 / OpenCV)",
+    "video_fmt_avi_opencv": "AVI (MJPEG / OpenCV)",
+    "video_fmt_webm_opencv": "WebM (OpenCV)",
+    "video_export_opencv_quality_note": "未检测到 FFmpeg；将使用 OpenCV 备用编码器（固定编码画质）。",
 }

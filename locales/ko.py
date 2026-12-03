@@ -1810,4 +1810,10 @@ PACK = {
     "msg_video_save_failed_info": "비디오 파일을 쓸 수 없습니다:\n{message}",
     "video_export_format_unavailable": "현재 환경에서 {fmt} 비디오 인코더를 사용할 수 없습니다.",
     "video_export_overwrite_confirm": "\"{name}\" 파일이 이미 존재합니다. 바꾸시겠습니까?",
+    "video_fmt_mp4_opencv": "MP4 (MPEG-4 / OpenCV)",
+    "video_fmt_mov_opencv": "MOV (MPEG-4 / OpenCV)",
+    "video_fmt_mkv_opencv": "MKV (MPEG-4 / OpenCV)",
+    "video_fmt_avi_opencv": "AVI (MJPEG / OpenCV)",
+    "video_fmt_webm_opencv": "WebM (OpenCV)",
+    "video_export_opencv_quality_note": "FFmpeg를 사용할 수 없어 고정 화질의 OpenCV 대체 인코더를 사용합니다.",
 }

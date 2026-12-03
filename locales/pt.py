@@ -1810,4 +1810,10 @@ PACK = {
     "msg_video_save_failed_info": "Não foi possível gravar o arquivo de vídeo:\n{message}",
     "video_export_format_unavailable": "O codificador de vídeo {fmt} não está disponível neste ambiente.",
     "video_export_overwrite_confirm": "O arquivo \"{name}\" já existe. Deseja substituí-lo?",
+    "video_fmt_mp4_opencv": "MP4 (MPEG-4 / OpenCV)",
+    "video_fmt_mov_opencv": "MOV (MPEG-4 / OpenCV)",
+    "video_fmt_mkv_opencv": "MKV (MPEG-4 / OpenCV)",
+    "video_fmt_avi_opencv": "AVI (MJPEG / OpenCV)",
+    "video_fmt_webm_opencv": "WebM (OpenCV)",
+    "video_export_opencv_quality_note": "FFmpeg indisponível; usando o codificador alternativo OpenCV com qualidade fixa.",
 }
