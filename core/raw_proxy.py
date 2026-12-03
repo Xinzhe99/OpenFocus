@@ -70,33 +70,49 @@ def _linear_raw_decode_staging_bytes(
     bytecounts = tuple(int(b) for b in (getattr(raw_page, "databytecounts", None) or ()))
     n_segs = min(len(offsets), len(bytecounts))
     if n_segs == 0:
-        encoded_batch_bytes = 0
-    elif n_segs == 1:
-        encoded_batch_bytes = max(0, bytecounts[0])
-    else:
-        segs_contig = True
-        for i in range(n_segs - 1):
-            o, b, no = offsets[i], bytecounts[i], offsets[i + 1]
-            if o == 0 or b == 0 or no == 0:
-                continue
-            if o + b != no:
-                segs_contig = False
-                break
-        max_batch = 0
-        idx = 0
-        while idx < n_segs:
-            batch = 0
-            while batch <= _TIFF_READ_BUFFERSIZE and idx < n_segs:
-                o, b = offsets[idx], bytecounts[idx]
-                if o > 0 and b > 0:
-                    batch += b
-                idx += 1
-            if batch > max_batch:
-                max_batch = batch
-        # Contiguous read_segments holds both the contiguous batch read and its per-segment slices.
-        encoded_batch_bytes = max_batch * (2 if segs_contig else 1)
+        return decoded_staging
+    if n_segs == 1:
+        encoded = max(0, bytecounts[0]) if offsets[0] > 0 else 0
+        return decoded_staging + encoded
 
-    return decoded_staging + encoded_batch_bytes
+    # TiffPage.asarray calls segments(..., sort=True), which sorts segments by physical
+    # file offset before checking adjacency and batching up to _TIFF_READ_BUFFERSIZE.
+    segments = sorted(
+        ((offsets[i], max(0, bytecounts[i])) for i in range(n_segs)),
+        key=lambda seg: seg[0],
+    )
+    segs_contig = True
+    for i in range(n_segs - 1):
+        o, b = segments[i]
+        no = segments[i + 1][0]
+        if o == 0 or b == 0 or no == 0:
+            continue
+        if o + b != no:
+            segs_contig = False
+            break
+
+    batches: list[int] = []
+    idx = 0
+    while idx < n_segs:
+        batch = 0
+        while batch <= _TIFF_READ_BUFFERSIZE and idx < n_segs:
+            o, b = segments[idx]
+            if o > 0 and b > 0:
+                batch += b
+            idx += 1
+        batches.append(batch)
+
+    if not segs_contig:
+        return max(decoded_staging + batch for batch in batches)
+
+    # Contiguous read_segments keeps both `data` and `result` slice list alive during yield,
+    # and holds `2 * batch_k + batch_{k+1}` momentarily when reading the next batch.
+    max_decode = max((2 * batch + decoded_staging) for batch in batches)
+    max_handoff = max(
+        ((2 * b0 + b1) for b0, b1 in zip(batches, batches[1:])),
+        default=0,
+    )
+    return max(max_decode, max_handoff)
 
 
 def _linear_raw_proxy_workspace_bytes(

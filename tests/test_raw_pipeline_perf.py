@@ -1273,3 +1273,91 @@ def test_linear_raw_staging_accounts_for_noisy_multistrip_and_be_byteswap(
                     frames, thread_count=1,
                 )
         assert reads == []
+
+
+def test_linear_raw_staging_sorts_reversed_strips_and_accounts_for_batch_handoff(
+    tmp_path: Path,
+) -> None:
+    import itertools
+    import shutil
+    import zlib
+    import tifffile
+    from core import resource_policy
+    from core.registration import ImageRegistration
+
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    hdr = tmp_path / "hdr_batch.dng"
+    linear_dng.write_linear_dng(hdr, np.full((64, 64, 3), 2500, dtype=np.uint16), meta)
+    with tifffile.TiffFile(hdr) as tif:
+        tags = [
+            (t.code, int(t.dtype), t.count, t.value, False)
+            for t in tif.pages[0].tags.values()
+            if t.code in (271, 272) or t.code >= 50706
+        ]
+    hdr.unlink()
+
+    # 1. Reversed-order physically contiguous strips must still be treated as 2x contiguous.
+    rev_h, rev_w = 2048, 3072
+    rev_px = np.random.default_rng(509).integers(0, 4096, (rev_h, rev_w, 3), dtype=np.uint16)
+    rev0 = tmp_path / "rev_0.dng"
+    tifffile.imwrite(
+        rev0,
+        rev_px,
+        byteorder="<",
+        photometric=34892,
+        planarconfig="contig",
+        metadata=None,
+        compression=8,
+        rowsperstrip=32,
+        extratags=tags,
+    )
+    del rev_px
+    with tifffile.TiffFile(rev0, mode="r+b") as tif:
+        pg = tif.pages[0]
+        pg.tags[273].overwrite(pg.dataoffsets[::-1])
+        pg.tags[279].overwrite(pg.databytecounts[::-1])
+    rev1 = tmp_path / "rev_1.dng"
+    shutil.copyfile(rev0, rev1)
+    rev_frames = [source_frames.scan_source(str(p), linear=True, header_only=True)[0] for p in (rev0, rev1)]
+    assert raw_proxy.estimate_raw_proxy_decode_bytes(rev_frames[0], None, is_luma=True) > (80 << 20)
+
+    rev_reads: list[int] = []
+    orig_read = tifffile.TiffPage.asarray
+
+    def tracked_read(page, *args, **kwargs):
+        arr = orig_read(page, *args, **kwargs)
+        if int(page.photometric) == 34892:
+            rev_reads.append(int(arr.nbytes))
+        return arr
+
+    rev_budget = resource_policy.ProcessBudget(comfortable_ram=80 << 20, maximum_ram=80 << 20)
+    with resource_policy.process_budget(rev_budget), mock.patch.object(tifffile.TiffPage, "asarray", tracked_read):
+        with pytest.raises(resource_policy.ResourceLimitError):
+            ImageRegistration(method="openfocus", defer_warps=True, use_gpu=False).process(
+                rev_frames, thread_count=1,
+            )
+    assert rev_reads == []
+
+    # 2. Multi-batch contiguous read_segments overlap (2 * batch_0 + batch_1) exceeds 832 MiB.
+    mb_h, mb_w, mb_rows = 6272, 8192, 128
+    strip = np.random.default_rng(509).integers(0, 4096, (mb_rows, mb_w, 3), dtype=np.uint16)
+    encoded = zlib.compress(strip, level=0)
+    del strip
+    mb0 = tmp_path / "mb_0.dng"
+    tifffile.imwrite(
+        mb0,
+        itertools.repeat(encoded, mb_h // mb_rows),
+        shape=(mb_h, mb_w, 3),
+        dtype=np.uint16,
+        byteorder="<",
+        photometric=34892,
+        planarconfig="contig",
+        metadata=None,
+        extratags=tags,
+        compression=8,
+        rowsperstrip=mb_rows,
+        maxworkers=1,
+    )
+    del encoded
+    mb_frame = source_frames.scan_source(str(mb0), linear=True, header_only=True)[0]
+    assert raw_proxy.estimate_raw_proxy_decode_bytes(mb_frame, None, is_luma=True) > (832 << 20)
