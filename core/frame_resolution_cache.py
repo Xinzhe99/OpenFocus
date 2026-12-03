@@ -112,17 +112,32 @@ _published_retained = weakref.WeakKeyDictionary()
 _published_lock = threading.Lock()
 
 
-def publish_retained_frames(frames):
+def publish_retained_frames(frames, holders=None):
     """Let later readers of these frames' descriptors borrow their retained pixels.
 
-    Only weak references are kept: publishing never extends a mapping's life.
+    ``holders`` (same order) are the RetainedFrames that stay alive for the
+    same pixels, e.g. the window's stack when a render reused its alignment and
+    returned fresh descriptors. A pair is published only when both read the
+    same mapping. Only weak references are kept: publishing never extends a
+    mapping's life.
     """
-    from core.source_frames import RetainedFrame
+    from core.frame_storage import describe_frame
+    from core.source_frames import RetainedFrame, without_retained_pixels
 
+    frames = list(frames)
+    holders = frames if holders is None else list(holders)
+    if len(holders) != len(frames):
+        return
     with _published_lock:
-        for frame in frames:
-            if isinstance(frame, RetainedFrame) and frame.source is not None:
-                _published_retained[frame.source] = weakref.ref(frame)
+        for frame, holder in zip(frames, holders):
+            if not (isinstance(frame, RetainedFrame) and isinstance(holder, RetainedFrame)):
+                continue
+            if holder is not frame:
+                # The same file, offset, shape and strides: the same pixels.
+                described = describe_frame(frame.pixels)
+                if described is None or described != describe_frame(holder.pixels):
+                    continue
+            _published_retained[without_retained_pixels(frame)] = weakref.ref(holder)
 
 
 def borrow_retained_frame(frame):

@@ -373,3 +373,50 @@ def test_borrowing_ignores_arrays_and_unpublished_frames(tmp_path, monkeypatch):
     assert cache.borrow_retained_frame(expected) is expected
     other = sources.crop_frame(retained.source, 0, 0, 8, 6)
     assert cache.borrow_retained_frame(other) is other
+
+
+def test_spawned_render_and_reuse_render_contexts_borrow_retained_pixels(qapp, tmp_path, monkeypatch):
+    """The app path: frames cross the render child, contexts drop retained pixels."""
+    from tests.test_render_process import _sources, _start, _wait
+    from core import render_process
+    from core.render_context import build_render_context
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir()
+    monkeypatch.setattr(storage, '_storage_directory', str(scratch))
+    frames = _sources(tmp_path)
+    options = dict(algorithm='openfocus_b', alignment='openfocus', thread_count=1,
+                   tile_enabled=False, use_gpu=False, sort_mode='off', exposure_match=False)
+    first = render_process.RenderProcessWorker(frames, **options)
+    results, errors = _start(first)
+    _wait(first, qapp)
+    assert not errors and len(results) == 1
+    aligned, fused = results[0][0], results[0][1]
+    assert all(isinstance(f, sources.RetainedFrame) for f in aligned)
+    cache.publish_retained_frames(aligned)
+    context = build_render_context(aligned, fused)
+    borrowed = [cache.borrow_retained_frame(frame.image) for frame in context.frames]
+    assert all(b is a for b, a in zip(borrowed, aligned))
+
+    options['algorithm'] = 'openfocus_c'
+    second = render_process.RenderProcessWorker(frames, aligned_images=aligned,
+        is_images_aligned=True,
+        last_alignment_options=(first.alignment, first.registration_parameters, first._reverse_registration),
+        **options)
+    newer, errors = _start(second)
+    _wait(second, qapp)
+    assert not errors and len(newer) == 1 and second.alignment_reused
+    reused = newer[0][0]
+    later = build_render_context(reused, newer[0][1])
+    # Fresh descriptors miss until the reuse render pairs them with the live stack.
+    assert all(cache.borrow_retained_frame(f.image) is f.image for f in later.frames)
+    cache.publish_retained_frames(reused, holders=aligned)
+    for frame, holder in zip(later.frames, aligned):
+        assert cache.borrow_retained_frame(frame.image) is holder
+        np.testing.assert_array_equal(sources.resolve_frame(frame.image),
+                                      sources.resolve_frame(holder))
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    first.deleteLater()
+    second.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    results.clear()
+    newer.clear()
