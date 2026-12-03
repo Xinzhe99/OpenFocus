@@ -534,6 +534,7 @@ def test_callback_accepts_only_known_terms_errors():
     assert callback("/callback?error=terms_required")[2] == "terms_required"
     assert callback("/callback?error=invalid_terms_version")[2] == "invalid_terms_version"
     assert callback("/callback?error=verified_email_required")[2] == "verified_email_required"
+    assert callback("/callback?error=email_required")[2] == "email_required"
     assert callback("/callback?error=account_disabled")[2] == "account_disabled"
     assert callback("/callback?error=sign_in_cancelled")[2] == "sign_in_cancelled"
     assert callback("/callback?error=sign_in_expired")[2] == "sign_in_expired"
@@ -541,7 +542,7 @@ def test_callback_accepts_only_known_terms_errors():
     assert callback("/callback?error=terms_required&code=secret")[2] == "provider_error"
 
 
-@pytest.mark.parametrize("error", ["terms_required", "invalid_terms_version", "verified_email_required", "account_disabled", "sign_in_cancelled", "sign_in_expired", "provider_error"])
+@pytest.mark.parametrize("error", ["terms_required", "invalid_terms_version", "verified_email_required", "email_required", "account_disabled", "sign_in_cancelled", "sign_in_expired", "provider_error"])
 def test_login_surfaces_safe_callback_error_without_exchange(monkeypatch, error):
     class Listener(DummyListener):
         def handle_request(self):
@@ -1695,3 +1696,19 @@ def test_corrupt_device_identity_does_not_generate_new_seat(tmp_path):
     with pytest.raises(account.AccountError, match="storage"):
         client._device_fields()
     assert path.read_text(encoding="utf-8") == "corrupt"
+
+
+def test_clear_local_session_clears_without_network():
+    def forbidden(*args, **kwargs):
+        pytest.fail("clear_local_session must not perform network requests")
+
+    store = MemoryStore(session())
+    client = account.AccountClient(store=store, request=forbidden)
+    assert client.is_signed_in()
+    client.clear_local_session()
+    assert not client.is_signed_in()
+    assert client.current_user() is None
+    assert store.value is None
+    # Idempotent when already signed out.
+    client.clear_local_session()
+    assert not client.is_signed_in()

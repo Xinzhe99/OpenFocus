@@ -1007,7 +1007,7 @@ def test_feedback_account_handoff_uses_account_client(qapp, monkeypatch):
         open_web_handoff=lambda **kwargs: calls.append(kwargs))
     dialog = feedback.FeedbackDialog(window)
     dialog.account_button.click()
-    assert calls == [{'timeout': 8}]
+    assert calls == [{'timeout': 30}]
     dialog.deleteLater()
     window.deleteLater()
 

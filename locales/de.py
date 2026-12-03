@@ -87,6 +87,7 @@ PACK = {
     "account_disabled": "Dieses Konto ist nicht verfügbar. Kontaktieren Sie support@openfocus.top.",
     "account_signed_out": "Auf diesem Gerät abgemeldet.",
     "account_email_unverified": "Eine bestätigte E-Mail-Adresse ist erforderlich. Versuchen Sie die Anmeldung per E-Mail.",
+    "account_provider_email_required": "Der Anmeldeanbieter hat keine bestätigte E-Mail-Adresse freigegeben. Erteilen Sie die E-Mail-Berechtigung oder wählen Sie eine andere Anmeldemethode.",
     "recommended": "Empfohlen",
     "source_hover_page": "Seite",
     "source_hover_working": "Arbeitsauflösung",

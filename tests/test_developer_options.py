@@ -55,6 +55,7 @@ from core.developer_options import (
 from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
 from dialogs.advanced_settings import AdvancedSettingsDialog
 from locales import _DEVELOPER_OPTIONS_KEYS, trans
+from utils.account_client import AccountClient as _RealAccountClient
 from utils.gallery_client import HttpResponse
 
 
@@ -616,6 +617,108 @@ def test_startup_background_revalidation_revokes_live_on_main_window(
     assert window.ui_objs["menu_account"].menuAction().isVisible() is False
     assert window.ui_objs["action_account"].isVisible() is True
     assert window.gallery_controller.state_store._poll_timer.isActive() is False
+
+
+def test_developer_grant_revalidation_runs_token_refresh_off_ui_thread(
+    default_locked_window, qapp, monkeypatch
+):
+    window, settings, _remote_calls = default_locked_window
+    _wait_until(lambda: getattr(window, "_account_load_job", None) is None)
+    save_developer_grant(
+        DeveloperGrant(
+            key_prefix="ofdev_bg...",
+            label="Async Revalidation",
+            features=[FEATURE_COMMUNITY],
+            verified_at="2026-11-27T00:00:00Z",
+            server_validated=True,
+        ),
+        key="ofdev_bg_secret",
+        settings=settings,
+    )
+    set_developer_feature_enabled(FEATURE_COMMUNITY, True, settings=settings)
+    window.apply_community_feature_state(start_remote=False)
+
+    ui_tid = threading.get_ident()
+    token_tids: list[int] = []
+    refresh_tids: list[int] = []
+    revalidate_calls: list[tuple[int, str | None]] = []
+    release_refresh = threading.Event()
+    refresh_entered = threading.Event()
+    revalidate_done = threading.Event()
+
+    now = 1_700_000_000
+
+    class _MemStore:
+        def __init__(self, initial):
+            self.value = dict(initial)
+
+        def load(self):
+            return dict(self.value) if self.value is not None else None
+
+        def save(self, value):
+            self.value = dict(value)
+
+        def clear(self):
+            self.value = None
+
+    # Session expires within 24h so client.token() triggers synchronous refresh().
+    store = _MemStore({
+        "token": "expiring-token",
+        "token_type": "Bearer",
+        "expires_at": now + 3600,
+        "user": {"id": "u-dev", "email": "dev@example.test"},
+    })
+
+    def _refresh_request(method, url, body=None, token=None, timeout=15):
+        assert method == "POST" and url.endswith("/v1/auth/refresh")
+        refresh_tids.append(threading.get_ident())
+        refresh_entered.set()
+        assert release_refresh.wait(5)
+        return {
+            "token": "refreshed-token",
+            "token_type": "Bearer",
+            "expires_at": now + 30 * 86400,
+            "user": {"id": "u-dev", "email": "dev@example.test"},
+        }
+
+    client = _RealAccountClient(store=store, request=_refresh_request, clock=lambda: now)
+    original_token = client.token
+
+    def _tracked_token(*args, **kwargs):
+        token_tids.append(threading.get_ident())
+        return original_token(*args, **kwargs)
+
+    client.token = _tracked_token  # type: ignore[method-assign]
+    window._account_client = client
+
+    def _fake_revalidate(*, bearer_token=None, **_kwargs):
+        revalidate_calls.append((threading.get_ident(), bearer_token))
+        revalidate_done.set()
+        return DeveloperKeyVerificationResult(
+            ok=True,
+            valid=True,
+            status="valid",
+            grant=load_developer_grant(settings=settings),
+        )
+
+    monkeypatch.setattr(dev_opts, "revalidate_saved_developer_grant", _fake_revalidate)
+
+    try:
+        # Must return immediately without calling client.token() or refresh() on the UI thread.
+        window._start_developer_grant_revalidation()
+        assert ui_tid not in token_tids
+        assert ui_tid not in refresh_tids
+        assert refresh_entered.wait(5)
+        assert token_tids and all(tid != ui_tid for tid in token_tids)
+        assert refresh_tids and all(tid != ui_tid for tid in refresh_tids)
+    finally:
+        release_refresh.set()
+
+    assert revalidate_done.wait(5)
+    _wait_until(lambda: len(revalidate_calls) == 1)
+    assert revalidate_calls[0][0] != ui_tid
+    assert revalidate_calls[0][1] == "refreshed-token"
+    assert store.value is not None and store.value["token"] == "refreshed-token"
 
 
 # ---------------------------------------------------------------------------

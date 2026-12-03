@@ -165,7 +165,7 @@ class FeedbackDialog(QDialog):
         if self._account_job is not None or client is None or not client.is_signed_in():
             return
         from dialogs.account import _AccountJob
-        job = _AccountJob(lambda _started: client.open_web_handoff(timeout=8), self.window_main)
+        job = _AccountJob(lambda _started: client.open_web_handoff(timeout=30), self.window_main)
         self._account_job = job
         self.account_button.setEnabled(False)
         self.account_status.setText(trans.t('account_wait_browser'))

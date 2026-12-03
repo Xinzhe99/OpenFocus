@@ -604,7 +604,7 @@ class _CallbackHandler(http.server.BaseHTTPRequestHandler):
         errors = values.get("error", [])
         if errors:
             allowed = ("terms_required", "invalid_terms_version", "verified_email_required",
-                       "account_disabled", "sign_in_cancelled", "sign_in_expired")
+                       "email_required", "account_disabled", "sign_in_cancelled", "sign_in_expired")
             if expected_state is not None:
                 allowed += ("not_signed_in",)
             error = errors[0] if not codes and len(errors) == 1 and errors[0] in allowed else "provider_error"
@@ -1113,7 +1113,11 @@ class AccountClient:
             return self._session is not None
 
     def token(self, *, expected_owner=None, deadline=None):
-        """Return a bearer, bounded by an optional monotonic deadline for renewal."""
+        """Return a bearer, bounded by an optional monotonic deadline for renewal.
+
+        May invoke synchronous refresh() over the network when the session is
+        near expiry; call from a background worker, never the UI thread.
+        """
         with self._condition:
             session = None if self._logout_in_progress else self._session
             if not session or (expected_owner is not None and
@@ -1232,6 +1236,16 @@ class AccountClient:
 
     def entitlements(self):
         return self._authorized("GET", "/v1/entitlements")
+
+    def clear_local_session(self):
+        """Clear in-memory and stored local credentials without contacting the service."""
+        with self._condition:
+            self._login_epoch += 1
+            if self._session is None and not self._logout_cleanup_pending:
+                return
+            if self._session is not None:
+                self._invalidate_session()
+            self._clear_storage()
 
     def logout(self):
         with self._condition:

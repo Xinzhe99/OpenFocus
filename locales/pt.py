@@ -87,6 +87,7 @@ PACK = {
     "account_disabled": "Esta conta está indisponível. Entre em contato com support@openfocus.top.",
     "account_signed_out": "Você saiu da conta neste dispositivo.",
     "account_email_unverified": "É necessário um endereço de e-mail verificado. Tente entrar por e-mail.",
+    "account_provider_email_required": "O provedor de login não compartilhou um endereço de e-mail verificado. Conceda permissão de e-mail ou escolha outro método de login.",
     "recommended": "Recomendado",
     "source_hover_page": "Página",
     "source_hover_working": "Resolução de trabalho",

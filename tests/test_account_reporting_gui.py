@@ -1024,3 +1024,165 @@ def test_previous_crash_skips_unreadable_candidate(tmp_path, monkeypatch):
     original_tail = crash_report._tail
     monkeypatch.setattr(crash_report, '_tail', lambda path: '' if path == bad else original_tail(path))
     assert crash_report.previous_crash().crash_text.startswith('Fatal Python')
+
+
+def test_account_dialog_error_text_maps_email_required_in_all_locales(monkeypatch):
+    from dialogs.account import AccountDialog
+    from locales import trans
+    from utils.account_client import AccountError
+
+    original_lang = trans.current_lang
+    try:
+        assert len(trans.PACK_ORDER) == 12
+        for code in trans.PACK_ORDER:
+            monkeypatch.setattr(trans, 'current_lang', code)
+            msg = AccountDialog._error_text(AccountError('email_required'))
+            assert msg == trans.t('account_provider_email_required')
+            assert msg.strip()
+            assert msg != trans.t('account_generic_error')
+            assert msg != 'account_provider_email_required'
+    finally:
+        monkeypatch.setattr(trans, 'current_lang', original_lang)
+
+
+def test_startup_account_load_verifies_me_async_clears_on_401_with_community_off(
+        qapp, tmp_path, monkeypatch):
+    import threading
+    from core.developer_options import is_community_enabled
+    from locales import trans
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    import utils.account_client as account_module
+
+    session_path = tmp_path / 'account-session'
+    store = account_module.TokenStore(path=session_path)
+    store.save({
+        'token': 'revoked-token',
+        'token_type': 'Bearer',
+        'expires_at': time.time() + 30 * 86400,
+        'user': {'id': 'u-revoked', 'email': 'revoked@example.test'},
+    })
+
+    ui_tid = threading.get_ident()
+    me_tids = []
+    me_entered = Event()
+    release_me = Event()
+    real_cls = account_module.AccountClient
+
+    def _request(method, url, body=None, token=None, timeout=15):
+        assert method == 'GET' and url.endswith('/v1/me')
+        me_tids.append(threading.get_ident())
+        me_entered.set()
+        assert release_me.wait(5)
+        raise account_module.AccountError('http', status=401)
+
+    def _client_factory():
+        return real_cls(store=account_module.TokenStore(path=session_path), request=_request)
+
+    monkeypatch.setattr(account_module, 'AccountClient', _client_factory)
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        assert is_community_enabled() is False
+        # Local restore completes without waiting for /v1/me network response.
+        _wait(qapp, lambda: getattr(window, '_account_load_job', None) is None)
+        assert window._account_client is not None
+        assert me_entered.wait(5)
+        assert ui_tid not in me_tids
+        assert me_tids and all(tid != ui_tid for tid in me_tids)
+
+        # Release 401 response and confirm local session and UI state are cleared.
+        release_me.set()
+        _wait(qapp, lambda: not window._account_client.is_signed_in())
+        _wait(qapp, lambda: window.ui_objs['action_account'].text() == trans.t('account_heading'))
+        assert account_module.TokenStore(path=session_path).load() is None
+        assert 'revoked@example.test' not in window.ui_objs['action_account'].toolTip()
+    finally:
+        release_me.set()
+        _destroy_main_window(qapp, window)
+
+
+@pytest.mark.parametrize(
+    'transient_error',
+    [
+        ('network', None),
+        ('http', 503),
+    ],
+    ids=['network_offline', 'http_503'],
+)
+def test_startup_account_load_preserves_session_on_transient_me_errors(
+        qapp, tmp_path, monkeypatch, transient_error):
+    import threading
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    import utils.account_client as account_module
+
+    session_path = tmp_path / 'account-session'
+    saved = {
+        'token': 'offline-valid-token',
+        'token_type': 'Bearer',
+        'expires_at': time.time() + 30 * 86400,
+        'user': {'id': 'u-offline', 'email': 'offline@example.test'},
+    }
+    account_module.TokenStore(path=session_path).save(saved)
+
+    ui_tid = threading.get_ident()
+    me_tids = []
+    me_done = Event()
+    real_cls = account_module.AccountClient
+    category, status = transient_error
+
+    def _request(method, url, body=None, token=None, timeout=15):
+        assert method == 'GET' and url.endswith('/v1/me')
+        me_tids.append(threading.get_ident())
+        try:
+            raise account_module.AccountError(category, status=status)
+        finally:
+            me_done.set()
+
+    def _client_factory():
+        return real_cls(store=account_module.TokenStore(path=session_path), request=_request)
+
+    monkeypatch.setattr(account_module, 'AccountClient', _client_factory)
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        _wait(qapp, lambda: getattr(window, '_account_load_job', None) is None)
+        assert me_done.wait(5)
+        _wait(qapp, lambda: getattr(window, '_account_verify_thread', None) is None)
+        assert me_tids and all(tid != ui_tid for tid in me_tids)
+        assert window._account_client.is_signed_in()
+        assert account_module.TokenStore(path=session_path).load() == saved
+        assert 'offline@example.test' in window.ui_objs['action_account'].toolTip()
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+def test_feedback_dialog_handoff_uses_30s_timeout(qapp, monkeypatch):
+    from types import SimpleNamespace
+    from dialogs import account, feedback
+
+    calls = []
+
+    class _SyncJob:
+        def __init__(self, call, owner):
+            self.call = call
+            self.finished = SimpleNamespace(connect=lambda callback: None)
+
+        def start(self):
+            self.call(None)
+
+        def _release(self, *_args):
+            pass
+
+    monkeypatch.setattr(account, '_AccountJob', _SyncJob)
+    window = QWidget()
+    window._account_client = SimpleNamespace(
+        is_signed_in=lambda: True,
+        open_web_handoff=lambda **kwargs: calls.append(kwargs) or True,
+    )
+    dialog = feedback.FeedbackDialog(window)
+    try:
+        dialog.account_button.click()
+        assert len(calls) == 1
+        assert calls[0]['timeout'] >= 30
+        assert calls[0]['timeout'] == 30
+    finally:
+        dialog.deleteLater()
+        window.deleteLater()

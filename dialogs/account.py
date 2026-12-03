@@ -508,6 +508,8 @@ class AccountDialog(QDialog):
             key = 'account_terms_required'
         elif error.category == 'verified_email_required':
             key = 'account_email_unverified'
+        elif error.category == 'email_required':
+            key = 'account_provider_email_required'
         elif error.category == 'account_disabled':
             key = 'account_disabled'
         elif error.category == 'device_limit_reached':
