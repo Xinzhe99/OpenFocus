@@ -160,6 +160,13 @@ def test_stack_loader_partial_decode_submits_one_report_with_partial_outcome(
     assert failure_params["source"] == "files"
     assert "private_corrupt.png" not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
 
+    StackLoadWorker(loader, filepaths=[], thread_count=1).run()
+    entries = auto_report_harness.pending()
+    assert len(entries) == 2
+    retry_params = auto_report_harness.decode(entries[-1])["events.json"][-1]["parameters"]
+    assert retry_params["load_outcome"] == "no_file_paths"
+    assert "failed_count" not in retry_params
+
 
 def test_stack_loader_exception_submits_one_report_retaining_sanitized_exception(
         tmp_path, monkeypatch, auto_report_harness):
@@ -382,3 +389,50 @@ def test_batch_import_unsuccessful_outcome_submits_one_report(tmp_path, auto_rep
     assert params["failed_event"] == "batch_import.failed"
     assert params["load_outcome"] == "no_supported_files"
     assert "private_batch_empty" not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
+
+
+def test_missing_batch_thumbnail_folder_reports_once_with_original_exception(tmp_path, auto_report_harness):
+    from core.workers import BatchImportWorker
+
+    folder = tmp_path / "private_vanished_folder"
+    worker = BatchImportWorker("thumbnails", folder_paths=[str(folder)], thread_count=1)
+    results = []
+    worker.folders_loaded.connect(results.extend)
+    worker.run()
+
+    assert results == [(str(folder), None)]
+    entries = auto_report_harness.pending()
+    assert len(entries) == 1
+    bundle = auto_report_harness.decode(entries[0])
+    assert bundle["error.json"]["kind"] == "FileNotFoundError"
+    params = bundle["events.json"][-1]["parameters"]
+    assert params["failed_event"] == "batch_import.failed"
+    assert params["load_outcome"] == "preview_failed"
+    assert params["source"] == "folder"
+    assert params["failed_count"] == 1
+    assert folder.name not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
+
+
+@pytest.mark.parametrize("has_readable_image", [False, True])
+def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(tmp_path, auto_report_harness, has_readable_image):
+    from core.workers import BatchImportWorker
+
+    folder = tmp_path / "batch_frames"
+    folder.mkdir()
+    (folder / "01_broken.png").write_bytes(b"not a valid image")
+    if has_readable_image:
+        assert imwrite_auto(str(folder / "02_readable.png"), np.full((24, 32, 3), 80, np.uint8), exif=b"")
+    worker = BatchImportWorker("thumbnails", folder_paths=[str(folder)], thread_count=1)
+    results = []
+    worker.folders_loaded.connect(results.extend)
+    worker.run()
+
+    assert len(results) == 1
+    assert (results[0][1] is not None) == has_readable_image
+    entries = auto_report_harness.pending()
+    if has_readable_image:
+        assert entries == []
+    else:
+        assert len(entries) == 1
+        params = auto_report_harness.decode(entries[0])["events.json"][-1]["parameters"]
+        assert params["load_outcome"] == "preview_failed"
