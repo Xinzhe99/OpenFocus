@@ -25,6 +25,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory for a 24-megapixel stack, with output identical to the CPU path.
 
 ### Fixed
+- Align RAW stacks with ECC from a 16-bit proxy instead of an 8-bit one. A dark
+  linear stack left only a few dozen gray levels in the 8-bit proxy, so frame
+  magnification estimates drifted. On a 110-frame stack the alignment
+  corrected 1.2 % less focus breathing by the last frame, leaving a faint halo
+  of the blurred subject outline around in-focus edges.
 - Keep Batch Processing responsive when a folder or video is added while an
   earlier thumbnail is still loading. On a busy machine the finished import
   worker could be released before the dialog saw it finish, leaving the dialog

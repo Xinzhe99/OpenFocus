@@ -2424,8 +2424,11 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             raw_target_w = (downscale_width if roi is None
                             else max(1, int(round(w_orig * downscale_width / float(roi[2])))))
             if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
+                # Keep 16 bits: a dark linear RAW proxy has only a few dozen
+                # 8-bit levels, which leaves ECC too little gradient on smooth
+                # (defocused) areas and makes chained scale estimates drift.
                 raw_proxy = decode_raw_luma_proxy(
-                    source, raw_target_w, dtype=np.uint8, should_cancel=should_cancel,
+                    source, raw_target_w, dtype=np.uint16, should_cancel=should_cancel,
                 )
             if raw_proxy is not None:
                 use_file_digest = _can_use_file_digest(source)

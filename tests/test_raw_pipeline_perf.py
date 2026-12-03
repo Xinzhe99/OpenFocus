@@ -403,6 +403,45 @@ def test_ecc_and_homography_raw_proxy_and_strict_cancellation(tmp_path: Path, mo
     assert cv2.getNumThreads() == 3
 
 
+def test_ecc_raw_proxy_keeps_precision_on_dark_smooth_linear_stacks(tmp_path: Path) -> None:
+    # Defocused areas of a dark linear RAW stack span only a few dozen 8-bit
+    # levels; ECC must still recover the breathing scale and shift from them.
+    height, width = 768, 1024
+    base = cv2.GaussianBlur(_make_textured_rgb_u16(height, width, seed=11).astype(np.float32), (0, 0), 8)
+    base = np.clip(base * 0.03, 0, 65535).astype(np.uint16)
+    truths, frames = [], []
+    for idx in range(5):
+        mat = cv2.getRotationMatrix2D((width / 2, height / 2), 0.0, 1.0 + 0.004 * idx)
+        mat[0, 2] += 0.7 * idx
+        mat[1, 2] -= 0.4 * idx
+        img = cv2.warpAffine(base, mat, (width, height), flags=cv2.INTER_CUBIC,
+                             borderMode=cv2.BORDER_REFLECT_101)
+        path = _write_cfa_dng(tmp_path / f"dark_{idx:02d}.dng", _mosaic_rggb(img))
+        frames.append(source_frames.scan_source(str(path), linear=True)[0])
+        truths.append(np.vstack([mat, [0.0, 0.0, 1.0]]))
+
+    aligned = ImageRegistration(method="ecc", downscale_width=512, defer_warps=True).process(
+        frames, thread_count=2)
+
+    def warp_matrix(frame):
+        for _ in range(6):
+            if isinstance(frame, PerspectiveWarp):
+                return np.asarray(frame.matrix, dtype=np.float64).reshape(3, 3)
+            frame = getattr(frame, "processor", None) or getattr(frame, "source", None)
+        raise AssertionError("aligned frame has no deferred warp")
+
+    mats = [warp_matrix(frame) for frame in aligned]
+    corners = np.array([[0, 0, 1], [width - 1, 0, 1], [0, height - 1, 1], [width - 1, height - 1, 1]],
+                       dtype=np.float64).T
+    worst = 0.0
+    for idx in range(1, len(frames)):
+        estimated = np.linalg.inv(mats[0]) @ mats[idx] @ corners
+        expected = np.linalg.inv(truths[idx]) @ corners
+        worst = max(worst, float(np.abs(estimated[:2] / estimated[2] - expected[:2] / expected[2]).max()))
+    # An 8-bit proxy leaves about 0.17 px here; 16 bits about 0.03 px.
+    assert worst <= 0.08, f"ECC corner error {worst:.3f} px"
+
+
 def test_sensor_cleanup_defect_and_denoise_parity_and_reuse() -> None:
     rng = np.random.default_rng(2026)
     yy, xx = np.mgrid[0:256, 0:320]
