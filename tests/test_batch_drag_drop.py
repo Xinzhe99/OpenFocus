@@ -956,3 +956,62 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     finally:
         dlg_empty.close()
         dlg_empty.deleteLater()
+
+
+def test_open_frames_filters_offer_each_file_type():
+    from controllers.source_manager import open_frames_filters
+
+    filters = open_frames_filters("Open", {".JPG", ".jpeg", ".orf", ".cr3", ".png", ".tif"})
+    assert filters == [
+        "Open (*.cr3 *.jpeg *.jpg *.orf *.png *.tif)",
+        "JPEG (*.jpeg *.jpg)",
+        "TIFF (*.tif)",
+        "PNG (*.png)",
+        "All RAW (*.cr3 *.orf)",
+        "CR3 (*.cr3)",
+        "ORF (*.orf)",
+        "All Files (*)",
+    ]
+
+
+def test_open_frames_picker_remembers_the_chosen_type(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QWidget
+    from controllers import source_manager
+    from controllers.source_manager import SourceManager
+    from utils import settings_store
+
+    frame = tmp_path / "a.jpg"
+    frame.write_bytes(b"")
+    values = {}
+
+    class Settings:
+        def value(self, key, default=None):
+            return values.get(key, default)
+
+        def setValue(self, key, value):
+            values[key] = value
+
+    monkeypatch.setattr(settings_store, "get_settings", lambda: Settings())
+    monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(settings_store, "set_last_dialog_dir", lambda path: None)
+    calls = []
+
+    def choose(parent, caption, directory, file_filter, initial, options):
+        calls.append((file_filter.split(";;"), initial))
+        jpeg = next(f for f in file_filter.split(";;") if f.startswith("JPEG"))
+        return [str(frame)], jpeg
+
+    monkeypatch.setattr(source_manager.FileDialog, "getOpenFileNames", choose)
+    window = QWidget()
+    manager = SourceManager(window)
+    monkeypatch.setattr(manager, "_offer_ome_import", lambda paths: True)
+    try:
+        manager.prompt_and_load_frames()
+        manager.prompt_and_load_frames()
+        assert calls[0][1] == ""
+        assert calls[1][1].startswith("JPEG (")
+        assert calls[1][1] in calls[1][0]
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
