@@ -894,7 +894,7 @@ class OpenFocus(QMainWindow):
         self.source_control_bar = source_panel.control_bar
         self.stack_slider = source_panel.slider
         self.lbl_stack_info = source_panel.info_label
-        self.stack_slider.valueChanged.connect(self.update_source_view)
+        self.stack_slider.valueChanged.connect(self.source_manager.sync_list_from_slider)
 
         # ROI Button & Alignment Preview / Detection Area buttons
         self.btn_preview_roi = source_panel.roi_btn
@@ -916,8 +916,7 @@ class OpenFocus(QMainWindow):
         self.lbl_source_img.alignRoiModeExitRequested.connect(self._on_alignment_area_mode_exit_requested)
         self.sharpness_curve = source_panel.sharpness_curve
         self.sharpness_curve.set_tooltip_base(trans.t('sharpness_curve_tooltip'))
-        self.sharpness_curve.frame_clicked.connect(
-            lambda idx: self.stack_slider.setValue(idx))
+        self.sharpness_curve.frame_clicked.connect(self.source_manager.show_preview_row)
         # 注意：现在ROI是在右侧面板选择的，所以lbl_source_img的roiDeleted不再控制按钮状态
         # self.lbl_source_img.roiDeleted.connect(lambda: self.btn_preview_roi.setChecked(False))
 
@@ -1575,7 +1574,7 @@ class OpenFocus(QMainWindow):
             row, strokes = state["fusion_mask_edit"]
             self._set_fusion_mask(row, strokes)
             if self.btn_fusion_mask.isChecked() and 0 <= row < len(self.raw_images):
-                self.stack_slider.setValue(row)
+                self.source_manager.show_preview_row(row)
             return
         if state.get("parameters_only"):
             before = self._capture_parameter_state()
@@ -3799,26 +3798,31 @@ class OpenFocus(QMainWindow):
         from PyQt6.QtGui import QIcon
         revision = getattr(self, 'source_revision', 0)
         workers = self.__dict__.setdefault('_source_preview_workers', {})
-        request = (revision, id(self.raw_images), selected_index)
+        if selected_index is not None and selected_index in self.excluded_frames:
+            return
+        display_key = getattr(self, '_source_display_key', None) if selected_index is not None else None
+        request = (revision, id(self.raw_images), selected_index, display_key)
         if workers:
             active_request, active_worker = next(iter(workers.items()))
             if request == active_request and not active_worker.cancelled:
                 self._source_preview_pending = None
                 return
-            if (selected_index is None and active_request[2] is not None
-                    and request[:2] == active_request[:2] and not active_worker.cancelled):
+            pending = getattr(self, '_source_preview_pending', None)
+            if selected_index is None and (
+                    (active_request[:2] == request[:2] and not active_worker.cancelled)
+                    or (pending is not None and pending[:2] == request[:2])):
                 return
             self._source_preview_pending = request
             active_worker.request_cancel()
             return
         self._source_preview_pending = None
         indices = ([selected_index] if selected_index is not None else
-                   [index for index, frame in enumerate(self.raw_images)
-                    if not preview_ready(frame)
+                   [index for index in self.included_indices()
+                    if not preview_ready(self.raw_images[index])
                     or (self.file_list.item(index) is not None and
                         self.file_list.item(index).icon().isNull())
-                    or (TransformManager._is_heavy_non_source(frame)
-                        and not self._has_bounded_source_score(frame))])
+                    or (TransformManager._is_heavy_non_source(self.raw_images[index])
+                        and not self._has_bounded_source_score(self.raw_images[index]))])
         if not indices:
             if not getattr(self, '_skip_redundant_sharpness_sync', False):
                 TransformManager._update_sharpness_curve(self)
@@ -3842,10 +3846,13 @@ class OpenFocus(QMainWindow):
             if item is not None and (getattr(self, 'linear_dng_metadata', None) is None or item.icon().isNull()):
                 item.setIcon(QIcon(cv2_to_pixmap(thumb)))
             if (index == getattr(self, 'current_display_index', -1)
+                    and index not in self.excluded_frames
+                    and (selected_index is None or key[3] == getattr(self, '_source_display_key', None))
                     and self.stack_images[index] is None):
                 self.update_source_view(index)
         def failed(key, message):
-            if key[0] == getattr(self, 'source_revision', 0):
+            if (key[0] == getattr(self, 'source_revision', 0)
+                    and (selected_index is None or key[3] == getattr(self, '_source_display_key', None))):
                 self.statusBar().showMessage(message)
         def finished():
             workers.pop(request, None)
@@ -3871,10 +3878,11 @@ class OpenFocus(QMainWindow):
                 return
             if pending is not None and pending[:2] == current:
                 selected = pending[2]
-                if selected is not None and selected != getattr(self, 'current_display_index', -1):
+                if selected is not None and (selected != getattr(self, 'current_display_index', -1)
+                                             or pending[3] != getattr(self, '_source_display_key', None)):
                     selected = None
                 self._start_source_previews(selected_index=selected)
-            elif selected_index is not None and not worker.cancelled and request[:2] == current:
+            elif selected_index is not None and request[:2] == current:
                 self._start_source_previews()
         worker.ready.connect(accept)
         worker.failed.connect(failed)
@@ -3963,8 +3971,18 @@ class OpenFocus(QMainWindow):
     def update_source_view(self, index):
         if not self.stack_images:
             return
-            
-        if 0 <= index < len(self.stack_images):
+        if index == -1:
+            self.current_display_index = -1
+            self._source_display_key = None
+            self._source_region_pending = None
+            self.lbl_source_img.clear()
+            self.lbl_stack_info.setText("-- / --")
+            self._sync_fusion_mask_frame(-1)
+            self.source_manager.refresh_exposure_reference_badge()
+            self.sharpness_curve.set_current(-1)
+            return
+
+        if 0 <= index < len(self.stack_images) and index not in self.excluded_frames:
             self.current_display_index = index
             self._sync_fusion_mask_frame(index)
             self.source_manager.refresh_exposure_reference_badge()
@@ -3978,10 +3996,7 @@ class OpenFocus(QMainWindow):
                 if pending_key != key:
                     worker.request_cancel()
             # Navigation state is independent of asynchronous RAW decoding.
-            self.lbl_stack_info.setText(f"{index + 1} / {len(self.stack_images)}")
-            if self.file_list.currentRow() != index:
-                with QSignalBlocker(self.file_list):
-                    self.file_list.setCurrentRow(index)
+            self.source_manager.sync_preview_position(index)
             self.sharpness_curve.set_current(index)
             from core.source_frames import preview_ready
             from core.image_loader import is_raw_source

@@ -208,6 +208,9 @@ def _view_state(window):
     source = getattr(window, "lbl_source_img", None)
     result = getattr(window, "lbl_result_img", None)
     slider = getattr(window, "stack_slider", None)
+    source_index = getattr(window, "current_display_index", None)
+    if source_index is None and slider is not None:
+        source_index = slider.value()
     result_slider = getattr(window, "result_slider", None)
     view_stack = getattr(window, "view_stack", None)
 
@@ -219,7 +222,7 @@ def _view_state(window):
         return list(rect.getRect()) if rect is not None else None
 
     return {
-        "source_index": int(slider.value()) if slider is not None else None,
+        "source_index": int(source_index) if source_index is not None and source_index >= 0 else None,
         "result_index": (int(result_slider.value())
                          if result_slider is not None else None),
         "source_zoom": zoom(source),

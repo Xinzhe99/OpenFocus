@@ -1230,10 +1230,18 @@ def _prepare_project_frames(loader, state, options, *, should_cancel=None):
                 if not frames or not (frames[index].get("snapshot") or "transforms" in frames[index]):
                     options.base_images[index] = transform_frame(image, item["operation"], code=item["code"])
     options.working_images = list(options.base_images)
+    settings = state.get("settings", {})
+    options.excluded_frames = _excluded_frame_indices(
+        settings.get("excluded_frames"), len(options.working_images))
+    options.initial_index = int(settings.get("current_index", -1))
     options.reset_paths = list(paths)
     _check_project_cancel(should_cancel)
     loader.image_paths = paths
     return options
+
+
+def _excluded_frame_indices(indices, frame_count):
+    return {i for i in indices or () if type(i) is int and 0 <= i < frame_count}
 
 
 def _apply_after_load(window, state: Dict[str, Any]) -> None:
@@ -1363,9 +1371,7 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
         reference if type(reference) is int and 0 <= reference < frame_count else None)
     excluded = settings.get("excluded_frames")
     if excluded is not None:
-        window.excluded_frames = {
-            int(i) for i in excluded
-            if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < frame_count}
+        window.excluded_frames = _excluded_frame_indices(excluded, frame_count)
         # Refresh the checkbox column so the list matches the restored set.
         if hasattr(window, "source_manager") and hasattr(
                 window.source_manager, "decorate_source_items"):
@@ -1374,7 +1380,9 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     if hasattr(window, "_sync_brightness_checkboxes"):
         window._sync_brightness_checkboxes()
     idx = int(settings.get("current_index", -1))
-    if 0 <= idx < len(window.raw_images) and hasattr(window, "update_source_view"):
+    if idx in getattr(window, "excluded_frames", ()) or idx < 0:
+        idx = getattr(window, "current_display_index", -1)
+    if 0 <= idx < frame_count and hasattr(window, "update_source_view"):
         window.update_source_view(idx)
 
 

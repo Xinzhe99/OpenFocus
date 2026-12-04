@@ -152,19 +152,28 @@ def test_inclusion_change_keeps_pending_sharpness_previews(
             complete(old)
         item = window.file_list.item(2)
         item.setCheckState(Qt.CheckState.Unchecked)
-        item.setCheckState(Qt.CheckState.Checked)
+        assert window.sharpness_curve.isHidden() is not completed_before_change
+        assert len(window.sharpness_curve._values) == (2 if completed_before_change else 0)
         assert old.cancelled
-        assert window.sharpness_curve.isHidden()
         old.finished.emit()
 
         if completed_before_change:
+            assert len(window.sharpness_curve._values) == 2
             assert len(workers) == 1
         else:
             current = workers[-1]
             assert current is not old
             assert current.request[:2] == (window.source_revision, id(window.raw_images))
+            assert current.indices == (0, 1)
             complete(current)
             current.finished.emit()
+            assert len(window.sharpness_curve._values) == 2
+        item.setCheckState(Qt.CheckState.Checked)
+        if not completed_before_change:
+            retry = workers[-1]
+            assert retry.indices == (2,)
+            complete(retry)
+            retry.finished.emit()
         assert not window.sharpness_curve.isHidden()
         assert len(window.sharpness_curve._values) == 3
         assert all(value > 0 for value in window.sharpness_curve._values)
@@ -223,13 +232,14 @@ def test_source_drop_remaps_navigation_and_in_flight_previews(
     assert window.image_source_exifs == [b'd', b'a', b'c', b'b']
     assert window.excluded_frames == {2}
     assert {view.row(item) for item in view.selectedItems()} == {0, 3}
-    assert window.stack_slider.value() == view.currentRow() == window.current_display_index == 3
+    assert window.stack_slider.value() == 2
+    assert view.currentRow() == window.current_display_index == 3
     assert window.lbl_source_img._source_key[1] == id(frames[1])
     assert curve.isHidden()
 
     window.stack_slider.setValue(0)
-    assert view.currentRow() == window.current_display_index == curve._current == 0
-    assert window.lbl_stack_info.text() == '1 / 4'
+    assert view.currentRow() == window.current_display_index == 0
+    assert window.lbl_stack_info.text() == '1 / 3'
     assert window.lbl_source_img._base_pixmap is None
 
     # The obsolete index is still in range and now belongs to a different frame.
@@ -246,13 +256,13 @@ def test_source_drop_remaps_navigation_and_in_flight_previews(
     current.finished.emit()
     assert window.lbl_source_img._base_pixmap.toImage().pixelColor(0, 0).red() == 40
     assert not curve.isHidden()
-    assert sorted(range(4), key=curve._values.__getitem__) == [1, 3, 2, 0]
+    assert sorted(range(3), key=curve._values.__getitem__) == [1, 2, 0]
 
-    x = round(1 + 2 * (curve.width() - 2) / 3)
-    QTest.mouseClick(curve, Qt.MouseButton.LeftButton, pos=QPoint(x, 10))
-    assert window.stack_slider.value() == view.currentRow() == curve._current == 2
-    assert view.currentItem().text() == names[2]
-    assert window.lbl_source_img._source_key[1] == id(frames[2])
+    QTest.mouseClick(curve, Qt.MouseButton.LeftButton, pos=QPoint(curve.width() - 2, 10))
+    assert window.stack_slider.value() == curve._current == 2
+    assert view.currentRow() == 3
+    assert view.currentItem().text() == names[1]
+    assert window.lbl_source_img._source_key[1] == id(frames[1])
 
 
 def test_stack_refresh_reuses_scores_until_preview_pixels_change(
@@ -305,12 +315,12 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     assert not any(view.item(i).toolTip() for i in range(3))
     assert view.item(2).checkState() == Qt.CheckState.Unchecked
     assert window.exposure_reference_index == 1
-    assert {view.row(item) for item in view.selectedItems()} == {1, 2}
-    assert window.stack_slider.value() == view.currentRow() == curve._current == 2
-    assert curve._values == [original[0], original[2], original[1]]
+    assert {view.row(item) for item in view.selectedItems()} == {1}
+    assert window.stack_slider.value() == view.currentRow() == curve._current == 1
+    assert curve._values == original
 
     manager.delete_source_image(view.item(0))
-    assert curve._values == [original[2], original[1]]
+    assert curve._values == [original[1]]
     assert window.stack_slider.value() == view.currentRow() == curve._current == 0
     assert view.item(1).checkState() == Qt.CheckState.Unchecked
     assert window.exposure_reference_index == 0
@@ -320,7 +330,119 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     object.__setattr__(frames[1], 'preview', replacement)
     assert window.transform_manager.reload_image_stack(initial_index=1)
     assert calls == []
-    assert curve._values[1] > original[2]
+    assert curve._values == [original[1]]
+    view.item(1).setCheckState(Qt.CheckState.Checked)
+    assert calls == []
+    assert curve._values[1] > original[1]
+
+
+def test_source_checkbox_navigation_preserves_rows_and_selection(control_window, qapp, monkeypatch):
+    from core.control.server import _view_state
+
+    window = control_window
+    view = window.file_list
+    canvas = window.lbl_source_img
+    slider = window.stack_slider
+    curve = window.sharpness_curve
+    frames = [np.full((24, 24, 3), value, dtype=np.uint8) for value in (20, 40, 60, 80)]
+    window.raw_images = frames
+    window.image_filenames = [f'{row}.png' for row in range(4)]
+    assert window.transform_manager.reload_image_stack(initial_index=1)
+    qapp.processEvents()
+    laplacian = cv2.Laplacian
+    measured = []
+
+    def measure(gray, *args, **kwargs):
+        measured.append(int(gray[0, 0]))
+        return laplacian(gray, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, 'Laplacian', measure)
+
+    def click_checkbox(row):
+        item = view.item(row)
+        view.scrollToItem(item)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         pos=view.checkbox_rect(item).center())
+
+    def assert_preview(row, position, count):
+        assert _view_state(window)['source_index'] == window.current_display_index == row
+        assert slider.value() == curve._current == position
+        assert slider.maximum() == count - 1
+        assert len(curve._values) == count
+        assert window.lbl_stack_info.text() == f'{position + 1} / {count}'
+        assert canvas._base_pixmap.toImage().pixelColor(0, 0).red() == (row + 1) * 20
+
+    view.item(3).setSelected(True)
+    click_checkbox(1)
+    assert window.excluded_frames == {1, 3}
+    assert {view.row(item) for item in view.selectedItems()} == {1, 3}
+    assert measured == [20, 60]
+    assert_preview(2, 1, 2)
+
+    view.setCurrentRow(3)
+    window.update_source_view(3)
+    assert_preview(2, 1, 2)
+    QTest.keyClick(slider, Qt.Key.Key_Left)
+    assert view.currentRow() == 0
+    assert_preview(0, 0, 2)
+    QTest.mouseClick(curve, Qt.MouseButton.LeftButton, pos=QPoint(curve.width() - 2, 10))
+    assert view.currentRow() == 2
+    assert_preview(2, 1, 2)
+
+    click_checkbox(2)
+    assert_preview(0, 0, 1)
+    click_checkbox(0)
+    assert _view_state(window)['source_index'] is None
+    assert not slider.isEnabled() and canvas._base_pixmap is None and canvas.text() == ''
+    assert curve.isHidden() and curve._values == []
+    assert view.count() == len(window.raw_images) == 4
+
+    click_checkbox(3)
+    assert_preview(3, 0, 1)
+    assert slider.isEnabled() and window.raw_images[3] is frames[3]
+    window.undo()
+    assert canvas._base_pixmap is None and not slider.isEnabled()
+    window.redo()
+    assert_preview(3, 0, 1)
+
+
+@pytest.mark.parametrize('exclude', [False, True])
+def test_late_selected_preview_cannot_repaint_a_stale_selection(
+        control_window, preview_workers, exclude):
+    window = control_window
+    pixels = np.full((16, 16, 3), 90, dtype=np.uint8)
+    pending_frame = SourceFrame('pending.jpg', 0, pixels.shape, pixels.dtype, None, ())
+    window.raw_images = [pending_frame, np.zeros_like(pixels)]
+    window.image_filenames = ['pending.jpg', 'ready.jpg']
+    assert window.transform_manager.reload_image_stack()
+    first = preview_workers[-1]
+
+    if exclude:
+        window.source_manager.set_rows_checked({0, 1}, False)
+    else:
+        window.file_list.setCurrentRow(1)
+        window.file_list.setCurrentRow(0)
+    newest_key = window._source_display_key
+    assert window.lbl_source_img._base_pixmap is None and first.cancelled
+    object.__setattr__(pending_frame, 'preview', pixels)
+    first.ready.emit(first.request, 0, id(pending_frame), pixels)
+    assert window._source_display_key == newest_key and window.lbl_source_img._base_pixmap is None
+    first.finished.emit()
+    if exclude:
+        assert window.current_display_index == -1
+        assert window.sharpness_curve.isHidden()
+        assert window.lbl_source_img.text() == ''
+        assert preview_workers[-1] is first
+        window.file_list.item(0).setCheckState(Qt.CheckState.Checked)
+        assert window.lbl_source_img._base_pixmap.toImage().pixelColor(0, 0).red() == 90
+        preview_workers[-1].finished.emit()
+        return
+
+    latest = preview_workers[-1]
+    assert latest is not first
+    latest.ready.emit(latest.request, 0, id(pending_frame), pixels)
+    latest.finished.emit()
+    assert window.lbl_source_img._base_pixmap.toImage().pixelColor(0, 0).red() == 90
 
 
 def test_stack_refresh_recomputes_scores_for_mutable_pixels(control_window):

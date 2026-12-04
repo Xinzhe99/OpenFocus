@@ -10,11 +10,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PNG and others, all raw formats, and each raw format such as ORF or CR2)
   and remembers the last one chosen, so a folder of camera JPEGs and their raw
   files can show just one kind for range selection.
+- **Tools → Match Frame Sizes (Crop Only)** center-crops the checked frames to
+  a shared size for export as an image stack or video.
+- Stack video export can skip unchecked frames, take every Nth frame, fit a
+  target duration, hold the first and last frames, and repeat playback. It also
+  offers a progress bar and filename timestamps.
+- The video exporter can install or select FFmpeg from its options dialog and
+  offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
+  installed encoder supports them.
 
 ### Fixed
 - Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected
   keyword argument 'scale'" when the installed imagecodecs cannot decode JPEG
   at reduced scale; previews fall back to Pillow.
+- The source canvas, frame slider and sharpness curve update when source
+  frames are unchecked or checked again.
 
 ## [2.1.3] - 2026-12-03
 

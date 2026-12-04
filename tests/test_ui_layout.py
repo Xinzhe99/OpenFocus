@@ -1260,7 +1260,8 @@ def test_flat_field_apply_keeps_the_displayed_frame(
     assert [int(frame[0, 0, 0]) for frame in window.raw_images] == [i + 1 for i in remaining]
     assert [int(frame[0, 0, 0]) for frame in window.base_images] == [i + 11 for i in remaining]
     assert window.current_display_index == expected
-    assert window.stack_slider.value() == window.file_list.currentRow() == expected
+    assert window.file_list.currentRow() == expected
+    assert window.stack_slider.value() == window.included_indices().index(expected)
     assert window.file_list.currentItem().text() == "c"
     assert window.file_list.item(window.image_filenames.index("b")).checkState() == Qt.CheckState.Unchecked
     assert window.exposure_reference_index == reference

@@ -2375,6 +2375,38 @@ def _load_control_test_stack(server, directory, name, count=2):
     assert state['names'] == [path.name for path in paths]
 
 
+@pytest.mark.parametrize('all_excluded', [False, True])
+def test_reopen_project_restores_included_source_navigation(server, tmp_path, all_excluded):
+    from utils.project_file import save_project
+
+    window = server.window
+    _load_control_test_stack(server, tmp_path, 'source', count=4)
+    window.file_list.setCurrentRow(2)
+    window.source_manager.set_rows_checked({0, 1, 2, 3} if all_excluded else {1, 3}, False)
+    project = str(tmp_path / 'selection.ofproj')
+    ok, error = save_project(window, project)
+    assert ok, error
+
+    window.source_manager.set_rows_checked({0, 1, 2, 3}, True)
+    window.file_list.setCurrentRow(0)
+    window._load_project_path(project)
+    assert wait_until(lambda: getattr(window, 'project_path', None) == project)
+    assert window.file_list.count() == 4
+    if all_excluded:
+        assert not window.stack_slider.isEnabled()
+        assert window.current_display_index == -1
+        assert window.lbl_source_img._base_pixmap is None
+        assert window.sharpness_curve.isHidden()
+    else:
+        assert window.current_display_index == window.file_list.currentRow() == 2
+        assert window.stack_slider.value() == window.stack_slider.maximum() == 1
+        assert wait_until(lambda: not window.sharpness_curve.isHidden())
+        window.stack_slider.setValue(0)
+        assert window.current_display_index == 0
+        window.stack_slider.setValue(1)
+        assert window.current_display_index == 2
+
+
 def test_stack_load_disables_depth_and_compare_for_replaced_sources(server, tmp_path, monkeypatch):
     from dialogs.depthmap import FileDialog
     from locales import trans
@@ -2957,8 +2989,7 @@ def test_exposure_reference_menus_badge_and_undo(control_window, monkeypatch):
     view = window.file_list
     view.item(1).setCheckState(Qt.CheckState.Unchecked)
     assert window.exposure_reference_index == 1
-    assert badge.isHidden()
-    window.stack_slider.setValue(2)
+    assert window.current_display_index == 2 and window.stack_slider.value() == 1
     assert not badge.isHidden()
     view.item(1).setCheckState(Qt.CheckState.Checked)
     assert badge.isHidden()

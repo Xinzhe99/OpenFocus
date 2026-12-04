@@ -1,10 +1,7 @@
 """Streaming, bounded-memory video exporter for OpenFocus image stacks.
 
-Supports MP4 (H.264), MOV (H.264), MKV (H.264), AVI (MJPEG), and WebM (VP9/VP8)
-through a dual-backend architecture:
-- Primary: FFmpeg raw-pipe (``bgr24`` contiguous frames via stdin, zero BGR->RGB copy,
-  deadlock-free bounded stderr reader thread, ``CREATE_NO_WINDOW`` on Windows).
-- Fallback: OpenCV ``cv2.VideoWriter`` when FFmpeg is unavailable.
+Supports H.264, HEVC, lossless H.264, ProRes 422, MJPEG, VP9 and VP8 via
+FFmpeg's raw BGR pipe, with OpenCV fallback for the standard format choices.
 
 Performance and resource bounds:
 - Bounded producer-consumer pipeline (``ThreadPoolExecutor`` + sliding lookahead
@@ -14,8 +11,8 @@ Performance and resource bounds:
   producer thread.
 - RAW proxy fast path (``decode_raw_rgb_proxy`` with ``half_size=True``) when
   exporting unaltered RAW ``SourceFrame`` inputs at ``<= half`` sensor size.
-- Smart bounded Ping-Pong frame reuse when prepared ``uint8`` frames fit within
-  a conservative RAM cap, falling back to bounded streaming otherwise.
+- Prepared frames are reused across repeat passes when they fit within a
+  conservative RAM cap. Holds always reuse the current frame.
 - Pre-flight RAM (``require_memory``) and destination disk space
   (``require_disk_space``) admission, plus atomic temp-file replacement.
 """
@@ -23,15 +20,18 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
+from math import isfinite
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
 import cv2
 import numpy as np
@@ -44,6 +44,12 @@ FPS_MIN: float = 0.5
 FPS_MAX: float = 120.0
 DEFAULT_FPS: float = 15.0
 FPS_PRESETS: tuple[int, ...] = (5, 10, 15, 24, 30, 60)
+VIDEO_DURATION_MIN = 0.01
+VIDEO_DURATION_MAX = 86400.0
+VIDEO_HOLD_MAX = 60.0
+VIDEO_LOOPS_MAX = 99
+VIDEO_STRIDE_MAX = 100000
+VIDEO_BITRATE_MAX = 1000000
 
 QUALITY_PRESETS: tuple[str, ...] = ("high", "balanced", "compact")
 PLAYBACK_MODES: tuple[str, ...] = ("forward", "ping_pong", "reverse")
@@ -55,7 +61,7 @@ RESOLUTION_PRESETS: dict[str, int] = {
 }
 RESOLUTION_ORDER: tuple[str, ...] = ("original", "4k", "1080p", "720p")
 
-_PING_PONG_CACHE_HARD_CAP_BYTES = 256 * 1024 * 1024
+_REPLAY_CACHE_HARD_CAP_BYTES = 256 * 1024 * 1024
 _STDERR_RING_LIMIT_BYTES = 8192
 _JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
 _SUPPORTED_VIDEO_EXTS = frozenset((".mp4", ".mov", ".mkv", ".avi", ".webm"))
@@ -68,7 +74,6 @@ class VideoFormatSpec:
     id: str
     extension: str
     muxer: str
-    ffmpeg_codec: str
     label_key: str
     fallback_label_key: str
     file_filter: str
@@ -82,7 +87,6 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         id="mp4",
         extension=".mp4",
         muxer="mp4",
-        ffmpeg_codec="libx264",
         label_key="video_fmt_mp4",
         fallback_label_key="video_fmt_mp4_opencv",
         file_filter="MP4 Video (*.mp4)",
@@ -93,7 +97,6 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         id="mov",
         extension=".mov",
         muxer="mov",
-        ffmpeg_codec="libx264",
         label_key="video_fmt_mov",
         fallback_label_key="video_fmt_mov_opencv",
         file_filter="MOV Video (*.mov)",
@@ -104,7 +107,6 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         id="mkv",
         extension=".mkv",
         muxer="matroska",
-        ffmpeg_codec="libx264",
         label_key="video_fmt_mkv",
         fallback_label_key="video_fmt_mkv_opencv",
         file_filter="MKV Video (*.mkv)",
@@ -115,7 +117,6 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         id="avi",
         extension=".avi",
         muxer="avi",
-        ffmpeg_codec="mjpeg",
         label_key="video_fmt_avi",
         fallback_label_key="video_fmt_avi_opencv",
         file_filter="AVI Video (*.avi)",
@@ -127,7 +128,6 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
         id="webm",
         extension=".webm",
         muxer="webm",
-        ffmpeg_codec="libvpx-vp9",
         label_key="video_fmt_webm",
         fallback_label_key="video_fmt_webm_opencv",
         file_filter="WebM Video (*.webm)",
@@ -136,6 +136,54 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
     ),
 }
 VIDEO_FORMAT_ORDER: tuple[str, ...] = ("mp4", "mov", "mkv", "avi", "webm")
+_CONTAINER_CODECS = {
+    "mp4": ("h264", "hevc", "h264_lossless"),
+    "mov": ("h264", "hevc", "h264_lossless", "prores"),
+    "mkv": ("h264", "hevc", "h264_lossless"),
+    "avi": ("mjpeg",),
+    "webm": ("vp9", "vp8"),
+}
+_CODEC_ENCODERS = {
+    "h264": "libx264",
+    "hevc": "libx265",
+    "h264_lossless": "libx264rgb",
+    "prores": "prores_ks",
+    "mjpeg": "mjpeg",
+    "vp9": "libvpx-vp9",
+    "vp8": "libvpx",
+}
+_CODEC_CRF_LIMITS = {"h264": 51, "hevc": 51, "vp9": 63, "vp8": 63}
+
+
+def video_codec_crf_limit(container: str, codec: str) -> Optional[int]:
+    codecs = _CONTAINER_CODECS[container]
+    if codec == "auto":
+        codec = codecs[0]
+    return _CODEC_CRF_LIMITS.get(codec) if codec in codecs else None
+
+
+def available_video_codecs(container: str, *, ffmpeg_exe: Optional[str]) -> tuple[str, ...]:
+    """Return the default and supported explicit encoder choices for a container."""
+    return ("auto", *(
+        codec for codec in _CONTAINER_CODECS[container]
+        if ffmpeg_exe and _ffmpeg_has_encoder(ffmpeg_exe, _CODEC_ENCODERS[codec])
+    ))
+
+
+def _bounded_number(value, low, high, default):
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, numeric)) if isfinite(numeric) else default
+
+
+def auto_video_codec(container: str, choices: Sequence[str]) -> Optional[str]:
+    """Select the compatible default encoder, or leave the container to OpenCV."""
+    default = _CONTAINER_CODECS[container][0]
+    if default in choices:
+        return default
+    return "vp8" if container == "webm" and "vp8" in choices else None
 
 
 class VideoExportCancelled(Exception):
@@ -152,15 +200,20 @@ class VideoExportOptions:
     resolution: str = "original"
     playback_mode: str = "forward"
     max_edge: Optional[int] = None
+    skip_unchecked: bool = True
+    stride: int = 1
+    target_duration: Optional[float] = None
+    first_hold: float = 0.0
+    last_hold: float = 0.0
+    loops: int = 1
+    codec: str = "auto"
+    custom_crf: Optional[int] = None
+    bitrate_kbps: Optional[int] = None
+    progress_bar: bool = False
+    filename_timestamp: bool = False
 
     def normalized(self) -> "VideoExportOptions":
-        try:
-            fps_val = float(self.fps)
-        except (TypeError, ValueError):
-            fps_val = DEFAULT_FPS
-        if not np.isfinite(fps_val):
-            fps_val = DEFAULT_FPS
-        fps_val = round(max(FPS_MIN, min(FPS_MAX, fps_val)), 3)
+        fps_val = round(_bounded_number(self.fps, FPS_MIN, FPS_MAX, DEFAULT_FPS), 3)
 
         container = str(self.container or "mp4").strip().lower().lstrip(".")
         if container not in VIDEO_FORMAT_SPECS:
@@ -185,6 +238,16 @@ class VideoExportOptions:
             except (TypeError, ValueError):
                 max_edge = None
 
+        codec = str(self.codec or "auto").strip().lower()
+        if codec not in _CODEC_ENCODERS:
+            codec = "auto"
+        crf_limit = _CODEC_CRF_LIMITS.get(codec) if codec != "auto" else video_codec_crf_limit(container, codec)
+        bitrate = crf = None
+        if crf_limit is not None:
+            if self.bitrate_kbps is not None:
+                bitrate = int(_bounded_number(self.bitrate_kbps, 1, VIDEO_BITRATE_MAX, 1))
+            elif self.custom_crf is not None:
+                crf = int(_bounded_number(self.custom_crf, 0, crf_limit, min(20, crf_limit)))
         return VideoExportOptions(
             fps=fps_val,
             container=container,
@@ -192,6 +255,17 @@ class VideoExportOptions:
             resolution=resolution,
             playback_mode=playback_mode,
             max_edge=max_edge,
+            skip_unchecked=bool(self.skip_unchecked),
+            stride=int(_bounded_number(self.stride, 1, VIDEO_STRIDE_MAX, 1)),
+            target_duration=_bounded_number(self.target_duration, VIDEO_DURATION_MIN, VIDEO_DURATION_MAX, None),
+            first_hold=_bounded_number(self.first_hold, 0.0, VIDEO_HOLD_MAX, 0.0),
+            last_hold=_bounded_number(self.last_hold, 0.0, VIDEO_HOLD_MAX, 0.0),
+            loops=int(_bounded_number(self.loops, 1, VIDEO_LOOPS_MAX, 1)),
+            codec=codec,
+            custom_crf=crf,
+            bitrate_kbps=bitrate,
+            progress_bar=bool(self.progress_bar),
+            filename_timestamp=bool(self.filename_timestamp),
         )
 
     @property
@@ -317,6 +391,80 @@ def compute_duration_seconds(
     return count / rate
 
 
+@dataclass(frozen=True)
+class VideoTiming:
+    fps: float
+    frame_count: int
+    first_hold_frames: int
+    last_hold_frames: int
+
+    @property
+    def duration_seconds(self) -> float:
+        return self.frame_count / self.fps
+
+
+def plan_video_timing(eligible_count: int, options: VideoExportOptions) -> VideoTiming:
+    """Plan output timing from the eligible count before applying stride."""
+    opts = options.normalized()
+    sampled_count = (max(0, eligible_count) + opts.stride - 1) // opts.stride
+    moving_frames = effective_frame_count(sampled_count, opts.playback_mode)
+    if not moving_frames:
+        return VideoTiming(opts.fps, 0, 0, 0)
+
+    fps = opts.fps
+    if opts.target_duration is not None:
+        moving_seconds = opts.target_duration / opts.loops - opts.first_hold - opts.last_hold
+        fps = min(FPS_MAX, max(FPS_MIN, moving_frames / moving_seconds)) if moving_seconds > 0 else FPS_MAX
+
+    first_hold_frames = int(opts.first_hold * fps + 0.5)
+    last_hold_frames = int(opts.last_hold * fps + 0.5)
+    count = (moving_frames + first_hold_frames + last_hold_frames) * opts.loops
+    if opts.target_duration is not None:
+        # Compensate for whole-frame holds while retaining the supported FPS range.
+        fps = round(min(FPS_MAX, max(FPS_MIN, count / opts.target_duration)), 3)
+    return VideoTiming(fps, count, first_hold_frames, last_hold_frames)
+
+
+def _default_video_codec(container: str) -> str:
+    return _CONTAINER_CODECS[container][0]
+
+
+def estimate_video_size_bytes(timing: VideoTiming, width: int, height: int,
+                              options: VideoExportOptions) -> int:
+    """Estimate video size for the dialog. Content-dependent encoders can vary widely."""
+    if options.bitrate_kbps is not None:
+        return round(timing.duration_seconds * options.bitrate_kbps * 125)
+    codec = _default_video_codec(options.container) if options.codec == "auto" else options.codec
+    bits_per_pixel = {
+        "h264": 0.15, "hevc": 0.10, "vp9": 0.12, "vp8": 0.18,
+        "mjpeg": 2.0, "prores": 2.4, "h264_lossless": 14.0,
+    }[codec]
+    if codec in _CODEC_CRF_LIMITS or codec == "mjpeg":
+        if options.custom_crf is not None:
+            preset = options.format_spec.quality_values["balanced"]
+            bits_per_pixel *= 2 ** ((preset - options.custom_crf) / 6)
+        else:
+            bits_per_pixel *= {"high": 1.6, "balanced": 1.0, "compact": 0.62}[options.quality]
+    return round(timing.frame_count * width * height * bits_per_pixel / 8)
+
+
+def _playback_steps(sampled_count: int, opts: VideoExportOptions,
+                    timing: VideoTiming) -> Iterator[tuple[int, int]]:
+    forward = (range(sampled_count - 1, -1, -1) if opts.playback_mode == "reverse"
+               else range(sampled_count))
+    backward = range(sampled_count - 2, 0, -1) if opts.playback_mode == "ping_pong" else ()
+    for _ in range(opts.loops):
+        for index in forward:
+            repeats = 1
+            if index == forward[0]:
+                repeats += timing.first_hold_frames
+            if index == forward[-1]:
+                repeats += timing.last_hold_frames
+            yield index, repeats
+        for index in backward:
+            yield index, 1
+
+
 def infer_source_dimensions(frames: Sequence[Any]) -> Optional[tuple[int, int]]:
     """Return ``(width, height)`` of frame 0 without decoding lazy frames."""
     if not frames:
@@ -331,17 +479,10 @@ def infer_source_dimensions(frames: Sequence[Any]) -> Optional[tuple[int, int]]:
 
 
 def find_ffmpeg_exe() -> Optional[str]:
-    """Locate an FFmpeg executable via ``imageio_ffmpeg`` or ``PATH``."""
-    try:
-        import imageio_ffmpeg  # type: ignore[import-not-found]
+    """Locate a selected, managed, or system FFmpeg encoder."""
+    from utils.video_ffmpeg import find_ffmpeg_exe as discover_ffmpeg
 
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and os.path.isfile(exe):
-            return str(exe)
-    except Exception as exc:
-        logger.debug("imageio_ffmpeg lookup unavailable: %s", exc)
-    found = shutil.which("ffmpeg")
-    return found if found and os.path.isfile(found) else None
+    return discover_ffmpeg()
 
 
 def has_ffmpeg_backend() -> bool:
@@ -352,8 +493,10 @@ def has_ffmpeg_backend() -> bool:
 def format_label_key(container: str, *, has_ffmpeg: Optional[bool] = None) -> str:
     """Return the localized format label key appropriate for the active encoder backend."""
     spec = format_spec_for(container)
-    use_ffmpeg = has_ffmpeg_backend() if has_ffmpeg is None else bool(has_ffmpeg)
-    return spec.label_key if use_ffmpeg else spec.fallback_label_key
+    if has_ffmpeg is None:
+        choices = available_video_codecs(spec.id, ffmpeg_exe=find_ffmpeg_exe())
+        has_ffmpeg = auto_video_codec(spec.id, choices) is not None
+    return spec.label_key if has_ffmpeg else spec.fallback_label_key
 
 
 def _subprocess_creationflags() -> int:
@@ -362,9 +505,10 @@ def _subprocess_creationflags() -> int:
     return 0
 
 
-@lru_cache(maxsize=16)
-def _ffmpeg_has_encoder(ffmpeg_exe: str, encoder: str) -> bool:
-    """Probe whether *ffmpeg_exe* supports *encoder* (cached per executable)."""
+@lru_cache(maxsize=8)
+def _ffmpeg_video_encoders(ffmpeg_exe: str) -> frozenset[str]:
+    from utils.video_ffmpeg import ffmpeg_subprocess_env
+
     try:
         proc = subprocess.run(
             [ffmpeg_exe, "-hide_banner", "-encoders"],
@@ -373,19 +517,24 @@ def _ffmpeg_has_encoder(ffmpeg_exe: str, encoder: str) -> bool:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=3,
             creationflags=_subprocess_creationflags(),
+            env=ffmpeg_subprocess_env(),
         )
-    except Exception as exc:
-        logger.debug("FFmpeg encoder probe failed for %s: %s", encoder, exc)
-        return False
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("FFmpeg encoder probe failed: %s", exc)
+        return frozenset()
     if proc.returncode != 0:
-        return False
-    needle = f" {encoder} "
-    for line in proc.stdout.splitlines():
-        if needle in line or line.rstrip().endswith(f" {encoder}"):
-            return True
-    return False
+        return frozenset()
+    return frozenset(
+        fields[1] for line in proc.stdout.splitlines()
+        if len(fields := line.split(maxsplit=2)) >= 2
+        and len(fields[0]) == 6 and fields[0][0] == "V" and fields[1] != "="
+    )
+
+
+def _ffmpeg_has_encoder(ffmpeg_exe: str, encoder: str) -> bool:
+    return encoder in _ffmpeg_video_encoders(ffmpeg_exe)
 
 
 def _format_fps_arg(fps: float) -> str:
@@ -394,63 +543,50 @@ def _format_fps_arg(fps: float) -> str:
 
 
 def _build_ffmpeg_codec_args(
-    ffmpeg_exe: str,
+    codec: str,
     spec: VideoFormatSpec,
-    quality: str,
+    options: VideoExportOptions,
     enc_threads: int,
 ) -> tuple[str, list[str]]:
-    """Build FFmpeg encoder arguments and return ``(codec_name, args)``."""
-    qval = spec.quality_values.get(quality, spec.quality_values["balanced"])
-    threads = str(max(1, int(enc_threads)))
-
+    encoder = _CODEC_ENCODERS[codec]
+    quality = spec.quality_values[options.quality]
+    args = ["-c:v", encoder, "-threads", str(enc_threads)]
+    if codec == "mjpeg":
+        args.extend(("-q:v", str(quality), "-pix_fmt", "yuvj420p"))
+    elif codec == "prores":
+        args.extend(("-profile:v", "standard", "-pix_fmt", "yuv422p10le"))
+    elif codec == "h264_lossless":
+        args.extend(("-preset", "fast", "-crf", "0", "-pix_fmt", "bgr24"))
+    else:
+        args.extend(("-pix_fmt", "yuv420p"))
+        if codec in ("h264", "hevc"):
+            args.extend(("-preset", "fast"))
+        if codec == "hevc":
+            args.extend(("-x265-params", f"pools={enc_threads}:frame-threads=2:log-level=error"))
+            if spec.id in ("mp4", "mov"):
+                args.extend(("-tag:v", "hvc1"))
+        if codec == "vp9":
+            args.extend(("-deadline", "good", "-cpu-used", "4", "-row-mt", "1"))
+        if codec == "vp8":
+            quality = {"high": 10, "balanced": 20, "compact": 32}[options.quality]
+        if options.bitrate_kbps is not None:
+            args.extend(("-b:v", f"{options.bitrate_kbps}k"))
+        else:
+            crf = quality if options.custom_crf is None else options.custom_crf
+            args.extend(("-crf", str(crf)))
+            if codec == "vp9":
+                args.extend(("-b:v", "0"))
+            elif codec == "vp8":
+                args.extend(("-b:v", "2M", "-qmin", "0", "-qmax", "63"))
     if spec.id in ("mp4", "mov"):
-        return "libx264", [
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", str(qval),
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            "-threads", threads,
-        ]
-    if spec.id == "mkv":
-        return "libx264", [
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", str(qval),
-            "-pix_fmt", "yuv420p",
-            "-threads", threads,
-        ]
-    if spec.id == "avi":
-        return "mjpeg", [
-            "-c:v", "mjpeg",
-            "-q:v", str(qval),
-            "-pix_fmt", "yuvj420p",
-            "-threads", threads,
-        ]
-    if spec.id == "webm":
-        if _ffmpeg_has_encoder(ffmpeg_exe, "libvpx-vp9"):
-            return "libvpx-vp9", [
-                "-c:v", "libvpx-vp9",
-                "-crf", str(qval),
-                "-b:v", "0",
-                "-deadline", "good",
-                "-cpu-used", "4",
-                "-row-mt", "1",
-                "-pix_fmt", "yuv420p",
-                "-threads", threads,
-            ]
-        if _ffmpeg_has_encoder(ffmpeg_exe, "libvpx"):
-            vp8_crf = {"high": 10, "balanced": 20, "compact": 32}.get(quality, 20)
-            return "libvpx", [
-                "-c:v", "libvpx",
-                "-crf", str(vp8_crf),
-                "-b:v", "2M",
-                "-pix_fmt", "yuv420p",
-                "-threads", threads,
-            ]
-        raise RuntimeError(_format_unavailable_message(spec.id))
+        args.extend(("-movflags", "+faststart"))
+    return encoder, args
 
-    raise ValueError(f"Unsupported video format: {spec.id}")
+
+def _codec_unavailable_message(codec: str) -> str:
+    from locales import trans
+
+    return trans.t("video_export_codec_unavailable").format(codec=trans.t(f"video_codec_{codec}"))
 
 
 def _format_unavailable_message(container: str) -> str:
@@ -478,19 +614,23 @@ class _FfmpegVideoWriter:
         height: int,
         fps: float,
         spec: VideoFormatSpec,
-        quality: str,
+        options: VideoExportOptions,
+        codec: str,
         enc_threads: int,
         *,
         should_cancel: Optional[Callable[[], bool]] = None,
     ) -> None:
+        from utils.video_ffmpeg import ffmpeg_subprocess_env
+
         self.codec, codec_args = _build_ffmpeg_codec_args(
-            ffmpeg_exe, spec, quality, enc_threads,
+            codec, spec, options, enc_threads,
         )
         cmd = [
             ffmpeg_exe,
             "-y",
             "-hide_banner",
             "-loglevel", "error",
+            "-filter_threads", str(enc_threads),
             "-f", "rawvideo",
             "-vcodec", "rawvideo",
             "-pix_fmt", "bgr24",
@@ -516,6 +656,7 @@ class _FfmpegVideoWriter:
             stderr=subprocess.PIPE,
             bufsize=0,
             creationflags=_subprocess_creationflags(),
+            env=ffmpeg_subprocess_env(),
         )
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr,
@@ -598,25 +739,28 @@ class _FfmpegVideoWriter:
         with self._stderr_lock:
             return self._stderr_buf.decode("utf-8", errors="replace").strip()
 
-    def write(self, frame_bgr: np.ndarray) -> None:
+    def write(self, frame_bgr: np.ndarray, *, bottom_rows: Optional[np.ndarray] = None) -> None:
         if self._is_cancelled():
             self.abort()
             raise VideoExportCancelled()
         stdin = self._proc.stdin
         if stdin is None:
             raise RuntimeError("FFmpeg input pipe is closed")
-        view = memoryview(frame_bgr).cast("B")
+        frame_view = memoryview(frame_bgr).cast("B")
+        parts = (frame_view,) if bottom_rows is None else (
+            frame_view[:-bottom_rows.nbytes], memoryview(bottom_rows).cast("B"),
+        )
         try:
-            written = 0
-            total = len(view)
-            while written < total:
-                if self._is_cancelled():
-                    self.abort()
-                    raise VideoExportCancelled()
-                n = stdin.write(view[written:])
-                if n is None or n <= 0:
-                    raise OSError("Short write to FFmpeg stdin")
-                written += n
+            for part in parts:
+                written = 0
+                while written < len(part):
+                    if self._is_cancelled():
+                        self.abort()
+                        raise VideoExportCancelled()
+                    n = stdin.write(part[written:])
+                    if n is None or n <= 0:
+                        raise OSError("Short write to FFmpeg stdin")
+                    written += n
         except VideoExportCancelled:
             raise
         except (BrokenPipeError, OSError, ValueError) as exc:
@@ -708,6 +852,7 @@ class _OpenCvVideoWriter:
         spec: VideoFormatSpec,
     ) -> None:
         self._writer: Optional[cv2.VideoWriter] = None
+        self._overlay_frame: Optional[np.ndarray] = None
         self.codec = ""
         self._stage_path = output_path
         self._final_temp_path = output_path
@@ -755,9 +900,15 @@ class _OpenCvVideoWriter:
                 writer.release()
         return None
 
-    def write(self, frame_bgr: np.ndarray) -> None:
+    def write(self, frame_bgr: np.ndarray, *, bottom_rows: Optional[np.ndarray] = None) -> None:
         if self._writer is None:
             raise RuntimeError("OpenCV VideoWriter is closed")
+        if bottom_rows is not None:
+            if self._overlay_frame is None:
+                self._overlay_frame = np.empty_like(frame_bgr)
+            self._overlay_frame[:-len(bottom_rows)] = frame_bgr[:-len(bottom_rows)]
+            self._overlay_frame[-len(bottom_rows):] = bottom_rows
+            frame_bgr = self._overlay_frame
         self._writer.write(frame_bgr)
 
     def close(self) -> None:
@@ -791,6 +942,43 @@ def _frame_has_labels(label_manager: Any, target_type: str, source_index: int) -
             logger.debug("applicable_labels check fell back to full path: %s", exc)
             return True
     return True
+
+
+def _burn_filename_timestamp(image: np.ndarray, filename: str, index: int,
+                             label_manager: Any, target_type: str) -> np.ndarray:
+    from core.exif_macros import parse_filename_timestamp
+
+    parsed = parse_filename_timestamp(filename)
+    if not parsed:
+        return image
+    time_text = parsed.get("time_ms", "")
+    date_text = parsed.get("date", "")
+    tokens = ("time", "time_ms", "datetime") if time_text else ("date",)
+    applicable = getattr(label_manager, "applicable_labels", None)
+    if callable(applicable):
+        for label in applicable(target_type, index):
+            config = getattr(label, "config", None)
+            if config is not None and getattr(config, "extract_time_from_filename", True):
+                template = config.format or config.text
+                if any(key in parsed and f"{{{key}}}" in template for key in tokens):
+                    return image
+
+    from utils.validators import LabelAdder
+
+    height, width = image.shape[:2]
+    text = f"{date_text} {time_text}".strip()
+    font_size = max(1, min(56, height // 18, width * 3 // (2 * (len(text) + 3))))
+    margin = font_size // 3
+    adder = LabelAdder()
+    adder.config.format = text
+    adder.config.font_size = font_size
+    adder.config.x_location = margin
+    adder.config.y_location = min(height, font_size + margin)
+    adder.config.transparent_bg = False
+    drawn = adder.add_label_to_image(image, index)
+    if adder.last_error:
+        raise ValueError(adder.last_error)
+    return drawn
 
 
 def _try_fast_raw_proxy(
@@ -971,6 +1159,7 @@ def _prepare_video_frame(
     should_cancel: Optional[Callable[[], bool]],
     use_raw_proxy: bool = True,
     tiff_workers: Optional[int] = None,
+    timestamp_filename: str = "",
 ) -> tuple[np.ndarray, bool]:
     """Decode, develop, burn annotations, downscale, convert to uint8 BGR, and fit to canvas.
 
@@ -1098,11 +1287,13 @@ def _prepare_video_frame(
 
         if not already_fitted:
             arr = _fit_to_canvas(arr, out_w, out_h, is_original_mode=is_original_mode)
+        if timestamp_filename:
+            arr = _burn_filename_timestamp(arr, timestamp_filename, source_index, label_manager, target_type)
         return np.ascontiguousarray(arr), used_proxy
 
 
 def _estimate_frame_working_bytes(
-    frames: Sequence[Any],
+    frames: Iterable[Any],
     out_w: int,
     out_h: int,
     *,
@@ -1110,9 +1301,14 @@ def _estimate_frame_working_bytes(
     linear_dng_metadata: Any,
 ) -> int:
     """Estimate conservative per-worker peak RAM for decoding and resizing one frame."""
+    from core.source_frames import ProcessedFrame, frame_resolution_bytes
+
     out_bytes = out_w * out_h * 3
     max_src_bytes = 0
+    max_decode_peak = 0
     for frame in frames:
+        if isinstance(frame, ProcessedFrame):
+            max_decode_peak = max(max_decode_peak, frame_resolution_bytes(frame, metadata_only=True))
         shape = getattr(frame, "shape", None)
         dtype = getattr(frame, "dtype", None)
         if shape is not None and len(shape) >= 2 and dtype is not None:
@@ -1124,78 +1320,95 @@ def _estimate_frame_working_bytes(
         max_src_bytes = out_bytes
     # Account for source decode + develop/annotation copy + output uint8 frame.
     multiplier = 2 if (has_annotations or linear_dng_metadata is not None) else 1
-    return max(out_bytes * 2, max_src_bytes * multiplier + out_bytes)
+    return max(out_bytes * 2, max_src_bytes * multiplier + out_bytes, max_decode_peak + out_bytes)
 
 
 def _estimate_output_disk_bytes(
-    total_output_frames: int,
+    timing: VideoTiming,
     out_w: int,
     out_h: int,
-    spec: VideoFormatSpec,
+    options: VideoExportOptions,
 ) -> int:
-    """Estimate conservative destination disk space needed for the video file."""
-    raw_bytes = int(total_output_frames) * int(out_w) * int(out_h) * 3
-    if spec.is_mjpeg:
-        return max(512 * 1024, raw_bytes // 6)
-    return max(512 * 1024, raw_bytes // 20)
+    """Reserve space on the destination volume before opening the encoder."""
+    count = timing.frame_count
+    raw_bytes = count * out_w * out_h * 3
+    estimate = estimate_video_size_bytes(timing, out_w, out_h, options)
+    if options.codec == "h264_lossless":
+        estimate = raw_bytes
+    elif options.bitrate_kbps is None:
+        estimate = max(estimate, raw_bytes // (6 if options.format_spec.is_mjpeg else 20))
+    return max(512 * 1024, estimate + estimate // 4)
 
 
 def _plan_pipeline(
-    frames: Sequence[Any],
-    playback_indices: Sequence[int],
+    sampled_count: int,
     options: VideoExportOptions,
-    out_w: int,
-    out_h: int,
+    out_frame_bytes: int,
+    per_worker_bytes: int,
     admitted_budget: int,
     *,
-    has_annotations: bool,
-    linear_dng_metadata: Any,
     max_workers_override: Optional[int] = None,
-    ping_pong_cache_cap: Optional[int] = None,
+    replay_cache_cap: Optional[int] = None,
 ) -> tuple[int, int, int, bool]:
-    """Return ``(producer_workers, lookahead_window, enc_threads, use_ping_pong_cache)``."""
-    out_frame_bytes = max(1, out_w * out_h * 3)
-    per_worker_bytes = _estimate_frame_working_bytes(
-        frames,
-        out_w,
-        out_h,
-        has_annotations=has_annotations,
-        linear_dng_metadata=linear_dng_metadata,
-    )
+    """Plan preparation concurrency, lookahead and optional decoded replay."""
     cpu_count = max(1, os.cpu_count() or 1)
     enc_threads = max(1, min(4, cpu_count // 2 if cpu_count >= 2 else 1))
 
     # Reserve encoder overhead and 2 frames for pipeline staging.
     fixed_reserve = out_frame_bytes * 2 + 8 * 1024 * 1024
-    usable_for_workers = max(per_worker_bytes, admitted_budget - fixed_reserve)
-    workers_by_ram = max(1, usable_for_workers // max(1, per_worker_bytes))
+    available = max(per_worker_bytes, admitted_budget - fixed_reserve)
+    replay_count = sampled_count if options.loops > 1 else (
+        max(0, sampled_count - 2) if options.playback_mode == "ping_pong" else 0
+    )
+    replay_bytes = replay_count * out_frame_bytes
+    cap = (max(0, replay_cache_cap) if replay_cache_cap is not None
+           else min(_REPLAY_CACHE_HARD_CAP_BYTES, admitted_budget // 4))
+    cache_replay = 0 < replay_bytes <= min(cap, available - per_worker_bytes)
+    if cache_replay:
+        available -= replay_bytes
+    workers_by_ram = available // per_worker_bytes
     workers_by_cpu = max(1, min(4, cpu_count - 1 if cpu_count > 2 else 1))
 
-    unique_count = len(frames)
     # Bound concurrency on very large frames (>=64 MiB raw) so peak RSS stays tight
     # while keeping FFmpeg continuously fed.
     large_frame_cap = 3 if per_worker_bytes >= 64 * 1024 * 1024 else 4
-    workers = max(1, min(workers_by_cpu, workers_by_ram, large_frame_cap, max(1, unique_count)))
+    workers = max(1, min(workers_by_cpu, workers_by_ram, large_frame_cap, sampled_count))
     if max_workers_override is not None:
-        workers = max(1, min(int(max_workers_override), max(1, unique_count)))
+        workers = max(1, min(int(max_workers_override), sampled_count))
 
     # Bound lookahead window by both worker count and RAM share.
-    window_ram_cap = max(1, (admitted_budget // 4) // out_frame_bytes)
-    window = max(1, min(workers + 1, 6, len(playback_indices), window_ram_cap))
+    window_ram_cap = max(1, available // (4 * out_frame_bytes))
+    window = max(1, min(workers + 1, 6, window_ram_cap))
+    return workers, window, enc_threads, cache_replay
 
-    # Smart bounded Ping-Pong reuse: retain prepared uint8 frames 1..N-2 when they fit.
-    use_ping_pong_cache = False
-    if options.playback_mode == "ping_pong" and len(frames) >= 3:
-        reverse_count = len(frames) - 2
-        cache_bytes_needed = reverse_count * out_frame_bytes
-        cap = (
-            max(0, int(ping_pong_cache_cap))
-            if ping_pong_cache_cap is not None
-            else min(_PING_PONG_CACHE_HARD_CAP_BYTES, max(0, admitted_budget // 4))
-        )
-        use_ping_pong_cache = cache_bytes_needed <= cap
 
-    return workers, window, enc_threads, use_ping_pong_cache
+def _prepare_in_order(schedule: Iterator[tuple[int, int]], produce, check_cancel,
+                      workers: int, window: int):
+    if workers == 1:
+        for index, repeats in schedule:
+            check_cancel()
+            yield index, repeats, produce(index)
+        return
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="openfocus-video-prep") as executor:
+        pending: deque[tuple[int, int, Future[tuple[np.ndarray, bool]]]] = deque()
+        for index, repeats in islice(schedule, window):
+            pending.append((index, repeats, executor.submit(produce, index)))
+        try:
+            while pending:
+                check_cancel()
+                index, repeats, future = pending.popleft()
+                prepared = future.result()
+                check_cancel()
+                next_step = next(schedule, None)
+                if next_step is not None:
+                    next_index, next_repeats = next_step
+                    pending.append((next_index, next_repeats, executor.submit(produce, next_index)))
+                yield index, repeats, prepared
+                del prepared, future
+        finally:
+            for _, _, future in pending:
+                future.cancel()
 
 
 def export_stack_video(
@@ -1214,6 +1427,8 @@ def export_stack_video(
     use_raw_proxy: bool = True,
     max_workers: Optional[int] = None,
     ping_pong_cache_cap: Optional[int] = None,
+    checked_indices: Optional[Sequence[int]] = None,
+    frame_names: Optional[Sequence[str]] = None,
 ) -> VideoExportResult:
     """Export an image stack to a video file atomically with bounded memory.
 
@@ -1233,7 +1448,9 @@ def export_stack_video(
         prefer_ffmpeg: Use FFmpeg raw-pipe when available (False forces OpenCV fallback).
         use_raw_proxy: Enable ``decode_raw_rgb_proxy`` fast path when eligible.
         max_workers: Optional override for producer thread count (useful for tests/benchmarks).
-        ping_pong_cache_cap: Optional override (bytes) for Ping-Pong frame reuse cap.
+        ping_pong_cache_cap: Optional override (bytes) for prepared frame reuse.
+        checked_indices: Original target-stack indices eligible when skipping unchecked frames.
+        frame_names: Original target-stack filenames used by the timestamp shortcut.
     """
     from core.frame_storage import require_disk_space
     from core.registration import RegistrationCancelled
@@ -1250,20 +1467,29 @@ def export_stack_video(
     _check_cancel()
     opts = (options or VideoExportOptions()).normalized()
     spec = opts.format_spec
+    eligible = checked_indices if opts.skip_unchecked and checked_indices is not None else range(len(frames))
+    timing = plan_video_timing(len(eligible), opts)
+    if not timing.frame_count:
+        from locales import trans
+
+        raise ValueError(trans.t("video_export_no_frames"))
+    indices = eligible[::opts.stride] if opts.stride != 1 else eligible
+    total_output_frames = timing.frame_count
 
     dest_path = os.path.abspath(os.fspath(output_path))
     dest_dir = os.path.dirname(dest_path) or os.getcwd()
     if not os.path.isdir(dest_dir):
         os.makedirs(dest_dir, exist_ok=True)
 
-    # Determine output dimensions from frame 0 metadata without decoding if available.
-    dims = infer_source_dimensions(frames)
+    # Inspect the first sampled frame without materializing it when shape is known.
+    first_frame = frames[indices[0]]
+    dims = infer_source_dimensions((first_frame,))
     if dims is None:
         # Fallback for frame objects without a shape attribute.
         from core.source_frames import resolve_frame, without_source_cache_growth
 
         with without_source_cache_growth():
-            first_arr = np.asarray(resolve_frame(frames[0], should_cancel=should_cancel))
+            first_arr = np.asarray(resolve_frame(first_frame, should_cancel=should_cancel))
         if first_arr.ndim < 2 or first_arr.size == 0:
             raise ValueError("First frame has invalid dimensions")
         dims = (int(first_arr.shape[1]), int(first_arr.shape[0]))
@@ -1279,54 +1505,50 @@ def export_stack_video(
     limit = (
         opts.max_edge
         if opts.max_edge is not None
-        else RESOLUTION_PRESETS.get(opts.resolution, 0)
+        else RESOLUTION_PRESETS[opts.resolution]
     )
     is_original_mode = limit <= 0 or max(src_w, src_h) <= limit
 
-    playback_indices = build_playback_indices(len(frames), opts.playback_mode)
-    total_output_frames = len(playback_indices)
-    if total_output_frames <= 0:
-        raise ValueError("Cannot export a video without frames")
-
-    has_any_labels = any(
-        _frame_has_labels(label_manager, target_type, idx)
-        for idx in range(len(frames))
+    has_any_labels = label_manager is not None and any(
+        _frame_has_labels(label_manager, target_type, idx) for idx in indices
     )
     has_annotations = has_any_labels or bool(scale_cfg) or bool(watermark_cfg)
 
     # Pre-flight memory admission BEFORE decoding any pixels.
     min_frame_work = _estimate_frame_working_bytes(
-        frames,
+        (frames[idx] for idx in indices),
         out_w,
         out_h,
         has_annotations=has_annotations,
         linear_dng_metadata=linear_dng_metadata,
     )
     out_frame_bytes = out_w * out_h * 3
+    if opts.filename_timestamp:
+        min_frame_work += out_frame_bytes
     min_required_ram = min_frame_work + out_frame_bytes * 2 + 4 * 1024 * 1024
     admitted_budget = require_memory(min_required_ram)
 
     # Pre-flight destination disk space check BEFORE writing.
-    est_disk_bytes = _estimate_output_disk_bytes(total_output_frames, out_w, out_h, spec)
+    est_disk_bytes = _estimate_output_disk_bytes(timing, out_w, out_h, opts)
     require_disk_space(est_disk_bytes, directory=dest_dir)
 
-    workers, window, enc_threads, use_ping_pong_cache = _plan_pipeline(
-        frames,
-        playback_indices,
-        opts,
-        out_w,
-        out_h,
-        admitted_budget,
-        has_annotations=has_annotations,
-        linear_dng_metadata=linear_dng_metadata,
-        max_workers_override=max_workers,
-        ping_pong_cache_cap=ping_pong_cache_cap,
+    workers, window, enc_threads, cache_replay = _plan_pipeline(
+        len(indices), opts, out_frame_bytes, min_frame_work, admitted_budget,
+        max_workers_override=max_workers, replay_cache_cap=ping_pong_cache_cap,
     )
 
     _check_cancel()
 
-    # Select encoder backend and create atomic temp file in destination directory.
+    # Use the compatible default when it is available for this container.
     ffmpeg_exe = find_ffmpeg_exe() if prefer_ffmpeg else None
+    choices = available_video_codecs(spec.id, ffmpeg_exe=ffmpeg_exe)
+    codec = auto_video_codec(spec.id, choices) if opts.codec == "auto" else opts.codec
+    if codec is None:
+        if opts.custom_crf is not None or opts.bitrate_kbps is not None:
+            raise RuntimeError(_codec_unavailable_message(_default_video_codec(spec.id)))
+    elif codec not in choices:
+        raise RuntimeError(_codec_unavailable_message(codec))
+    _check_cancel()
     handle, temporary = tempfile.mkstemp(
         suffix=spec.extension,
         prefix=".openfocus-video-",
@@ -1338,6 +1560,7 @@ def export_stack_video(
     label_lock = threading.Lock()
     raw_proxy_frames = 0
     written_count = 0
+    progress_rows = None
 
     def _emit_progress(done: int) -> None:
         if progress_callback is not None:
@@ -1345,9 +1568,15 @@ def export_stack_video(
 
     tiff_workers = max(1, min(2, (os.cpu_count() or 2) // max(1, workers))) if workers > 1 else None
 
-    def _produce(source_idx: int) -> tuple[np.ndarray, bool]:
+    def _produce(index: int) -> tuple[np.ndarray, bool]:
+        source_idx = indices[index]
+        frame = frames[source_idx]
+        filename = ""
+        if opts.filename_timestamp:
+            filename = (frame_names[source_idx] if frame_names is not None and source_idx < len(frame_names)
+                        else getattr(frame, "path", ""))
         return _prepare_video_frame(
-            frames[source_idx],
+            frame,
             source_idx,
             out_w=out_w,
             out_h=out_h,
@@ -1362,18 +1591,36 @@ def export_stack_video(
             should_cancel=should_cancel,
             use_raw_proxy=use_raw_proxy,
             tiff_workers=tiff_workers,
+            timestamp_filename=filename,
         )
 
+    def _write(frame_bgr: np.ndarray, repeats: int) -> None:
+        nonlocal written_count
+        for _ in range(repeats):
+            _check_cancel()
+            if progress_rows is None:
+                writer.write(frame_bgr)
+            else:
+                filled = round(out_w * (written_count + 1) / total_output_frames)
+                progress_rows[:, :filled] = 235
+                progress_rows[:, filled:] = 32
+                writer.write(frame_bgr, bottom_rows=progress_rows)
+            written_count += 1
+            _emit_progress(written_count)
+
     try:
-        if ffmpeg_exe is not None:
+        if opts.progress_bar:
+            progress_rows = np.empty((max(1, min(8, out_h // 180)), out_w, 3), dtype=np.uint8)
+        if ffmpeg_exe is not None and codec is not None:
             writer = _FfmpegVideoWriter(
                 ffmpeg_exe,
                 temporary,
                 out_w,
                 out_h,
-                opts.fps,
+                timing.fps,
                 spec,
-                opts.quality,
+                opts,
+                codec,
                 enc_threads,
                 should_cancel=should_cancel,
             )
@@ -1382,82 +1629,27 @@ def export_stack_video(
                 temporary,
                 out_w,
                 out_h,
-                opts.fps,
+                timing.fps,
                 spec,
             )
 
         _emit_progress(0)
 
-        # Schedule produced frames: if Ping-Pong RAM reuse is active, produce 0..N-1 once
-        # and reuse prepared uint8 frames for the reverse pass N-2..1.
-        produce_schedule = (
-            list(range(len(frames))) if use_ping_pong_cache else list(playback_indices)
-        )
-        reverse_cache: dict[int, np.ndarray] = {}
-        last_forward_idx = len(frames) - 1
-
-        if workers <= 1 or len(produce_schedule) <= 1:
-            for src_idx in produce_schedule:
-                _check_cancel()
-                frame_bgr, used_proxy = _produce(src_idx)
-                if used_proxy:
-                    raw_proxy_frames += 1
-                _check_cancel()
-                writer.write(frame_bgr)
-                written_count += 1
-                if use_ping_pong_cache and 1 <= src_idx < last_forward_idx:
-                    reverse_cache[src_idx] = frame_bgr
-                else:
-                    del frame_bgr
-                _emit_progress(written_count)
-        else:
-            executor = ThreadPoolExecutor(
-                max_workers=workers,
-                thread_name_prefix="openfocus-video-prep",
-            )
-            pending: deque[tuple[int, Future[tuple[np.ndarray, bool]]]] = deque()
-            schedule_iter = iter(produce_schedule)
-            try:
-                for _ in range(min(window, len(produce_schedule))):
-                    nxt = next(schedule_iter, None)
-                    if nxt is None:
-                        break
-                    pending.append((nxt, executor.submit(_produce, nxt)))
-
-                while pending:
-                    _check_cancel()
-                    src_idx, fut = pending.popleft()
-                    frame_bgr, used_proxy = fut.result()
-                    if used_proxy:
-                        raw_proxy_frames += 1
-                    # Keep producer pool fed while encoder compresses current frame.
-                    if should_cancel is None or not should_cancel():
-                        nxt = next(schedule_iter, None)
-                        if nxt is not None:
-                            pending.append((nxt, executor.submit(_produce, nxt)))
-                    _check_cancel()
-                    writer.write(frame_bgr)
-                    written_count += 1
-                    if use_ping_pong_cache and 1 <= src_idx < last_forward_idx:
-                        reverse_cache[src_idx] = frame_bgr
-                    else:
-                        del frame_bgr
-                    _emit_progress(written_count)
-            finally:
-                for _, fut in pending:
-                    fut.cancel()
-                executor.shutdown(wait=True, cancel_futures=True)
-
-        # Reverse pass from prepared uint8 frames (zero re-decode / re-burn / re-resize).
-        if use_ping_pong_cache:
-            for src_idx in range(len(frames) - 2, 0, -1):
-                _check_cancel()
-                frame_bgr = reverse_cache.pop(src_idx)
-                writer.write(frame_bgr)
+        schedule = _playback_steps(len(indices), opts, timing)
+        prep_steps = islice(schedule, len(indices)) if cache_replay else schedule
+        replay: dict[int, np.ndarray] = {}
+        with closing(_prepare_in_order(prep_steps, _produce, _check_cancel, workers, window)) as prepared:
+            for index, repeats, (frame_bgr, used_proxy) in prepared:
+                raw_proxy_frames += int(used_proxy)
+                if cache_replay and (opts.loops > 1 or 0 < index < len(indices) - 1):
+                    replay[index] = frame_bgr
+                _write(frame_bgr, repeats)
                 del frame_bgr
-                written_count += 1
-                _emit_progress(written_count)
-            reverse_cache.clear()
+        for index, repeats in schedule:
+            frame_bgr = replay.pop(index) if opts.loops == 1 else replay[index]
+            _write(frame_bgr, repeats)
+            del frame_bgr
+        replay.clear()
 
         _check_cancel()
         writer.close()
@@ -1476,10 +1668,10 @@ def export_stack_video(
             codec=writer.codec,
             width=out_w,
             height=out_h,
-            fps=opts.fps,
+            fps=timing.fps,
             frame_count=written_count,
-            duration_sec=written_count / max(FPS_MIN, float(opts.fps)),
-            used_ping_pong_cache=use_ping_pong_cache,
+            duration_sec=timing.duration_seconds,
+            used_ping_pong_cache=cache_replay and opts.playback_mode == "ping_pong" and len(indices) >= 3,
             raw_proxy_frames=raw_proxy_frames,
         )
     except RegistrationCancelled as exc:

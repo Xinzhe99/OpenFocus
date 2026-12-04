@@ -3013,6 +3013,8 @@ class VideoSaverWorker(QThread):
         watermark_cfg=None,
         linear_dng_metadata=None,
         prefer_ffmpeg: bool = True,
+        checked_indices=None,
+        frame_names=None,
     ):
         super().__init__()
         configure_native_worker_stack(self)
@@ -3025,6 +3027,8 @@ class VideoSaverWorker(QThread):
         self.watermark_cfg = watermark_cfg
         self.linear_dng_metadata = linear_dng_metadata
         self.prefer_ffmpeg = bool(prefer_ffmpeg)
+        self.checked_indices = None if checked_indices is None else tuple(checked_indices)
+        self.frame_names = None if frame_names is None else tuple(frame_names)
         self.is_cancelled = False
 
     def cancel(self):
@@ -3050,10 +3054,22 @@ class VideoSaverWorker(QThread):
             quality=opts.quality,
             resolution=opts.resolution,
             playback_mode=opts.playback_mode,
+            stride=opts.stride,
+            loops=opts.loops,
+            codec=opts.codec,
             target_type=self.target_type,
             scale_cfg=self.scale_cfg,
             **frame_details(self.images),
         ) as operation:
+            last_update = 0.0
+
+            def report_progress(done, total):
+                nonlocal last_update
+                now = time.monotonic()
+                if not self.is_cancelled and (done in (0, total) or now - last_update >= 0.04):
+                    self.progress_signal.emit(done, total)
+                    last_update = now
+
             try:
                 result = export_stack_video(
                     self.images,
@@ -3064,11 +3080,11 @@ class VideoSaverWorker(QThread):
                     scale_cfg=self.scale_cfg,
                     watermark_cfg=self.watermark_cfg,
                     linear_dng_metadata=self.linear_dng_metadata,
-                    progress_callback=lambda done, total: (
-                        None if self.is_cancelled else self.progress_signal.emit(int(done), int(total))
-                    ),
+                    progress_callback=report_progress,
                     should_cancel=lambda: self.is_cancelled,
                     prefer_ffmpeg=self.prefer_ffmpeg,
+                    checked_indices=self.checked_indices,
+                    frame_names=self.frame_names,
                 )
                 self.finished_signal.emit(True, result.output_path, result)
             except (VideoExportCancelled, RegistrationCancelled):

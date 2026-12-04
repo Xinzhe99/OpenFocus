@@ -117,6 +117,7 @@ jobs:
             --hidden-import PyQt6.QtSvg `
             --copy-metadata imageio `
             --collect-data dtcwt `
+            --exclude-module imageio_ffmpeg `
             --exclude-module torch `
             --exclude-module matplotlib `
             --exclude-module tkinter `
@@ -151,6 +152,9 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tools/frozen_cli_smoke.py --executable dist/OpenFocus/OpenFocus.exe --resources "dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}"
+
+      - name: Verify the optional FFmpeg download
+        run: python -m tools.verify_video_ffmpeg
 
       - name: Verify upgrade from v1.76.0
         shell: pwsh
@@ -336,6 +340,7 @@ jobs:
             --hidden-import PyQt6.QtSvg \
             --copy-metadata imageio \
             --collect-data dtcwt \
+            --exclude-module imageio_ffmpeg \
             --exclude-module torch \
             --exclude-module matplotlib \
             --exclude-module tkinter \
@@ -354,6 +359,9 @@ jobs:
 
       - name: Verify bundled runtime resources
         run: python tools/verify_frozen_resources.py dist/OpenFocus.app/Contents/Resources
+
+      - name: Verify the optional FFmpeg download
+        run: python -m tools.verify_video_ffmpeg
 
       - name: Verify bundled PyOpenCL extension
         run: python -c "from pathlib import Path; assert any(p.parent.name == 'pyopencl' for p in Path('dist/OpenFocus.app/Contents').rglob('_cl*.so')), 'PyOpenCL extension missing from bundle'"
@@ -464,6 +472,7 @@ jobs:
             --hidden-import PyQt6.QtCore --hidden-import PyQt6.QtGui \
             --hidden-import PyQt6.QtWidgets --hidden-import PyQt6.QtNetwork \
             --hidden-import PyQt6.QtSvg --copy-metadata imageio --collect-data dtcwt \
+            --exclude-module imageio_ffmpeg \
             --exclude-module torch --exclude-module matplotlib --exclude-module tkinter \
             --exclude-module IPython --exclude-module pytest \
             --exclude-module PyQt6.QtWebEngineCore --exclude-module PyQt6.Qt3DCore \
@@ -474,6 +483,9 @@ jobs:
           python tools/verify_frozen_resources.py dist/OpenFocus/_internal
           python -c "from pathlib import Path; p = Path('dist/OpenFocus/_internal'); assert any(x.parent.name == 'pyopencl' for x in p.rglob('_cl*.so')); assert list(p.rglob('libqxcb.so')); assert list(p.rglob('libqwayland*.so'))"
           cp assets/openfocus.desktop packaging/install_linux_desktop.py dist/OpenFocus/
+      - name: Verify the optional FFmpeg download
+        run: python -m tools.verify_video_ffmpeg
+
       - name: Package and verify extracted desktop and CLI
         env:
           QT_QPA_PLATFORM: xcb
