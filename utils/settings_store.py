@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from PyQt6.QtCore import QSettings
 
-from core.algorithms import (fusion_algorithms, get_fusion, get_registration,
+from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
 from locales import trans
@@ -441,7 +441,7 @@ def load_window_settings(window) -> None:
         if settings.contains(key):
             value = settings.value(key)
             try:
-                if value != "none":
+                if value != "none" and not (key == ALIGNMENT_METHOD_KEY and value == CROP_ONLY_ALIGNMENT):
                     lookup(value)
             except (TypeError, ValueError):
                 continue

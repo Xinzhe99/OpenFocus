@@ -493,6 +493,8 @@ _PERSPECTIVE_ALIGN_PARAMS = (
 _FUSION_CLASS = 'core.multi_focus_fusion:MultiFocusFusion.'
 
 FUSION_DEFAULT = 'openfocus_b'
+# The desktop selector offers this stack operation alongside registration methods.
+CROP_ONLY_ALIGNMENT = 'center_crop'
 
 
 register_fusion(FusionAlgorithm(

@@ -354,8 +354,8 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "stack_video_export": (
         "Export Focus Stack as Video",
-        "Streams the aligned or input focus stack directly to MP4, MOV, MKV, AVI, or WebM with custom frame rate, quality preset, resolution scaling, and forward, reverse, or ping-pong playback.",
-        "• MP4 (H.264) at Balanced quality plays reliably across desktop, web, and mobile devices.|• Ping-Pong sweeps smoothly from front to back and back again without repeating end frames.|• 1080p is selected automatically for stacks wider than 1920 px to keep files fast and shareable.",
+        "Exports the registered or input focus stack as MP4, MOV, MKV, AVI, or WebM. Choose the source frames, playback timing, and encoder to see the expected output before export.",
+        "• Skip unchecked frames uses the stack's checked source rows. Increase frame stride to sample the stack more sparsely.|• Total duration includes loops and frame holds. The dialog calculates the frame rate and shows the resulting length.|• Available codecs and custom quality settings depend on the selected format and installed encoders.",
     ),
     "raw_preview": (
         "Live Camera RAW Preview",
@@ -822,8 +822,8 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "stack_video_export": (
         "焦栈导出为视频",
-        "将配准后图像栈或输入图像栈流式编码导出为 MP4、MOV、MKV、AVI 或 WebM 视频，支持自定义帧率、画质档位、分辨率缩放与正序/往返/倒序播放。",
-        "• MP4 (H.264) 配合“均衡”画质在桌面、网页与手机端兼容性最佳。|• 往返（Ping-Pong）模式会从首帧平滑扫到尾帧再折返，不重复端帧。|• 当源图长边超过 1920 px 时默认选择 1080p，兼顾清晰度与导出速度。",
+        "将配准后图像栈或输入图像栈导出为 MP4、MOV、MKV、AVI 或 WebM 视频。选择源帧、播放时间和编码器后可查看预计输出。",
+        "• “跳过未勾选帧”只使用已勾选的源帧。增大帧步长可以减少抽取的源帧。|• 总时长包括循环和首尾帧停留，窗口会计算帧率并显示实际时长。|• 可用编码器和自定义画质选项取决于所选格式和已安装的编码器。",
     ),
     "raw_preview": (
         "相机 RAW 实时解片预览",

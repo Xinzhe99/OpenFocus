@@ -286,6 +286,7 @@ from constants import (
     AI_BATCH_SIZE,
 )
 from core.algorithms import (
+    CROP_ONLY_ALIGNMENT,
     FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion, get_registration,
     fusion_defaults, resolve_fusion_parameters, desktop_registration_parameters,
     registration_parameter_specs, live_preview_fusion_ids,
@@ -894,7 +895,7 @@ class OpenFocus(QMainWindow):
         self.source_control_bar = source_panel.control_bar
         self.stack_slider = source_panel.slider
         self.lbl_stack_info = source_panel.info_label
-        self.stack_slider.valueChanged.connect(self.update_source_view)
+        self.stack_slider.valueChanged.connect(self.source_manager.sync_list_from_slider)
 
         # ROI Button & Alignment Preview / Detection Area buttons
         self.btn_preview_roi = source_panel.roi_btn
@@ -916,8 +917,7 @@ class OpenFocus(QMainWindow):
         self.lbl_source_img.alignRoiModeExitRequested.connect(self._on_alignment_area_mode_exit_requested)
         self.sharpness_curve = source_panel.sharpness_curve
         self.sharpness_curve.set_tooltip_base(trans.t('sharpness_curve_tooltip'))
-        self.sharpness_curve.frame_clicked.connect(
-            lambda idx: self.stack_slider.setValue(idx))
+        self.sharpness_curve.frame_clicked.connect(self.source_manager.show_preview_row)
         # 注意：现在ROI是在右侧面板选择的，所以lbl_source_img的roiDeleted不再控制按钮状态
         # self.lbl_source_img.roiDeleted.connect(lambda: self.btn_preview_roi.setChecked(False))
 
@@ -1274,7 +1274,8 @@ class OpenFocus(QMainWindow):
         self.source_revision_changed.emit()
 
     def _refresh_live_preview_availability(self) -> None:
-        has_stack = len(getattr(self, "raw_images", None) or []) >= 2
+        has_stack = (not self.is_crop_only_selected()
+                     and len(getattr(self, "raw_images", None) or []) >= 2)
         btn = getattr(self, "btn_live_preview", None)
         if btn is not None:
             btn.setEnabled(has_stack)
@@ -1503,7 +1504,7 @@ class OpenFocus(QMainWindow):
     def _capture_parameter_state(self) -> dict:
         return {
             "method": self.current_fusion_method(),
-            "alignment": self.current_alignment_method(),
+            "alignment": self.combo_align.currentData(),
             "stack_reverse_order": self.stack_reverse_order,
             "exposure_match_rgb": getattr(self, "exposure_match_rgb", False),
             "auto_defect_repair": getattr(self, "auto_defect_repair", False),
@@ -1575,7 +1576,7 @@ class OpenFocus(QMainWindow):
             row, strokes = state["fusion_mask_edit"]
             self._set_fusion_mask(row, strokes)
             if self.btn_fusion_mask.isChecked() and 0 <= row < len(self.raw_images):
-                self.stack_slider.setValue(row)
+                self.source_manager.show_preview_row(row)
             return
         if state.get("parameters_only"):
             before = self._capture_parameter_state()
@@ -3492,6 +3493,8 @@ class OpenFocus(QMainWindow):
 
     def open_live_preview(self):
         """Open or raise the standalone interactive Live Color Preview window."""
+        if self.is_crop_only_selected():
+            return None
         raw = getattr(self, "raw_images", None) or []
         if len(raw) < 2:
             show_warning_box(self, trans.t("msg_no_images_title"),
@@ -3799,26 +3802,31 @@ class OpenFocus(QMainWindow):
         from PyQt6.QtGui import QIcon
         revision = getattr(self, 'source_revision', 0)
         workers = self.__dict__.setdefault('_source_preview_workers', {})
-        request = (revision, id(self.raw_images), selected_index)
+        if selected_index is not None and selected_index in self.excluded_frames:
+            return
+        display_key = getattr(self, '_source_display_key', None) if selected_index is not None else None
+        request = (revision, id(self.raw_images), selected_index, display_key)
         if workers:
             active_request, active_worker = next(iter(workers.items()))
             if request == active_request and not active_worker.cancelled:
                 self._source_preview_pending = None
                 return
-            if (selected_index is None and active_request[2] is not None
-                    and request[:2] == active_request[:2] and not active_worker.cancelled):
+            pending = getattr(self, '_source_preview_pending', None)
+            if selected_index is None and (
+                    (active_request[:2] == request[:2] and not active_worker.cancelled)
+                    or (pending is not None and pending[:2] == request[:2])):
                 return
             self._source_preview_pending = request
             active_worker.request_cancel()
             return
         self._source_preview_pending = None
         indices = ([selected_index] if selected_index is not None else
-                   [index for index, frame in enumerate(self.raw_images)
-                    if not preview_ready(frame)
+                   [index for index in self.included_indices()
+                    if not preview_ready(self.raw_images[index])
                     or (self.file_list.item(index) is not None and
                         self.file_list.item(index).icon().isNull())
-                    or (TransformManager._is_heavy_non_source(frame)
-                        and not self._has_bounded_source_score(frame))])
+                    or (TransformManager._is_heavy_non_source(self.raw_images[index])
+                        and not self._has_bounded_source_score(self.raw_images[index]))])
         if not indices:
             if not getattr(self, '_skip_redundant_sharpness_sync', False):
                 TransformManager._update_sharpness_curve(self)
@@ -3842,10 +3850,13 @@ class OpenFocus(QMainWindow):
             if item is not None and (getattr(self, 'linear_dng_metadata', None) is None or item.icon().isNull()):
                 item.setIcon(QIcon(cv2_to_pixmap(thumb)))
             if (index == getattr(self, 'current_display_index', -1)
+                    and index not in self.excluded_frames
+                    and (selected_index is None or key[3] == getattr(self, '_source_display_key', None))
                     and self.stack_images[index] is None):
                 self.update_source_view(index)
         def failed(key, message):
-            if key[0] == getattr(self, 'source_revision', 0):
+            if (key[0] == getattr(self, 'source_revision', 0)
+                    and (selected_index is None or key[3] == getattr(self, '_source_display_key', None))):
                 self.statusBar().showMessage(message)
         def finished():
             workers.pop(request, None)
@@ -3871,10 +3882,11 @@ class OpenFocus(QMainWindow):
                 return
             if pending is not None and pending[:2] == current:
                 selected = pending[2]
-                if selected is not None and selected != getattr(self, 'current_display_index', -1):
+                if selected is not None and (selected != getattr(self, 'current_display_index', -1)
+                                             or pending[3] != getattr(self, '_source_display_key', None)):
                     selected = None
                 self._start_source_previews(selected_index=selected)
-            elif selected_index is not None and not worker.cancelled and request[:2] == current:
+            elif selected_index is not None and request[:2] == current:
                 self._start_source_previews()
         worker.ready.connect(accept)
         worker.failed.connect(failed)
@@ -3963,8 +3975,18 @@ class OpenFocus(QMainWindow):
     def update_source_view(self, index):
         if not self.stack_images:
             return
-            
-        if 0 <= index < len(self.stack_images):
+        if index == -1:
+            self.current_display_index = -1
+            self._source_display_key = None
+            self._source_region_pending = None
+            self.lbl_source_img.clear()
+            self.lbl_stack_info.setText("-- / --")
+            self._sync_fusion_mask_frame(-1)
+            self.source_manager.refresh_exposure_reference_badge()
+            self.sharpness_curve.set_current(-1)
+            return
+
+        if 0 <= index < len(self.stack_images) and index not in self.excluded_frames:
             self.current_display_index = index
             self._sync_fusion_mask_frame(index)
             self.source_manager.refresh_exposure_reference_badge()
@@ -3978,10 +4000,7 @@ class OpenFocus(QMainWindow):
                 if pending_key != key:
                     worker.request_cancel()
             # Navigation state is independent of asynchronous RAW decoding.
-            self.lbl_stack_info.setText(f"{index + 1} / {len(self.stack_images)}")
-            if self.file_list.currentRow() != index:
-                with QSignalBlocker(self.file_list):
-                    self.file_list.setCurrentRow(index)
+            self.source_manager.sync_preview_position(index)
             self.sharpness_curve.set_current(index)
             from core.source_frames import preview_ready
             from core.image_loader import is_raw_source
@@ -4043,9 +4062,14 @@ class OpenFocus(QMainWindow):
         code = self.combo_fusion.currentData()
         return "none" if code == "none" else get_fusion(code).id
 
+    def is_crop_only_selected(self) -> bool:
+        combo = getattr(self, 'combo_align', None)
+        return combo is not None and combo.currentData() == CROP_ONLY_ALIGNMENT
+
     def current_alignment_method(self) -> str:
+        """Return the geometric registration used by image processing."""
         code = self.combo_align.currentData()
-        return "none" if code == "none" else get_registration(code).id
+        return "none" if code in ("none", CROP_ONLY_ALIGNMENT) else get_registration(code).id
 
     def set_fusion_method(self, code: str) -> None:
         if not getattr(self, '_restore_depth', 0):
@@ -4080,7 +4104,7 @@ class OpenFocus(QMainWindow):
         if (hasattr(self, 'experimental_features') and not experimental_enabled(self)
                 and alignment_is_experimental(code) and not getattr(self, '_restore_depth', 0)):
             raise ValueError(trans.t('experimental_locked_hint'))
-        if code != "none":
+        if code not in ('none', CROP_ONLY_ALIGNMENT):
             get_registration(code)
         index = self.combo_align.findData(code)
         if index < 0:
@@ -4117,15 +4141,16 @@ class OpenFocus(QMainWindow):
         self.persist_settings()
 
     def registration_parameters_for(self, method: str) -> dict:
-        if method == "none":
+        if method in ('none', CROP_ONLY_ALIGNMENT):
             return {}
         values = getattr(self, "_registration_parameters_by_method", {}).get(method, {})
         return desktop_registration_parameters(method, values)
 
     def set_registration_parameters(self, method: str, values: dict) -> None:
-        if method == "none":
+        if method in ('none', CROP_ONLY_ALIGNMENT):
             if values:
-                raise ValueError("Disabled registration has no parameters")
+                raise ValueError("Crop-only mode has no registration parameters" if method == CROP_ONLY_ALIGNMENT
+                                 else "Disabled registration has no parameters")
             return
         previous = self.registration_parameters_for(method)
         memory = self.__dict__.setdefault("_registration_parameters_by_method", {})
@@ -4204,6 +4229,20 @@ class OpenFocus(QMainWindow):
         specs = () if method == "none" else registration_parameter_specs(method)
         self.registration_parameter_panel.set_parameters(
             specs, self.registration_parameters_for(method), inline=method != 'openfocus')
+        panel = getattr(self, 'right_panel_components', None)
+        if panel is not None:
+            crop_only = self.is_crop_only_selected()
+            panel.method_group.setEnabled(not crop_only)
+            panel.method_group.setToolTip(trans.t('action_center_crop_stack_hint') if crop_only else '')
+            if crop_only and self.btn_preview_roi.isChecked():
+                self.btn_preview_roi.setChecked(False)
+            worker = getattr(self, 'roi_alignment_worker', None)
+            self.btn_preview_roi.setEnabled(not crop_only and (worker is None or not worker.isRunning()))
+            if crop_only and self._live_preview_dialog is not None:
+                self._live_preview_dialog.close()
+            self._sync_fusion_mask_frame(self.current_display_index)
+            self._refresh_live_preview_availability()
+            self._sync_alignment_preview_controls()
         manager = getattr(self, 'render_manager', None)
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
@@ -5035,7 +5074,7 @@ class OpenFocus(QMainWindow):
                        self.render_manager._alignment_key(indices))
         if (context_now != getattr(self, "_roi_align_context", None)
                 or getattr(self.roi_alignment_worker, "_cancelled", False)):
-            self.btn_preview_roi.setEnabled(True)
+            self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
             self.btn_preview_roi.setText(trans.t("btn_roi"))
             self.btn_preview_roi.blockSignals(True)
             self.btn_preview_roi.setChecked(False)
@@ -5056,7 +5095,7 @@ class OpenFocus(QMainWindow):
         self.roi_mode_active = True
         
         # 恢复按钮状态
-        self.btn_preview_roi.setEnabled(True)
+        self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
         self.btn_preview_roi.setText(trans.t("btn_roi"))
         
         # 在右侧结果面板显示对齐后的第一张图像
@@ -5086,7 +5125,7 @@ class OpenFocus(QMainWindow):
     def _on_roi_alignment_error(self, error_message):
         """ROI配准错误的回调"""
         self._roi_align_snapshot = []
-        self.btn_preview_roi.setEnabled(True)
+        self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
         self.btn_preview_roi.setText(trans.t("btn_roi"))
         self.btn_preview_roi.blockSignals(True)
         self.btn_preview_roi.setChecked(False)
@@ -5199,12 +5238,13 @@ class OpenFocus(QMainWindow):
         if editor is None:
             return
         available = len(self.raw_images) > 1 and 0 <= index < len(self.raw_images)
-        self.btn_fusion_mask.setEnabled(available)
+        self.btn_fusion_mask.setEnabled(available and not self.is_crop_only_selected())
+        if not self.btn_fusion_mask.isEnabled():
+            self.btn_fusion_mask.setChecked(False)
         if available:
             editor.set_frame(index, self.raw_images[index].shape[:2], self.fusion_masks.get(index, ()))
             self._refresh_undo_actions()
         else:
-            self.btn_fusion_mask.setChecked(False)
             editor.set_frame(None, None, ())
 
     def _toggle_fusion_mask(self, enabled):
@@ -5238,10 +5278,15 @@ class OpenFocus(QMainWindow):
     def _sync_alignment_preview_controls(self) -> None:
         has_multi = len(getattr(self, 'raw_images', ()) or ()) >= 2
         has_roi = getattr(self, 'alignment_roi', None) is not None
+        crop_only = self.is_crop_only_selected()
         for btn_name in ('btn_align_area', 'btn_reg_align_area', 'btn_show_aligned'):
             btn = getattr(self, btn_name, None)
             if btn is not None:
-                btn.setEnabled(has_multi)
+                btn.setEnabled(has_multi and not crop_only)
+        if crop_only:
+            self.toggle_alignment_area_mode(False)
+            if getattr(self, '_show_aligned_active', False):
+                self.btn_show_aligned.setChecked(False)
         if not has_multi:
             if getattr(self, '_show_aligned_active', False):
                 self._show_aligned_active = False
@@ -5260,10 +5305,10 @@ class OpenFocus(QMainWindow):
                 self.clear_alignment_roi(refresh=False)
         clear_bar = getattr(self, 'btn_clear_align_area', None)
         if clear_bar is not None:
-            clear_bar.setVisible(has_roi)
+            clear_bar.setVisible(has_roi and not crop_only)
         clear_panel = getattr(self, 'btn_reg_clear_align_area', None)
         if clear_panel is not None:
-            clear_panel.setEnabled(has_roi)
+            clear_panel.setEnabled(has_roi and not crop_only)
         self._update_source_title_text()
 
     def _update_source_title_text(self) -> None:
@@ -5722,10 +5767,12 @@ class OpenFocus(QMainWindow):
         from copy import deepcopy
         from core.render_queue import RenderQueueItem, format_queue_job_label
 
-        resolved_method = method if method is not None else self.current_fusion_method()
-        resolved_align = (
-            align_method if align_method is not None else self.current_alignment_method()
-        )
+        resolved_align = align_method
+        if resolved_align is None:
+            resolved_align = (CROP_ONLY_ALIGNMENT if method is None and self.is_crop_only_selected()
+                              else self.current_alignment_method())
+        crop_only = resolved_align == CROP_ONLY_ALIGNMENT
+        resolved_method = 'none' if crop_only else (method if method is not None else self.current_fusion_method())
         lock_reason = desktop_fusion_lock_reason(self, resolved_method)
         if not lock_reason:
             from core.experimental import alignment_is_locked
@@ -5742,42 +5789,43 @@ class OpenFocus(QMainWindow):
         else:
             resolved_indices = tuple(self.included_indices())
         raw_count = len(self.raw_images or ())
-        if (len(resolved_indices) < 2
+        if (len(resolved_indices) < (1 if crop_only else 2)
                 or any(i < 0 or i >= raw_count for i in resolved_indices)):
             if interactive:
                 show_warning_box(
                     self,
                     trans.t("msg_no_images_title"),
-                    trans.t("msg_render_need_images_text"),
+                    trans.t("center_crop_stack_empty" if crop_only else "msg_render_need_images_text"),
                 )
             return None
 
-        resolved_method_params = (
-            deepcopy(method_params)
-            if method_params is not None
-            else deepcopy(self.fusion_parameters_for(resolved_method))
-        )
-        resolved_align_params = (
-            deepcopy(align_params)
-            if align_params is not None
-            else deepcopy(self.registration_parameters_for(resolved_align))
-        )
-        resolved_options = {
-            "exposure_match": bool(self.brightness_option_for("exposure_match", resolved_method)),
-            "exposure_reference_index": getattr(self, "exposure_reference_index", None),
-            "exposure_match_rgb": bool(getattr(self, "exposure_match_rgb", False)),
-            "auto_defect_repair": bool(getattr(self, "auto_defect_repair", False)),
-            "base_correct": bool(self.brightness_option_for("base_correct", resolved_method)),
-            "reverse_order": bool(getattr(self, "stack_reverse_order", False)),
-            "sharpen_output": bool(getattr(self, "sharpen_output", False)),
-            "sharpen_strength": getattr(self, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
-            "preview": False,
-        }
-        if options:
-            resolved_options.update(deepcopy(options))
-        if self.fusion_masks:
-            resolved_options['fusion_masks'] = {row: self.fusion_masks[row] for row in resolved_indices
-                                                if row in self.fusion_masks}
+        if crop_only:
+            resolved_method_params, resolved_align_params, resolved_options = {}, {}, {}
+        else:
+            resolved_method_params = (
+                deepcopy(method_params) if method_params is not None
+                else self.fusion_parameters_for(resolved_method)
+            )
+            resolved_align_params = (
+                deepcopy(align_params) if align_params is not None
+                else self.registration_parameters_for(resolved_align)
+            )
+            resolved_options = {
+                "exposure_match": bool(self.brightness_option_for("exposure_match", resolved_method)),
+                "exposure_reference_index": getattr(self, "exposure_reference_index", None),
+                "exposure_match_rgb": bool(getattr(self, "exposure_match_rgb", False)),
+                "auto_defect_repair": bool(getattr(self, "auto_defect_repair", False)),
+                "base_correct": bool(self.brightness_option_for("base_correct", resolved_method)),
+                "reverse_order": bool(getattr(self, "stack_reverse_order", False)),
+                "sharpen_output": bool(getattr(self, "sharpen_output", False)),
+                "sharpen_strength": getattr(self, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
+                "preview": False,
+            }
+            if options:
+                resolved_options.update(deepcopy(options))
+            if self.fusion_masks:
+                resolved_options['fusion_masks'] = {row: self.fusion_masks[row] for row in resolved_indices
+                                                    if row in self.fusion_masks}
 
         job_label = label or format_queue_job_label(
             resolved_method,

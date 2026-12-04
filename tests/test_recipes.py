@@ -246,6 +246,20 @@ def test_project_recipe_protects_project_and_accepts_missing_sources(tmp_path):
     assert load_recipe(recipe)['project_settings']['fusion_method'] == 'dct'
 
 
+def test_project_recipe_does_not_fuse_a_crop_only_project(tmp_path):
+    from core.recipes import capture_project_recipe
+
+    project = tmp_path / 'source.ofproj'
+    project.write_text(json.dumps({'openfocus_project': 3, 'sources': [str(tmp_path / 'gone.png')],
+                                   'settings': {'fusion_method': 'dct', 'alignment_method': 'center_crop'}}),
+                       encoding='utf-8')
+    recipe = tmp_path / 'recipe.json'
+    argv = ['-i', str(tmp_path / 'new'), '-o', str(tmp_path / 'out.png')]
+    with pytest.raises(ValueError, match='Crop-only stacks'):
+        capture_project_recipe(recipe, project, argv)
+    assert not recipe.exists()
+
+
 def test_recipe_write_failure_preserves_destination(tmp_path, monkeypatch):
     from utils import project_file
     path = tmp_path / 'recipe.json'

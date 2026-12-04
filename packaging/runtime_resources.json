@@ -57,6 +57,8 @@
     "assets/benchmark.png",
     "docs/ux-specs/**",
     "docs/*SPEC*.md",
+    "imageio_ffmpeg/**",
+    "imageio_ffmpeg-*.dist-info/**",
     "ui/*.py"
   ],
   "exclude_exceptions": [

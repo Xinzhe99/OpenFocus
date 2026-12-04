@@ -1578,6 +1578,11 @@ class ExportManager:
             images_to_save = window.raw_images
         images_to_save = tuple(images_to_save)
         record = self._registered_record() if target_type == "registered" else None
+        checked_indices = _video_checked_indices(window, images_to_save, target_type)
+        frame_names = tuple(
+            getattr(window, "image_filenames", ()) if target_type == "input" else
+            (getattr(window, "registration_filenames", ()) or getattr(record, "aligned_names", ()))
+        )
         metadata = (
             getattr(record, "linear_dng_metadata", None)
             if record is not None
@@ -1608,16 +1613,25 @@ class ExportManager:
         )
 
         source_size = infer_source_dimensions(images_to_save)
+        checked_source_size = (
+            infer_source_dimensions((images_to_save[checked_indices[0]],)) if checked_indices else None
+        )
         video_dialog = _resolve_lazy("StackVideoExportDialog")(
             window,
             target_type=target_type,
             frame_count=len(images_to_save),
             source_size=source_size,
+            checked_frame_count=None if checked_indices is None else len(checked_indices),
+            checked_source_size=checked_source_size,
         )
         if not video_dialog.exec():
             return
 
         options = video_dialog.options()
+        if options.skip_unchecked and checked_indices == ():
+            show_warning_box(window, trans.t("action_save_video"), trans.t("video_export_no_frames"))
+            return
+        lock_container = options.codec != "auto" or options.custom_crf is not None or options.bitrate_kbps is not None
         spec = options.format_spec
         if target_type == "registered":
             default_filename = self.generate_default_filename() + spec.extension
@@ -1627,11 +1641,9 @@ class ExportManager:
                 f"{spec.extension}"
             )
 
-        ordered_specs = [spec] + [
-            VIDEO_FORMAT_SPECS[fmt_id]
-            for fmt_id in VIDEO_FORMAT_ORDER
-            if fmt_id != spec.id
-        ]
+        ordered_specs = [spec]
+        if not lock_container:
+            ordered_specs.extend(VIDEO_FORMAT_SPECS[fmt] for fmt in VIDEO_FORMAT_ORDER if fmt != spec.id)
         filters = ";;".join(s.file_filter for s in ordered_specs) + ";;All Files (*)"
 
         from utils.settings_store import image_save_default, remember_image_save
@@ -1651,6 +1663,14 @@ class ExportManager:
         if ext_lower:
             ext_container = ext_lower.lstrip(".")
             if ext_container in VIDEO_FORMAT_SPECS:
+                if lock_container and ext_container != spec.id:
+                    show_error_box(
+                        window,
+                        trans.t("msg_save_failed_title"),
+                        trans.t("msg_save_failed_text"),
+                        trans.t("video_export_extension_mismatch").format(extension=spec.extension),
+                    )
+                    return
                 options = replace(options, container=ext_container).normalized()
                 file_path = raw_path
             else:
@@ -1721,6 +1741,8 @@ class ExportManager:
             scale_cfg=scale_cfg,
             watermark_cfg=wm_cfg,
             linear_dng_metadata=metadata,
+            checked_indices=checked_indices,
+            frame_names=frame_names if options.filename_timestamp else None,
         )
         self.video_worker.progress_signal.connect(self._on_video_progress)
         self.video_worker.finished_signal.connect(self.on_video_saved)
@@ -2027,6 +2049,26 @@ def _show_saved_box_with_open_folder(window, title: str, text: str, info: str,
         from utils.file_manager import select_in_file_manager
         select_in_file_manager(
             reveal_path, parent=window, on_finished=lambda _ok: None)
+
+
+def _video_checked_indices(window, frames, target):
+    excluded = getattr(window, "excluded_frames", ())
+    if not excluded:
+        return None
+    if target == "input":
+        return tuple(index for index in range(len(frames)) if index not in excluded)
+
+    # The current input list can have been reordered since registration.
+    frame_ids = getattr(window.label_manager, "frame_ids", None)
+    if not callable(frame_ids):
+        return None
+    input_ids = frame_ids("input")
+    registered_ids = frame_ids("registered")
+    if len(input_ids) != len(window.raw_images) or len(registered_ids) != len(frames):
+        return None
+    excluded_ids = {input_ids[i] for i in excluded if 0 <= i < len(input_ids) and input_ids[i]}
+    included = tuple(i for i, identity in enumerate(registered_ids) if identity not in excluded_ids)
+    return included if len(included) != len(frames) else None
 
 
 def _stack_frame_metadata(window, record, target, count):

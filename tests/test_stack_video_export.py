@@ -21,6 +21,7 @@ from core.stack_video_export import (
     export_stack_video,
     smart_default_resolution,
 )
+from tests.test_control_channel import control_window  # noqa: F401
 
 
 def _read_video_frames(path: Path) -> tuple[list[np.ndarray], float, int, int]:
@@ -988,6 +989,7 @@ def test_cancel_terminates_ffmpeg_during_close_finalization(tmp_path, monkeypatc
         return proc
 
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
+    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx264")
     monkeypatch.setattr(sve.subprocess, "Popen", slow_finalize)
     frames = [np.full((16, 16, 3), 120, dtype=np.uint8)]
 
@@ -1044,6 +1046,7 @@ def test_cancel_breaks_blocked_ffmpeg_stdin_write(tmp_path, monkeypatch):
         return proc
 
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
+    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx264")
     monkeypatch.setattr(sve.subprocess, "Popen", stalled_reader)
     # 512x512x3 = 768 KiB/frame — far larger than the OS pipe buffer (~4–64 KiB).
     frames = [np.full((512, 512, 3), 90, dtype=np.uint8) for _ in range(4)]
@@ -1131,6 +1134,7 @@ def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp
 
     # 1. With FFmpeg available
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx264")
     assert sve.has_ffmpeg_backend() is True
     dlg_ff = StackVideoExportDialog(
         target_type="registered",
@@ -1168,3 +1172,291 @@ def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp
         dlg_cv.close()
         dlg_cv.deleteLater()
     qapp.processEvents()
+
+
+@pytest.mark.parametrize("cache_cap", [0, None])
+def test_export_checked_stride_holds_and_loop_preserve_order(tmp_path, cache_cap):
+    frames = _solid_stack(7)
+    frames[0] = np.zeros((90, 120, 3), dtype=np.uint8)
+    annotated = []
+
+    def annotate(target, image, index):
+        assert target == "input"
+        assert image is frames[index]
+        annotated.append(index)
+        return image
+
+    labels = SimpleNamespace(applicable_labels=lambda *_: True, prepare_bgr_image=annotate)
+    dest = tmp_path / "sequence.avi"
+    options = VideoExportOptions(
+        container="avi", stride=2, playback_mode="ping_pong", target_duration=4.0,
+        first_hold=0.5, last_hold=0.5, loops=2, progress_bar=True,
+    )
+    progress = []
+    result = export_stack_video(
+        frames, dest, options, target_type="input", label_manager=labels,
+        checked_indices=range(1, 7), ping_pong_cache_cap=cache_cap, prefer_ffmpeg=False,
+        progress_callback=lambda done, total: progress.append((done, total)),
+    )
+    expected = ([1, 1, 1, 3, 5, 5, 5, 3] * 2)
+    pixels, fps, width, height = _read_video_frames(dest)
+    assert (width, height, len(pixels)) == (96, 64, len(expected))
+    assert fps == pytest.approx(4.0)
+    assert result.duration_sec == pytest.approx(4.0)
+    assert progress == [(i, 16) for i in range(17)]
+    np.testing.assert_allclose([img[32, 48, 0] for img in pixels],
+                               [frames[i][32, 48, 0] for i in expected], atol=8)
+    assert pixels[0][-1, -6].mean() < 70
+    assert pixels[-1][-1, -6].mean() > 190
+    assert sorted(annotated) == ([1, 3, 5] if cache_cap is None else [1, 1, 3, 3, 3, 3, 5, 5])
+    assert np.all(frames[1][-1] == frames[1][0])
+
+
+def test_empty_checked_stack_leaves_destination_and_can_export_all(tmp_path):
+    from locales import trans
+
+    frames = _solid_stack(2)
+    dest = tmp_path / "previous.avi"
+    dest.write_bytes(b"previous")
+    with pytest.raises(ValueError) as error:
+        export_stack_video(frames, dest, VideoExportOptions(container="avi"), checked_indices=())
+    assert str(error.value) == trans.t("video_export_no_frames")
+    assert dest.read_bytes() == b"previous"
+    result = export_stack_video(
+        frames, dest, VideoExportOptions(container="avi", skip_unchecked=False),
+        checked_indices=(), prefer_ffmpeg=False,
+    )
+    assert result.frame_count == len(_read_video_frames(dest)[0]) == 2
+
+
+@pytest.mark.parametrize(("container", "codec", "encoder", "crf", "bitrate"), [
+    ("mp4", "hevc", "libx265", 19, None),
+    ("mkv", "h264_lossless", "libx264rgb", None, None),
+    ("mov", "prores", "prores_ks", None, None),
+    ("webm", "vp9", "libvpx-vp9", None, 240),
+    ("webm", "vp8", "libvpx", 0, None),
+])
+def test_professional_video_encoders_round_trip(tmp_path, container, codec, encoder, crf, bitrate):
+    if codec not in sve.available_video_codecs(container, ffmpeg_exe=sve.find_ffmpeg_exe()):
+        pytest.skip(f"{encoder} unavailable")
+    frames = _solid_stack(3)
+    frames[1] = np.random.default_rng(783).integers(0, 256, frames[0].shape, dtype=np.uint8)
+    dest = tmp_path / f"video.{container}"
+    result = export_stack_video(frames, dest, VideoExportOptions(
+        container=container, codec=codec, custom_crf=crf, bitrate_kbps=bitrate,
+    ))
+    decoded, _, width, height = _read_video_frames(dest)
+    assert (result.backend, result.codec, width, height, len(decoded)) == ("ffmpeg", encoder, 96, 64, 3)
+    if codec == "h264_lossless":
+        np.testing.assert_array_equal(decoded, frames)
+    if codec == "hevc":
+        payload = dest.read_bytes()
+        assert payload.index(b"hvc1") < payload.index(b"mdat")
+
+
+def test_video_filename_timestamp_tracks_frame_and_skips_existing_label(tmp_path):
+    frames = [np.full((180, 320, 3), 95, dtype=np.uint8) for _ in range(3)]
+    filenames = ("no-timestamp.png", "20261203T133634.343.png", "20261203T133635.512.png")
+    config = SimpleNamespace(format="{time}", extract_time_from_filename=True)
+    labels = SimpleNamespace(
+        applicable_labels=lambda _, i: [SimpleNamespace(config=config)] if i == 2 else [],
+        prepare_bgr_image=lambda _, img, i: np.copy(img),
+    )
+    dest = tmp_path / "labelled.avi"
+    export_stack_video(
+        frames, dest, VideoExportOptions(container="avi", filename_timestamp=True, playback_mode="reverse"),
+        label_manager=labels, frame_names=filenames, prefer_ffmpeg=False,
+    )
+    pixels, _, _, _ = _read_video_frames(dest)
+    assert len(pixels) == 3
+    assert pixels[1][:30, :180].max() > 185
+    assert all(np.ptp(pixels[i][:30, :180]) < 10 for i in (0, 2))
+    assert all(np.all(frame == 95) for frame in frames)
+
+
+def test_video_dialog_updates_filtered_summary_and_restores_playback_options(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: None)
+    settings = QSettings(str(tmp_path / "sequence.ini"), QSettings.Format.IniFormat)
+    kwargs = dict(target_type="input", frame_count=8, source_size=(320, 240),
+                  checked_frame_count=6, checked_source_size=(191, 123), settings=settings)
+    dlg = StackVideoExportDialog(**kwargs)
+    try:
+        assert dlg.output_dimensions() == (192, 124, True)
+        dlg.skip_unchecked_check.click()
+        assert dlg.output_dimensions() == (320, 240, False)
+        dlg.skip_unchecked_check.click()
+        dlg.stride_spin.setValue(2)
+        dlg.loops_spin.setValue(2)
+        dlg.timing_mode_combo.setCurrentIndex(dlg.timing_mode_combo.findData("duration"))
+        dlg.duration_spin.setValue(4)
+        dlg.first_hold_spin.setValue(0.5)
+        dlg.last_hold_spin.setValue(0.5)
+        dlg.playback_combo.setCurrentIndex(dlg.playback_combo.findData("ping_pong"))
+        dlg.progress_bar_check.setChecked(True)
+        dlg.filename_timestamp_check.setChecked(True)
+        assert dlg.effective_frames() == 16
+        assert dlg.duration_seconds() == pytest.approx(4.0)
+        options = dlg.options()
+        dlg.accept()
+    finally:
+        dlg.close()
+    reopened = StackVideoExportDialog(**kwargs)
+    empty = StackVideoExportDialog(**dict(kwargs, checked_frame_count=0, checked_source_size=None))
+    try:
+        assert reopened.options() == options
+        assert not empty.export_btn.isEnabled()
+        empty.skip_unchecked_check.click()
+        assert empty.export_btn.isEnabled() and empty.effective_frames() > 0
+    finally:
+        reopened.close()
+        empty.close()
+
+
+@pytest.mark.parametrize("entry", ["render", "queue", "tools"])
+def test_crop_only_keeps_motion_and_exports_images_at_shared_size(control_window, tmp_path, entry):
+    from core.source_frames import resolve_frame
+    from utils.image_utils import imread_unicode
+
+    window = control_window
+    first = np.arange(45 * 80 * 3, dtype=np.uint16).reshape(45, 80, 3)
+    last = np.arange(60 * 71 * 3, dtype=np.uint16).reshape(60, 71, 3) + 20000
+    window.raw_images = [first, np.zeros((10, 10, 3), dtype=np.uint16), last]
+    window.base_images = list(window.raw_images)
+    window.image_filenames = ["day1.png", "discard.png", "day3.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.source_manager.set_rows_checked([1], False)
+    if entry == "tools":
+        window.ui_objs["action_center_crop_stack"].trigger()
+    else:
+        fusion = window.current_fusion_method()
+        crop_index = window.combo_align.findData("center_crop")
+        window.combo_align.setCurrentIndex(crop_index)
+        assert not window.combo_fusion.isEnabled()
+        if entry == "queue":
+            window.render_queue.pause()
+            job_id = window.enqueue_render_job()
+            window.set_alignment_method("ecc")
+            window.source_manager.set_rows_checked([1], True)
+            window.render_queue.resume()
+            item = next(job for job in window.render_queue.items() if job.job_id == job_id)
+            assert item.status == "completed" and item.result_output_id
+        else:
+            window.btn_render.click()
+            window.set_alignment_method("ecc")
+        assert window.combo_fusion.isEnabled()
+        assert window.current_fusion_method() == fusion
+        assert window.render_manager.last_state == "done"
+
+    record = window.output_manager.record_for_row(0)
+    assert record.aligned_names == ("day1.png", "day3.png")
+    assert record.aligned_source_indices == (0, 2)
+    expected = (first[:, 4:75], last[7:52, :])
+    for frame, crop in zip(window.registration_results, expected, strict=True):
+        np.testing.assert_array_equal(resolve_frame(frame), crop)
+    assert window.raw_images[0] is first and window.raw_images[-1] is last
+
+    directory = window.export_manager.save_aligned_frames_as(
+        window.registration_results, window.registration_filenames,
+        destination=str(tmp_path), extension="png", record=record, show_status=False,
+    )
+    for path, crop in zip(sorted(Path(directory).glob("*.png")), expected, strict=True):
+        np.testing.assert_array_equal(imread_unicode(str(path), cv2.IMREAD_UNCHANGED), crop)
+    dest = tmp_path / "cropped.avi"
+    result = export_stack_video(window.registration_results, dest,
+                                VideoExportOptions(container="avi"), prefer_ffmpeg=False)
+    assert (result.frame_count, result.width, result.height) == (2, 72, 46)
+
+
+def test_crop_only_reports_empty_selection_and_keeps_single_frame(control_window, monkeypatch):
+    from locales import trans
+
+    window = control_window
+    frame = np.full((40, 60, 3), 75, dtype=np.uint8)
+    window.raw_images = [frame]
+    window.base_images = [frame]
+    window.image_filenames = ["one.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.set_alignment_method("center_crop")
+    window.source_manager.set_rows_checked([0], False)
+    warnings = []
+    monkeypatch.setattr("controllers.render_manager.show_warning_box", lambda _, title, text: warnings.append(text))
+    window.btn_render.click()
+    assert warnings == [trans.t("center_crop_stack_empty")]
+    assert window.output_list.count() == 0
+
+    window.source_manager.set_rows_checked([0], True)
+    window.btn_render.click()
+    record = window.output_manager.record_for_row(0)
+    assert record.aligned_frames[0] is frame
+    assert record.aligned_names == ("one.png",)
+
+
+def test_crop_only_project_restores_the_desktop_selection(control_window, tmp_path):
+    from utils import project_file
+    from utils.image_utils import imwrite_auto
+
+    window = control_window
+    frame = np.zeros((40, 60, 3), dtype=np.uint8)
+    source = tmp_path / "source.png"
+    imwrite_auto(str(source), frame)
+    window.raw_images = [frame]
+    window.base_images = [frame]
+    window.image_filenames = [source.name]
+    window.image_source_paths = [str(source)]
+    assert window.transform_manager.reload_image_stack()
+    window.set_alignment_method("center_crop")
+    project = tmp_path / "session.ofproj"
+    saved, message = project_file.save_project(window, str(project))
+    assert saved, message
+
+    window.set_alignment_method("ecc")
+    project_file.apply_template(window, project_file.load_template(project))
+    assert window.combo_align.currentData() == "center_crop"
+    assert not window.combo_fusion.isEnabled()
+    window.btn_render.click()
+    assert window.output_manager.record_for_row(0).aligned_names == (source.name,)
+
+
+def test_partial_ffmpeg_uses_supported_choices_and_preserves_explicit_requests(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "ffmpeg")
+    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx265")
+    dlg = StackVideoExportDialog(frame_count=2, source_size=(96, 64),
+                                 settings=QSettings(str(tmp_path / "partial.ini"), QSettings.Format.IniFormat))
+    try:
+        assert "OpenCV" in dlg.format_combo.currentText()
+        assert not dlg.quality_combo.isEnabled()
+        dlg.codec_combo.setCurrentIndex(dlg.codec_combo.findData("hevc"))
+        assert dlg.options().codec == "hevc"
+        assert dlg.format_combo.currentText() == "MP4"
+        assert dlg.custom_quality_button.isEnabled() and dlg.fallback_notice_label.isHidden()
+    finally:
+        dlg.close()
+
+    frames = _solid_stack(2)
+    dest = tmp_path / "local.mp4"
+    result = export_stack_video(frames, dest)
+    assert result.backend == "opencv" and len(_read_video_frames(dest)[0]) == 2
+    before = dest.read_bytes()
+    with pytest.raises(RuntimeError):
+        export_stack_video(frames, dest, VideoExportOptions(codec="h264"))
+    assert dest.read_bytes() == before
+
+
+@pytest.mark.parametrize(("seconds", "fps"), [(0.01, 120.0), (20.0, 0.5)])
+def test_target_duration_clamps_to_available_rate(tmp_path, seconds, fps):
+    dest = tmp_path / "rate.avi"
+    result = export_stack_video(
+        _solid_stack(2), dest, VideoExportOptions(container="avi", target_duration=seconds),
+        prefer_ffmpeg=False,
+    )
+    frames, actual_rate, _, _ = _read_video_frames(dest)
+    assert len(frames) == 2
+    assert result.fps == pytest.approx(fps)
+    assert actual_rate == pytest.approx(fps)
+    assert result.duration_sec == pytest.approx(2 / fps)

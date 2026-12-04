@@ -21,7 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from utils.file_modes import apply_default_directory_mode, apply_destination_mode
 
-from core.algorithms import (fusion_algorithms, registration_algorithms, get_fusion, get_registration,
+from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, registration_algorithms,
+                             get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
@@ -245,7 +246,8 @@ def apply_template(window, settings):
     settings = validate_template_settings(settings)
     registrations = settings.setdefault("registration_parameters", {})
     alignment = settings.get("alignment_method", "none")
-    registrations.setdefault(alignment, {})
+    if alignment != CROP_ONLY_ALIGNMENT:
+        registrations.setdefault(alignment, {})
     settings["registration_parameters"] = {
         name: resolve_registration_parameters(name, values)
         for name, values in registrations.items()}
@@ -312,10 +314,12 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     from constants import app_display_version
     method = window.current_fusion_method()
     brightness = getattr(window, "brightness_option_for", None)
-    alignment = window.current_alignment_method()
+    crop_only = getattr(window, 'is_crop_only_selected', lambda: False)()
+    alignment = CROP_ONLY_ALIGNMENT if crop_only else window.current_alignment_method()
     if method != "none":
         get_fusion(method)
-    get_registration(alignment)
+    if not crop_only:
+        get_registration(alignment)
     settings = {
         "fusion_method": method,
         "alignment_method": alignment,
@@ -939,7 +943,8 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
         alignment = ("both" if settings.get("align_homography") and settings.get("align_ecc")
                      else "ecc" if settings.get("align_ecc")
                      else "homography" if settings.get("align_homography") else "none")
-    get_registration(alignment)
+    if alignment != CROP_ONLY_ALIGNMENT:
+        get_registration(alignment)
     settings["alignment_method"] = alignment
     parameters = settings.get("method_parameters", {})
     registrations = settings.get("registration_parameters", {})
@@ -1230,10 +1235,18 @@ def _prepare_project_frames(loader, state, options, *, should_cancel=None):
                 if not frames or not (frames[index].get("snapshot") or "transforms" in frames[index]):
                     options.base_images[index] = transform_frame(image, item["operation"], code=item["code"])
     options.working_images = list(options.base_images)
+    settings = state.get("settings", {})
+    options.excluded_frames = _excluded_frame_indices(
+        settings.get("excluded_frames"), len(options.working_images))
+    options.initial_index = int(settings.get("current_index", -1))
     options.reset_paths = list(paths)
     _check_project_cancel(should_cancel)
     loader.image_paths = paths
     return options
+
+
+def _excluded_frame_indices(indices, frame_count):
+    return {i for i in indices or () if type(i) is int and 0 <= i < frame_count}
 
 
 def _apply_after_load(window, state: Dict[str, Any]) -> None:
@@ -1363,9 +1376,7 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
         reference if type(reference) is int and 0 <= reference < frame_count else None)
     excluded = settings.get("excluded_frames")
     if excluded is not None:
-        window.excluded_frames = {
-            int(i) for i in excluded
-            if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < frame_count}
+        window.excluded_frames = _excluded_frame_indices(excluded, frame_count)
         # Refresh the checkbox column so the list matches the restored set.
         if hasattr(window, "source_manager") and hasattr(
                 window.source_manager, "decorate_source_items"):
@@ -1374,7 +1385,9 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     if hasattr(window, "_sync_brightness_checkboxes"):
         window._sync_brightness_checkboxes()
     idx = int(settings.get("current_index", -1))
-    if 0 <= idx < len(window.raw_images) and hasattr(window, "update_source_view"):
+    if idx in getattr(window, "excluded_frames", ()) or idx < 0:
+        idx = getattr(window, "current_display_index", -1)
+    if 0 <= idx < frame_count and hasattr(window, "update_source_view"):
         window.update_source_view(idx)
 
 

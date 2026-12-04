@@ -8,6 +8,7 @@ import math
 import ntpath
 import os
 
+from core.algorithms import CROP_ONLY_ALIGNMENT
 from utils.output_sharpen import validate_sharpen_strength
 
 VERSION = 2
@@ -387,10 +388,12 @@ def capture_project_recipe(path, project_path, argv):
     if state.get("source_transforms"):
         raise ValueError("project source edits cannot be captured in a recipe; export the corrected source stack first")
     settings = template_from_state(state)
+    alignment = settings.get("alignment_method", "none")
+    if alignment == CROP_ONLY_ALIGNMENT:
+        raise ValueError("Crop-only stacks are exported from the desktop application")
     method = settings.get("fusion_method", "none")
     if method == "none":
         raise ValueError("project has no fusion method")
-    alignment = settings.get("alignment_method", "none")
     brightness = settings.get("brightness_by_method", {})
     base = brightness.get("base_correct", {}).get(method, settings.get("base_frame_correct", False))
     exposure = brightness.get("exposure_match", {}).get(method, settings.get("exposure_match", True))

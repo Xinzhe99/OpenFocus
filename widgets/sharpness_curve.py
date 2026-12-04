@@ -3,6 +3,7 @@
 Displays a normalized Laplacian-variance curve over the frame stack so users
 can spot out-of-focus or duplicated frames at a glance and jump to them.
 """
+from bisect import bisect_left
 from typing import List
 
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
@@ -18,6 +19,7 @@ class SharpnessCurveWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._values: List[float] = []
+        self._rows: List[int] = []
         self._current = -1
         self.setMinimumHeight(34)
         self.setMaximumHeight(44)
@@ -30,18 +32,23 @@ class SharpnessCurveWidget(QWidget):
         self._tooltip_base = text
         self.setToolTip(text)
 
-    def set_data(self, values: List[float]) -> None:
+    def set_data(self, values: List[float], *, rows: List[int] | None = None) -> None:
         self._values = [max(0.0, float(v)) for v in values]
+        self._rows = list(range(len(values))) if rows is None else rows
+        self.setToolTip(self._tooltip_base)
         self.setVisible(len(self._values) >= 2)
         self.update()
 
     def set_current(self, index: int) -> None:
-        self._current = index
+        pos = bisect_left(self._rows, index)
+        self._current = pos if pos < len(self._rows) and self._rows[pos] == index else -1
         self.update()
 
     def clear(self) -> None:
         self._values = []
+        self._rows = []
         self._current = -1
+        self.setToolTip(self._tooltip_base)
         self.setVisible(False)
         self.update()
 
@@ -51,7 +58,7 @@ class SharpnessCurveWidget(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and len(self._values) >= 2:
-            self.frame_clicked.emit(self._index_from_x(event.position().x()))
+            self.frame_clicked.emit(self._rows[self._index_from_x(event.position().x())])
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -59,8 +66,8 @@ class SharpnessCurveWidget(QWidget):
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         n = len(self._values)
         if n:
-            idx = self._index_from_x(event.position().x())
-            extra = f" — #{idx + 1}" if self._tooltip_base else f"#{idx + 1}"
+            row = self._rows[self._index_from_x(event.position().x())]
+            extra = f" — #{row + 1}" if self._tooltip_base else f"#{row + 1}"
             self.setToolTip(self._tooltip_base + extra)
         super().mouseMoveEvent(event)
 

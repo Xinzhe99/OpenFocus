@@ -150,7 +150,8 @@ def test_frozen_resource_manifest_covers_runtime_files():
     assert expected <= included
     assert {path.relative_to(ROOT).as_posix() for path in (ROOT / 'assets').glob('*.svg')} <= included
     assert {'assets/launch.mp4', 'assets/readme/**', 'assets/Examples/**',
-            'docs/ux-specs/**', 'ui/*.py'} <= set(manifest['exclude'])
+            'docs/ux-specs/**', 'ui/*.py', 'imageio_ffmpeg/**',
+            'imageio_ffmpeg-*.dist-info/**'} <= set(manifest['exclude'])
 
 
 def test_frozen_resource_verifier_checks_hashes_and_exclusions(tmp_path):

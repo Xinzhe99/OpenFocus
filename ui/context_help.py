@@ -329,6 +329,7 @@ class IllustratedHelpDialog(HelpDialog):
                 )
                 for spec in registration_algorithms()
             ]
+            methods.append((trans.t('action_center_crop_stack'), trans.t('action_center_crop_stack_hint')))
             sections.append((None, methods))
         else:
             from ui.algorithm_combo import fusion_label, fusion_method_groups

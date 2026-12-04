@@ -178,6 +178,7 @@ class TransformManager:
         try:
             if not window.raw_images:
                 window.source_revision = getattr(window, "source_revision", 0) + 1
+                window.current_display_index = -1
                 self._update_sharpness_curve(window)
                 window.stack_images = []
                 window._source_pixmap_lru = []
@@ -276,16 +277,7 @@ class TransformManager:
                     sync()
 
                 target_index = 0 if initial_index is None else int(initial_index)
-                target_index = max(0, min(target_index, len(window.stack_images) - 1))
-
-                blocked = window.stack_slider.blockSignals(True)
-                try:
-                    window.source_manager.update_slider_range()
-                    window.stack_slider.setValue(target_index)
-                finally:
-                    window.stack_slider.blockSignals(blocked)
-                window.file_list.setCurrentRow(target_index)
-                window.update_source_view(target_index)
+                window.source_manager.sync_preview_navigation(target_index)
             if hasattr(window, '_start_source_previews'):
                 window._skip_redundant_sharpness_sync = True
                 try:
@@ -320,29 +312,31 @@ class TransformManager:
         curve = getattr(window, "sharpness_curve", None)
         if curve is None:
             return
-        if any(not preview_ready(frame) for frame in window.raw_images):
-            curve.set_data([])
+        rows = window.included_indices()
+        frames = [window.raw_images[row] for row in rows]
+        if not frames or any(not preview_ready(frame) for frame in frames):
+            curve.clear()
             return
-        if any(img.ndim == 3 and img.shape[2] == 4 for img in window.raw_images):
-            curve.set_data([])
+        if any(img.ndim == 3 and img.shape[2] == 4 for img in frames):
+            curve.clear()
             return
         bounded_scores = getattr(window, "_bounded_source_scores", None)
         bounded_cache = getattr(window, "_bounded_source_previews", None)
-        for frame in window.raw_images:
+        for frame in frames:
             if TransformManager._is_heavy_non_source(frame):
                 s_entry = bounded_scores.get(id(frame)) if bounded_scores else None
                 if s_entry is not None and s_entry[0] is frame and s_entry[1] is not None:
                     continue
                 entry = bounded_cache.get(id(frame)) if bounded_cache else None
                 if entry is None or entry[0] is not frame or entry[2] is None:
-                    curve.set_data([])
+                    curve.clear()
                     return
         try:
             scores = getattr(window, "_source_preview_sharpness", None)
             if scores is None:
                 scores = window._source_preview_sharpness = WeakKeyDictionary()
             values = []
-            for frame in window.raw_images:
+            for frame in frames:
                 if TransformManager._is_heavy_non_source(frame):
                     s_entry = bounded_scores.get(id(frame)) if bounded_scores else None
                     if s_entry is not None and s_entry[0] is frame and s_entry[1] is not None:
@@ -371,7 +365,7 @@ class TransformManager:
                 if cacheable:
                     scores[preview] = score
                 values.append(score)
-            curve.set_data(values)
+            curve.set_data(values, rows=rows)
             curve.set_current(window.current_display_index)
         except Exception as exc:
             curve.clear()

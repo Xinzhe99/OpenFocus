@@ -419,6 +419,13 @@ def setup_menus(window: QMainWindow) -> None:
         sync_substacks()
         batch_menu.aboutToShow.connect(sync_substacks)
 
+    crop_stack_action = QAction(trans.t('action_center_crop_stack'), window)
+    crop_stack_action.setProperty('trans_key', 'action_center_crop_stack')
+    crop_stack_action.setToolTip(trans.t('action_center_crop_stack_hint'))
+    crop_stack_action.triggered.connect(lambda: window.output_manager.center_crop_stack())
+    batch_menu.addAction(crop_stack_action)
+    window.ui_objs['action_center_crop_stack'] = crop_stack_action
+
     batch_menu.addSeparator()
 
     compare_action = QAction(trans.t('action_method_compare'), window)

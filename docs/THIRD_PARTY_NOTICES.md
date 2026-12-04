@@ -32,6 +32,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## FFmpeg for optional video export
+
+From the desktop video export dialog, users can select a local FFmpeg executable
+or download an executable directly from the official `imageio-ffmpeg` 0.8.2
+wheels on PyPI. OpenFocus verifies the download and executable against pinned
+SHA-256 digests before installing the executable in the user's application data.
+
+- The `imageio-ffmpeg` Python wrapper uses the BSD 2-Clause license. Its
+  [PyPI release files](https://pypi.org/project/imageio-ffmpeg/0.8.2/#files) and
+  [upstream binary manifest](https://github.com/imageio/imageio-ffmpeg/blob/v0.8.2/tools/ffmpeg-sources.json)
+  identify the original binary downloads and checksums.
+- **Windows x64** downloads the Gyan FFmpeg 9.0.2 essentials build under GPL 3.0
+  or later. The distributor lists the source revision and build details with
+  its binaries. [Gyan release](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2)
+- **macOS arm64** downloads the OSXExperts FFmpeg 9.0 build. Its FFmpeg components
+  report GPL 2.0 or later. The publisher supplies general build instructions.
+  [OSXExperts builds](https://www.osxexperts.net/)
+- **Linux x86_64** downloads the BtbN GPL 3.0-or-later build from the 2026-09-30
+  autobuild, based on FFmpeg revision `2a571b6068`. The distributor publishes
+  build recipes and source pins in the build repository.
+  [BtbN release](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-09-30-13-08)
+
+The original publishers provide their downloads and source information at the
+links above. Reproducing the exact macOS executable also requires the original
+dependency revisions and build inputs from the publisher.
+
 ## PyOpenCL — OpenCL GPU access
 
 - **Upstream**: https://github.com/inducer/pyopencl

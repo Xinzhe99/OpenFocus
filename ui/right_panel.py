@@ -37,7 +37,8 @@ from ui.styles import (
     SOURCE_LIST_STYLE,
 )
 from locales import trans
-from core.algorithms import FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion
+from core.algorithms import (CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, fusion_algorithms,
+                             registration_algorithms, get_fusion)
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import ContextHelpBeacon, register_help_target
 from utils.design_tokens import palette
@@ -287,11 +288,14 @@ def fusion_items():
         (spec.id, spec.label_key, spec.hint_key) for spec in fusion_algorithms())
 
 
-def alignment_items():
-    return tuple((spec.id, spec.label_key, spec.hint_key)
-                 for spec in registration_algorithms())
-
 ALIGN_DEFAULT = "ecc"
+
+
+def alignment_items():
+    methods = tuple((spec.id, spec.label_key, spec.hint_key)
+                    for spec in registration_algorithms())
+    return methods + ((CROP_ONLY_ALIGNMENT, "action_center_crop_stack", "action_center_crop_stack_hint"),)
+
 
 def refresh_experimental_selectors(window):
     """Refresh labels and availability without changing selected methods."""

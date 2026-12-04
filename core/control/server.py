@@ -30,6 +30,7 @@ from core.control.protocol import (
     write_discovery,
 )
 from core.algorithms import (
+    CROP_ONLY_ALIGNMENT,
     fusion_algorithms, get_fusion, get_registration, registration_algorithms,
     resolve_fusion_parameters, desktop_registration_parameters,
 )
@@ -208,6 +209,9 @@ def _view_state(window):
     source = getattr(window, "lbl_source_img", None)
     result = getattr(window, "lbl_result_img", None)
     slider = getattr(window, "stack_slider", None)
+    source_index = getattr(window, "current_display_index", None)
+    if source_index is None and slider is not None:
+        source_index = slider.value()
     result_slider = getattr(window, "result_slider", None)
     view_stack = getattr(window, "view_stack", None)
 
@@ -219,7 +223,7 @@ def _view_state(window):
         return list(rect.getRect()) if rect is not None else None
 
     return {
-        "source_index": int(slider.value()) if slider is not None else None,
+        "source_index": int(source_index) if source_index is not None and source_index >= 0 else None,
         "result_index": (int(result_slider.value())
                          if result_slider is not None else None),
         "source_zoom": zoom(source),
@@ -764,7 +768,7 @@ class ControlServer(QObject):
             "platform": platform.platform(),
             "python": sys.version.split()[0],
             "methods": methods,
-            "registrations": [spec.id for spec in registration_algorithms()],
+            "registrations": [spec.id for spec in registration_algorithms()] + [CROP_ONLY_ALIGNMENT],
             "capabilities": capabilities,
             "control": {"schema": SCHEMA, "socket": self.socket_name,
                         "token_required": True, "commands": list(_COMMANDS)},
@@ -776,6 +780,8 @@ class ControlServer(QObject):
         from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_label
         method = window.current_fusion_method()
         alignment = window.current_alignment_method()
+        if getattr(window, 'is_crop_only_selected', lambda: False)():
+            alignment = CROP_ONLY_ALIGNMENT
         return {
             "stack": _stack_info(window),
             "method": {"id": method,
@@ -949,7 +955,7 @@ class ControlServer(QObject):
             reason = desktop_fusion_lock_reason(window, method)
             if reason:
                 raise ValueError(reason)
-        elif method != 'none':
+        elif method not in ('none', CROP_ONLY_ALIGNMENT):
             get_registration(method)
         combo = window.combo_fusion if fusion else window.combo_align
         if combo.findData(method) < 0:
@@ -960,6 +966,10 @@ class ControlServer(QObject):
         values = args["parameters"]
         if not isinstance(values, dict):
             raise ControlError("invalid_argument", "parameters must be an object")
+        if not fusion and method == CROP_ONLY_ALIGNMENT:
+            if values:
+                raise ValueError("Crop-only mode has no registration parameters")
+            return
         if method == "none":
             if values:
                 raise ValueError("Alignment-only output has no fusion parameters" if fusion
@@ -1050,9 +1060,15 @@ class ControlServer(QObject):
                 or getattr(manager, '_pending_storage', None) is not None):
             raise ControlError("busy", "A render is already running",
                                "Wait for render.state to leave 'rendering' or call render.cancel.")
-        preview = _boolean(args, "preview", default=self._default_render_preview)
-        method = self.window.current_fusion_method()
-        alignment = self.window.current_alignment_method()
+        crop_only = getattr(self.window, 'is_crop_only_selected', lambda: False)()
+        preview = _boolean(args, "preview", default=self._default_render_preview and not crop_only)
+        if crop_only:
+            if preview:
+                raise ControlError("invalid_argument", "Crop-only mode requires a full render.")
+            method, alignment = "none", CROP_ONLY_ALIGNMENT
+        else:
+            method = self.window.current_fusion_method()
+            alignment = self.window.current_alignment_method()
         if method == "none" and alignment == "none":
             raise ControlError(
                 "invalid_argument",
@@ -1138,6 +1154,8 @@ class ControlServer(QObject):
                 "Pass roi_mode ('crop' or 'paste') and roi_base_index, or "
                 "leave ROI mode.")
         if status == "no_frames":
+            if alignment == CROP_ONLY_ALIGNMENT:
+                raise ControlError("invalid_argument", trans.t('center_crop_stack_empty'))
             raise ControlError("invalid_argument",
                                "At least two usable frames are required",
                                "Load a stack or include more frames first.")

@@ -31,6 +31,7 @@ from utils.export_paths import unique_path
 from utils.file_manager import select_in_file_manager
 from utils.output_share import (encode_jpeg_preview, file_urls_mime_data,
                                 jpeg_mime_data, set_clipboard_payload)
+from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
 from core.source_frames import resolve_frame
 from utils.frame_pixels import (is_qobject_alive, preview_pixels as source_display_image,
                                 run_pixel_worker, safe_disconnect)
@@ -874,9 +875,11 @@ class OutputManager:
                 h, w = record.aligned_shape[:2]
                 lines.append(trans.t('status_res_fmt').format(w, h))
             if record.aligned_methods:
-                from core.algorithms import get_registration
                 names = []
                 for method in record.aligned_methods:
+                    if method == CROP_ONLY_ALIGNMENT:
+                        names.append(trans.t('action_center_crop_stack'))
+                        continue
                     try:
                         names.append(trans.t(get_registration(method).label_key))
                     except ValueError:
@@ -2611,7 +2614,16 @@ class OutputManager:
         record = self.record_for_item(window.output_list.currentItem())
         if record is None or record.kind != 'aligned':
             return
-        for index, frame in enumerate(window.registration_results):
+        frames = window.registration_results
+        if record.aligned_methods == (CROP_ONLY_ALIGNMENT,):
+            # A large cropped stack stays lazy. Preload only the frames the
+            # slider can reach in one step instead of decoding the sequence.
+            row = window.current_result_index
+            indices = range(max(0, row - 1), min(len(frames), row + 2))
+        else:
+            indices = range(len(frames))
+        for index in indices:
+            frame = frames[index]
             key = self._registration_cache_key(index, frame, record)
             if key not in self._registration_prefetched and key not in self._registration_previews:
                 self._registration_prefetched.add(key)
@@ -2856,6 +2868,46 @@ class OutputManager:
         worker.submit(request)
         worker.start()
 
+    def center_crop_stack(self, stack=None) -> Optional[OutputRecord]:
+        """Publish the supplied or checked input frames at their shared centered crop."""
+        from core.image_loader import stack_icc_profile
+        from core.source_frames import crop_frame
+
+        window = self.window
+        frames, names, indices = window.effective_stack() if stack is None else stack
+        if not frames:
+            show_warning_box(window, trans.t('action_center_crop_stack'),
+                             trans.t('center_crop_stack_empty'))
+            return
+
+        height = min(frame.shape[0] for frame in frames)
+        width = min(frame.shape[1] for frame in frames)
+        cropped = []
+        for frame in frames:
+            h, w = frame.shape[:2]
+            cropped.append(frame if (h, w) == (height, width) else
+                           crop_frame(frame, (w - width) // 2, (h - height) // 2, width, height))
+
+        def select(values):
+            return tuple(values[i] for i in indices) if len(values) == len(window.raw_images) else ()
+
+        exifs = select(window.image_source_exifs)
+        record = publish_aligned_stack(
+            window, cropped, filenames=names,
+            label=trans.t('output_center_crop_stack').format(n=len(cropped), width=width, height=height),
+            frame_ids=select(window.label_manager.frame_ids('input')),
+            icc_profile=stack_icc_profile(window, indices),
+            linear_dng_metadata=window.linear_dng_metadata,
+            alignment_options=(CROP_ONLY_ALIGNMENT,),
+            source_frames=frames, source_indices=indices, source_revision=window.source_revision,
+            source_paths=select(window.image_source_paths),
+            source_exif=(exifs[0] or b'') if exifs else b'', frame_exif=exifs,
+            frame_icc_profiles=select(window.image_icc_profiles),
+        )
+        if window.wipe_active:
+            window.refresh_wipe_controls()
+        return record
+
     def _registration_display_error(self, exc):
         show_message_box(
             self.window,
@@ -2869,16 +2921,18 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
                           source_frames=None, source_indices=None, source_revision=0,
                           linear_dng_metadata=None, alignment_options=None,
                           source_exif=b"", frame_exif=(), frame_icc_profiles=(),
-                          registration_details=None) -> Optional[OutputRecord]:
-    """List an aligned stack once; write its folder only on explicit export."""
+                          registration_details=None, label=None, frame_ids=None,
+                          source_paths=()) -> Optional[OutputRecord]:
+    """Publish an output stack with the existing stack preview and export actions."""
     if not frames:
         return
-    indices = list(getattr(window, 'registered_source_indices', ()) or range(len(frames)))
+    indices = source_indices or getattr(window, 'registered_source_indices', ()) or range(len(frames))
     if filenames is None:
         source_names = list(getattr(window, 'image_filenames', ()) or ())
         filenames = [source_names[i] if i < len(source_names) else f'frame_{i + 1:04d}.png' for i in indices]
     names = tuple(filenames)
-    label = trans.t('output_aligned_stack').format(n=len(frames))
+    if label is None:
+        label = trans.t('output_aligned_stack').format(n=len(frames))
     record = OutputRecord.create(None, label, kind='aligned', exported=False,
                                  registration_details=registration_details)
     # Registered-frame watermarks use the same stack ownership as results;
@@ -2886,11 +2940,13 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
     record.stack_lineage = watermark.stack_lineage(window)
     record.aligned_frames = tuple(frames)
     record.aligned_names = names
-    record.aligned_frame_ids = tuple(getattr(window, 'registration_frame_ids', ()) or ())
+    record.aligned_frame_ids = tuple((getattr(window, 'registration_frame_ids', ()) or ())
+                                     if frame_ids is None else frame_ids)
     record.aligned_shape = tuple(frames[0].shape)
     record.aligned_methods = tuple(alignment_options or ())
     record.linear_dng_metadata = deepcopy(linear_dng_metadata)
     record.frame_icc_profiles = tuple(frame_icc_profiles or ())
+    record.source_paths = tuple(source_paths)
     if source_frames is not None and len(source_frames) == len(frames):
         record.aligned_source_frames = tuple(source_frames)
         record.aligned_source_indices = tuple(source_indices or range(len(frames)))
