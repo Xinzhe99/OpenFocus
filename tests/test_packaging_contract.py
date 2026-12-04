@@ -6,6 +6,7 @@ the dependency and package-data contract without requiring a GPU.
 """
 import ast
 import importlib
+import importlib.util
 import json
 import re
 import runpy
@@ -278,13 +279,26 @@ def test_lazy_dialog_hooks_cover_every_dialog_and_controller():
     assert {"dialogs.stack_video_export", "dialogs.html_animation"} <= dialogs & controllers
 
 
-def test_named_lazy_modules_are_hooked_and_importable(monkeypatch):
+NAMED_LAZY_MODULES = (
+    "dialogs.stack_video_export", "dialogs.html_animation", "dialogs.roi",
+    "core.stack_video_export", "core.workers", "controllers.render_manager",
+    "controllers.batch_manager", "controllers.update_manager",
+)
+
+
+def test_named_lazy_modules_are_hooked(monkeypatch):
     imported = _all_hook_imports(monkeypatch)
-    monkeypatch.undo()
-    for module in ("dialogs.stack_video_export", "dialogs.html_animation", "dialogs.roi",
-                   "core.stack_video_export", "core.workers", "controllers.render_manager",
-                   "controllers.batch_manager", "controllers.update_manager"):
+    for module in NAMED_LAZY_MODULES:
         assert module in imported, module
+        # A source check: find_spec would import the Qt-backed parent package.
+        assert (ROOT / f"{module.replace('.', '/')}.py").is_file(), module
+
+
+@pytest.mark.skipif(
+    any(importlib.util.find_spec(name) is None for name in ("PyQt6", "cv2", "numpy")),
+    reason="importing application modules needs the GUI runtime")
+def test_named_lazy_modules_import_cleanly():
+    for module in NAMED_LAZY_MODULES:
         importlib.import_module(module)
 
 
