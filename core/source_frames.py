@@ -1106,12 +1106,19 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
                         raw_bytes = None
                 if raw_bytes is not None:
                     _check_preview_cancel(should_cancel)
-                    decoded = imagecodecs.jpeg8_decode(raw_bytes, outcolorspace='BGR', scale=(1, scale_den))
+                    try:
+                        decoded = imagecodecs.jpeg8_decode(raw_bytes, outcolorspace='BGR',
+                                                           scale=(1, scale_den))
+                    except TypeError:
+                        # imagecodecs releases without scaled JPEG decoding
+                        # reject the keyword; Pillow below reduces instead.
+                        decoded = None
                     del raw_bytes
-                    _check_preview_cancel(should_cancel)
-                    if decoded.shape[1] != target[0] or decoded.shape[0] != target[1]:
-                        decoded = cv2.resize(decoded, target, interpolation=cv2.INTER_AREA)
-                    return decoded
+                    if decoded is not None:
+                        _check_preview_cancel(should_cancel)
+                        if decoded.shape[1] != target[0] or decoded.shape[0] != target[1]:
+                            decoded = cv2.resize(decoded, target, interpolation=cv2.INTER_AREA)
+                        return decoded
             except InterruptedError:
                 raise
             except (ImportError, OSError, RuntimeError, ValueError, ResourceLimitError):

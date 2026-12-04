@@ -1624,3 +1624,24 @@ def test_raw_preview_extract_thumb_sensor_cap(tmp_path, monkeypatch):
     assert thumb_calls == [True]
     assert not isinstance(ok_preview, sources._UnavailablePreview)
     assert ok_preview.shape == (12, 16, 3)
+
+
+def test_jpeg_preview_falls_back_when_imagecodecs_cannot_scale(tmp_path, monkeypatch):
+    imagecodecs = pytest.importorskip('imagecodecs')
+    edge = sources.PREVIEW_EDGE
+    path = _jpeg(tmp_path, 'scaled.jpg', shape=(edge * 3, edge * 4))
+    calls = []
+
+    # Releases before scaled decoding have no ``scale`` keyword.
+    def jpeg8_decode(data, *, tables=None, colorspace=None, outcolorspace=None,
+                     shape=None, out=None):
+        calls.append(outcolorspace)
+        return pytest.fail('unscaled decode should not run')
+
+    monkeypatch.setattr(imagecodecs, 'jpeg8_decode', jpeg8_decode)
+    with Image.open(path) as image:
+        preview = sources._pil_preview(image)
+
+    assert calls == []
+    assert preview.shape[:2] == (edge * 3 // 4, edge)
+    assert preview.dtype == np.uint8
