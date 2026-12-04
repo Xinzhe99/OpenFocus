@@ -19,6 +19,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
   installed encoder supports them.
 
+### Changed
+- Retouch Auto background reuses the aligned frames the window still keeps
+  from the render instead of decoding and aligning every source again. On a
+  16-frame 20-megapixel ORF stack at 2 threads, frame preparation took 1.1 s
+  instead of 22.6 s and wrote nothing to scratch instead of 1.8 GiB, with
+  identical output. Larger stacks are not kept, so they decode as before.
+- Faithful Auto background decodes its sources ahead on the planned workers
+  when memory allows. On a 52-frame 20-megapixel ORF stack at 2 threads,
+  frame preparation took 68 s instead of 87 s, with identical output.
+
 ### Fixed
 - Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected
   keyword argument 'scale'" when the installed imagecodecs cannot decode JPEG
