@@ -9,6 +9,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **File → Open Image Frames** offers one filter per file type (JPEG, TIFF,
   PNG and others, all raw formats, and each raw format such as ORF or CR2) and remembers the last one chosen, so a folder of camera
   JPEGs and their raw files can show just one kind for range selection.
+### Fixed
+- Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected
+  keyword argument 'scale'" when the installed imagecodecs cannot decode JPEG
+  at reduced scale; previews fall back to Pillow.
 
 ## [2.1.3] - 2026-12-03
 
