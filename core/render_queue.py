@@ -15,7 +15,7 @@ import uuid
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from core.algorithms import get_fusion, get_registration
+from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
 from locales import trans
 
 STATUS_QUEUED = "queued"
@@ -51,7 +51,10 @@ def format_queue_job_label(
     options: Optional[dict] = None,
 ) -> str:
     """Build a concise human-readable label for a queued OpenFocus job."""
-    if method == "none":
+    crop_only = align_method == CROP_ONLY_ALIGNMENT
+    if crop_only:
+        base = trans.t("action_center_crop_stack")
+    elif method == "none":
         base = trans.t("radio_no_fusion")
     else:
         try:
@@ -61,7 +64,7 @@ def format_queue_job_label(
 
     params = method_params or {}
     parts = []
-    if method != "none":
+    if method != "none" and not crop_only:
         try:
             spec = get_fusion(method)
             ordered_keys = [p.key for p in spec.parameters]
@@ -88,7 +91,7 @@ def format_queue_job_label(
         suffixes.append(trans.t("render_queue_frames_count").format(count=int(frame_count)))
     if options and options.get("preview"):
         suffixes.append(trans.t("render_queue_preview_tag"))
-    if method == "none" and align_method and align_method != "none":
+    if method == "none" and align_method and align_method != "none" and not crop_only:
         try:
             align_name = trans.t(get_registration(align_method).label_key)
         except Exception:

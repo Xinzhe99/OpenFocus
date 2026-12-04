@@ -1339,7 +1339,7 @@ EN = {
     "msg_no_input_images_text": "Please load images first.",
     "msg_no_images_save_stack_text": "Please load images first to save the stack.",
     "msg_size_mismatch_stack_text": "Not all images have the same dimensions.",
-    "msg_size_mismatch_open_info": "Continue opening the stack? To create a stack of matching sizes, use Tools → Match Frame Sizes (Crop Only).",
+    "msg_size_mismatch_open_info": "Continue opening the stack? To create an output stack of matching sizes, select Match Frame Sizes (Crop Only) under Registration and click Start Render.",
     "msg_load_images_failed_text": "Failed to load images: {message}",
     "msg_no_folders_title": "No Folders",
     "msg_no_folders_text": "Please add at least one folder to process.",

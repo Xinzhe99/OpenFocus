@@ -1528,6 +1528,30 @@ def test_render_start_applies_preview_flag_in_both_directions(server, control_wi
     assert requests == [True, False, False, True, False]
 
 
+def test_render_start_crop_only_accepts_one_frame_and_publishes_a_stack(server, control_window):
+    window = control_window
+    window.set_fusion_method("none")
+    assert "center_crop" in call(server, "app.info")["result"]["registrations"]
+    assert call(server, "align.set", id="center_crop", parameters={"auto_crop": True})["error"]["code"] == "invalid_argument"
+    assert call(server, "app.state")["result"]["alignment"]["id"] == "none"
+    assert call(server, "align.set", id="center_crop")["result"] == {"id": "center_crop", "parameters": {}}
+    assert call(server, "app.state")["result"]["alignment"]["id"] == "center_crop"
+    assert call(server, "render.start", preview=True)["error"]["code"] == "invalid_argument"
+    assert call(server, "render.start")["error"]["code"] == "invalid_argument"
+
+    frame = np.full((40, 60, 3), 80, dtype=np.uint8)
+    window.raw_images = [frame]
+    window.base_images = [frame]
+    window.image_filenames = ["one.png"]
+    assert window.transform_manager.reload_image_stack()
+
+    started = call(server, "render.start")["result"]
+    assert started["alignment"] == "center_crop" and not started["preview"]
+    result = call(server, "render.result")["result"]
+    assert result["shape"] == [40, 60, 3]
+    assert result["output"]["kind"] == "aligned"
+
+
 def test_project_open_refuses_dirty_project_without_force(server, control_window, monkeypatch):
     from utils import project_file
 

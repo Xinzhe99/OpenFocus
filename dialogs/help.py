@@ -156,6 +156,7 @@ class RegistrationHelpDialog(HelpDialog):
             )
             for spec in registration_algorithms()
         ]
+        methods.append((trans.t('action_center_crop_stack'), trans.t('action_center_crop_stack_hint')))
         title = trans.t('help_registration_title')
         super().__init__(title, _method_help(title, [(None, methods)], parent,
                                              ''.join(intro.parts)), parent)

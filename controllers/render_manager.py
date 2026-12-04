@@ -17,6 +17,7 @@ from core.render_context import RegistrationDetails, build_render_context
 from utils.validators import intersect_roi
 from locales import trans
 from core.algorithms import (
+    CROP_ONLY_ALIGNMENT,
     alignment_steps,
     default_base_frame,
     fusion_algorithms,
@@ -209,6 +210,7 @@ class RenderManager:
                 tuple(id(frame) for frame in frames), tuple(names), tuple(included),
                 tuple(getattr(window, 'image_source_paths', ()) or ()),
                 method, window.current_alignment_method(),
+                getattr(window, 'is_crop_only_selected', lambda: False)(),
                 deepcopy(self._processing_parameters(method)),
                 tuple(getattr(window, name, None) for name in (
                     'thread_count', 'resource_preference', 'current_scale_factor',
@@ -895,12 +897,13 @@ class RenderManager:
                 render.setText(trans.t('btn_cancel_render'))
             self._set_compare_button("disabled")
         else:
+            crop_only = getattr(window, 'is_crop_only_selected', lambda: False)()
             if render is not None:
-                reason = self._render_lock_reason()
+                reason = '' if crop_only else self._render_lock_reason()
                 render.setEnabled(not reason)
-                render.setToolTip(reason)
+                render.setToolTip(trans.t('action_center_crop_stack_hint') if crop_only else reason)
                 render.setText(trans.t('btn_render'))
-            reason = self._alignment_lock_reason()
+            reason = trans.t('action_center_crop_stack_hint') if crop_only else self._alignment_lock_reason()
             self._set_compare_button('disabled' if reason else 'idle', reason)
 
     def _stop_compare_timer(self) -> None:
@@ -1348,6 +1351,8 @@ class RenderManager:
             window.statusBar().showMessage(trans.t('btn_render_processing'), 3000)
             return
  
+        if getattr(window, 'is_crop_only_selected', lambda: False)():
+            return
         if len(window.effective_stack()[0]) < 2:
             show_warning_box(window, trans.t("msg_no_images_title"), trans.t("msg_render_need_images_text"))
             return
@@ -1496,7 +1501,12 @@ class RenderManager:
                 getattr(window, "source_manager", None), "_load_worker", None) is not None else "cancelled"
             window.statusBar().showMessage(trans.t("msg_render_queue_cancelled"), 5000)
             return
-        if queue_item is not None:
+        crop_only = (queue_item.align_method == CROP_ONLY_ALIGNMENT if queue_item is not None
+                     else force_algorithm is None and not is_substack and not is_stack_outputs
+                     and getattr(window, 'is_crop_only_selected', lambda: False)())
+        if crop_only:
+            reason = ''
+        elif queue_item is not None:
             reason = desktop_fusion_lock_reason(window, queue_item.method) or (
                 trans.t('experimental_locked_hint')
                 if alignment_is_locked(window, queue_item.align_method) else ''
@@ -1575,6 +1585,27 @@ class RenderManager:
             ]
         else:
             stack_images, stack_filenames, included_idx = window.effective_stack()
+        if crop_only:
+            if not stack_images:
+                self._start_status = 'no_frames'
+                if interactive:
+                    show_warning_box(window, trans.t('action_center_crop_stack'),
+                                     trans.t('center_crop_stack_empty'))
+                return
+            self.dismiss_live_preview()
+            record = window.output_manager.center_crop_stack((stack_images, stack_filenames, included_idx))
+            self.last_state = 'done'
+            self.last_error = None
+            self.last_result = {
+                'method': 'none', 'device': 'CPU', 'preview': False,
+                'registration_performed': False, 'frame_count': len(stack_images),
+                'shape': list(record.aligned_shape),
+            }
+            self.last_storage_assessment = self.performance_report = self._control_progress = None
+            if queue_item is not None:
+                window.render_queue.notify_job_completed(
+                    queue_item.job_id, result_name=record.label, result_output_id=record.output_id)
+            return
         if len(stack_images) < 2:
             if interactive:
                 show_warning_box(window, trans.t("msg_no_images_title"), trans.t("msg_render_need_images_text"))

@@ -31,6 +31,7 @@ from utils.export_paths import unique_path
 from utils.file_manager import select_in_file_manager
 from utils.output_share import (encode_jpeg_preview, file_urls_mime_data,
                                 jpeg_mime_data, set_clipboard_payload)
+from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
 from core.source_frames import resolve_frame
 from utils.frame_pixels import (is_qobject_alive, preview_pixels as source_display_image,
                                 run_pixel_worker, safe_disconnect)
@@ -874,9 +875,11 @@ class OutputManager:
                 h, w = record.aligned_shape[:2]
                 lines.append(trans.t('status_res_fmt').format(w, h))
             if record.aligned_methods:
-                from core.algorithms import get_registration
                 names = []
                 for method in record.aligned_methods:
+                    if method == CROP_ONLY_ALIGNMENT:
+                        names.append(trans.t('action_center_crop_stack'))
+                        continue
                     try:
                         names.append(trans.t(get_registration(method).label_key))
                     except ValueError:
@@ -2611,7 +2614,16 @@ class OutputManager:
         record = self.record_for_item(window.output_list.currentItem())
         if record is None or record.kind != 'aligned':
             return
-        for index, frame in enumerate(window.registration_results):
+        frames = window.registration_results
+        if record.aligned_methods == (CROP_ONLY_ALIGNMENT,):
+            # A large cropped stack stays lazy. Preload only the frames the
+            # slider can reach in one step instead of decoding the sequence.
+            row = window.current_result_index
+            indices = range(max(0, row - 1), min(len(frames), row + 2))
+        else:
+            indices = range(len(frames))
+        for index in indices:
+            frame = frames[index]
             key = self._registration_cache_key(index, frame, record)
             if key not in self._registration_prefetched and key not in self._registration_previews:
                 self._registration_prefetched.add(key)
@@ -2856,13 +2868,13 @@ class OutputManager:
         worker.submit(request)
         worker.start()
 
-    def center_crop_stack(self) -> None:
-        """Publish the checked input frames with the largest shared centered crop."""
+    def center_crop_stack(self, stack=None) -> Optional[OutputRecord]:
+        """Publish the supplied or checked input frames at their shared centered crop."""
         from core.image_loader import stack_icc_profile
         from core.source_frames import crop_frame
 
         window = self.window
-        frames, names, indices = window.effective_stack()
+        frames, names, indices = window.effective_stack() if stack is None else stack
         if not frames:
             show_warning_box(window, trans.t('action_center_crop_stack'),
                              trans.t('center_crop_stack_empty'))
@@ -2880,12 +2892,13 @@ class OutputManager:
             return tuple(values[i] for i in indices) if len(values) == len(window.raw_images) else ()
 
         exifs = select(window.image_source_exifs)
-        publish_aligned_stack(
+        record = publish_aligned_stack(
             window, cropped, filenames=names,
             label=trans.t('output_center_crop_stack').format(n=len(cropped), width=width, height=height),
             frame_ids=select(window.label_manager.frame_ids('input')),
             icc_profile=stack_icc_profile(window, indices),
             linear_dng_metadata=window.linear_dng_metadata,
+            alignment_options=(CROP_ONLY_ALIGNMENT,),
             source_frames=frames, source_indices=indices, source_revision=window.source_revision,
             source_paths=select(window.image_source_paths),
             source_exif=(exifs[0] or b'') if exifs else b'', frame_exif=exifs,
@@ -2893,6 +2906,7 @@ class OutputManager:
         )
         if window.wipe_active:
             window.refresh_wipe_controls()
+        return record
 
     def _registration_display_error(self, exc):
         show_message_box(

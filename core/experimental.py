@@ -2,9 +2,9 @@
 
 
 def alignment_is_experimental(method):
-    if method is None:
+    from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
+    if method in (None, CROP_ONLY_ALIGNMENT):
         return False
-    from core.algorithms import get_registration
     try:
         return get_registration(method).experimental
     except ValueError:

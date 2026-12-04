@@ -1324,7 +1324,7 @@ ZH = {
     "msg_no_input_images_text": "请先加载图像。",
     "msg_no_images_save_stack_text": "请先加载图像以保存图像栈。",
     "msg_size_mismatch_stack_text": "并非所有图像尺寸一致。",
-    "msg_size_mismatch_open_info": "仍然要继续打开这组图像栈吗？如需等尺寸的输出，可使用“工具 → 统一画幅（仅裁切）”。",
+    "msg_size_mismatch_open_info": "仍然要继续打开这组图像栈吗？如需生成等尺寸的输出栈，请在图像配准中选择「统一画幅（仅裁切）」，然后点击「开始渲染」。",
     "msg_load_images_failed_text": "加载图像失败: {message}",
     "msg_no_folders_title": "没有文件夹",
     "msg_no_folders_text": "请至少添加一个文件夹进行处理。",

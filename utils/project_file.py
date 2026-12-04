@@ -21,7 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from utils.file_modes import apply_default_directory_mode, apply_destination_mode
 
-from core.algorithms import (fusion_algorithms, registration_algorithms, get_fusion, get_registration,
+from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, registration_algorithms,
+                             get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
@@ -245,7 +246,8 @@ def apply_template(window, settings):
     settings = validate_template_settings(settings)
     registrations = settings.setdefault("registration_parameters", {})
     alignment = settings.get("alignment_method", "none")
-    registrations.setdefault(alignment, {})
+    if alignment != CROP_ONLY_ALIGNMENT:
+        registrations.setdefault(alignment, {})
     settings["registration_parameters"] = {
         name: resolve_registration_parameters(name, values)
         for name, values in registrations.items()}
@@ -312,10 +314,12 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     from constants import app_display_version
     method = window.current_fusion_method()
     brightness = getattr(window, "brightness_option_for", None)
-    alignment = window.current_alignment_method()
+    crop_only = getattr(window, 'is_crop_only_selected', lambda: False)()
+    alignment = CROP_ONLY_ALIGNMENT if crop_only else window.current_alignment_method()
     if method != "none":
         get_fusion(method)
-    get_registration(alignment)
+    if not crop_only:
+        get_registration(alignment)
     settings = {
         "fusion_method": method,
         "alignment_method": alignment,
@@ -939,7 +943,8 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
         alignment = ("both" if settings.get("align_homography") and settings.get("align_ecc")
                      else "ecc" if settings.get("align_ecc")
                      else "homography" if settings.get("align_homography") else "none")
-    get_registration(alignment)
+    if alignment != CROP_ONLY_ALIGNMENT:
+        get_registration(alignment)
     settings["alignment_method"] = alignment
     parameters = settings.get("method_parameters", {})
     registrations = settings.get("registration_parameters", {})

@@ -1315,7 +1315,8 @@ def test_video_dialog_updates_filtered_summary_and_restores_playback_options(qap
         empty.close()
 
 
-def test_crop_only_menu_keeps_motion_and_exports_images_at_shared_size(control_window, tmp_path):
+@pytest.mark.parametrize("entry", ["render", "queue", "tools"])
+def test_crop_only_keeps_motion_and_exports_images_at_shared_size(control_window, tmp_path, entry):
     from core.source_frames import resolve_frame
     from utils.image_utils import imread_unicode
 
@@ -1327,7 +1328,27 @@ def test_crop_only_menu_keeps_motion_and_exports_images_at_shared_size(control_w
     window.image_filenames = ["day1.png", "discard.png", "day3.png"]
     assert window.transform_manager.reload_image_stack()
     window.source_manager.set_rows_checked([1], False)
-    window.ui_objs["action_center_crop_stack"].trigger()
+    if entry == "tools":
+        window.ui_objs["action_center_crop_stack"].trigger()
+    else:
+        fusion = window.current_fusion_method()
+        crop_index = window.combo_align.findData("center_crop")
+        window.combo_align.setCurrentIndex(crop_index)
+        assert not window.combo_fusion.isEnabled()
+        if entry == "queue":
+            window.render_queue.pause()
+            job_id = window.enqueue_render_job()
+            window.set_alignment_method("ecc")
+            window.source_manager.set_rows_checked([1], True)
+            window.render_queue.resume()
+            item = next(job for job in window.render_queue.items() if job.job_id == job_id)
+            assert item.status == "completed" and item.result_output_id
+        else:
+            window.btn_render.click()
+            window.set_alignment_method("ecc")
+        assert window.combo_fusion.isEnabled()
+        assert window.current_fusion_method() == fusion
+        assert window.render_manager.last_state == "done"
 
     record = window.output_manager.record_for_row(0)
     assert record.aligned_names == ("day1.png", "day3.png")
@@ -1347,6 +1368,56 @@ def test_crop_only_menu_keeps_motion_and_exports_images_at_shared_size(control_w
     result = export_stack_video(window.registration_results, dest,
                                 VideoExportOptions(container="avi"), prefer_ffmpeg=False)
     assert (result.frame_count, result.width, result.height) == (2, 72, 46)
+
+
+def test_crop_only_reports_empty_selection_and_keeps_single_frame(control_window, monkeypatch):
+    from locales import trans
+
+    window = control_window
+    frame = np.full((40, 60, 3), 75, dtype=np.uint8)
+    window.raw_images = [frame]
+    window.base_images = [frame]
+    window.image_filenames = ["one.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.set_alignment_method("center_crop")
+    window.source_manager.set_rows_checked([0], False)
+    warnings = []
+    monkeypatch.setattr("controllers.render_manager.show_warning_box", lambda _, title, text: warnings.append(text))
+    window.btn_render.click()
+    assert warnings == [trans.t("center_crop_stack_empty")]
+    assert window.output_list.count() == 0
+
+    window.source_manager.set_rows_checked([0], True)
+    window.btn_render.click()
+    record = window.output_manager.record_for_row(0)
+    assert record.aligned_frames[0] is frame
+    assert record.aligned_names == ("one.png",)
+
+
+def test_crop_only_project_restores_the_desktop_selection(control_window, tmp_path):
+    from utils import project_file
+    from utils.image_utils import imwrite_auto
+
+    window = control_window
+    frame = np.zeros((40, 60, 3), dtype=np.uint8)
+    source = tmp_path / "source.png"
+    imwrite_auto(str(source), frame)
+    window.raw_images = [frame]
+    window.base_images = [frame]
+    window.image_filenames = [source.name]
+    window.image_source_paths = [str(source)]
+    assert window.transform_manager.reload_image_stack()
+    window.set_alignment_method("center_crop")
+    project = tmp_path / "session.ofproj"
+    saved, message = project_file.save_project(window, str(project))
+    assert saved, message
+
+    window.set_alignment_method("ecc")
+    project_file.apply_template(window, project_file.load_template(project))
+    assert window.combo_align.currentData() == "center_crop"
+    assert not window.combo_fusion.isEnabled()
+    window.btn_render.click()
+    assert window.output_manager.record_for_row(0).aligned_names == (source.name,)
 
 
 def test_partial_ffmpeg_uses_supported_choices_and_preserves_explicit_requests(qapp, tmp_path, monkeypatch):
