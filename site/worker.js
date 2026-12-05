@@ -723,7 +723,7 @@ function recordWebsiteTraffic(db, ctx, { pageView = false, startedKind, click = 
   }
 }
 
-function trackDownloadCompletion(response, db, ctx, now, clickWrite) {
+function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
   if (!response.body || typeof FixedLengthStream !== "function") return response;
   const length = Number(response.headers.get("Content-Length"));
   if (!Number.isSafeInteger(length) || length <= 0) return response;
@@ -733,18 +733,32 @@ function trackDownloadCompletion(response, db, ctx, now, clickWrite) {
   try {
     const { readable, writable } = new FixedLengthStream(length);
     const tracked = new Response(readable, response);
-    // Register the task before piping so a failed registration leaves the original body available.
-    let registered = false;
-    const transfer = Promise.resolve().then(async () => {
-      if (!registered) return;
-      await response.body.pipeTo(writable);
-      if (await clickWrite) {
-        await db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
+    const reader = response.body.getReader();
+    let transferred = 0;
+    let complete = false;
+    const body = new ReadableStream({
+      async pull(controller) {
+        const { value, done } = await reader.read();
+        if (done) {
+          complete = transferred === length;
+          controller.close();
+          return;
+        }
+        transferred += value.byteLength;
+        controller.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    }, { highWaterMark: 0 });
+    // Workerd can report a short fixed-length body to the consumer after the pipe resolves.
+    body.pipeTo(writable, { signal }).then(() => {
+      if (!complete || signal.aborted) return;
+      const completion = clickWrite.then((recorded) => {
+        if (!recorded || signal.aborted) return;
+        return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
           WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
-      }
-    });
-    ctx.waitUntil(transfer.catch(() => {}));
-    registered = true;
+      });
+      ctx.waitUntil(completion.catch(() => {}));
+    }).catch(() => {});
     return tracked;
   } catch {
     return response;
@@ -887,7 +901,7 @@ async function handleDownload(request, env, ctx) {
   }
 
   const write = recordWebsiteTraffic(db, ctx, { startedKind, click, now });
-  return click && write ? trackDownloadCompletion(response, db, ctx, now, write) : response;
+  return click && write ? trackDownloadCompletion(response, db, ctx, now, write, request.signal) : response;
 }
 
 async function serveLatestDownload(request, env, ctx, method, kind) {
