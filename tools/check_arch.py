@@ -616,9 +616,25 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             thread_vars.discard(key)
 
     def _block_falls_through(stmts: list[ast.stmt]) -> bool:
-        if not stmts:
-            return True
-        return not isinstance(stmts[-1], (ast.Return, ast.Raise))
+        for st in stmts:
+            if isinstance(st, (ast.Return, ast.Raise)):
+                return False
+            if isinstance(st, ast.If):
+                if st.orelse and not _block_falls_through(st.body) and not _block_falls_through(st.orelse):
+                    return False
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                if not _block_falls_through(st.body):
+                    return False
+            elif isinstance(st, ast.Try):
+                if st.finalbody and not _block_falls_through(st.finalbody):
+                    return False
+                normal_falls = _block_falls_through(st.body) and (
+                    not st.orelse or _block_falls_through(st.orelse)
+                )
+                handler_falls = any(_block_falls_through(h.body) for h in st.handlers)
+                if not normal_falls and not handler_falls:
+                    return False
+        return True
 
     def _inspect_expr(
         expr: ast.AST | None,
@@ -980,6 +996,9 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             )
 
         if isinstance(stmt, ast.Try):
+            inner_returns: list[tuple[set[str], set[str]]] | None = (
+                [] if stmt.finalbody else return_exits
+            )
             b_proc = set(proc_vars)
             b_thread = set(thread_vars)
             try_ever_proc = set(proc_vars)
@@ -992,40 +1011,52 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                     in_qprocess,
                     in_thread,
                     emit_violations=emit_violations,
-                    return_exits=return_exits,
+                    return_exits=inner_returns,
                 )
                 try_ever_proc |= b_proc
                 try_ever_thread |= b_thread
 
             handler_in_thread = set(try_ever_thread)
             handler_in_proc = try_ever_proc - handler_in_thread
+            any_ever_proc = set(try_ever_proc)
+            any_ever_thread = set(try_ever_thread)
             reachable_exits: list[tuple[set[str], set[str]]] = []
 
             if stmt.orelse:
-                o_proc, o_thread = _walk_block(
-                    stmt.orelse,
-                    b_proc,
-                    b_thread,
-                    in_qprocess,
-                    in_thread,
-                    emit_violations=emit_violations,
-                    return_exits=return_exits,
-                )
+                o_proc = set(b_proc)
+                o_thread = set(b_thread)
+                for o_stmt in stmt.orelse:
+                    o_proc, o_thread = _walk_stmt(
+                        o_stmt,
+                        o_proc,
+                        o_thread,
+                        in_qprocess,
+                        in_thread,
+                        emit_violations=emit_violations,
+                        return_exits=inner_returns,
+                    )
+                    any_ever_proc |= o_proc
+                    any_ever_thread |= o_thread
                 if _block_falls_through(stmt.body) and _block_falls_through(stmt.orelse):
                     reachable_exits.append((o_proc, o_thread))
             elif _block_falls_through(stmt.body):
                 reachable_exits.append((b_proc, b_thread))
 
             for handler in stmt.handlers:
-                h_proc, h_thread = _walk_block(
-                    handler.body,
-                    handler_in_proc,
-                    handler_in_thread,
-                    in_qprocess,
-                    in_thread,
-                    emit_violations=emit_violations,
-                    return_exits=return_exits,
-                )
+                h_proc = set(handler_in_proc)
+                h_thread = set(handler_in_thread)
+                for h_stmt in handler.body:
+                    h_proc, h_thread = _walk_stmt(
+                        h_stmt,
+                        h_proc,
+                        h_thread,
+                        in_qprocess,
+                        in_thread,
+                        emit_violations=emit_violations,
+                        return_exits=inner_returns,
+                    )
+                    any_ever_proc |= h_proc
+                    any_ever_thread |= h_thread
                 if _block_falls_through(handler.body):
                     reachable_exits.append((h_proc, h_thread))
 
@@ -1041,9 +1072,16 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 post_thread = set(b_thread)
 
             if stmt.finalbody:
-                # Inside finally, uncaught exceptions from try may still be active.
-                fin_in_thread = post_thread | try_ever_thread
-                fin_in_proc = (post_proc | try_ever_proc) - fin_in_thread
+                # Inside finally, any fallthrough, uncaught exception, or intercepted return
+                # from try/else/except may be active.
+                fin_in_thread = post_thread | any_ever_thread
+                fin_in_proc = set(post_proc) | any_ever_proc
+                if inner_returns is not None:
+                    for ret_proc, ret_thread in inner_returns:
+                        fin_in_thread |= ret_thread
+                        fin_in_proc |= ret_proc
+                fin_in_proc -= fin_in_thread
+
                 if emit_violations:
                     _walk_block(
                         stmt.finalbody,
@@ -1052,17 +1090,45 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         in_qprocess,
                         in_thread,
                         emit_violations=True,
+                        return_exits=None,
+                    )
+
+                if return_exits is not None and inner_returns is not None:
+                    fin_falls_through = _block_falls_through(stmt.finalbody)
+                    for ret_proc, ret_thread in inner_returns:
+                        ret_post_proc, ret_post_thread = _walk_block(
+                            stmt.finalbody,
+                            ret_proc,
+                            ret_thread,
+                            in_qprocess,
+                            in_thread,
+                            emit_violations=False,
+                            return_exits=return_exits,
+                        )
+                        if fin_falls_through:
+                            return_exits.append((ret_post_proc, ret_post_thread))
+
+                if reachable_exits:
+                    return _walk_block(
+                        stmt.finalbody,
+                        post_proc,
+                        post_thread,
+                        in_qprocess,
+                        in_thread,
+                        emit_violations=False,
                         return_exits=return_exits,
                     )
-                return _walk_block(
-                    stmt.finalbody,
-                    post_proc,
-                    post_thread,
-                    in_qprocess,
-                    in_thread,
-                    emit_violations=False,
-                    return_exits=return_exits,
-                )
+                if return_exits is not None and (inner_returns is None or not inner_returns):
+                    _walk_block(
+                        stmt.finalbody,
+                        fin_in_proc,
+                        fin_in_thread,
+                        in_qprocess,
+                        in_thread,
+                        emit_violations=False,
+                        return_exits=return_exits,
+                    )
+                return post_proc, post_thread
             return post_proc, post_thread
 
         for child in ast.iter_child_nodes(stmt):

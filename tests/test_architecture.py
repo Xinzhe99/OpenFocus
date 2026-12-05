@@ -1015,3 +1015,57 @@ def test_of_conc_002_allows_rebind_to_qprocess_on_all_exit_paths(tmp_path):
     )
     _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
     assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+
+def test_of_conc_002_models_finally_after_early_returns(tmp_path):
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(prepare):\n"
+        "    process = QProcess()\n"
+        "    try:\n"
+        "        prepare()\n"
+        "    except RuntimeError:\n"
+        "        process = QThread()\n"
+        "        return\n"
+        "    finally:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(prepare):\n"
+        "    process = QProcess()\n"
+        "    try:\n"
+        "        prepare()\n"
+        "    except RuntimeError:\n"
+        "        process = QProcess()\n"
+        "        return\n"
+        "    finally:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "class Controller:\n"
+        "    def __init__(self, thread: QThread):\n"
+        "        try:\n"
+        "            self.process = thread\n"
+        "            return\n"
+        "        finally:\n"
+        "            self.process.wait()\n"
+        "            self.process = QProcess()\n\n"
+        "    def stop(self):\n"
+        "        self.process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
