@@ -20,8 +20,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The video exporter can install or select FFmpeg from its options dialog and
   offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
   installed encoder supports them.
+- Open fusion and alignment help beside their workspace selectors.
+- Set desktop processing thread count and StackMFF V3 batch size from Settings.
+- Change usage reporting from the first-run welcome screen. CLI help shows the
+  `OPENFOCUS_DISABLE_TELEMETRY` switch for a single process.
 
 ### Changed
+- **Export All** honors the output format explicitly selected in the output menu.
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
@@ -46,6 +51,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unreadable file or reports fewer frames than were exported.
 - Match RAW Develop preview scaling to the final decode on Bayer sensors
   whose fourth channel has the lowest black level.
+
+### Removed
+- The unavailable private-link action in the output Share menu.
 
 ## [2.1.3] - 2026-12-03
 

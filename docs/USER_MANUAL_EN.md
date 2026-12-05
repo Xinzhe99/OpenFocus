@@ -1938,8 +1938,9 @@ block size or overlap, the details also show both original settings.
 4. Click Save
 
 Choose **File → Export All Results to Folder** and select a destination to
-export every output-list entry. Image results are saved as PNG and aligned
-stacks as folders. Existing files and folders are not overwritten.
+export every output-list entry. Export All uses the **Drag-out format** from the
+output list's context menu and saves aligned stacks as folders. Existing files
+and folders are preserved.
 Automatically named exports publish complete files without replacing an existing
 name, including names created concurrently. If safe publication is unavailable,
 the export reports failure and keeps existing files. Explicit **Save As** still
@@ -1957,10 +1958,13 @@ output names.
 ### Exporting All Results
 
 Choose **File → Export All Results to Folder** and select a destination to
-export every entry in the output list. Image results are saved as PNG with
-their current annotations; aligned stack entries are saved as folders. Existing
-files and folders are preserved by giving new exports unique names. OpenFocus
-reports any export failures and warns if the output list is empty.
+export every entry in the output list. Choose JPG, PNG, WebP or TIFF under
+**Drag-out format** in the output list's context menu. Image results include
+their current annotations, and aligned stacks are exported as folders of images
+in the selected format. Until you choose a format, image results and in-memory
+aligned frames export as PNG, and saved aligned folders retain their file formats.
+Existing files and folders are preserved by giving new exports unique names.
+OpenFocus reports export failures and warns if the list is empty.
 
 
 ### Sharing a Result
@@ -1977,7 +1981,6 @@ matching saved file selected. If the result is unsaved, changed or its file is
 missing, it creates a temporary PNG without marking the result saved. Temporary
 files may be removed by the operating system; use **Save As** to keep one.
 Saving a result also copies its actual file path to the clipboard.
-**Create private share link** stays disabled until hosted sharing exists.
 
 ### Drag-out Export Format
 

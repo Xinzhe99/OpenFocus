@@ -353,7 +353,7 @@ def test_save_as_freezes_output_identity_before_dialog(qapp, tmp_path, monkeypat
     assert a.exported and not b.exported
 
 
-def test_export_all_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monkeypatch):
+def test_export_records_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monkeypatch):
     import controllers.output_manager as module
     window = host(qapp)
     image = np.full((8, 8, 3), 80, np.uint8)
@@ -372,7 +372,8 @@ def test_export_all_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monke
     (destination / 'historical_name.png').write_bytes(b'keep')
     monkeypatch.setattr(module.FileDialog, 'getExistingDirectory', lambda *args, **kwargs: str(destination))
     window.label_manager.prepare_bgr_image = lambda *args, **kwargs: pytest.fail('Baked output annotated twice')
-    window.output_manager.export_all_results()
+    manager = window.output_manager
+    assert manager.export_records([manager.record_for_row(0), manager.record_for_row(1)])
     assert (destination / 'historical_name.png').read_bytes() == b'keep'
     assert _read_image_any(str(destination / 'historical_name_2.png'))[0, 0, 0] == 80
     copied = destination / 'source_aligned' / 'img1.png'
@@ -381,6 +382,103 @@ def test_export_all_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monke
     if os.name != 'nt':
         assert stat.S_IMODE(copied.stat().st_mode) == 0o600
     assert window.output_list.count() == 2
+
+
+@pytest.mark.parametrize('strip_exif', [False, True], ids=['copy', 'strip-exif'])
+def test_export_all_preserves_saved_jpeg_when_no_rewrite_is_needed(qapp, tmp_path, monkeypatch, strip_exif):
+    from PIL import Image
+    from PyQt6.QtCore import QSettings
+    from controllers.output_manager import FileDialog
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
+    window = host(qapp)
+    window.strip_exif_on_export = strip_exif
+    settings_store.set_drag_export_format(window, '.jpg')
+    source = tmp_path / 'source'
+    source.mkdir()
+    frame = source / 'frame.jpg'
+    pixels = np.random.default_rng(552).integers(0, 256, (120, 160, 3), dtype=np.uint8)
+    exif = Image.Exif()
+    exif[270] = 'Aligned source description'
+    Image.fromarray(pixels).save(frame, quality=72, exif=exif)
+    window.output_manager.add_batch_aligned_stacks([{
+        'path': str(source), 'files': [str(frame)], 'name': 'source',
+    }])
+    destination = tmp_path / 'export'
+    destination.mkdir()
+    monkeypatch.setattr(FileDialog, 'getExistingDirectory', lambda *_a, **_k: str(destination))
+
+    window.output_manager.export_all_results()
+    exported = destination / 'source_aligned' / frame.name
+    if strip_exif:
+        with Image.open(exported) as written:
+            assert written.format == 'JPEG'
+            assert not written.getexif()
+    else:
+        assert exported.read_bytes() == frame.read_bytes()
+
+
+@pytest.mark.parametrize(('preference', 'suffix', 'encoding'), [
+    (None, '.png', 'PNG'),
+    ('.jpg', '.jpg', 'JPEG'),
+    ('.png', '.png', 'PNG'),
+    ('.webp', '.webp', 'WEBP'),
+    ('.tif', '.tif', 'TIFF'),
+])
+def test_export_all_writes_persisted_format(qapp, tmp_path, monkeypatch, preference, suffix, encoding):
+    from PIL import Image
+    from PyQt6.QtCore import QSettings
+    from controllers.output_manager import FileDialog
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
+    if preference is not None:
+        settings_store.set_drag_export_format(SimpleNamespace(), preference)
+    window = host(qapp)
+    settings_store.load_drag_export_format(window)
+    image = np.full((16, 16, 3), 80, np.uint8)
+    if preference is None:
+        image = np.full((16, 16, 4), 2000, np.uint16)
+    record = OutputRecord.create(image, 'result', kind='fusion')
+    window.output_manager._insert_output(image, record.label, record)
+    publish_aligned_stack(window, [image], filenames=['frame.png'], label='memory')
+    source = make_stack(tmp_path / 'source', names=('img1.tif', 'img2.tif'), dtype=np.uint8)
+    files = [str(path) for path in sorted(source.iterdir())]
+    window.output_manager.add_batch_aligned_stacks([{'path': str(source), 'files': files, 'name': 'source'}])
+
+    destination = tmp_path / 'export'
+    destination.mkdir()
+    existing_image = destination / f'result{suffix}'
+    existing_image.write_bytes(b'keep')
+    existing_folder = destination / 'source_aligned'
+    existing_folder.mkdir()
+    monkeypatch.setattr(FileDialog, 'getExistingDirectory', lambda *args, **kwargs: str(destination))
+
+    window.output_manager.export_all_results()
+
+    assert existing_image.read_bytes() == b'keep'
+    assert list(existing_folder.iterdir()) == []
+    rendered = destination / f'result_2{suffix}'
+    memory_frame = destination / 'memory_aligned' / f'frame{suffix}'
+    for path in (rendered, memory_frame):
+        with Image.open(path) as written:
+            assert written.format == encoding
+            written.load()
+    for original in sorted(source.iterdir()):
+        path = destination / 'source_aligned_2' / original.name
+        if preference is None:
+            assert path.read_bytes() == original.read_bytes()
+        else:
+            with Image.open(path.with_suffix(suffix)) as written:
+                assert written.format == encoding
+                written.load()
+    if preference is None:
+        for path in (rendered, memory_frame):
+            decoded = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
+            np.testing.assert_array_equal(decoded, image)
 
 
 def test_gif_cancel_does_not_replace_previous_file(qapp, tmp_path, monkeypatch):

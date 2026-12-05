@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Vorschaubild kopieren (JPEG)",
     "share_copy_paths": "Dateipfade kopieren",
     "share_reveal": "Im Ordner anzeigen",
-    "share_private_link": "Privaten Freigabelink erstellen (in Entwicklung)",
     "msg_share_failed_title": "Teilen fehlgeschlagen",
     "msg_share_preview_failed": "Das Vorschaubild konnte nicht kopiert werden.",
     "msg_share_jpeg_failed": "Die JPEG-Vorschau konnte nicht erstellt werden.",

@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Copia immagine di anteprima (JPEG)",
     "share_copy_paths": "Copia percorsi dei file",
     "share_reveal": "Mostra nella cartella",
-    "share_private_link": "Crea link di condivisione privato (in sviluppo)",
     "msg_share_failed_title": "Condivisione non riuscita",
     "msg_share_preview_failed": "Impossibile copiare l'immagine di anteprima.",
     "msg_share_jpeg_failed": "Impossibile creare l'anteprima JPEG.",

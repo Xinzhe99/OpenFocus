@@ -61,6 +61,7 @@ def _menu_window(qapp):
             "show_compare_dialog", "show_depth_map_dialog", "show_scale_bar_dialog",
             "show_watermark_dialog", "remove_watermark",
             "remove_scale_bar", "show_advanced_settings_dialog",
+            "show_thread_settings", "show_ai_batch_settings",
             'restore_default_settings', 'set_use_gpu', 'apply_theme', 'set_language',
             "check_for_updates", "install_update_now",
             "show_quick_start", "show_feedback_dialog",
@@ -112,7 +113,7 @@ def test_export_all_menu_translation_exists_in_every_language():
 
 
 
-def test_usage_switch_is_only_in_advanced_settings(qapp):
+def test_usage_switch_is_not_a_menu_action(qapp):
     from ui.menus import setup_menus
 
     window = _menu_window(qapp)

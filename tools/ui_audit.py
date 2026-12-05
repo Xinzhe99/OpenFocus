@@ -145,6 +145,7 @@ def _main_window(app, windows, out_dir):
 def _dialogs(app, win, out_dir, made):
     from dialogs import (about, batch, help as help_dlg, roi, scalebar,
                          settings, welcome)
+    from dialogs.advanced_settings import AdvancedSettingsDialog
     from locales import trans
 
     def add(name, factory, parent=None):
@@ -166,8 +167,7 @@ def _dialogs(app, win, out_dir, made):
     add("roi", lambda: roi.ROIRenderOptionsDialog(3, win))
     add("scalebar", lambda: scalebar.ScaleBarDialog(win))
     add("welcome", lambda: welcome.WelcomeDialog(win))
-    add("settings_tile", lambda: settings.TileSettingsDialog(win))
-    add("settings_registration", lambda: settings.RegistrationSettingsDialog(win))
+    add("settings_advanced", lambda: AdvancedSettingsDialog(win))
     add("settings_thread", lambda: settings.ThreadSettingsDialog(win))
     add("settings_ai_batch", lambda: settings.AIBatchSettingsDialog(win))
     add("settings_downsample", lambda: settings.DownsampleDialog(win))

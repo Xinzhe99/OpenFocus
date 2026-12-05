@@ -459,6 +459,65 @@ def test_small_render_never_prompts(window, fake_worker, monkeypatch):
     assert fake_worker.created[0].storage_directory is None
 
 
+@pytest.mark.parametrize('threads', [0, 7])
+def test_compute_preferences_from_menu_reach_normal_render(window, qapp, monkeypatch, threads):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QDialog, QPushButton
+    from core.render_process import RenderProcessWorker
+    from dialogs.settings import AIBatchSettingsDialog, ThreadSettingsDialog
+    from locales import trans
+    from ui.control_surface import find_action
+    from utils.settings_store import get_settings, load_window_settings
+
+    def edit_preference(key, dialog_type, spin_name, expected, new_value=None):
+        action = find_action(window, key)
+        assert action in window.ui_objs['menu_settings'].actions()
+        assert action.text() == trans.t(key)
+        seen = []
+
+        def interact():
+            dialog = qapp.activeModalWidget()
+            if not isinstance(dialog, dialog_type) or new_value is None:
+                if isinstance(dialog, dialog_type):
+                    seen.append(getattr(dialog, spin_name).value())
+                if isinstance(dialog, QDialog):
+                    dialog.reject()
+                return
+            spin = getattr(dialog, spin_name)
+            seen.append(spin.value())
+            spin.setValue(new_value)
+            ok = next((button for button in dialog.findChildren(QPushButton)
+                       if button.text() == trans.t('btn_ok')), None)
+            if ok is None:
+                dialog.reject()
+            else:
+                ok.click()
+
+        QTimer.singleShot(0, interact)
+        action.trigger()
+        assert seen == [expected]
+
+    settings = get_settings()
+    settings.setValue('rendering/thread_count', 3)
+    load_window_settings(window)
+    edit_preference('action_thread_settings', ThreadSettingsDialog, 'spin_threads', 3, threads)
+    edit_preference('action_ai_batch_settings', AIBatchSettingsDialog, 'spin_batch_size', 2, 5)
+    assert settings.value('rendering/thread_count', type=int) == threads
+    assert settings.value('rendering/ai_batch_size', type=int) == 5
+
+    window.thread_count, window.ai_batch_size = 1, 1
+    load_window_settings(window)
+    edit_preference('action_thread_settings', ThreadSettingsDialog, 'spin_threads', threads)
+    edit_preference('action_ai_batch_settings', AIBatchSettingsDialog, 'spin_batch_size', 5)
+
+    # Stop at the worker launch boundary so the test needs no model or GPU.
+    started = []
+    monkeypatch.setattr(RenderProcessWorker, 'start', lambda worker: started.append(worker))
+    assert window.render_manager.start_render() == 'started'
+    worker, = started
+    assert (worker.thread_count, worker.ai_batch_size) == (threads, 5)
+
+
 @pytest.mark.parametrize('language', ['en', 'zh', 'ja', 'es', 'de', 'fr', 'ru', 'ko', 'pt', 'it', 'nl', 'pl'])
 def test_neutral_storage_warning_displays_localized_upper_bound(window, monkeypatch, language):
     from locales import trans

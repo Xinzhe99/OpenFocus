@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from locales import trans
 from ui import styles
+from ui.context_help import register_help_target
 from utils.design_tokens import PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from utils.settings_store import DEFAULT_THEME
 
@@ -129,6 +130,26 @@ class WelcomeDialog(QDialog):
         hint.setWordWrap(True)
         preferences.addWidget(hint)
         layout.addWidget(self._preferences)
+
+        analytics = getattr(main_window, 'usage_analytics', None)
+        if analytics is not None:
+            usage_row = QFormLayout()
+            usage_row.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            self.chk_usage = QCheckBox(trans.t('usage_enabled'))
+            self.chk_usage.setProperty('controlId', 'welcome_share_usage')
+            self.chk_usage.setToolTip(trans.t('usage_disclosure'))
+            self.chk_usage.setChecked(analytics.enabled())
+            self.chk_usage.toggled.connect(analytics.set_enabled)
+            self.finished.connect(analytics.complete_disclosure)
+            register_help_target(self.chk_usage, 'adv_privacy')
+            privacy_url = ('https://openfocus.top/zh/#privacy' if trans.current_lang == 'zh'
+                           else 'https://openfocus.top/?lang=en#privacy')
+            privacy = QLabel(f'<a href="{privacy_url}">{trans.t("advanced_privacy")}</a>')
+            privacy.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse |
+                                            Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+            privacy.setOpenExternalLinks(True)
+            usage_row.addRow(self.chk_usage, privacy)
+            layout.addLayout(usage_row)
 
         row = QHBoxLayout()
         row.setSpacing(SPACE['sm'])

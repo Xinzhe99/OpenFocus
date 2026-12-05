@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Copiar imagem de pré-visualização (JPEG)",
     "share_copy_paths": "Copiar caminhos de arquivo",
     "share_reveal": "Mostrar na pasta",
-    "share_private_link": "Criar link de compartilhamento privado (em desenvolvimento)",
     "msg_share_failed_title": "Falha ao compartilhar",
     "msg_share_preview_failed": "Não foi possível copiar a imagem de pré-visualização.",
     "msg_share_jpeg_failed": "Não foi possível criar a pré-visualização JPEG.",

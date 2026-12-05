@@ -20,8 +20,6 @@ _LAZY_EXPORTS = {
     'TileHelpDialog': 'help',
     'DurationDialog': 'settings',
     'DownsampleDialog': 'settings',
-    'TileSettingsDialog': 'settings',
-    'RegistrationSettingsDialog': 'settings',
     'ThreadSettingsDialog': 'settings',
     'AIBatchSettingsDialog': 'settings',
     'WelcomeDialog': 'welcome',

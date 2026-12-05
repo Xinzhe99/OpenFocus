@@ -37,7 +37,7 @@ def setup(qapp, tmp_path, monkeypatch):
     return reporter, settings, calls, now
 
 
-@pytest.mark.parametrize("previous", [None, False])
+@pytest.mark.parametrize('previous', [None, True, False])
 def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monkeypatch, previous):
     from main import OpenFocus
     from utils import settings_store
@@ -52,10 +52,10 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
     window = OpenFocus()
     try:
         qapp.processEvents()
-        assert window.usage_analytics.enabled() is (previous is None)
+        assert window.usage_analytics.enabled() is (previous is not False)
         assert 'usage_opt_in' not in window.ui_objs
-        assert settings.contains(usage.ID_KEY) is (previous is None)
-        if previous is None:
+        assert settings.contains(usage.ID_KEY) is (previous is True)
+        if previous is True:
             _wait_for(qapp, lambda: len(calls) == 1)
         else:
             assert not calls
@@ -64,6 +64,85 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize('opt_out', [False, True])
+def test_skipped_welcome_keeps_usage_paused_until_visible_choice(qapp, tmp_path, monkeypatch, opt_out):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication
+
+    from dialogs.welcome import WelcomeDialog
+    from main import OpenFocus
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'first-launch.ini'), QSettings.Format.IniFormat)
+    settings.setValue('ui/first_run_done', '1')
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    monkeypatch.setattr(usage, '_platform', lambda: 'linux')
+    calls = []
+    monkeypatch.setattr(usage, '_send', lambda payload: calls.append(payload) or True)
+    window = OpenFocus()
+    try:
+        window.show()
+        qapp.processEvents()
+        button = window._usage_disclosure_button
+        assert button.isVisible() and not calls and not settings.contains(usage.ID_KEY)
+
+        observed = []
+
+        def use_preference():
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, WelcomeDialog):
+                observed.append((dialog.chk_usage.isVisible(), bool(calls)))
+                if opt_out:
+                    dialog.chk_usage.click()
+                dialog.accept()
+            elif dialog is not None:
+                dialog.reject()
+
+        QTimer.singleShot(0, use_preference)
+        button.click()
+        assert observed == [(True, False)]
+        assert button.isHidden()
+        if opt_out:
+            assert not settings.value(usage.ENABLED_KEY, type=bool) and not calls
+            assert not settings.contains(usage.ID_KEY)
+        else:
+            assert settings.value(usage.DISCLOSED_KEY, type=bool)
+            _wait_for(qapp, lambda: len(calls) == 1)
+    finally:
+        window._force_quit = True
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize('previous', [None, True, False], ids=['unset', 'enabled', 'disabled'])
+def test_welcome_shows_and_saves_usage_preference(setup, previous):
+    from PyQt6.QtWidgets import QWidget
+
+    from dialogs.welcome import WelcomeDialog
+
+    reporter, settings, _, _ = setup
+    if previous is not None:
+        settings.setValue(usage.ENABLED_KEY, previous)
+    host = QWidget()
+    host.usage_analytics = reporter
+    welcome = WelcomeDialog(host, main_window=host)
+    try:
+        welcome.show()
+        expected = previous is not False
+        assert welcome.chk_usage.isVisible() and welcome.chk_usage.isChecked() is expected
+        assert settings.contains(usage.ENABLED_KEY) is (previous is not None)
+        assert reporter.enabled() is expected
+        welcome.chk_usage.click()
+        reopened = QSettings(settings.fileName(), QSettings.Format.IniFormat)
+        assert reopened.value(usage.ENABLED_KEY, type=bool) is not expected
+        assert reporter.enabled() is not expected
+    finally:
+        welcome.close()
+        reporter.shutdown()
+        host.deleteLater()
 
 
 def test_default_on_persists_identity_and_payload_is_minimal(setup):
