@@ -39,9 +39,10 @@ python main.py                          # from a checkout
 ```
 
 `openfocus gui --control` waits for discovery and prints connection info. On a
-new profile, start the desktop with `openfocus gui` and complete sign-in before
-waiting for the control channel. A failed readiness wait closes the process
-started by that command.
+new profile, run `openfocus gui` and start the trial or sign in before connecting.
+When the trial expires in a running session, desktop commands return
+`account_required` until sign-in. `ping` still reports whether the process is
+reachable. A failed readiness wait closes the process started by that command.
 
 At startup the server writes `<user-data>/control.json`:
 
@@ -97,7 +98,7 @@ returns before it runs, because menu actions may open a modal dialog.
 
 Errors: `bad_request`, `unauthorized`, `not_found`, `invalid_argument`,
 `busy`, `confirm_required`, `insufficient_storage`, `unsupported`, `internal`,
-`not_running`. An error may carry a `details` object with structured data;
+`not_running`, `account_required`. An error may carry a `details` object with structured data;
 `confirm_required` and `insufficient_storage` for temporary storage put the
 assessment under `details.storage` (see Render).
 

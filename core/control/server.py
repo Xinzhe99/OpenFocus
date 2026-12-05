@@ -701,6 +701,9 @@ class ControlServer(QObject):
                 'output.list', 'batch.state', 'dialog.list', 'ui.actions', 'ui.find', 'ui.tree',
             ):
                 raise ControlError('busy', trans.t('msg_quit_stopping'))
+            access = getattr(self.window, '_desktop_access', None)
+            if command != 'ping' and access is not None and not access.workspace_available():
+                raise ControlError('account_required', access.sign_in_message())
             from utils.file_dialogs import control_picker_context
             with control_picker_context():
                 result = handler(args)

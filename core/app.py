@@ -286,6 +286,10 @@ class OpenFocusApplication(QApplication):
         window = self.main_window
         if not self._import_queue or not window or getattr(window, '_shutting_down', False):
             return
+        access = getattr(window, '_desktop_access', None)
+        if access is not None and not access.workspace_available():
+            self._import_timer.start(1000)
+            return
         src = getattr(window, 'source_manager', None)
         if (not src or self._import_processing or QApplication.activeModalWidget()
                 or (hasattr(src, '_reset_busy') and src._reset_busy())):

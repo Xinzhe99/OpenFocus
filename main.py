@@ -702,6 +702,8 @@ class OpenFocus(QMainWindow):
         _apply_application_appearance(self.ui_theme, points)
         from ui.status_bar import WorkspaceStatusBar
         self.setStatusBar(WorkspaceStatusBar(self))
+        from ui.desktop_access import DesktopAccess
+        self._desktop_access = DesktopAccess(self)
         self._account_verify_thread = None
         self._account_session_verified.connect(
             self._on_account_session_verified, Qt.ConnectionType.QueuedConnection
@@ -722,7 +724,8 @@ class OpenFocus(QMainWindow):
         self.render_queue = RenderQueueManager(
             runner=self.render_manager.start_queued_render,
             cancel_runner=self.render_manager.cancel_queued_render,
-            is_pipeline_busy=self.render_manager.is_pipeline_busy,
+            is_pipeline_busy=lambda: (not self._desktop_access.workspace_available()
+                                      or self.render_manager.is_pipeline_busy()),
             parent=self,
         )
         self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
@@ -4690,6 +4693,7 @@ class OpenFocus(QMainWindow):
         if error is None and getattr(self, '_account_client', None) is None:
             self._account_client = client
             if client.is_signed_in() and not getattr(self, '_shutting_down', False):
+                self._desktop_access.remember_account()
                 should_verify = True
                 from dialogs.account import enable_disclosed_reports
                 from utils.report_client import ReportError
@@ -4789,6 +4793,7 @@ class OpenFocus(QMainWindow):
             return
         self._refresh_account_action()
         self.account_session_changed.emit(client)
+        self._desktop_access.check_soon()
 
     def _refresh_account_action(self) -> None:
         client = getattr(self, '_account_client', None)
@@ -4801,6 +4806,7 @@ class OpenFocus(QMainWindow):
         if client is not None and getattr(client, 'logout_cleanup_pending', False):
             text = trans.t('account_cleanup_pending')
         elif client is not None and client.is_signed_in():
+            self._desktop_access.remember_account()
             user = client.current_user() or {}
             email = user.get('email') or user.get('name') or trans.t('account_title')
             text = trans.t('account_signed_in').format(email=email)
@@ -4814,7 +4820,7 @@ class OpenFocus(QMainWindow):
             text, Qt.TextElideMode.ElideRight, 360).replace('&', '&&'))
 
     def _require_account(self) -> bool:
-        """Allow a saved local session, otherwise require an interactive sign-in."""
+        """Restore the local account before admitting a signed-in user or guest."""
         from PyQt6.QtCore import QEventLoop, QTimer
 
         # The local restore normally completes while the workspace is being
@@ -4830,33 +4836,11 @@ class OpenFocus(QMainWindow):
             finally:
                 self.account_session_loaded.disconnect(loop.quit)
                 timer.stop()
-        client = getattr(self, '_account_client', None)
-        if client is not None and client.is_signed_in():
-            return True
-        from dialogs.account import AccountDialog
-        while not getattr(self, '_shutting_down', False):
-            result = AccountDialog(self, required=True).exec()
-            client = getattr(self, '_account_client', None)
-            if client is not None and client.is_signed_in():
-                return True
-            if result != QDialog.DialogCode.Accepted:
-                return False
-        return False
+        return self._desktop_access.admit()
 
     def show_account_dialog(self) -> None:
-        """Manage the account and require another sign-in after sign-out."""
-        from dialogs.account import AccountDialog
-        AccountDialog(self).exec()
-        gallery = getattr(self, 'gallery_controller', None)
-        if gallery is not None:
-            gallery.sync_account_session(getattr(self, '_account_client', None))
-        while not getattr(self, '_shutting_down', False):
-            if self._require_account():
-                if gallery is not None:
-                    gallery.sync_account_session(getattr(self, '_account_client', None))
-                return
-            if self.close():
-                return
+        """Manage sign-in without leaving an active trial."""
+        self._desktop_access.manage_account()
 
     def open_account_center(self, initial_tab: int = 0):
         """Open the Account Center dialog (0: My Account, 1: Message Box)."""
@@ -7028,14 +7012,14 @@ if __name__ == "__main__":
     if (user_data_dir() / 'reports' / 'reports.json').exists():
         schedule_report_retries(window)
 
-    # An existing local session is sufficient offline; a new profile must sign in.
+    # Establish desktop access before publishing the control channel or opening files.
     _quit_on_last_window = app.quitOnLastWindowClosed()
     app.setQuitOnLastWindowClosed(False)
     try:
-        _signed_in = window._require_account()
+        _admitted = window._require_account()
     finally:
         app.setQuitOnLastWindowClosed(_quit_on_last_window)
-    if not _signed_in or getattr(window, '_shutting_down', False):
+    if not _admitted or getattr(window, '_shutting_down', False):
         app.aboutToQuit.emit()
         window.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -7072,6 +7056,12 @@ if __name__ == "__main__":
             return False
         if paths:
             app.queue_import(paths, explorer=explorer, request_path=request_path)
+        if not window._desktop_access.workspace_available():
+            modal = app.activeModalWidget()
+            if modal is not None:
+                modal.raise_()
+                modal.activateWindow()
+            return True
         window.show()
         window.raise_()
         window.activateWindow()

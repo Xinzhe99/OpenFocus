@@ -1,4 +1,4 @@
-"""Required-account desktop behavior with isolated synthetic sessions."""
+"""Desktop trial and account behavior with isolated synthetic sessions."""
 import time
 from threading import Event
 
@@ -6,7 +6,11 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from tests.test_control_channel import _destroy_main_window, _new_main_window
+from core.control.server import ControlServer
+from locales import trans
+from tests.test_control_channel import _destroy_main_window, _new_main_window, call
+from ui import desktop_trial
+from ui.desktop_trial import DesktopTrial, TrialStatus
 from utils.account_client import AccountClient, AccountError, TokenStore
 
 
@@ -46,7 +50,7 @@ def _drive_modal(action):
     return errors
 
 
-def test_clean_profile_cannot_enter_without_login(qapp, tmp_path, monkeypatch):
+def test_dismissing_first_launch_does_not_start_the_trial(qapp, tmp_path, monkeypatch):
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     window.hide()
     try:
@@ -54,13 +58,127 @@ def test_clean_profile_cannot_enter_without_login(qapp, tmp_path, monkeypatch):
             _wait(lambda: dialog.client is not None)
             assert not dialog.client.is_signed_in()
             assert dialog.form.isVisible()
+            assert dialog.trial_button.isVisible()
             assert not window.isVisible()
             dialog.close_button.click()
 
         errors = _drive_modal(close_login)
         assert window._require_account() is False
         assert not errors
+        assert DesktopTrial().status() is TrialStatus.AVAILABLE
         assert not window.isVisible()
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+def _start_trial(window):
+    def select_trial(dialog):
+        _wait(lambda: dialog.trial_button.isEnabled())
+        assert not dialog.terms.isChecked()
+        dialog.trial_button.click()
+
+    errors = _drive_modal(select_trial)
+    assert window._require_account()
+    assert not errors
+    assert not window._account_client.is_signed_in()
+
+
+def test_trial_survives_restart_and_then_requires_registration(qapp, tmp_path, monkeypatch):
+    wall_ms = 1_800_000_000_000
+    monkeypatch.setattr(desktop_trial, '_wall_ms', lambda: wall_ms)
+    with monkeypatch.context() as launch:
+        window = _new_main_window(qapp, tmp_path, launch)
+        window.hide()
+        try:
+            _start_trial(window)
+        finally:
+            _destroy_main_window(qapp, window)
+
+    wall_ms += 72 * 60 * 60 * 1000 - 60_000
+    with monkeypatch.context() as launch:
+        window = _new_main_window(qapp, tmp_path, launch)
+        window.hide()
+        try:
+            assert window._require_account()
+            assert not window._account_client.is_signed_in()
+            assert QApplication.activeModalWidget() is None
+            assert 0 < DesktopTrial().remaining_ms() <= 60_000
+        finally:
+            _destroy_main_window(qapp, window)
+
+    wall_ms += 60_000
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    window.hide()
+    try:
+        def check_registration(dialog):
+            assert not dialog.trial_button.isVisible()
+            assert dialog.subtitle.text() == trans.t('account_trial_expired')
+            assert dialog.browser_button.isEnabled()
+            dialog.close_button.click()
+
+        errors = _drive_modal(check_registration)
+        assert not window._require_account()
+        assert not errors
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+def test_running_trial_pauses_at_expiry_and_sign_in_restores_access(qapp, tmp_path, monkeypatch):
+    from tests.test_account_client import EMAIL_PREPARED
+    from utils import account_client
+
+    wall_ms = 1_800_000_000_000
+    monkeypatch.setattr(desktop_trial, '_wall_ms', lambda: wall_ms)
+    monkeypatch.setattr(account_client.webbrowser, 'open', lambda url: True)
+    session = dict(_SESSION, expires_at=4_000_000_000)
+
+    def request(method, url, body=None, **kwargs):
+        if url.endswith('/terms'):
+            return {'version': '2026-11-11', 'url': 'https://account.openfocus.top/terms',
+                    'draft': False, 'required': True}
+        if url.endswith('/prepare'):
+            return EMAIL_PREPARED
+        if url.endswith('/poll'):
+            return {'status': 'approved', 'code': 'approved-code'}
+        assert url.endswith('/exchange') and body['code'] == 'approved-code'
+        return session
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        _wait(lambda: window._account_load_job is None)
+        assert DesktopTrial().start()
+        wall_ms += 72 * 60 * 60 * 1000 - 60
+        assert window._require_account()
+        window._account_client._request = request
+        server = ControlServer(window)
+        try:
+            assert call(server, 'stack.frames')['ok']
+
+            def elapse():
+                nonlocal wall_ms
+                wall_ms += 60
+
+            def sign_in(dialog):
+                assert not dialog.trial_button.isVisible()
+                assert dialog.subtitle.text() == trans.t('account_trial_expired')
+                assert call(server, 'stack.clear')['error']['code'] == 'account_required'
+                assert call(server, 'ping')['ok']
+                assert window.render_queue.is_paused()
+                dialog.terms.setChecked(True)
+                dialog.email.setText('new-user@example.test')
+                dialog.email_button.click()
+
+            QTimer.singleShot(20, elapse)
+            errors = _drive_modal(sign_in)
+            _wait(lambda: not window.isVisible() or bool(errors) or window._account_client.is_signed_in())
+            assert not errors
+            _wait(lambda: QApplication.activeModalWidget() is None and not window.render_queue.is_paused())
+            assert TokenStore(path=tmp_path / 'account-session').load() == session
+            assert DesktopTrial().status() is TrialStatus.ACCOUNT
+            assert window.isVisible()
+            assert call(server, 'stack.frames')['ok']
+        finally:
+            server.close()
     finally:
         _destroy_main_window(qapp, window)
 
@@ -107,6 +225,7 @@ def test_sign_out_requires_login_again(qapp, tmp_path, monkeypatch):
                 seen.append('gate')
                 assert not dialog.client.is_signed_in()
                 assert dialog.form.isVisible()
+                assert not dialog.trial_button.isVisible()
                 dialog.close_button.click()
             seen.append(_drive_modal(close_gate))
 
@@ -154,6 +273,7 @@ def test_account_storage_initialization_failure_can_be_retried(qapp, tmp_path, m
             release.set()
             _wait(lambda: dialog._job is None)
             assert dialog.retry_button.isVisible()
+            assert dialog.trial_button.isEnabled()
             assert not window.isVisible()
             dialog.retry_button.click()
             _wait(lambda: dialog.client is not None)
