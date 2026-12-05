@@ -983,3 +983,35 @@ def test_of_conc_002_tracks_try_except_bindings_and_cross_method_rebind(tmp_path
     )
     _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
     assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+
+def test_of_conc_002_allows_rebind_to_qprocess_on_all_exit_paths(tmp_path):
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(process: QThread, prepare):\n"
+        "    try:\n"
+        "        prepare()\n"
+        "        process = QProcess()\n"
+        "    except RuntimeError:\n"
+        "        process = QProcess()\n"
+        "    process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "class Controller:\n"
+        "    def __init__(self, thread: QThread):\n"
+        "        self.process = thread\n"
+        "        self.process.wait()\n"
+        "        self.process = QProcess()\n\n"
+        "    def stop(self):\n"
+        "        self.process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)

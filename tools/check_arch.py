@@ -615,14 +615,21 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             proc_vars.add(key)
             thread_vars.discard(key)
 
+    def _block_falls_through(stmts: list[ast.stmt]) -> bool:
+        if not stmts:
+            return True
+        return not isinstance(stmts[-1], (ast.Return, ast.Raise))
+
     def _inspect_expr(
         expr: ast.AST | None,
         proc_vars: set[str],
         thread_vars: set[str],
         in_qprocess: bool,
         in_thread: bool,
+        *,
+        emit_violations: bool = True,
     ) -> None:
-        if expr is None:
+        if expr is None or not emit_violations:
             return
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "terminate":
             recv = expr.func.value
@@ -647,7 +654,14 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                     "Use cooperative cancellation (cancel flags / requestInterruption() + wait()) or explicitly name subprocess handles (e.g. proc/process/_proc).",
                 ))
         for child in ast.iter_child_nodes(expr):
-            _inspect_expr(child, proc_vars, thread_vars, in_qprocess, in_thread)
+            _inspect_expr(
+                child,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
 
     def _walk_block(
         stmts: list[ast.stmt],
@@ -655,11 +669,22 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
         thread_vars: set[str],
         in_qprocess: bool,
         in_thread: bool,
+        *,
+        emit_violations: bool = True,
+        return_exits: list[tuple[set[str], set[str]]] | None = None,
     ) -> tuple[set[str], set[str]]:
         cur_proc = set(proc_vars)
         cur_thread = set(thread_vars)
         for stmt in stmts:
-            cur_proc, cur_thread = _walk_stmt(stmt, cur_proc, cur_thread, in_qprocess, in_thread)
+            cur_proc, cur_thread = _walk_stmt(
+                stmt,
+                cur_proc,
+                cur_thread,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
         return cur_proc, cur_thread
 
     def _walk_stmt(
@@ -668,8 +693,13 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
         thread_vars: set[str],
         in_qprocess: bool,
         in_thread: bool,
+        *,
+        emit_violations: bool = True,
+        return_exits: list[tuple[set[str], set[str]]] | None = None,
     ) -> tuple[set[str], set[str]]:
         if isinstance(stmt, ast.ClassDef):
+            if not emit_violations:
+                return proc_vars, thread_vars
             base_names = {_call_target_name(b) for b in stmt.bases}
             cls_in_qprocess = "QProcess" in base_names
             cls_in_thread = bool(base_names & thread_ctors)
@@ -694,44 +724,38 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                             if isinstance(tgt, ast.Name):
                                 _apply_binding(f"self.{tgt.id}", kind, cls_proc_vars, cls_thread_vars)
 
-            # 2. Collect `self.<attr>` bindings across methods (including from annotated parameters).
-            # Preserve any `self.<attr>` ever bound to a thread across methods so a later
-            # reassignment to QProcess in another method cannot hide an earlier QThread.
+            # 2. Collect `self.<attr>` exit states across methods using sequential flow analysis.
+            # Using method exit states (including early returns) ensures an overwritten temporary
+            # QThread binding inside __init__ does not leak to other methods, while any method
+            # that exits with a QThread field still preserves that thread binding cross-method.
             method_thread_attrs: set[str] = set()
             method_proc_attrs: set[str] = set()
             for item in stmt.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    m_thread = set(cls_thread_vars) | _collect_param_annotated_bindings(item, thread_ctors)
-                    m_proc = (set(cls_proc_vars) | _collect_param_annotated_bindings(item, proc_ctors)) - m_thread
-                    for sub in ast.walk(item):
-                        if isinstance(sub, ast.Assign):
-                            kind = _classify_expr_kind(sub.value, proc_ctors, thread_ctors, m_proc, m_thread)
-                            if kind:
-                                for tgt in sub.targets:
-                                    key = _binding_key(tgt)
-                                    if key:
-                                        _apply_binding(key, kind, m_proc, m_thread)
-                                        if key.startswith("self."):
-                                            if kind == "thread":
-                                                method_thread_attrs.add(key)
-                                            else:
-                                                method_proc_attrs.add(key)
-                        elif isinstance(sub, ast.AnnAssign):
-                            key = _binding_key(sub.target)
-                            if key:
-                                kind = _classify_expr_kind(sub.value, proc_ctors, thread_ctors, m_proc, m_thread)
-                                if kind is None:
-                                    if _annotation_matches(sub.annotation, thread_ctors):
-                                        kind = "thread"
-                                    elif _annotation_matches(sub.annotation, proc_ctors):
-                                        kind = "proc"
-                                if kind:
-                                    _apply_binding(key, kind, m_proc, m_thread)
-                                    if key.startswith("self."):
-                                        if kind == "thread":
-                                            method_thread_attrs.add(key)
-                                        else:
-                                            method_proc_attrs.add(key)
+                    param_thread = _collect_param_annotated_bindings(item, thread_ctors)
+                    param_proc = _collect_param_annotated_bindings(item, proc_ctors) - param_thread
+                    m_thread = (set(cls_thread_vars) | param_thread) - param_proc
+                    m_proc = (set(cls_proc_vars) | param_proc) - param_thread
+                    early_returns: list[tuple[set[str], set[str]]] = []
+                    end_proc, end_thread = _walk_block(
+                        item.body,
+                        m_proc,
+                        m_thread,
+                        cls_in_qprocess,
+                        cls_in_thread,
+                        emit_violations=False,
+                        return_exits=early_returns,
+                    )
+                    exit_states = list(early_returns)
+                    if _block_falls_through(item.body):
+                        exit_states.append((end_proc, end_thread))
+                    for ex_proc, ex_thread in exit_states:
+                        for ex_key in ex_thread:
+                            if ex_key.startswith("self."):
+                                method_thread_attrs.add(ex_key)
+                        for ex_key in ex_proc:
+                            if ex_key.startswith("self."):
+                                method_proc_attrs.add(ex_key)
 
             cls_thread_vars |= method_thread_attrs
             cls_proc_vars = (cls_proc_vars | method_proc_attrs) - cls_thread_vars
@@ -739,6 +763,8 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             return proc_vars, thread_vars
 
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not emit_violations:
+                return proc_vars, thread_vars
             param_thread = _collect_param_annotated_bindings(stmt, thread_ctors)
             param_proc = _collect_param_annotated_bindings(stmt, proc_ctors) - param_thread
             fn_thread_vars = (set(thread_vars) | param_thread) - param_proc
@@ -746,11 +772,38 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             _walk_block(stmt.body, fn_proc_vars, fn_thread_vars, in_qprocess, in_thread)
             return proc_vars, thread_vars
 
+        if isinstance(stmt, ast.Return):
+            _inspect_expr(
+                stmt.value,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            if return_exits is not None:
+                return_exits.append((set(proc_vars), set(thread_vars)))
+            return proc_vars, thread_vars
+
         if isinstance(stmt, ast.Assign):
-            _inspect_expr(stmt.value, proc_vars, thread_vars, in_qprocess, in_thread)
+            _inspect_expr(
+                stmt.value,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
             kind = _classify_expr_kind(stmt.value, proc_ctors, thread_ctors, proc_vars, thread_vars)
             for tgt in stmt.targets:
-                _inspect_expr(tgt, proc_vars, thread_vars, in_qprocess, in_thread)
+                _inspect_expr(
+                    tgt,
+                    proc_vars,
+                    thread_vars,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=emit_violations,
+                )
                 key = _binding_key(tgt)
                 if key:
                     if kind:
@@ -761,8 +814,22 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             return proc_vars, thread_vars
 
         if isinstance(stmt, ast.AnnAssign):
-            _inspect_expr(stmt.value, proc_vars, thread_vars, in_qprocess, in_thread)
-            _inspect_expr(stmt.target, proc_vars, thread_vars, in_qprocess, in_thread)
+            _inspect_expr(
+                stmt.value,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            _inspect_expr(
+                stmt.target,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
             key = _binding_key(stmt.target)
             if key:
                 kind = _classify_expr_kind(stmt.value, proc_ctors, thread_ctors, proc_vars, thread_vars)
@@ -779,26 +846,110 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             return proc_vars, thread_vars
 
         if isinstance(stmt, ast.If):
-            _inspect_expr(stmt.test, proc_vars, thread_vars, in_qprocess, in_thread)
-            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
-            e_proc, e_thread = _walk_block(stmt.orelse, proc_vars, thread_vars, in_qprocess, in_thread)
-            merged_thread = b_thread | e_thread
-            merged_proc = (b_proc | e_proc) - merged_thread
-            return merged_proc, merged_thread
+            _inspect_expr(
+                stmt.test,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            b_proc, b_thread = _walk_block(
+                stmt.body,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
+            e_proc, e_thread = _walk_block(
+                stmt.orelse,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
+            b_falls = _block_falls_through(stmt.body)
+            e_falls = _block_falls_through(stmt.orelse)
+            if b_falls and e_falls:
+                merged_thread = b_thread | e_thread
+                merged_proc = (b_proc | e_proc) - merged_thread
+                return merged_proc, merged_thread
+            if b_falls:
+                return b_proc, b_thread
+            if e_falls:
+                return e_proc, e_thread
+            return proc_vars, thread_vars
 
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
-            _inspect_expr(stmt.iter, proc_vars, thread_vars, in_qprocess, in_thread)
-            _inspect_expr(stmt.target, proc_vars, thread_vars, in_qprocess, in_thread)
-            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
-            e_proc, e_thread = _walk_block(stmt.orelse, b_proc, b_thread, in_qprocess, in_thread)
+            _inspect_expr(
+                stmt.iter,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            _inspect_expr(
+                stmt.target,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            b_proc, b_thread = _walk_block(
+                stmt.body,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
+            e_proc, e_thread = _walk_block(
+                stmt.orelse,
+                b_proc,
+                b_thread,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
             merged_thread = thread_vars | b_thread | e_thread
             merged_proc = (proc_vars | b_proc | e_proc) - merged_thread
             return merged_proc, merged_thread
 
         if isinstance(stmt, ast.While):
-            _inspect_expr(stmt.test, proc_vars, thread_vars, in_qprocess, in_thread)
-            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
-            e_proc, e_thread = _walk_block(stmt.orelse, b_proc, b_thread, in_qprocess, in_thread)
+            _inspect_expr(
+                stmt.test,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            b_proc, b_thread = _walk_block(
+                stmt.body,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
+            e_proc, e_thread = _walk_block(
+                stmt.orelse,
+                b_proc,
+                b_thread,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
             merged_thread = thread_vars | b_thread | e_thread
             merged_proc = (proc_vars | b_proc | e_proc) - merged_thread
             return merged_proc, merged_thread
@@ -807,11 +958,26 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             cur_proc = set(proc_vars)
             cur_thread = set(thread_vars)
             for with_item in stmt.items:
-                _inspect_expr(with_item.context_expr, cur_proc, cur_thread, in_qprocess, in_thread)
+                _inspect_expr(
+                    with_item.context_expr,
+                    cur_proc,
+                    cur_thread,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=emit_violations,
+                )
                 if with_item.optional_vars is not None:
                     kind = _classify_expr_kind(with_item.context_expr, proc_ctors, thread_ctors, cur_proc, cur_thread)
                     _apply_binding(_binding_key(with_item.optional_vars), kind, cur_proc, cur_thread)
-            return _walk_block(stmt.body, cur_proc, cur_thread, in_qprocess, in_thread)
+            return _walk_block(
+                stmt.body,
+                cur_proc,
+                cur_thread,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+                return_exits=return_exits,
+            )
 
         if isinstance(stmt, ast.Try):
             b_proc = set(proc_vars)
@@ -819,13 +985,37 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             try_ever_proc = set(proc_vars)
             try_ever_thread = set(thread_vars)
             for body_stmt in stmt.body:
-                b_proc, b_thread = _walk_stmt(body_stmt, b_proc, b_thread, in_qprocess, in_thread)
+                b_proc, b_thread = _walk_stmt(
+                    body_stmt,
+                    b_proc,
+                    b_thread,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=emit_violations,
+                    return_exits=return_exits,
+                )
                 try_ever_proc |= b_proc
                 try_ever_thread |= b_thread
+
             handler_in_thread = set(try_ever_thread)
             handler_in_proc = try_ever_proc - handler_in_thread
-            merged_thread = set(try_ever_thread)
-            merged_proc = set(b_proc)
+            reachable_exits: list[tuple[set[str], set[str]]] = []
+
+            if stmt.orelse:
+                o_proc, o_thread = _walk_block(
+                    stmt.orelse,
+                    b_proc,
+                    b_thread,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=emit_violations,
+                    return_exits=return_exits,
+                )
+                if _block_falls_through(stmt.body) and _block_falls_through(stmt.orelse):
+                    reachable_exits.append((o_proc, o_thread))
+            elif _block_falls_through(stmt.body):
+                reachable_exits.append((b_proc, b_thread))
+
             for handler in stmt.handlers:
                 h_proc, h_thread = _walk_block(
                     handler.body,
@@ -833,23 +1023,68 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                     handler_in_thread,
                     in_qprocess,
                     in_thread,
+                    emit_violations=emit_violations,
+                    return_exits=return_exits,
                 )
-                merged_thread |= h_thread
-                merged_proc |= h_proc
-            if stmt.orelse:
-                o_proc, o_thread = _walk_block(stmt.orelse, b_proc, b_thread, in_qprocess, in_thread)
-                merged_thread |= o_thread
-                merged_proc |= o_proc
-            merged_proc -= merged_thread
+                if _block_falls_through(handler.body):
+                    reachable_exits.append((h_proc, h_thread))
+
+            if reachable_exits:
+                post_thread: set[str] = set()
+                post_proc: set[str] = set()
+                for ex_proc, ex_thread in reachable_exits:
+                    post_thread |= ex_thread
+                    post_proc |= ex_proc
+                post_proc -= post_thread
+            else:
+                post_proc = set(b_proc)
+                post_thread = set(b_thread)
+
             if stmt.finalbody:
-                return _walk_block(stmt.finalbody, merged_proc, merged_thread, in_qprocess, in_thread)
-            return merged_proc, merged_thread
+                # Inside finally, uncaught exceptions from try may still be active.
+                fin_in_thread = post_thread | try_ever_thread
+                fin_in_proc = (post_proc | try_ever_proc) - fin_in_thread
+                if emit_violations:
+                    _walk_block(
+                        stmt.finalbody,
+                        fin_in_proc,
+                        fin_in_thread,
+                        in_qprocess,
+                        in_thread,
+                        emit_violations=True,
+                        return_exits=return_exits,
+                    )
+                return _walk_block(
+                    stmt.finalbody,
+                    post_proc,
+                    post_thread,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=False,
+                    return_exits=return_exits,
+                )
+            return post_proc, post_thread
 
         for child in ast.iter_child_nodes(stmt):
             if isinstance(child, ast.stmt):
-                proc_vars, thread_vars = _walk_stmt(child, proc_vars, thread_vars, in_qprocess, in_thread)
+                proc_vars, thread_vars = _walk_stmt(
+                    child,
+                    proc_vars,
+                    thread_vars,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=emit_violations,
+                    return_exits=return_exits,
+                )
             else:
-                _inspect_expr(child, proc_vars, thread_vars, in_qprocess, in_thread)
+                _inspect_expr(
+                    child,
+                    proc_vars,
+                    thread_vars,
+                    in_qprocess,
+                    in_thread,
+                    emit_violations=emit_violations,
+                )
         return proc_vars, thread_vars
 
     if isinstance(tree, ast.Module):
