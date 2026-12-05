@@ -22,7 +22,7 @@ from controllers.export_manager import _window_unavailable, get_imwrite_params, 
 from utils import (show_error_box, show_message_box, show_success_box,
                    show_warning_box)
 from utils.settings_store import get_drag_export_format, set_drag_export_format
-from utils import scalebar, watermark
+from utils import scalebar, settings_store, watermark
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 from utils.image_utils import ImageWriteError, thumbnail_bgr, to_display_uint8, cv2_to_pixmap
 from utils.image_utils import imwrite_auto
@@ -1392,7 +1392,7 @@ class OutputManager:
             for path, error in failures
         )
 
-    def export_records(self, records) -> bool:
+    def export_records(self, records, *, extension=None) -> bool:
         """Export a frozen selection; preserve existing targets and all failures."""
         records = [record for record in records if record is not None]
         if not records:
@@ -1411,7 +1411,7 @@ class OutputManager:
         aligned_entries = []
         for original, record in snapshots:
             name = window.export_manager.filename_from_label(record.label)
-            path = os.path.join(folder, os.path.splitext(name)[0] + '.png')
+            path = os.path.join(folder, os.path.splitext(name)[0] + (extension or '.png'))
             annotation_state = self._annotation_state(record, labels)
             if record.kind == 'aligned':
                 aligned_entries.append((original, record, path, annotation_state))
@@ -1471,7 +1471,8 @@ class OutputManager:
             progress = PixelProgress()
             try:
                 exported_path = self._export_aligned_record(
-                    record, destination=folder, labels_snapshot=labels, progress=progress)
+                    record, destination=folder, extension=extension,
+                    labels_snapshot=labels, progress=progress)
                 if _window_unavailable(window):
                     return False
                 if exported_path:
@@ -1570,16 +1571,19 @@ class OutputManager:
                 self._refresh_output_tooltip(row)
                 break
 
-    def _export_aligned_record(self, record, *, destination=None, labels_snapshot=None, progress=None):
+    def _export_aligned_record(self, record, *, destination=None, extension=None,
+                               labels_snapshot=None, progress=None):
         exporter = self.window.export_manager
         if record.aligned_frames:
             return exporter.save_aligned_frames_as(record.aligned_frames, record.aligned_names,
-                                                    record.label, destination=destination, record=record,
+                                                    record.label, destination=destination,
+                                                    extension=extension, record=record,
                                                     labels_snapshot=labels_snapshot, progress=progress)
         if not record.export_path or not os.path.isdir(record.export_path):
             raise OSError(record.export_path or record.label)
         return exporter.save_aligned_stack_as(record.export_path, record.label,
-                                              destination=destination, record=record, progress=progress)
+                                              destination=destination, extension=extension,
+                                              record=record, progress=progress)
 
     def _report_export_result(self, written, failed, folder) -> None:
         """One summary for a multi-file export, with the failing paths."""
@@ -2115,13 +2119,9 @@ class OutputManager:
         reveal_action.setEnabled(self._share_reveal_item_supported(target_item))
         share_menu.addAction(reveal_action)
 
-        private_action = QAction(trans.t("share_private_link"), share_menu)
-        private_action.setEnabled(False)
-        share_menu.addAction(private_action)
-
         menu.addSeparator()
 
-        # Drag-out export format submenu (persisted per user)
+        # Shared format for drag-out and Export All (persisted per user).
         drag_menu = menu.addMenu(trans.t("menu_drag_format"))
         current_fmt = get_drag_export_format(window)
         group = QActionGroup(drag_menu)
@@ -2215,7 +2215,10 @@ class OutputManager:
         if not any(records):
             show_warning_box(self.window, trans.t('msg_warning'), trans.t('msg_export_all_none'))
             return
-        self.export_records(records)
+        extension = None
+        if settings_store.get_settings().contains(settings_store.DRAG_FORMAT_KEY):
+            extension = get_drag_export_format(self.window)
+        self.export_records(records, extension=extension)
 
     def start_linear_dng_export(self, record, original, path, labels, *,
                                 completion=None, show_progress=True,

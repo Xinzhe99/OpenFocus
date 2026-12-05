@@ -3,7 +3,7 @@ import math
 from typing import Optional
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.styles import (
-    HELP_BUTTON_STYLE, help_button_style,
+    help_button_style,
     HOVER_HIGHLIGHT_BUTTON_STYLE,
     OUTPUT_LIST_STYLE,
     SOURCE_LIST_STYLE,
@@ -544,6 +544,24 @@ class IconActionButton(ElidingButton):
             painter.end()
 
 
+class _MethodHelpButton(QPushButton):
+    def __init__(self, parent, title_key):
+        super().__init__('?', parent)
+        self._title_key = title_key
+        self.setObjectName('helpButton')
+        self.setFixedSize(26, 26)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setStyleSheet(help_button_style())
+        trans.languageChanged.connect(self._retranslate)
+        self._retranslate()
+
+    @pyqtSlot()
+    def _retranslate(self):
+        title = trans.t(self._title_key)
+        self.setToolTip(title)
+        self.setAccessibleName(title)
+
+
 class _WorkspaceParameterPanel(AlgorithmParameterPanel):
     def __init__(self, group_layout, header_row_layout, control_id, *, hidden_parameters=()):
         super().__init__(group_layout.parentWidget(), hidden_parameters=hidden_parameters)
@@ -624,8 +642,8 @@ class RightPanelComponents:
     lbl_status_resolution: QLabel
     lbl_status_gpu: QLabel
     lbl_status_memory: QLabel
-    btn_method_help: Optional[QPushButton] = None
-    btn_reg_help: Optional[QPushButton] = None
+    btn_method_help: QPushButton
+    btn_reg_help: QPushButton
     btn_context_help: Optional[ContextHelpBeacon] = None
     context_help_host: Optional[QWidget] = None
     btn_render_more: Optional[IconActionButton] = None
@@ -732,6 +750,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     fusion_parameter_panel = _WorkspaceParameterPanel(
         method_layout, method_row_layout, 'fusion_parameters_toggle'
     )
+    btn_method_help = _MethodHelpButton(method_group, 'help_render_title')
+    method_row_layout.addWidget(btn_method_help)
 
     registration_group = QGroupBox(trans.t('group_registration'))
     registration_layout = QVBoxLayout(registration_group)
@@ -751,6 +771,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         registration_layout, reg_row_layout, 'registration_parameters_toggle',
         hidden_parameters=('failure_policy',),
     )
+    btn_reg_help = _MethodHelpButton(registration_group, 'help_registration_title')
+    reg_row_layout.addWidget(btn_reg_help)
 
     align_area_row = QWidget(registration_group)
     align_area_layout = QHBoxLayout(align_area_row)
@@ -776,6 +798,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     registration_parameter_panel.add_collapsible_widget(align_area_row, registration_layout)
 
     for _combo in (combo_fusion, combo_align):
+        _combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         _combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         _combo.setMinimumContentsLength(10)
@@ -972,6 +995,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     # Stable identifiers for agents, independent of QSS object names.
     for _control in ("combo_fusion", "combo_align", "fusion_parameter_panel",
                      "registration_parameter_panel", "btn_reset", "btn_render",
+                     "btn_method_help", "btn_reg_help",
                      "btn_live_preview", "btn_render_more", "btn_enqueue", "btn_render_queue",
                      "btn_render_settings", "btn_compare", "chk_reverse_order",
                      "chk_exposure_match", "chk_exposure_match_rgb", "chk_base_correct",
@@ -983,6 +1007,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     for _help_w, _help_topic in (
         (registration_group, "registration"),
         (method_group, "fusion"),
+        (btn_reg_help, "registration"),
+        (btn_method_help, "fusion"),
         (align_area_row, "align_area"),
         (btn_render, "render_action"),
         (btn_live_preview, "live_preview"),
@@ -1028,6 +1054,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         lbl_status_resolution=lbl_status_resolution,
         lbl_status_gpu=lbl_status_gpu,
         lbl_status_memory=lbl_status_memory,
+        btn_method_help=btn_method_help,
+        btn_reg_help=btn_reg_help,
         btn_context_help=btn_context_help,
         context_help_host=context_help_host,
         btn_render_more=btn_render_more,
@@ -1081,16 +1109,18 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     # (dialogs.about -> ui.styles -> ui/__init__ -> right_panel -> dialogs)
     def _show_method_help():
         from dialogs.help import RenderMethodHelpDialog
-        RenderMethodHelpDialog(window).exec()
+        dialog = RenderMethodHelpDialog(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.exec()
 
     def _show_reg_help():
         from dialogs.help import RegistrationHelpDialog
-        RegistrationHelpDialog(window).exec()
+        dialog = RegistrationHelpDialog(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.exec()
 
-    if components.btn_method_help is not None:
-        components.btn_method_help.clicked.connect(_show_method_help)
-    if components.btn_reg_help is not None:
-        components.btn_reg_help.clicked.connect(_show_reg_help)
+    components.btn_method_help.clicked.connect(_show_method_help)
+    components.btn_reg_help.clicked.connect(_show_reg_help)
 
     # clicked(bool) would deliver checked=False into start_render's
     # force_algorithm parameter, forcing need_fusion=True; drop the bool.

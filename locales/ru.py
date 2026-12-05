@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Копировать изображение предпросмотра (JPEG)",
     "share_copy_paths": "Копировать пути к файлам",
     "share_reveal": "Показать в папке",
-    "share_private_link": "Создать приватную ссылку (в разработке)",
     "msg_share_failed_title": "Не удалось поделиться",
     "msg_share_preview_failed": "Не удалось скопировать изображение предпросмотра.",
     "msg_share_jpeg_failed": "Не удалось создать JPEG-предпросмотр.",

@@ -743,7 +743,17 @@ class OpenFocus(QMainWindow):
         self.gallery_controller = GalleryController(self)
         from utils.usage_analytics import UsageAnalytics
         from PyQt6.QtCore import QTimer as _QTimer
-        self.usage_analytics = UsageAnalytics(self)
+        self.usage_analytics = UsageAnalytics(self, defer_until_disclosed=True)
+        self._usage_disclosure_button = None
+        if self.usage_analytics.disclosure_pending:
+            button = QPushButton(trans.t('usage_enabled'), self.statusBar())
+            button.setProperty('controlId', 'usage_disclosure')
+            button.setFlat(True)
+            button.setToolTip(trans.t('usage_disclosure'))
+            button.clicked.connect(self.show_quick_start)
+            self.statusBar().add_activity(button)
+            self.usage_analytics.disclosed.connect(button.hide)
+            self._usage_disclosure_button = button
         _QTimer.singleShot(0, self.usage_analytics.start)
         self._developer_grant_revalidated.connect(
             self._on_developer_grant_revalidated, Qt.ConnectionType.QueuedConnection
@@ -6022,36 +6032,18 @@ class OpenFocus(QMainWindow):
                 import_mode=import_mode,
             )
 
-    def show_tile_settings(self):
-        """显示 Tile 设置对话框"""
-        from dialogs.settings import TileSettingsDialog
-        dialog = TileSettingsDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            # 设置已由对话框写回到 self 属性；可在此处触发必要的刷新
-            self.refresh_algorithm_parameters()
-            # 如果需要，可以在右侧面板或其它地方反映设置变化
-            return True
-        return False
-
-    def show_registration_settings(self):
-        """显示配准设置对话框，允许用户修改 downscale_width"""
-        from dialogs import RegistrationSettingsDialog
-        dialog = RegistrationSettingsDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            # 值已写回到 self.reg_downscale_width
-            return True
-        return False
-
     def show_thread_settings(self):
         """显示线程数设置对话框"""
         from dialogs import ThreadSettingsDialog
         dialog = ThreadSettingsDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
     def show_ai_batch_settings(self):
         """显示 StackMFF V3 批量大小设置对话框"""
         from dialogs.settings import AIBatchSettingsDialog
         dialog = AIBatchSettingsDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
     def rotate_stack(self, rotation_code):
@@ -6966,8 +6958,10 @@ class OpenFocus(QMainWindow):
             self.btn_wipe.setToolTip(trans.t('wipe_hint'))
             self.chk_wipe_follow_left.setText(trans.t('wipe_follow_source'))
             self.chk_wipe_follow_right.setText(trans.t('wipe_follow_latest'))
-        if 'usage_opt_in' in getattr(self, 'ui_objs', {}):
-            self.ui_objs['usage_opt_in'].setToolTip(trans.t('usage_disclosure'))
+        usage_button = getattr(self, '_usage_disclosure_button', None)
+        if usage_button is not None:
+            usage_button.setText(trans.t('usage_enabled'))
+            usage_button.setToolTip(trans.t('usage_disclosure'))
         # The tuning knobs live in the Advanced settings page now, so there are
         # no menu actions to retranslate here.
         if getattr(self, 'lbl_depth_smooth', None) is not None:

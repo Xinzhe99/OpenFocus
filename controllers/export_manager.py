@@ -1374,6 +1374,10 @@ class ExportManager:
             if not accepted:
                 return None
         extension = (extension or ('' if baked else 'png')).lstrip('.').lower()
+        strip_exif = bool(getattr(window, 'strip_exif_on_export', False))
+        target_suffix = f'.{extension}'
+        if target_suffix == '.tiff':
+            target_suffix = '.tif'
         if baked and not extension and wm_cfg:
             # The directory has baked annotations but no watermark; re-encode
             # to add the independently tracked mark instead of copying.
@@ -1407,7 +1411,14 @@ class ExportManager:
                 from utils.export_paths import publish_unique
                 path = os.path.join(directory, name)
                 try:
-                    if baked and not extension:
+                    copy_original = False
+                    if baked and not wm_cfg:
+                        source_suffix = os.path.splitext(frame)[1].lower()
+                        source_suffix = EXPORT_EXTENSION_ALIASES.get(source_suffix, source_suffix)
+                        if source_suffix == '.tiff':
+                            source_suffix = '.tif'
+                        copy_original = not extension or (not strip_exif and source_suffix == target_suffix)
+                    if copy_original:
                         import shutil
                         path = publish_unique(
                             path, lambda staging: shutil.copy2(frame, staging),
@@ -1432,7 +1443,6 @@ class ExportManager:
                             window, target='source' if target == 'input' else target,
                             record=record, frame_index=index)
                         image = watermark.burn(image, wm_cfg, exif_meta=wm_meta, value=index + 1)
-                    strip_exif = bool(getattr(window, 'strip_exif_on_export', False))
                     frame_exif = b''
                     frame_profile = stored_frame_icc[index] if index < len(stored_frame_icc) else b''
                     if metadata is not None and not baked:

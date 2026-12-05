@@ -1,6 +1,7 @@
 """Regression tests for compact parameters, single-row controls, and context help."""
 from PyQt6.QtCore import QPoint, QTimer, Qt, QUrl
 from PyQt6.QtGui import QImage, QKeyEvent, QMouseEvent, QTextDocument
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QPushButton, QVBoxLayout, QWidget
 import pytest
 
@@ -564,6 +565,59 @@ def test_right_panel_icon_action_tooltips_and_help_beacon_labels(qapp, monkeypat
         finally:
             parts.widget.close()
             parts.widget.deleteLater()
+
+
+def test_right_panel_method_help_buttons_open_localized_dialogs(qapp, tmp_path, monkeypatch):
+    from dialogs.help import RegistrationHelpDialog, RenderMethodHelpDialog
+    from main import OpenFocus
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(OpenFocus, "_probe_stackmff_availability_async", lambda self: None)
+    monkeypatch.setattr(OpenFocus, "_probe_device_kind_async", lambda self: None)
+    monkeypatch.setattr(trans, "current_lang", "en")
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    parts = window.right_panel_components
+    shown = []
+    observer = QTimer(window, interval=1)
+
+    def close_dialog():
+        dialog = qapp.activeModalWidget()
+        if dialog is not None:
+            observer.stop()
+            shown.append((type(dialog), dialog.windowTitle(), dialog.parentWidget()))
+            dialog.close()
+
+    observer.timeout.connect(close_dialog)
+    try:
+        cases = (
+            (parts.btn_method_help, "fusion", "help_render_title", RenderMethodHelpDialog),
+            (parts.btn_reg_help, "registration", "help_registration_title", RegistrationHelpDialog),
+        )
+        for button, _, title_key, _ in cases:
+            assert isinstance(button, QPushButton)
+            assert button.toolTip() == button.accessibleName() == trans.t(title_key)
+        window.set_language("zh")
+        parts.widget.setFixedWidth(parts.widget.minimumWidth())
+        qapp.processEvents()
+        viewport = parts.config_scroll.viewport()
+
+        for button, topic, title_key, dialog_type in cases:
+            title = trans.t(title_key)
+            assert button.toolTip() == button.accessibleName() == title
+            assert resolve_help_target(button) == (button, topic)
+            parts.config_scroll.ensureWidgetVisible(button)
+            assert button.isVisibleTo(window) and button.isEnabled()
+            assert viewport.rect().contains(button.mapTo(viewport, button.rect().center()))
+
+            observer.start()
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            observer.stop()
+            assert shown == [(dialog_type, title, window)]
+            assert qapp.activeModalWidget() is None
+            shown.clear()
+    finally:
+        observer.stop()
+        _destroy_main_window(qapp, window)
 
 
 def test_help_beacon_mounts_in_menubar_corner_and_retranslates_without_clipping(

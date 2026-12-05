@@ -641,7 +641,6 @@ ZH = {
     "share_copy_preview": "复制预览图片（JPEG）",
     "share_copy_paths": "复制文件路径",
     "share_reveal": "在文件夹中显示",
-    "share_private_link": "创建私密分享链接（开发中）",
     "msg_share_failed_title": "分享失败",
     "msg_share_preview_failed": "无法复制预览图片。",
     "msg_share_jpeg_failed": "无法生成 JPEG 预览。",

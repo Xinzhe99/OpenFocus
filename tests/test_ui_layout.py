@@ -290,13 +290,14 @@ def test_no_input_widget_is_narrower_than_its_content(qapp):
     from PyQt6.QtWidgets import QDoubleSpinBox, QSpinBox, QWidget
     from ui.styles import build_stylesheet
 
-    from dialogs.settings import DownsampleDialog, TileSettingsDialog
+    from dialogs.settings import AIBatchSettingsDialog, DownsampleDialog, ThreadSettingsDialog
     from dialogs.dustmap import DustMapDialog
 
     parent = QWidget()
     parent.setStyleSheet(build_stylesheet("dark"))
     dialogs = [DownsampleDialog(parent, initial_scale=0.05, max_scale=1.0),
-               TileSettingsDialog(parent),
+               ThreadSettingsDialog(parent),
+               AIBatchSettingsDialog(parent),
                DustMapDialog(parent)]
     try:
         for dlg in dialogs:

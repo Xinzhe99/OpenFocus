@@ -645,7 +645,6 @@ EN = {
     "share_copy_preview": "Copy preview image (JPEG)",
     "share_copy_paths": "Copy file paths",
     "share_reveal": "Show in folder",
-    "share_private_link": "Create private share link (in development)",
     "msg_share_failed_title": "Share Failed",
     "msg_share_preview_failed": "Could not copy the preview image.",
     "msg_share_jpeg_failed": "Could not create a JPEG preview.",

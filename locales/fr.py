@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Copier l'image d'aperçu (JPEG)",
     "share_copy_paths": "Copier les chemins de fichiers",
     "share_reveal": "Afficher dans le dossier",
-    "share_private_link": "Créer un lien de partage privé (en développement)",
     "msg_share_failed_title": "Échec du partage",
     "msg_share_preview_failed": "Impossible de copier l'image d'aperçu.",
     "msg_share_jpeg_failed": "Impossible de créer l'aperçu JPEG.",
