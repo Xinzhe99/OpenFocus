@@ -9,6 +9,8 @@ from locales import trans
 
 MAGNIFIER_MIN_SIZE = 64.0
 MAGNIFIER_MAX_SIZE = 1024.0
+DEFAULT_MAGNIFIER_SIZE = 320.0
+DEFAULT_MAGNIFIER_ZOOM = 2.0
 
 
 # Pixels a touchpad pan moves per wheel-notch equivalent (120 angle units)
@@ -64,6 +66,8 @@ class MagnifierLabel(QLabel):
     sourceRegionsReleased = pyqtSignal(object)
     viewStateChanged = pyqtSignal()
     displayPixmapChanged = pyqtSignal(bool)
+    magnifierSizeChanged = pyqtSignal(float)
+    magnifierZoomChanged = pyqtSignal(float)
 
     def __init__(self, text: Optional[str] = "", parent=None):
         super().__init__(parent)
@@ -72,8 +76,8 @@ class MagnifierLabel(QLabel):
         self.fusion_mask_editor = None
         self._magnifier_active = False
         self._magnifier_pos = QPointF()
-        self._magnifier_size = 320  # 2x of original 160
-        self._magnifier_zoom = 2.0
+        self._magnifier_size = DEFAULT_MAGNIFIER_SIZE
+        self._magnifier_zoom = DEFAULT_MAGNIFIER_ZOOM
         self._loupe_zoom_initialized = False
         self._is_panning = False
         self._pan_button = Qt.MouseButton.NoButton
@@ -376,6 +380,12 @@ class MagnifierLabel(QLabel):
         if max_zoom is not None and max_zoom > 0:
             self._magnifier_max_zoom = max_zoom
 
+    def reset_magnifier_settings(self):
+        self._magnifier_size = DEFAULT_MAGNIFIER_SIZE
+        self._magnifier_zoom = DEFAULT_MAGNIFIER_ZOOM
+        self._loupe_zoom_initialized = False
+        self.update()
+
     def set_display_pixmap(self, pixmap: Optional[QPixmap], *, source_size=None,
                            source_key=None, source_pixmap=None):
         """Set a frame's preview and its original pixel domain.
@@ -460,12 +470,12 @@ class MagnifierLabel(QLabel):
         return max(self._magnifier_max_zoom, 16.0 / (scale * self.devicePixelRatioF()))
 
     def _ensure_native_loupe(self):
-        if self._loupe_zoom_initialized:
-            return
-        scale, _, _ = self._get_layout_params()
-        native_zoom = 1.0 / (scale * self.devicePixelRatioF())
-        self._magnifier_zoom = min(max(self._magnifier_zoom, native_zoom), self._loupe_max_zoom())
-        self._loupe_zoom_initialized = True
+        zoom = self._magnifier_zoom
+        if not self._loupe_zoom_initialized:
+            scale, _, _ = self._get_layout_params()
+            zoom = max(zoom, 1.0 / (scale * self.devicePixelRatioF()))
+            self._loupe_zoom_initialized = True
+        self._magnifier_zoom = min(max(zoom, self._magnifier_min_zoom), self._loupe_max_zoom())
 
     def _request_region(self, kind, rect, size):
         geometry = (rect.x(), rect.y(), rect.width(), rect.height())
@@ -629,13 +639,17 @@ class MagnifierLabel(QLabel):
                 # Clamp the exponent before exponentiation for extreme deltas.
                 steps = max(-100, min(delta / 120.0, 100))
                 size = self._magnifier_size * (1.1 ** steps)
-                self._magnifier_size = max(MAGNIFIER_MIN_SIZE, min(size, MAGNIFIER_MAX_SIZE))
+                size = max(MAGNIFIER_MIN_SIZE, min(size, MAGNIFIER_MAX_SIZE))
+                if size != self._magnifier_size:
+                    self._magnifier_size = size
+                    self.magnifierSizeChanged.emit(size)
             else:
                 step = 1.2
-                if delta > 0:
-                    self._magnifier_zoom = min(self._magnifier_zoom * step, self._loupe_max_zoom())
-                else:
-                    self._magnifier_zoom = max(self._magnifier_zoom / step, self._magnifier_min_zoom)
+                zoom = (min(self._magnifier_zoom * step, self._loupe_max_zoom()) if delta > 0
+                        else max(self._magnifier_zoom / step, self._magnifier_min_zoom))
+                if zoom != self._magnifier_zoom:
+                    self._magnifier_zoom = zoom
+                    self.magnifierZoomChanged.emit(zoom)
             self._request_source_regions()
             self.update()
             event.accept()

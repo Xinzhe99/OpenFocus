@@ -410,3 +410,47 @@ def test_user_loupe_zoom_survives_release_and_reopen(view, qapp):
     assert view._magnifier_active
     assert view._magnifier_rects()[1].center() == pos
     mouse(view, QMouseEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton)
+
+
+def test_workspace_loupes_restore_independent_choices(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+
+    from main import OpenFocus
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    from utils import settings_store
+
+    def measure(label, size_steps=0, zoom_steps=0):
+        label.set_display_pixmap(pixmap)
+        pos = QPointF(label.rect().center())
+        mouse(label, QMouseEvent.Type.MouseButtonPress, pos, Qt.MouseButton.LeftButton)
+        for _ in range(size_steps):
+            wheel(label, pos, control=True, held=True)
+        for _ in range(zoom_steps):
+            wheel(label, pos, held=True)
+        sample, target = label._magnifier_rects()
+        scale = label._get_layout_params()[0]
+        mouse(label, QMouseEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton)
+        return target.width(), target.width() / (sample.width() * scale)
+
+    pixmap = QPixmap(320, 240)
+    pixmap.fill(QColor('gray'))
+    first = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        source = measure(first.lbl_source_img, size_steps=1, zoom_steps=2)
+        result = measure(first.lbl_result_img, size_steps=2, zoom_steps=1)
+        assert source != result
+        settings = settings_store.get_settings()
+        settings.sync()
+        profile = settings.fileName()
+    finally:
+        _destroy_main_window(qapp, first)
+
+    monkeypatch.setattr(settings_store, '_settings_singleton', QSettings(profile, QSettings.Format.IniFormat))
+    reopened = OpenFocus()
+    try:
+        reopened.show()
+        qapp.processEvents()
+        assert measure(reopened.lbl_source_img) == pytest.approx(source)
+        assert measure(reopened.lbl_result_img) == pytest.approx(result)
+    finally:
+        _destroy_main_window(qapp, reopened)
