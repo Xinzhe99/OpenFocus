@@ -641,6 +641,27 @@ def test_multipage_tiff_skips_unchecked_frames_and_keeps_page_metadata(
             assert page.tags[271].value == window.image_filenames[index]
 
 
+def test_input_tiff_proposes_a_name_from_the_exported_pages(tmp_path, monkeypatch, checked_export_stack):
+    from pathlib import Path
+
+    from controllers import export_manager
+
+    window = checked_export_stack
+    manager = window.export_manager
+    generate_filename = export_manager.ExportManager.generate_default_filename.__get__(manager)
+    monkeypatch.setattr(manager, "generate_default_filename", generate_filename)
+    window.output_filename_template = "[FIRST_FILE]_[LAST_FILE]_[FRAMES]_[WIDTH]x[HEIGHT].png"
+    proposed = []
+
+    def choose(_parent, _title, suggestion, _filters):
+        proposed.append(Path(suggestion).name)
+        return "", ""
+
+    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', choose)
+    manager.save_stack_as_multipage_tiff('input')
+    assert proposed == ["a_page_001_c_2_16x12.tif"]
+
+
 @pytest.mark.parametrize(('encoding', 'suffix', 'last_stem'), [
     ('PNG', '.png', 'c'),
     ('TIFF', '.tiff', 'frame_0003'),

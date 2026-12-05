@@ -731,7 +731,8 @@ def test_video_saver_worker_runs_and_emits_signals(qapp, tmp_path):
     assert progress_events and progress_events[-1] == (4, 4)
 
 
-def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatch):
+@pytest.mark.parametrize("template_enabled", [False, True])
+def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatch, template_enabled):
     from PyQt6.QtCore import QEventLoop
     from PyQt6.QtWidgets import QMainWindow
     from controllers import export_manager as em_mod
@@ -808,7 +809,10 @@ def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatc
 
         # End-to-end save_as_video("registered") and save_as_video("input")
         win.registration_results = _solid_stack(4, h=64, w=96)
-        win.raw_images = _solid_stack(3, h=64, w=96)
+        win.raw_images = _solid_stack(5, h=64, w=96)
+        win.image_filenames = [f"plane{i + 1}.png" for i in range(5)]
+        win.image_source_paths = [str(tmp_path / "capture.mov")] * 5
+        win.excluded_frames = {0}
 
         saved_boxes: list[tuple[str, str]] = []
         monkeypatch.setattr(
@@ -822,22 +826,37 @@ def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatc
 
         class FakeDialog:
             def __init__(self, *args, **kwargs):
-                pass
+                self.stride = 2 if kwargs["target_type"] == "input" else 1
 
             def exec(self):
                 return True
 
             def options(self):
-                return VideoExportOptions(fps=15.0, container="mp4", playback_mode="forward")
+                return VideoExportOptions(fps=15.0, container="mp4", stride=self.stride)
 
         monkeypatch.setattr(em_mod, "StackVideoExportDialog", FakeDialog, raising=False)
 
         for target_type, fname in (("registered", "reg_out.mp4"), ("input", "inp_out.mp4")):
             out_path = tmp_path / fname
+            if target_type == "input":
+                win.output_name_prefix = "scope"
+                if template_enabled:
+                    win.output_filename_template = (
+                        "[SOURCE_FILE_NAME]_[FIRST_FILE]_[LAST_FILE]_[FRAMES]_[WIDTH]x[HEIGHT].tif")
+
+            def choose(_parent, _title, proposed, _filters):
+                if target_type == "input":
+                    name = Path(proposed).name
+                    if template_enabled:
+                        assert name == "scope_capture_plane2_plane4_2_96x64.mp4"
+                    else:
+                        assert name.startswith("Input_Stack_") and name.endswith(".mp4")
+                return str(out_path), "MP4 Video (*.mp4)"
+
             monkeypatch.setattr(
                 em_mod.FileDialog,
                 "getSaveFileName",
-                staticmethod(lambda *a, _p=str(out_path), **k: (_p, "MP4 Video (*.mp4)")),
+                staticmethod(choose),
             )
             loop = QEventLoop()
             manager.save_as_video(target_type=target_type)

@@ -491,11 +491,9 @@ class ExportManager:
             if callable(params_getter) and method_id and method_id != "none"
             else {}
         )
-        filenames = (
-            getattr(w, "image_filenames", None)
-            or getattr(w, "image_source_paths", None)
-            or ()
-        )
+        filenames = (context or {}).get("source_files")
+        if filenames is None:
+            filenames = getattr(w, "image_filenames", None) or getattr(w, "image_source_paths", None) or ()
         fusion_img = getattr(w, "fusion_result", None)
         width = height = None
         if fusion_img is not None and hasattr(fusion_img, "shape") and len(fusion_img.shape) >= 2:
@@ -523,6 +521,32 @@ class ExportManager:
             template=template,
             prefix=prefix,
             context=ctx,
+        )
+
+    def _input_stack_filename(self, frames, indices, *, stride: int = 1) -> str:
+        w = self.window
+        if not (getattr(w, "output_filename_template", "") or "").strip():
+            return f"Input_Stack_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+        selected = indices if indices is not None else range(len(frames))
+        last_step = (len(selected) - 1) // stride
+        first, last = selected[0], selected[last_step * stride]
+        paths = getattr(w, "image_source_paths", None) or ()
+        names = getattr(w, "image_filenames", None) or ()
+
+        def source_path(index):
+            return paths[index] if index < len(paths) else ""
+
+        def frame_name(index):
+            return (names[index] if index < len(names) else "") or source_path(index)
+
+        shape = getattr(frames[first], "shape", ())
+        width, height = (int(shape[1]), int(shape[0])) if len(shape) >= 2 else ("", "")
+        return self.generate_default_filename(
+            fusion_method="none", alignment_method="none",
+            context={"source_files": (frame_name(first), frame_name(last)),
+                     "source_file_name": source_path(first), "frames": last_step + 1,
+                     "width": width, "height": height},
         )
 
     def selected_output(self):
@@ -1791,10 +1815,9 @@ class ExportManager:
         if target_type == "registered":
             default_filename = self.generate_default_filename() + spec.extension
         else:
-            default_filename = (
-                f"Input_Stack_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
-                f"{spec.extension}"
-            )
+            indices = checked_indices if options.skip_unchecked else None
+            default_filename = self._input_stack_filename(
+                images_to_save, indices, stride=options.stride) + spec.extension
 
         ordered_specs = [spec]
         if not lock_container:
@@ -1992,7 +2015,6 @@ class ExportManager:
                 return
             images = window.raw_images
             label_target = "input"
-            default_name = f"Input_Stack_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.tif"
         images = tuple(images)
         record = self._registered_record() if target_type == 'registered' else None
         source_count = len(images)
@@ -2000,6 +2022,8 @@ class ExportManager:
         if checked_indices == ():
             show_warning_box(window, trans.t('action_save_multipage_tiff'), trans.t('video_export_no_frames'))
             return
+        if label_target == "input":
+            default_name = self._input_stack_filename(images, checked_indices) + ".tif"
         if checked_indices is not None:
             images = tuple(images[index] for index in checked_indices)
         baked = bool(record and record.annotations_baked)
