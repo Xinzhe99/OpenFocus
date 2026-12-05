@@ -556,66 +556,76 @@ def _collect_annotated_bindings(node: ast.AST, type_names: frozenset[str]) -> se
     return bound
 
 
+def _collect_param_annotated_bindings(node: ast.AST, type_names: frozenset[str]) -> set[str]:
+    bound: set[str] = set()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
+        if node.args.vararg is not None:
+            args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            args.append(node.args.kwarg)
+        for arg in args:
+            if _annotation_matches(arg.annotation, type_names):
+                bound.add(arg.arg)
+    return bound
+
+
+def _classify_expr_kind(
+    expr: ast.AST | None,
+    proc_ctors: frozenset[str],
+    thread_ctors: frozenset[str],
+    proc_vars: set[str],
+    thread_vars: set[str],
+) -> str | None:
+    if expr is None:
+        return None
+    if isinstance(expr, ast.Call):
+        ctor = _call_target_name(expr.func)
+        if ctor in thread_ctors:
+            return "thread"
+        if ctor in proc_ctors:
+            return "proc"
+        return None
+    key = _binding_key(expr)
+    if key:
+        if key in thread_vars:
+            return "thread"
+        if key in proc_vars:
+            return "proc"
+    return None
+
+
 def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
     violations: list[Violation] = []
     thread_ctors = _collect_thread_ctor_names(tree)
+    proc_ctors = _PROCESS_CTORS
 
-    def walk(
-        node: ast.AST,
+    def _apply_binding(
+        key: str | None,
+        kind: str | None,
+        proc_vars: set[str],
+        thread_vars: set[str],
+    ) -> None:
+        if not key or not kind:
+            return
+        if kind == "thread":
+            thread_vars.add(key)
+            proc_vars.discard(key)
+        elif kind == "proc":
+            proc_vars.add(key)
+            thread_vars.discard(key)
+
+    def _inspect_expr(
+        expr: ast.AST | None,
         proc_vars: set[str],
         thread_vars: set[str],
         in_qprocess: bool,
         in_thread: bool,
     ) -> None:
-        if isinstance(node, ast.ClassDef):
-            base_names = {_call_target_name(b) for b in node.bases}
-            cls_in_qprocess = "QProcess" in base_names
-            cls_in_thread = bool(base_names & thread_ctors)
-            cls_proc_vars = set(proc_vars)
-            cls_thread_vars = set(thread_vars)
-            # Collect self.<attr> = Popen/Process/QProcess and QThread bindings across class methods.
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call):
-                    ctor = _call_target_name(sub.value.func)
-                    if ctor in _PROCESS_CTORS:
-                        for tgt in sub.targets:
-                            key = _binding_key(tgt)
-                            if key and key.startswith("self."):
-                                cls_proc_vars.add(key)
-                                cls_thread_vars.discard(key)
-                    elif ctor in thread_ctors:
-                        for tgt in sub.targets:
-                            key = _binding_key(tgt)
-                            if key and key.startswith("self."):
-                                cls_thread_vars.add(key)
-                                cls_proc_vars.discard(key)
-                elif isinstance(sub, ast.AnnAssign):
-                    key = _binding_key(sub.target)
-                    if key and key.startswith("self."):
-                        if isinstance(sub.value, ast.Call) and _call_target_name(sub.value.func) in _PROCESS_CTORS:
-                            cls_proc_vars.add(key)
-                            cls_thread_vars.discard(key)
-                        elif (
-                            (isinstance(sub.value, ast.Call) and _call_target_name(sub.value.func) in thread_ctors)
-                            or _annotation_matches(sub.annotation, thread_ctors)
-                        ):
-                            cls_thread_vars.add(key)
-                            cls_proc_vars.discard(key)
-            for child in node.body:
-                walk(child, cls_proc_vars, cls_thread_vars, cls_in_qprocess, cls_in_thread)
+        if expr is None:
             return
-
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            local_proc = _collect_ctor_bindings(node, _PROCESS_CTORS)
-            local_thread = _collect_ctor_bindings(node, thread_ctors) | _collect_annotated_bindings(node, thread_ctors)
-            fn_proc_vars = (set(proc_vars) | local_proc) - local_thread
-            fn_thread_vars = (set(thread_vars) | local_thread) - local_proc
-            for child in node.body:
-                walk(child, fn_proc_vars, fn_thread_vars, in_qprocess, in_thread)
-            return
-
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "terminate":
-            recv = node.func.value
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "terminate":
+            recv = expr.func.value
             key = _binding_key(recv) or ""
             leaf = recv.id if isinstance(recv, ast.Name) else (recv.attr if isinstance(recv, ast.Attribute) else "")
             is_known_thread = (bool(key) and key in thread_vars) or (leaf == "self" and in_thread)
@@ -631,18 +641,192 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 violations.append(Violation(
                     "OF-CONC-002",
                     rel,
-                    node.lineno,
-                    f"calls '{ast.unparse(node.func)}()' which may forcefully terminate a QThread or worker.",
+                    expr.lineno,
+                    f"calls '{ast.unparse(expr.func)}()' which may forcefully terminate a QThread or worker.",
                     "QThread.terminate() abruptly kills a thread without releasing C++/Qt locks, causing deadlocks and crashes.",
                     "Use cooperative cancellation (cancel flags / requestInterruption() + wait()) or explicitly name subprocess handles (e.g. proc/process/_proc).",
                 ))
+        for child in ast.iter_child_nodes(expr):
+            _inspect_expr(child, proc_vars, thread_vars, in_qprocess, in_thread)
 
-        for child_node in ast.iter_child_nodes(node):
-            walk(child_node, proc_vars, thread_vars, in_qprocess, in_thread)
+    def _walk_block(
+        stmts: list[ast.stmt],
+        proc_vars: set[str],
+        thread_vars: set[str],
+        in_qprocess: bool,
+        in_thread: bool,
+    ) -> tuple[set[str], set[str]]:
+        cur_proc = set(proc_vars)
+        cur_thread = set(thread_vars)
+        for stmt in stmts:
+            cur_proc, cur_thread = _walk_stmt(stmt, cur_proc, cur_thread, in_qprocess, in_thread)
+        return cur_proc, cur_thread
 
-    top_proc_vars = _collect_ctor_bindings(tree, _PROCESS_CTORS)
-    top_thread_vars = _collect_ctor_bindings(tree, thread_ctors) | _collect_annotated_bindings(tree, thread_ctors)
-    walk(tree, top_proc_vars - top_thread_vars, top_thread_vars, False, False)
+    def _walk_stmt(
+        stmt: ast.stmt,
+        proc_vars: set[str],
+        thread_vars: set[str],
+        in_qprocess: bool,
+        in_thread: bool,
+    ) -> tuple[set[str], set[str]]:
+        if isinstance(stmt, ast.ClassDef):
+            base_names = {_call_target_name(b) for b in stmt.bases}
+            cls_in_qprocess = "QProcess" in base_names
+            cls_in_thread = bool(base_names & thread_ctors)
+            cls_proc_vars = set(proc_vars)
+            cls_thread_vars = set(thread_vars)
+
+            # 1. Direct class-body attribute annotations/assignments (e.g. `process: QThread`).
+            for item in stmt.body:
+                if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    attr_key = f"self.{item.target.id}"
+                    kind = _classify_expr_kind(item.value, proc_ctors, thread_ctors, cls_proc_vars, cls_thread_vars)
+                    if kind is None:
+                        if _annotation_matches(item.annotation, thread_ctors):
+                            kind = "thread"
+                        elif _annotation_matches(item.annotation, proc_ctors):
+                            kind = "proc"
+                    _apply_binding(attr_key, kind, cls_proc_vars, cls_thread_vars)
+                elif isinstance(item, ast.Assign):
+                    kind = _classify_expr_kind(item.value, proc_ctors, thread_ctors, cls_proc_vars, cls_thread_vars)
+                    if kind:
+                        for tgt in item.targets:
+                            if isinstance(tgt, ast.Name):
+                                _apply_binding(f"self.{tgt.id}", kind, cls_proc_vars, cls_thread_vars)
+
+            # 2. Collect `self.<attr>` bindings across methods (including from annotated parameters).
+            for item in stmt.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    m_thread = set(cls_thread_vars) | _collect_param_annotated_bindings(item, thread_ctors)
+                    m_proc = (set(cls_proc_vars) | _collect_param_annotated_bindings(item, proc_ctors)) - m_thread
+                    for sub in ast.walk(item):
+                        if isinstance(sub, ast.Assign):
+                            kind = _classify_expr_kind(sub.value, proc_ctors, thread_ctors, m_proc, m_thread)
+                            if kind:
+                                for tgt in sub.targets:
+                                    key = _binding_key(tgt)
+                                    if key:
+                                        _apply_binding(key, kind, m_proc, m_thread)
+                                        if key.startswith("self."):
+                                            _apply_binding(key, kind, cls_proc_vars, cls_thread_vars)
+                        elif isinstance(sub, ast.AnnAssign):
+                            key = _binding_key(sub.target)
+                            if key:
+                                kind = _classify_expr_kind(sub.value, proc_ctors, thread_ctors, m_proc, m_thread)
+                                if kind is None:
+                                    if _annotation_matches(sub.annotation, thread_ctors):
+                                        kind = "thread"
+                                    elif _annotation_matches(sub.annotation, proc_ctors):
+                                        kind = "proc"
+                                if kind:
+                                    _apply_binding(key, kind, m_proc, m_thread)
+                                    if key.startswith("self."):
+                                        _apply_binding(key, kind, cls_proc_vars, cls_thread_vars)
+
+            _walk_block(stmt.body, cls_proc_vars, cls_thread_vars, cls_in_qprocess, cls_in_thread)
+            return proc_vars, thread_vars
+
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            param_thread = _collect_param_annotated_bindings(stmt, thread_ctors)
+            param_proc = _collect_param_annotated_bindings(stmt, proc_ctors) - param_thread
+            fn_thread_vars = (set(thread_vars) | param_thread) - param_proc
+            fn_proc_vars = (set(proc_vars) | param_proc) - param_thread
+            _walk_block(stmt.body, fn_proc_vars, fn_thread_vars, in_qprocess, in_thread)
+            return proc_vars, thread_vars
+
+        if isinstance(stmt, ast.Assign):
+            _inspect_expr(stmt.value, proc_vars, thread_vars, in_qprocess, in_thread)
+            kind = _classify_expr_kind(stmt.value, proc_ctors, thread_ctors, proc_vars, thread_vars)
+            for tgt in stmt.targets:
+                _inspect_expr(tgt, proc_vars, thread_vars, in_qprocess, in_thread)
+                key = _binding_key(tgt)
+                if key:
+                    if kind:
+                        _apply_binding(key, kind, proc_vars, thread_vars)
+                    else:
+                        proc_vars.discard(key)
+                        thread_vars.discard(key)
+            return proc_vars, thread_vars
+
+        if isinstance(stmt, ast.AnnAssign):
+            _inspect_expr(stmt.value, proc_vars, thread_vars, in_qprocess, in_thread)
+            _inspect_expr(stmt.target, proc_vars, thread_vars, in_qprocess, in_thread)
+            key = _binding_key(stmt.target)
+            if key:
+                kind = _classify_expr_kind(stmt.value, proc_ctors, thread_ctors, proc_vars, thread_vars)
+                if kind is None:
+                    if _annotation_matches(stmt.annotation, thread_ctors):
+                        kind = "thread"
+                    elif _annotation_matches(stmt.annotation, proc_ctors):
+                        kind = "proc"
+                if kind:
+                    _apply_binding(key, kind, proc_vars, thread_vars)
+                elif stmt.value is not None:
+                    proc_vars.discard(key)
+                    thread_vars.discard(key)
+            return proc_vars, thread_vars
+
+        if isinstance(stmt, ast.If):
+            _inspect_expr(stmt.test, proc_vars, thread_vars, in_qprocess, in_thread)
+            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
+            e_proc, e_thread = _walk_block(stmt.orelse, proc_vars, thread_vars, in_qprocess, in_thread)
+            merged_thread = b_thread | e_thread
+            merged_proc = (b_proc | e_proc) - merged_thread
+            return merged_proc, merged_thread
+
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            _inspect_expr(stmt.iter, proc_vars, thread_vars, in_qprocess, in_thread)
+            _inspect_expr(stmt.target, proc_vars, thread_vars, in_qprocess, in_thread)
+            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
+            e_proc, e_thread = _walk_block(stmt.orelse, b_proc, b_thread, in_qprocess, in_thread)
+            merged_thread = thread_vars | b_thread | e_thread
+            merged_proc = (proc_vars | b_proc | e_proc) - merged_thread
+            return merged_proc, merged_thread
+
+        if isinstance(stmt, ast.While):
+            _inspect_expr(stmt.test, proc_vars, thread_vars, in_qprocess, in_thread)
+            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
+            e_proc, e_thread = _walk_block(stmt.orelse, b_proc, b_thread, in_qprocess, in_thread)
+            merged_thread = thread_vars | b_thread | e_thread
+            merged_proc = (proc_vars | b_proc | e_proc) - merged_thread
+            return merged_proc, merged_thread
+
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            cur_proc = set(proc_vars)
+            cur_thread = set(thread_vars)
+            for with_item in stmt.items:
+                _inspect_expr(with_item.context_expr, cur_proc, cur_thread, in_qprocess, in_thread)
+                if with_item.optional_vars is not None:
+                    kind = _classify_expr_kind(with_item.context_expr, proc_ctors, thread_ctors, cur_proc, cur_thread)
+                    _apply_binding(_binding_key(with_item.optional_vars), kind, cur_proc, cur_thread)
+            return _walk_block(stmt.body, cur_proc, cur_thread, in_qprocess, in_thread)
+
+        if isinstance(stmt, ast.Try):
+            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
+            merged_thread = set(b_thread)
+            merged_proc = set(b_proc)
+            for handler in stmt.handlers:
+                h_proc, h_thread = _walk_block(handler.body, proc_vars, thread_vars, in_qprocess, in_thread)
+                merged_thread |= h_thread
+                merged_proc |= h_proc
+            if stmt.orelse:
+                o_proc, o_thread = _walk_block(stmt.orelse, b_proc, b_thread, in_qprocess, in_thread)
+                merged_thread |= o_thread
+                merged_proc |= o_proc
+            merged_proc -= merged_thread
+            if stmt.finalbody:
+                return _walk_block(stmt.finalbody, merged_proc, merged_thread, in_qprocess, in_thread)
+            return merged_proc, merged_thread
+
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                proc_vars, thread_vars = _walk_stmt(child, proc_vars, thread_vars, in_qprocess, in_thread)
+            else:
+                _inspect_expr(child, proc_vars, thread_vars, in_qprocess, in_thread)
+        return proc_vars, thread_vars
+
+    if isinstance(tree, ast.Module):
+        _walk_block(tree.body, set(), set(), False, False)
     return violations
 
 
@@ -656,7 +840,7 @@ def _collect_logging_import_bindings(node: ast.AST) -> tuple[set[str], set[str]]
             for alias in child.names:
                 if alias.name == "logging":
                     mod_aliases.add(alias.asname or alias.name)
-        elif isinstance(child, ast.ImportFrom) and child.module in ("logging", "utils.logger", "logger"):
+        elif isinstance(child, ast.ImportFrom):
             for alias in child.names:
                 if alias.name in _LOGGER_FACTORY_NAMES:
                     factory_aliases.add(alias.asname or alias.name)

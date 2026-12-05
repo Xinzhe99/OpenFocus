@@ -844,3 +844,84 @@ def test_of_algo_001_rejects_non_callable_runner_symbols(tmp_path):
     errors = _check_algorithm_entrypoints(tmp_path, (bad,), ())
     assert len(errors) == 4
     assert all("not callable" in e for e in errors)
+
+
+def test_of_log_001_catches_aliased_openfocus_get_logger_factory(tmp_path):
+    _write(
+        tmp_path,
+        "core/demo.py",
+        "from utils.logging_setup import get_logger as make_logger\n\n"
+        "application_logger = make_logger(__name__)\n\n"
+        "def report():\n"
+        "    application_logger.exception('outside except')\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-LOG-001" and "application_logger.exception" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "core/demo.py",
+        "from utils.logging_setup import get_logger as make_logger\n\n"
+        "application_logger = make_logger(__name__)\n\n"
+        "def report():\n"
+        "    try:\n"
+        "        raise ValueError('x')\n"
+        "    except ValueError:\n"
+        "        application_logger.exception('inside except')\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-LOG-001" for v in violations)
+
+
+def test_of_conc_002_catches_class_annotated_thread_attr_and_reassigned_local(tmp_path):
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QThread\n\n"
+        "class Controller:\n"
+        "    process: QThread\n\n"
+        "    def __init__(self, task: QThread):\n"
+        "        self.process = task\n\n"
+        "    def stop(self):\n"
+        "        self.process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "self.process.terminate" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess\n\n"
+        "class Controller:\n"
+        "    process: QProcess\n\n"
+        "    def __init__(self, task: QProcess):\n"
+        "        self.process = task\n\n"
+        "    def stop(self):\n"
+        "        self.process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop():\n"
+        "    process = QThread()\n"
+        "    process.terminate()\n"
+        "    process = QProcess()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop():\n"
+        "    process = QProcess()\n"
+        "    process.terminate()\n"
+        "    process = QProcess()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
