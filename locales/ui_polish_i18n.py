@@ -3,6 +3,8 @@ from __future__ import annotations
 
 UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
+        "tray_show_window": "Show Main Window",
+        "tray_hide_window": "Hide Main Window",
         "output_export_menu": "Export",
         "output_depth_color": "Depth map · Color PNG…",
         "output_depth_color_hint": "Colorizes the depth retained from this result. Invalid pixels are black.",
@@ -25,6 +27,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Skipped {count} dropped item(s)",
     },
     "zh": {
+        "tray_show_window": "显示主窗口",
+        "tray_hide_window": "隐藏主窗口",
         "output_export_menu": "导出",
         "output_depth_color": "深度图 · 彩色 PNG…",
         "output_depth_color_hint": "为这张结果的深度图着色，无效像素显示为黑色。",
@@ -47,6 +51,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "已跳过 {count} 个拖入的项目",
     },
     "ja": {
+        "tray_show_window": "メインウィンドウを表示",
+        "tray_hide_window": "メインウィンドウを隠す",
         "output_export_menu": "書き出し",
         "output_depth_color": "深度マップ · カラー PNG…",
         "output_depth_color_hint": "この結果の深度マップを着色します。無効な画素は黒になります。",
@@ -69,6 +75,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "ドロップした項目を {count} 件スキップしました",
     },
     "ko": {
+        "tray_show_window": "기본 창 표시",
+        "tray_hide_window": "기본 창 숨기기",
         "output_export_menu": "내보내기",
         "output_depth_color": "깊이 맵 · 컬러 PNG…",
         "output_depth_color_hint": "이 결과의 깊이 맵에 색상을 적용합니다. 유효하지 않은 픽셀은 검은색입니다.",
@@ -91,6 +99,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "끌어 놓은 항목 {count}개를 건너뛰었습니다",
     },
     "de": {
+        "tray_show_window": "Hauptfenster anzeigen",
+        "tray_hide_window": "Hauptfenster ausblenden",
         "output_export_menu": "Exportieren",
         "output_depth_color": "Tiefenkarte · Farb-PNG…",
         "output_depth_color_hint": "Färbt die Tiefenkarte dieses Ergebnisses ein. Ungültige Pixel sind schwarz.",
@@ -113,6 +123,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Übersprungene abgelegte Elemente: {count}",
     },
     "fr": {
+        "tray_show_window": "Afficher la fenêtre principale",
+        "tray_hide_window": "Masquer la fenêtre principale",
         "output_export_menu": "Exporter",
         "output_depth_color": "Carte de profondeur · PNG couleur…",
         "output_depth_color_hint": "Colorise la carte de profondeur de ce résultat. Les pixels non valides sont noirs.",
@@ -135,6 +147,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Éléments déposés ignorés : {count}",
     },
     "es": {
+        "tray_show_window": "Mostrar ventana principal",
+        "tray_hide_window": "Ocultar ventana principal",
         "output_export_menu": "Exportar",
         "output_depth_color": "Mapa de profundidad · PNG en color…",
         "output_depth_color_hint": "Colorea el mapa de profundidad de este resultado. Los píxeles no válidos son negros.",
@@ -157,6 +171,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Elementos arrastrados omitidos: {count}",
     },
     "it": {
+        "tray_show_window": "Mostra la finestra principale",
+        "tray_hide_window": "Nascondi la finestra principale",
         "output_export_menu": "Esporta",
         "output_depth_color": "Mappa di profondità · PNG a colori…",
         "output_depth_color_hint": "Colora la mappa di profondità di questo risultato. I pixel non validi sono neri.",
@@ -179,6 +195,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Elementi trascinati ignorati: {count}",
     },
     "nl": {
+        "tray_show_window": "Hoofdvenster tonen",
+        "tray_hide_window": "Hoofdvenster verbergen",
         "output_export_menu": "Exporteren",
         "output_depth_color": "Dieptekaart · kleuren-PNG…",
         "output_depth_color_hint": "Geeft de dieptekaart van dit resultaat kleur. Ongeldige pixels zijn zwart.",
@@ -201,6 +219,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Overgeslagen neergezette items: {count}",
     },
     "pl": {
+        "tray_show_window": "Pokaż główne okno",
+        "tray_hide_window": "Ukryj główne okno",
         "output_export_menu": "Eksportuj",
         "output_depth_color": "Mapa głębi · kolorowy PNG…",
         "output_depth_color_hint": "Nadaje kolory mapie głębi tego wyniku. Nieprawidłowe piksele są czarne.",
@@ -223,6 +243,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Pominięte przeciągnięte elementy: {count}",
     },
     "pt": {
+        "tray_show_window": "Mostrar janela principal",
+        "tray_hide_window": "Ocultar janela principal",
         "output_export_menu": "Exportar",
         "output_depth_color": "Mapa de profundidade · PNG colorido…",
         "output_depth_color_hint": "Coloriza o mapa de profundidade deste resultado. Os pixels inválidos são pretos.",
@@ -245,6 +267,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Itens arrastados ignorados: {count}",
     },
     "ru": {
+        "tray_show_window": "Показать главное окно",
+        "tray_hide_window": "Скрыть главное окно",
         "output_export_menu": "Экспорт",
         "output_depth_color": "Карта глубины · цветной PNG…",
         "output_depth_color_hint": "Раскрашивает карту глубины этого результата. Недействительные пиксели отображаются чёрным.",

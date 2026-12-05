@@ -13,9 +13,11 @@ from typing import List, Optional
 from urllib.parse import unquote
 
 from PyQt6 import sip
-from PyQt6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QSystemTrayIcon, QWidget
+from PyQt6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QMenu, QSystemTrayIcon, QWidget
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtCore import QEvent, QObject, QPointF, QTimer, Qt, QUrl
+
+from utils.file_dialogs import native_picker_active
 
 
 class PlatformFileHandler:
@@ -216,6 +218,7 @@ class OpenFocusApplication(QApplication):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.main_window = None
+        self._tray_icon = None
         self._pending: List[str] = []
         self._ready = False
         self._import_queue = []
@@ -232,30 +235,123 @@ class OpenFocusApplication(QApplication):
         if self._pending:
             QTimer.singleShot(100, self._queue_file_open_paths)
 
-    def show_tray_icon(self):
-        """Expose the Windows notification icon throughout the desktop session."""
-        if sys.platform != 'win32' or not QSystemTrayIcon.isSystemTrayAvailable():
+    def show_tray_icon(self) -> None:
+        """Register the notification icon for the admitted Windows workspace."""
+        if (self._tray_icon is not None or sys.platform != 'win32'
+                or not QSystemTrayIcon.isSystemTrayAvailable()):
             return
-        icon = self.main_window.windowIcon()
+        window = self._tray_window()
+        if window is None:
+            return
+        icon = window.windowIcon()
         if icon.isNull():
             return
-        tray = QSystemTrayIcon(icon, self)
+        tray = self._tray_icon = QSystemTrayIcon(icon, self)
         tray.setToolTip('OpenFocus')
+        tray.setContextMenu(self._create_tray_menu(window))
         tray.activated.connect(self._activate_from_tray)
         self.aboutToQuit.connect(tray.hide)
+        self._tray_previous_quit = self.quitOnLastWindowClosed()
+        self.setQuitOnLastWindowClosed(False)
         tray.show()
 
-    def _activate_from_tray(self, reason):
-        if reason not in (QSystemTrayIcon.ActivationReason.Trigger,
-                          QSystemTrayIcon.ActivationReason.DoubleClick):
+    def close_tray_icon(self) -> bool:
+        """Release the tray after the main window commits to closing."""
+        tray, self._tray_icon = self._tray_icon, None
+        if tray is None:
+            return False
+        tray.hide()
+        tray.deleteLater()
+        self.setQuitOnLastWindowClosed(self._tray_previous_quit)
+        return True
+
+    def _create_tray_menu(self, window):
+        from locales import trans
+
+        menu = QMenu(window)
+        visibility = menu.addAction('')
+        visibility.triggered.connect(self._toggle_tray_window)
+        menu.addSeparator()
+        open_actions = []
+        for name in ('action_open_frames', 'action_open_folder'):
+            source = window.ui_objs[name]
+            action = menu.addAction(source.text())
+            action.triggered.connect(lambda _checked, entry=source: self._open_from_tray(entry))
+            open_actions.append((action, source))
+        menu.addSeparator()
+        exit_source = window.ui_objs['action_exit']
+        exit_action = menu.addAction(exit_source.text())
+
+        def exit_workspace():
+            if (self._tray_window() is window and not native_picker_active()
+                    and self.activeModalWidget() is None):
+                exit_source.trigger()
+
+        def refresh():
+            live = self._tray_window() is window
+            native_modal = native_picker_active()
+            ready = live and not native_modal and self.activeModalWidget() is None
+            workspace = ready and self._tray_workspace_available(window)
+            hide = workspace and window.isVisible() and not window.isMinimized()
+            visibility.setText(trans.t('tray_hide_window' if hide else 'tray_show_window'))
+            visibility.setEnabled(live and not native_modal)
+            for action, source in open_actions:
+                action.setText(source.text())
+                action.setEnabled(workspace and source.isEnabled())
+            exit_action.setText(exit_source.text())
+            exit_action.setEnabled(ready and exit_source.isEnabled())
+
+        exit_action.triggered.connect(exit_workspace)
+        menu.aboutToShow.connect(refresh)
+        refresh()
+        return menu
+
+    def _tray_window(self):
+        window = self.main_window
+        if window is not None and not sip.isdeleted(window) and not getattr(window, '_shutting_down', False):
+            return window
+        return None
+
+    @staticmethod
+    def _tray_workspace_available(window) -> bool:
+        access = getattr(window, '_desktop_access', None)
+        return access is None or access.workspace_available()
+
+    def _toggle_tray_window(self) -> None:
+        if native_picker_active():
             return
-        window = self.activeModalWidget() or self.main_window
-        if window is None or sip.isdeleted(window) or not window.isVisible():
-            return
-        if window.isMinimized():
-            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
-        window.raise_()
-        window.activateWindow()
+        window = self._tray_window()
+        if (window is not None and window.isVisible() and not window.isMinimized()
+                and self.activeModalWidget() is None and self._tray_workspace_available(window)):
+            window.hide()
+        else:
+            self._restore_from_tray()
+
+    def _open_from_tray(self, action) -> None:
+        if action.isEnabled() and self._restore_from_tray():
+            action.trigger()
+
+    def _activate_from_tray(self, reason) -> None:
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._restore_from_tray()
+
+    def _restore_from_tray(self) -> bool:
+        if native_picker_active():
+            return False
+        window = self._tray_window()
+        if window is None:
+            return False
+        modal = self.activeModalWidget()
+        if modal is None and not self._tray_workspace_available(window):
+            return False
+        target = modal or window
+        if target.isMinimized():
+            target.setWindowState(target.windowState() & ~Qt.WindowState.WindowMinimized)
+        if not target.isVisible():
+            target.show()
+        target.raise_()
+        target.activateWindow()
+        return target is window
 
     def event(self, event) -> bool:
         if event.type() == QEvent.Type.FileOpen:
