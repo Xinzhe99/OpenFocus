@@ -10,6 +10,56 @@ LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "
 
 # Summaries of the shipped CHANGELOG section, not installation boilerplate.
 RELEASE_NOTES = {
+    "2.1.4": {
+        "en": """- Filter source frames by file type. Unchecked frames now leave the source preview and sharpness curve. Use Match Frame Sizes (Crop Only) to center-crop checked frames to a common size.
+- Export stack videos with frame sampling, a target duration, first and last frame holds, and repeats. Install or select FFmpeg in the export dialog for more codec and quality options. A failed OpenCV export preserves the previous video.
+- Speed up Bayer RAW decoding and automatic retouch backgrounds. RAW Develop previews use the correct Bayer black levels, and processing errors identify the RAW or DNG file that changed.
+- When usage analytics is enabled, OpenFocus also sends non-identifying feature and performance statistics.""",
+        "zh": """- 按文件类型筛选源帧。取消勾选后，源图预览和清晰度曲线会同步更新。用「统一画幅（仅裁切）」把勾选帧居中裁成相同尺寸。
+- 视频导出支持抽帧、目标时长、首尾定格和循环播放。可在导出对话框安装或选择 FFmpeg，使用更多编码和画质选项。OpenCV 导出失败时会保留原视频。
+- 加快 Bayer RAW 解码与修饰的自动背景生成。RAW 显影预览使用正确的 Bayer 黑电平，处理失败时会提示哪一个 RAW 或 DNG 文件发生了变化。
+- 启用使用统计时，OpenFocus 也会发送不含身份标识的功能使用与性能统计。""",
+        "ja": """- ファイル形式で入力フレームを絞り込めます。チェックを外すと、入力プレビューと鮮明度グラフから外れます。切り抜きのみのモードでは、チェックしたフレームを中央基準で同じサイズにそろえます。
+- スタックの動画出力で、間引き、目標時間、先頭・末尾の静止、繰り返しを指定できます。出力ダイアログで FFmpeg を導入または選択すると、コーデックと画質の選択肢が増えます。OpenCV で出力に失敗しても既存の動画は保持されます。
+- Bayer RAW のデコードとレタッチの自動背景処理を高速化しました。RAW 現像のプレビューでは正しい黒レベルを使い、処理時には変更された RAW または DNG ファイルを特定できます。
+- 利用統計が有効な場合、個人を識別しない機能利用と性能の統計も送信します。""",
+        "es": """- Filtra los fotogramas de origen por tipo de archivo. Al desmarcarlos, se retiran de la vista previa y de la curva de nitidez. El modo de solo recorte iguala el tamaño de los fotogramas marcados con un recorte centrado.
+- La exportación de vídeo permite muestrear fotogramas, fijar la duración, mantener el primer y el último fotograma y repetir la reproducción. Instala o selecciona FFmpeg desde el diálogo para acceder a más códecs y opciones de calidad. Si falla OpenCV, se conserva el vídeo anterior.
+- La decodificación de RAW Bayer y el fondo automático de retoque son más rápidos. El revelado RAW usa el nivel de negro correcto en la vista previa y los errores de procesamiento indican qué archivo RAW o DNG cambió.
+- Cuando se activan las estadísticas de uso, OpenFocus también envía datos de funciones y rendimiento sin identificadores personales.""",
+        "de": """- Filtern Sie Quellbilder nach Dateityp. Abgewählte Bilder verschwinden aus der Quellvorschau und der Schärfekurve. Der reine Zuschnitt bringt ausgewählte Bilder durch mittiges Beschneiden auf dieselbe Größe.
+- Der Videoexport bietet die Auswahl jedes n-ten Bildes, eine Zieldauer, Standzeiten am Anfang und Ende sowie Wiederholungen. Im Exportdialog lässt sich FFmpeg installieren oder auswählen, um weitere Codecs und Qualitätsoptionen zu nutzen. Bei einem OpenCV-Exportfehler bleibt das vorhandene Video erhalten.
+- Bayer-RAW-Dekodierung und automatische Retusche-Hintergründe sind schneller. Die RAW-Entwicklung nutzt in der Vorschau die korrekten Schwarzpegel. Verarbeitungsfehler nennen die geänderte RAW- oder DNG-Datei.
+- Bei aktivierter Nutzungsstatistik sendet OpenFocus auch Funktions- und Leistungsstatistiken ohne Personenbezug.""",
+        "fr": """- Filtrez les images source par type de fichier. Les images décochées disparaissent de l’aperçu et de la courbe de netteté. Le mode de recadrage seul centre et découpe les images cochées à une taille commune.
+- L’export vidéo permet de sélectionner une image sur N, de fixer une durée cible, de maintenir la première et la dernière image et de répéter la lecture. Installez ou sélectionnez FFmpeg dans la boîte d’export pour accéder à davantage de codecs et de réglages de qualité. Un échec d’OpenCV préserve la vidéo existante.
+- Le décodage RAW Bayer et l’arrière-plan automatique de retouche sont plus rapides. L’aperçu du développement RAW utilise les bons niveaux de noir, et les erreurs de traitement indiquent le fichier RAW ou DNG modifié.
+- Lorsque les statistiques d’utilisation sont activées, OpenFocus envoie aussi des données non identifiantes sur les fonctions utilisées et les performances.""",
+        "ru": """- Фильтруйте исходные кадры по типу файла. Снятие флажка исключает кадр из предпросмотра и графика резкости. Режим обрезки по центру приводит отмеченные кадры к общему размеру.
+- При экспорте видео можно задать шаг отбора кадров, длительность, паузы на первом и последнем кадрах и число повторов. Установите или выберите FFmpeg в окне экспорта, чтобы получить дополнительные кодеки и настройки качества. При сбое OpenCV прежнее видео сохраняется.
+- Ускорены декодирование RAW Bayer и автоматическая подготовка фона при ретуши. Предпросмотр RAW использует правильные уровни чёрного, а ошибка обработки указывает изменившийся файл RAW или DNG.
+- Если включена статистика использования, OpenFocus также отправляет обезличенные данные о функциях и производительности.""",
+        "ko": """- 파일 유형으로 원본 프레임을 필터링할 수 있습니다. 체크를 해제하면 원본 미리보기와 선명도 그래프에서 빠집니다. 자르기 전용 모드는 체크한 프레임을 중앙 기준으로 같은 크기로 자릅니다.
+- 동영상 내보내기에서 프레임 간격, 목표 길이, 첫 프레임과 마지막 프레임의 정지 시간, 반복 횟수를 설정할 수 있습니다. 내보내기 창에서 FFmpeg를 설치하거나 선택하면 코덱과 화질 옵션이 늘어납니다. OpenCV 내보내기에 실패해도 기존 동영상은 유지됩니다.
+- Bayer RAW 디코딩과 리터치 자동 배경 생성이 빨라졌습니다. RAW 현상 미리보기에 올바른 블랙 레벨을 적용하고, 처리 오류에는 변경된 RAW 또는 DNG 파일을 표시합니다.
+- 사용 통계를 켜면 OpenFocus는 개인을 식별하지 않는 기능 사용 및 성능 통계도 전송합니다.""",
+        "pt": """- Filtre os quadros de origem por tipo de arquivo. Os quadros desmarcados saem da prévia e da curva de nitidez. O modo de apenas recortar centraliza os quadros marcados e os deixa com o mesmo tamanho.
+- A exportação de vídeo permite selecionar quadros em intervalos, definir a duração, manter o primeiro e o último quadros e repetir a reprodução. Instale ou selecione o FFmpeg na janela de exportação para acessar mais codecs e opções de qualidade. Se o OpenCV falhar, o vídeo existente é preservado.
+- A decodificação de RAW Bayer e o fundo automático de retoque ficaram mais rápidos. A prévia de revelação RAW usa os níveis de preto corretos e os erros de processamento identificam o arquivo RAW ou DNG alterado.
+- Quando as estatísticas de uso estão ativadas, o OpenFocus também envia estatísticas de recursos e desempenho sem identificadores pessoais.""",
+        "it": """- Filtra i fotogrammi sorgente per tipo di file. Togliendo la spunta, il fotogramma scompare dall’anteprima e dalla curva di nitidezza. La modalità di solo ritaglio uniforma le dimensioni dei fotogrammi selezionati con un ritaglio centrato.
+- L’esportazione video consente di campionare i fotogrammi, impostare la durata, mantenere il primo e l’ultimo fotogramma e ripetere la riproduzione. Installa o seleziona FFmpeg dalla finestra di esportazione per accedere a più codec e impostazioni di qualità. Se OpenCV non completa l’esportazione, il video esistente viene conservato.
+- La decodifica RAW Bayer e lo sfondo automatico del ritocco sono più veloci. L’anteprima di sviluppo RAW usa i livelli di nero corretti e gli errori di elaborazione indicano il file RAW o DNG modificato.
+- Se le statistiche d’uso sono attive, OpenFocus invia anche dati non identificativi sull’uso delle funzioni e sulle prestazioni.""",
+        "nl": """- Filter bronframes op bestandstype. Uitgevinkte frames verdwijnen uit de bronvoorvertoning en de scherptecurve. Met alleen bijsnijden worden aangevinkte frames vanuit het midden op hetzelfde formaat gebracht.
+- Bij video-export kun je frames overslaan, een doelduur instellen, het eerste en laatste frame laten stilstaan en de weergave herhalen. Installeer of selecteer FFmpeg in het exportvenster voor meer codecs en kwaliteitsopties. Bij een mislukte OpenCV-export blijft de bestaande video behouden.
+- Bayer-RAW-decodering en automatische retoucheerachtergronden zijn sneller. De RAW-voorvertoning gebruikt correcte zwartniveaus en verwerkingsfouten noemen het gewijzigde RAW- of DNG-bestand.
+- Als gebruiksstatistieken zijn ingeschakeld, verstuurt OpenFocus ook gegevens over functies en prestaties zonder persoonlijke identificatie.""",
+        "pl": """- Filtruj klatki źródłowe według typu pliku. Odznaczone klatki znikają z podglądu i wykresu ostrości. Tryb samego kadrowania przycina zaznaczone klatki od środka do wspólnego rozmiaru.
+- Eksport wideo umożliwia wybór co N-tej klatki, ustawienie długości, zatrzymanie pierwszej i ostatniej klatki oraz powtarzanie odtwarzania. Zainstaluj lub wybierz FFmpeg w oknie eksportu, aby uzyskać więcej kodeków i ustawień jakości. Błąd eksportu OpenCV pozostawia poprzedni plik wideo bez zmian.
+- Dekodowanie RAW Bayer i automatyczne tło retuszu działają szybciej. Podgląd wywoływania RAW używa właściwych poziomów czerni, a błędy przetwarzania wskazują zmieniony plik RAW lub DNG.
+- Gdy statystyki użytkowania są włączone, OpenFocus wysyła także pozbawione identyfikatorów osobowych statystyki funkcji i wydajności.""",
+    },
     "2.1.3": {
         "en": """- Export input or registered image stacks as video from File → Save Stack.
 - Drag across the source list to select frames, use a selected checkbox or Space to toggle their inclusion in rendering, and use Ctrl+Drag to reorder. Labels can use timestamps from filenames. You can also copy source paths or reveal the files.

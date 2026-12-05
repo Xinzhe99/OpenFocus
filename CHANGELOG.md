@@ -5,6 +5,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-06
+
 ### Added
 - **File → Open Image Frames** offers one filter per file type (JPEG, TIFF,
   PNG and others, all raw formats, and each raw format such as ORF or CR2)
