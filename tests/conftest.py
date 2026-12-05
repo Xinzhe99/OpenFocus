@@ -21,6 +21,7 @@ os.environ.pop("QT_QPA_PLATFORMTHEME", None)
 # its own platform (for example "wayland;xcb"), so this overrides it rather
 # than filling a default. Set OPENFOCUS_TEST_QT_PLATFORM to choose another
 # platform, for example to watch a test on screen.
+os.environ.setdefault("OPENFOCUS_DISABLE_TELEMETRY", "1")
 os.environ["QT_QPA_PLATFORM"] = os.environ.get("OPENFOCUS_TEST_QT_PLATFORM") or "offscreen"
 if sys.platform == "win32" and os.environ["QT_QPA_PLATFORM"] == "offscreen":
     # The offscreen backend needs the system fonts explicitly on Windows.
@@ -69,8 +70,11 @@ def isolate_gui_usage_reports(request, monkeypatch):
     mod_name = request.module.__name__.rsplit(".", 1)[-1]
     if mod_name != "test_feature_telemetry":
         from utils import feature_telemetry
+        monkeypatch.setenv("OPENFOCUS_DISABLE_TELEMETRY", "1")
         monkeypatch.setattr(feature_telemetry, "_send", lambda payload, **kwargs: False)
         feature_telemetry.get_feature_telemetry().reset(enabled=False)
+    else:
+        monkeypatch.delenv("OPENFOCUS_DISABLE_TELEMETRY", raising=False)
     if "qapp" in request.fixturenames and mod_name != "test_usage_analytics":
         from utils import usage_analytics
         monkeypatch.setattr(usage_analytics, "_send", lambda payload: False)

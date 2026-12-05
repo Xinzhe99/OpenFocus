@@ -256,7 +256,7 @@ EN = {
     "mosaic_rotation": "Rotation",
     "mosaic_aligned_geometry": "Aligned {count} overlaps; median residual {residual:.2f} px; scale {minimum:.3f}–{maximum:.3f}%",
     "usage_enabled": "Share usage statistics",
-    "usage_disclosure": "Enabled by default. OpenFocus sends a random installation ID, app version and operating system to estimate active installations, as well as non-PII aggregate feature and algorithm outcomes and input profile buckets (image resolution, layer count, format category, compute backend). No filenames, paths, image content or personal identifiers are sent. Turn this off in Settings → Advanced Settings to stop future reports and delete the local ID. Previously disabled preferences are preserved.",
+    "usage_disclosure": "Enabled by default. OpenFocus sends a random installation ID, app version and OS from desktop to estimate active installations. When enabled, desktop and CLI runs also send non-PII feature and algorithm outcomes with image dimensions, layer count, format category, compute backend and duration, which the server immediately aggregates into daily bucketed counters. No filenames, paths, image content or personal identifiers are sent. Turn this off in Settings → Advanced Settings to stop future reports and delete the local ID. Previously disabled preferences are preserved.",
     "magnifier_hint": "Hold the left mouse button to magnify; use the wheel to change magnification or Ctrl+wheel to resize the magnifier.",
     "converter_drop_hint": "Drop images or folders here, or add them above.",
     "converter_queue_count": "{count} images queued",

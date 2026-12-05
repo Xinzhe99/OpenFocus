@@ -842,42 +842,47 @@ class SourceManager(QObject):
                 if on_finished is not None:
                     on_finished(None if worker._load_applied else result_error)
                 if not crash_restore:
-                    from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-                    dur_ms = int(round((_time.monotonic() - load_started_at) * 1000))
-                    was_cancelled = (
-                        getattr(worker, "is_cancelled", False)
-                        or str(result_error or "").startswith("CANCELLED")
+                    from utils.feature_telemetry import (
+                        is_feature_telemetry_enabled,
+                        profile_stack_inputs,
+                        record_feature_event,
                     )
-                    if accepted:
-                        profile = profile_stack_inputs(
-                            frames=images,
-                            paths=filepaths,
-                            is_video=is_video_load,
+                    if is_feature_telemetry_enabled():
+                        dur_ms = int(round((_time.monotonic() - load_started_at) * 1000))
+                        was_cancelled = (
+                            getattr(worker, "is_cancelled", False)
+                            or str(result_error or "").startswith("CANCELLED")
                         )
-                        record_feature_event(
-                            feature="import",
-                            outcome="success",
-                            source="gui",
-                            duration_ms=dur_ms,
-                            **profile,
-                        )
-                    elif was_cancelled:
-                        record_feature_event(
-                            feature="import",
-                            outcome="cancelled",
-                            source="gui",
-                            input_format="video" if is_video_load else "unknown",
-                            duration_ms=dur_ms,
-                        )
-                    else:
-                        record_feature_event(
-                            feature="import",
-                            outcome="failed",
-                            source="gui",
-                            input_format="video" if is_video_load else "unknown",
-                            duration_ms=dur_ms,
-                            error_code=result_error,
-                        )
+                        if accepted:
+                            profile = profile_stack_inputs(
+                                frames=images,
+                                paths=filepaths,
+                                is_video=is_video_load,
+                            )
+                            record_feature_event(
+                                feature="import",
+                                outcome="success",
+                                source="gui",
+                                duration_ms=dur_ms,
+                                **profile,
+                            )
+                        elif was_cancelled:
+                            record_feature_event(
+                                feature="import",
+                                outcome="cancelled",
+                                source="gui",
+                                input_format="video" if is_video_load else "unknown",
+                                duration_ms=dur_ms,
+                            )
+                        else:
+                            record_feature_event(
+                                feature="import",
+                                outcome="failed",
+                                source="gui",
+                                input_format="video" if is_video_load else "unknown",
+                                duration_ms=dur_ms,
+                                error_code=result_error,
+                            )
                 result_handled = True
                 if thread_finished:
                     self._finish_load_worker(worker)

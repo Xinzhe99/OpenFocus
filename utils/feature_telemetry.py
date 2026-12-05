@@ -17,12 +17,15 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import configparser
+import email.utils
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Iterable, Mapping
@@ -32,8 +35,10 @@ from utils.logging_setup import get_logger
 from utils.tls import open_url
 
 _logger = get_logger(__name__)
+_THREAD_LOCAL = threading.local()
 
 ENABLED_KEY = "usage/enabled"
+DISABLE_ENV_VAR = "OPENFOCUS_DISABLE_TELEMETRY"
 TELEMETRY_PATH = "/v1/telemetry/events"
 TELEMETRY_MAX_EVENTS_PER_BATCH = 50
 TELEMETRY_MAX_BODY_BYTES = 32768
@@ -43,6 +48,10 @@ TELEMETRY_FLUSH_THRESHOLD = 20
 TELEMETRY_FLUSH_INTERVAL_SECONDS = 15.0 * 60.0
 TELEMETRY_HTTP_TIMEOUT_SECONDS = 5.0
 TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS = 2.0
+TELEMETRY_COOLDOWN_MIN_SECONDS = 60.0
+TELEMETRY_COOLDOWN_MAX_SECONDS = 86400.0
+TELEMETRY_COOLDOWN_429_DEFAULT_SECONDS = 600.0
+TELEMETRY_COOLDOWN_503_DEFAULT_SECONDS = 900.0
 
 TELEMETRY_MIN_DIM = 1
 TELEMETRY_MAX_DIM = 100000
@@ -731,13 +740,51 @@ def _resolve_base_url(base_url: str | None = None) -> str:
     return _DEFAULT_BASE_URL
 
 
+def _env_telemetry_disabled() -> bool:
+    raw = os.environ.get(DISABLE_ENV_VAR)
+    if raw is None:
+        return False
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_retry_after(
+    header_value: str | None,
+    *,
+    now: float | None = None,
+    default_seconds: float = TELEMETRY_COOLDOWN_429_DEFAULT_SECONDS,
+) -> float:
+    """Parse HTTP Retry-After header (seconds or HTTP-date) clamped to [60s, 86400s]."""
+    delay: float | None = None
+    if isinstance(header_value, str):
+        text = header_value.strip()
+        if text:
+            try:
+                delay = float(text)
+            except ValueError:
+                try:
+                    dt = email.utils.parsedate_to_datetime(text)
+                    ref = time.time() if now is None else now
+                    delay = dt.timestamp() - ref
+                except (TypeError, ValueError, OverflowError):
+                    delay = None
+    if delay is None or delay != delay or delay in (float("inf"), float("-inf")):
+        delay = default_seconds
+    return max(TELEMETRY_COOLDOWN_MIN_SECONDS, min(float(delay), TELEMETRY_COOLDOWN_MAX_SECONDS))
+
+
 def _send(
     payload: Mapping[str, Any],
     *,
     base_url: str | None = None,
     timeout: float = TELEMETRY_HTTP_TIMEOUT_SECONDS,
+    should_send: Callable[[], bool] | None = None,
 ) -> bool:
     """POST one telemetry batch to ``/v1/telemetry/events``. Never raises."""
+    _THREAD_LOCAL.last_send = None
+    if _env_telemetry_disabled():
+        return False
+    if should_send is not None and not should_send():
+        return False
     try:
         body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
         if len(body) > TELEMETRY_MAX_BODY_BYTES:
@@ -752,15 +799,55 @@ def _send(
             },
             method="POST",
         )
+        # Re-check consent/revocation/deadline right before opening the socket.
+        if _env_telemetry_disabled() or (should_send is not None and not should_send()):
+            return False
         with open_url(urllib.request.urlopen, request, timeout=timeout) as response:
             status = getattr(response, "status", None)
             if status != 200:
+                if status == 429:
+                    hdr = getattr(response, "headers", None)
+                    ra = hdr.get("Retry-After") if hdr is not None else None
+                    _THREAD_LOCAL.last_send = (
+                        429,
+                        _parse_retry_after(ra, default_seconds=TELEMETRY_COOLDOWN_429_DEFAULT_SECONDS),
+                    )
+                elif status == 503:
+                    hdr = getattr(response, "headers", None)
+                    ra = hdr.get("Retry-After") if hdr is not None else None
+                    _THREAD_LOCAL.last_send = (
+                        503,
+                        _parse_retry_after(ra, default_seconds=TELEMETRY_COOLDOWN_503_DEFAULT_SECONDS),
+                    )
+                else:
+                    _THREAD_LOCAL.last_send = (status, None)
                 return False
             raw = response.read(4096)
             if not raw:
+                _THREAD_LOCAL.last_send = (200, None)
                 return True
             parsed = json.loads(raw.decode("utf-8", errors="replace"))
-            return isinstance(parsed, dict) and bool(parsed.get("ok"))
+            ok = isinstance(parsed, dict) and bool(parsed.get("ok"))
+            _THREAD_LOCAL.last_send = (200, None)
+            return ok
+    except urllib.error.HTTPError as exc:
+        status = getattr(exc, "code", None)
+        hdr = getattr(exc, "headers", None)
+        ra = hdr.get("Retry-After") if hdr is not None else None
+        if status == 429:
+            _THREAD_LOCAL.last_send = (
+                429,
+                _parse_retry_after(ra, default_seconds=TELEMETRY_COOLDOWN_429_DEFAULT_SECONDS),
+            )
+        elif status == 503:
+            _THREAD_LOCAL.last_send = (
+                503,
+                _parse_retry_after(ra, default_seconds=TELEMETRY_COOLDOWN_503_DEFAULT_SECONDS),
+            )
+        else:
+            _THREAD_LOCAL.last_send = (status, None)
+        _logger.debug("feature telemetry HTTP %s dropped", status)
+        return False
     except Exception as exc:
         _logger.debug("feature telemetry send dropped (%s)", type(exc).__name__)
         return False
@@ -775,57 +862,130 @@ def _parse_bool_setting(value: Any, default: bool = True) -> bool:
 
 
 def _settings_ini_candidates() -> list[Path]:
-    """Locate the OpenFocus INI settings file without importing PyQt6."""
+    """Locate OpenFocus INI settings files in exact Qt QSettings precedence order."""
     candidates: list[Path] = []
+    explicit_dir = os.environ.get("OPENFOCUS_DATA_DIR")
     try:
         from utils import app_paths
-        if os.environ.get("OPENFOCUS_DATA_DIR"):
-            candidates.append(app_paths.user_data_dir() / "settings.ini")
-        elif app_paths.is_portable_mode():
-            candidates.append(Path(app_paths.portable_data_dir()) / "settings.ini")
+        if explicit_dir:
+            data_dir = app_paths.user_data_dir()
+            candidates.extend([
+                data_dir / "settings.ini",
+                data_dir / "OpenFocus" / "OpenFocus.ini",
+                data_dir / "OpenFocus.ini",
+            ])
+            return candidates
+        if app_paths.is_portable_mode():
+            portable = Path(app_paths.portable_data_dir())
+            candidates.extend([
+                portable / "settings.ini",
+                portable / "OpenFocus" / "OpenFocus.ini",
+                portable / "OpenFocus.ini",
+            ])
+            return candidates
     except (ImportError, OSError, RuntimeError) as exc:
         _logger.debug("feature telemetry settings path probe skipped (%s)", type(exc).__name__)
+        if explicit_dir:
+            data_dir = Path(explicit_dir)
+            candidates.extend([
+                data_dir / "settings.ini",
+                data_dir / "OpenFocus" / "OpenFocus.ini",
+                data_dir / "OpenFocus.ini",
+            ])
+            return candidates
+
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
         if appdata:
-            candidates.append(Path(appdata) / "OpenFocus" / "OpenFocus.ini")
+            root = Path(appdata)
+            candidates.extend([
+                root / "OpenFocus" / "OpenFocus.ini",
+                root / "OpenFocus.ini",
+            ])
     elif sys.platform == "darwin":
-        candidates.append(
-            Path.home() / ".config" / "OpenFocus" / "OpenFocus.ini"
-        )
+        home = Path.home()
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            xdg_root = Path(xdg)
+            candidates.extend([
+                xdg_root / "OpenFocus" / "OpenFocus.ini",
+                xdg_root / "OpenFocus.ini",
+            ])
+        candidates.extend([
+            home / ".config" / "OpenFocus" / "OpenFocus.ini",
+            home / ".config" / "OpenFocus.ini",
+            home / "Library" / "Preferences" / "OpenFocus" / "OpenFocus.ini",
+            home / "Library" / "Preferences" / "OpenFocus.ini",
+        ])
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else (Path.home() / ".config")
-        candidates.append(base / "OpenFocus" / "OpenFocus.ini")
+        candidates.extend([
+            base / "OpenFocus" / "OpenFocus.ini",
+            base / "OpenFocus" / "OpenFocus.conf",
+            base / "OpenFocus.ini",
+            base / "OpenFocus.conf",
+        ])
     return candidates
 
 
-def _read_enabled_setting_safely() -> bool:
-    """Read ``usage/enabled`` safely in both GUI and headless/CLI contexts."""
-    # Only touch QSettings if PyQt6 is already imported and we are on the main thread.
-    if (
-        "PyQt6.QtCore" in sys.modules
-        and threading.current_thread() is threading.main_thread()
-    ):
+def _read_enabled_from_ini_file(path: Path) -> bool | None:
+    """Read ``usage/enabled`` from one Qt-format INI file, or None if absent."""
+    try:
+        if not path.is_file():
+            return None
+        parser = configparser.RawConfigParser(interpolation=None, strict=False)
+        parser.read(path, encoding="utf-8")
+        if parser.has_option("usage", "enabled"):
+            return _parse_bool_setting(parser.get("usage", "enabled"), True)
+        if parser.has_option("General", "usage%2Fenabled"):
+            return _parse_bool_setting(parser.get("General", "usage%2Fenabled"), True)
+        if parser.has_option("General", "usage/enabled"):
+            return _parse_bool_setting(parser.get("General", "usage/enabled"), True)
+        return None
+    except (configparser.Error, UnicodeError):
+        # Qt INI files may contain binary @ByteArray lines in other sections;
+        # fall back to a lightweight line scanner for the usage/enabled entry.
         try:
-            from utils.settings_store import get_settings
-            return _parse_bool_setting(get_settings().value(ENABLED_KEY, True), True)
-        except Exception as exc:
-            _logger.debug("feature telemetry QSettings probe skipped (%s)", type(exc).__name__)
+            section = ""
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line or line.startswith(("#", ";")):
+                        continue
+                    if line.startswith("[") and line.endswith("]"):
+                        section = line[1:-1].strip()
+                        continue
+                    if "=" not in line:
+                        continue
+                    key, _, value = line.partition("=")
+                    key_norm = key.strip().lower()
+                    sec_norm = section.lower()
+                    if sec_norm == "usage" and key_norm == "enabled":
+                        return _parse_bool_setting(value, True)
+                    if sec_norm in ("general", "") and key_norm in ("usage%2fenabled", "usage/enabled"):
+                        return _parse_bool_setting(value, True)
+        except OSError:
+            return None
+    except OSError:
+        return None
+    return None
 
+
+def _read_enabled_from_ini_candidates() -> bool:
+    """Read ``usage/enabled`` purely from INI files without touching QSettings."""
+    if _env_telemetry_disabled():
+        return False
     for path in _settings_ini_candidates():
-        try:
-            if not path.is_file():
-                continue
-            parser = configparser.RawConfigParser(interpolation=None)
-            parser.read(path, encoding="utf-8")
-            if parser.has_option("usage", "enabled"):
-                return _parse_bool_setting(parser.get("usage", "enabled"), True)
-            if parser.has_option("General", "usage%2Fenabled"):
-                return _parse_bool_setting(parser.get("General", "usage%2Fenabled"), True)
-        except (OSError, configparser.Error, UnicodeError):
-            continue
+        found = _read_enabled_from_ini_file(path)
+        if found is not None:
+            return found
     return True
+
+
+def _read_enabled_setting_safely() -> bool:
+    """Read ``usage/enabled`` from INI files safely without touching QSettings."""
+    return _read_enabled_from_ini_candidates()
 
 
 def build_batches(
@@ -885,6 +1045,7 @@ class FeatureTelemetry:
         enabled: bool | None = None,
         platform_provider: Callable[[], str | None] | None = None,
         version_provider: Callable[[], str] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._sender = sender
@@ -893,15 +1054,21 @@ class FeatureTelemetry:
         self._flush_threshold = max(1, int(flush_threshold))
         self._max_buffer_keys = max(1, int(max_buffer_keys))
         self._enabled: bool | None = enabled
+        self._explicit_enabled: bool = enabled is not None
         self._platform_provider = platform_provider or detect_platform
         self._version_provider = version_provider or normalize_app_version
+        self._clock = clock or time.monotonic
         self._buffer: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
         self._timer: threading.Timer | None = None
         self._flush_thread: threading.Thread | None = None
+        self._active_cancel: threading.Event | None = None
         self._closed = False
         self._generation = 0
+        self._cooldown_until: float = 0.0
 
     def is_enabled(self) -> bool:
+        if _env_telemetry_disabled():
+            return False
         with self._lock:
             if self._enabled is not None:
                 return self._enabled
@@ -914,8 +1081,10 @@ class FeatureTelemetry:
     def set_enabled(self, enabled: bool, *, reopen: bool = False) -> None:
         flag = bool(enabled)
         timer_to_cancel: threading.Timer | None = None
+        active_cancel: threading.Event | None = None
         with self._lock:
             self._enabled = flag
+            self._explicit_enabled = True
             if reopen:
                 self._closed = False
             if not flag:
@@ -923,30 +1092,74 @@ class FeatureTelemetry:
                 self._buffer.clear()
                 timer_to_cancel = self._timer
                 self._timer = None
+                active_cancel = self._active_cancel
+        if active_cancel is not None:
+            active_cancel.set()
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
 
+    def _refresh_headless_enabled(self) -> bool:
+        """Re-read headless INI opt-out before network flush to honor cross-process toggles."""
+        if _env_telemetry_disabled():
+            return False
+        with self._lock:
+            if self._explicit_enabled:
+                return bool(self._enabled)
+        fresh = _read_enabled_from_ini_candidates()
+        if not fresh:
+            timer_to_cancel: threading.Timer | None = None
+            active_cancel: threading.Event | None = None
+            with self._lock:
+                if self._explicit_enabled:
+                    return bool(self._enabled)
+                self._enabled = False
+                self._generation += 1
+                self._buffer.clear()
+                timer_to_cancel = self._timer
+                self._timer = None
+                active_cancel = self._active_cancel
+            if active_cancel is not None:
+                active_cancel.set()
+            if timer_to_cancel is not None:
+                timer_to_cancel.cancel()
+            return False
+        with self._lock:
+            if not self._explicit_enabled:
+                self._enabled = True
+            return bool(self._enabled)
+
     def clear(self) -> None:
         timer_to_cancel: threading.Timer | None = None
+        active_cancel: threading.Event | None = None
         with self._lock:
             self._generation += 1
             self._buffer.clear()
             timer_to_cancel = self._timer
             self._timer = None
+            active_cancel = self._active_cancel
+        if active_cancel is not None:
+            active_cancel.set()
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
 
     def reset(self, *, enabled: bool | None = None) -> None:
         """Reset runtime state (primarily for test isolation)."""
         timer_to_cancel: threading.Timer | None = None
+        active_cancel: threading.Event | None = None
         with self._lock:
             self._generation += 1
             self._buffer.clear()
             self._closed = False
             self._enabled = enabled
+            self._explicit_enabled = enabled is not None
+            self._cooldown_until = 0.0
             timer_to_cancel = self._timer
             self._timer = None
             self._flush_thread = None
+            active_cancel = self._active_cancel
+            self._active_cancel = None
+        if active_cancel is not None:
+            active_cancel.set()
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
 
@@ -974,10 +1187,17 @@ class FeatureTelemetry:
             chunk,
         )
 
+    def _cooldown_remaining_locked(self) -> float:
+        if self._cooldown_until <= 0.0:
+            return 0.0
+        remaining = self._cooldown_until - self._clock()
+        return remaining if remaining > 0.0 else 0.0
+
     def _arm_timer_locked(self) -> None:
-        if self._closed or self._timer is not None or not self._enabled:
+        if self._closed or self._timer is not None or not self._enabled or _env_telemetry_disabled():
             return
-        timer = threading.Timer(self._flush_interval, self._on_timer)
+        delay = max(self._flush_interval, self._cooldown_remaining_locked())
+        timer = threading.Timer(delay, self._on_timer)
         timer.daemon = True
         timer.name = "feature-telemetry-timer"
         self._timer = timer
@@ -989,7 +1209,10 @@ class FeatureTelemetry:
     def _on_timer(self) -> None:
         with self._lock:
             self._timer = None
-            if self._closed or not self._enabled or not self._buffer:
+            if self._closed or not self._enabled or not self._buffer or _env_telemetry_disabled():
+                return
+            if self._cooldown_remaining_locked() > 0.0:
+                self._arm_timer_locked()
                 return
         self.flush_async()
 
@@ -1064,7 +1287,7 @@ class FeatureTelemetry:
                     "dur_sum": (dur_ms * event["count"]) if dur_ms is not None else 0,
                     "dur_n": event["count"] if dur_ms is not None else 0,
                 }
-            if len(self._buffer) >= self._flush_threshold:
+            if len(self._buffer) >= self._flush_threshold and self._cooldown_remaining_locked() <= 0.0:
                 should_flush = True
             else:
                 self._arm_timer_locked()
@@ -1078,8 +1301,15 @@ class FeatureTelemetry:
         self._buffer.clear()
         return events, self._generation
 
-    def _send_batches(self, events: list[dict[str, Any]], generation: int) -> bool:
-        if not events:
+    def _send_batches(
+        self,
+        events: list[dict[str, Any]],
+        generation: int,
+        *,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> bool:
+        if not events or _env_telemetry_disabled():
             return True
         plat = self._platform_provider()
         if plat not in ALLOWED_PLATFORMS:
@@ -1088,21 +1318,43 @@ class FeatureTelemetry:
         batches = build_batches(events, app_version=ver, platform_name=plat)
         if not batches:
             return False
-        all_ok = True
-        for batch in batches:
+
+        def should_send() -> bool:
+            if _env_telemetry_disabled():
+                return False
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            if deadline is not None and self._clock() >= deadline:
+                return False
+            if not self._refresh_headless_enabled():
+                return False
             with self._lock:
                 if not self._enabled or self._generation != generation:
                     return False
+                if self._cooldown_remaining_locked() > 0.0:
+                    return False
+            return True
+
+        all_ok = True
+        for batch in batches:
+            if not should_send():
+                return False
+            _THREAD_LOCAL.last_send = None
             try:
                 if self._sender is not None:
                     ok = bool(self._sender(batch))
                 else:
-                    ok = _send(batch, base_url=self._base_url)
+                    ok = _send(batch, base_url=self._base_url, should_send=should_send)
             except Exception as exc:
                 _logger.debug("feature telemetry batch send failed (%s)", type(exc).__name__)
                 ok = False
             if not ok:
                 all_ok = False
+                last = getattr(_THREAD_LOCAL, "last_send", None)
+                if isinstance(last, tuple) and len(last) == 2 and last[1] is not None:
+                    delay = float(last[1])
+                    with self._lock:
+                        self._cooldown_until = max(self._cooldown_until, self._clock() + delay)
                 # Silent drop on 503/429/4xx/5xx/network error: do not retry
                 # aggressively or keep hitting an unavailable/rate-limited server.
                 break
@@ -1110,23 +1362,32 @@ class FeatureTelemetry:
 
     def flush_async(self) -> threading.Thread | None:
         """Start a daemon flush thread if enabled and events are buffered."""
+        if not self._refresh_headless_enabled():
+            return None
         timer_to_cancel: threading.Timer | None = None
         with self._lock:
             if not self._enabled or not self._buffer:
+                return None
+            if self._cooldown_remaining_locked() > 0.0:
+                self._arm_timer_locked()
                 return None
             if self._flush_thread is not None and self._flush_thread.is_alive():
                 return self._flush_thread
             events, generation = self._drain_locked()
             timer_to_cancel = self._timer
             self._timer = None
+            cancel_event = threading.Event()
+            self._active_cancel = cancel_event
 
             def run() -> None:
                 try:
-                    self._send_batches(events, generation)
+                    self._send_batches(events, generation, cancel_event=cancel_event)
                 finally:
                     with self._lock:
                         if self._flush_thread is threading.current_thread():
                             self._flush_thread = None
+                            if self._active_cancel is cancel_event:
+                                self._active_cancel = None
                         if self._buffer and self._enabled and not self._closed:
                             self._arm_timer_locked()
 
@@ -1143,11 +1404,15 @@ class FeatureTelemetry:
             with self._lock:
                 if self._flush_thread is thread:
                     self._flush_thread = None
+                if self._active_cancel is cancel_event:
+                    self._active_cancel = None
             return None
         return thread
 
     def flush_sync(self, timeout: float = TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
         """Flush buffered events on a bounded daemon thread, waiting at most ``timeout`` seconds."""
+        if not self._refresh_headless_enabled():
+            return True
         thread = self.flush_async()
         if thread is None:
             with self._lock:
@@ -1167,13 +1432,24 @@ class FeatureTelemetry:
         events: list[dict[str, Any]] = []
         generation = 0
         active_thread: threading.Thread | None = None
+        active_cancel: threading.Event | None = None
+        bounded_timeout = max(0.0, float(timeout))
+        headless_ok = self._refresh_headless_enabled()
 
         with self._lock:
             self._closed = True
             timer_to_cancel = self._timer
             self._timer = None
             active_thread = self._flush_thread
-            if self._enabled and self._buffer:
+            active_cancel = self._active_cancel
+            can_flush = (
+                headless_ok
+                and self._enabled
+                and not _env_telemetry_disabled()
+                and self._cooldown_remaining_locked() <= 0.0
+                and bool(self._buffer)
+            )
+            if can_flush:
                 events, generation = self._drain_locked()
             else:
                 self._buffer.clear()
@@ -1182,22 +1458,44 @@ class FeatureTelemetry:
             timer_to_cancel.cancel()
 
         if events:
+            cancel_event = threading.Event()
+            deadline = self._clock() + bounded_timeout
+            with self._lock:
+                self._active_cancel = cancel_event
+
             def final_run() -> None:
-                self._send_batches(events, generation)
+                self._send_batches(
+                    events,
+                    generation,
+                    cancel_event=cancel_event,
+                    deadline=deadline,
+                )
 
             thread = threading.Thread(
                 target=final_run, daemon=True, name="feature-telemetry-shutdown"
             )
             try:
                 thread.start()
-                thread.join(timeout=max(0.0, float(timeout)))
+                thread.join(timeout=bounded_timeout)
             except RuntimeError as exc:
                 _logger.debug("feature telemetry shutdown flush skipped (%s)", type(exc).__name__)
+            finally:
+                # Immediately prevent any subsequent batch POST once shutdown() returns.
+                cancel_event.set()
+                with self._lock:
+                    self._generation += 1
+                    if self._active_cancel is cancel_event:
+                        self._active_cancel = None
         elif active_thread is not None and active_thread.is_alive():
             try:
-                active_thread.join(timeout=max(0.0, float(timeout)))
+                active_thread.join(timeout=bounded_timeout)
             except RuntimeError as exc:
                 _logger.debug("feature telemetry shutdown join skipped (%s)", type(exc).__name__)
+            finally:
+                if active_cancel is not None:
+                    active_cancel.set()
+                with self._lock:
+                    self._generation += 1
 
 
 _SINGLETON_LOCK = threading.Lock()
@@ -1211,6 +1509,15 @@ def get_feature_telemetry() -> FeatureTelemetry:
             if _SINGLETON is None:
                 _SINGLETON = FeatureTelemetry()
     return _SINGLETON
+
+
+def is_feature_telemetry_enabled() -> bool:
+    """Fast O(1) check before collecting input metadata or recording events."""
+    try:
+        return get_feature_telemetry().is_enabled()
+    except Exception as exc:
+        _logger.debug("feature telemetry enabled check failed (%s)", type(exc).__name__)
+        return False
 
 
 def record_feature_event(**kwargs: Any) -> bool:

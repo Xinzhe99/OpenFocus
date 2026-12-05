@@ -941,7 +941,13 @@ class RenderManager:
         ctx = context or {}
         if ctx.get("preview"):
             return
-        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
+        if not is_feature_telemetry_enabled():
+            return
 
         method = ctx.get("algorithm")
         if method == "none":
@@ -1441,16 +1447,21 @@ class RenderManager:
         methods = [spec.id for spec in fusion_algorithms()
                    if not fusion_lock_reason(spec, window, ai_available)]
 
-        from utils.feature_telemetry import profile_stack_inputs
-        compare_frames, _compare_names, compare_idx = window.effective_stack()
-        compare_paths = tuple(
-            window.image_source_paths[i]
-            for i in compare_idx
-            if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
-        )
-        self._compare_started_at = monotonic()
-        self._compare_profile = profile_stack_inputs(frames=compare_frames, paths=compare_paths)
-        self._compare_align_method = window.current_alignment_method()
+        from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
+        if is_feature_telemetry_enabled():
+            compare_frames, _compare_names, compare_idx = window.effective_stack()
+            compare_paths = tuple(
+                window.image_source_paths[i]
+                for i in compare_idx
+                if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
+            )
+            self._compare_started_at = monotonic()
+            self._compare_profile = profile_stack_inputs(frames=compare_frames, paths=compare_paths)
+            self._compare_align_method = window.current_alignment_method()
+        else:
+            self._compare_started_at = None
+            self._compare_profile = None
+            self._compare_align_method = None
         self._compare_queue = list(methods)
         self._compare_total = len(methods)
         self._compare_failures = []
@@ -1681,19 +1692,24 @@ class RenderManager:
             self.dismiss_live_preview()
             crop_started = monotonic()
             record = window.output_manager.center_crop_stack((stack_images, stack_filenames, included_idx))
-            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-            crop_paths = tuple(
-                window.image_source_paths[i]
-                for i in included_idx
-                if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
+            from utils.feature_telemetry import (
+                is_feature_telemetry_enabled,
+                profile_stack_inputs,
+                record_feature_event,
             )
-            record_feature_event(
-                feature="crop",
-                outcome="success",
-                source="gui",
-                duration_ms=int(round((monotonic() - crop_started) * 1000)),
-                **profile_stack_inputs(frames=stack_images, paths=crop_paths),
-            )
+            if is_feature_telemetry_enabled():
+                crop_paths = tuple(
+                    window.image_source_paths[i]
+                    for i in included_idx
+                    if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
+                )
+                record_feature_event(
+                    feature="crop",
+                    outcome="success",
+                    source="gui",
+                    duration_ms=int(round((monotonic() - crop_started) * 1000)),
+                    **profile_stack_inputs(frames=stack_images, paths=crop_paths),
+                )
             self.last_state = 'done'
             self.last_error = None
             self.last_result = {

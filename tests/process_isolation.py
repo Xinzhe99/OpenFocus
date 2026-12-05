@@ -6,6 +6,7 @@ def sandbox_env(tmp_path, overrides=None, *, instance_name=None):
     scratch = tmp_path / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
+    env["OPENFOCUS_DISABLE_TELEMETRY"] = "1"
     env.update(overrides or {})
     env.update({
         "OPENFOCUS_DATA_DIR": str(tmp_path / "data"),

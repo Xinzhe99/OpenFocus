@@ -574,14 +574,18 @@ class MosaicDialog(QDialog):
             return
         import time as _time
         from ui.progress import show_waiting
-        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
         started_at = _time.monotonic()
         frame_profile = (
             profile_stack_inputs(
                 frames=[getattr(f, "image", f) for f in self.frames],
                 paths=[getattr(f, "source_path", "") for f in self.frames if getattr(f, "source_path", "")],
             )
-            if telemetry_feature is not None
+            if telemetry_feature is not None and is_feature_telemetry_enabled()
             else {}
         )
         self.status.setText(status)

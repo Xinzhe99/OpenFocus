@@ -640,10 +640,18 @@ class ExportManager:
     def _layered_tiff_completed(self, success, message):
         if _window_unavailable(self.window):
             return
-        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
         worker = self.layered_worker
         img = getattr(worker, "image", None)
-        profile = profile_stack_inputs(frames=[img] if img is not None else ())
+        profile = (
+            profile_stack_inputs(frames=[img] if img is not None else ())
+            if is_feature_telemetry_enabled()
+            else {}
+        )
         if success:
             record_feature_event(feature="export", outcome="success", source="gui", **profile)
             if self._layered_record is not None and self.layered_worker is not None:
@@ -789,10 +797,18 @@ class ExportManager:
     def _layered_psd_completed(self, success, message):
         if _window_unavailable(self.window):
             return
-        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
         worker = self.psd_worker
         img = getattr(worker, "image", None)
-        profile = profile_stack_inputs(frames=[img] if img is not None else ())
+        profile = (
+            profile_stack_inputs(frames=[img] if img is not None else ())
+            if is_feature_telemetry_enabled()
+            else {}
+        )
         if success:
             record_feature_event(feature="export", outcome="success", source="gui", **profile)
             if self._psd_record is not None and self.psd_worker is not None:
@@ -1222,13 +1238,18 @@ class ExportManager:
             self._safe_export_path(
                 file_path, record.source_paths if record is not None else ())
             if run_pixel_worker(window, trans.t('action_save'), write_result):
-                from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-                record_feature_event(
-                    feature="export",
-                    outcome="success",
-                    source="gui",
-                    **profile_stack_inputs(frames=[result_to_save]),
+                from utils.feature_telemetry import (
+                    is_feature_telemetry_enabled,
+                    profile_stack_inputs,
+                    record_feature_event,
                 )
+                if is_feature_telemetry_enabled():
+                    record_feature_event(
+                        feature="export",
+                        outcome="success",
+                        source="gui",
+                        **profile_stack_inputs(frames=[result_to_save]),
+                    )
                 from utils.output_share import notify_saved_path
                 notify_saved_path(window, file_path)
             else:
@@ -1453,30 +1474,45 @@ class ExportManager:
         if _window_unavailable(window):
             return None
         if cancelled:
-            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-            record_feature_event(
-                feature="export", outcome="cancelled", source="gui",
-                **profile_stack_inputs(frames=frames),
+            from utils.feature_telemetry import (
+                is_feature_telemetry_enabled,
+                profile_stack_inputs,
+                record_feature_event,
             )
+            if is_feature_telemetry_enabled():
+                record_feature_event(
+                    feature="export", outcome="cancelled", source="gui",
+                    **profile_stack_inputs(frames=frames),
+                )
             status_bar = getattr(window, 'statusBar', None)
             if show_status and callable(status_bar) and status_bar() is not None:
                 status_bar().showMessage(trans.t('compare_cancelled'), 8000)
             return None
         if failures:
-            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-            record_feature_event(
-                feature="export", outcome="failed", source="gui",
-                error_code=failures[0], **profile_stack_inputs(frames=frames),
+            from utils.feature_telemetry import (
+                is_feature_telemetry_enabled,
+                profile_stack_inputs,
+                record_feature_event,
             )
+            if is_feature_telemetry_enabled():
+                record_feature_event(
+                    feature="export", outcome="failed", source="gui",
+                    error_code=failures[0], **profile_stack_inputs(frames=frames),
+                )
             show_message_box(window, trans.t('msg_save_failed_title'),
                              trans.t('msg_stack_saved_info').format(saved=saved, total=len(frames), folder=directory),
                              '\n'.join(failures), QMessageBox.Icon.Warning)
         else:
-            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-            record_feature_event(
-                feature="export", outcome="success", source="gui",
-                **profile_stack_inputs(frames=frames),
+            from utils.feature_telemetry import (
+                is_feature_telemetry_enabled,
+                profile_stack_inputs,
+                record_feature_event,
             )
+            if is_feature_telemetry_enabled():
+                record_feature_event(
+                    feature="export", outcome="success", source="gui",
+                    **profile_stack_inputs(frames=frames),
+                )
             if show_status:
                 from utils.output_share import show_status_path_message
                 show_status_path_message(
@@ -1985,11 +2021,16 @@ class ExportManager:
             if _window_unavailable(window):
                 return
             if saved:
-                from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-                record_feature_event(
-                    feature="export", outcome="success", source="gui",
-                    **profile_stack_inputs(frames=images),
+                from utils.feature_telemetry import (
+                    is_feature_telemetry_enabled,
+                    profile_stack_inputs,
+                    record_feature_event,
                 )
+                if is_feature_telemetry_enabled():
+                    record_feature_event(
+                        feature="export", outcome="success", source="gui",
+                        **profile_stack_inputs(frames=images),
+                    )
                 _show_saved_box_with_open_folder(
                     window, trans.t("msg_success"),
                     trans.t("msg_multipage_saved_text"),
@@ -1998,20 +2039,30 @@ class ExportManager:
                     file_path,
                 )
             else:
-                from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-                record_feature_event(
-                    feature="export", outcome="failed", source="gui", error_code="io_error",
-                    **profile_stack_inputs(frames=images),
+                from utils.feature_telemetry import (
+                    is_feature_telemetry_enabled,
+                    profile_stack_inputs,
+                    record_feature_event,
                 )
+                if is_feature_telemetry_enabled():
+                    record_feature_event(
+                        feature="export", outcome="failed", source="gui", error_code="io_error",
+                        **profile_stack_inputs(frames=images),
+                    )
                 show_error_box(window, trans.t("msg_save_failed_title"),
                                trans.t("msg_save_failed_text"),
                                trans.t("msg_save_failed_info_write"))
         except Exception as exc:  # pylint: disable=broad-except
-            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-            record_feature_event(
-                feature="export", outcome="failed", source="gui", error_code=exc,
-                **profile_stack_inputs(frames=images),
+            from utils.feature_telemetry import (
+                is_feature_telemetry_enabled,
+                profile_stack_inputs,
+                record_feature_event,
             )
+            if is_feature_telemetry_enabled():
+                record_feature_event(
+                    feature="export", outcome="failed", source="gui", error_code=exc,
+                    **profile_stack_inputs(frames=images),
+                )
             if not _window_unavailable(window):
                 show_error_box(window, trans.t("msg_error"),
                                trans.t("msg_save_failed_text"), image_write_error_text(exc))

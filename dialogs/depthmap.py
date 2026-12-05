@@ -2704,10 +2704,18 @@ class DepthMapDialog(QDialog):
         cancelled = self._cancelling or worker._cancelled or worker.request != self._request
         self._cancelling = False
         try:
-            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-            dm_profile = profile_stack_inputs(
-                frames=getattr(worker, "_images", None),
-                paths=getattr(worker, "source_paths", ()),
+            from utils.feature_telemetry import (
+                is_feature_telemetry_enabled,
+                profile_stack_inputs,
+                record_feature_event,
+            )
+            dm_profile = (
+                profile_stack_inputs(
+                    frames=getattr(worker, "_images", None),
+                    paths=getattr(worker, "source_paths", ()),
+                )
+                if is_feature_telemetry_enabled()
+                else {}
             )
             if not cancelled and outcome is not None and outcome[0] == "ok":
                 self._index01 = outcome[1]

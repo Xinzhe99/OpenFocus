@@ -980,11 +980,16 @@ def _fuse_stack_admitted_body(images, args):
                                  should_cancel=should_cancel) for image in images]
                   if streaming_sources else [store_frame(apply_flat_field(image, gain)) for image in images])
         _say(f"Flat-field (dust map) correction applied from {dust_white}")
-        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
-        record_feature_event(
-            feature="flat_field", outcome="success", source="cli",
-            **profile_stack_inputs(frames=images),
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
         )
+        if is_feature_telemetry_enabled():
+            record_feature_event(
+                feature="flat_field", outcome="success", source="cli",
+                **profile_stack_inputs(frames=images),
+            )
     preordered = (args.align == 'openfocus' and get_fusion(args.method).sort_frames
                   and getattr(args, 'sort', 'asc') == 'desc')
     if preordered:
@@ -1085,8 +1090,14 @@ def _fuse_stack_admitted_body(images, args):
                     tile_overlap=fusion.tile_overlap, tile_enabled=fusion.tile_enabled)
         profile.set('threads', requested=args.threads)
     info = fusion.get_info()
-    args._telemetry_device = info.get("device") if isinstance(info, dict) else None
-    args._telemetry_gpu_fallback = bool(info.get("cpu_fallback", False)) if isinstance(info, dict) else False
+    fusion_details = getattr(fusion, "fusion_details", None)
+    args._telemetry_device = (
+        getattr(fusion_details, "device", None)
+        or (info.get("device") if isinstance(info, dict) else None)
+    )
+    args._telemetry_gpu_fallback = bool(
+        getattr(fusion_details, "cpu_fallback", False)
+    )
     if fused is None:
         raise RuntimeError("Fusion returned no result")
     if getattr(args, "sharpen_output", False):
@@ -1199,6 +1210,11 @@ def _fuse_grouped(paths, args):
                           should_cancel=getattr(args, "_should_cancel", None),
                           progress=progress, preprocess=preprocess,
                           color_preparation=color_preparation)
+    args._telemetry_device = (
+        getattr(group_args, "_telemetry_device", None)
+        or ("cpu" if getattr(args, "cpu", False) else None)
+    )
+    args._telemetry_gpu_fallback = bool(getattr(group_args, "_telemetry_gpu_fallback", False))
     args._output_icc_profile = color_preparation.output_profile
     sharpen_strength = getattr(args, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH)
     if args.sharpen_output and sharpen_strength:
@@ -1920,6 +1936,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     _save(out_path, fused, scale_cfg, icc_profile, exif=source_exif,
                           watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
                 _say(f"Saved: {out_path}")
+                had_background = background is not None
                 if background is not None:
                     _save_background_extras(folder_args, out_path, stacked, background,
                                             scale_cfg, icc_profile, exif=source_exif,
@@ -1928,14 +1945,16 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     background = stacked = None
                 if folder_args.depth_map:
                     _save_depth(folder_args, out_path)
-                    from utils.feature_telemetry import record_feature_event
-                    record_feature_event(
-                        feature="depth_map", outcome="success", source="cli",
-                        fusion_method=folder_args.method, align_method=folder_args.align,
-                    )
-                if background is not None:
-                    from utils.feature_telemetry import record_feature_event
-                    record_feature_event(feature="retouch", outcome="success", source="cli")
+                    from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
+                    if is_feature_telemetry_enabled():
+                        record_feature_event(
+                            feature="depth_map", outcome="success", source="cli",
+                            fusion_method=folder_args.method, align_method=folder_args.align,
+                        )
+                if had_background:
+                    from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
+                    if is_feature_telemetry_enabled():
+                        record_feature_event(feature="retouch", outcome="success", source="cli")
                 ok_count += 1
                 if machine is not None:
                     machine['succeeded'] = ok_count
@@ -2142,14 +2161,20 @@ def _run_retouch_command(argv: List[str]) -> int:
         document.initialize_checkpoint()
         document.load_checkpoint(args.checkpoint)
         _save(args.output, document.result(), icc_profile=_read_icc_profile(args.base))
-        from utils.feature_telemetry import get_feature_telemetry, profile_stack_inputs, record_feature_event
-        record_feature_event(
-            feature="retouch", outcome="success", source="cli",
-            **profile_stack_inputs(frames=[base]),
+        from utils.feature_telemetry import (
+            get_feature_telemetry,
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
         )
-        telemetry = get_feature_telemetry()
-        if telemetry.is_enabled() and telemetry.pending_count() > 0:
-            telemetry.flush_sync(timeout=2.0)
+        if is_feature_telemetry_enabled():
+            record_feature_event(
+                feature="retouch", outcome="success", source="cli",
+                **profile_stack_inputs(frames=[base]),
+            )
+            telemetry = get_feature_telemetry()
+            if telemetry.pending_count() > 0:
+                telemetry.flush_sync(timeout=2.0)
     except (ValueError, OSError, RuntimeError, TypeError, MemoryError) as exc:
         from utils.feature_telemetry import get_feature_telemetry, record_feature_event
         record_feature_event(feature="retouch", outcome="failed", source="cli", error_code=exc)
@@ -2694,20 +2719,21 @@ def _run_cli_parsed(args) -> int:
         from core.multi_focus_fusion import MultiFocusFusion
         from core.frame_storage import storage_directory
         from core.raw_develop import override_raw_develop_settings
-        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        from core.video_import import is_video_file
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
 
         single_started_at = time.monotonic()
         raw_cfg = _cli_raw_develop_settings(args)
+        is_video_input = any(is_video_file(p) for p in (args.input or ()))
         # Video inputs are unpacked to a temp dir that is always cleaned up
         with _video_directory(args, storage_directory()) as video_temp, override_raw_develop_settings(raw_cfg):
             _src, paths = _resolve_stack(args, video_temp)
-            single_profile = profile_stack_inputs(
-                paths=paths,
-                is_video=any(
-                    os.path.splitext(p)[1].lower() in (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
-                    for p in (args.input or ())
-                ),
-            )
+            if is_feature_telemetry_enabled():
+                single_profile = profile_stack_inputs(paths=paths, is_video=is_video_input)
             # No output may replace one of the frames it is made from (or the
             # dust/defect inputs); checked before load, fusion and any write.
             overlap = _output_over_inputs(args, args.output, paths)
@@ -2737,7 +2763,8 @@ def _run_cli_parsed(args) -> int:
             args._performance_started = True
             if args.native_raw:
                 images, native_metadata = _load_native_stack(paths, args)
-                single_profile = profile_stack_inputs(frames=images, paths=paths)
+                if is_feature_telemetry_enabled():
+                    single_profile = profile_stack_inputs(frames=images, paths=paths)
             elif not args.group_size:
                 args._stack_paths = [] if args.auto_background else None
                 with performance_profile.current().stage('load', resources=True):
@@ -2748,11 +2775,12 @@ def _run_cli_parsed(args) -> int:
                         exposure_match=getattr(args, 'exposure_match', False),
                         lazy=get_fusion(args.method).streaming_sources,
                         loaded_paths=args._stack_paths, stack_args=args)
-                single_profile = profile_stack_inputs(
-                    frames=images,
-                    paths=paths,
-                    is_video=single_profile.get("input_format") == "video",
-                )
+                if is_feature_telemetry_enabled():
+                    single_profile = profile_stack_inputs(
+                        frames=images,
+                        paths=paths,
+                        is_video=is_video_input,
+                    )
             if paths:
                 from utils.image_utils import set_source_exif
                 from core.image_loader import _read_exif_bytes
@@ -2849,17 +2877,26 @@ def _run_cli_parsed(args) -> int:
         args._machine_state['outputs'] = outputs
         return EXIT_OK
     except KeyboardInterrupt:
-        from utils.feature_telemetry import record_feature_event
-        if not batch_mode:
-            cli_feature = "align" if args.method == "none" else "fusion"
-            record_feature_event(
-                feature=cli_feature,
-                outcome="cancelled",
-                source="cli",
-                fusion_method=None if cli_feature == "align" else args.method,
-                align_method=args.align,
-                **single_profile,
-            )
+        from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
+        if is_feature_telemetry_enabled():
+            if batch_mode:
+                record_feature_event(
+                    feature="batch",
+                    outcome="cancelled",
+                    source="cli",
+                    fusion_method=args.method,
+                    align_method=args.align,
+                )
+            else:
+                cli_feature = "align" if args.method == "none" else "fusion"
+                record_feature_event(
+                    feature=cli_feature,
+                    outcome="cancelled",
+                    source="cli",
+                    fusion_method=None if cli_feature == "align" else args.method,
+                    align_method=args.align,
+                    **single_profile,
+                )
         raise
     except Exception as exc:
         from utils.feature_telemetry import record_feature_event

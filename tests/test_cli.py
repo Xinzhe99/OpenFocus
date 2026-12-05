@@ -16,9 +16,11 @@ pytestmark = pytest.mark.usefixtures("isolated_process_env")
 
 
 def run_cli(*argv):
+    env = os.environ.copy()
+    env.setdefault("OPENFOCUS_DISABLE_TELEMETRY", "1")
     return subprocess.run(
         [sys.executable, MAIN, *argv],
-        capture_output=True, text=True, cwd=PROJECT_ROOT, timeout=300,
+        capture_output=True, text=True, cwd=PROJECT_ROOT, env=env, timeout=300,
     )
 
 

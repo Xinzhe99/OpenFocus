@@ -962,3 +962,462 @@ def test_privacy_copy_updated_across_all_12_locales():
         data = json.loads(path.read_text(encoding="utf-8"))
         assert "180" in data["privacy"]["retention"], f"Missing 180-day retention in {path.name}"
         assert "90" in data["privacy"]["retention"], f"Missing 90-day retention in {path.name}"
+
+
+# ---------------------------------------------------------------------------
+# 5. Client QA Boundary Regression Tests (PR #540)
+# ---------------------------------------------------------------------------
+
+def test_consent_revocation_race_blocks_open_url_at_transport_boundary(monkeypatch):
+    """Pausing _resolve_base_url, revoking consent, then resuming must invoke open_url 0 times."""
+    import importlib
+
+    mod = importlib.reload(ft)
+    entered_resolve = threading.Event()
+    release_resolve = threading.Event()
+    open_calls: list[str] = []
+
+    def paused_resolve(base_url=None):
+        entered_resolve.set()
+        release_resolve.wait(timeout=5.0)
+        return "https://account.openfocus.top"
+
+    def spy_open_url(opener_fn, request, *, timeout):
+        open_calls.append(request.full_url)
+        raise AssertionError("open_url must not be called after consent revocation")
+
+    monkeypatch.setattr(mod, "_resolve_base_url", paused_resolve)
+    monkeypatch.setattr(mod, "open_url", spy_open_url)
+
+    reporter = mod.FeatureTelemetry(
+        enabled=True,
+        flush_threshold=100,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    reporter.record(feature="fusion", outcome="success", fusion_method="openfocus_b")
+    thread = reporter.flush_async()
+    assert thread is not None
+    assert entered_resolve.wait(timeout=3.0), "flush worker did not enter _resolve_base_url"
+
+    # Revoke consent while worker is paused before open_url
+    reporter.set_enabled(False)
+    release_resolve.set()
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    assert open_calls == []
+
+
+def test_headless_ini_fallback_precedence_with_pyqt6_blocked(tmp_path):
+    """Headless CLI without PyQt6 honors %APPDATA%/OpenFocus.ini fallback & app-level override."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import importlib.abc, sys\n"
+        "class _BlockQt(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname.split('.')[0] in ('PyQt6', 'PySide6', 'PyQt5'):\n"
+        "            raise ModuleNotFoundError(fullname)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockQt())\n"
+        "from utils import feature_telemetry as ft\n"
+        "print('ENABLED=' + str(ft.FeatureTelemetry().is_enabled()))\n"
+    )
+    base_env = {
+        k: v for k, v in __import__("os").environ.items()
+        if k not in ("OPENFOCUS_DATA_DIR", "OPENFOCUS_DISABLE_TELEMETRY")
+    }
+    appdata = tmp_path / "appdata"
+    appdata.mkdir()
+    xdg = tmp_path / "xdg"
+    xdg.mkdir()
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    base_env.update({
+        "APPDATA": str(appdata),
+        "XDG_CONFIG_HOME": str(xdg),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+    })
+
+    # 1. Org-level fallback INI sets usage/enabled=false (with unrelated @ByteArray line)
+    if sys.platform == "win32":
+        org_ini = appdata / "OpenFocus.ini"
+        app_ini = appdata / "OpenFocus" / "OpenFocus.ini"
+    elif sys.platform == "darwin":
+        org_ini = home / ".config" / "OpenFocus.ini"
+        app_ini = home / ".config" / "OpenFocus" / "OpenFocus.ini"
+    else:
+        org_ini = xdg / "OpenFocus.ini"
+        app_ini = xdg / "OpenFocus" / "OpenFocus.ini"
+
+    org_ini.write_text(
+        "[ui]\nwindow_geometry=@ByteArray(\\x01\\xd9\\x00%bad)\n\n[usage]\nenabled=false\n",
+        encoding="utf-8",
+    )
+    r1 = subprocess.run([sys.executable, "-c", probe], env=base_env, capture_output=True, text=True, timeout=30)
+    assert r1.returncode == 0, r1.stderr
+    assert "ENABLED=False" in r1.stdout
+
+    # 2. App-level INI overrides org-level fallback (matching Qt QSettings precedence)
+    app_ini.parent.mkdir(parents=True, exist_ok=True)
+    app_ini.write_text("[usage]\nenabled=true\n", encoding="utf-8")
+    r2 = subprocess.run([sys.executable, "-c", probe], env=base_env, capture_output=True, text=True, timeout=30)
+    assert r2.returncode == 0, r2.stderr
+    assert "ENABLED=True" in r2.stdout
+
+    # 3. App-level false overrides org-level true
+    org_ini.write_text("[usage]\nenabled=true\n", encoding="utf-8")
+    app_ini.write_text("[usage]\nenabled=false\n", encoding="utf-8")
+    r3 = subprocess.run([sys.executable, "-c", probe], env=base_env, capture_output=True, text=True, timeout=30)
+    assert r3.returncode == 0, r3.stderr
+    assert "ENABLED=False" in r3.stdout
+
+
+def test_shutdown_timeout_prevents_second_batch_post_after_return():
+    """When batch #1 blocks past shutdown(timeout), batch #2 must never start after shutdown returns."""
+    batch1_started = threading.Event()
+    release_batch1 = threading.Event()
+    calls: list[int] = []
+
+    def blocking_sender(batch):
+        calls.append(len(batch["events"]))
+        if len(calls) == 1:
+            batch1_started.set()
+            release_batch1.wait(timeout=5.0)
+        return True
+
+    reporter = ft.FeatureTelemetry(
+        sender=blocking_sender,
+        enabled=True,
+        flush_threshold=500,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    # 75 distinct events -> 2 batches (50 + 25)
+    for i in range(75):
+        reporter.record(
+            feature="fusion", outcome="success", image_width=100 + i, image_height=200
+        )
+
+    t0 = time.monotonic()
+    reporter.shutdown(timeout=0.12)
+    elapsed = time.monotonic() - t0
+    assert batch1_started.is_set()
+    assert elapsed < 0.8
+
+    # Release batch #1 after shutdown() has already returned; batch #2 must NOT start!
+    release_batch1.set()
+    time.sleep(0.1)
+    assert calls == [50]
+
+
+def test_429_retry_after_and_503_cooldown_suppress_subsequent_flushes(monkeypatch):
+    """HTTP 429 Retry-After (and 503) installs cooldown suppressing threshold/async/shutdown flushes."""
+    import importlib
+
+    mod = importlib.reload(ft)
+    now = [1000.0]
+    attempts = 0
+    mode = ["429"]
+
+    class _OkResp:
+        status = 200
+        headers: dict[str, str] = {}
+        def read(self, n=-1):
+            return b'{"ok":true,"accepted":1}'
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def fake_open_url(opener_fn, request, *, timeout):
+        nonlocal attempts
+        attempts += 1
+        if mode[0] == "429":
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "Too Many Requests", {"Retry-After": "600"}, None
+            )
+        if mode[0] == "503":
+            raise urllib.error.HTTPError(
+                request.full_url, 503, "Service Unavailable", {}, None
+            )
+        return _OkResp()
+
+    monkeypatch.setattr(mod, "open_url", fake_open_url)
+
+    reporter = mod.FeatureTelemetry(
+        enabled=True,
+        flush_threshold=3,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+        clock=lambda: now[0],
+    )
+    # 1. Trigger 429 with Retry-After: 600
+    reporter.record(feature="fusion", outcome="success", image_width=100, image_height=100)
+    assert reporter.flush_sync(timeout=2.0) is True
+    assert attempts == 1
+
+    # 2. Recording past threshold while inside 600s cooldown must NOT trigger a POST
+    for i in range(5):
+        reporter.record(feature="fusion", outcome="success", image_width=200 + i, image_height=100)
+    assert reporter.flush_async() is None
+    assert attempts == 1
+
+    # 3. Advance clock past 600s -> flush resumes and triggers 503 (900s cooldown)
+    now[0] += 601.0
+    mode[0] = "503"
+    assert reporter.flush_sync(timeout=2.0) is True
+    assert attempts == 2
+
+    # 4. Inside 900s 503 cooldown -> even shutdown() must NOT send
+    reporter.record(feature="export", outcome="success")
+    now[0] += 300.0
+    reporter.shutdown(timeout=1.0)
+    assert attempts == 2
+
+    # 5. After resetting and advancing past cooldown, normal 200 succeeds
+    reporter.reset(enabled=True)
+    mode[0] = "200"
+    reporter.record(feature="export", outcome="success")
+    assert reporter.flush_sync(timeout=2.0) is True
+    assert attempts == 3
+
+
+def test_env_disable_telemetry_blocks_in_process_and_cli_subprocess(tmp_path, monkeypatch):
+    """OPENFOCUS_DISABLE_TELEMETRY=1 hard-disables telemetry in-process and in spawned CLI."""
+    import cv2
+    import http.server
+    import subprocess
+    import sys
+
+    # In-process check
+    monkeypatch.setenv("OPENFOCUS_DISABLE_TELEMETRY", "1")
+    reporter = ft.FeatureTelemetry(enabled=True, sender=lambda p: (_ for _ in ()).throw(AssertionError("sent")))
+    assert reporter.is_enabled() is False
+    assert reporter.record(feature="fusion", outcome="success") is False
+    assert reporter.flush_async() is None
+
+    # Spawned CLI subprocess against a local loopback server -> must make 0 HTTP requests
+    hits: list[str] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok":true,"accepted":1}')
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        src_dir = tmp_path / "cli_stack"
+        src_dir.mkdir()
+        for i in range(2):
+            cv2.imwrite(str(src_dir / f"f{i}.png"), np.full((32, 32, 3), 100 + i * 20, dtype=np.uint8))
+        out_path = tmp_path / "out.png"
+        env = __import__("os").environ.copy()
+        env["OPENFOCUS_DISABLE_TELEMETRY"] = "1"
+        env["OPENFOCUS_ACCOUNT_BASE_URL"] = f"http://127.0.0.1:{port}"
+        env["OPENFOCUS_DATA_DIR"] = str(tmp_path / "data")
+        proc = subprocess.run(
+            [sys.executable, "main.py", "-i", str(src_dir), "-o", str(out_path), "-m", "openfocus_b", "-a", "none"],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert out_path.is_file()
+        assert hits == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_disabled_fast_path_skips_profile_stack_inputs(qapp, monkeypatch):
+    """When telemetry is disabled, controllers never call profile_stack_inputs or scan frames."""
+    from controllers.render_manager import RenderManager
+
+    ft.get_feature_telemetry().reset(enabled=False)
+
+    def forbidden_profile(*args, **kwargs):
+        raise AssertionError("profile_stack_inputs must not be called when telemetry is disabled")
+
+    monkeypatch.setattr(ft, "profile_stack_inputs", forbidden_profile)
+
+    class _DummyWindow:
+        def current_alignment_method(self):
+            return "ecc"
+
+    mgr = RenderManager(_DummyWindow())
+    huge_frames = [_MetaFrame(f"/no/frame_{i}.arw", (4000, 6000, 3), np.dtype("uint16")) for i in range(1000)]
+    mgr._record_render_telemetry(
+        context={
+            "algorithm": "openfocus_b",
+            "alignment_method": "ecc",
+            "comparison_source": huge_frames,
+            "preview": False,
+        },
+        outcome="success",
+        device_name="CPU",
+        duration_ms=100,
+    )
+
+
+def test_headless_ini_macos_xdg_and_explicit_profile_isolation(tmp_path, monkeypatch):
+    """macOS honors XDG_CONFIG_HOME, and explicit/portable profiles never fall through to user profile."""
+    # 1. macOS XDG_CONFIG_HOME opt-out
+    xdg_dir = tmp_path / "mac_xdg"
+    (xdg_dir / "OpenFocus").mkdir(parents=True)
+    (xdg_dir / "OpenFocus" / "OpenFocus.ini").write_text("[usage]\nenabled=false\n", encoding="utf-8")
+    monkeypatch.delenv("OPENFOCUS_DATA_DIR", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
+    monkeypatch.setattr(ft.sys, "platform", "darwin")
+    from utils import app_paths
+    monkeypatch.setattr(app_paths, "is_portable_mode", lambda: False)
+    assert ft._read_enabled_from_ini_candidates() is False
+
+    # 2. Explicit OPENFOCUS_DATA_DIR with absent key must NOT inherit unrelated APPDATA/XDG opt-out
+    explicit_dir = tmp_path / "isolated_profile"
+    explicit_dir.mkdir()
+    appdata_dir = tmp_path / "unrelated_appdata"
+    appdata_dir.mkdir()
+    (appdata_dir / "OpenFocus.ini").write_text("[usage]\nenabled=false\n", encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(appdata_dir))
+    monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(explicit_dir))
+    monkeypatch.setattr(ft.sys, "platform", "win32")
+    # Absent in explicit profile -> stays default True (does NOT leak unrelated APPDATA opt-out)
+    assert ft._read_enabled_from_ini_candidates() is True
+    # Setting opt-out inside the explicit profile disables it cleanly
+    (explicit_dir / "settings.ini").write_text("[usage]\nenabled=false\n", encoding="utf-8")
+    assert ft._read_enabled_from_ini_candidates() is False
+
+
+def test_cross_process_headless_opt_out_refreshed_before_flush(tmp_path, monkeypatch):
+    """If another process writes usage/enabled=false to INI before flush, headless reporter drops & sends 0."""
+    profile_dir = tmp_path / "shared_profile"
+    profile_dir.mkdir()
+    ini_path = profile_dir / "settings.ini"
+    ini_path.write_text("[usage]\nenabled=true\n", encoding="utf-8")
+    monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(profile_dir))
+
+    sent: list[dict] = []
+    # Headless reporter (enabled=None -> disk-backed, not explicitly bound to in-process Qt UsageAnalytics)
+    reporter = ft.FeatureTelemetry(
+        sender=lambda p: sent.append(dict(p)) or True,
+        enabled=None,
+        flush_threshold=50,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    assert reporter.is_enabled() is True
+    assert reporter.record(feature="fusion", outcome="success", fusion_method="openfocus_b") is True
+    assert reporter.pending_count() == 1
+
+    # Simulate another Qt process writing usage/enabled=false to the shared INI
+    ini_path.write_text("[usage]\nenabled=false\n", encoding="utf-8")
+
+    # Flushing must re-read disk INI, wipe buffer immediately, and send 0 requests!
+    assert reporter.flush_sync(timeout=2.0) is True
+    assert sent == []
+    assert reporter.pending_count() == 0
+    assert reporter.is_enabled() is False
+
+
+def test_cli_instrumentation_grouped_cpu_batch_cancel_and_video_exts(tmp_path, monkeypatch):
+    """Verify CLI grouped CPU backend, batch Ctrl+C cancel, fusion_details.cpu_fallback, and wmv/flv."""
+    import cv2
+    from core import cli
+    from core.video_import import is_video_file
+
+    # 1. Video helper covers .wmv and .flv
+    assert is_video_file("clip.wmv") is True
+    assert is_video_file("clip.flv") is True
+
+    # 2. Grouped CPU fusion populates compute_backend="cpu"
+    recorded = _capture_events(monkeypatch)
+    src_dir = tmp_path / "grouped_stack"
+    src_dir.mkdir()
+    for i in range(4):
+        cv2.imwrite(str(src_dir / f"f{i}.png"), np.full((32, 40, 3), 60 + i * 25, dtype=np.uint8))
+    out_file = tmp_path / "grouped_out.png"
+    rc = cli.run_cli([
+        "-i", str(src_dir), "-o", str(out_file),
+        "-m", "openfocus_b", "-a", "none", "--cpu",
+        "--group-size", "3", "--group-overlap", "1",
+    ])
+    assert rc == 0
+    assert any(
+        e["feature"] == "fusion"
+        and e["outcome"] == "success"
+        and e["source"] == "cli"
+        and e["compute_backend"] == "cpu"
+        for e in recorded
+    ), recorded
+
+    # 3. Batch Ctrl+C records feature="batch", outcome="cancelled", source="cli"
+    recorded.clear()
+    monkeypatch.setattr(cli, "_run_batch", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    b_dir = tmp_path / "batch_in"
+    b_sub = b_dir / "s1"
+    b_sub.mkdir(parents=True)
+    for i in range(2):
+        cv2.imwrite(str(b_sub / f"f{i}.png"), np.full((24, 24, 3), 90 + i * 20, dtype=np.uint8))
+    out_dir = tmp_path / "batch_out"
+    out_dir.mkdir()
+    with pytest.raises(KeyboardInterrupt):
+        cli._run_cli_parsed(cli.build_parser().parse_args([
+            "-i", str(b_sub), "--output-dir", str(out_dir), "-m", "openfocus_b", "-a", "none",
+        ]))
+    _flush_recorded()
+    assert any(
+        e["feature"] == "batch"
+        and e["outcome"] == "cancelled"
+        and e["source"] == "cli"
+        and e["error_code"] is None
+        for e in recorded
+    ), recorded
+
+
+def test_flat_field_undo_failure_emits_failed_not_success(qapp, monkeypatch):
+    """If push_undo raises during apply_flat_field_to_stack, no flat_field/success is emitted."""
+    from main import OpenFocus
+
+    recorded = _capture_events(monkeypatch)
+    img = np.zeros((32, 32, 3), dtype=np.uint8)
+
+    class _UndoFailHost:
+        raw_images = [img, img.copy()]
+        base_images = None
+        image_filenames = ["a.png", "b.png"]
+        image_source_paths = ["/no/a.png", "/no/b.png"]
+        image_source_exifs = [b"", b""]
+        image_icc_profiles = [b"", b""]
+        current_scale_factor = 1.0
+        base_scale_factor = 1.0
+
+        def push_undo(self):
+            raise OSError("disk full saving undo snapshot")
+
+    host = _UndoFailHost()
+    with pytest.raises(OSError, match="disk full"):
+        OpenFocus.apply_flat_field_to_stack(
+            host,
+            np.ones((32, 32), dtype=np.float32),
+            prepared=([img.copy(), img.copy()], None),
+        )
+    _flush_recorded()
+    assert not any(e["feature"] == "flat_field" and e["outcome"] == "success" for e in recorded)
+    assert any(
+        e["feature"] == "flat_field"
+        and e["outcome"] == "failed"
+        and e["error_code"] == "io_error"
+        for e in recorded
+    ), recorded
