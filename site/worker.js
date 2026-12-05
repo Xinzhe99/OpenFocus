@@ -723,6 +723,52 @@ function recordWebsiteTraffic(db, ctx, { pageView = false, startedKind, click = 
   }
 }
 
+async function writeCountedDownload(source, destination, length, signal) {
+  const writer = destination.getWriter();
+  let reader;
+  try {
+    reader = source.getReader({ mode: "byob" });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  let buffer;
+  if (typeof reader?.readAtLeast === "function") {
+    buffer = new Uint8Array(Math.min(length, 128 * 1024));
+  } else {
+    reader?.releaseLock();
+    reader = source.getReader();
+  }
+  const abort = () => {
+    reader.cancel(signal.reason).catch(() => {});
+    writer.abort(signal.reason).catch(() => {});
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  writer.closed.catch((error) => reader.cancel(error).catch(() => {}));
+  let remaining = length;
+  try {
+    if (signal.aborted) abort();
+    while (!signal.aborted) {
+      const { value, done } = buffer ? await reader.readAtLeast(buffer.byteLength, buffer)
+        : await reader.read();
+      if (done) {
+        await writer.close();
+        return remaining === 0;
+      }
+      remaining -= value.byteLength;
+      await writer.write(value);
+      // The native writer has consumed this view when the write resolves.
+      if (buffer) buffer = value.byteLength === buffer.byteLength ? value : new Uint8Array(value.buffer);
+    }
+  } catch (error) {
+    await Promise.allSettled([reader.cancel(error), writer.abort(error)]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+    reader.releaseLock();
+    writer.releaseLock();
+  }
+  return false;
+}
+
 function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
   if (!response.body || typeof FixedLengthStream !== "function") return response;
   const length = Number(response.headers.get("Content-Length"));
@@ -733,22 +779,7 @@ function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
   try {
     const { readable, writable } = new FixedLengthStream(length);
     const tracked = new Response(readable, response);
-    const reader = response.body.getReader();
-    let transferred = 0;
-    let complete = false;
-    const body = new ReadableStream({
-      async pull(controller) {
-        const { value, done } = await reader.read();
-        if (done) {
-          complete = transferred === length;
-          controller.close();
-          return;
-        }
-        transferred += value.byteLength;
-        controller.enqueue(value);
-      },
-      cancel: (reason) => reader.cancel(reason),
-    }, { highWaterMark: 0 });
+    const transfer = writeCountedDownload(response.body, writable, length, signal);
     let completion;
     signal.addEventListener("abort", () => {
       if (!completion) return;
@@ -760,8 +791,7 @@ function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
         }
       }).catch(() => {}));
     }, { once: true });
-    // Workerd can report a short fixed-length body to the consumer after the pipe resolves.
-    body.pipeTo(writable, { signal }).then(() => {
+    transfer.then((complete) => {
       if (!complete || signal.aborted) return;
       completion = clickWrite.then((recorded) => {
         if (!recorded || signal.aborted) return;
