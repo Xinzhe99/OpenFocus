@@ -1915,7 +1915,7 @@ class _RetouchCanvas(QWidget):
 
 
 class RetouchDialog(QDialog):
-    """The retouch workspace described by docs/RETOUCH_SPEC.md."""
+    """Interactive retouch workspace for brush-based focus plane painting."""
 
     def __init__(self, window_main, *, record, apply_callback, parent=None,
                  input_paths=(), document=None, project_path=None, initial_displays=None):

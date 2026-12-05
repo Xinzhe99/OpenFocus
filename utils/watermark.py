@@ -5,7 +5,7 @@ accidental reuse less convenient and identifies the creator.  It is never
 written into source pixels; exports burn a copy at the image's own size and
 bit depth.
 
-Design rules (see docs/WATERMARK_SPEC.md):
+Design rules:
 
 * Layout is anchored at the centre of the *full output rectangle* and uses
   the short side for the font size, so an equal-ratio resize keeps the same

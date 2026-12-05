@@ -72,6 +72,7 @@ _PROCESS_TERMINATE_NAMES = frozenset({
     "_popen",
 })
 _PROCESS_CTORS = frozenset({"Popen", "Process", "QProcess"})
+_THREAD_CTORS = frozenset({"QThread", "Thread"})
 _LOGGER_NAMES = frozenset({"logger", "_logger", "log", "_log", "logging"})
 _LOGGER_FACTORY_NAMES = frozenset({"get_logger", "getLogger"})
 _CONTEXT_HELP_DIRS = frozenset({"ui", "dialogs", "widgets", "controllers"})
@@ -396,23 +397,40 @@ def _check_control_protocol(
             server_tree = None
     if server_tree is not None:
         handlers: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-        for node in ast.walk(server_tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("_cmd_"):
-                handlers[node.name] = node
-                for sub in ast.walk(node):
-                    if (
-                        isinstance(sub, ast.Call)
-                        and isinstance(sub.func, ast.Attribute)
-                        and sub.func.attr in ("exec", "exec_")
-                    ):
-                        violations.append(Violation(
-                            "OF-CTRL-001",
-                            "core/control/server.py",
-                            sub.lineno,
-                            f"control command handler '{node.name}' calls blocking '.{sub.func.attr}()'.",
-                            "Control commands execute on the GUI thread; calling modal '.exec()' blocks the control socket and deadlocks callers.",
-                            "Schedule modal dialogs asynchronously (e.g. QTimer.singleShot / non-blocking show()) and return immediately.",
-                        ))
+        class_defs: dict[str, ast.ClassDef] = {
+            stmt.name: stmt for stmt in server_tree.body if isinstance(stmt, ast.ClassDef)
+        }
+
+        def _collect_server_handlers(cls_name: str, seen: set[str]) -> None:
+            if cls_name in seen or cls_name not in class_defs:
+                return
+            seen.add(cls_name)
+            cls_node = class_defs[cls_name]
+            for stmt in cls_node.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("_cmd_"):
+                    handlers.setdefault(stmt.name, stmt)
+            for base in cls_node.bases:
+                base_name = _call_target_name(base)
+                if base_name:
+                    _collect_server_handlers(base_name, seen)
+
+        _collect_server_handlers("ControlServer", set())
+
+        for handler_name, node in handlers.items():
+            for sub in ast.walk(node):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr in ("exec", "exec_")
+                ):
+                    violations.append(Violation(
+                        "OF-CTRL-001",
+                        "core/control/server.py",
+                        sub.lineno,
+                        f"control command handler '{handler_name}' calls blocking '.{sub.func.attr}()'.",
+                        "Control commands execute on the GUI thread; calling modal '.exec()' blocks the control socket and deadlocks callers.",
+                        "Schedule modal dialogs asynchronously (e.g. QTimer.singleShot / non-blocking show()) and return immediately.",
+                    ))
         for cmd in commands:
             expected = "_cmd_" + cmd.replace(".", "_")
             if expected not in handlers:
@@ -479,45 +497,135 @@ def _collect_ctor_bindings(node: ast.AST, ctor_names: frozenset[str], *, descend
     return bound
 
 
+def _collect_thread_ctor_names(tree: ast.AST) -> frozenset[str]:
+    names: set[str] = set(_THREAD_CTORS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in _THREAD_CTORS:
+                    names.add(alias.asname or alias.name)
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name not in names:
+                base_names = {_call_target_name(b) for b in node.bases}
+                if base_names & names:
+                    names.add(node.name)
+                    changed = True
+    return frozenset(names)
+
+
+def _annotation_matches(ann: ast.AST | None, names: frozenset[str]) -> bool:
+    if ann is None:
+        return False
+    if isinstance(ann, ast.Name):
+        return ann.id in names
+    if isinstance(ann, ast.Attribute):
+        return ann.attr in names
+    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+        return ann.value.rsplit(".", 1)[-1] in names
+    if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+        return _annotation_matches(ann.left, names) or _annotation_matches(ann.right, names)
+    if isinstance(ann, ast.Subscript):
+        return _annotation_matches(ann.slice, names)
+    if isinstance(ann, ast.Tuple):
+        return any(_annotation_matches(elt, names) for elt in ann.elts)
+    return False
+
+
+def _collect_annotated_bindings(node: ast.AST, type_names: frozenset[str]) -> set[str]:
+    bound: set[str] = set()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
+        if node.args.vararg is not None:
+            args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            args.append(node.args.kwarg)
+        for arg in args:
+            if _annotation_matches(arg.annotation, type_names):
+                bound.add(arg.arg)
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(child, ast.AnnAssign) and _annotation_matches(child.annotation, type_names):
+            key = _binding_key(child.target)
+            if key:
+                bound.add(key)
+        bound.update(_collect_annotated_bindings(child, type_names))
+    return bound
+
+
 def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
     violations: list[Violation] = []
+    thread_ctors = _collect_thread_ctor_names(tree)
 
-    def walk(node: ast.AST, proc_vars: set[str], in_qprocess: bool) -> None:
+    def walk(
+        node: ast.AST,
+        proc_vars: set[str],
+        thread_vars: set[str],
+        in_qprocess: bool,
+        in_thread: bool,
+    ) -> None:
         if isinstance(node, ast.ClassDef):
             base_names = {_call_target_name(b) for b in node.bases}
             cls_in_qprocess = "QProcess" in base_names
-            cls_vars = set(proc_vars)
-            # Collect self.<attr> = Popen/Process/QProcess bindings across class methods.
+            cls_in_thread = bool(base_names & thread_ctors)
+            cls_proc_vars = set(proc_vars)
+            cls_thread_vars = set(thread_vars)
+            # Collect self.<attr> = Popen/Process/QProcess and QThread bindings across class methods.
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call):
-                    if _call_target_name(sub.value.func) in _PROCESS_CTORS:
+                    ctor = _call_target_name(sub.value.func)
+                    if ctor in _PROCESS_CTORS:
                         for tgt in sub.targets:
                             key = _binding_key(tgt)
                             if key and key.startswith("self."):
-                                cls_vars.add(key)
-                elif isinstance(sub, ast.AnnAssign) and isinstance(sub.value, ast.Call):
-                    if _call_target_name(sub.value.func) in _PROCESS_CTORS:
-                        key = _binding_key(sub.target)
-                        if key and key.startswith("self."):
-                            cls_vars.add(key)
+                                cls_proc_vars.add(key)
+                                cls_thread_vars.discard(key)
+                    elif ctor in thread_ctors:
+                        for tgt in sub.targets:
+                            key = _binding_key(tgt)
+                            if key and key.startswith("self."):
+                                cls_thread_vars.add(key)
+                                cls_proc_vars.discard(key)
+                elif isinstance(sub, ast.AnnAssign):
+                    key = _binding_key(sub.target)
+                    if key and key.startswith("self."):
+                        if isinstance(sub.value, ast.Call) and _call_target_name(sub.value.func) in _PROCESS_CTORS:
+                            cls_proc_vars.add(key)
+                            cls_thread_vars.discard(key)
+                        elif (
+                            (isinstance(sub.value, ast.Call) and _call_target_name(sub.value.func) in thread_ctors)
+                            or _annotation_matches(sub.annotation, thread_ctors)
+                        ):
+                            cls_thread_vars.add(key)
+                            cls_proc_vars.discard(key)
             for child in node.body:
-                walk(child, cls_vars, cls_in_qprocess)
+                walk(child, cls_proc_vars, cls_thread_vars, cls_in_qprocess, cls_in_thread)
             return
 
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            fn_vars = set(proc_vars) | _collect_ctor_bindings(node, _PROCESS_CTORS)
+            local_proc = _collect_ctor_bindings(node, _PROCESS_CTORS)
+            local_thread = _collect_ctor_bindings(node, thread_ctors) | _collect_annotated_bindings(node, thread_ctors)
+            fn_proc_vars = (set(proc_vars) | local_proc) - local_thread
+            fn_thread_vars = (set(thread_vars) | local_thread) - local_proc
             for child in node.body:
-                walk(child, fn_vars, in_qprocess)
+                walk(child, fn_proc_vars, fn_thread_vars, in_qprocess, in_thread)
             return
 
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "terminate":
             recv = node.func.value
             key = _binding_key(recv) or ""
             leaf = recv.id if isinstance(recv, ast.Name) else (recv.attr if isinstance(recv, ast.Attribute) else "")
+            is_known_thread = (bool(key) and key in thread_vars) or (leaf == "self" and in_thread)
             allowed = (
-                (leaf == "self" and in_qprocess)
-                or (leaf in _PROCESS_TERMINATE_NAMES)
-                or (bool(key) and key in proc_vars)
+                not is_known_thread
+                and (
+                    (leaf == "self" and in_qprocess)
+                    or (leaf in _PROCESS_TERMINATE_NAMES)
+                    or (bool(key) and key in proc_vars)
+                )
             )
             if not allowed:
                 violations.append(Violation(
@@ -530,14 +638,35 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 ))
 
         for child_node in ast.iter_child_nodes(node):
-            walk(child_node, proc_vars, in_qprocess)
+            walk(child_node, proc_vars, thread_vars, in_qprocess, in_thread)
 
-    top_vars = _collect_ctor_bindings(tree, _PROCESS_CTORS)
-    walk(tree, top_vars, False)
+    top_proc_vars = _collect_ctor_bindings(tree, _PROCESS_CTORS)
+    top_thread_vars = _collect_ctor_bindings(tree, thread_ctors) | _collect_annotated_bindings(tree, thread_ctors)
+    walk(tree, top_proc_vars - top_thread_vars, top_thread_vars, False, False)
     return violations
 
 
-def _is_logger_receiver(node: ast.AST, logger_vars: set[str]) -> bool:
+def _collect_logging_import_bindings(node: ast.AST) -> tuple[set[str], set[str]]:
+    mod_aliases: set[str] = set()
+    factory_aliases: set[str] = set()
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(child, ast.Import):
+            for alias in child.names:
+                if alias.name == "logging":
+                    mod_aliases.add(alias.asname or alias.name)
+        elif isinstance(child, ast.ImportFrom) and child.module in ("logging", "utils.logger", "logger"):
+            for alias in child.names:
+                if alias.name in _LOGGER_FACTORY_NAMES:
+                    factory_aliases.add(alias.asname or alias.name)
+        sub_mods, sub_factories = _collect_logging_import_bindings(child)
+        mod_aliases.update(sub_mods)
+        factory_aliases.update(sub_factories)
+    return mod_aliases, factory_aliases
+
+
+def _is_logger_receiver(node: ast.AST, logger_vars: set[str], factory_names: frozenset[str]) -> bool:
     if isinstance(node, ast.Name):
         return node.id in _LOGGER_NAMES or node.id in logger_vars
     if isinstance(node, ast.Attribute):
@@ -546,40 +675,49 @@ def _is_logger_receiver(node: ast.AST, logger_vars: set[str]) -> bool:
             return True
         return node.attr in _LOGGER_NAMES
     if isinstance(node, ast.Call):
-        return _call_target_name(node.func) in _LOGGER_FACTORY_NAMES
+        return _call_target_name(node.func) in factory_names
     return False
 
 
 def _check_logger_exception_scope(rel: str, tree: ast.AST) -> list[Violation]:
     violations: list[Violation] = []
 
-    def walk(node: ast.AST, logger_vars: set[str], in_except: bool) -> None:
+    def walk(
+        node: ast.AST,
+        logger_vars: set[str],
+        factory_names: frozenset[str],
+        in_except: bool,
+    ) -> None:
         if isinstance(node, ast.ExceptHandler):
             for child in node.body:
-                walk(child, logger_vars, True)
+                walk(child, logger_vars, factory_names, True)
             return
 
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            fn_vars = set(logger_vars) | _collect_ctor_bindings(node, _LOGGER_FACTORY_NAMES)
+            mod_aliases, extra_factories = _collect_logging_import_bindings(node)
+            fn_factories = factory_names | extra_factories
+            fn_vars = set(logger_vars) | mod_aliases | _collect_ctor_bindings(node, fn_factories)
             for child in node.body:
-                walk(child, fn_vars, False)
+                walk(child, fn_vars, fn_factories, False)
             return
 
         if isinstance(node, ast.ClassDef):
-            cls_vars = set(logger_vars) | _collect_ctor_bindings(node, _LOGGER_FACTORY_NAMES)
+            mod_aliases, extra_factories = _collect_logging_import_bindings(node)
+            cls_factories = factory_names | extra_factories
+            cls_vars = set(logger_vars) | mod_aliases | _collect_ctor_bindings(node, cls_factories)
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call):
-                    if _call_target_name(sub.value.func) in _LOGGER_FACTORY_NAMES:
+                    if _call_target_name(sub.value.func) in cls_factories:
                         for tgt in sub.targets:
                             key = _binding_key(tgt)
                             if key and key.startswith("self."):
                                 cls_vars.add(key)
             for child in node.body:
-                walk(child, cls_vars, False)
+                walk(child, cls_vars, cls_factories, False)
             return
 
         if isinstance(node, ast.Lambda):
-            walk(node.body, logger_vars, False)
+            walk(node.body, logger_vars, factory_names, False)
             return
 
         if (
@@ -587,7 +725,7 @@ def _check_logger_exception_scope(rel: str, tree: ast.AST) -> list[Violation]:
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "exception"
             and not in_except
-            and _is_logger_receiver(node.func.value, logger_vars)
+            and _is_logger_receiver(node.func.value, logger_vars, factory_names)
         ):
             violations.append(Violation(
                 "OF-LOG-001",
@@ -599,10 +737,12 @@ def _check_logger_exception_scope(rel: str, tree: ast.AST) -> list[Violation]:
             ))
 
         for child_node in ast.iter_child_nodes(node):
-            walk(child_node, logger_vars, in_except)
+            walk(child_node, logger_vars, factory_names, in_except)
 
-    top_vars = _collect_ctor_bindings(tree, _LOGGER_FACTORY_NAMES)
-    walk(tree, top_vars, False)
+    top_mod_aliases, top_extra_factories = _collect_logging_import_bindings(tree)
+    top_factories = _LOGGER_FACTORY_NAMES | top_extra_factories
+    top_vars = top_mod_aliases | _collect_ctor_bindings(tree, top_factories)
+    walk(tree, top_vars, top_factories, False)
     return violations
 
 

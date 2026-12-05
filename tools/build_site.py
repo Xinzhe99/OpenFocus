@@ -10,7 +10,7 @@ canonical URLs, sitemap, Open Graph tags and installer commands.
 
 The output is plain static files: localized home, contributor, privacy and 404 pages,
 inlined CSS and JavaScript, optimised images, robots.txt, sitemap.xml and
-_headers. See site/README.md for the production deployment configuration.
+_headers. See docs/WEBSITE_OPERATIONS.md for the production deployment configuration.
 """
 
 from __future__ import annotations

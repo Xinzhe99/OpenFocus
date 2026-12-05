@@ -579,6 +579,57 @@ def _find_ast_symbol(body: list[ast.stmt], name: str) -> ast.AST | None:
     return None
 
 
+_NON_CALLABLE_BUILTIN_CTORS = frozenset({
+    "bool",
+    "bytes",
+    "bytearray",
+    "complex",
+    "dict",
+    "float",
+    "frozenset",
+    "int",
+    "list",
+    "set",
+    "str",
+    "tuple",
+})
+
+
+def _is_ast_callable_expr(expr: ast.AST | None, scope: list[ast.stmt], seen: set[str]) -> bool:
+    if expr is None:
+        return False
+    if isinstance(expr, ast.Lambda):
+        return True
+    if isinstance(expr, ast.Name):
+        if expr.id in seen:
+            return False
+        target = _find_ast_symbol(scope, expr.id)
+        if target is None:
+            return False
+        return _is_ast_symbol_callable(target, scope, seen | {expr.id})
+    if isinstance(expr, ast.Attribute):
+        return True
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Name) and expr.func.id in _NON_CALLABLE_BUILTIN_CTORS:
+            return False
+        return True
+    return False
+
+
+def _is_ast_symbol_callable(node: ast.AST, scope: list[ast.stmt], seen: set[str]) -> bool:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return True
+    if isinstance(node, ast.ImportFrom):
+        return True
+    if isinstance(node, ast.Import):
+        return False
+    if isinstance(node, ast.Assign):
+        return _is_ast_callable_expr(node.value, scope, seen)
+    if isinstance(node, ast.AnnAssign):
+        return _is_ast_callable_expr(node.value, scope, seen)
+    return False
+
+
 def _resolve_entrypoint_ast(root: Path, entrypoint: str) -> str | None:
     if not isinstance(entrypoint, str) or entrypoint.count(":") != 1:
         return f"invalid entrypoint syntax '{entrypoint}'"
@@ -609,6 +660,8 @@ def _resolve_entrypoint_ast(root: Path, entrypoint: str) -> str | None:
                 scope = found.body
             else:
                 return f"intermediate symbol '{symbol}' in '{attrs}' is not a class in '{mod_file.relative_to(root).as_posix()}'"
+        elif not _is_ast_symbol_callable(found, scope, {symbol}):
+            return f"symbol '{attrs}' is not callable in '{mod_file.relative_to(root).as_posix()}'"
     return None
 
 
@@ -710,3 +763,84 @@ def test_of_algo_001_catches_missing_module_and_symbol(tmp_path):
     assert any("bad.tile_runner" in e and "no_such_method" in e for e in errors)
     assert any("bad.depth_planner" in e and "invalid entrypoint syntax" in e for e in errors)
     assert any("bad_reg.runner" in e and "missing_reg" in e for e in errors)
+
+
+def test_of_ctrl_001_rejects_module_level_handler_with_empty_control_server(tmp_path):
+    _write(tmp_path, "core/control/protocol.py", 'COMMANDS = ("ping",)\n')
+    _write(
+        tmp_path,
+        "core/control/server.py",
+        "class ControlServer:\n"
+        "    pass\n\n"
+        "def _cmd_ping(self, args):\n"
+        "    return {'pong': True}\n",
+    )
+    _write(tmp_path, "docs/AGENT_CONTROL_SPEC.md", "# Commands\n- `ping`\n")
+
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    ctrl_violations = [v for v in violations if v.rule_id == "OF-CTRL-001"]
+    assert any("_cmd_ping" in v.summary for v in ctrl_violations)
+
+
+def test_of_conc_002_rejects_qthread_named_process(tmp_path):
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QThread\n\n"
+        "def stop():\n"
+        "    process = QThread()\n"
+        "    process.terminate()\n",
+    )
+
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+
+def test_of_log_001_rejects_aliased_logging_module_outside_except(tmp_path):
+    _write(
+        tmp_path,
+        "core/demo.py",
+        "import logging as application_logging\n\n"
+        "def report():\n"
+        "    application_logging.exception('outside except')\n",
+    )
+
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-LOG-001" and "application_logging.exception" in v.summary for v in violations)
+
+
+def test_of_algo_001_rejects_non_callable_runner_symbols(tmp_path):
+    _write(
+        tmp_path,
+        "example.py",
+        "import os\n"
+        "RUNNER = 42\n"
+        "ALIAS_INT = RUNNER\n"
+        "DICT_VAL = {'a': 1}\n"
+        "def real_runner():\n"
+        "    pass\n"
+        "GOOD_ALIAS = real_runner\n",
+    )
+
+    good = FusionAlgorithm(
+        id="good_alias",
+        label_key="k",
+        display_name="Good",
+        file_tag="G",
+        runner="example:GOOD_ALIAS",
+    )
+    assert _check_algorithm_entrypoints(tmp_path, (good,), ()) == []
+
+    bad = FusionAlgorithm(
+        id="bad_const",
+        label_key="k",
+        display_name="Bad",
+        file_tag="B",
+        runner="example:RUNNER",
+        environment="example:ALIAS_INT",
+        resource_estimator="example:DICT_VAL",
+        roi="example:os",
+    )
+    errors = _check_algorithm_entrypoints(tmp_path, (bad,), ())
+    assert len(errors) == 4
+    assert all("not callable" in e for e in errors)
