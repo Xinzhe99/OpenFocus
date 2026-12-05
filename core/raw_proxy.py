@@ -1277,7 +1277,7 @@ def _probe_linear_proxy_details(path: str):
                 needs_byteswap=needs_byteswap,
             )
             return direct_info, bool(raw_page.is_memmappable), page_dtype, staging_bytes
-    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+    except (tifffile.TiffFileError, OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         logger.debug("LinearRaw header probe fell back for %s: %s", path, exc, exc_info=True)
         return None
 

@@ -323,6 +323,20 @@ def test_raw_proxy_unwrapping_rejects_mutated_sources_and_detects_tampering(tmp_
         raw_proxy.decode_raw_luma_proxy(raw_src, 80)
 
 
+def test_corrupt_dng_falls_back_during_alignment_admission(tmp_path: Path) -> None:
+    paths, frames = _write_bayer_dng_stack(tmp_path, count=2)
+    corrupt = paths[1]
+    corrupt.write_bytes(b"not a TIFF file")
+
+    assert raw_proxy._probe_linear_proxy_details(str(corrupt)) is None
+    assert raw_proxy.estimate_raw_proxy_decode_bytes(frames[1], 256) > 0
+    assert raw_proxy.estimate_raw_full_decode_bytes(frames[1]) > 0
+
+    with pytest.raises(OSError, match="Source changed") as error:
+        estimate_alignment_plan(frames)
+    assert str(corrupt) in str(error.value)
+
+
 def test_openfocus_alignment_proxy_parity_and_single_demosaic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     shifts = [(0.0, 0.0, 0.0), (2.4, -1.7, 0.15), (4.8, -3.4, 0.30)]
     _, frames = _write_bayer_dng_stack(tmp_path, count=3, height=1280, width=1920, shifts=shifts)

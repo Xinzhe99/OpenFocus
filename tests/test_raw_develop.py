@@ -1,6 +1,7 @@
 """Tests for OpenFocus RAW Develop Parameters, External DNG Fallback, and Dialog UI."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -446,6 +447,25 @@ def test_develop_linear_backward_compatible_and_exposure_aware(monkeypatch):
 
     brighter = develop_linear(linear, meta, develop_settings=RawDevelopSettings(exposure_ev=1.0))
     assert float(brighter.mean()) > float(baseline.mean())
+
+
+@pytest.mark.parametrize("num_colors, expected_black", [(3, 90), (1, 100)])
+def test_rawpy_preview_uses_sensor_black_level(monkeypatch, num_colors, expected_black):
+    rgb = np.full((16, 24, 3), 2000, dtype=np.uint16)
+    raw = SimpleNamespace(
+        num_colors=num_colors,
+        rgb_xyz_matrix=np.eye(3),
+        black_level_per_channel=[100, 100, 100, 90],
+        white_level=4095,
+        unpack=lambda: None,
+        postprocess=lambda **_kwargs: rgb,
+    )
+    monkeypatch.setattr(rd, "open_raw_with_dng_fallback", lambda path, _cfg: nullcontext((raw, path)))
+
+    entry = rd._try_extract_rawpy_linear_preview_entry("sensor.orf", RawDevelopSettings(), 64)
+
+    assert entry is not None
+    np.testing.assert_allclose(entry.linear_rgb, rgb / (raw.white_level - expected_black), rtol=1e-6)
 
 
 # ---------------------------------------------------------------------------
