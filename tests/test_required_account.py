@@ -183,6 +183,72 @@ def test_running_trial_pauses_at_expiry_and_sign_in_restores_access(qapp, tmp_pa
         _destroy_main_window(qapp, window)
 
 
+def test_watch_folder_checks_trial_at_worker_completion(qapp, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from PIL import Image
+
+    from core import watch_folder
+    from dialogs.watch_folder import WatchFolderDialog
+
+    wall_ms = 1_800_000_000_000
+    first_started, release_first, second_started = Event(), Event(), Event()
+    monkeypatch.setattr(desktop_trial, '_wall_ms', lambda: wall_ms)
+
+    def render(candidate, config, cancelled):
+        if candidate.name == 'first':
+            first_started.set()
+            assert release_first.wait(5) and not cancelled()
+        else:
+            second_started.set()
+        output = Path(config.output_dir) / f'{candidate.name}.png'
+        output.write_bytes(b'rendered')
+        return str(output)
+
+    monkeypatch.setattr(watch_folder, '_default_render_stack', render)
+    incoming, output = tmp_path / 'incoming', tmp_path / 'output'
+    incoming.mkdir()
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    dialog = WatchFolderDialog(window)
+    engine = dialog.engine
+    try:
+        assert DesktopTrial().start()
+        wall_ms += 72 * 60 * 60 * 1000 - 10_000
+        assert window._require_account()
+        engine.start(watch_folder.WatchFolderConfig(
+            str(incoming), str(output), settle_seconds=0, poll_interval_ms=60_000,
+            play_sound=False, ledger_path=str(tmp_path / 'watch-ledger.json')))
+        for name in ('first', 'second'):
+            stack = incoming / name
+            stack.mkdir()
+            for index in range(2):
+                Image.new('RGB', (8, 8)).save(stack / f'{index}.png')
+        assert len(engine.scan_once()) == 2
+        assert first_started.wait(3)
+
+        def check_prompt_and_sign_in(account_dialog):
+            assert account_dialog.subtitle.text() == trans.t('account_trial_expired')
+            assert (output / 'first.png').read_bytes() == b'rendered'
+            assert not second_started.is_set() and engine.is_paused
+            store = TokenStore(path=tmp_path / 'account-session')
+            store.save(_SESSION)
+            window._account_client = AccountClient(store=store)
+            account_dialog.accept()
+
+        # Deliver the worker's completion before any expiry timer can run.
+        window._desktop_access._timer.stop()
+        wall_ms += 10_000
+        errors = _drive_modal(check_prompt_and_sign_in)
+        release_first.set()
+        _wait(lambda: bool(errors) or engine.processed_count == 2)
+        assert not errors
+        assert second_started.is_set() and (output / 'second.png').is_file()
+    finally:
+        release_first.set()
+        engine.shutdown()
+        _destroy_main_window(qapp, window)
+
+
 def test_persisted_session_allows_offline_startup_even_after_expiry(qapp, tmp_path, monkeypatch):
     store = TokenStore(path=tmp_path / 'account-session')
     store.save(_SESSION)
