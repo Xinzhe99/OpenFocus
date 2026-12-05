@@ -37,8 +37,8 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 6. Community Gallery, Account, Feedback & Self-Update
 
-- **Source Modules**: `controllers/gallery_controller.py`, `controllers/update_manager.py`, `dialogs/gallery_hub.py`, `dialogs/account.py`, `dialogs/account_center.py`, `dialogs/feedback.py`, `core/gallery_cache.py`, `core/gallery_state.py`, `utils/gallery_client.py`, `utils/account_client.py`, `utils/updater.py`, `utils/self_update.py`
-- **Primary Tests**: `tests/test_gallery_hub_dialog.py`, `tests/test_gallery_cache.py`, `tests/test_account_center_dialog.py`, `tests/test_updater.py`
+- **Source Modules**: `controllers/gallery_controller.py`, `controllers/update_manager.py`, `dialogs/gallery_hub.py`, `dialogs/account.py`, `dialogs/account_center.py`, `dialogs/feedback.py`, `core/gallery_cache.py`, `core/gallery_state.py`, `ui/desktop_access.py`, `ui/desktop_trial.py`, `utils/gallery_client.py`, `utils/account_client.py`, `utils/updater.py`, `utils/self_update.py`
+- **Primary Tests**: `tests/test_gallery_hub_dialog.py`, `tests/test_gallery_cache.py`, `tests/test_account_center_dialog.py`, `tests/test_required_account.py`, `tests/test_desktop_trial.py`, `tests/test_updater.py`
 
 ## 7. Desktop UI Shell, Design Tokens, Themes, i18n & Context Help
 

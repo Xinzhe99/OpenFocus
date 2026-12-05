@@ -137,15 +137,16 @@ After installation, launch OpenFocus by:
 4. **Python Source**: Run `pip install -r requirements.txt`, then
    `python main.py` in your activated environment
 
-On the welcome screen, choose **Load Demo Stack** to try the bundled photos, or
-**Open workspace** to start with your own. Expand **Settings** to change the
-theme or opt in to beta updates. A fresh profile uses the light theme.
+On the first launch, select **Start 3-day trial** to use the desktop workspace
+offline for 72 hours. The trial continues while OpenFocus is closed. When it
+ends, create an account or sign in to continue. If OpenFocus is still open,
+signing in returns you to the same workspace.
 
-Sign in online once on each device using email, GitHub or Google. A saved local
-session permits offline use until you sign out or remove it. A device that has
-never signed in cannot enter while offline. To sign in, accept the service terms
-and privacy policy; the links are available to review. The **Help** menu shows **Sign in to OpenFocus** or your signed-in
-account. Open it to sign out or securely open your account center in the browser.
+You can sign in online using email, GitHub or Google. Review and accept the
+service terms and privacy policy to sign in. A saved local session permits
+offline use until you sign out or remove it. The **Help** menu shows **Sign in
+to OpenFocus** or your signed-in account. Open it to sign out or securely open
+your account center in the browser.
 After sign-in, automatic error reports are enabled by default unless you
 previously disabled them. Change this under
 **Settings → Advanced Settings → General → Privacy**.
@@ -155,6 +156,10 @@ browser, including while offline. After sign-out or session removal, sign in
 online again. To use an existing browser account, choose the browser sign-in
 button on the account screen. Browser and desktop sessions are separate, so
 signing out here does not sign out the browser.
+
+On the welcome screen, choose **Load Demo Stack** to try the bundled photos, or
+**Open workspace** to start with your own. Expand **Settings** to change the
+theme or opt in to beta updates. A fresh profile uses the light theme.
 
 Current Windows builds reuse one account device slot for the same Windows
 installation. The account service can consolidate older registrations when

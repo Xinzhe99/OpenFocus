@@ -33,6 +33,7 @@ COMMANDS = (
 ERROR_CODES = (
     "bad_request", "unauthorized", "not_found", "invalid_argument", "busy",
     "confirm_required", "insufficient_storage", "unsupported", "internal", "not_running",
+    "account_required",
 )
 
 
