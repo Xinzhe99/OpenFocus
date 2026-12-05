@@ -20,6 +20,7 @@
 #include "openfocus_c.hpp"
 #include "openfocus_pipeline.hpp"
 #include "background_area.hpp"
+#include "bayer_ahd.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
 
@@ -1526,6 +1527,66 @@ void of_lut_swap_bgr_u16_py(
 
 }  // namespace
 
+bool bayer_ahd_linear_u16_py(
+    nb::ndarray<const uint16_t, nb::ndim<2>, nb::device::cpu> raw,
+    nb::ndarray<const int32_t, nb::shape<2, 2>, nb::c_contig, nb::device::cpu> color,
+    nb::ndarray<const uint16_t, nb::shape<2, 2>, nb::c_contig, nb::device::cpu> black,
+    nb::ndarray<const float, nb::shape<3, 3>, nb::c_contig, nb::device::cpu> rgb_cam,
+    nb::ndarray<const float, nb::shape<65536>, nb::c_contig, nb::device::cpu> cube_root,
+    int flip,
+    nb::ndarray<uint16_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> out,
+    int num_threads
+) {
+    const int64_t height = static_cast<int64_t>(raw.shape(0));
+    const int64_t width = static_cast<int64_t>(raw.shape(1));
+    if (height < openfocus::kBayerAhdMinSize || width < openfocus::kBayerAhdMinSize
+        || height > INT32_MAX / 4 || width > INT32_MAX / 4 || raw.stride(1) != 1
+        || raw.stride(0) < width) {
+        throw std::invalid_argument("Bayer AHD needs a row-major mosaic of at least 16x16");
+    }
+    const bool transposed = (flip & 4) != 0;
+    if (flip < 0 || flip > 7 || out.shape(2) != 3
+        || static_cast<int64_t>(out.shape(0)) != (transposed ? width : height)
+        || static_cast<int64_t>(out.shape(1)) != (transposed ? height : width)) {
+        throw std::invalid_argument("Bayer AHD output must be (H, W, 3), or (W, H, 3) when transposed");
+    }
+    openfocus::BayerAhdLayout layout{};
+    int greens = 0;
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            const int c = color.data()[i * 2 + j];
+            if (c < 0 || c > 2) {
+                throw std::invalid_argument("Bayer AHD colours must be 0, 1 or 2");
+            }
+            greens += c == 1;
+            layout.color[i][j] = c;
+            layout.black[i][j] = black.data()[i * 2 + j];
+        }
+    }
+    const auto& lc = layout.color;
+    const bool greens_on_main = lc[0][0] == 1 && lc[1][1] == 1 && lc[0][1] + lc[1][0] == 2
+                                && lc[0][1] != 1;
+    const bool greens_on_anti = lc[0][1] == 1 && lc[1][0] == 1 && lc[0][0] + lc[1][1] == 2
+                                && lc[0][0] != 1;
+    if (greens != 2 || !(greens_on_main || greens_on_anti)) {
+        throw std::invalid_argument("Bayer AHD needs a 2x2 pattern with one red, one blue and two greens");
+    }
+    float cam[3][3];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            cam[i][j] = rgb_cam.data()[i * 3 + j];
+        }
+    }
+    const uint16_t* src = raw.data();
+    const float* table = cube_root.data();
+    const int64_t stride = static_cast<int64_t>(raw.stride(0));
+    uint16_t* dst = out.data();
+    nb::gil_scoped_release release;
+    return openfocus::bayer_ahd_linear_u16(src, stride, static_cast<int>(height), static_cast<int>(width),
+                                    layout, cam, table, flip, dst, num_threads);
+}
+
+
 void of_u16_to_display_u8_py(
     ConstAnyCpuArray src, AnyCpuArray dst, bool bgr_rev, int num_threads
 ) {
@@ -1842,6 +1903,9 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_align_warp_translation_region_int_rows", &of_align_warp_translation_region_int_rows_py);
     m.def("pack_png_scanlines", &pack_png_scanlines_py,
           nb::arg("src"), nb::arg("dst"), nb::arg("num_threads") = 8);
+    m.def("bayer_ahd_linear_u16", &bayer_ahd_linear_u16_py,
+          nb::arg("raw"), nb::arg("color"), nb::arg("black"), nb::arg("rgb_cam"),
+          nb::arg("cube_root"), nb::arg("flip"), nb::arg("out").noconvert(), nb::arg("num_threads") = 1);
     m.def("of_develop_linear_u16", &of_develop_linear_u16_py,
           nb::arg("src"), nb::arg("dst"), nb::arg("scale"), nb::arg("matrix"),
           nb::arg("y_start") = 0, nb::arg("y_stop") = -1,

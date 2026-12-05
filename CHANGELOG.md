@@ -23,6 +23,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
+- Linear RAW decoding demosaics Bayer frames with a native AHD kernel that
+  produces exactly the samples LibRaw's AHD develop produces, in about a third
+  of the time on one thread (0.28 s instead of 0.91 s for a 20-megapixel
+  frame) and without LibRaw's four-channel working image. The first frame of
+  each camera and sensor size is developed both ways and compared; any
+  difference keeps that camera on LibRaw. DNG files, frames with zero samples,
+  other demosaic choices, untested LibRaw versions, machines other than x86-64
+  and `OPENFOCUS_NATIVE_AHD=0` also use LibRaw.
 
 ### Fixed
 - Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected

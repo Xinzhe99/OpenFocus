@@ -838,7 +838,8 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 require_memory(width * height * 4 + half_output)
             else:
                 full_output = max(1, int(output_width)) * max(1, int(output_height)) * 6
-                require_memory(raw_decode_bytes(width, height, full_output, os.path.getsize(path)))
+                decode_bytes = raw_decode_bytes(width, height, full_output, os.path.getsize(path))
+                require_memory(decode_bytes)
             if raw.num_colors not in (1, 3):
                 raise ValueError("Only monochrome or three-color RAW files are supported")
             if dng_metadata is not None:
@@ -869,7 +870,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 half_size=half_size,
                 rawpy_module=rawpy,
             )
-            rgb = raw.postprocess(**post_kwargs)
+            from core.raw_native_demosaic import develop_linear_ahd
+            rgb = develop_linear_ahd(
+                raw, opened_path, post_kwargs, lambda: raw.postprocess(**post_kwargs),
+                camera=(metadata.camera_make, metadata.camera_model), is_dng=dng_metadata is not None,
+                rawpy_module=rawpy,
+                admit_check=lambda extra: require_memory((0 if half_size else decode_bytes) + extra),
+            )
     except (rawpy.LibRawFileUnsupportedError, rawpy.LibRawDataError) as exc:
         if is_dng:
             raise ValueError(
