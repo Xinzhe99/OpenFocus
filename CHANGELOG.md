@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- First-time desktop users can start a three-day trial and work offline. When
+  the trial ends, create an account or sign in to continue in the workspace.
 - **File → Open Image Frames** offers one filter per file type (JPEG, TIFF,
   PNG and others, all raw formats, and each raw format such as ORF or CR2)
   and remembers the last one chosen, so a folder of camera JPEGs and their raw

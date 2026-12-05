@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from locales import trans
+from ui.desktop_trial import DesktopTrial, TrialStatus
 from utils.account_client import (BASE_URL, AccountClient, AccountError, _sign_in_stage,
                                   log_sign_in_failure)
 from utils.design_tokens import palette
@@ -77,7 +78,7 @@ class _AccountJob(QObject):
 class AccountDialog(QDialog):
     """Sign in, manage the local session, or exit the application."""
 
-    def __init__(self, window_main, parent=None, *, required=False):
+    def __init__(self, window_main, parent=None, *, required=False, trial: DesktopTrial | None = None):
         startup = (sys.platform == 'win32' and required and parent is None
                    and not window_main.isVisible())
         super().__init__(None if startup else parent or window_main)
@@ -85,6 +86,7 @@ class AccountDialog(QDialog):
             self.setWindowIcon(window_main.windowIcon())
         self.window_main = window_main
         self.required = required
+        self.trial = trial
         self.client = getattr(window_main, '_account_client', None)
         self._job = None
         self._operation = None
@@ -159,6 +161,12 @@ class AccountDialog(QDialog):
         self.subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(self.subtitle)
         root.addSpacing(4)
+        self.trial_button = QPushButton(trans.t('account_trial_start'))
+        self.trial_button.setObjectName('primaryButton')
+        self.trial_button.setAutoDefault(False)
+        self.trial_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.trial_button.clicked.connect(self._start_trial)
+        root.addWidget(self.trial_button)
 
         card = QFrame()
         card.setObjectName('accountCard')
@@ -271,6 +279,7 @@ class AccountDialog(QDialog):
                 self._operation = 'load'
                 self._job = shared_load
                 window_main.account_session_loaded.connect(self._finished)
+                self.refresh_trial_prompt()
         else:
             self._refresh_controls()
             if self.required and self.client.is_signed_in():
@@ -331,6 +340,35 @@ class AccountDialog(QDialog):
                    else 'https://openfocus.top/?lang=en#privacy')
             QDesktopServices.openUrl(QUrl(url))
 
+    def refresh_trial_prompt(self):
+        signed_in = self.client is not None and self.client.is_signed_in()
+        pending = getattr(self.client, 'logout_cleanup_pending', False)
+        trial_status = self.trial.status() if self.trial is not None else None
+        offer = self.required and not signed_in and not pending and trial_status is TrialStatus.AVAILABLE
+        self.trial_button.setVisible(offer)
+        self.trial_button.setEnabled(offer and self._operation != 'load')
+        if signed_in:
+            subtitle = 'account_manage_subtitle'
+        elif offer:
+            subtitle = 'account_trial_offer'
+        elif trial_status is TrialStatus.EXPIRED:
+            subtitle = 'account_trial_expired'
+        elif trial_status is TrialStatus.UNAVAILABLE:
+            subtitle = 'account_trial_unavailable'
+        else:
+            subtitle = 'account_subtitle'
+        self.subtitle.setText(trans.t(subtitle))
+
+    def _start_trial(self):
+        if self.trial is not None and self.trial.start():
+            self._cancel.set()
+            self.accept()
+        else:
+            self.refresh_trial_prompt()
+            self.status.setText(trans.t('account_trial_unavailable'))
+            self.status.show()
+            self._layout_timer.start(0)
+
     def _refresh_controls(self, busy=False):
         user = self.client.current_user() if self.client is not None else None
         signed_in = self.client is not None and self.client.is_signed_in()
@@ -345,9 +383,10 @@ class AccountDialog(QDialog):
         self.center_button.setVisible(signed_in)
         self.logout_button.setEnabled(not busy)
         self.center_button.setEnabled(not busy)
-        self.close_button.setText(trans.t('account_continue' if signed_in else 'action_exit'))
+        close_key = 'account_continue' if signed_in else 'action_exit' if self.required else 'btn_close'
+        self.close_button.setText(trans.t(close_key))
         self.heading.setText(trans.t('account_title' if signed_in else 'account_heading'))
-        self.subtitle.setText(trans.t('account_manage_subtitle' if signed_in else 'account_subtitle'))
+        self.refresh_trial_prompt()
         if signed_in:
             email = (user.get('email') or user.get('name') or trans.t('account_title')) if isinstance(user, dict) else trans.t('account_title')
             self.status.setText(trans.t('account_signed_in').format(email=email))

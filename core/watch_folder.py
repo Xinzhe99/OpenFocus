@@ -412,10 +412,12 @@ class FolderMonitorEngine(QObject):
             Callable[[StackCandidate, WatchFolderConfig, Callable[[], bool]], str]
         ] = None,
         clock: Callable[[], float] = time.monotonic,
+        can_start_job: Optional[Callable[[], bool]] = None,
     ) -> None:
         super().__init__(parent)
         self._render_fn = render_fn or _default_render_stack
         self._clock = clock
+        self._can_start_job = can_start_job
         self._config: Optional[WatchFolderConfig] = None
         self._running = False
         self._paused = False
@@ -811,6 +813,8 @@ class FolderMonitorEngine(QObject):
         if not self._queue or self._config is None:
             if self._running and not self._paused:
                 self._set_status("watching")
+            return
+        if self._can_start_job is not None and not self._can_start_job():
             return
         candidate = self._queue.popleft()
         self._set_status("processing")
