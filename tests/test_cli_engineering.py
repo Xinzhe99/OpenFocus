@@ -447,6 +447,45 @@ def test_exposure_match_defaults_on_and_can_be_disabled(tmp_path):
                               "--exposure-match"]).exposure_match is True
 
 
+@pytest.mark.parametrize('alignment', ['none', 'openfocus'])
+def test_cli_exposure_reference_survives_reverse_registration(tmp_path, alignment):
+    stack = tmp_path / 'stack'
+    stack.mkdir()
+    texture = np.random.default_rng(14).integers(26, 58, size=(72, 96), dtype=np.uint8)
+    image = np.repeat(texture[:, :, None], 3, axis=2)
+    for i, gain in enumerate((1, 2, 3), 1):
+        assert cv2.imwrite(str(stack / f'f{i}.png'), image * gain)
+    result_path = tmp_path / 'result.png'
+
+    assert run_cli(['-i', str(stack), '-o', str(result_path), '--cpu', '--threads', '1',
+                    '--align', alignment, '--method', 'openfocus_a', '--sort', 'desc',
+                    '--exposure-reference-frame', '1']) == 0
+    result = cv2.imread(str(result_path))
+    assert result is not None
+    assert abs(float(result.mean()) - float(image.mean())) < 2
+
+
+@pytest.mark.parametrize('batch', [False, True])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_cli_exposure_reference_outside_stack_writes_no_result(tmp_path, capsys, batch, dry_run):
+    stack, _, _ = _make_stacks(tmp_path)
+    destination = tmp_path / ('out' if batch else 'result.png')
+    argv = ['-i', stack, '-d' if batch else '-o', str(destination), '--exposure-reference-frame', '4']
+    if dry_run:
+        argv.append('--dry-run')
+    assert run_cli(argv) == 1
+    assert 'reference frame 4 is outside the 3-frame stack' in capsys.readouterr().err
+    assert not (destination / 'stackA.png' if batch else destination).exists()
+
+
+@pytest.mark.parametrize('options', [('--group-size', '2'), ('--no-exposure-match',)])
+def test_cli_rejects_incompatible_exposure_reference(tmp_path, capsys, options):
+    stack, _, _ = _make_stacks(tmp_path)
+    assert run_cli(['-i', stack, '-o', str(tmp_path / 'result.png'),
+                    '--exposure-reference-frame', '2', *options]) == 2
+    assert '--exposure-reference-frame requires exposure matching and an ungrouped stack' in capsys.readouterr().err
+
+
 def test_generic_parameters_override_legacy_flags():
     from core.cli import build_parser, _resolve_algorithm_arguments
     args = build_parser().parse_args(["-i", "x", "-o", "x.png", "--experimental", "-m", "dct",

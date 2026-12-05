@@ -272,9 +272,10 @@ def test_hold_h_works_inside_sub_dialogs(qapp, tmp_path, monkeypatch):
     try:
         dlg.show()
         qapp.processEvents()
-        before = window.chk_reverse_order.isChecked()
+        option = dlg._options["reverse_order"]
+        before = option.isChecked()
         dlg.activateWindow()
-        window.chk_reverse_order.setFocus()
+        option.setFocus()
         qapp.processEvents()
 
         h_press = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_H, Qt.KeyboardModifier.NoModifier)
@@ -291,8 +292,8 @@ def test_hold_h_works_inside_sub_dialogs(qapp, tmp_path, monkeypatch):
             help_dlg.accept()
 
         QTimer.singleShot(0, capture)
-        local = window.chk_reverse_order.rect().center()
-        gp = window.chk_reverse_order.mapToGlobal(local)
+        local = option.rect().center()
+        gp = option.mapToGlobal(local)
         press = QMouseEvent(
             QMouseEvent.Type.MouseButtonPress,
             local.toPointF(),
@@ -301,9 +302,10 @@ def test_hold_h_works_inside_sub_dialogs(qapp, tmp_path, monkeypatch):
             Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier,
         )
-        QApplication.sendEvent(window.chk_reverse_order, press)
+        QApplication.sendEvent(option, press)
         qapp.processEvents()
         assert shown == [trans.t("ctx_help_opt_reverse_order_title")]
+        assert option.isChecked() == before
         assert window.chk_reverse_order.isChecked() == before
         assert QApplication.overrideCursor() is None
     finally:

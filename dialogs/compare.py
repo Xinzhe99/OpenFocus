@@ -416,8 +416,7 @@ class CompareDialog(QDialog):
         root.addWidget(settings)
         self._registration_drafts = {}
         self._editing_alignment = None
-        self.registration_parameter_panel = AlgorithmParameterPanel(
-            self, hidden_parameters=('failure_policy',))
+        self.registration_parameter_panel = AlgorithmParameterPanel(self)
         self.registration_parameter_panel.valuesChanged.connect(self._registration_parameters_changed)
         root.addWidget(self.registration_parameter_panel)
         self._sync_registration_parameters()
@@ -695,8 +694,10 @@ class CompareDialog(QDialog):
         self._editing_alignment = method
         specs = registration_parameter_specs(method)
         with QSignalBlocker(self.registration_parameter_panel):
-            self.registration_parameter_panel.set_parameters(specs, self._registration_drafts[method])
-        self.registration_parameter_panel.setVisible(method != 'openfocus' and bool(self.registration_parameter_panel.editors))
+            self.registration_parameter_panel.set_parameters(
+                specs, self._registration_drafts[method],
+                visible_parameters=('failure_policy',) if method == 'openfocus' else None)
+        self.registration_parameter_panel.setVisible(bool(self.registration_parameter_panel.editors))
         self._shared['registration_parameters'] = dict(self._registration_drafts[method])
 
     def _registration_parameters_changed(self, values):

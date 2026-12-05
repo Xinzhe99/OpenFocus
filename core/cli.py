@@ -155,6 +155,9 @@ def build_parser() -> argparse.ArgumentParser:
                         action=argparse.BooleanOptionalAction, default=True,
                         help="Match exposure to the first processed frame before fusion and tiling "
                              "(default: on; --no-exposure-match disables it).")
+    parser.add_argument("--exposure-reference-frame", type=int, metavar="N",
+                        help="Use input frame N for exposure matching (1-based, before --sort). "
+                             "Requires exposure matching and an ungrouped stack.")
     parser.add_argument("--exposure-match-rgb", action="store_true",
                         help="Use separate RGB gains when exposure matching is enabled.")
     parser.add_argument("--auto-defect-repair", action="store_true",
@@ -306,6 +309,7 @@ def _validate_execution_args(args):
             ('downscale', 1, True), ('tile_size', 64, True),
             ('kernel', None, True), ('tile_overlap', 0, True),
             ('tile_threshold', 1, True), ('group_size', 0, False),
+            ('exposure_reference_frame', 1, True),
             ('group_overlap', 0, False)):
         value = getattr(args, name)
         if value is None and optional:
@@ -349,6 +353,8 @@ def _validate_execution_args(args):
         raise ValueError('depth_map is unavailable with grouped fusion')
     if args.group_size and getattr(args, 'auto_defect_repair', False):
         raise ValueError('auto_defect_repair is unavailable with grouped fusion')
+    if args.exposure_reference_frame is not None and (args.group_size or not args.exposure_match):
+        raise ValueError('--exposure-reference-frame requires exposure matching and an ungrouped stack')
     if args.tile_overlap is not None and args.tile_size is not None and args.tile_overlap >= args.tile_size:
         raise ValueError('tile_overlap must be smaller than tile_size')
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
@@ -545,6 +551,15 @@ def _validate_sensor_sources(paths, args):
         validate_sensor_source_orientation(paths, cancel_callback=getattr(args, "_should_cancel", None))
 
 
+def _exposure_reference_index(args, frame_count):
+    frame = getattr(args, 'exposure_reference_frame', None)
+    if frame is None:
+        return None
+    if frame > frame_count:
+        raise ValueError(f'Exposure reference frame {frame} is outside the {frame_count}-frame stack')
+    return frame - 1
+
+
 @contextmanager
 def _video_directory(args, directory):
     import tempfile
@@ -621,6 +636,7 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
     total_frames = len(paths) if getattr(args, "native_raw", False) else sum(count_frames(p) for p in paths)
     if total_frames < 2:
         raise RuntimeError("Need at least 2 images in the stack for fusion")
+    _exposure_reference_index(args, total_frames)
     return ", ".join(args.input), paths
 
 
@@ -952,6 +968,7 @@ def _fuse_stack_admitted_body(images, args):
 
     _resolve_algorithm_arguments(args)
     streaming_sources = get_fusion(args.method).streaming_sources
+    reference_index = _exposure_reference_index(args, len(images))
     should_cancel = getattr(args, '_should_cancel', None)
     if getattr(args, 'auto_defect_repair', False):
         from utils.sensor_cleanup import repair_persistent_defects
@@ -996,6 +1013,8 @@ def _fuse_stack_admitted_body(images, args):
                   and getattr(args, 'sort', 'asc') == 'desc')
     if preordered:
         images = list(reversed(images))
+        if reference_index is not None:
+            reference_index = len(images) - 1 - reference_index
     args._alignment_reversed = preordered
     fusion_order = 'asc' if preordered else getattr(args, 'sort', 'asc')
 
@@ -1032,6 +1051,7 @@ def _fuse_stack_admitted_body(images, args):
                          base_frame=getattr(args, "base_frame", "none"),
                          sort_mode=fusion_order,
                          exposure_match=getattr(args, "exposure_match", True),
+                         exposure_reference_index=reference_index,
                          exposure_match_rgb=getattr(args, "exposure_match_rgb", False),
                          ai_batch_size=args.batch_size)
     if args.tile_size:
@@ -1850,6 +1870,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                             _inspect_grouped_cli(paths, folder_args)
                     if frames < 2:
                         raise ValueError(f"need at least 2 frames, found {frames}")
+                    _exposure_reference_index(folder_args, frames)
                     _say(f"[dry-run] frames={frames} method={folder_args.method} "
                          f"align={folder_args.align} output={out_path}")
                     ok_count += 1
@@ -1900,6 +1921,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     if frame_count < 2:
                         raise RuntimeError(
                             f"need at least 2 frames, found {frame_count}")
+                    _exposure_reference_index(folder_args, frame_count)
                     if args.native_raw:
                         images, metadata = _load_native_stack(paths, folder_args)
                         fused = _fuse_stack(images, folder_args)
@@ -2408,6 +2430,9 @@ def _run_cli_parsed(args) -> int:
         if args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair:
             print("error: sensor cleanup is unavailable with --suggest-duplicates", file=sys.stderr)
             return EXIT_USAGE
+        if args.exposure_reference_frame is not None:
+            print("error: --exposure-reference-frame is unavailable with --suggest-duplicates", file=sys.stderr)
+            return EXIT_USAGE
         return _suggest_duplicates(args)
 
     if args.threads < 0:
@@ -2534,6 +2559,7 @@ def _run_cli_parsed(args) -> int:
                 "method", "align", "kernel",
                 "ai_mode", "base_frame", "sort", "frame_order", "exposure_match",
                 "exposure_match_rgb", "auto_defect_repair",
+                "exposure_reference_frame",
                 "sharpen_output", "sharpen_strength", "cpu", "threads",
                 "batch_size", "downscale", "tile_size", "tile_overlap", "align_shift_limit",
                 "resource_preference", "fusion_parameters", "registration_parameters",

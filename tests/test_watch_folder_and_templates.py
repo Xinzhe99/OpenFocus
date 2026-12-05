@@ -612,6 +612,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     host.fusion_parameters_for = lambda method: parameters if method == 'dct' else {}
     host.registration_parameters_for = lambda method: registration_parameters if method == 'ecc' else {}
     host.brightness_option_for = lambda option, method: method == 'dct'
+    host.exposure_reference_index = 1
     host.exposure_match_rgb = True
     host.stack_reverse_order = True
     host.reg_downscale_width = 512
@@ -638,6 +639,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     config = dialog.build_config()
     engine.start(config)
     parameters['kernel_size'] = 17
+    host.exposure_reference_index = 0
     registration_parameters['interpolation'] = 'cubic'
     config.fusion_parameters['kernel_size'] = 17
 
@@ -695,13 +697,87 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
         assert seen['fusion'] == {
             'algorithm': 'dct', 'use_gpu': False, 'resource_preference': 'balanced',
             'fusion_parameters': {'kernel_size': 25}, 'base_frame': 'last', 'sort_mode': 'desc',
-            'exposure_match': True, 'exposure_match_rgb': True, 'tile_enabled': True,
+            'exposure_match': True, 'exposure_reference_index': 1, 'exposure_match_rgb': True,
+            'tile_enabled': True,
             'tile_block_size': 256, 'tile_overlap': 16, 'tile_threshold': 320, 'ai_batch_size': 3,
         }
     finally:
         engine.shutdown()
         dialog.close()
         host.close()
+
+
+def test_watch_dialog_alignment_only_writes_the_full_stack(qapp, tmp_path):
+    from PyQt6.QtTest import QSignalSpy
+
+    from core.watch_folder import FolderMonitorEngine
+    from dialogs.watch_folder import WatchFolderDialog
+
+    stack = tmp_path / 'watch' / 'stack'
+    stack.mkdir(parents=True)
+    output = tmp_path / 'results'
+    previous = output / 'stack_aligned' / 'previous.png'
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b'previous export')
+    image = np.random.default_rng(13).integers(25, 58, size=(72, 96, 3), dtype=np.uint8)
+    for index, gain in enumerate((1, 2, 3), 1):
+        PILImage.fromarray(image * gain).save(stack / f'{index}.png')
+
+    engine = FolderMonitorEngine(clock=lambda: 100.0)
+    dialog = WatchFolderDialog(engine=engine)
+    completed = QSignalSpy(engine.stack_completed)
+    try:
+        dialog.watch_dir_edit.setText(str(stack.parent))
+        dialog.output_dir_edit.setText(str(output))
+        dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('none'))
+        dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('openfocus'))
+        dialog.format_combo.setCurrentText('PNG')
+        assert dialog.start_monitoring()
+        engine.scan_once(now=100.0 + engine.config.settle_seconds + 1)
+        assert len(completed) or completed.wait(5000)
+        name, directory, _, file_count = completed[0]
+
+        assert name == 'stack' and file_count == 3
+        assert previous.read_bytes() == b'previous export'
+        assert sorted(path.name for path in Path(directory).iterdir()) == ['1.png', '2.png', '3.png']
+        for index, gain in enumerate((1, 2, 3), 1):
+            with PILImage.open(Path(directory) / f'{index}.png') as written:
+                assert abs(float(np.asarray(written).mean()) - float((image * gain).mean())) < 2
+        row = dialog.activity_table.rowCount() - 1
+        details = dialog.activity_table.item(row, 3).text()
+        assert Path(directory).name in details
+        assert trans.t('watch_folder_files_written').format(count=3) in details
+    finally:
+        engine.shutdown()
+        dialog.close()
+
+
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_watch_alignment_export_rolls_back_incomplete_stack(tmp_path, monkeypatch, cancelled):
+    from core.watch_folder import StackCandidate, WatchFolderConfig, _default_render_stack
+    from utils import image_utils
+
+    watch = tmp_path / 'watch'
+    watch.mkdir()
+    paths = tuple(str(_write_exif_jpeg(watch / f'{i}.jpg')) for i in range(3))
+    output = tmp_path / 'results'
+    config = WatchFolderConfig(str(watch), str(output), fusion_method='none')
+    candidate = StackCandidate('test', 'test', str(watch), paths, 'signature')
+    write_image = image_utils.imwrite_auto
+    writes = 0
+
+    def interrupted_save(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 2 and not cancelled:
+            return False
+        return write_image(*args, **kwargs)
+
+    monkeypatch.setattr(image_utils, 'imwrite_auto', interrupted_save)
+    with pytest.raises(InterruptedError if cancelled else OSError):
+        _default_render_stack(candidate, config, lambda: cancelled and writes == 2)
+    assert writes == 2
+    assert not list(output.iterdir())
 
 
 def test_watch_folder_dialog_themes_and_menu_wiring(qapp, tmp_path):

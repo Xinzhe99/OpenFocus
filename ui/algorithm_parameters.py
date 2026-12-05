@@ -132,13 +132,12 @@ class AlgorithmParameterPanel(QWidget):
 
     valuesChanged = pyqtSignal(dict)
 
-    def __init__(self, parent=None, *, hidden_parameters=(), show_inline_help: bool = False):
+    def __init__(self, parent=None, *, show_inline_help: bool = False):
         super().__init__(parent)
         self.editors = {}
         self._labels = {}
         self._help_buttons = {}
         self._specs = ()
-        self._hidden_parameters = frozenset(hidden_parameters)
         self._hidden_values = {}
         self._show_inline_help = bool(show_inline_help)
         self._form = QGridLayout(self)
@@ -147,7 +146,7 @@ class AlgorithmParameterPanel(QWidget):
         self._form.setVerticalSpacing(5)
         self._form.setColumnStretch(4, 1)
 
-    def set_parameters(self, specs, values=None):
+    def set_parameters(self, specs, values=None, *, visible_parameters=None):
         """Replace the form silently; filling a form is not a user edit."""
         specs = tuple(specs)
         supplied = dict(values or {})
@@ -156,9 +155,10 @@ class AlgorithmParameterPanel(QWidget):
             raise ValueError(f"Unknown parameters: {', '.join(sorted(unknown))}")
         resolved = {spec.key: validate_parameter(spec, supplied.get(spec.key, spec.default))
                     for spec in specs}
-        # OpenFocus A's smoothing is a no-op. Keep its serialized value for
-        # existing projects and recipes, as with explicitly hidden controls.
-        hidden = {spec.key for spec in specs if spec.key in self._hidden_parameters
+        # Preserve the values of fields edited elsewhere and OpenFocus A's
+        # inactive smoothing field for existing projects and recipes.
+        hidden = {spec.key for spec in specs
+                  if (visible_parameters is not None and spec.key not in visible_parameters)
                   or spec.hint_key == 'label_of_smoothing_a_hint'}
         self._hidden_values = {key: resolved[key] for key in hidden}
         specs = tuple(spec for spec in specs if spec.key not in hidden)

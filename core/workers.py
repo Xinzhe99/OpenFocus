@@ -1929,6 +1929,7 @@ class BatchWorker(QThread):
             registration_parameters if registration_parameters is not None
             else self.processing_settings.get('registration_parameters'))
         self.exposure_match = bool(self.runtime_settings.get('exposure_match', exposure_match))
+        self.exposure_reference_index = self.runtime_settings.get('exposure_reference_index')
         self.exposure_match_rgb = bool(self.runtime_settings.get('exposure_match_rgb', False))
         self.sharpen_strength = validate_sharpen_strength(
             self.runtime_settings.get('sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
@@ -2505,7 +2506,9 @@ class BatchWorker(QThread):
                         resource_preference=self.resource_preference,
                         base_frame=runtime.get('base_frame', 'none'),
                         sort_mode=runtime.get('sort_mode', 'asc'),
-                        exposure_match=self.exposure_match, exposure_match_rgb=self.exposure_match_rgb,
+                        exposure_match=self.exposure_match,
+                        exposure_reference_index=self.exposure_reference_index,
+                        exposure_match_rgb=self.exposure_match_rgb,
                         **tile_kwargs)
                     log_effective_fusion(fusion, color_frames, origin='batch',
                         thread_count=self.thread_count, registration=steps,
@@ -2726,6 +2729,9 @@ class BatchWorker(QThread):
             raise ValueError('Grouped fusion cannot export aligned frames')
         if any(settings.get(key) for key in ('depth_map', 'provenance', 'save_depth', 'save_provenance')):
             raise ValueError('Grouped fusion cannot export original-frame depth or provenance')
+        if self.exposure_match and self.exposure_reference_index is not None:
+            raise ValueError('Grouped fusion uses a reference within each group. '
+                             'Set the exposure reference to Auto or disable grouping.')
         runtime = self.runtime_settings
         if not os.path.isdir(folder_path):
             raise ValueError('Selected path is not a valid directory')

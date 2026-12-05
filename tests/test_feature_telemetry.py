@@ -688,7 +688,7 @@ def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     engine._active_worker = fake_worker
     monkeypatch.setattr(engine, "sender", lambda: fake_worker)
     monkeypatch.setattr(engine, "_save_ledger", lambda: None)
-    engine._on_worker_completed(cand, "/no/out/stack1.png", 1.25)
+    engine._on_worker_completed(cand, "/no/out/stack1.png", 1.25, 1)
     engine._on_worker_failed(cand, "CANCELLED")
 
     # ExportManager GIF success (verifying elapsed runtime, NOT per-frame delay) & video cancelled

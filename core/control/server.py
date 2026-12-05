@@ -981,9 +981,7 @@ class ControlServer(QObject):
         current = (window.fusion_parameters_for(method) if fusion
                    else window.registration_parameters_for(method))
         resolver = resolve_fusion_parameters if fusion else desktop_registration_parameters
-        resolved = resolver(method, {**current, **values})
-        if not fusion and 'failure_policy' in values and values['failure_policy'] != resolved['failure_policy']:
-            raise ValueError('Desktop registration requires failure_policy="fail"')
+        resolver(method, {**current, **values})
 
     def _cmd_option_set(self, args):
         name = _string(args, "name")

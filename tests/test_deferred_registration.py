@@ -145,6 +145,35 @@ def test_reverse_registration_failure_names_original_frame(qapp):
     assert not published
 
 
+@pytest.mark.parametrize('method', ['homography', 'ecc', 'both', 'openfocus'])
+def test_desktop_registration_failure_policy_on_bad_frame(qapp, method):
+    from core.registration_errors import RejectedAlignmentFrame
+    from core.source_frames import resolve_frame
+    from core.workers import ROIAlignmentWorker
+
+    if method == 'openfocus':
+        reference, bad_frame = (np.full((1, 8), value, np.uint16) for value in (1000, 2000))
+    else:
+        reference = np.random.default_rng(81).integers(0, 256, (128, 128, 3), dtype=np.uint8)
+        bad_frame = np.full_like(reference, 80)
+    frames = [reference, bad_frame]
+
+    strict = ROIAlignmentWorker(frames, alignment=method, thread_count=1, use_gpu=False)
+    with pytest.raises(RejectedAlignmentFrame) as rejected:
+        strict._run_admitted()
+    assert rejected.value.frame_index == 1
+
+    permissive = ROIAlignmentWorker(frames, alignment=method, thread_count=1, use_gpu=False,
+                                     registration_parameters={'failure_policy': 'continue', 'auto_crop': False})
+    results = []
+    permissive.finished_signal.connect(lambda images, _elapsed: results.append(images))
+    permissive._run_admitted()
+    aligned, = results
+    assert len(aligned) == len(frames)
+    for output, original in zip(aligned, frames):
+        np.testing.assert_array_equal(resolve_frame(output), original)
+
+
 def test_reverse_registration_roi_paste_uses_original_base_index(qapp, monkeypatch):
     from PyQt6.QtCore import QRect
     from core import workers

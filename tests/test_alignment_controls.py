@@ -764,19 +764,17 @@ def test_openfocus_plan_cache_distinguishes_parity_parameters(tmp_path, monkeypa
         assert align_cache.load_alignment_plan(str(tmp_path), names, sources, identity=changed) is None
 
 
-def test_ui_openfocus_panel_shows_parity_controls(qapp, tmp_path, monkeypatch):
+def test_advanced_openfocus_panel_shows_parity_controls(qapp, tmp_path, monkeypatch):
     pytest.importorskip("PyQt6")
     from PyQt6.QtWidgets import QCheckBox, QComboBox
+    from dialogs.advanced_settings import AdvancedSettingsDialog
     from tests.test_control_channel import _destroy_main_window, _new_main_window
 
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     try:
         window.experimental_features = True
-        window.set_alignment_method("openfocus")
-        assert window.current_alignment_method() == "openfocus"
-        panel = window.registration_parameter_panel
-        panel.disclosure.click()
-        qapp.processEvents()
+        dialog = AdvancedSettingsDialog(window)
+        panel = dialog.openfocus_registration_panel
         for key in (
             "max_shift_x_ratio",
             "max_shift_y_ratio",
@@ -785,6 +783,7 @@ def test_ui_openfocus_panel_shows_parity_controls(qapp, tmp_path, monkeypatch):
             "auto_crop",
             "interpolation",
             "reference_frame",
+            "failure_policy",
         ):
             assert key in panel.editors, f"Missing OpenFocus editor: {key}"
         assert isinstance(panel.editors["auto_crop"], QCheckBox)
@@ -793,6 +792,8 @@ def test_ui_openfocus_panel_shows_parity_controls(qapp, tmp_path, monkeypatch):
         assert panel.editors["interpolation"].currentData() == "lanczos"
         assert panel.editors["max_shift_x_ratio"].value() == pytest.approx(0.03)
         assert panel.editors["max_shift_y_ratio"].value() == pytest.approx(0.03)
+        assert panel.editors['failure_policy'].currentData() == 'fail'
+        dialog.reject()
     finally:
         _destroy_main_window(qapp, window)
 

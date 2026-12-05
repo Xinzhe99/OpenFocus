@@ -563,8 +563,8 @@ class _MethodHelpButton(QPushButton):
 
 
 class _WorkspaceParameterPanel(AlgorithmParameterPanel):
-    def __init__(self, group_layout, header_row_layout, control_id, *, hidden_parameters=()):
-        super().__init__(group_layout.parentWidget(), hidden_parameters=hidden_parameters)
+    def __init__(self, group_layout, header_row_layout, control_id):
+        super().__init__(group_layout.parentWidget())
         self._extra_widgets = []
         self.disclosure = QToolButton(self.parentWidget())
         self.disclosure.setObjectName('paramDisclosureButton')
@@ -584,12 +584,14 @@ class _WorkspaceParameterPanel(AlgorithmParameterPanel):
         layout.addWidget(widget)
 
     def set_parameters(self, specs, values=None, *, inline=True):
-        super().set_parameters(specs, values)
+        # OpenFocus's remaining controls live in Advanced Settings.
+        super().set_parameters(specs, values,
+                               visible_parameters=None if inline else ('failure_policy',))
         title = trans.t('batch_section_params')
         self.disclosure.setText(title)
         group = self.parentWidget()
         self.disclosure.setAccessibleName(f'{group.title()} · {title}')
-        available = inline and bool(self.editors)
+        available = bool(self.editors)
         self.disclosure.setVisible(available)
         if not available and self.disclosure.isChecked():
             self.disclosure.setChecked(False)
@@ -769,7 +771,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     registration_layout.addLayout(reg_row_layout)
     registration_parameter_panel = _WorkspaceParameterPanel(
         registration_layout, reg_row_layout, 'registration_parameters_toggle',
-        hidden_parameters=('failure_policy',),
     )
     btn_reg_help = _MethodHelpButton(registration_group, 'help_registration_title')
     reg_row_layout.addWidget(btn_reg_help)
@@ -881,8 +882,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     action_bar.addWidget(btn_render_more)
     config_layout.addLayout(action_bar)
 
-    # The same checkbox instances remain owned by the panel until the dialog
-    # adopts them; their signals and per-method state continue to work.
+    # Render Settings edits a draft and applies it through these workspace
+    # checkboxes so their signals and per-method state stay in sync.
     def _option(key, checked):
         box = ElidingCheckBox(trans.t(key), trans.t(key + '_hint'), right_panel)
         box.setChecked(checked)

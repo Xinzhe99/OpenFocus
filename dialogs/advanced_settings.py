@@ -13,7 +13,7 @@ from constants import (
     TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
 )
 from core.algorithms import (FUSION_DEFAULT, get_fusion, get_registration, registration_parameter_specs,
-                             resolve_registration_parameters)
+                             desktop_registration_parameters)
 from core.experimental import alignment_is_experimental
 from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
 from core.frame_storage import configure_storage_directory, restore_storage_directory
@@ -466,10 +466,9 @@ class AdvancedSettingsDialog(QDialog):
                      "registration_width", "parameter_help_registration_width")
         getter = getattr(w, 'registration_parameters_for', None)
         memory = getattr(w, '_registration_parameters_by_method', {})
-        self._initial_openfocus = resolve_registration_parameters(
-            'openfocus', getter('openfocus') if callable(getter) else memory.get('openfocus'))
-        self.openfocus_registration_panel = AlgorithmParameterPanel(
-            hidden_parameters=("failure_policy",))
+        self._initial_openfocus = (getter('openfocus') if callable(getter)
+                                   else desktop_registration_parameters('openfocus', memory.get('openfocus')))
+        self.openfocus_registration_panel = AlgorithmParameterPanel()
         self.openfocus_registration_panel.setProperty("controlId", "openfocus_registration_panel")
         self.openfocus_registration_panel.set_parameters(
             registration_parameter_specs('openfocus'), self._initial_openfocus)

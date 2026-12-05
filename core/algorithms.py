@@ -454,7 +454,7 @@ def desktop_registration_parameters(method, values=None):
     """Resolve desktop job and cache parameters, including older saved settings."""
     specs = registration_parameter_specs(method)
     parameters = _resolve(specs, _normalize_registration_values(specs, values))
-    if _ALIGN_FAILURE in specs:
+    if _ALIGN_FAILURE in specs and (values is None or 'failure_policy' not in values):
         parameters['failure_policy'] = 'fail'
     return parameters
 

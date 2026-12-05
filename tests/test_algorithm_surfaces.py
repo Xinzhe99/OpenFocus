@@ -144,26 +144,33 @@ def _edit_fraction(editors, fraction, direction):
     editor.setCurrentIndex(editor.findData(direction))
 
 
-def test_openfocus_registration_panel_is_hidden_but_retains_values(algorithm_host):
-    from core.algorithms import desktop_registration_parameters
+def test_openfocus_failure_policy_is_reachable_in_workspace(algorithm_host):
+    from locales import trans
 
     host = algorithm_host
     host.set_registration_parameters('openfocus', {'rotation': 6, 'reference_frame': 3})
     host.set_alignment_method('openfocus')
-    assert host.registration_parameter_panel.isHidden()
-    assert host.registration_parameter_panel.disclosure.isHidden()
-    assert host.registration_parameter_panel.values()['rotation'] == 6
-    assert host.registration_parameter_panel.values()['reference_frame'] == 3
-    host.set_alignment_method('shift')
     panel = host.registration_parameter_panel
-    assert not panel.disclosure.isHidden() and panel.isHidden()
+    assert panel.isHidden()
+    assert not panel.disclosure.isHidden()
     panel.disclosure.click()
     assert not panel.isHidden()
-    assert host.registration_parameter_panel.values()['delta'] == 7
-    host.reset_parameter_memories()
+    assert set(panel.editors) == {'failure_policy'}
+    policy = panel.editors['failure_policy']
+    assert policy.currentData() == 'fail'
+    assert policy.currentText() == trans.t('align_failure_fail')
+    policy.setCurrentIndex(policy.findData('continue'))
+    assert policy.currentText() == trans.t('align_failure_continue')
+    assert host.registration_parameters_for('openfocus')['failure_policy'] == 'continue'
+    assert host.registration_parameters_for('openfocus')['rotation'] == 6
+    assert host.registration_parameters_for('openfocus')['reference_frame'] == 3
+    host.set_alignment_method('shift')
+    assert panel.values()['delta'] == 7
     host.set_alignment_method('openfocus')
-    assert host.registration_parameter_panel.isHidden()
-    assert host.registration_parameter_panel.values() == desktop_registration_parameters('openfocus')
+    assert panel.editors['failure_policy'].currentData() == 'continue'
+    host.reset_parameter_memories()
+    host.refresh_registration_parameters()
+    assert panel.editors['failure_policy'].currentData() == 'fail'
 
 
 def test_new_parameters_edited_in_main_and_batch_change_actual_pixels(

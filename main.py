@@ -1065,6 +1065,7 @@ class OpenFocus(QMainWindow):
         if getattr(self, "btn_context_help", None) is not None:
             self._context_help_manager.attach_beacon(self.btn_context_help)
             self._mount_context_help_beacon()
+        self.source_revision_changed.connect(self._refresh_live_preview_availability)
         self._refresh_live_preview_availability()
         if hasattr(self, "gallery_controller"):
             self.gallery_controller.attach_ui()
@@ -1287,8 +1288,7 @@ class OpenFocus(QMainWindow):
         self.source_revision_changed.emit()
 
     def _refresh_live_preview_availability(self) -> None:
-        has_stack = (not self.is_crop_only_selected()
-                     and len(getattr(self, "raw_images", None) or []) >= 2)
+        has_stack = not self.is_crop_only_selected() and len(self.included_indices()) >= 2
         btn = getattr(self, "btn_live_preview", None)
         if btn is not None:
             btn.setEnabled(has_stack)
@@ -3485,10 +3485,9 @@ class OpenFocus(QMainWindow):
         from dialogs.compare import CompareDialog
         CompareDialog(self).exec()
 
-    def _cached_live_preview_transforms(self):
-        """Return cached alignment transforms for the current stack when reusable."""
-        raw = getattr(self, "raw_images", None) or []
-        n = len(raw)
+    def _cached_live_preview_transforms(self, included):
+        """Return cached alignment transforms for this ordered selection."""
+        n = len(included)
         if n < 2:
             return None
         manager = getattr(self, "render_manager", None)
@@ -3499,13 +3498,8 @@ class OpenFocus(QMainWindow):
             entries, _names, indices = diagnostic
         except (TypeError, ValueError):
             return None
-        if not entries or len(indices) != n or list(indices) != list(range(n)):
+        if not entries or list(indices) != included:
             return None
-        key = getattr(self, "alignment_request_key", None)
-        if key is not None:
-            current_rev = getattr(self, "source_revision", 0)
-            if key[0] != current_rev:
-                return None
         transforms = [None] * n
         found_any = False
         for entry in entries:
@@ -3522,12 +3516,12 @@ class OpenFocus(QMainWindow):
         """Open or raise the standalone interactive Live Color Preview window."""
         if self.is_crop_only_selected():
             return None
-        raw = getattr(self, "raw_images", None) or []
-        if len(raw) < 2:
+        images, filenames, included = self.effective_stack()
+        if len(images) < 2:
             show_warning_box(self, trans.t("msg_no_images_title"),
                              trans.t("live_preview_need_two_frames"))
             return None
-        if any(image.ndim == 3 and image.shape[2] == 4 for image in raw):
+        if any(image.ndim == 3 and image.shape[2] == 4 for image in images):
             show_warning_box(self, trans.t('msg_warning'),
                              trans.t('transparent_desktop_unsupported').format(path=''))
             return None
@@ -3536,7 +3530,7 @@ class OpenFocus(QMainWindow):
         current_rev = int(getattr(self, "source_revision", 0))
         if existing is not None:
             try:
-                if existing.isVisible() and existing.matches_stack(raw, current_rev):
+                if existing.isVisible() and existing.matches_stack(images, current_rev):
                     existing.raise_()
                     existing.activateWindow()
                     return existing
@@ -3557,31 +3551,22 @@ class OpenFocus(QMainWindow):
         }
         alignment = self.current_alignment_method()
         reg_params = self.registration_parameters_for(alignment)
-        cached_transforms = self._cached_live_preview_transforms()
-        aligned_frames = None
-        if (getattr(self, "is_images_aligned", False)
-                and len(getattr(self, "aligned_images", None) or ()) == len(raw)):
-            aligned_frames = list(self.aligned_images)
-
-        # Infer contiguous front/back substack trim if any frames are excluded.
-        n = len(raw)
-        excluded = set(getattr(self, "excluded_frames", set()) or set())
-        included = [i for i in range(n) if i not in excluded]
-        initial_substack = (0, n - 1)
-        if len(included) >= 2 and included == list(range(included[0], included[-1] + 1)):
-            initial_substack = (included[0], included[-1])
+        cached_transforms = aligned_frames = None
+        if self._has_matching_cached_alignment(included):
+            cached_transforms = self._cached_live_preview_transforms(included)
+            aligned_frames = self.aligned_images
 
         dialog = LivePreviewDialog(
             self,
-            images=list(raw),
-            filenames=list(getattr(self, "image_filenames", None) or []),
+            images=images,
+            filenames=filenames,
+            source_indices=included,
             initial_method=method,
             method_params=method_params,
             alignment_method=alignment,
             registration_params=reg_params,
             cached_transforms=cached_transforms,
             aligned_frames=aligned_frames,
-            initial_substack=initial_substack,
             source_revision=current_rev,
             theme=getattr(self, "ui_theme", "light"),
         )

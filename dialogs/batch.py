@@ -547,8 +547,7 @@ class BatchProcessingDialog(QDialog):
         self._editing_method = None
         self._editing_alignment = None
         self.fusion_parameter_panel = AlgorithmParameterPanel(self)
-        self.registration_parameter_panel = AlgorithmParameterPanel(
-            self, hidden_parameters=('failure_policy',))
+        self.registration_parameter_panel = AlgorithmParameterPanel(self)
         options_layout.addWidget(self.fusion_parameter_panel)
         options_layout.addWidget(self.registration_parameter_panel)
 
@@ -1833,8 +1832,10 @@ class BatchProcessingDialog(QDialog):
                 else desktop_registration_parameters(method))
         self._editing_alignment = method
         specs = registration_parameter_specs(method)
-        self.registration_parameter_panel.set_parameters(specs, self._registration_drafts[method])
-        self._registration_has_specs = method != 'openfocus' and bool(self.registration_parameter_panel.editors)
+        self.registration_parameter_panel.set_parameters(
+            specs, self._registration_drafts[method],
+            visible_parameters=('failure_policy',) if method == 'openfocus' else None)
+        self._registration_has_specs = bool(self.registration_parameter_panel.editors)
         self.registration_parameter_panel.setVisible(self._registration_has_specs)
         self._sync_parameters_heading()
 
@@ -1993,6 +1994,7 @@ class BatchProcessingDialog(QDialog):
         runtime = dict(self._runtime_settings)
         runtime['base_frame'] = default_base_frame(fusion_method, self.chk_base_correct.isChecked())
         runtime['exposure_match'] = self.chk_exposure_match.isChecked()
+        runtime['exposure_reference_index'] = getattr(self.parent_window, 'exposure_reference_index', None)
         runtime['sharpen_output'] = self.chk_sharpen_output.isChecked()
         runtime['sharpen_strength'] = self.sharpen_strength_spin.value()
         runtime['sort_mode'] = 'desc' if self.chk_reverse_order.isChecked() else 'asc'

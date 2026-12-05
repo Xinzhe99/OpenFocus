@@ -227,7 +227,7 @@ def test_render_settings_workflow_and_standalone_live_preview(qapp, tmp_path, mo
             workflow = next(group for group in settings.findChildren(QGroupBox)
                             if group.title() == trans.t("render_section_workflow"))
             assert set(workflow.findChildren(QCheckBox)) == {
-                window.chk_reverse_order, window.chk_auto_defect_repair,
+                settings._options["reverse_order"], settings._options["auto_defect_repair"],
             }
         finally:
             settings.close()
@@ -632,6 +632,77 @@ def test_enqueue_hook_visible_when_host_supports_queue(qapp):
         dlg.close()
         dlg.deleteLater()
         qapp.processEvents()
+
+
+def test_preview_range_and_queue_keep_checked_source_order(qapp, tmp_path, monkeypatch):
+    from core import live_preview
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    frames = _make_synthetic_stack(7)
+    sessions = []
+
+    def create_session(images, **_kwargs):
+        session = _MockLiveSession(images)
+        sessions.append((tuple(id(image) for image in images), session))
+        return session
+
+    def rendered(indices, preview_range):
+        if not sessions or not sessions[-1][1].render_calls:
+            return False
+        identities, session = sessions[-1]
+        return (identities == tuple(id(frames[i]) for i in indices)
+                and session.render_calls[-1]["substack_range"] == preview_range
+                and preview.canvas.has_image())
+
+    monkeypatch.setattr(live_preview, "LivePreviewSession", create_session)
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    preview = None
+    queued = []
+    applied = []
+    monkeypatch.setattr(window, "enqueue_render_job", lambda *, frame_indices, **_kwargs: queued.append(frame_indices))
+    monkeypatch.setattr(window.render_manager, "start_render", lambda: applied.append(window.included_indices()))
+    try:
+        window.raw_images = frames
+        window.image_filenames = [f"frame-{i}.png" for i in range(len(frames))]
+        window.excluded_frames = {3}
+        window.set_alignment_method("none")
+        preview = window.open_live_preview()
+        assert _wait_until(qapp, lambda: rendered([0, 1, 2, 4, 5, 6], (0, 5)))
+
+        preview.substack_slider.set_range(1, 4, emit=True)
+        assert _wait_until(qapp, lambda: rendered([0, 1, 2, 4, 5, 6], (1, 4)))
+        preview.btn_enqueue.click()
+        assert queued == [[1, 2, 4, 5]]
+
+        window.source_manager.set_rows_checked({1, 4}, False)
+        assert _wait_until(qapp, lambda: rendered([0, 2, 5, 6], (1, 2)))
+        preview.btn_enqueue.click()
+        assert queued[-1] == [2, 5]
+
+        window.source_manager.set_rows_checked({2, 5}, False)
+        assert preview.isVisible()
+        assert not preview.canvas.has_image()
+        assert not preview.btn_enqueue.isEnabled()
+        assert not preview.btn_apply_render.isEnabled()
+        assert _wait_until(qapp, lambda: preview._session_ready)
+        empty_range_session = sessions[-1][1]
+        assert not empty_range_session.render_calls
+        assert not preview.canvas.has_image()
+        window.source_manager.set_rows_checked({0, 6}, False)
+        assert not window.btn_live_preview.isEnabled()
+        assert _wait_until(qapp, lambda: empty_range_session.closed)
+        assert not preview.canvas.has_image()
+        preview.btn_enqueue.click()
+        assert queued == [[1, 2, 4, 5], [2, 5]]
+
+        window.source_manager.set_rows_checked({0, 2, 5, 6}, True)
+        assert _wait_until(qapp, lambda: rendered([0, 2, 5, 6], (1, 2)))
+        preview.btn_apply_render.click()
+        assert applied == [[2, 5]]
+    finally:
+        if preview is not None:
+            preview.close()
+        _destroy_main_window(qapp, window)
 
 
 def test_close_button_releases_session_memory(qapp):
@@ -1288,7 +1359,7 @@ def test_live_preview_worker_paused_pool_chunk_stays_cancelled_across_new_render
     ready_ids = []
     errors = []
     worker.frameReady.connect(lambda *args: ready_ids.append(args[0]))
-    worker.failed.connect(errors.append)
+    worker.failed.connect(lambda _generation, message: errors.append(message))
     worker.start()
     try:
         worker.request_prepare(1, "small")
@@ -1347,7 +1418,7 @@ def test_live_preview_worker_5_cancellations_keep_bounded_pool_cache_and_zero_th
     ready_ids = []
     errors = []
     worker.frameReady.connect(lambda *args: ready_ids.append(args[0]))
-    worker.failed.connect(errors.append)
+    worker.failed.connect(lambda _generation, message: errors.append(message))
     worker.start()
     try:
         worker.request_prepare(1, "small")

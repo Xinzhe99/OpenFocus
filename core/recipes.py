@@ -7,6 +7,7 @@ import json
 import math
 import ntpath
 import os
+import warnings
 
 from core.algorithms import CROP_ONLY_ALIGNMENT
 from utils.output_sharpen import validate_sharpen_strength
@@ -18,6 +19,7 @@ VERSION = 2
 _FIELDS = (
     "native_raw", "native_batch_format",
     "method", "align", "base_frame", "exposure_match", "sort", "dust_map",
+    "exposure_reference_frame",
     "defect_mask_path", "sensor_denoise", "auto_defect_repair", "exposure_match_rgb",
     "threads", "resource_preference", "batch_size", "cpu", "downscale",
     "tile_size", "tile_enabled", "tile_overlap", "tile_threshold",
@@ -34,7 +36,7 @@ _WATERMARK_FIELDS = (
 _PATH_FIELDS = {"dust_map", "depth_map", "defect_mask_path", "save_stacked", "missing_data_map"}
 _INTEGER_LIMITS = {"threads": 0, "batch_size": 1, "downscale": 1, "tile_size": 64,
                    "tile_overlap": 0, "tile_threshold": 1,
-                   "group_size": 0, "group_overlap": 0}
+                   "group_size": 0, "group_overlap": 0, "exposure_reference_frame": 1}
 
 
 def _mask_fingerprint(path):
@@ -146,7 +148,8 @@ def validate_recipe(recipe, recipe_path):
                 argv.extend((flag, param + "=" + json.dumps(setting, allow_nan=False)))
             continue
         if key in _INTEGER_LIMITS:
-            if value is None and key in ("downscale", "tile_size", "tile_overlap", "tile_threshold"):
+            if value is None and key in ("downscale", "tile_size", "tile_overlap", "tile_threshold",
+                                        "exposure_reference_frame"):
                 continue
             if type(value) is not int or value < _INTEGER_LIMITS[key]:
                 raise ValueError(f"invalid {key}")
@@ -343,6 +346,8 @@ def _capture_recipe_data(path, argv):
         except ValueError as exc:
             raise ValueError("recipe and referenced paths must be on the same drive") from exc
     options = {key: getattr(args, key) for key in _FIELDS}
+    if args.exposure_reference_frame is None:
+        options.pop("exposure_reference_frame")
     for key in _WATERMARK_FIELDS:
         value = getattr(args, key)
         if value is not None:
@@ -360,6 +365,48 @@ def _capture_recipe_data(path, argv):
     result[key] = relative(getattr(args, key))
     validate_recipe(result, path)
     return result
+
+
+def _project_exposure_reference_frame(state, inputs, batch_output):
+    from core.cli import _list_folder_images
+    from core.image_loader import ImageStackLoader, count_frames
+    from core.source_frames import scan_source
+    from core.video_import import is_video_file
+    from utils.path_identity import PathIdentitySet, same_path
+
+    if batch_output and len(inputs) != 1:
+        return None
+    settings = state['settings']
+    reference = settings['exposure_reference_index']
+    sources = state['sources']
+    frames = state.get('frame_order')
+    if frames is None and reference >= len(sources):
+        return None
+    selected = frames[reference] if frames is not None else {'source': reference}
+    path, page = sources[selected['source']], selected.get('page')
+    if not os.path.isfile(path):
+        return None
+    reference_paths = PathIdentitySet((path,))
+    mask_path = settings.get('defect_mask_path')
+    preceding = 0
+    for entry in inputs:
+        paths = _list_folder_images(entry, ImageStackLoader) if os.path.isdir(entry) else (entry,)
+        for source in paths:
+            if same_path(source, mask_path):
+                continue
+            if is_video_file(source):
+                return None
+            if source in reference_paths:
+                if page is None:
+                    return preceding + 1 if count_frames(source) == 1 else None
+                try:
+                    frames = scan_source(source, header_only=True)
+                except (OSError, ValueError, ImportError):
+                    return None
+                return next((preceding + i for i, frame in enumerate(frames, 1)
+                             if frame.page == page), None)
+            preceding += count_frames(source)
+    return None
 
 
 def capture_project_recipe(path, project_path, argv):
@@ -411,6 +458,13 @@ def capture_project_recipe(path, project_path, argv):
         if settings.get(key, False):
             processing.append("--" + key.replace("_", "-"))
     project_settings = state.get("settings", {})
+    if project_settings.get('exposure_reference_index') is not None:
+        reference = _project_exposure_reference_frame(state, args.input, args.output_dir) if exposure else None
+        if reference is not None:
+            processing.extend(('--exposure-reference-frame', str(reference)))
+        else:
+            reason = 'the recipe inputs cannot reproduce it' if exposure else 'exposure matching is off'
+            warnings.warn(f'Project exposure reference was omitted because {reason}.', stacklevel=2)
     if project_settings.get("sensor_denoise", False):
         processing.append("--sensor-denoise")
     mask = project_settings.get("defect_mask_path")

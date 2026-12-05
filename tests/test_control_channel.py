@@ -3159,11 +3159,11 @@ def test_method_parameter_validation_precedes_selector(server, control_window, m
     assert call(server, command, id='none', parameters={})['ok']
 
 
-def test_align_set_rejects_continue_before_changing_method(server, control_window):
-    control_window.set_alignment_method('none')
+def test_align_set_applies_continue_policy(server, control_window):
     response = call(server, 'align.set', id='openfocus', parameters={'failure_policy': 'continue'})
-    assert response['error']['code'] == 'invalid_argument'
-    assert control_window.current_alignment_method() == 'none'
+    assert response['result']['parameters']['failure_policy'] == 'continue'
+    assert control_window.current_alignment_method() == 'openfocus'
+    assert control_window.registration_parameter_panel.editors['failure_policy'].currentData() == 'continue'
 
 
 def test_stack_include_rejects_all_indices_before_mutation(server, control_window):

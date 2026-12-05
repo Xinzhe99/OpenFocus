@@ -24,7 +24,7 @@ from utils.file_modes import apply_default_directory_mode, apply_destination_mod
 from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, registration_algorithms,
                              get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
-                             resolve_registration_parameters)
+                             desktop_registration_parameters)
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 
@@ -249,7 +249,7 @@ def apply_template(window, settings):
     if alignment != CROP_ONLY_ALIGNMENT:
         registrations.setdefault(alignment, {})
     settings["registration_parameters"] = {
-        name: resolve_registration_parameters(name, values)
+        name: desktop_registration_parameters(name, values)
         for name, values in registrations.items()}
     before = template_from_state(_collect_state(window))
     state = _collect_state(window)
@@ -380,8 +380,8 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     registration_for = getattr(window, "registration_parameters_for", None)
     memory = getattr(window, "_registration_parameters_by_method", {})
     settings["registration_parameters"] = {
-        spec.id: resolve_registration_parameters(
-            spec.id, registration_for(spec.id) if callable(registration_for) else memory.get(spec.id, {}))
+        spec.id: (registration_for(spec.id) if callable(registration_for)
+                  else desktop_registration_parameters(spec.id, memory.get(spec.id)))
         for spec in registration_algorithms()}
     from utils.settings_store import brightness_memory_to_json
     settings["brightness_by_method"] = json.loads(brightness_memory_to_json(
@@ -893,7 +893,7 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
         _normalize_algorithm_settings(settings, legacy=version < 3, old_parameters=version < 4)
         registrations = settings["registration_parameters"]
         settings["registration_parameters"] = {
-            spec.id: resolve_registration_parameters(spec.id, registrations.get(spec.id, {}))
+            spec.id: desktop_registration_parameters(spec.id, registrations.get(spec.id))
             for spec in registration_algorithms()}
         state['openfocus_project'] = FORMAT_VERSION
     except (TypeError, ValueError) as exc:
@@ -1039,7 +1039,7 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
             raise ValueError(f"invalid registration parameters: {name}")
     settings["registration_parameters"] = {}
     for name, values in registrations.items():
-        resolved = resolve_registration_parameters(name, values)
+        resolved = desktop_registration_parameters(name, values)
         settings["registration_parameters"][name] = {key: resolved[key] for key in values}
     settings["brightness_by_method"] = brightness
 
