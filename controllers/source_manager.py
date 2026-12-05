@@ -17,6 +17,7 @@ from core.algorithms import get_fusion
 
 
 OPEN_FRAMES_FILTER_KEY = "ui/open_frames_filter"
+OPEN_VIDEO_FILTER_KEY = "ui/open_video_filter"
 
 # File types offered on their own in the Open Image Frames picker. A folder
 # holding camera JPEGs next to their raw files can then show one kind only:
@@ -478,7 +479,7 @@ class SourceManager(QObject):
                              trans.t("linear_raw_profile_hint"), "",
                              QMessageBox.Icon.Information)
 
-    def _show_load_issues_notice(self, worker, loaded_count: int) -> None:
+    def _show_load_issues_notice(self, worker, loaded_count: int, skipped_drop_items: int) -> None:
         if getattr(worker, "video", None):
             return
         loader = getattr(self.window, "image_loader", None)
@@ -486,27 +487,30 @@ class SourceManager(QObject):
             return
         failed = int(getattr(loader, "failed_count", 0) or 0)
         skipped = int(getattr(loader, "skipped_derived_count", 0) or 0)
-        if failed <= 0 and skipped <= 0:
-            return
+        notices = []
+        if skipped_drop_items:
+            notices.append(trans.t("msg_drop_skipped_items").format(count=skipped_drop_items))
         if failed > 0 and skipped > 0:
-            message = trans.t("msg_load_frames_partial").format(
-                loaded=loaded_count, failed=failed, skipped=skipped)
+            notices.append(trans.t("msg_load_frames_partial").format(
+                loaded=loaded_count, failed=failed, skipped=skipped))
         elif failed > 0:
-            message = trans.t("msg_load_frames_failed").format(
-                loaded=loaded_count, failed=failed)
-        else:
-            message = trans.t("msg_load_frames_skipped_derived").format(
-                loaded=loaded_count, skipped=skipped)
+            notices.append(trans.t("msg_load_frames_failed").format(
+                loaded=loaded_count, failed=failed))
+        elif skipped > 0:
+            notices.append(trans.t("msg_load_frames_skipped_derived").format(
+                loaded=loaded_count, skipped=skipped))
+        if not notices:
+            return
         status_bar = getattr(self.window, "statusBar", None)
         bar = status_bar() if callable(status_bar) else None
         if bar is not None:
-            bar.showMessage(message, 9000)
+            bar.showMessage(" · ".join(notices), 9000)
 
     def _start_load_worker(self, folder=None, video=None, filepaths=None,
                            scale=1.0, append=False, on_success=None,
                            accept_event=None, prepare_options=None, on_error=None,
                            linear_raw=False, on_finished=None, crash_restore=False,
-                           non_interactive: bool = False) -> None:
+                           non_interactive: bool = False, skipped_drop_items: int = 0) -> None:
         """Run the loader on a background thread and apply results on the
         UI thread when it finishes."""
         window = self.window
@@ -803,7 +807,7 @@ class SourceManager(QObject):
                     recovery.write_snapshot(window)
                 self._show_linear_profile_notice(getattr(window, "linear_dng_metadata", None))
                 if load_is_current():
-                    self._show_load_issues_notice(worker, len(images))
+                    self._show_load_issues_notice(worker, len(images), skipped_drop_items)
                 worker._load_applied = load_is_current()
             except Exception as exc:  # pylint: disable=broad-except
                 result_error = str(exc) or "Load failed"
@@ -1219,7 +1223,7 @@ class SourceManager(QObject):
                 set_last_dialog_dir(selected[0])
                 self.load_image_stack(selected[0])
 
-    def _offer_ome_import(self, paths) -> bool:
+    def _offer_ome_import(self, paths, *, skipped_drop_items: int = 0) -> bool:
         """Route OME file opens to the same confirmation screen as OME batch jobs."""
         from core.ome_tiff import OME_TIFF_SUFFIXES, is_ome_tiff
 
@@ -1245,6 +1249,9 @@ class SourceManager(QObject):
             dialog.preload_ome_tiffs(ome_paths, focused=True)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.window._start_batch_from_dialog(dialog)
+                if skipped_drop_items:
+                    self.window.statusBar().showMessage(
+                        trans.t("msg_drop_skipped_items").format(count=skipped_drop_items), 9000)
                 return True
             return not dialog.ome_open_as_regular
         finally:
@@ -1285,23 +1292,28 @@ class SourceManager(QObject):
 
     def prompt_and_load_video(self) -> None:
         """Open a file dialog to select a video file and load it as image stack."""
-        from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
-        window = self.window
         from core.image_loader import ImageStackLoader
+        from utils.settings_store import get_last_dialog_dir, get_settings, set_last_dialog_dir
 
-        # Build video filter string
-        video_exts = " ".join([f"*{ext}" for ext in ImageStackLoader.SUPPORTED_VIDEO_FORMATS])
-
-        video_path, _ = FileDialog.getOpenFileName(
-            window,
-            trans.t("action_open_video"),
-            get_last_dialog_dir(),
-            f"Video Files ({video_exts});;All Files (*)",
+        filters = {
+            "video": _name_filter(trans.t("open_video_files_filter"),
+                                  sorted(ImageStackLoader.SUPPORTED_VIDEO_FORMATS)),
+            "all": f"{trans.t('open_all_files_filter')} (*)",
+        }
+        settings = get_settings()
+        remembered = str(settings.value(OPEN_VIDEO_FILTER_KEY, "") or "")
+        video_path, chosen = FileDialog.getOpenFileName(
+            self.window, trans.t("action_open_video"), get_last_dialog_dir(),
+            ";;".join(filters.values()), filters.get(remembered, filters["video"]),
         )
-
-        if video_path:
-            set_last_dialog_dir(video_path)
-            self.load_video_stack(video_path)
+        if not video_path:
+            return
+        set_last_dialog_dir(video_path)
+        for key, name_filter in filters.items():
+            if chosen == name_filter:
+                settings.setValue(OPEN_VIDEO_FILTER_KEY, key)
+                break
+        self.load_video_stack(video_path)
 
     def can_accept_drag(self, event: QDragEnterEvent) -> bool:
         if _is_output_list_drag(event):
@@ -1390,7 +1402,6 @@ class SourceManager(QObject):
             return
 
         # Filter by supported image extensions (use ImageStackLoader.SUPPORTED_FORMATS)
-        from core.image_loader import ImageStackLoader
         from core.ome_tiff import OME_TIFF_SUFFIXES
 
         supported = ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES
@@ -1404,10 +1415,11 @@ class SourceManager(QObject):
             show_warning_box(self.window, trans.t("msg_warning"), trans.t("msg_drop_no_supported_images_text"))
             event.ignore()
             return
+        skipped_drop_items = len(paths) - len(valid_paths)
 
         # Prompt for downsample (same UX as folder loading)
         try:
-            if self._offer_ome_import(valid_paths):
+            if self._offer_ome_import(valid_paths, skipped_drop_items=skipped_drop_items):
                 event.acceptProposedAction()
                 return
             if getattr(self.window, 'linear_dng_metadata', None) is not None:
@@ -1428,7 +1440,8 @@ class SourceManager(QObject):
 
             # Decode on the load worker like folder loads: dropping a large
             # file set used to freeze the window while it decoded.
-            self._start_load_worker(filepaths=valid_paths, scale=scale, append=True, linear_raw=linear_raw)
+            self._start_load_worker(filepaths=valid_paths, scale=scale, append=True,
+                                    linear_raw=linear_raw, skipped_drop_items=skipped_drop_items)
             event.acceptProposedAction()
         except Exception as exc:  # pylint: disable=broad-except
             show_message_box(

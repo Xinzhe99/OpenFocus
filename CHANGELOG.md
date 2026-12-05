@@ -26,6 +26,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `OPENFOCUS_DISABLE_TELEMETRY` switch for a single process.
 
 ### Changed
+- **Open Video** remembers the last file type filter across restarts and
+  language changes. When only part of an image drop is imported, the status
+  bar reports how many dropped items were skipped.
 - **Export All** honors the output format explicitly selected in the output menu.
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory

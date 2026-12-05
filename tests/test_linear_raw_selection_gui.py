@@ -230,7 +230,8 @@ def test_native_raw_drop_accepts_dng_and_rejects_mixed_tiff(qapp, monkeypatch, t
 
     good = Drop([dng, raw])
     manager.handle_drop_event(good)
-    assert good.accepted and loads == [dict(filepaths=[dng, raw], scale=1.0, append=True, linear_raw=True)]
+    assert good.accepted and loads == [dict(filepaths=[dng, raw], scale=1.0, append=True,
+                                            linear_raw=True, skipped_drop_items=0)]
     bad = Drop([dng, tiff])
     manager.handle_drop_event(bad)
     assert bad.ignored and len(loads) == 1 and len(warnings) == 1
