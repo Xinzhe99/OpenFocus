@@ -1245,6 +1245,8 @@ def test_restore_preferences_keeps_workspace_and_user_data(qapp, tmp_path, monke
     store.save_window_settings(window)
     settings.setValue('retouch/auto_bg_mode', 'sharp')
     settings.setValue('depthmap/custom_schemes', 'my palette')
+    settings.setValue('ui/source_magnifier_size', 640.0)
+    settings.setValue('ui/result_magnifier_zoom', 3.25)
     settings.setValue('ui/last_image_save_dir', str(tmp_path))
     settings.setValue('usage/enabled', False)
     settings.setValue('updates/auto_download', False)
@@ -1262,6 +1264,8 @@ def test_restore_preferences_keeps_workspace_and_user_data(qapp, tmp_path, monke
     assert window.fusion_results == [output] and window.fusion_results[0] is output
     assert window.project_path == 'session.ofproj'
     assert settings.value('depthmap/custom_schemes') == 'my palette'
+    assert not settings.contains('ui/source_magnifier_size')
+    assert not settings.contains('ui/result_magnifier_zoom')
     assert settings.value('ui/last_image_save_dir') == str(tmp_path)
     assert not settings.value('usage/enabled', type=bool)
     assert not settings.value('updates/auto_download', type=bool)
