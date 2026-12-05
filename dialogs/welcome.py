@@ -140,6 +140,7 @@ class WelcomeDialog(QDialog):
             self.chk_usage.setToolTip(trans.t('usage_disclosure'))
             self.chk_usage.setChecked(analytics.enabled())
             self.chk_usage.toggled.connect(analytics.set_enabled)
+            self.finished.connect(analytics.complete_disclosure)
             register_help_target(self.chk_usage, 'adv_privacy')
             privacy_url = ('https://openfocus.top/zh/#privacy' if trans.current_lang == 'zh'
                            else 'https://openfocus.top/?lang=en#privacy')

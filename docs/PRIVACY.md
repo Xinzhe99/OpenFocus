@@ -1,9 +1,11 @@
 # Privacy Policy
 
 OpenFocus does not upload your images, file names or project data. Desktop
-usage reporting is enabled by default when no preference exists. You can change
-**Share usage statistics** and open this policy from the first-run welcome screen.
-An existing disabled preference stays disabled. You can also change the switch
+usage reporting starts after you have had an opportunity to review it. With no
+saved preference, **Share usage statistics** starts checked on the welcome
+screen. If the welcome screen is skipped, the control remains available in the
+workspace status bar and usage reports wait until you review the choice.
+Previously saved preferences continue to apply. You can also change the switch
 in **Settings → Advanced Settings → General → Share usage statistics**, then
 choose **OK**. Cancel, Esc or closing Advanced Settings discards the draft.
 Usage statistics are independent of account sign-in and diagnostic reporting.

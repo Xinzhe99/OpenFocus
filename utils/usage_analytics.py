@@ -18,6 +18,7 @@ from utils.settings_store import get_settings
 from utils.tls import open_url
 
 ENABLED_KEY = "usage/enabled"
+DISCLOSED_KEY = 'usage/disclosure_seen'
 ID_KEY = "usage/installation_id"
 LAST_SENT_KEY = "usage/last_sent_epoch"
 ENDPOINT = "https://openfocus.top/api/usage"
@@ -46,10 +47,13 @@ def _send(payload):
 
 class UsageAnalytics(QObject):
     _finished = pyqtSignal(str, bool)
+    disclosed = pyqtSignal()
 
-    def __init__(self, parent=None, settings=None, sender=None, clock=None):
+    def __init__(self, parent=None, settings=None, sender=None, clock=None, *, defer_until_disclosed=False):
         super().__init__(parent)
         self.settings = settings if settings is not None else get_settings()
+        self.disclosure_pending = (defer_until_disclosed and not self.settings.contains(ENABLED_KEY)
+                                   and not self.settings.value(DISCLOSED_KEY, False, type=bool))
         self._cancel = None
         self.sender = sender if sender is not None else _send
         self.clock = clock if clock is not None else time.time
@@ -62,10 +66,23 @@ class UsageAnalytics(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.start)
         self._finished.connect(self._on_finished)
-        get_feature_telemetry().set_enabled(self.enabled(), reopen=True)
+        get_feature_telemetry().set_enabled(self.enabled() and not self.disclosure_pending, reopen=True)
 
     def enabled(self):
         return str(self.settings.value(ENABLED_KEY, True)).lower() in ("true", "1", "yes", "on")
+
+    def complete_disclosure(self):
+        if not self.disclosure_pending or self._closed:
+            return
+        self.settings.setValue(DISCLOSED_KEY, True)
+        self.settings.sync()
+        self._clear_disclosure()
+        self.start()
+
+    def _clear_disclosure(self):
+        if self.disclosure_pending:
+            self.disclosure_pending = False
+            self.disclosed.emit()
 
     def set_enabled(self, enabled):
         if enabled:
@@ -74,6 +91,7 @@ class UsageAnalytics(QObject):
                 self.settings.remove(LAST_SENT_KEY)
             self.settings.setValue(ENABLED_KEY, True)
             self.settings.sync()
+            self._clear_disclosure()
             get_feature_telemetry().set_enabled(True, reopen=True)
             self.start()
         else:
@@ -84,6 +102,7 @@ class UsageAnalytics(QObject):
             self.settings.remove(ID_KEY)
             self.settings.remove(LAST_SENT_KEY)
             self.settings.sync()
+            self._clear_disclosure()
             get_feature_telemetry().set_enabled(False)
 
     def _schedule(self, delay):
@@ -92,7 +111,7 @@ class UsageAnalytics(QObject):
             self._timer.start(math.ceil(delay * 1000))
 
     def start(self):
-        is_enabled = self.enabled()
+        is_enabled = self.enabled() and not self.disclosure_pending
         get_feature_telemetry().set_enabled(is_enabled, reopen=not self._closed)
         if self._closed or not is_enabled:
             self._timer.stop()

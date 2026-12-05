@@ -743,7 +743,17 @@ class OpenFocus(QMainWindow):
         self.gallery_controller = GalleryController(self)
         from utils.usage_analytics import UsageAnalytics
         from PyQt6.QtCore import QTimer as _QTimer
-        self.usage_analytics = UsageAnalytics(self)
+        self.usage_analytics = UsageAnalytics(self, defer_until_disclosed=True)
+        self._usage_disclosure_button = None
+        if self.usage_analytics.disclosure_pending:
+            button = QPushButton(trans.t('usage_enabled'), self.statusBar())
+            button.setProperty('controlId', 'usage_disclosure')
+            button.setFlat(True)
+            button.setToolTip(trans.t('usage_disclosure'))
+            button.clicked.connect(self.show_quick_start)
+            self.statusBar().add_activity(button)
+            self.usage_analytics.disclosed.connect(button.hide)
+            self._usage_disclosure_button = button
         _QTimer.singleShot(0, self.usage_analytics.start)
         self._developer_grant_revalidated.connect(
             self._on_developer_grant_revalidated, Qt.ConnectionType.QueuedConnection
@@ -6948,8 +6958,10 @@ class OpenFocus(QMainWindow):
             self.btn_wipe.setToolTip(trans.t('wipe_hint'))
             self.chk_wipe_follow_left.setText(trans.t('wipe_follow_source'))
             self.chk_wipe_follow_right.setText(trans.t('wipe_follow_latest'))
-        if 'usage_opt_in' in getattr(self, 'ui_objs', {}):
-            self.ui_objs['usage_opt_in'].setToolTip(trans.t('usage_disclosure'))
+        usage_button = getattr(self, '_usage_disclosure_button', None)
+        if usage_button is not None:
+            usage_button.setText(trans.t('usage_enabled'))
+            usage_button.setToolTip(trans.t('usage_disclosure'))
         # The tuning knobs live in the Advanced settings page now, so there are
         # no menu actions to retranslate here.
         if getattr(self, 'lbl_depth_smooth', None) is not None:

@@ -384,6 +384,42 @@ def test_export_records_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, m
     assert window.output_list.count() == 2
 
 
+@pytest.mark.parametrize('strip_exif', [False, True], ids=['copy', 'strip-exif'])
+def test_export_all_preserves_saved_jpeg_when_no_rewrite_is_needed(qapp, tmp_path, monkeypatch, strip_exif):
+    from PIL import Image
+    from PyQt6.QtCore import QSettings
+    from controllers.output_manager import FileDialog
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
+    window = host(qapp)
+    window.strip_exif_on_export = strip_exif
+    settings_store.set_drag_export_format(window, '.jpg')
+    source = tmp_path / 'source'
+    source.mkdir()
+    frame = source / 'frame.jpg'
+    pixels = np.random.default_rng(552).integers(0, 256, (120, 160, 3), dtype=np.uint8)
+    exif = Image.Exif()
+    exif[270] = 'Aligned source description'
+    Image.fromarray(pixels).save(frame, quality=72, exif=exif)
+    window.output_manager.add_batch_aligned_stacks([{
+        'path': str(source), 'files': [str(frame)], 'name': 'source',
+    }])
+    destination = tmp_path / 'export'
+    destination.mkdir()
+    monkeypatch.setattr(FileDialog, 'getExistingDirectory', lambda *_a, **_k: str(destination))
+
+    window.output_manager.export_all_results()
+    exported = destination / 'source_aligned' / frame.name
+    if strip_exif:
+        with Image.open(exported) as written:
+            assert written.format == 'JPEG'
+            assert not written.getexif()
+    else:
+        assert exported.read_bytes() == frame.read_bytes()
+
+
 @pytest.mark.parametrize(('preference', 'suffix', 'encoding'), [
     (None, '.png', 'PNG'),
     ('.jpg', '.jpg', 'JPEG'),
