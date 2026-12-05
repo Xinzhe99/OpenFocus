@@ -7,12 +7,16 @@ See [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) and [CONTRIBUTING.md](CONTRIBUTIN
 - **Public neutrality**: Keep all public materials (code, comments, docs, tests, fixtures, commits, PRs, issues, releases) focused on OpenFocus and open-source dependencies. Never name or compare proprietary competing focus-stacking products or describe investigations of them.
 - **Performance**: Profile every new feature (incl. WIP) on representative and large workloads; optimize dominant latency/throughput/memory stages while bounding working set; re-verify correctness and report workload, time, peak RAM, scratch I/O (and GPU memory/backend), and tradeoffs in PR verification.
 - **PR & closeout**: Merge on green `PR static checks`, close linked issues, delete surplus branches/worktrees; on end-of-day closeout run `gh workflow run tests.yml --ref main -f run_suite=true` and clear PR/issue queues.
-- **Temporary workspace**: Put scripts/fixtures/outputs in `.tmp/` and temp worktrees in `.tmp/worktrees/`. Keep the system drive and OS temp/profile dirs clear (redirect `TEMP`/`TMP`/`OPENFOCUS_DATA_DIR`/caches outside `tools/verify.py`), and clean up on completion.
-  Never create a temporary Git worktree on the system drive, including for
-  verification. Resolve the destination before running `git worktree add` and
-  keep it on the same non-system drive as the checkout. On Windows, compare
-  the resolved drive with `%SystemDrive%`. Use a checkout on a non-system
-  drive when temporary worktrees are needed.
+- **Temporary workspace**: Never write temporary files or caches to the system
+  drive (`C:` on Windows). This includes build and test output, generated
+  fixtures, logs, and application scratch files. Redirect `TEMP`, `TMP`,
+  `TMPDIR`, `OPENFOCUS_DATA_DIR`, `OPENFOCUS_LOG_DIR`, and tool caches to a
+  task directory under the checkout's ignored `.tmp/` on a non-system drive
+  before running tools. Use non-system storage for application scratch and
+  clean up temporary files on completion. Put temporary Git worktrees for any
+  purpose in `.tmp/worktrees/` on the checkout's drive. Before `git worktree add`,
+  resolve the destination and verify that it is on that non-system drive.
+  On Windows, check the drive against `%SystemDrive%`.
 
 ## UI & engineering heuristics
 
