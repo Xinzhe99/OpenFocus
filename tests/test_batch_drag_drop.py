@@ -1015,3 +1015,59 @@ def test_open_frames_picker_remembers_the_chosen_type(qapp, tmp_path, monkeypatc
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_open_video_remembers_filter_across_language_change_and_cancel(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QFileDialog, QWidget
+
+    from controllers.source_manager import SourceManager
+    from locales import trans
+    from utils import file_dialogs, settings_store
+
+    video = tmp_path / "recording.mp4"
+    video.touch()
+    monkeypatch.setattr(file_dialogs, "_use_native_file_dialog", lambda: False)
+    settings_file = str(tmp_path / "settings.ini")
+    settings = QSettings(settings_file, QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, "get_settings", lambda: settings)
+    monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(trans, "current_lang", "en")
+    window = QWidget()
+    manager = SourceManager(window)
+    opened = []
+    monkeypatch.setattr(manager, "load_video_stack", opened.append)
+    seen = []
+
+    def use_picker(index, *, accept):
+        def choose():
+            dialog = qapp.activeModalWidget()
+            if not isinstance(dialog, QFileDialog):
+                return
+            seen.append(dialog.selectedNameFilter())
+            dialog.selectNameFilter(dialog.nameFilters()[index])
+            if accept:
+                dialog.selectFile(str(video))
+                dialog.accept()
+            else:
+                dialog.reject()
+
+        QTimer.singleShot(0, choose)
+        manager.prompt_and_load_video()
+
+    try:
+        use_picker(1, accept=True)
+        settings.sync()
+        settings = QSettings(settings_file, QSettings.Format.IniFormat)
+        monkeypatch.setattr(trans, "current_lang", "zh")
+        use_picker(0, accept=False)
+        use_picker(0, accept=True)
+        use_picker(1, accept=False)
+        assert seen[0].startswith("Video Files (")
+        assert seen[1:3] == ["所有文件 (*)", "所有文件 (*)"]
+        assert seen[3].startswith("视频文件 (")
+        assert [os.path.normcase(os.path.normpath(path)) for path in opened] == [
+            os.path.normcase(str(video))] * 2
+    finally:
+        window.deleteLater()
+        qapp.processEvents()
