@@ -562,7 +562,7 @@ def restore_default_settings(window) -> None:
                  'retouch/auto_bg_mode', 'retouch/auto_bg_clean',
                  'retouch/auto_bg_soft_parts', 'compare/preview_size',
                  'depthmap/colormap', 'depthmap/gamma', 'depthmap/smooth',
-                 'depthmap/invert', 'depthmap/relief',
+                 'depthmap/invert', 'depthmap/relief', 'depthmap/surface_view',
                  'raw_develop/wb_mode', 'raw_develop/wb_temp_shift',
                  'raw_develop/wb_tint_shift', 'raw_develop/highlight_mode',
                  'raw_develop/demosaic', 'raw_develop/exposure_ev',

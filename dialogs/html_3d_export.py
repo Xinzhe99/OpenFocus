@@ -184,6 +184,7 @@ class Html3DExportDialog(QDialog):
         physical_z_range_um: Optional[Tuple[float, float]] = None,
         pixel_size_um: Optional[float] = None,
         colormap_name: str = "",
+        pan: Tuple[float, float] = (0.0, 0.0),
     ) -> Html3DOptions:
         mode = str(self.mode_combo.currentData() or "textured")
         if mode not in RENDER_MODES:
@@ -211,4 +212,5 @@ class Html3DExportDialog(QDialog):
             pixel_size_um=pixel_size_um,
             colormap_name=colormap_name,
             language=trans.current_lang,
+            pan=pan,
         ).normalized()

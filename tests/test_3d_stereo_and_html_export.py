@@ -245,6 +245,7 @@ def test_turntable_gif_export(tmp_path):
         fps=10,
         motion_mode="rock_25",
         render_mode="shaded_clay",
+        pan=(0.08, -0.04),
     )
     progress = []
     written = export_turntable_video(
@@ -262,6 +263,13 @@ def test_turntable_gif_export(tmp_path):
         assert getattr(gif, "is_animated", False)
         assert gif.n_frames == 8
         assert gif.size == (200, 150)
+        rgb = np.asarray(gif.convert("RGB"))
+    centered = render_heightfield(height, texture, opts.width, opts.height,
+                                  mesh_step=opts.mesh_step, render_mode=opts.render_mode)
+    source_mask = np.any(centered != centered[0, 0], axis=2)
+    exported_mask = np.any(rgb != rgb[0, 0], axis=2)
+    assert np.argwhere(exported_mask).mean(axis=0) == pytest.approx(
+        np.argwhere(source_mask).mean(axis=0) + [-6, 12], abs=0.5)
 
 
 def test_turntable_mp4_export(tmp_path):
@@ -676,6 +684,89 @@ def test_depth_surface_adaptive_lod_and_release_refine(qapp):
     finally:
         surf.close()
         surf.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_depth_surface_drag_renders_continuously_through_pole(qapp, direction):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from widgets.depth_surface import DepthSurface
+
+    surface = DepthSurface()
+    surface.resize(480, 360)
+    surface.set_surface(*_synthetic_surface(240, 320))
+    surface.set_camera_state(-35.0, direction * 88.8, 1.0)
+    left = Qt.MouseButton.LeftButton
+    no_modifier = Qt.KeyboardModifier.NoModifier
+    start = QPointF(200, 180)
+    try:
+        qapp.sendEvent(surface, QMouseEvent(QMouseEvent.Type.MouseButtonPress, start, left, left, no_modifier))
+        previous_mask = None
+        for step in range(3):
+            point = start + QPointF(0, direction * 2 * step)
+            qapp.sendEvent(surface, QMouseEvent(QMouseEvent.Type.MouseMove, point, Qt.MouseButton.NoButton,
+                                              left, no_modifier))
+            assert surface.camera_state()[1] == pytest.approx(direction * (88.8 + 1.2 * step))
+            _, rgb = surface._rasterise_with_buf("#12161b", "#4c8dff", mesh_step=30, fast_fill=True)
+            mask = np.any(rgb != rgb[0, 0], axis=2)
+            assert mask.sum() > 700
+            if previous_mask is not None:
+                assert np.count_nonzero(mask ^ previous_mask) < 0.5 * previous_mask.sum()
+            previous_mask = mask
+        qapp.sendEvent(surface, QMouseEvent(QMouseEvent.Type.MouseButtonRelease, point, left,
+                                          Qt.MouseButton.NoButton, no_modifier))
+    finally:
+        surface.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("gesture", ["middle", "shift"])
+def test_depth_surface_pan_and_lighting_survive_reopening(qapp, tmp_path, monkeypatch, gesture):
+    from PyQt6.QtCore import QPointF, QSettings, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from dialogs import depthmap
+
+    path = str(tmp_path / "depthmap.ini")
+    settings = QSettings(path, QSettings.Format.IniFormat)
+    monkeypatch.setattr(depthmap, "get_settings", lambda: settings)
+    dialog = depthmap.DepthMapDialog()
+    try:
+        surface = dialog.surface
+        surface.resize(480, 360)
+        surface.set_camera_state(-24.0, 115.0, 1.3)
+        dialog.detail_slider.setValue(75)
+        dialog.light_azimuth_slider.setValue(240)
+        dialog.light_elevation_slider.setValue(40)
+        dialog.light_key_slider.setValue(90)
+        dialog.light_fill_slider.setValue(35)
+        dialog.light_ambient_slider.setValue(45)
+        button, modifier = (Qt.MouseButton.MiddleButton, Qt.KeyboardModifier.NoModifier) if gesture == "middle" else (
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+        start, end = QPointF(200, 180), QPointF(236, 162)
+        qapp.sendEvent(surface, QMouseEvent(QMouseEvent.Type.MouseButtonPress, start, button, button, modifier))
+        qapp.sendEvent(surface, QMouseEvent(QMouseEvent.Type.MouseMove, end, Qt.MouseButton.NoButton, button, modifier))
+        qapp.sendEvent(surface, QMouseEvent(QMouseEvent.Type.MouseButtonRelease, end, button,
+                                          Qt.MouseButton.NoButton, modifier))
+        assert surface.camera_state() == (-24.0, 115.0, 1.3)
+        assert surface.pan_offset() == pytest.approx((0.1, -0.05))
+    finally:
+        dialog.reject()
+    settings.sync()
+    settings = QSettings(path, QSettings.Format.IniFormat)
+    reopened = depthmap.DepthMapDialog()
+    try:
+        assert reopened.surface.camera_state() == (-24.0, 115.0, 1.3)
+        assert reopened.surface.pan_offset() == pytest.approx((0.1, -0.05))
+        assert reopened.detail_slider.value() == 75
+        lighting = reopened.surface.lighting()
+        assert (lighting.key_azimuth, lighting.key_elevation, lighting.key_intensity,
+                lighting.fill_intensity, lighting.ambient) == pytest.approx((240, 40, 0.9, 0.35, 0.45))
+        reopened.btn_surface_reset.click()
+        assert reopened.surface.camera_state() == (-35.0, 45.0, 1.0)
+        assert reopened.surface.pan_offset() == (0.0, 0.0)
+    finally:
+        reopened.reject()
         qapp.processEvents()
 
 

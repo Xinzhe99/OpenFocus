@@ -96,6 +96,7 @@ class TurntableOptions:
     background_rgb: Tuple[int, int, int] = (18, 22, 27)
     accent_rgb: Tuple[int, int, int] = (76, 141, 255)
     wireframe_rgb: Optional[Tuple[int, int, int]] = None
+    pan: Tuple[float, float] = (0.0, 0.0)
 
     def normalized(self) -> "TurntableOptions":
         fmt = str(self.output_format or "mp4").strip().lower().lstrip(".")
@@ -130,6 +131,7 @@ class TurntableOptions:
                 if self.wireframe_rgb is not None
                 else None
             ),
+            pan=self.pan,
         )
 
 
@@ -574,6 +576,7 @@ def render_heightfield(
     yaw: float = -35.0,
     pitch: float = 45.0,
     zoom: float = 1.0,
+    pan: Tuple[float, float] = (0.0, 0.0),
     relief: float = 0.15,
     invert: bool = False,
     extent: Optional[Tuple[int, int]] = None,
@@ -629,10 +632,12 @@ def render_heightfield(
     )
     v = verts @ rot_t
 
-    cam_extent = 1.25
-    scale = np.float32((min(w, h) * 0.5 / cam_extent) * float(zoom))
-    px_all = np.rint(np.float32(w * 0.5) + v[:, 0] * scale).astype(np.int32)
-    py_all = np.rint(np.float32(h * 0.5) - v[:, 1] * scale).astype(np.int32)
+    short_edge = min(w, h)
+    scale = np.float32(short_edge * 0.5 / 1.25 * float(zoom))
+    center_x = np.float32(w * 0.5 + pan[0] * short_edge)
+    center_y = np.float32(h * 0.5 + pan[1] * short_edge)
+    px_all = np.rint(center_x + v[:, 0] * scale).astype(np.int32)
+    py_all = np.rint(center_y - v[:, 1] * scale).astype(np.int32)
     depth_all = v[:, 2]
 
     canvas = np.empty((h, w, 3), dtype=np.uint8)
@@ -1096,6 +1101,7 @@ def export_turntable_video(
             yaw=yaw,
             pitch=pitch,
             zoom=opts.zoom,
+            pan=opts.pan,
             relief=opts.relief,
             invert=opts.invert,
             extent=extent,

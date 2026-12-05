@@ -75,6 +75,7 @@ class Html3DOptions:
     pixel_size_um: Optional[float] = None
     colormap_name: str = ""
     language: str = "en"
+    pan: Tuple[float, float] = (0.0, 0.0)
 
     def normalized(self) -> "Html3DOptions":
         grid = max(32, min(1024, int(self.max_grid_size)))
@@ -125,6 +126,7 @@ class Html3DOptions:
             pixel_size_um=px_um,
             colormap_name=str(self.colormap_name or "").strip(),
             language=normalize_viewer_lang(self.language),
+            pan=self.pan,
         )
 
 
@@ -315,6 +317,7 @@ def build_html_3d_viewer(
         "yaw": round(float(opts.initial_yaw), 2),
         "pitch": round(float(opts.initial_pitch), 2),
         "zoom": round(float(opts.initial_zoom), 3),
+        "pan": [round(float(value), 6) for value in opts.pan],
         "motion": opts.auto_motion,
         "theme": opts.theme,
         "showFooter": bool(opts.show_footer),
@@ -727,6 +730,8 @@ if(!DATA.hasTexture){
 }
 
 const MODE_INDEX = {textured:0, shaded_clay:1, depth_color:2, wireframe:3, textured_wireframe:4};
+const initialPanX = 2 * (DATA.pan?.[0] ?? 0);
+const initialPanY = -2 * (DATA.pan?.[1] ?? 0);
 const state = {
   gl: null,
   isWebGL2: false,
@@ -740,13 +745,13 @@ const state = {
   yaw: DATA.yaw ?? -35,
   pitch: DATA.pitch ?? 42,
   zoom: DATA.zoom ?? 1.0,
-  panX: 0,
-  panY: 0,
+  panX: initialPanX,
+  panY: initialPanY,
   tYaw: DATA.yaw ?? -35,
   tPitch: DATA.pitch ?? 42,
   tZoom: DATA.zoom ?? 1.0,
-  tPanX: 0,
-  tPanY: 0,
+  tPanX: initialPanX,
+  tPanY: initialPanY,
   motion: DATA.motion || "off",
   lastSavedMotion: (DATA.motion && DATA.motion !== "off") ? DATA.motion : "turntable_360",
   speed: 1.0,
@@ -1365,13 +1370,15 @@ canvas.addEventListener("wheel", (e) => {
   scheduleDraw();
 }, {passive:false});
 
-canvas.addEventListener("dblclick", () => {
+function resetView(){
   state.tYaw = DATA.yaw ?? -35;
   state.tPitch = DATA.pitch ?? 42;
   state.tZoom = DATA.zoom ?? 1.0;
-  state.tPanX = 0; state.tPanY = 0;
+  state.tPanX = initialPanX;
+  state.tPanY = initialPanY;
   scheduleDraw();
-});
+}
+canvas.addEventListener("dblclick", resetView);
 
 // UI Bindings
 document.querySelectorAll("[data-mode]").forEach((btn) => {
@@ -1399,10 +1406,7 @@ $("btnResetLight").addEventListener("click", () => {
   state.ambient = DATA.light.ambient; state.specular = DATA.light.specular;
   syncUI(); scheduleDraw();
 });
-$("btnResetView").addEventListener("click", () => {
-  state.tYaw = DATA.yaw ?? -35; state.tPitch = DATA.pitch ?? 42; state.tZoom = DATA.zoom ?? 1.0;
-  state.tPanX = 0; state.tPanY = 0; scheduleDraw();
-});
+$("btnResetView").addEventListener("click", resetView);
 $("selMotion").addEventListener("change", (e) => {
   state.motion = e.target.value;
   if(state.motion !== "off") state.lastSavedMotion = state.motion;
