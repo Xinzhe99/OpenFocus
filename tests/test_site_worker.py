@@ -33,6 +33,7 @@ def built_site(tmp_path, monkeypatch):
     root = tmp_path / "checkout"
     site = root / "site"
     site.mkdir(parents=True)
+    shutil.copyfile(original_root / "llms.txt", root / "llms.txt")
     for name in ("template.html", *build_site.PAGE_TEMPLATES.values(),
                  "contributors.json", "style.css", "app.js", "install.ps1"):
         shutil.copyfile(original_root / "site" / name, site / name)

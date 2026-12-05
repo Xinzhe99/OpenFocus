@@ -9,7 +9,7 @@ The default origin is https://openfocus.top; set SITE_ORIGIN to override the
 canonical URLs, sitemap, Open Graph tags and installer commands.
 
 The output is plain static files: localized home, contributor, privacy and 404 pages,
-inlined CSS and JavaScript, optimised images, robots.txt, sitemap.xml and
+inlined CSS and JavaScript, optimised images, llms.txt, robots.txt, sitemap.xml and
 _headers. See docs/WEBSITE_OPERATIONS.md for the production deployment configuration.
 """
 
@@ -479,6 +479,8 @@ def main() -> int:
         text = (SITE / installer).read_text(encoding="utf-8")
         (DIST / installer).write_text(text, encoding="utf-8", newline="\n")
 
+    shutil.copyfile(ROOT / "llms.txt", DIST / "llms.txt")
+
     (DIST / "robots.txt").write_text(
         f"User-agent: *\nAllow: /\n\nSitemap: {ORIGIN}/sitemap.xml\n",
         encoding="utf-8", newline="\n",
@@ -514,6 +516,10 @@ def main() -> int:
         "  X-Frame-Options: DENY\n"
         "\n"
         f"{page_headers}"
+        "/llms.txt\n"
+        "  Content-Type: text/plain; charset=utf-8\n"
+        "  Cache-Control: public, max-age=300\n"
+        "\n"
         "/install.sh\n"
         "  Content-Type: text/plain; charset=utf-8\n"
         "  Cache-Control: public, max-age=300\n"
