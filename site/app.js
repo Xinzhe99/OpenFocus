@@ -128,6 +128,100 @@
     if (image.complete && !image.naturalWidth) unavailable();
   }
 
+  const downloadId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  async function saveVerifiedDownload(handle, kind, asset, visitId) {
+    const transfer = new AbortController();
+    let receipt;
+    let bytes = 0;
+    try {
+      const response = await fetch('/download/latest/' + kind, {
+        mode: 'same-origin', redirect: 'error', credentials: 'omit', cache: 'no-store',
+        headers: { 'X-OpenFocus-Download-Visit': visitId }, signal: transfer.signal,
+      });
+      const length = response.headers.get('Content-Length');
+      if (response.status !== 200 || !response.body || !/^\d+$/.test(length || '') || Number(length) !== asset.size ||
+          response.headers.get('Content-Disposition') !== `attachment; filename="${asset.name}"`) {
+        throw new Error('Unexpected download response');
+      }
+      receipt = response.headers.get('X-OpenFocus-Download-Receipt');
+      const writable = await handle.createWritable();
+      const checked = new TransformStream({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes > asset.size) throw new Error('Download exceeds declared length');
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (bytes !== asset.size) throw new Error('Incomplete download');
+        },
+      });
+      // pipeTo aborts the file on a stream error and waits for close on success.
+      await response.body.pipeThrough(checked).pipeTo(writable);
+    } catch (error) {
+      transfer.abort();
+      throw error;
+    }
+    if (receipt && downloadId.test(receipt)) {
+      void fetch('/api/download-verification/complete', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', credentials: 'omit', keepalive: true,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ receipt, bytes }),
+      }).catch(() => {});
+    }
+  }
+
+  async function enableVerifiedSave(tag) {
+    const control = $('#verified-save');
+    if (!control || typeof window.showSaveFilePicker !== 'function') return;
+    if (document.prerendering) {
+      await new Promise((resolve) => document.addEventListener('prerenderingchange', resolve, { once: true }));
+    }
+
+    const mirrorResponse = await fetch('/api/updates?channel=stable', {
+      mode: 'same-origin', redirect: 'error', credentials: 'omit',
+    });
+    if (!mirrorResponse.ok) return;
+    const mirror = await mirrorResponse.json();
+    if (mirror?.tag !== tag || mirror.actual_tag) return;
+
+    const packages = $('#verified-package');
+    for (const option of Array.from(packages.options)) {
+      const asset = mirror.assets?.[option.value];
+      if (!asset || typeof asset.name !== 'string' ||
+          !asset.name.startsWith(`OpenFocus-${tag}-`) || !/^[\w.-]+$/.test(asset.name) ||
+          !Number.isSafeInteger(asset.size) || asset.size <= 0) option.remove();
+    }
+    if (!packages.options.length) return;
+
+    const visit = await fetch('/api/download-verification/visit', {
+      method: 'POST', mode: 'same-origin', redirect: 'error', credentials: 'omit', cache: 'no-store',
+    });
+    if (visit.status !== 201) return;
+    const { visit_id: visitId } = await visit.json();
+    if (typeof visitId !== 'string' || !downloadId.test(visitId)) return;
+
+    const button = $('#verified-save-button');
+    const status = $('#verified-save-status');
+    button.addEventListener('click', async () => {
+      if (button.getAttribute('aria-disabled') === 'true') return;
+      const kind = packages.value;
+      const asset = mirror.assets[kind];
+      button.setAttribute('aria-disabled', 'true');
+      status.textContent = '';
+      try {
+        const handle = await window.showSaveFilePicker({ suggestedName: asset.name });
+        status.textContent = status.dataset.saving;
+        await saveVerifiedDownload(handle, kind, asset, visitId);
+        status.textContent = status.dataset.saved;
+      } catch (error) {
+        if (error.name !== 'AbortError' || status.textContent) status.textContent = status.dataset.failed;
+      } finally {
+        button.removeAttribute('aria-disabled');
+      }
+    });
+    control.hidden = false;
+  }
+
   // Keep version labels and download cards on the current stable release.
   (async () => {
     const releaseTags = document.querySelectorAll('[data-release-tag]');
@@ -174,6 +268,7 @@
         }
       });
       applyDownload();
+      void enableVerifiedSave(data.tag).catch(() => {});
     } catch {}
   })();
 

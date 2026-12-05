@@ -2,7 +2,6 @@
   "$schema": "https://unpkg.com/wrangler/config-schema.json",
   "name": "openfocus-site",
   "compatibility_date": "2026-11-01",
-  "compatibility_flags": ["enable_request_signal"],
   "main": "./worker.js",
   "routes": [
     { "pattern": "openfocus.top", "custom_domain": true },
