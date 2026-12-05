@@ -1574,6 +1574,8 @@ class ExportManager:
             lambda success, msg: self.on_gif_saved(success, msg, duration_ms)
         )
         self.gif_worker.finished.connect(self._gif_thread_finished)
+        import time as _time
+        self._gif_export_started_at = _time.monotonic()
         self.gif_worker.start()
 
     def _cancel_gif(self):
@@ -1596,19 +1598,30 @@ class ExportManager:
             dialog.finish()
             dialog.deleteLater()
 
+        import time as _time
+        started = getattr(self, "_gif_export_started_at", None)
+        self._gif_export_started_at = None
+        elapsed_ms = (
+            int(round((_time.monotonic() - started) * 1000))
+            if started is not None
+            else None
+        )
+
         if _window_unavailable(window):
             return
 
         if message == 'CANCELLED':
             from utils.feature_telemetry import record_feature_event
-            record_feature_event(feature="export", outcome="cancelled", source="gui")
+            record_feature_event(
+                feature="export", outcome="cancelled", source="gui", duration_ms=elapsed_ms
+            )
             window.statusBar().showMessage(trans.t('compare_cancelled'), 8000)
             return
 
         if success:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="success", source="gui", duration_ms=duration_ms
+                feature="export", outcome="success", source="gui", duration_ms=elapsed_ms
             )
             _show_saved_box_with_open_folder(
                 window,
@@ -1620,7 +1633,11 @@ class ExportManager:
         else:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="failed", source="gui", error_code=message
+                feature="export",
+                outcome="failed",
+                source="gui",
+                duration_ms=elapsed_ms,
+                error_code=message,
             )
             show_message_box(
                 window,

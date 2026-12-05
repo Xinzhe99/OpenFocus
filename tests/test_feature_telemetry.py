@@ -691,11 +691,18 @@ def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     engine._on_worker_completed(cand, "/no/out/stack1.png", 1.25)
     engine._on_worker_failed(cand, "CANCELLED")
 
-    # ExportManager GIF success & video cancelled
+    # ExportManager GIF success (verifying elapsed runtime, NOT per-frame delay) & video cancelled
     em = ExportManager(_DummyWin())
     monkeypatch.setattr("controllers.export_manager._window_unavailable", lambda w: False)
     monkeypatch.setattr("controllers.export_manager._show_saved_box_with_open_folder", lambda *a, **k: None)
-    em.on_gif_saved(True, "/no/out.gif", 450)
+    monkeypatch.setattr("controllers.export_manager.show_message_box", lambda *a, **k: None)
+    em._gif_export_started_at = time.monotonic() - 3.5
+    em.on_gif_saved(True, "/no/out.gif", 100)  # 100ms is GIF frame delay, NOT export elapsed time
+    assert em._gif_export_started_at is None
+    em._gif_export_started_at = time.monotonic() - 1.2
+    em.on_gif_saved(False, "CANCELLED", 100)
+    em._gif_export_started_at = time.monotonic() - 0.8
+    em.on_gif_saved(False, "disk full", 100)
     em.on_video_saved(False, "CANCELLED", None)
 
     _flush_recorded()
@@ -705,6 +712,16 @@ def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     assert ("watch_folder", "cancelled", "watch", None) in features
     assert ("export", "success", "gui", None) in features
     assert ("export", "cancelled", "gui", None) in features
+    assert ("export", "failed", "gui", "io_error") in features
+    gif_success = next(e for e in recorded if e["feature"] == "export" and e["outcome"] == "success")
+    assert gif_success["duration_ms"] is not None and gif_success["duration_ms"] >= 3000
+    gif_cancelled = next(
+        e for e in recorded
+        if e["feature"] == "export" and e["outcome"] == "cancelled" and e["duration_ms"] is not None
+    )
+    assert gif_cancelled["duration_ms"] >= 1000
+    gif_failed = next(e for e in recorded if e["feature"] == "export" and e["outcome"] == "failed")
+    assert gif_failed["duration_ms"] is not None and gif_failed["duration_ms"] >= 500
     for b in ft.build_batches(recorded, app_version="2.1.3", platform_name="windows"):
         assert_backend_contract(b)
 
