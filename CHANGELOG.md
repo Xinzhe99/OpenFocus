@@ -19,6 +19,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Stack video export can skip unchecked frames, take every Nth frame, fit a
   target duration, hold the first and last frames, and repeat playback. It also
   offers a progress bar and filename timestamps.
+- Input stack video and multi-page TIFF exports use the configured filename
+  template and the selected source frames.
 - The video exporter can install or select FFmpeg from its options dialog and
   offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
   installed encoder supports them.
