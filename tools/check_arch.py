@@ -19,6 +19,7 @@ import ast
 import builtins
 import collections
 from dataclasses import dataclass
+import errno as _errno_mod
 import json
 from pathlib import Path
 import re
@@ -596,11 +597,41 @@ def _classify_expr_kind(
     return None
 
 
+def _resolve_errno_code(node: ast.AST) -> int | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.Attribute):
+        val = getattr(_errno_mod, node.attr, None)
+        return val if isinstance(val, int) else None
+    if isinstance(node, ast.Name):
+        val = getattr(_errno_mod, node.id, None)
+        return val if isinstance(val, int) else None
+    return None
+
+
+def _is_builtin_exception_subclass(exc_name: str | None, base_cls: type[BaseException]) -> bool:
+    if not exc_name:
+        return False
+    exc_cls = getattr(builtins, exc_name, None)
+    return isinstance(exc_cls, type) and issubclass(exc_cls, base_cls)
+
+
 def _raised_exception_name(exc: ast.AST | None) -> str | None:
     if exc is None:
         return None
     if isinstance(exc, ast.Call):
-        return _call_target_name(exc.func) or None
+        name = _call_target_name(exc.func) or None
+        if name in ("OSError", "IOError", "EnvironmentError") and len(exc.args) >= 2:
+            code = _resolve_errno_code(exc.args[0])
+            if code is not None:
+                return type(OSError(code, "")).__name__
+        if name == "BaseExceptionGroup" and len(exc.args) >= 2:
+            members = exc.args[1]
+            if isinstance(members, (ast.List, ast.Tuple)) and members.elts:
+                member_names = [_raised_exception_name(elt) for elt in members.elts]
+                if all(_is_builtin_exception_subclass(m, Exception) for m in member_names):
+                    return "ExceptionGroup"
+        return name
     if isinstance(exc, (ast.Name, ast.Attribute)):
         return _call_target_name(exc) or None
     return None
@@ -617,6 +648,8 @@ def _handler_caught_names(handler: ast.ExceptHandler) -> frozenset[str] | None:
 
 
 def _handlers_catch_exception(handlers: list[ast.ExceptHandler], exc_name: str | None) -> bool:
+    exc_cls = getattr(builtins, exc_name, None) if exc_name else None
+    is_builtin_exc = isinstance(exc_cls, type) and issubclass(exc_cls, BaseException)
     for handler in handlers:
         caught = _handler_caught_names(handler)
         if caught is None or "BaseException" in caught:
@@ -625,19 +658,14 @@ def _handlers_catch_exception(handlers: list[ast.ExceptHandler], exc_name: str |
             continue
         if exc_name in caught:
             return True
-        if "Exception" in caught and exc_name not in {
-            "BaseException",
-            "KeyboardInterrupt",
-            "SystemExit",
-            "GeneratorExit",
-        }:
-            return True
-        exc_cls = getattr(builtins, exc_name, None)
-        if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
+        if is_builtin_exc and isinstance(exc_cls, type):
             for c_name in caught:
                 c_cls = getattr(builtins, c_name, None)
                 if isinstance(c_cls, type) and issubclass(c_cls, BaseException) and issubclass(exc_cls, c_cls):
                     return True
+            continue
+        if "Exception" in caught:
+            return True
     return False
 
 

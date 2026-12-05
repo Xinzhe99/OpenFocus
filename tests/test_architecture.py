@@ -1181,3 +1181,40 @@ def test_of_conc_002_propagates_unmatched_exception_past_inner_handler(tmp_path)
     _write(tmp_path, "controllers/worker.py", template.format(worker="QThread", handled="RuntimeError"))
     _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
     assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+
+def test_of_conc_002_matches_builtin_exception_hierarchy_and_oserror_errno(tmp_path):
+    template = (
+        "import errno\n"
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop():\n"
+        "    process = QProcess()\n"
+        "    try:\n"
+        "        try:\n"
+        "            process = QThread()\n"
+        "            raise {exception}\n"
+        "        except {caught}:\n"
+        "            return\n"
+        "        finally:\n"
+        "            pass\n"
+        "    except BaseException:\n"
+        "        process.terminate()\n"
+    )
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        template.format(exception="BaseExceptionGroup('cancel', [KeyboardInterrupt()])", caught="Exception"),
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+    for exc_expr, caught in (
+        ("ExceptionGroup('failure', [RuntimeError()])", "Exception"),
+        ("BaseExceptionGroup('failure', [RuntimeError()])", "Exception"),
+        ("OSError(errno.ENOENT, 'missing')", "FileNotFoundError"),
+        ("FileNotFoundError('missing')", "OSError"),
+    ):
+        _write(tmp_path, "controllers/worker.py", template.format(exception=exc_expr, caught=caught))
+        _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+        assert not any(v.rule_id == "OF-CONC-002" for v in violations), f"unexpected violation for {exc_expr} / {caught}"
