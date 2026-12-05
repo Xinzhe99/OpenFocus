@@ -925,3 +925,61 @@ def test_of_conc_002_catches_class_annotated_thread_attr_and_reassigned_local(tm
     )
     _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
     assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+
+def test_of_conc_002_tracks_try_except_bindings_and_cross_method_rebind(tmp_path):
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop():\n"
+        "    try:\n"
+        "        process = QThread()\n"
+        "        raise ValueError('failed')\n"
+        "    except ValueError:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop():\n"
+        "    try:\n"
+        "        process = QProcess()\n"
+        "        raise ValueError('failed')\n"
+        "    except ValueError:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "class Controller:\n"
+        "    def __init__(self):\n"
+        "        self.process = QThread()\n\n"
+        "    def switch_backend(self):\n"
+        "        self.process.terminate()\n"
+        "        self.process = QProcess()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "self.process.terminate" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "class Controller:\n"
+        "    def __init__(self):\n"
+        "        self.process = QProcess()\n\n"
+        "    def switch_backend(self):\n"
+        "        self.process.terminate()\n"
+        "        self.process = QProcess()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)

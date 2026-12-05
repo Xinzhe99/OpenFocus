@@ -695,6 +695,10 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                                 _apply_binding(f"self.{tgt.id}", kind, cls_proc_vars, cls_thread_vars)
 
             # 2. Collect `self.<attr>` bindings across methods (including from annotated parameters).
+            # Preserve any `self.<attr>` ever bound to a thread across methods so a later
+            # reassignment to QProcess in another method cannot hide an earlier QThread.
+            method_thread_attrs: set[str] = set()
+            method_proc_attrs: set[str] = set()
             for item in stmt.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     m_thread = set(cls_thread_vars) | _collect_param_annotated_bindings(item, thread_ctors)
@@ -708,7 +712,10 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                                     if key:
                                         _apply_binding(key, kind, m_proc, m_thread)
                                         if key.startswith("self."):
-                                            _apply_binding(key, kind, cls_proc_vars, cls_thread_vars)
+                                            if kind == "thread":
+                                                method_thread_attrs.add(key)
+                                            else:
+                                                method_proc_attrs.add(key)
                         elif isinstance(sub, ast.AnnAssign):
                             key = _binding_key(sub.target)
                             if key:
@@ -721,8 +728,13 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                                 if kind:
                                     _apply_binding(key, kind, m_proc, m_thread)
                                     if key.startswith("self."):
-                                        _apply_binding(key, kind, cls_proc_vars, cls_thread_vars)
+                                        if kind == "thread":
+                                            method_thread_attrs.add(key)
+                                        else:
+                                            method_proc_attrs.add(key)
 
+            cls_thread_vars |= method_thread_attrs
+            cls_proc_vars = (cls_proc_vars | method_proc_attrs) - cls_thread_vars
             _walk_block(stmt.body, cls_proc_vars, cls_thread_vars, cls_in_qprocess, cls_in_thread)
             return proc_vars, thread_vars
 
@@ -802,11 +814,26 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             return _walk_block(stmt.body, cur_proc, cur_thread, in_qprocess, in_thread)
 
         if isinstance(stmt, ast.Try):
-            b_proc, b_thread = _walk_block(stmt.body, proc_vars, thread_vars, in_qprocess, in_thread)
-            merged_thread = set(b_thread)
+            b_proc = set(proc_vars)
+            b_thread = set(thread_vars)
+            try_ever_proc = set(proc_vars)
+            try_ever_thread = set(thread_vars)
+            for body_stmt in stmt.body:
+                b_proc, b_thread = _walk_stmt(body_stmt, b_proc, b_thread, in_qprocess, in_thread)
+                try_ever_proc |= b_proc
+                try_ever_thread |= b_thread
+            handler_in_thread = set(try_ever_thread)
+            handler_in_proc = try_ever_proc - handler_in_thread
+            merged_thread = set(try_ever_thread)
             merged_proc = set(b_proc)
             for handler in stmt.handlers:
-                h_proc, h_thread = _walk_block(handler.body, proc_vars, thread_vars, in_qprocess, in_thread)
+                h_proc, h_thread = _walk_block(
+                    handler.body,
+                    handler_in_proc,
+                    handler_in_thread,
+                    in_qprocess,
+                    in_thread,
+                )
                 merged_thread |= h_thread
                 merged_proc |= h_proc
             if stmt.orelse:
