@@ -1123,3 +1123,31 @@ def test_of_conc_002_preserves_bindings_across_suppressed_with_raise_and_nested_
     )
     _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
     assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+
+def test_of_conc_002_routes_nested_raise_through_inner_finally(tmp_path):
+    template = (
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(startup_failed):\n"
+        "    process = QProcess()\n"
+        "    failed_worker = {before}()\n"
+        "    cleanup_worker = {after}()\n"
+        "    try:\n"
+        "        try:\n"
+        "            if startup_failed:\n"
+        "                process = failed_worker\n"
+        "                raise RuntimeError('startup failed')\n"
+        "            return\n"
+        "        finally:\n"
+        "            process = cleanup_worker\n"
+        "    except RuntimeError:\n"
+        "        process.terminate()\n"
+    )
+
+    _write(tmp_path, "controllers/worker.py", template.format(before="QThread", after="QProcess"))
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+    _write(tmp_path, "controllers/worker.py", template.format(before="QProcess", after="QThread"))
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)

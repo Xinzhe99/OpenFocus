@@ -1071,8 +1071,9 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                     return_exits=inner_returns,
                     raise_exits=try_raise_exits,
                 )
-                try_ever_proc |= b_proc
-                try_ever_thread |= b_thread
+                if _block_falls_through([body_stmt]):
+                    try_ever_proc |= b_proc
+                    try_ever_thread |= b_thread
             for rz_proc, rz_thread in try_raise_exits:
                 try_ever_proc |= rz_proc
                 try_ever_thread |= rz_thread
@@ -1081,6 +1082,8 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             handler_in_proc = try_ever_proc - handler_in_thread
             any_ever_proc = set(try_ever_proc)
             any_ever_thread = set(try_ever_thread)
+            after_ever_proc: set[str] = set()
+            after_ever_thread: set[str] = set()
             after_raise_exits: list[tuple[set[str], set[str]]] = []
             reachable_exits: list[tuple[set[str], set[str]]] = []
 
@@ -1098,8 +1101,11 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         return_exits=inner_returns,
                         raise_exits=after_raise_exits,
                     )
-                    any_ever_proc |= o_proc
-                    any_ever_thread |= o_thread
+                    if _block_falls_through([o_stmt]):
+                        any_ever_proc |= o_proc
+                        any_ever_thread |= o_thread
+                        after_ever_proc |= o_proc
+                        after_ever_thread |= o_thread
                 if _block_falls_through(stmt.body) and _block_falls_through(stmt.orelse):
                     reachable_exits.append((o_proc, o_thread))
             elif _block_falls_through(stmt.body):
@@ -1119,19 +1125,19 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         return_exits=inner_returns,
                         raise_exits=after_raise_exits,
                     )
-                    any_ever_proc |= h_proc
-                    any_ever_thread |= h_thread
+                    if _block_falls_through([h_stmt]):
+                        any_ever_proc |= h_proc
+                        any_ever_thread |= h_thread
+                        after_ever_proc |= h_proc
+                        after_ever_thread |= h_thread
                 if _block_falls_through(handler.body):
                     reachable_exits.append((h_proc, h_thread))
 
             for rz_proc, rz_thread in after_raise_exits:
                 any_ever_proc |= rz_proc
                 any_ever_thread |= rz_thread
-
-            if raise_exits is not None:
-                if not stmt.handlers:
-                    raise_exits.extend(try_raise_exits)
-                raise_exits.extend(after_raise_exits)
+                after_ever_proc |= rz_proc
+                after_ever_thread |= rz_thread
 
             if reachable_exits:
                 post_thread: set[str] = set()
@@ -1167,8 +1173,9 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         raise_exits=raise_exits,
                     )
 
+                fin_falls_through = _block_falls_through(stmt.finalbody)
+
                 if return_exits is not None and inner_returns is not None:
-                    fin_falls_through = _block_falls_through(stmt.finalbody)
                     for ret_proc, ret_thread in inner_returns:
                         ret_post_proc, ret_post_thread = _walk_block(
                             stmt.finalbody,
@@ -1182,6 +1189,33 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         )
                         if fin_falls_through:
                             return_exits.append((ret_post_proc, ret_post_thread))
+
+                if raise_exits is not None:
+                    prop_raises: list[tuple[set[str], set[str]]] = []
+                    if not stmt.handlers:
+                        prop_raises.extend(try_raise_exits)
+                        prop_raises.append((try_ever_proc - try_ever_thread, set(try_ever_thread)))
+                    prop_raises.extend(after_raise_exits)
+                    if after_ever_proc or after_ever_thread:
+                        prop_raises.append((after_ever_proc - after_ever_thread, set(after_ever_thread)))
+                    seen_prop: set[tuple[frozenset[str], frozenset[str]]] = set()
+                    for rz_proc, rz_thread in prop_raises:
+                        sig = (frozenset(rz_proc), frozenset(rz_thread))
+                        if sig in seen_prop:
+                            continue
+                        seen_prop.add(sig)
+                        rz_post_proc, rz_post_thread = _walk_block(
+                            stmt.finalbody,
+                            rz_proc,
+                            rz_thread,
+                            in_qprocess,
+                            in_thread,
+                            emit_violations=False,
+                            return_exits=return_exits,
+                            raise_exits=raise_exits,
+                        )
+                        if fin_falls_through:
+                            raise_exits.append((rz_post_proc, rz_post_thread))
 
                 if reachable_exits:
                     return _walk_block(
@@ -1206,6 +1240,11 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         raise_exits=None,
                     )
                 return post_proc, post_thread
+
+            if raise_exits is not None:
+                if not stmt.handlers:
+                    raise_exits.extend(try_raise_exits)
+                raise_exits.extend(after_raise_exits)
             return post_proc, post_thread
 
         for child in ast.iter_child_nodes(stmt):
