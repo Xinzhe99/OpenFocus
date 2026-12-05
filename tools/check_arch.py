@@ -597,9 +597,28 @@ def _classify_expr_kind(
     return None
 
 
-def _resolve_errno_code(node: ast.AST) -> int | None:
+_NON_EXCEPTION_BASE_EXCEPTIONS = frozenset({
+    "BaseException",
+    "BaseExceptionGroup",
+    "KeyboardInterrupt",
+    "SystemExit",
+    "GeneratorExit",
+})
+
+
+def _resolve_int_literal(node: ast.AST) -> int | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
         return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = _resolve_int_literal(node.operand)
+        return -inner if inner is not None else None
+    return None
+
+
+def _resolve_errno_code(node: ast.AST) -> int | None:
+    lit = _resolve_int_literal(node)
+    if lit is not None:
+        return lit
     if isinstance(node, ast.Attribute):
         val = getattr(_errno_mod, node.attr, None)
         return val if isinstance(val, int) else None
@@ -612,6 +631,10 @@ def _resolve_errno_code(node: ast.AST) -> int | None:
 def _is_builtin_exception_subclass(exc_name: str | None, base_cls: type[BaseException]) -> bool:
     if not exc_name:
         return False
+    if exc_name == "ExceptionGroup":
+        return base_cls in (Exception, BaseException)
+    if exc_name == "BaseExceptionGroup":
+        return base_cls is BaseException
     exc_cls = getattr(builtins, exc_name, None)
     return isinstance(exc_cls, type) and issubclass(exc_cls, base_cls)
 
@@ -621,8 +644,18 @@ def _raised_exception_name(exc: ast.AST | None) -> str | None:
         return None
     if isinstance(exc, ast.Call):
         name = _call_target_name(exc.func) or None
-        if name in ("OSError", "IOError", "EnvironmentError") and len(exc.args) >= 2:
+        if name in ("OSError", "IOError", "EnvironmentError", "WindowsError") and len(exc.args) >= 2:
             code = _resolve_errno_code(exc.args[0])
+            if sys.platform == "win32" and len(exc.args) >= 4:
+                winerr_arg = exc.args[3]
+                if not (isinstance(winerr_arg, ast.Constant) and winerr_arg.value is None):
+                    winerr = _resolve_int_literal(winerr_arg)
+                    if winerr is None:
+                        return None
+                    try:
+                        return type(OSError(code if code is not None else 0, "", None, winerr)).__name__
+                    except TypeError:
+                        return name
             if code is not None:
                 return type(OSError(code, "")).__name__
         if name == "BaseExceptionGroup" and len(exc.args) >= 2:
@@ -658,6 +691,10 @@ def _handlers_catch_exception(handlers: list[ast.ExceptHandler], exc_name: str |
             continue
         if exc_name in caught:
             return True
+        if exc_name == "ExceptionGroup" and ({"Exception", "BaseExceptionGroup"} & caught):
+            return True
+        if exc_name in _NON_EXCEPTION_BASE_EXCEPTIONS:
+            continue
         if is_builtin_exc and isinstance(exc_cls, type):
             for c_name in caught:
                 c_cls = getattr(builtins, c_name, None)
