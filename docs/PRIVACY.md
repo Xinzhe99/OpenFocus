@@ -120,14 +120,18 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   the same local profile; a setting change is not broadcast to other running
   processes.
 - **Website downloads** — when website statistics are enabled, the site keeps
-  daily aggregate homepage views, download starts by package platform, initial
-  download requests and complete single-request file transfers. Direct and
-  repeat requests can count, including failures. Downloads redirected to GitHub
-  or resumed across requests may contribute a start while their completion
-  remains unobserved. Browser disk saves and installations are outside the site's
-  view. These totals use no cookies or personal identifiers. Optional detailed
-  download statistics also group starts by date, version, asset type, route and
-  source. Retries, scanners and incomplete downloads may count as starts.
+  daily aggregate homepage views, download starts by package platform and initial
+  stable download requests, including direct requests, retries and failures.
+  Optional detailed statistics group starts by date, version, asset type, route
+  and source. The server does not count the end of a transfer as a completed save.
+  Supported browsers can offer an optional verified save for mirrored packages.
+  This option counts eligible homepage visits and uses a random ID for each such
+  visit and a random receipt ID for each tracked attempt. The IDs are valid for
+  24 hours and expired records are removed by daily cleanup. A save counts only
+  when the browser receives the declared byte count, successfully saves the file
+  and delivers its receipt. Ordinary links, GitHub redirects and resumed requests
+  have no verified save count. This measurement uses no cookies, persistent
+  identifiers or local file paths and does not observe installation.
 - **Headless CLI** — makes no account, update, or active-installation ping
   requests. When the shared **Share usage statistics** (`usage/enabled`)
   preference is enabled, completed CLI runs send anonymous non-PII feature and

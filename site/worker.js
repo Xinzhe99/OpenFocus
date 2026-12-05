@@ -44,6 +44,8 @@ const DOWNLOAD_KINDS = new Set([
 ]);
 const EDGE_CACHE_SECONDS = 300;
 const NO_STORE = "no-store";
+const DOWNLOAD_VERIFICATION_TTL = 24 * 60 * 60;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const QR_ORIGIN = "https://account.openfocus.top";
 const QR_ROUTES = new Map([
   ["/wechat-group.png", "wechat-group"],
@@ -696,113 +698,72 @@ function recordWebsiteTraffic(db, ctx, { pageView = false, startedKind, click = 
   if (!ctx?.waitUntil) return;
   const platform = startedKind?.slice(0, startedKind.indexOf("-"));
   const legacy = pageView || Boolean(startedKind);
-  const measured = pageView || click;
   const write = Promise.resolve().then(() => db.prepare(`INSERT INTO website_traffic_daily
-    (day, page_views, download_starts, windows_downloads, macos_downloads, linux_downloads,
-      download_clicks, download_completions, download_tracking_views)
-    VALUES (date(?, 'unixepoch', '+8 hours'), ?, ?, ?, ?, ?, ?, ?, ?)
+    (day, page_views, download_starts, windows_downloads, macos_downloads, linux_downloads, download_clicks)
+    VALUES (date(?, 'unixepoch', '+8 hours'), ?, ?, ?, ?, ?, ?)
     ON CONFLICT(day) DO UPDATE SET page_views = page_views + excluded.page_views,
     download_starts = download_starts + excluded.download_starts,
     windows_downloads = COALESCE(windows_downloads + excluded.windows_downloads, windows_downloads, excluded.windows_downloads),
     macos_downloads = COALESCE(macos_downloads + excluded.macos_downloads, macos_downloads, excluded.macos_downloads),
     linux_downloads = COALESCE(linux_downloads + excluded.linux_downloads, linux_downloads, excluded.linux_downloads),
-    download_clicks = COALESCE(download_clicks + excluded.download_clicks, download_clicks, excluded.download_clicks),
-    download_completions = COALESCE(download_completions, excluded.download_completions),
-    download_tracking_views = COALESCE(download_tracking_views + excluded.download_tracking_views,
-      download_tracking_views, excluded.download_tracking_views)`)
+    download_clicks = COALESCE(download_clicks + excluded.download_clicks, download_clicks, excluded.download_clicks)`)
     .bind(now, Number(pageView), Number(Boolean(startedKind)),
       legacy ? Number(platform === "windows") : null, legacy ? Number(platform === "macos") : null,
       legacy ? Number(platform === "linux") : null,
-      measured ? Number(click) : null, measured ? 0 : null, measured ? Number(pageView) : null)
-    .run()).then((result) => result.success).catch(() => false);
+      pageView || click ? Number(click) : null)
+    .run()).catch(() => {});
   try {
     ctx.waitUntil(write);
-    return write;
   } catch {
     // Statistics must not delay or break the page or file response.
   }
 }
 
-async function writeCountedDownload(source, destination, length, signal) {
-  const writer = destination.getWriter();
-  let reader;
-  try {
-    reader = source.getReader({ mode: "byob" });
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
+async function handleDownloadVerification(request, url, db, visit) {
+  if (request.method !== "POST") return textResponse("Method Not Allowed", 405, { Allow: "POST" }, request.method);
+  if (url.hostname !== "openfocus.top" || request.headers.get("Origin") !== url.origin || isPrefetch(request)) {
+    return textResponse("Forbidden", 403);
   }
-  let buffer;
-  if (typeof reader?.readAtLeast === "function") {
-    buffer = new Uint8Array(Math.min(length, 128 * 1024));
-  } else {
-    reader?.releaseLock();
-    reader = source.getReader();
-  }
-  const abort = () => {
-    reader.cancel(signal.reason).catch(() => {});
-    writer.abort(signal.reason).catch(() => {});
-  };
-  signal.addEventListener("abort", abort, { once: true });
-  writer.closed.catch((error) => reader.cancel(error).catch(() => {}));
-  let remaining = length;
-  try {
-    if (signal.aborted) abort();
-    while (!signal.aborted) {
-      const { value, done } = buffer ? await reader.readAtLeast(buffer.byteLength, buffer)
-        : await reader.read();
-      if (done) {
-        await writer.close();
-        return remaining === 0;
-      }
-      remaining -= value.byteLength;
-      await writer.write(value);
-      // The native writer has consumed this view when the write resolves.
-      if (buffer) buffer = value.byteLength === buffer.byteLength ? value : new Uint8Array(value.buffer);
+  if (!db) return textResponse("Download verification unavailable", 503);
+  const now = Math.floor(Date.now() / 1000);
+  if (visit) {
+    try {
+      if (request.body && await readBoundedText(request, 0) !== "") return textResponse("Unexpected request body", 400);
+      const id = crypto.randomUUID();
+      await db.prepare(`INSERT INTO website_download_verification_visits (id, day, expires_at)
+        VALUES (?, date(?, 'unixepoch', '+8 hours'), ?)`).bind(id, now, now + DOWNLOAD_VERIFICATION_TTL).run();
+      return Response.json({ visit_id: id }, { status: 201, headers: jsonHeaders() });
+    } catch {
+      return textResponse("Download verification unavailable", 503);
     }
-  } catch (error) {
-    await Promise.allSettled([reader.cancel(error), writer.abort(error)]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-    reader.releaseLock();
-    writer.releaseLock();
   }
-  return false;
-}
 
-function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
-  if (!response.body || typeof FixedLengthStream !== "function") return response;
-  const length = Number(response.headers.get("Content-Length"));
-  if (!Number.isSafeInteger(length) || length <= 0) return response;
-  if (response.status !== 200 && !(response.status === 206 &&
-      response.headers.get("Content-Range") === `bytes 0-${length - 1}/${length}`)) return response;
-
+  if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get("Content-Type") || "")) {
+    return textResponse("Expected JSON", 415);
+  }
+  if (!request.body) return textResponse("Invalid receipt", 400);
+  let payload;
   try {
-    const { readable, writable } = new FixedLengthStream(length);
-    const tracked = new Response(readable, response);
-    const transfer = writeCountedDownload(response.body, writable, length, signal);
-    let completion;
-    signal.addEventListener("abort", () => {
-      if (!completion) return;
-      // The runtime can report disconnect after accepting the final write into the pipe.
-      ctx.waitUntil(completion.then((result) => {
-        if (result?.success && result.meta.changes === 1) {
-          return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions - 1
-            WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
-        }
-      }).catch(() => {}));
-    }, { once: true });
-    transfer.then((complete) => {
-      if (!complete || signal.aborted) return;
-      completion = clickWrite.then((recorded) => {
-        if (!recorded || signal.aborted) return;
-        return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
-          WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
-      });
-      ctx.waitUntil(completion.catch(() => {}));
-    }).catch(() => {});
-    return tracked;
+    const text = await readBoundedText(request, 128);
+    if (text === null) return textResponse("Request too large", 413);
+    payload = JSON.parse(text);
   } catch {
-    return response;
+    return textResponse("Invalid receipt", 400);
+  }
+  if (typeof payload?.receipt !== "string" || !UUID_V4.test(payload.receipt) || Object.keys(payload).length !== 2 ||
+      !Number.isSafeInteger(payload.bytes) || payload.bytes <= 0) {
+    return textResponse("Invalid receipt", 400);
+  }
+  try {
+    const accepted = await db.prepare(`UPDATE website_download_verification_attempts SET completed = 1
+      WHERE id = ? AND bytes = ? AND EXISTS (
+        SELECT 1 FROM website_download_verification_visits
+        WHERE id = website_download_verification_attempts.visit_id AND expires_at > ?
+      ) RETURNING id`).bind(payload.receipt.toLowerCase(), payload.bytes, now).first();
+    if (!accepted) return textResponse("Receipt unavailable", 404);
+    return new Response(null, { status: 204, headers: { "Cache-Control": NO_STORE } });
+  } catch {
+    return textResponse("Download verification unavailable", 503);
   }
 }
 
@@ -866,7 +827,7 @@ async function usageRequest(request, env) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
       Object.keys(payload).sort().join(",") !== "installation_id,platform,version" ||
       typeof payload.installation_id !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.installation_id) ||
+      !UUID_V4.test(payload.installation_id) ||
       typeof payload.version !== "string" || !/^[0-9]+(?:\.[0-9]+){1,3}(?:-beta\.[1-9][0-9]*)?$/.test(payload.version) || payload.version.length > 40 ||
       !["windows", "macos", "linux"].includes(payload.platform)) {
     return textResponse("Invalid usage report", 400);
@@ -941,8 +902,22 @@ async function handleDownload(request, env, ctx) {
     }
   }
 
-  const write = recordWebsiteTraffic(db, ctx, { startedKind, click, now });
-  return click && write ? trackDownloadCompletion(response, db, ctx, now, write, request.signal) : response;
+  recordWebsiteTraffic(db, ctx, { startedKind, click, now });
+  const visit = request.headers.get("X-OpenFocus-Download-Visit");
+  if (range !== null || !UUID_V4.test(visit) || response.status === 304) return response;
+  const length = Number(response.headers.get("Content-Length"));
+  const bytes = response.status === 200 && response.body && Number.isSafeInteger(length) && length > 0 ? length : null;
+  try {
+    const id = crypto.randomUUID();
+    const attempt = await db.prepare(`INSERT INTO website_download_verification_attempts (id, visit_id, day, bytes)
+      SELECT ?, id, date(?, 'unixepoch', '+8 hours'), ? FROM website_download_verification_visits
+      WHERE id = ? AND expires_at > ? RETURNING id`)
+      .bind(id, now, bytes, visit.toLowerCase(), Math.floor(Date.now() / 1000)).first();
+    if (attempt && bytes !== null) response.headers.set("X-OpenFocus-Download-Receipt", id);
+  } catch {
+    // The client can still save the same file when verification storage is unavailable.
+  }
+  return response;
 }
 
 async function serveLatestDownload(request, env, ctx, method, kind) {
@@ -1085,9 +1060,9 @@ function validContributorsPayload(data) {
   return { contributors };
 }
 
-async function readBoundedObjectText(object, maxBytes) {
-  if (typeof object.size === "number" && object.size > maxBytes) return null;
-  const reader = object.body?.getReader();
+async function readBoundedText(source, maxBytes) {
+  if (typeof source.size === "number" && source.size > maxBytes) return null;
+  const reader = source.body?.getReader();
   if (!reader) return null;
   const chunks = [];
   let total = 0;
@@ -1143,7 +1118,7 @@ async function handleContributors(request, env, ctx) {
   }
   let parsed = null;
   try {
-    const raw = await readBoundedObjectText(object, CONTRIBUTORS_MAX_BYTES);
+    const raw = await readBoundedText(object, CONTRIBUTORS_MAX_BYTES);
     if (raw !== null) parsed = validContributorsPayload(JSON.parse(raw));
   } catch {
     parsed = null;
@@ -1173,10 +1148,16 @@ async function handleContributors(request, env, ctx) {
 
 export default {
   async scheduled(_event, env, ctx) {
-    if (!env?.ANALYTICS) return;
-    ctx.waitUntil(Promise.resolve().then(() => env.ANALYTICS.prepare(
-      "DELETE FROM active_installations WHERE day < date('now', '-89 days')"
-    ).run()).catch(() => {}));
+    if (env?.ANALYTICS) {
+      ctx.waitUntil(Promise.resolve().then(() => env.ANALYTICS.prepare(
+        "DELETE FROM active_installations WHERE day < date('now', '-89 days')"
+      ).run()).catch(() => {}));
+    }
+    if (env?.SITE_ANALYTICS) {
+      ctx.waitUntil(Promise.resolve().then(() => env.SITE_ANALYTICS.prepare(
+        "DELETE FROM website_download_verification_visits WHERE expires_at <= ?"
+      ).bind(Math.floor(Date.now() / 1000)).run()).catch(() => {}));
+    }
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -1201,6 +1182,9 @@ export default {
     if (url.pathname === "/api/usage") return usageRequest(request, env);
     if (url.pathname === "/api/admin/stats") return adminStats(request, env);
     if (url.pathname === "/api/contributors") return handleContributors(request, env, ctx);
+    if (url.pathname === "/api/download-verification/visit" || url.pathname === "/api/download-verification/complete") {
+      return handleDownloadVerification(request, url, env?.SITE_ANALYTICS, url.pathname.endsWith("/visit"));
+    }
 
 
     if (url.pathname === "/api/updates") {

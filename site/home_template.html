@@ -108,6 +108,18 @@
         <p class="note">{{download.linux_menu}} <code>python3 OpenFocus/install_linux_desktop.py</code></p>
       </div>
     </div>
+    <div id="verified-save" hidden>
+      <label for="verified-package">{{download.verified_package}}</label>
+      <select id="verified-package">
+        <option value="windows-setup">Windows · {{download.formats.installer}}</option>
+        <option value="windows-zip">Windows · {{download.formats.zip}}</option>
+        <option value="macos-dmg">macOS · {{download.formats.disk_image}}</option>
+        <option value="macos-zip">macOS · {{download.formats.zip}}</option>
+        <option value="linux-desktop">{{download.linux_title}}</option>
+      </select>
+      <button id="verified-save-button" class="btn small ghost" type="button">{{download.verified_action}}</button>
+      <p id="verified-save-status" class="note" role="status" data-saving="{{download.verified_saving}}" data-saved="{{download.verified_saved}}" data-failed="{{download.verified_failed}}"></p>
+    </div>
     <div class="install-block">
       <p class="note">{{download.script_label}}</p>
       <div class="install">

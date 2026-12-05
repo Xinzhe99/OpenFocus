@@ -126,8 +126,9 @@ as a Worker invocation.
 An account-specific Worker config can bind `SITE_ANALYTICS` to a D1 database
 with the website traffic migrations in `site/migrations` applied. Keep this
 binding on subsequent deployments. Apply `0004_website_download_completion.sql`
-before deploying the download outcome counters. Rows from before measurement
-keep the new counters unset until the first eligible event for their day.
+and `0005_verified_website_downloads.sql` before deploying the site and the
+account dashboard. Earlier server-derived completion fields are excluded from
+the new rates.
 
 The apex domain records daily Beijing-time totals for served homepages across
 all languages and desktop downloads through `/download/latest/*`. Homepage
@@ -136,18 +137,28 @@ starts include full or byte-zero responses and GitHub redirects, grouped by
 package platform. The separate `ANALYTICS` binding enables desktop usage
 reports and detailed download start statistics.
 
-Download clicks count initial GET requests for known stable packages, including
-requests that fail or redirect. Direct and repeat requests can count. The
-counter excludes prefetches, HEAD, versioned routes and range requests without
-an explicit byte-zero start. A completion requires the site to finish streaming
-the entire file in a single request. A GitHub fallback or a download resumed
-across multiple requests can contribute a start while its completion remains
-unobserved. Completions use the Beijing day of the initiating request. The site
-cannot observe browser disk saves or installation.
+Initial download requests include direct links, retries, errors and GitHub
+redirects. The counter excludes prefetch, HEAD, versioned downloads and range
+requests without an explicit byte-zero start. The Worker serves package bodies
+directly from R2.
 
-Daily download success divides completions by clicks. Visit-to-download divides
-completions by homepage views collected under the same measurement. Direct and
-repeat requests can push the daily visit-to-download ratio above 100%.
+On supported browsers the homepage offers a save action alongside the regular
+download links. `POST /api/download-verification/visit` creates a short-lived
+random visit ID when the browser can offer that action. An initial request to
+`/download/latest/<kind>` carrying the visit ID counts as a verification attempt,
+including mirror failures and GitHub redirects. Only a full R2 response provides
+a receipt ID. The browser
+posts the receipt and byte count to `/api/download-verification/complete` after
+receiving the entire response and committing it to the chosen file. Repeated
+receipts count once. GitHub fallback, native browser downloads and resumed
+ranges have no save confirmation. Missing receipts leave those saves unconfirmed.
+
+The account dashboard divides confirmed saves by attempts in the save workflow.
+It divides eligible homepage visits with at least one confirmed save by all
+eligible homepage visits for its visit-to-download rate. Saves use the attempt's
+Beijing date, and the converted visit uses the eligible visit's Beijing date.
+Visit and receipt records expire after 24 hours and the daily cron removes them.
+The Beijing-day aggregate counters survive cleanup.
 
 ### Optional private analytics
 
