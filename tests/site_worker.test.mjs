@@ -7,6 +7,27 @@ import { pathToFileURL } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const nativeFetch = globalThis.fetch;
+const sqlite = await import("node:sqlite").catch((error) => {
+  if (error.code !== "ERR_UNKNOWN_BUILTIN_MODULE") throw error;
+  return null;
+});
+if (!globalThis.FixedLengthStream) {
+  globalThis.FixedLengthStream = class extends TransformStream {
+    constructor(length) {
+      let remaining = length;
+      super({
+        transform(chunk, controller) {
+          remaining -= chunk.byteLength;
+          if (remaining < 0) throw new RangeError("Download exceeded its declared length");
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (remaining !== 0) throw new RangeError("Download ended before its declared length");
+        },
+      });
+    }
+  };
+}
 const tempDir = await mkdtemp(path.join(tmpdir(), "openfocus-worker-"));
 const modulePath = path.join(tempDir, "worker.mjs");
 await writeFile(modulePath, await readFile(new URL("site/worker.js", root), "utf8"));
@@ -148,7 +169,7 @@ function makeEnv(objects = {}) {
   return { DOWNLOADS: bucket(objects), ASSETS: assets() };
 }
 
-async function run(url, { method = "GET", headers = {}, body, env } = {}) {
+async function run(url, { method = "GET", headers = {}, body, env, consume } = {}) {
   const request = new Request(url, { method, headers, body });
   const pending = [];
   const response = await worker.fetch(request, env, {
@@ -156,6 +177,7 @@ async function run(url, { method = "GET", headers = {}, body, env } = {}) {
       pending.push(promise);
     },
   });
+  if (consume) await consume(response);
   await Promise.all(pending);
   return response;
 }
@@ -1224,7 +1246,7 @@ test("website traffic counts served homepages without redirects, prefetches or p
     ["https://preview.example.test/", {}, 200],
     ["https://www.openfocus.top/", {}, 301],
   ]) assert.equal((await run(url, { ...options, env })).status, status);
-  assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), Array.from({ length: 4 }, () => [1, 0, 0, 0, 0]));
+  assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), Array.from({ length: 4 }, () => [1, 0, 0, 0, 0, 0, 0, 1]));
   env.SITE_ANALYTICS = { prepare() { throw new Error("database down"); } };
   assert.equal(await (await run(`${origin}/`, { env })).text(), "page");
 });
@@ -1237,7 +1259,8 @@ test("download analytics counts only successful starts with resolved version, ro
   const env = { ...makeEnv({ [NAMES["windows-zip"]]: PAYLOAD }), ANALYTICS: db, SITE_ANALYTICS: stats };
   const latest = "https://openfocus.top/download/latest/windows-zip";
   const pinned = `https://openfocus.top/download/releases/${TAG}/windows-zip`;
-  assert.equal((await run(latest, { env })).status, 200);
+  const consume = async (response) => assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PAYLOAD);
+  assert.equal((await run(latest, { env, consume })).status, 200);
   assert.equal((await run(latest, { env, headers: { Range: "bytes=0-2" } })).status, 206);
   assert.equal((await run(latest, { env, headers: { Range: "bytes=2-" } })).status, 206);
   assert.equal((await run(latest, { env, headers: { Range: "bytes=20-" } })).status, 416);
@@ -1252,16 +1275,19 @@ test("download analytics counts only successful starts with resolved version, ro
     [TAG, "windows-zip", "in-app", "r2"],
     [TAG, "macos-dmg", "website", "github"],
   ]);
-  assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), [[0, 1, 1, 0, 0], [0, 1, 1, 0, 0], [0, 1, 0, 1, 0]]);
+  assert.deepEqual(stats.writes.filter(({ values }) => values.length > 1).map(({ values }) => values.slice(1)), [
+    [0, 1, 1, 0, 0, 1, 0, 0], [0, 1, 1, 0, 0, 1, 0, 0],
+    [0, 0, null, null, null, 1, 0, 0], [0, 1, 0, 1, 0, 1, 0, 0],
+  ]);
   assert.match(db.writes[0].sql, /ON CONFLICT.*count = count \+ 1/);
   env.ANALYTICS = { prepare() { throw new Error("database down"); } };
-  assert.equal((await run(latest, { env })).status, 200);
+  assert.equal((await run(latest, { env, consume })).status, 200);
   delete env.ANALYTICS;
-  assert.equal((await run(latest, { env })).status, 200);
-  assert.equal(stats.writes.length, 5);
+  assert.equal((await run(latest, { env, consume })).status, 200);
+  assert.equal(stats.writes.length, 9);
   assert.equal((await run(latest, { env, headers: { Purpose: "prefetch" } })).status, 200);
   assert.equal((await run("https://preview.example.test/download/latest/windows-zip", { env })).status, 200);
-  assert.equal(stats.writes.length, 5);
+  assert.equal(stats.writes.length, 9);
   assert.equal((await run("https://openfocus.top/api/admin/stats", { env })).status, 503);
 });
 
@@ -1281,12 +1307,133 @@ test("website download totals group Windows and macOS packages and Linux archive
     assert.equal((await run(`https://openfocus.top/download/latest/${kind}`, { env, headers })).status, status);
   }
   assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), [
-    [0, 1, 1, 0, 0], [0, 1, 1, 0, 0], [0, 1, 0, 1, 0], [0, 1, 0, 1, 0], [0, 1, 0, 0, 1],
+    [0, 1, 1, 0, 0, 1, 0, 0], [0, 1, 1, 0, 0, 1, 0, 0], [0, 1, 0, 1, 0, 1, 0, 0],
+    [0, 1, 0, 1, 0, 1, 0, 0], [0, 1, 0, 0, 1, 1, 0, 0],
   ]);
   env.SITE_ANALYTICS = { prepare() { throw new Error("database down"); } };
   const response = await run("https://openfocus.top/download/latest/linux-desktop", { env, headers: { Range: "bytes=0-1" } });
   assert.equal(response.status, 206);
   assert.equal(await response.text(), "01");
+});
+
+test("website download outcomes preserve unmeasured history and count complete transfers on their request day", { skip: !sqlite }, async (t) => {
+  installCache();
+  installReleaseFetch();
+  const db = new sqlite.DatabaseSync(":memory:");
+  t.after(() => db.close());
+  for (const migration of ["0002_website_traffic.sql", "0003_website_download_platforms.sql"]) {
+    db.exec(await readFile(new URL(`site/migrations/${migration}`, root), "utf8"));
+  }
+  db.exec(`INSERT INTO website_traffic_daily (day, page_views, download_starts, windows_downloads)
+    VALUES ('2025-12-31', 5, 3, 3), ('2026-01-01', 7, 4, 4)`);
+  db.exec(await readFile(new URL("site/migrations/0004_website_download_completion.sql", root), "utf8"));
+  let now = Date.parse("2026-01-01T15:59:59Z");
+  const requestTime = now;
+  t.mock.method(Date, "now", () => now);
+
+  const query = db.prepare(`SELECT page_views, download_starts, windows_downloads, macos_downloads,
+    download_clicks, download_completions, download_tracking_views FROM website_traffic_daily WHERE day = ?`);
+  const counts = (day = "2026-01-01") => Object.values(query.get(day));
+  assert.deepEqual(counts(), [7, 4, 4, null, null, null, null]);
+  assert.throws(() => db.exec("UPDATE website_traffic_daily SET download_completions = -1"), /CHECK constraint/);
+
+  const stats = {
+    prepare(sql) {
+      return { bind: (...values) => ({
+        async run() {
+          db.prepare(sql).run(...values);
+          return { success: true };
+        },
+      }) };
+    },
+  };
+  const origin = "https://openfocus.top";
+  const latest = `${origin}/download/latest/windows-zip`;
+  const macos = `${origin}/download/latest/macos-dmg`;
+  const key = NAMES["windows-zip"];
+  const env = { ...makeEnv({ [key]: PAYLOAD }), SITE_ANALYTICS: stats };
+  env.ASSETS = { fetch: () => new Response("page", { headers: { "Content-Type": "text/html" } }) };
+
+  // A resume served as a full response can count as a legacy start without a measured click.
+  const resumed = await run(latest, { env, headers: { Range: "bytes=2-", "If-Range": '"old"' } });
+  assert.equal(await resumed.text(), "0123456789");
+  assert.deepEqual(counts(), [7, 5, 5, 0, null, null, null]);
+  assert.equal((await run(`${origin}/`, { env })).status, 200);
+  assert.deepEqual(counts(), [8, 5, 5, 0, 0, 0, 1]);
+
+  const consume = async (response) => {
+    assert.equal(response.headers.get("Content-Length"), "10");
+    assert.equal(response.headers.get("ETag"), ETAG);
+    assert.equal(await response.text(), "0123456789");
+  };
+  const get = env.DOWNLOADS.get;
+  env.DOWNLOADS.get = async (...args) => {
+    now += 2_000;
+    return get(...args);
+  };
+  assert.equal((await run(latest, { env, consume })).status, 200);
+  assert.deepEqual(counts(), [8, 5, 5, 0, 1, 1, 1]);
+  assert.deepEqual(counts("2026-01-02"), [0, 1, 1, 0, null, null, null]);
+  env.DOWNLOADS.get = get;
+  now = requestTime;
+
+  const fullRange = await run(latest, { env, headers: { Range: "bytes=0-" }, consume });
+  assert.equal(fullRange.status, 206);
+  assert.equal(fullRange.headers.get("Content-Range"), "bytes 0-9/10");
+  for (const [url, headers, status] of [
+    [latest, { Range: "bytes=0-2" }, 206],
+    [latest, { Range: "bytes=3-" }, 206],
+    [latest, { Range: "bytes=0-999999999999999999999" }, 416],
+    [macos, {}, 302],
+    [macos, { Range: "bytes=0-" }, 503],
+    [`${origin}/download/latest/unknown`, {}, 404],
+  ]) assert.equal((await run(url, { env, headers })).status, status);
+  assert.deepEqual(counts(), [8, 8, 7, 1, 6, 2, 1]);
+
+  env.DOWNLOADS.get = async () => ({ ...fakeObject(PAYLOAD), body: new Blob([PAYLOAD.subarray(0, 4)]).stream() });
+  await run(latest, { env, consume: async (response) => {
+    assert.equal(response.status, 200);
+    await assert.rejects(response.arrayBuffer());
+  } });
+  let cancelled = false;
+  env.DOWNLOADS.get = async () => ({ ...fakeObject(PAYLOAD), body: new ReadableStream({
+    start(controller) { controller.enqueue(PAYLOAD.subarray(0, 4)); },
+    cancel() { cancelled = true; },
+  }) });
+  await run(latest, { env, consume: async (response) => {
+    const reader = response.body.getReader();
+    assert.deepEqual((await reader.read()).value, PAYLOAD.subarray(0, 4));
+    await reader.cancel();
+  } });
+  assert.equal(cancelled, true);
+  assert.deepEqual(counts(), [8, 10, 9, 1, 8, 2, 1]);
+  assert.deepEqual(counts("2025-12-31"), [5, 3, 3, null, null, null, null]);
+});
+
+test("download analytics write failures leave the complete file available", async () => {
+  installCache();
+  installReleaseFetch();
+  const env = makeEnv({ [NAMES["windows-zip"]]: PAYLOAD });
+  for (const failingStatement of ["INSERT", "UPDATE"]) {
+    const writes = [];
+    env.SITE_ANALYTICS = {
+      prepare(sql) {
+        return { bind: () => ({
+          async run() {
+            const statement = sql.split(" ")[0];
+            writes.push(statement);
+            if (statement === failingStatement) throw new Error("analytics unavailable");
+            return { success: true };
+          },
+        }) };
+      },
+    };
+    await run("https://openfocus.top/download/latest/windows-zip", { env, consume: async (response) => {
+      assert.equal(response.status, 200);
+      assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PAYLOAD);
+    } });
+    assert.deepEqual(writes, failingStatement === "INSERT" ? ["INSERT"] : ["INSERT", "UPDATE"]);
+  }
 });
 
 test("usage accepts only bounded reports and stores no request metadata", async () => {

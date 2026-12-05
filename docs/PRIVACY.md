@@ -115,10 +115,15 @@ are independent of account sign-in and diagnostic reporting.
   reports may still be retried. Queue transactions coordinate processes sharing
   the same local profile; a setting change is not broadcast to other running
   processes.
-- **Website downloads** — when download analytics is enabled on the server,
-  the site records aggregate download starts by date, version, asset type,
-  route and source. Retries, scanners and incomplete downloads may be counted.
-  These counts do not identify unique users or completed downloads.
+- **Website downloads** — when website statistics are enabled, the site keeps
+  daily aggregate homepage views, download starts by package platform, initial
+  download requests and complete single-request file transfers. Direct and
+  repeat requests can count, including failures. Downloads redirected to GitHub
+  or resumed across requests may contribute a start while their completion
+  remains unobserved. Browser disk saves and installations are outside the site's
+  view. These totals use no cookies or personal identifiers. Optional detailed
+  download statistics also group starts by date, version, asset type, route and
+  source. Retries, scanners and incomplete downloads may count as starts.
 - **Headless CLI** — makes no account, update, or active-installation ping
   requests. When the shared **Share usage statistics** (`usage/enabled`)
   preference is enabled, completed CLI runs send anonymous non-PII feature and
@@ -148,7 +153,7 @@ rows, IP addresses, user agents or hardware identifiers are stored. Operational
 failures can delay deletion. Turning off usage reporting does not immediately
 remove records already received. Aggregated download counts are retained until
 an operator deletes them. See the [website operations
-guide](WEBSITE_OPERATIONS.md#optional-private-analytics) for details.
+guide](WEBSITE_OPERATIONS.md#website-traffic-totals) for details.
 
 Error-report bundles are deleted after 90 days without activity; report index
 records and events are deleted after 180 days. Account deletion removes reports

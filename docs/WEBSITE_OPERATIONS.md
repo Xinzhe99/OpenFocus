@@ -125,17 +125,29 @@ as a Worker invocation.
 
 An account-specific Worker config can bind `SITE_ANALYTICS` to a D1 database
 with the website traffic migrations in `site/migrations` applied. Keep this
-binding on subsequent deployments. For the apex domain, it keeps daily
-Beijing-time totals for successful homepage requests across all languages and
-desktop download starts through `/download/latest/*`. Locale redirects,
-prefetch requests and HEAD probes are excluded. The download counter includes
-successful full or byte-zero responses and redirects to GitHub. The counts
-contain dates and totals, with downloads grouped by the package platform
-(Windows, macOS or Linux). Apply `0003_website_download_platforms.sql` before
-deploying the platform counters. The older total-only rows keep their counts
-with platform values unset. Publish the homepage privacy text with the update.
-The separate `ANALYTICS` binding below enables desktop usage reports and
-detailed download statistics.
+binding on subsequent deployments. Apply `0004_website_download_completion.sql`
+before deploying the download outcome counters. Rows from before measurement
+keep the new counters unset until the first eligible event for their day.
+
+The apex domain records daily Beijing-time totals for served homepages across
+all languages and desktop downloads through `/download/latest/*`. Homepage
+counts exclude locale redirects, prefetches and HEAD probes. Legacy download
+starts include full or byte-zero responses and GitHub redirects, grouped by
+package platform. The separate `ANALYTICS` binding enables desktop usage
+reports and detailed download start statistics.
+
+Download clicks count initial GET requests for known stable packages, including
+requests that fail or redirect. Direct and repeat requests can count. The
+counter excludes prefetches, HEAD, versioned routes and range requests without
+an explicit byte-zero start. A completion requires the site to finish streaming
+the entire file in a single request. A GitHub fallback or a download resumed
+across multiple requests can contribute a start while its completion remains
+unobserved. Completions use the Beijing day of the initiating request. The site
+cannot observe browser disk saves or installation.
+
+Daily download success divides completions by clicks. Visit-to-download divides
+completions by homepage views collected under the same measurement. Direct and
+repeat requests can push the daily visit-to-download ratio above 100%.
 
 ### Optional private analytics
 
