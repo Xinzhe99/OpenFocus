@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import collections
 from dataclasses import dataclass
 import json
@@ -595,6 +596,51 @@ def _classify_expr_kind(
     return None
 
 
+def _raised_exception_name(exc: ast.AST | None) -> str | None:
+    if exc is None:
+        return None
+    if isinstance(exc, ast.Call):
+        return _call_target_name(exc.func) or None
+    if isinstance(exc, (ast.Name, ast.Attribute)):
+        return _call_target_name(exc) or None
+    return None
+
+
+def _handler_caught_names(handler: ast.ExceptHandler) -> frozenset[str] | None:
+    if handler.type is None:
+        return None
+    if isinstance(handler.type, ast.Tuple):
+        names = {_call_target_name(elt) for elt in handler.type.elts}
+        return frozenset(n for n in names if n)
+    name = _call_target_name(handler.type)
+    return frozenset({name}) if name else frozenset()
+
+
+def _handlers_catch_exception(handlers: list[ast.ExceptHandler], exc_name: str | None) -> bool:
+    for handler in handlers:
+        caught = _handler_caught_names(handler)
+        if caught is None or "BaseException" in caught:
+            return True
+        if exc_name is None:
+            continue
+        if exc_name in caught:
+            return True
+        if "Exception" in caught and exc_name not in {
+            "BaseException",
+            "KeyboardInterrupt",
+            "SystemExit",
+            "GeneratorExit",
+        }:
+            return True
+        exc_cls = getattr(builtins, exc_name, None)
+        if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
+            for c_name in caught:
+                c_cls = getattr(builtins, c_name, None)
+                if isinstance(c_cls, type) and issubclass(c_cls, BaseException) and issubclass(exc_cls, c_cls):
+                    return True
+    return False
+
+
 def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
     violations: list[Violation] = []
     thread_ctors = _collect_thread_ctor_names(tree)
@@ -713,7 +759,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
         *,
         emit_violations: bool = True,
         return_exits: list[tuple[set[str], set[str]]] | None = None,
-        raise_exits: list[tuple[set[str], set[str]]] | None = None,
+        raise_exits: list[tuple[set[str], set[str], str | None]] | None = None,
     ) -> tuple[set[str], set[str]]:
         cur_proc = set(proc_vars)
         cur_thread = set(thread_vars)
@@ -739,7 +785,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
         *,
         emit_violations: bool = True,
         return_exits: list[tuple[set[str], set[str]]] | None = None,
-        raise_exits: list[tuple[set[str], set[str]]] | None = None,
+        raise_exits: list[tuple[set[str], set[str], str | None]] | None = None,
     ) -> tuple[set[str], set[str]]:
         if isinstance(stmt, ast.ClassDef):
             if not emit_violations:
@@ -847,7 +893,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 emit_violations=emit_violations,
             )
             if raise_exits is not None:
-                raise_exits.append((set(proc_vars), set(thread_vars)))
+                raise_exits.append((set(proc_vars), set(thread_vars), _raised_exception_name(stmt.exc)))
             return proc_vars, thread_vars
 
         if isinstance(stmt, ast.Assign):
@@ -1055,7 +1101,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             inner_returns: list[tuple[set[str], set[str]]] | None = (
                 [] if stmt.finalbody else return_exits
             )
-            try_raise_exits: list[tuple[set[str], set[str]]] = []
+            try_raise_exits: list[tuple[set[str], set[str], str | None]] = []
             b_proc = set(proc_vars)
             b_thread = set(thread_vars)
             try_ever_proc = set(proc_vars)
@@ -1074,7 +1120,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 if _block_falls_through([body_stmt]):
                     try_ever_proc |= b_proc
                     try_ever_thread |= b_thread
-            for rz_proc, rz_thread in try_raise_exits:
+            for rz_proc, rz_thread, _rz_exc in try_raise_exits:
                 try_ever_proc |= rz_proc
                 try_ever_thread |= rz_thread
 
@@ -1084,7 +1130,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             any_ever_thread = set(try_ever_thread)
             after_ever_proc: set[str] = set()
             after_ever_thread: set[str] = set()
-            after_raise_exits: list[tuple[set[str], set[str]]] = []
+            after_raise_exits: list[tuple[set[str], set[str], str | None]] = []
             reachable_exits: list[tuple[set[str], set[str]]] = []
 
             if stmt.orelse:
@@ -1133,11 +1179,17 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 if _block_falls_through(handler.body):
                     reachable_exits.append((h_proc, h_thread))
 
-            for rz_proc, rz_thread in after_raise_exits:
+            for rz_proc, rz_thread, _rz_exc in after_raise_exits:
                 any_ever_proc |= rz_proc
                 any_ever_thread |= rz_thread
                 after_ever_proc |= rz_proc
                 after_ever_thread |= rz_thread
+
+            escaping_try_raises = [
+                (rz_proc, rz_thread, rz_exc)
+                for rz_proc, rz_thread, rz_exc in try_raise_exits
+                if not _handlers_catch_exception(stmt.handlers, rz_exc)
+            ]
 
             if reachable_exits:
                 post_thread: set[str] = set()
@@ -1191,16 +1243,16 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                             return_exits.append((ret_post_proc, ret_post_thread))
 
                 if raise_exits is not None:
-                    prop_raises: list[tuple[set[str], set[str]]] = []
+                    prop_raises: list[tuple[set[str], set[str], str | None]] = []
+                    prop_raises.extend(escaping_try_raises)
                     if not stmt.handlers:
-                        prop_raises.extend(try_raise_exits)
-                        prop_raises.append((try_ever_proc - try_ever_thread, set(try_ever_thread)))
+                        prop_raises.append((try_ever_proc - try_ever_thread, set(try_ever_thread), None))
                     prop_raises.extend(after_raise_exits)
                     if after_ever_proc or after_ever_thread:
-                        prop_raises.append((after_ever_proc - after_ever_thread, set(after_ever_thread)))
-                    seen_prop: set[tuple[frozenset[str], frozenset[str]]] = set()
-                    for rz_proc, rz_thread in prop_raises:
-                        sig = (frozenset(rz_proc), frozenset(rz_thread))
+                        prop_raises.append((after_ever_proc - after_ever_thread, set(after_ever_thread), None))
+                    seen_prop: set[tuple[frozenset[str], frozenset[str], str | None]] = set()
+                    for rz_proc, rz_thread, rz_exc in prop_raises:
+                        sig = (frozenset(rz_proc), frozenset(rz_thread), rz_exc)
                         if sig in seen_prop:
                             continue
                         seen_prop.add(sig)
@@ -1215,7 +1267,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                             raise_exits=raise_exits,
                         )
                         if fin_falls_through:
-                            raise_exits.append((rz_post_proc, rz_post_thread))
+                            raise_exits.append((rz_post_proc, rz_post_thread, rz_exc))
 
                 if reachable_exits:
                     return _walk_block(
@@ -1242,8 +1294,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 return post_proc, post_thread
 
             if raise_exits is not None:
-                if not stmt.handlers:
-                    raise_exits.extend(try_raise_exits)
+                raise_exits.extend(escaping_try_raises)
                 raise_exits.extend(after_raise_exits)
             return post_proc, post_thread
 
