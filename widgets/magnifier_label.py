@@ -465,17 +465,17 @@ class MagnifierLabel(QLabel):
         # Reach eight device pixels per native source pixel at any screen DPI.
         return max(self._max_zoom, 8.0 / (self._fit_scale() * self.devicePixelRatioF()))
 
-    def _loupe_max_zoom(self):
-        scale, _, _ = self._get_layout_params()
+    def _loupe_max_zoom(self, scale=None):
+        if scale is None:
+            scale, _, _ = self._get_layout_params()
         return max(self._magnifier_max_zoom, 16.0 / (scale * self.devicePixelRatioF()))
 
     def _ensure_native_loupe(self):
-        zoom = self._magnifier_zoom
         if not self._loupe_zoom_initialized:
             scale, _, _ = self._get_layout_params()
-            zoom = max(zoom, 1.0 / (scale * self.devicePixelRatioF()))
+            self._magnifier_zoom = max(self._magnifier_zoom, self._magnifier_min_zoom,
+                                       1.0 / (scale * self.devicePixelRatioF()))
             self._loupe_zoom_initialized = True
-        self._magnifier_zoom = min(max(zoom, self._magnifier_min_zoom), self._loupe_max_zoom())
 
     def _request_region(self, kind, rect, size):
         geometry = (rect.x(), rect.y(), rect.width(), rect.height())
@@ -644,10 +644,11 @@ class MagnifierLabel(QLabel):
                     self._magnifier_size = size
                     self.magnifierSizeChanged.emit(size)
             else:
-                step = 1.2
-                zoom = (min(self._magnifier_zoom * step, self._loupe_max_zoom()) if delta > 0
-                        else max(self._magnifier_zoom / step, self._magnifier_min_zoom))
-                if zoom != self._magnifier_zoom:
+                maximum = self._loupe_max_zoom()
+                current = min(max(self._magnifier_zoom, self._magnifier_min_zoom), maximum)
+                stepped = current * 1.2 if delta > 0 else current / 1.2
+                zoom = min(max(stepped, self._magnifier_min_zoom), maximum)
+                if zoom != current:
                     self._magnifier_zoom = zoom
                     self.magnifierZoomChanged.emit(zoom)
             self._request_source_regions()
@@ -1196,14 +1197,14 @@ class MagnifierLabel(QLabel):
         self._update_cursor()
 
             
-    def _magnifier_rects(self):
+    def _magnifier_rects(self, layout=None):
         """Original pixel sample and widget target, with the cursor at both centres."""
-        scale, _, _ = self._get_layout_params()
-        center = self._map_to_base(self._magnifier_pos)
-        patch = self._magnifier_size / (self._magnifier_zoom * scale)
-        source = QRectF(center.x() - patch / 2, center.y() - patch / 2, patch, patch)
-        target = QRectF(self._magnifier_pos.x() - self._magnifier_size / 2,
-                        self._magnifier_pos.y() - self._magnifier_size / 2,
+        scale, dx, dy = self._get_layout_params() if layout is None else layout
+        zoom = min(max(self._magnifier_zoom, self._magnifier_min_zoom), self._loupe_max_zoom(scale))
+        patch = self._magnifier_size / (zoom * scale)
+        x, y = self._magnifier_pos.x(), self._magnifier_pos.y()
+        source = QRectF((x - dx) / scale - patch / 2, (y - dy) / scale - patch / 2, patch, patch)
+        target = QRectF(x - self._magnifier_size / 2, y - self._magnifier_size / 2,
                         self._magnifier_size, self._magnifier_size)
         return source, target
 
@@ -1220,7 +1221,8 @@ class MagnifierLabel(QLabel):
             self.fusion_mask_editor.paint_overlay(painter)
 
         if self._magnifier_active:
-            source, target = self._magnifier_rects()
+            layout = self._get_layout_params()
+            source, target = self._magnifier_rects(layout)
             painter.fillRect(target, QColor(24, 24, 24))
             region = QRectF(0, 0, self._source_size.width(), self._source_size.height())
             required = source.intersected(region)
@@ -1265,7 +1267,8 @@ class MagnifierLabel(QLabel):
             painter.setPen(QPen(QColor(255, 255, 255, 220), 2))
             painter.drawRect(target)
             if complete:
-                caption = f"{device_scale * 100:.0f}% ({self._magnifier_zoom:.1f}x)"
+                zoom = target.width() / (source.width() * layout[0])
+                caption = f"{device_scale * 100:.0f}% ({zoom:.1f}x)"
             else:
                 caption = trans.t('label_preview' if self._source_region_failed else 'native_detail_loading')
             font = QFont()

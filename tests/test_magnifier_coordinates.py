@@ -37,8 +37,8 @@ def mouse(label, kind, pos, button=Qt.MouseButton.NoButton):
     QApplication.sendEvent(label, event)
 
 
-def wheel(label, pos, control=False, held=False):
-    event = QWheelEvent(pos, label.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+def wheel(label, pos, control=False, held=False, *, delta=120):
+    event = QWheelEvent(pos, label.mapToGlobal(pos), QPoint(), QPoint(0, delta),
                         Qt.MouseButton.LeftButton if held else Qt.MouseButton.NoButton,
                         Qt.KeyboardModifier.ControlModifier if control else Qt.KeyboardModifier.NoModifier,
                         Qt.ScrollPhase.NoScrollPhase, False)
@@ -410,6 +410,65 @@ def test_user_loupe_zoom_survives_release_and_reopen(view, qapp):
     assert view._magnifier_active
     assert view._magnifier_rects()[1].center() == pos
     mouse(view, QMouseEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton)
+
+
+@pytest.mark.parametrize('adjust_zoom', [False, True])
+def test_loupe_restores_zoom_after_a_tighter_view_limit(view, tmp_path, monkeypatch, adjust_zoom):
+    from PyQt6.QtCore import QSettings
+
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'loupe.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    settings_store.bind_magnifier_settings(view, 'source')
+    key = 'ui/source_magnifier_zoom'
+    view.devicePixelRatioF = lambda: 2.0
+    width = 10000 if adjust_zoom else 20000
+    preview = QPixmap(100, 80)
+    preview.fill(QColor('gray'))
+    view.set_display_pixmap(preview, source_size=(width, width * 4 // 5), source_key='large')
+    pos = QPointF(view.rect().center())
+
+    def start():
+        mouse(view, QMouseEvent.Type.MouseButtonPress, pos, Qt.MouseButton.LeftButton)
+        return sampled_zoom()
+
+    def sampled_zoom():
+        sample, target = view._magnifier_rects()
+        return target.width() / (sample.width() * view._get_layout_params()[0])
+
+    def stop():
+        mouse(view, QMouseEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton)
+
+    chosen = start()
+    assert not settings.contains(key)
+    if adjust_zoom:
+        for _ in range(10):
+            wheel(view, pos, held=True)
+        chosen = float(settings.value(key))
+    assert chosen > 16.0
+    stop()
+
+    view.zoom_to_actual_pixels()
+    assert start() == pytest.approx(16.0)
+    wheel(view, pos, held=True)
+    assert sampled_zoom() == pytest.approx(16.0)
+    assert settings.value(key) == (chosen if adjust_zoom else None)
+    stop()
+
+    view.zoom_to_fit()
+    assert start() == pytest.approx(chosen)
+    stop()
+
+    view.zoom_to_actual_pixels()
+    assert start() == pytest.approx(16.0)
+    wheel(view, pos, held=True, delta=-120)
+    assert sampled_zoom() == pytest.approx(16.0 / 1.2)
+    assert float(settings.value(key)) == pytest.approx(16.0 / 1.2)
+    stop()
+    view.zoom_to_fit()
+    assert start() == pytest.approx(16.0 / 1.2)
+    stop()
 
 
 def test_workspace_loupes_restore_independent_choices(qapp, tmp_path, monkeypatch):
