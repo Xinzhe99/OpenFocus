@@ -1551,8 +1551,7 @@ class DepthMapDialog(QDialog):
         current_alignment = getattr(self.window_main, 'current_alignment_method', lambda: 'none')()
         alignment_steps(current_alignment)
         self.align_combo.setCurrentIndex(self.align_combo.findData(current_alignment))
-        self.registration_parameter_panel = AlgorithmParameterPanel(
-            self, hidden_parameters=('failure_policy',))
+        self.registration_parameter_panel = AlgorithmParameterPanel(self)
         self.registration_parameter_panel.valuesChanged.connect(self._on_registration_parameter_changed)
         form.addRow(self.registration_parameter_panel)
         self._sync_registration_controls()
@@ -2371,8 +2370,10 @@ class DepthMapDialog(QDialog):
             self._registration_drafts[method] = (getter(method) if callable(getter)
                 else desktop_registration_parameters(method))
         specs = registration_parameter_specs(method)
-        self.registration_parameter_panel.set_parameters(specs, self._registration_drafts[method])
-        self.registration_parameter_panel.setVisible(method != 'openfocus' and bool(self.registration_parameter_panel.editors))
+        self.registration_parameter_panel.set_parameters(
+            specs, self._registration_drafts[method],
+            visible_parameters=('failure_policy',) if method == 'openfocus' else None)
+        self.registration_parameter_panel.setVisible(bool(self.registration_parameter_panel.editors))
 
     def _on_alignment_changed(self):
         self._sync_registration_controls()

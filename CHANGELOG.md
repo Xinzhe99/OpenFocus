@@ -40,6 +40,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `OPENFOCUS_NATIVE_AHD=0` also use LibRaw.
 
 ### Fixed
+- Batch processing and Watch Folder use the selected exposure reference position
+  in each stack. The CLI accepts `--exposure-reference-frame`.
+- GIF, multi-page TIFF, processed input export, and live preview respect the
+  checked source frames.
+- Choose an alignment failure policy in desktop registration options. Existing
+  desktop settings stop on failure unless you choose to continue.
+- Watch Folder writes every frame when running alignment only and reports how
+  many files it saved.
+- Cancel Render Settings to discard changes, or apply them together.
 - Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected
   keyword argument 'scale'" when the installed imagecodecs cannot decode JPEG
   at reduced scale; previews fall back to Pillow.

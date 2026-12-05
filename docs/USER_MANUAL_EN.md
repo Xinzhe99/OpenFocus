@@ -2130,6 +2130,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--align-shift-limit` | `openfocus` alignment search range as a fraction of the frame size (default 0.03) |
 | `--alignment-report PATH` | Save per-frame alignment outcomes as JSON for a single, non-grouped render with alignment enabled; batch and grouped renders are not supported |
 | `--exposure-match` | Match mean brightness to the first processed frame before tiling. On by default. Use `--no-exposure-match` to disable. |
+| `--exposure-reference-frame N` | Match exposure to frame `N` of the input stack, numbered from 1 before `--sort`. Requires exposure matching and an ungrouped stack. |
 | `--exposure-match-rgb` | Match each RGB channel independently when exposure matching is on. Off by default. |
 | `--auto-defect-repair` | Repair persistent isolated hot and dead pixels before alignment in ungrouped stacks. Off by default. |
 | `--base-frame` | Optional post-fusion step: match the output's low frequencies to the `last`/`first` frame (`none` default) |

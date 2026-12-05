@@ -1618,6 +1618,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `--alignment-report PATH` | 为启用了配准的单次非分组渲染保存逐帧配准结果 JSON；批处理/分组不支持 |
 | `--suggest-duplicates` | 输出相邻相似帧的 JSON 建议，供人工复查；不融合、不排除；不能与输出、进度、dry-run 或传感器清理选项同用 |
 | `--exposure-match` | 融合前匹配处理顺序首帧的平均亮度。增益在分块前计算。默认开启，可用 `--no-exposure-match` 关闭。 |
+| `--exposure-reference-frame N` | 以输入堆栈的第 `N` 帧为曝光参考。按 `--sort` 处理前的顺序从 1 编号。要求开启曝光匹配且未使用分组融合。 |
 | `--exposure-match-rgb` | 曝光匹配开启时分别匹配 RGB 三个通道。默认关闭。 |
 | `--auto-defect-repair` | 在非分组图像栈配准前修复持续出现的孤立亮点和暗点。默认关闭。 |
 | `--base-frame` | 可选的后融合步骤：把输出低频对齐到 `last`/`first` 帧（默认 `none`） |

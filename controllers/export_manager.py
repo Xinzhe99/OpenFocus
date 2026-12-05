@@ -1340,6 +1340,12 @@ class ExportManager:
                         show_status=True):
         window = self.window
         frames, filenames = tuple(frames), tuple(filenames)
+        checked_indices = _stack_checked_indices(window, frames, target) if target == 'input' else None
+        if checked_indices == ():
+            show_warning_box(window, trans.t('action_save_folder'), trans.t('video_export_no_frames'))
+            return None
+        source_indices = range(len(frames)) if checked_indices is None else checked_indices
+        total = len(source_indices)
         annotate = not baked and not getattr(record, 'annotations_baked', False)
         labels = (labels_snapshot or window.label_manager.snapshot()) if annotate else None
         if labels is not None and getattr(record, 'kind', None) == 'aligned':
@@ -1396,15 +1402,15 @@ class ExportManager:
         metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
                     else getattr(window, 'linear_dng_metadata', None))
         from utils.frame_pixels import PixelProgress, invoke_pixel_worker
-        cancellable = len(frames) > 1
+        cancellable = total > 1
         if progress is None and cancellable:
             progress = PixelProgress()
         should_cancel = (lambda: progress.cancelled) if progress is not None else None
 
         def write_frames():
             saved = 0
-            total = len(frames)
-            for index, frame in enumerate(frames):
+            for done, index in enumerate(source_indices, start=1):
+                frame = frames[index]
                 if progress is not None and progress.cancelled:
                     break
                 name = frame_export_name(filenames[index] if index < len(filenames) else '', index, extension)
@@ -1425,7 +1431,7 @@ class ExportManager:
                             should_cancel=should_cancel, preserve_writer_permissions=True)
                         saved += 1
                         if progress is not None:
-                            progress.update(index + 1, total)
+                            progress.update(done, total)
                         continue
                     image = _read_image_any(frame) if baked else resolve_frame(frame, should_cancel=should_cancel)
                     if image is None:
@@ -1470,12 +1476,12 @@ class ExportManager:
                     if progress is None or not progress.cancelled:
                         failures.append(f'{path}: {image_write_error_text(exc)}')
                 if progress is not None:
-                    progress.update(index + 1, total)
+                    progress.update(done, total)
             return saved
         saved = invoke_pixel_worker(
             run_pixel_worker, window, trans.t('action_save'), write_frames,
             progress=progress, cancellable=cancellable)
-        cancelled = progress is not None and progress.cancelled and saved < len(frames)
+        cancelled = progress is not None and progress.cancelled and saved < total
         if cancelled and not saved:
             try:
                 os.rmdir(directory)
@@ -1510,7 +1516,7 @@ class ExportManager:
                     error_code=failures[0], **profile_stack_inputs(frames=frames),
                 )
             show_message_box(window, trans.t('msg_save_failed_title'),
-                             trans.t('msg_stack_saved_info').format(saved=saved, total=len(frames), folder=directory),
+                             trans.t('msg_stack_saved_info').format(saved=saved, total=total, folder=directory),
                              '\n'.join(failures), QMessageBox.Icon.Warning)
         else:
             from utils.feature_telemetry import (
@@ -1529,7 +1535,7 @@ class ExportManager:
                     window,
                     trans.t('output_save_aligned_done').format(n=saved, path=directory),
                     directory, 9000)
-        return directory if saved == len(frames) and saved else None
+        return directory if saved == total and saved else None
 
     def _registered_record(self):
         window = self.window
@@ -1563,10 +1569,18 @@ class ExportManager:
             images_to_save = window.raw_images
         images_to_save = tuple(images_to_save)
         record = self._registered_record() if target_type == 'registered' else None
+        checked_indices = _stack_checked_indices(window, images_to_save, target_type, record)
+        if checked_indices == ():
+            show_warning_box(window, trans.t('action_save_gif'), trans.t('video_export_no_frames'))
+            return
+        if checked_indices is not None:
+            images_to_save = tuple(images_to_save[index] for index in checked_indices)
         metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
                     else getattr(window, 'linear_dng_metadata', None))
         baked = bool(record and record.annotations_baked)
         labels = None if baked else window.label_manager.snapshot()
+        if labels is not None and checked_indices is not None:
+            labels = _SelectedFrameLabels(labels, checked_indices)
         scale_cfg = None if baked else scalebar.export_cfg(
             window, target='source' if target_type == 'input' else 'registered', record=record)
         from utils import watermark
@@ -1719,7 +1733,7 @@ class ExportManager:
             images_to_save = window.raw_images
         images_to_save = tuple(images_to_save)
         record = self._registered_record() if target_type == "registered" else None
-        checked_indices = _video_checked_indices(window, images_to_save, target_type)
+        checked_indices = _stack_checked_indices(window, images_to_save, target_type, record)
         frame_names = tuple(
             getattr(window, "image_filenames", ()) if target_type == "input" else
             (getattr(window, "registration_filenames", ()) or getattr(record, "aligned_names", ()))
@@ -1963,7 +1977,7 @@ class ExportManager:
             )
 
     def save_stack_as_multipage_tiff(self, target_type: str = "registered") -> None:
-        """Save a whole stack as ONE multi-page TIFF file (16-bit preserved)."""
+        """Save checked stack frames as one multi-page TIFF (16-bit preserved)."""
         window = self.window
         if target_type == "registered":
             if not window.registration_results:
@@ -1981,8 +1995,17 @@ class ExportManager:
             default_name = f"Input_Stack_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.tif"
         images = tuple(images)
         record = self._registered_record() if target_type == 'registered' else None
+        source_count = len(images)
+        checked_indices = _stack_checked_indices(window, images, label_target, record)
+        if checked_indices == ():
+            show_warning_box(window, trans.t('action_save_multipage_tiff'), trans.t('video_export_no_frames'))
+            return
+        if checked_indices is not None:
+            images = tuple(images[index] for index in checked_indices)
         baked = bool(record and record.annotations_baked)
         labels = None if baked else window.label_manager.snapshot()
+        if labels is not None and checked_indices is not None:
+            labels = _SelectedFrameLabels(labels, checked_indices)
         cfg = None if baked else scalebar.export_cfg(
             window, target='source' if label_target == 'input' else 'registered', record=record)
         from utils import watermark
@@ -2010,14 +2033,14 @@ class ExportManager:
             from utils.image_utils import srgb_icc_profile
             from utils.frame_pixels import PixelProgress, invoke_pixel_worker
             frame_exif, frame_icc, source_exif = _stack_frame_metadata(
-                window, record, label_target, len(images))
+                window, record, label_target, source_count)
             profile = (srgb_icc_profile() if metadata is not None else
                        getattr(record, 'icc_profile', b'') or
                        getattr(getattr(record, 'context', None), 'icc_profile', b'') or b'')
             page_metadata = tuple(
                 ((frame_exif[index] or b'') if index < len(frame_exif) else source_exif if index == 0 else b'',
                  profile if metadata is not None or index >= len(frame_icc) else frame_icc[index] or b'')
-                for index in range(len(images)))
+                for index in (range(source_count) if checked_indices is None else checked_indices))
             strip_exif = bool(getattr(window, 'strip_exif_on_export', False))
             progress = PixelProgress() if len(images) > 1 else None
             saved = invoke_pixel_worker(
@@ -2244,19 +2267,34 @@ def _show_saved_box_with_open_folder(window, title: str, text: str, info: str,
             reveal_path, parent=window, on_finished=lambda _ok: None)
 
 
-def _video_checked_indices(window, frames, target):
+class _SelectedFrameLabels:
+    """Keep annotation lookups in the original stack order after filtering pixels."""
+
+    def __init__(self, labels, source_indices):
+        self.labels = labels
+        self.source_indices = source_indices
+
+    def prepare_bgr_image(self, target, image, index):
+        return self.labels.prepare_bgr_image(target, image, self.source_indices[index])
+
+
+def _stack_checked_indices(window, frames, target, record=None):
+    """Return frame positions in export order, or None for the entire stack."""
     excluded = getattr(window, "excluded_frames", ())
     if not excluded:
         return None
-    if target == "input":
-        return tuple(index for index in range(len(frames)) if index not in excluded)
+    if target != 'registered':
+        included = tuple(index for index in range(len(frames)) if index not in excluded)
+        return included if len(included) != len(frames) else None
 
     # The current input list can have been reordered since registration.
     frame_ids = getattr(window.label_manager, "frame_ids", None)
     if not callable(frame_ids):
         return None
     input_ids = frame_ids("input")
-    registered_ids = frame_ids("registered")
+    registered_ids = getattr(record, 'aligned_frame_ids', ())
+    if len(registered_ids) != len(frames):
+        registered_ids = frame_ids('registered')
     if len(input_ids) != len(window.raw_images) or len(registered_ids) != len(frames):
         return None
     excluded_ids = {input_ids[i] for i in excluded if 0 <= i < len(input_ids) and input_ids[i]}

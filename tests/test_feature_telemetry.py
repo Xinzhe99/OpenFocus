@@ -652,7 +652,7 @@ def test_instrumentation_render_manager_fusion_align_crop_cancel_and_compare(qap
 def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     from controllers.batch_manager import BatchManager
     from controllers.export_manager import ExportManager
-    from core.watch_folder import FolderMonitorEngine, StackCandidate, WatchFolderConfig
+    from core.watch_folder import FolderMonitorEngine, StackCandidate, WatchFolderConfig, _WatchRenderWorker
 
     recorded = _capture_events(monkeypatch)
 
@@ -684,11 +684,12 @@ def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
         file_paths=("/no/watch/1.png", "/no/watch/2.png"),
         signature="sig1",
     )
-    fake_worker = object()
+    fake_worker = _WatchRenderWorker(cand, engine._config, lambda *_: "/no/out/stack1.png")
     engine._active_worker = fake_worker
     monkeypatch.setattr(engine, "sender", lambda: fake_worker)
-    monkeypatch.setattr(engine, "_save_ledger", lambda: None)
-    engine._on_worker_completed(cand, "/no/out/stack1.png", 1.25)
+    monkeypatch.setattr(engine, "_save_ledger", lambda _path: None)
+    fake_worker.completed.connect(engine._on_worker_completed)
+    fake_worker.run()
     engine._on_worker_failed(cand, "CANCELLED")
 
     # ExportManager GIF success (verifying elapsed runtime, NOT per-frame delay) & video cancelled

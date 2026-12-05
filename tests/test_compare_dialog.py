@@ -978,8 +978,13 @@ def test_registered_parameters_cross_dialogs_and_adoption(qapp, extra_algorithms
             assert dialog.registration_parameter_panel.values() == {'shift': 3}
         for dialog in (batch, compare, depth):
             dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('openfocus'))
-            assert dialog.registration_parameter_panel.isHidden()
+            assert not dialog.registration_parameter_panel.isHidden()
+            assert set(dialog.registration_parameter_panel.editors) == {'failure_policy'}
             assert dialog.registration_parameter_panel.values() == expected_openfocus
+            policy = dialog.registration_parameter_panel.editors['failure_policy']
+            assert policy.currentData() == 'fail'
+            policy.setCurrentIndex(policy.findData('continue'))
+        expected_openfocus['failure_policy'] = 'continue'
         assert batch.get_processing_settings()['registration_parameters'] == expected_openfocus
         assert compare._shared['registration_parameters'] == expected_openfocus
         captured = []

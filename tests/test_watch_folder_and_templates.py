@@ -612,6 +612,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     host.fusion_parameters_for = lambda method: parameters if method == 'dct' else {}
     host.registration_parameters_for = lambda method: registration_parameters if method == 'ecc' else {}
     host.brightness_option_for = lambda option, method: method == 'dct'
+    host.exposure_reference_index = 1
     host.exposure_match_rgb = True
     host.stack_reverse_order = True
     host.reg_downscale_width = 512
@@ -638,6 +639,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     config = dialog.build_config()
     engine.start(config)
     parameters['kernel_size'] = 17
+    host.exposure_reference_index = 0
     registration_parameters['interpolation'] = 'cubic'
     config.fusion_parameters['kernel_size'] = 17
 
@@ -695,13 +697,198 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
         assert seen['fusion'] == {
             'algorithm': 'dct', 'use_gpu': False, 'resource_preference': 'balanced',
             'fusion_parameters': {'kernel_size': 25}, 'base_frame': 'last', 'sort_mode': 'desc',
-            'exposure_match': True, 'exposure_match_rgb': True, 'tile_enabled': True,
+            'exposure_match': True, 'exposure_reference_index': 1, 'exposure_match_rgb': True,
+            'tile_enabled': True,
             'tile_block_size': 256, 'tile_overlap': 16, 'tile_threshold': 320, 'ai_batch_size': 3,
         }
     finally:
         engine.shutdown()
         dialog.close()
         host.close()
+
+
+def test_watch_dialog_alignment_only_writes_the_full_stack(qapp, tmp_path):
+    from PyQt6.QtTest import QSignalSpy
+
+    from core.watch_folder import FolderMonitorEngine
+    from dialogs.watch_folder import WatchFolderDialog
+
+    stack = tmp_path / 'watch' / 'stack'
+    stack.mkdir(parents=True)
+    output = tmp_path / 'results'
+    previous = output / 'stack_aligned' / 'previous.png'
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b'previous export')
+    image = np.random.default_rng(13).integers(25, 58, size=(72, 96, 3), dtype=np.uint8)
+    for index, gain in enumerate((1, 2, 3), 1):
+        PILImage.fromarray(image * gain).save(stack / f'{index}.png')
+
+    engine = FolderMonitorEngine(clock=lambda: 100.0)
+    dialog = WatchFolderDialog(engine=engine)
+    completed = QSignalSpy(engine.stack_completed)
+    try:
+        dialog.watch_dir_edit.setText(str(stack.parent))
+        dialog.output_dir_edit.setText(str(output))
+        dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('none'))
+        dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('openfocus'))
+        dialog.format_combo.setCurrentText('PNG')
+        assert dialog.start_monitoring()
+        engine.scan_once(now=100.0 + engine.config.settle_seconds + 1)
+        assert len(completed) or completed.wait(5000)
+        name, directory, _, file_count = completed[0]
+
+        assert name == 'stack' and file_count == 3
+        assert previous.read_bytes() == b'previous export'
+        assert sorted(path.name for path in Path(directory).iterdir()) == ['1.png', '2.png', '3.png']
+        for index, gain in enumerate((1, 2, 3), 1):
+            with PILImage.open(Path(directory) / f'{index}.png') as written:
+                assert abs(float(np.asarray(written).mean()) - float((image * gain).mean())) < 2
+        row = dialog.activity_table.rowCount() - 1
+        details = dialog.activity_table.item(row, 3).text()
+        assert Path(directory).name in details
+        assert trans.t('watch_folder_files_written').format(count=3) in details
+    finally:
+        engine.shutdown()
+        dialog.close()
+
+
+def test_watch_exposure_reference_rejects_a_shifted_stack(tmp_path):
+    from dataclasses import replace
+
+    from core.watch_folder import StackCandidate, WatchFolderConfig, _default_render_stack
+
+    watch = tmp_path / 'incoming'
+    watch.mkdir()
+    bad = watch / '0.png'
+    bad.write_bytes(b'invalid PNG')
+    image = np.random.default_rng(13).integers(24, 52, size=(64, 96, 3), dtype=np.uint8)
+    for index, gain in enumerate((1, 2), 1):
+        PILImage.fromarray(image * gain).save(watch / f'{index}.png')
+    paths = tuple(str(path) for path in sorted(watch.iterdir()))
+    candidate = StackCandidate('stack', 'stack', str(watch), paths, 'signature')
+    config = WatchFolderConfig(str(watch), str(tmp_path / 'results'), fusion_method='guided_filter',
+                               use_gpu=False, thread_count=1, exposure_reference_index=1)
+    with pytest.raises(ValueError, match=trans.t('watch_folder_exposure_reference_incomplete')):
+        _default_render_stack(candidate, config, lambda: False)
+    assert not list(Path(config.output_dir).rglob('*.png'))
+
+    auto_config = replace(config, exposure_reference_index=None)
+    automatic = _default_render_stack(candidate, auto_config, lambda: False)
+    complete = replace(candidate, file_paths=paths[1:])
+    expected = _default_render_stack(complete, auto_config, lambda: False)
+    with PILImage.open(automatic) as result, PILImage.open(expected) as reference:
+        np.testing.assert_array_equal(np.asarray(result), np.asarray(reference))
+
+
+@pytest.mark.parametrize('stop_at', ['before_publish', 'after_publish', 'restart_same', 'restart_elsewhere'])
+def test_watch_stop_keeps_publication_and_ledger_consistent(qapp, tmp_path, monkeypatch, stop_at):
+    from dataclasses import replace
+    import json
+    from threading import Event
+
+    from core import watch_folder
+
+    watch = tmp_path / 'watch'
+    stack = watch / 'stack'
+    stack.mkdir(parents=True)
+    for index in range(3):
+        _write_exif_jpeg(stack / f'{index}.jpg')
+    output = tmp_path / 'results'
+    previous = output / 'stack_aligned' / 'previous.png'
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b'an earlier result')
+    ledger = output / 'ledger.json'
+    config = watch_folder.WatchFolderConfig(str(watch), str(output), fusion_method='none',
+                                            settle_seconds=0, poll_interval_ms=60_000,
+                                            ledger_path=str(ledger), thread_count=1)
+    engine = watch_folder.FolderMonitorEngine()
+    entered, release = Event(), Event()
+    publish = watch_folder.publish_unique
+
+    def rendezvous():
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError('Stop did not release the export')
+
+    def wait_at_last_frame(path, writer, **kwargs):
+        last = Path(path).name == '2.png'
+        if last and stop_at == 'before_publish':
+            rendezvous()
+        result = publish(path, writer, **kwargs)
+        if last and stop_at != 'before_publish':
+            rendezvous()
+        return result
+
+    monkeypatch.setattr(watch_folder, 'publish_unique', wait_at_last_frame)
+    try:
+        engine.start(config)
+        worker = engine._active_worker
+        assert worker is not None and entered.wait(5)
+        engine.stop()
+        if stop_at == 'restart_same':
+            engine.start(config)
+        elif stop_at == 'restart_elsewhere':
+            other_watch = tmp_path / 'other-incoming'
+            other_watch.mkdir()
+            other_output = tmp_path / 'other-results'
+            other_ledger = other_output / 'ledger.json'
+            engine.start(replace(config, watch_dir=str(other_watch), output_dir=str(other_output),
+                                 ledger_path=str(other_ledger)))
+        if stop_at in ('restart_same', 'restart_elsewhere'):
+            assert engine.scan_once() == []
+        release.set()
+        assert worker.wait(5000)
+        if stop_at == 'after_publish':
+            engine.shutdown()
+        else:
+            qapp.processEvents()
+
+        assert previous.read_bytes() == b'an earlier result'
+        files = sorted(path.name for path in output.glob('stack_aligned_*/*.png'))
+        if stop_at == 'before_publish':
+            assert files == [] and not ledger.exists()
+        else:
+            assert files == ['0.png', '1.png', '2.png']
+            assert set(json.loads(ledger.read_text(encoding='utf-8'))['stacks']) == {'dir:stack'}
+            if stop_at == 'restart_elsewhere':
+                assert not other_ledger.exists()
+            else:
+                if stop_at == 'after_publish':
+                    qapp.processEvents()
+                    engine.start(config)
+                assert engine.scan_once() == [] and engine._active_worker is None
+    finally:
+        release.set()
+        engine.shutdown()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_watch_alignment_export_rolls_back_incomplete_stack(tmp_path, monkeypatch, cancelled):
+    from core.watch_folder import StackCandidate, WatchFolderConfig, _default_render_stack
+    from utils import image_utils
+
+    watch = tmp_path / 'watch'
+    watch.mkdir()
+    paths = tuple(str(_write_exif_jpeg(watch / f'{i}.jpg')) for i in range(3))
+    output = tmp_path / 'results'
+    config = WatchFolderConfig(str(watch), str(output), fusion_method='none')
+    candidate = StackCandidate('test', 'test', str(watch), paths, 'signature')
+    write_image = image_utils.imwrite_auto
+    writes = 0
+
+    def interrupted_save(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 2 and not cancelled:
+            return False
+        return write_image(*args, **kwargs)
+
+    monkeypatch.setattr(image_utils, 'imwrite_auto', interrupted_save)
+    with pytest.raises(InterruptedError if cancelled else OSError):
+        _default_render_stack(candidate, config, lambda: cancelled and writes == 2)
+    assert writes == 2
+    assert not list(output.iterdir())
 
 
 def test_watch_folder_dialog_themes_and_menu_wiring(qapp, tmp_path):

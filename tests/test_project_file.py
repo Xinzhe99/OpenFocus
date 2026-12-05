@@ -49,18 +49,18 @@ def _window(paths, folder, scale=1.0):
     w.current_alignment_method = lambda: w._alignment
     w.set_fusion_method = lambda code: setattr(w, "_fusion", code)
     w.set_alignment_method = lambda code: setattr(w, "_alignment", code)
-    from core.algorithms import resolve_fusion_parameters, resolve_registration_parameters
+    from core.algorithms import desktop_registration_parameters, resolve_fusion_parameters
     w._fusion_parameters_by_method = {}
     w._registration_parameters_by_method = {}
     w._brightness_by_method = {}
     w.fusion_parameters_for = lambda method, depth=False: resolve_fusion_parameters(
         method, w._fusion_parameters_by_method.get(method), depth=depth)
-    w.registration_parameters_for = lambda method: resolve_registration_parameters(
+    w.registration_parameters_for = lambda method: desktop_registration_parameters(
         method, w._registration_parameters_by_method.get(method))
     w.set_fusion_parameters = lambda method, values: w._fusion_parameters_by_method.__setitem__(
         method, resolve_fusion_parameters(method, values))
     w.set_registration_parameters = lambda method, values: w._registration_parameters_by_method.__setitem__(
-        method, resolve_registration_parameters(method, values))
+        method, desktop_registration_parameters(method, values))
     w.slider_smooth = _Slider()
     w.raw_images = [np.zeros((8, 8, 3), np.uint8) for _ in paths]
     w.image_filenames = [os.path.basename(p) for p in paths]
@@ -375,12 +375,13 @@ def test_template_restores_registration_defaults_and_automatic_threads(tmp_path)
     paths = _make_stack(str(tmp_path / 'stack'), n=2)
     target = _window(paths, str(tmp_path / 'stack'))
     target.thread_count = 8
-    target.set_registration_parameters('openfocus', {'reference_frame': 2})
+    target.set_registration_parameters('openfocus', {'reference_frame': 2, 'failure_policy': 'continue'})
     target.sharpen_strength = 175
     project_file.apply_template(target, {'alignment_method': 'openfocus',
                                          'registration_parameters': {'openfocus': {}},
                                          'thread_count': 0})
     assert target.registration_parameters_for('openfocus')['reference_frame'] == 1
+    assert target.registration_parameters_for('openfocus')['failure_policy'] == 'fail'
     assert target.thread_count == 0
     assert target.sharpen_strength == 100
 
@@ -451,10 +452,12 @@ def test_project_registration_defaults_do_not_inherit_target(tmp_path, version):
         assert migrated['radius'] == 6
         assert migrated['smoothing'] == pytest.approx(5.0)
     target = _window(paths, str(tmp_path))
-    target.set_registration_parameters("openfocus", {"rotation": 1.0, "reference_frame": 2})
+    target.set_registration_parameters("openfocus", {
+        "rotation": 1.0, "reference_frame": 2, "failure_policy": "continue"})
     project_file._apply_after_load(target, loaded)
     assert target.registration_parameters_for("openfocus")["rotation"] == 0.0
     assert target.registration_parameters_for("openfocus")["reference_frame"] == 1
+    assert target.registration_parameters_for("openfocus")["failure_policy"] == "fail"
 
 
 @pytest.mark.parametrize("field", ["scale_factor", "source_px_um", "scale", "snapshot_scale", "sigma", "transform_scale"])
@@ -505,7 +508,8 @@ def test_project_rejects_invalid_recovery_document(tmp_path, document):
 def test_saved_registration_parameters_are_complete(tmp_path):
     paths = _make_stack(str(tmp_path / "sources"), n=1)
     source = _window(paths, str(tmp_path))
-    source.set_registration_parameters("openfocus", {"rotation": 2.5, "reference_frame": 3})
+    source.set_registration_parameters("openfocus", {
+        "rotation": 2.5, "reference_frame": 3, "failure_policy": "continue"})
     path = str(tmp_path / "project.ofproj")
     assert project_file.save_project(source, path)[0]
     ok, error, state = project_file.validate_project(path)

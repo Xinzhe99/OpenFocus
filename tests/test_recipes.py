@@ -391,6 +391,35 @@ def test_project_recipe_keeps_filename_order(tmp_path):
     assert load_recipe(recipe)["options"]["frame_order"] == "name"
 
 
+def test_project_recipe_resolves_exposure_reference_page_in_new_order(tmp_path, recwarn):
+    import tifffile
+
+    from core.recipes import capture_project_recipe
+
+    stack = tmp_path / 'stack'
+    _stack(stack)
+    tiff = tmp_path / 'pages.tiff'
+    with tifffile.TiffWriter(tiff) as writer:
+        for gain in (1, 2, 3):
+            writer.write(np.full((64, 64), gain * 32, np.uint8))
+    source = stack / '0.png'
+    project = tmp_path / 'source.ofproj'
+    project.write_text(json.dumps({'openfocus_project': 3, 'sources': [str(tiff), str(source)],
+        'frame_order': [{'source': 0, 'page': 2, 'name': 'page 3'}, {'source': 1, 'name': '0.png'}],
+        'settings': {'fusion_method': 'openfocus_a', 'exposure_match': True,
+                     'exposure_reference_index': 0}}), encoding='utf-8')
+    path = tmp_path / 'recipe.json'
+    output = str(tmp_path / 'out.png')
+
+    capture_project_recipe(path, project, ['-i', str(source), str(tiff), '-o', output])
+    assert load_recipe(path)['options']['exposure_reference_frame'] == 4
+    assert not recwarn
+
+    with pytest.warns(UserWarning, match='Project exposure reference was omitted'):
+        capture_project_recipe(path, project, ['-i', str(stack), '-o', output])
+    assert 'exposure_reference_frame' not in load_recipe(path)['options']
+
+
 @pytest.mark.parametrize('enabled', [False, True])
 def test_project_recipe_preserves_independent_sharpen_strength(tmp_path, enabled):
     from core.recipes import capture_project_recipe

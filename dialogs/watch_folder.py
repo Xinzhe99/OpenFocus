@@ -474,6 +474,7 @@ class WatchFolderDialog(QDialog):
             base_frame=_base_frame(fusion_method, base_correct),
             sort_mode="desc" if getattr(w, "stack_reverse_order", False) else "asc",
             exposure_match=bool(exposure_match),
+            exposure_reference_index=getattr(w, "exposure_reference_index", None),
             exposure_match_rgb=bool(getattr(w, "exposure_match_rgb", False)),
             tile_enabled=((fusion_spec is None or fusion_spec.manual_tiling_supported)
                           and bool(getattr(w, "tile_enabled", True))),
@@ -645,16 +646,20 @@ class WatchFolderDialog(QDialog):
             level="detected",
         )
 
-    def _on_stack_completed(self, stack_name: str, output_path: str, elapsed: float) -> None:
+    def _on_stack_completed(self, stack_name: str, output_path: str, elapsed: float, file_count: int) -> None:
         self.lbl_processed.setText(
             trans.t("watch_folder_processed_count").format(
                 count=self.engine.processed_count
             )
         )
+        details = os.path.basename(output_path)
+        config = self.engine.config
+        if config is not None and config.fusion_method in (None, '', 'none'):
+            details += ' · ' + trans.t('watch_folder_files_written').format(count=file_count)
         self.add_log_entry(
             stack_name,
             trans.t("watch_folder_event_completed"),
-            f"{os.path.basename(output_path)} ({elapsed:.1f}s)",
+            f"{details} ({elapsed:.1f}s)",
             level="success",
         )
 

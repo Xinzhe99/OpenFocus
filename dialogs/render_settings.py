@@ -1,7 +1,7 @@
-"""Immediate render options, using the main window's existing controls."""
+"""Edit render settings in a draft owned by the dialog."""
 from PyQt6.QtCore import QEvent, QSignalBlocker, QTimer, Qt
 from PyQt6.QtWidgets import (
-    QDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+    QCheckBox, QDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -22,10 +22,14 @@ class _OptionLabel(QLabel):
         self.setBuddy(option)
         self.setEnabled(option.isEnabled())
         option.installEventFilter(self)
+        self.setToolTip(option.toolTip())
 
     def eventFilter(self, watched, event):  # noqa: N802 (Qt casing)
-        if watched is self._option and event.type() == QEvent.Type.EnabledChange:
-            self.setEnabled(watched.isEnabled())
+        if watched is self._option:
+            if event.type() == QEvent.Type.EnabledChange:
+                self.setEnabled(watched.isEnabled())
+            elif event.type() == QEvent.Type.ToolTipChange:
+                self.setToolTip(watched.toolTip())
         return super().eventFilter(watched, event)
 
     def mouseReleaseEvent(self, event):  # noqa: N802 (Qt casing)
@@ -39,17 +43,24 @@ class RenderSettingsDialog(QDialog):
         super().__init__(window)
         self.setProperty("controlId", "render_settings_dialog")
         self._window = window
-        self._sharpen = window.chk_sharpen_output
-        self._exposure_match = window.chk_exposure_match
-        self._exposure_rgb = window.chk_exposure_match_rgb
         sections = (
-            ("render_section_workflow", window.chk_reverse_order, window.chk_auto_defect_repair),
-            ("render_section_brightness", window.chk_exposure_match,
-             window.chk_exposure_match_rgb, window.chk_base_correct),
-            ("render_section_output", self._sharpen),
+            ("render_section_workflow", "reverse_order", "auto_defect_repair"),
+            ("render_section_brightness", "exposure_match", "exposure_match_rgb", "base_correct"),
+            ("render_section_output", "sharpen_output"),
         )
         self._sections = []
-        self._options = tuple(option for _, *options in sections for option in options)
+        self._options = {name: QCheckBox() for _, *names in sections for name in names}
+        self._labels = {}
+        self._workspace_options = {
+            getattr(window, f"chk_{name}"): option for name, option in self._options.items()
+        }
+        components = getattr(window, "right_panel_components", None)
+        self._settings_button = getattr(window, "btn_render_settings", None)
+        if self._settings_button is None:
+            self._settings_button = getattr(components, "btn_render_settings", None)
+        self._sharpen = self._options["sharpen_output"]
+        self._exposure_match = self._options["exposure_match"]
+        self._exposure_rgb = self._options["exposure_match_rgb"]
         root = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -60,30 +71,22 @@ class RenderSettingsDialog(QDialog):
         options_layout.setContentsMargins(0, 0, SPACE['sm'], 0)
         options_layout.setSpacing(SPACE['md'])
         options_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        _option_topics = {
-            window.chk_reverse_order: "opt_reverse_order",
-            window.chk_auto_defect_repair: "opt_auto_defect_repair",
-            window.chk_exposure_match: "opt_exposure_match",
-            window.chk_exposure_match_rgb: "opt_exposure_match_rgb",
-            window.chk_base_correct: "opt_base_correct",
-            self._sharpen: "opt_sharpen_output",
-        }
-        for title_key, *options in sections:
+        for title_key, *names in sections:
             group = QGroupBox()
             self._sections.append((group, title_key))
             group_layout = QVBoxLayout(group)
             group_layout.setSpacing(SPACE['sm'])
             options_layout.addWidget(group)
-            for option in options:
+            for name in names:
+                option = self._options[name]
+                option.setProperty("controlId", f"render_settings_{name}")
                 row = QHBoxLayout()
                 row.setSpacing(SPACE['sm'])
                 label = _OptionLabel(option)
-                option._dialog_label = label
-                option.refit()
-                topic = _option_topics.get(option)
-                if topic:
-                    register_help_target(option, topic)
-                    register_help_target(label, topic)
+                self._labels[name] = label
+                topic = f"opt_{name}"
+                register_help_target(option, topic)
+                register_help_target(label, topic)
                 row.addWidget(option, 0, Qt.AlignmentFlag.AlignTop)
                 row.addWidget(label, 1)
                 if option is self._exposure_rgb:
@@ -95,22 +98,35 @@ class RenderSettingsDialog(QDialog):
                     group_layout.addWidget(self._exposure_rgb_row)
                 else:
                     group_layout.addLayout(row)
-                option.show()
-            if options[0] is self._sharpen:
+            if names[0] == "sharpen_output":
                 sharpen_box = self._make_sharpen_controls()
                 register_help_target(sharpen_box, "opt_sharpen_output")
                 group_layout.addWidget(sharpen_box)
         scroll.setWidget(page)
         self._scroll = scroll
         root.addWidget(scroll, 1)
-        self._close_button = QPushButton()
-        self._close_button.setObjectName("secondaryButton")
-        self._close_button.clicked.connect(self.accept)
-        root.addWidget(self._close_button, 0, Qt.AlignmentFlag.AlignRight)
-        self._close_button.setDefault(True)
-        self._exposure_match.installEventFilter(self)
+        self._footer = QHBoxLayout()
+        self._footer.addStretch()
+        self._cancel_button = QPushButton()
+        self._cancel_button.setProperty("controlId", "render_settings_cancel")
+        self._cancel_button.setObjectName("secondaryButton")
+        self._cancel_button.setAutoDefault(False)
+        self._cancel_button.clicked.connect(self.reject)
+        self._footer.addWidget(self._cancel_button)
+        self.btn_apply = QPushButton()
+        self.btn_apply.setProperty("controlId", "render_settings_apply")
+        self.btn_apply.setObjectName("primaryButton")
+        self.btn_apply.setDefault(True)
+        self.btn_apply.clicked.connect(self.accept)
+        self._footer.addWidget(self.btn_apply)
+        root.addLayout(self._footer)
+        for source in self._workspace_options:
+            source.installEventFilter(self)
+        if self._settings_button is not None:
+            self._settings_button.installEventFilter(self)
+            self.btn_apply.setEnabled(self._settings_button.isEnabled())
         self._exposure_match.toggled.connect(self.sync_exposure_options)
-        self.sync_exposure_options()
+        self._load_draft()
         self.retranslate()
         self._fit()
 
@@ -125,18 +141,21 @@ class RenderSettingsDialog(QDialog):
         row = QHBoxLayout()
         layout.addLayout(row)
         self._strength_slider = QSlider(Qt.Orientation.Horizontal)
+        self._strength_slider.setProperty("controlId", "render_settings_strength_slider")
         self._strength_slider.setRange(0, MAX_SHARPEN_STRENGTH)
         self._strength_slider.setSingleStep(1)
         self._strength_slider.setPageStep(10)
         self._strength_slider.setTracking(False)
         row.addWidget(self._strength_slider, 1)
         self._strength_spin = QSpinBox()
+        self._strength_spin.setProperty("controlId", "render_settings_strength_spin")
         self._strength_spin.setRange(0, MAX_SHARPEN_STRENGTH)
         self._strength_spin.setSuffix("%")
         self._strength_spin.setKeyboardTracking(False)
         self._strength_label.setBuddy(self._strength_spin)
         row.addWidget(self._strength_spin)
         self._strength_reset = QPushButton()
+        self._strength_reset.setProperty("controlId", "render_settings_strength_reset")
         self._strength_reset.setObjectName("secondaryButton")
         self._strength_reset.setAutoDefault(False)
         self._strength_reset.clicked.connect(
@@ -149,20 +168,37 @@ class RenderSettingsDialog(QDialog):
 
         self._strength_slider.sliderMoved.connect(self._display_strength)
         self._strength_slider.valueChanged.connect(self._display_strength)
-        self._strength_slider.valueChanged.connect(self._window.set_sharpen_strength)
         self._strength_spin.valueChanged.connect(self._strength_slider.setValue)
-        self._sharpen.installEventFilter(self)
         self._sharpen.toggled.connect(self._show_sharpen_controls)
         self._sharpen_controls.setEnabled(self._sharpen.isEnabled())
-        self._sync_strength()
-        self._sharpen_controls.setVisible(self._sharpen.isChecked())
+        self._sharpen_controls.hide()
         return self._sharpen_controls
 
-    def _sync_strength(self):
-        strength = self._window.sharpen_strength
-        with QSignalBlocker(self._strength_slider):
-            self._strength_slider.setValue(strength)
-        self._display_strength(strength)
+    def _load_draft(self):
+        self._initial_checks = {}
+        for source, option in self._workspace_options.items():
+            checked = source.isChecked()
+            self._initial_checks[option] = checked
+            option.setEnabled(source.isEnabled())
+            option.setChecked(checked)
+        self._initial_strength = self._window.sharpen_strength
+        self._strength_slider.setValue(self._initial_strength)
+        self._display_strength(self._initial_strength)
+        self.sync_exposure_options()
+
+    def accept(self):
+        if not self.btn_apply.isEnabled():
+            return
+        self._strength_spin.interpretText()
+        for source, option in self._workspace_options.items():
+            checked = option.isChecked()
+            if checked != self._initial_checks[option]:
+                # The workspace checkbox is wired to the normal setter.
+                source.setChecked(checked)
+        strength = self._strength_spin.value()
+        if strength != self._initial_strength and strength != self._window.sharpen_strength:
+            self._window.set_sharpen_strength(strength)
+        super().accept()
 
     def _display_strength(self, strength):
         with QSignalBlocker(self._strength_spin):
@@ -192,8 +228,7 @@ class RenderSettingsDialog(QDialog):
             self._exposure_rgb.setStyleSheet(style)
 
     def showEvent(self, event):  # noqa: N802 (Qt casing)
-        self.sync_exposure_options()
-        self._sync_strength()
+        self._load_draft()
         super().showEvent(event)
 
     def _fit(self):
@@ -208,19 +243,26 @@ class RenderSettingsDialog(QDialog):
                             - 2 * scroll.frameWidth())
         content_height = options_layout.totalHeightForWidth(content_width)
         fixed_height = (margins.top() + margins.bottom() + root.spacing()
-                        + self._close_button.sizeHint().height())
+                        + self._footer.sizeHint().height())
         self.resize(self.width(), min(self.height(), content_height + fixed_height))
 
 
     def eventFilter(self, watched, event):  # noqa: N802 (Qt casing)
-        if watched is self._sharpen and event.type() == QEvent.Type.EnabledChange:
-            self._sharpen_controls.setEnabled(self._sharpen.isEnabled())
-        if watched is self._exposure_match and event.type() == QEvent.Type.EnabledChange:
-            self.sync_exposure_options()
+        if watched is self._settings_button and event.type() == QEvent.Type.EnabledChange:
+            self.btn_apply.setEnabled(watched.isEnabled())
+        option = self._workspace_options.get(watched)
+        if option is not None:
+            if event.type() == QEvent.Type.ToolTipChange:
+                option.setToolTip(watched.toolTip())
+            elif event.type() == QEvent.Type.EnabledChange:
+                option.setEnabled(watched.isEnabled())
+                if option is self._exposure_match:
+                    self.sync_exposure_options()
+                if option is self._sharpen:
+                    self._sharpen_controls.setEnabled(option.isEnabled())
         return super().eventFilter(watched, event)
 
     def _show_sharpen_controls(self, enabled):
-        self._sync_strength()
         self._sharpen_controls.setVisible(enabled)
         if enabled and self.isVisible():
             QTimer.singleShot(0, self._reveal_sharpen_controls)
@@ -232,8 +274,12 @@ class RenderSettingsDialog(QDialog):
     def retranslate(self):
         for group, title_key in self._sections:
             group.setTitle(trans.t(title_key))
-        for option in self._options:
-            option.refit()
+        for name, option in self._options.items():
+            label = trans.t(f"chk_{name}")
+            option.setAccessibleName(label)
+            self._labels[name].setText(label)
+        for source, option in self._workspace_options.items():
+            option.setToolTip(source.toolTip())
         strength = trans.t('render_sharpen_strength')
         hint = trans.t('render_sharpen_strength_hint')
         self._strength_label.setText(strength)
@@ -245,4 +291,5 @@ class RenderSettingsDialog(QDialog):
             control.setToolTip(hint)
         self._sharpen_risk.setText(trans.t('render_sharpen_risk'))
         self.setWindowTitle(trans.t("render_settings_title"))
-        self._close_button.setText(trans.t("dialog_close"))
+        self.btn_apply.setText(trans.t("mosaic_apply"))
+        self._cancel_button.setText(trans.t("btn_cancel"))

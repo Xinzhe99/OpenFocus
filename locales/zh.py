@@ -1882,7 +1882,7 @@ ZH = {
     "video_export_format_unavailable": "当前环境不支持 {fmt} 视频编码格式。",
     "video_export_codec_unavailable": "当前格式下无法使用 {codec} 视频编码器。",
     "video_export_extension_mismatch": "所选视频格式要求使用 {extension} 文件扩展名。",
-    "video_export_no_frames": "没有可导出的视频帧。",
+    "video_export_no_frames": "没有可导出的帧。",
     "video_export_overwrite_confirm": "文件“{name}”已存在。是否替换？",
     "video_fmt_mp4_opencv": "MP4 (MPEG-4 / OpenCV)",
     "video_fmt_mov_opencv": "MOV (MPEG-4 / OpenCV)",
