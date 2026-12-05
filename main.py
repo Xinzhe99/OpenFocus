@@ -6222,6 +6222,8 @@ class OpenFocus(QMainWindow):
                 event.ignore()
                 return
         self._shutting_down = True
+        from PyQt6.QtCore import QTimer
+
         opened_dialogs = self._opened_dialogs
         render_queue = getattr(self, 'render_queue', None)
         if not frozen_windows:
@@ -6367,7 +6369,6 @@ class OpenFocus(QMainWindow):
             if not frozen_windows:
                 self._freeze_for_shutdown(approved_state)
             if timer is None:
-                from PyQt6.QtCore import QTimer
                 timer = self._shutdown_timer = QTimer(self)
                 timer.setSingleShot(True)
                 timer.timeout.connect(self.close)
@@ -6489,6 +6490,8 @@ class OpenFocus(QMainWindow):
 
         recovery.mark_clean_exit()
         self._shutdown_complete = True
+        app = QApplication.instance()
+        had_tray = isinstance(app, OpenFocusApplication) and app.close_tray_icon()
 
         log_action("shutdown.completed", elapsed_ms=round(
             (perf_counter() - shutdown_started) * 1000, 3))
@@ -6502,6 +6505,8 @@ class OpenFocus(QMainWindow):
         if getattr(self, '_context_help_manager', None) is not None:
             self._context_help_manager.uninstall()
         super().closeEvent(event)
+        if had_tray and not self.isVisible() and app.quitOnLastWindowClosed():
+            QTimer.singleShot(0, app.quit)
 
     # --- Language ---
     
@@ -7163,6 +7168,7 @@ if __name__ == "__main__":
             source = getattr(window, "source_manager", None)
             if (getattr(window, "_shutting_down", False)
                     or getattr(window, "_close_confirmation_active", False)
+                    or not window.isVisible()
                     or QApplication.activeModalWidget() is not None
                     or QApplication.activePopupWidget() is not None
                     or getattr(window, "raw_images", None)
