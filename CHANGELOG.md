@@ -19,6 +19,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
   installed encoder supports them.
 
+### Changed
+- Retouch Auto background can reuse aligned frames that are still available
+  from a render. Faithful mode decodes upcoming frames in parallel when memory
+  allows.
+
 ### Fixed
 - Loading JPEG frames no longer fails with "jpeg8_decode() got an unexpected
   keyword argument 'scale'" when the installed imagecodecs cannot decode JPEG

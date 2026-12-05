@@ -2791,7 +2791,11 @@ class RenderManager:
                 and len(processed_images) == len(context["included"])
             )
             if registration_performed and alignment_matches_ui:
-                window.aligned_images = processed_images
+                # Keep existing holders on session reuse so both the new and
+                # earlier output contexts can borrow the same mappings.
+                from core.frame_resolution_cache import publish_retained_frames
+                holders = window.aligned_images if reuse == 'session' else None
+                window.aligned_images = publish_retained_frames(processed_images, holders)
                 window.is_images_aligned = True
                 window.last_alignment_options = context["alignment_identity"]
                 # A fusion-only relaxation must not satisfy alignment-only,
