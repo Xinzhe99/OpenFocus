@@ -1069,3 +1069,57 @@ def test_of_conc_002_models_finally_after_early_returns(tmp_path):
     )
     _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
     assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+
+def test_of_conc_002_preserves_bindings_across_suppressed_with_raise_and_nested_raise(tmp_path):
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from contextlib import suppress\n"
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(use_replacement):\n"
+        "    process = QProcess()\n"
+        "    try:\n"
+        "        if use_replacement:\n"
+        "            with suppress(RuntimeError):\n"
+        "                process = QThread()\n"
+        "                raise RuntimeError('startup failed')\n"
+        "    finally:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from contextlib import suppress\n"
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(use_replacement):\n"
+        "    process = QProcess()\n"
+        "    try:\n"
+        "        if use_replacement:\n"
+        "            with suppress(RuntimeError):\n"
+        "                process = QProcess()\n"
+        "                raise RuntimeError('startup failed')\n"
+        "    finally:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+
+    _write(
+        tmp_path,
+        "controllers/worker.py",
+        "from PyQt6.QtCore import QProcess, QThread\n\n"
+        "def stop(use_replacement):\n"
+        "    process = QProcess()\n"
+        "    try:\n"
+        "        if use_replacement:\n"
+        "            process = QThread()\n"
+        "            raise RuntimeError('startup failed')\n"
+        "    finally:\n"
+        "        process.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)

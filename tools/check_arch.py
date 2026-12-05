@@ -615,6 +615,29 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             proc_vars.add(key)
             thread_vars.discard(key)
 
+    def _block_always_returns(stmts: list[ast.stmt]) -> bool:
+        for st in stmts:
+            if isinstance(st, ast.Return):
+                return True
+            if isinstance(st, ast.Raise):
+                return False
+            if isinstance(st, ast.If):
+                if st.orelse and _block_always_returns(st.body) and _block_always_returns(st.orelse):
+                    return True
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                if _block_always_returns(st.body):
+                    return True
+            elif isinstance(st, ast.Try):
+                if st.finalbody and _block_always_returns(st.finalbody):
+                    return True
+                normal_returns = _block_always_returns(st.body) or (
+                    bool(st.orelse) and _block_always_returns(st.orelse)
+                )
+                handlers_return = all(_block_always_returns(h.body) for h in st.handlers)
+                if normal_returns and handlers_return:
+                    return True
+        return False
+
     def _block_falls_through(stmts: list[ast.stmt]) -> bool:
         for st in stmts:
             if isinstance(st, (ast.Return, ast.Raise)):
@@ -623,7 +646,9 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 if st.orelse and not _block_falls_through(st.body) and not _block_falls_through(st.orelse):
                     return False
             elif isinstance(st, (ast.With, ast.AsyncWith)):
-                if not _block_falls_through(st.body):
+                # Context manager __exit__ may suppress exceptions (e.g. contextlib.suppress),
+                # so only an unconditional return prevents falling through a with statement.
+                if _block_always_returns(st.body):
                     return False
             elif isinstance(st, ast.Try):
                 if st.finalbody and not _block_falls_through(st.finalbody):
@@ -688,6 +713,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
         *,
         emit_violations: bool = True,
         return_exits: list[tuple[set[str], set[str]]] | None = None,
+        raise_exits: list[tuple[set[str], set[str]]] | None = None,
     ) -> tuple[set[str], set[str]]:
         cur_proc = set(proc_vars)
         cur_thread = set(thread_vars)
@@ -700,6 +726,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
         return cur_proc, cur_thread
 
@@ -712,6 +739,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
         *,
         emit_violations: bool = True,
         return_exits: list[tuple[set[str], set[str]]] | None = None,
+        raise_exits: list[tuple[set[str], set[str]]] | None = None,
     ) -> tuple[set[str], set[str]]:
         if isinstance(stmt, ast.ClassDef):
             if not emit_violations:
@@ -801,6 +829,27 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 return_exits.append((set(proc_vars), set(thread_vars)))
             return proc_vars, thread_vars
 
+        if isinstance(stmt, ast.Raise):
+            _inspect_expr(
+                stmt.exc,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            _inspect_expr(
+                stmt.cause,
+                proc_vars,
+                thread_vars,
+                in_qprocess,
+                in_thread,
+                emit_violations=emit_violations,
+            )
+            if raise_exits is not None:
+                raise_exits.append((set(proc_vars), set(thread_vars)))
+            return proc_vars, thread_vars
+
         if isinstance(stmt, ast.Assign):
             _inspect_expr(
                 stmt.value,
@@ -878,6 +927,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
             e_proc, e_thread = _walk_block(
                 stmt.orelse,
@@ -887,6 +937,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
             b_falls = _block_falls_through(stmt.body)
             e_falls = _block_falls_through(stmt.orelse)
@@ -925,6 +976,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
             e_proc, e_thread = _walk_block(
                 stmt.orelse,
@@ -934,6 +986,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
             merged_thread = thread_vars | b_thread | e_thread
             merged_proc = (proc_vars | b_proc | e_proc) - merged_thread
@@ -956,6 +1009,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
             e_proc, e_thread = _walk_block(
                 stmt.orelse,
@@ -965,6 +1019,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
             merged_thread = thread_vars | b_thread | e_thread
             merged_proc = (proc_vars | b_proc | e_proc) - merged_thread
@@ -993,12 +1048,14 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 in_thread,
                 emit_violations=emit_violations,
                 return_exits=return_exits,
+                raise_exits=raise_exits,
             )
 
         if isinstance(stmt, ast.Try):
             inner_returns: list[tuple[set[str], set[str]]] | None = (
                 [] if stmt.finalbody else return_exits
             )
+            try_raise_exits: list[tuple[set[str], set[str]]] = []
             b_proc = set(proc_vars)
             b_thread = set(thread_vars)
             try_ever_proc = set(proc_vars)
@@ -1012,14 +1069,19 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                     in_thread,
                     emit_violations=emit_violations,
                     return_exits=inner_returns,
+                    raise_exits=try_raise_exits,
                 )
                 try_ever_proc |= b_proc
                 try_ever_thread |= b_thread
+            for rz_proc, rz_thread in try_raise_exits:
+                try_ever_proc |= rz_proc
+                try_ever_thread |= rz_thread
 
             handler_in_thread = set(try_ever_thread)
             handler_in_proc = try_ever_proc - handler_in_thread
             any_ever_proc = set(try_ever_proc)
             any_ever_thread = set(try_ever_thread)
+            after_raise_exits: list[tuple[set[str], set[str]]] = []
             reachable_exits: list[tuple[set[str], set[str]]] = []
 
             if stmt.orelse:
@@ -1034,6 +1096,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         in_thread,
                         emit_violations=emit_violations,
                         return_exits=inner_returns,
+                        raise_exits=after_raise_exits,
                     )
                     any_ever_proc |= o_proc
                     any_ever_thread |= o_thread
@@ -1054,11 +1117,21 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         in_thread,
                         emit_violations=emit_violations,
                         return_exits=inner_returns,
+                        raise_exits=after_raise_exits,
                     )
                     any_ever_proc |= h_proc
                     any_ever_thread |= h_thread
                 if _block_falls_through(handler.body):
                     reachable_exits.append((h_proc, h_thread))
+
+            for rz_proc, rz_thread in after_raise_exits:
+                any_ever_proc |= rz_proc
+                any_ever_thread |= rz_thread
+
+            if raise_exits is not None:
+                if not stmt.handlers:
+                    raise_exits.extend(try_raise_exits)
+                raise_exits.extend(after_raise_exits)
 
             if reachable_exits:
                 post_thread: set[str] = set()
@@ -1091,6 +1164,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         in_thread,
                         emit_violations=True,
                         return_exits=None,
+                        raise_exits=raise_exits,
                     )
 
                 if return_exits is not None and inner_returns is not None:
@@ -1104,6 +1178,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                             in_thread,
                             emit_violations=False,
                             return_exits=return_exits,
+                            raise_exits=None,
                         )
                         if fin_falls_through:
                             return_exits.append((ret_post_proc, ret_post_thread))
@@ -1117,6 +1192,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         in_thread,
                         emit_violations=False,
                         return_exits=return_exits,
+                        raise_exits=None,
                     )
                 if return_exits is not None and (inner_returns is None or not inner_returns):
                     _walk_block(
@@ -1127,6 +1203,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                         in_thread,
                         emit_violations=False,
                         return_exits=return_exits,
+                        raise_exits=None,
                     )
                 return post_proc, post_thread
             return post_proc, post_thread
@@ -1141,6 +1218,7 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                     in_thread,
                     emit_violations=emit_violations,
                     return_exits=return_exits,
+                    raise_exits=raise_exits,
                 )
             else:
                 _inspect_expr(
