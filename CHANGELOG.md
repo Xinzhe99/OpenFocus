@@ -33,6 +33,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When only part of an image drop is imported, the status bar reports how many
   dropped items were skipped.
 - **Export All** honors the output format explicitly selected in the output menu.
+- Method Comparison restores its window size and the reference/result divider
+  when reopened.
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.

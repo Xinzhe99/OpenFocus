@@ -24,16 +24,13 @@ def _until(qapp, predicate, timeout=10):
 
 
 @pytest.fixture(autouse=True)
-def _isolated_preview_size(qapp):
-    from utils.settings_store import get_settings
-    settings = get_settings()
-    previous = settings.value("compare/preview_size")
-    settings.remove("compare/preview_size")
-    yield
-    if previous is None:
-        settings.remove("compare/preview_size")
-    else:
-        settings.setValue("compare/preview_size", previous)
+def _isolated_compare_preferences(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs import compare
+
+    settings = QSettings(str(tmp_path / "compare.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(compare, "get_settings", lambda: settings)
+    return settings
 
 
 @pytest.fixture
@@ -65,6 +62,63 @@ def _finished(dialog):
     return (dialog._worker is None and not dialog._source_preview_workers and not dialog._display_workers
             and not dialog._preview_timer.isActive())
 
+
+
+@pytest.mark.parametrize("close_fullscreen", [False, True])
+def test_compare_reopens_with_windowed_size_and_result_splitter(qapp, close_fullscreen):
+    parent = QWidget()
+    first = CompareDialog(parent)
+    reopened = None
+    try:
+        first.show()
+        qapp.processEvents()
+        first.resize(first.width() - 45, first.height() - 37)
+        qapp.processEvents()
+        windowed = first.size()
+        first.split.setSizes([600, 240])
+        before = first.split.sizes()
+        assert before[0] > before[1] > 0
+        if close_fullscreen:
+            first.set_fullscreen(True)
+            qapp.processEvents()
+        first.reject()
+
+        reopened = CompareDialog(parent)
+        reopened.show()
+        qapp.processEvents()
+        assert not reopened.isFullScreen()
+        assert reopened.size() == windowed
+        restored = reopened.split.sizes()
+        assert restored[0] > restored[1] > 0
+        if not close_fullscreen:
+            assert restored == pytest.approx(before, abs=4)
+    finally:
+        if not sip.isdeleted(first):
+            first.reject()
+        if reopened is not None:
+            reopened.reject()
+        parent.deleteLater()
+        qapp.processEvents()
+
+
+def test_compare_restores_layout_with_removed_screen(qapp, _isolated_compare_preferences):
+    parent = QWidget()
+    old = QWidget()
+    old.resize(640, 500)
+    old.move(-6000, -3000)
+    _isolated_compare_preferences.setValue("compare/geometry", old.saveGeometry())
+    _isolated_compare_preferences.setValue("compare/splitter", "invalid state")
+    dialog = CompareDialog(parent)
+    try:
+        dialog.show()
+        qapp.processEvents()
+        assert dialog.frameGeometry().intersects(dialog.screen().availableGeometry())
+        assert all(size > 0 for size in dialog.split.sizes())
+    finally:
+        dialog.reject()
+        old.deleteLater()
+        parent.deleteLater()
+        qapp.processEvents()
 
 def test_stackmff_scale_reaches_comparison_request(dialog, qapp, monkeypatch):
     from core.multi_focus_fusion import MultiFocusFusion
