@@ -2033,22 +2033,23 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     frame_medians = []
     valid_ends = None
     g = np.empty((H, W), np.float32)
-    if prepare_workers > 1 and any(frame_resolution_bytes(f, metadata_only=True) for f in frames):
-        # Sources still to decode (Faithful mode, or no room for snapshots):
-        # decode ahead on the planned workers, then reduce in stack order.
-        reads = contextlib.ExitStack()
-        reads.enter_context(without_source_cache_growth())
-        reads.enter_context(source_tiff_workers(1))
-        loaded = reads.enter_context(contextlib.closing(resolve_frames_in_order(
-            frames, prepare_workers, should_cancel=cancelled, thread_count=thread_count,
-            resource_preference=resource_preference)))
-    else:
-        reads = contextlib.nullcontext()
-        loaded = (load_frame(k) for k in range(N))
-    with reads:
-        for k, f in enumerate(loaded):
+    with contextlib.ExitStack() as reads:
+        if prepare_workers > 1 and any(frame_resolution_bytes(f, metadata_only=True) for f in frames):
+            # Sources still to decode (Faithful mode, or no room for snapshots):
+            # decode ahead on the planned workers, then reduce in stack order.
+            reads.enter_context(without_source_cache_growth())
+            reads.enter_context(source_tiff_workers(1))
+            loaded = reads.enter_context(contextlib.closing(resolve_frames_in_order(
+                frames, prepare_workers, should_cancel=cancelled, thread_count=thread_count,
+                resource_preference=resource_preference)))
+        else:
+            loaded = (load_frame(k) for k in range(N))
+        # Release each image before advancing the resolver so the consumed
+        # frame never occupies an extra slot outside the decode budget.
+        for k in range(N):
             if cancelled is not None and cancelled():
                 raise BackgroundFillCancelled()
+            f = next(loaded)
             for y0 in range(0, H, 128):
                 if y0 and cancelled is not None and cancelled():
                     raise BackgroundFillCancelled()

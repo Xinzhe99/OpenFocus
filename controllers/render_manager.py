@@ -2791,11 +2791,11 @@ class RenderManager:
                 and len(processed_images) == len(context["included"])
             )
             if registration_performed and alignment_matches_ui:
-                window.aligned_images = processed_images
-                # Retouch Auto background can borrow these pixels while the
-                # window keeps them; the render context deliberately does not.
+                # Keep existing holders on session reuse so both the new and
+                # earlier output contexts can borrow the same mappings.
                 from core.frame_resolution_cache import publish_retained_frames
-                publish_retained_frames(processed_images)
+                holders = window.aligned_images if reuse == 'session' else None
+                window.aligned_images = publish_retained_frames(processed_images, holders)
                 window.is_images_aligned = True
                 window.last_alignment_options = context["alignment_identity"]
                 # A fusion-only relaxation must not satisfy alignment-only,
@@ -2812,13 +2812,6 @@ class RenderManager:
                 # The disk cache was written by the worker (it owns the PNG
                 # encode); writing it here again re-encoded the whole stack on
                 # the GUI thread for nothing.
-            elif (alignment_matches_ui and getattr(self.worker, 'alignment_reused', False)
-                    and len(processed_images) == len(getattr(window, 'aligned_images', None) or ())):
-                # A render that reused the window's alignment returns fresh
-                # descriptors for the same mappings; pair them with the stack
-                # the window keeps so its context can borrow them too.
-                from core.frame_resolution_cache import publish_retained_frames
-                publish_retained_frames(processed_images, holders=window.aligned_images)
 
             timings = getattr(self.worker, 'render_timings', None) or {}
             preparation_time = timings.get('preparation_seconds', 0.0)

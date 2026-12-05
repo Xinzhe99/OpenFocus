@@ -113,31 +113,32 @@ _published_lock = threading.Lock()
 
 
 def publish_retained_frames(frames, holders=None):
-    """Let later readers of these frames' descriptors borrow their retained pixels.
+    """Publish the descriptors and return the frames the window should retain.
 
-    ``holders`` (same order) are the RetainedFrames that stay alive for the
-    same pixels, e.g. the window's stack when a render reused its alignment and
-    returned fresh descriptors. A pair is published only when both read the
-    same mapping. Only weak references are kept: publishing never extends a
-    mapping's life.
+    A reuse render can return fresh wrappers for the same mappings. Keep the
+    existing holder in each matching slot so earlier outputs can still borrow
+    it. The registry holds only weak references to those mappings.
     """
     from core.frame_storage import describe_frame
     from core.source_frames import RetainedFrame, without_retained_pixels
 
-    frames = list(frames)
-    holders = frames if holders is None else list(holders)
-    if len(holders) != len(frames):
-        return
+    if holders is None or len(holders) != len(frames):
+        holders = frames
+    retained = frames
     with _published_lock:
-        for frame, holder in zip(frames, holders):
-            if not (isinstance(frame, RetainedFrame) and isinstance(holder, RetainedFrame)):
+        for index, (frame, holder) in enumerate(zip(frames, holders)):
+            if not isinstance(frame, RetainedFrame):
                 continue
             if holder is not frame:
-                # The same file, offset, shape and strides: the same pixels.
-                described = describe_frame(frame.pixels)
-                if described is None or described != describe_frame(holder.pixels):
-                    continue
+                described = describe_frame(frame.pixels) if isinstance(holder, RetainedFrame) else None
+                if described is not None and described == describe_frame(holder.pixels):
+                    if retained is frames:
+                        retained = list(frames)
+                    retained[index] = holder
+                else:
+                    holder = frame
             _published_retained[without_retained_pixels(frame)] = weakref.ref(holder)
+    return retained
 
 
 def borrow_retained_frame(frame):

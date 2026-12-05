@@ -2,6 +2,7 @@
 
 import logging
 import tracemalloc
+import weakref
 
 import cv2
 import numpy as np
@@ -463,6 +464,33 @@ def test_background_preparation_admits_extra_decodes(preservation_scene, monkeyp
     assert base + (expected_workers - 1) * decode in admitted
     assert progress == sorted(progress) and progress[-1] == 1.0
     _assert_same_result(actual, expected)
+
+
+def test_single_worker_faithful_releases_each_frame_before_decoding_the_next(tmp_path):
+    from core.frame_storage import scratch_directory
+    from core.source_frames import ProcessedFrame
+
+    pixels = np.ones((64, 64, 3), dtype=np.uint8)
+    decoded = []
+
+    def decode(source):
+        assert all(ref() is None for ref in decoded)
+        image = source.copy()
+        decoded.append(weakref.ref(image))
+        return image
+
+    def stop_after_preparing(_, stage):
+        if stage == 'analysing focus':
+            raise bf.BackgroundFillCancelled()
+
+    frames = [ProcessedFrame(pixels, decode, pixels.shape, pixels.dtype, scratch_bytes=pixels.nbytes)
+              for _ in range(3)]
+    with (scratch_directory(separate=True, explicit_directory=str(tmp_path)),
+          pytest.raises(bf.BackgroundFillCancelled)):
+        bf.replace_background(frames, pixels, clean=False, use_gpu=False, thread_count=1,
+                              progress=stop_after_preparing)
+    assert len(decoded) == len(frames)
+    assert all(ref() is None for ref in decoded)
 
 
 def test_parallel_background_preparation_stops_on_cancel(preservation_scene, monkeypatch, tmp_path):

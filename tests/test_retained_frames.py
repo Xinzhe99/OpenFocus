@@ -409,8 +409,10 @@ def test_spawned_render_and_reuse_render_contexts_borrow_retained_pixels(qapp, t
     later = build_render_context(reused, newer[0][1])
     # Fresh descriptors miss until the reuse render pairs them with the live stack.
     assert all(cache.borrow_retained_frame(f.image) is f.image for f in later.frames)
-    cache.publish_retained_frames(reused, holders=aligned)
-    for frame, holder in zip(later.frames, aligned):
+    retained_by_window = cache.publish_retained_frames(reused, holders=aligned)
+    assert all(held is earlier for held, earlier in zip(retained_by_window, aligned))
+    for earlier, frame, holder in zip(context.frames, later.frames, retained_by_window):
+        assert cache.borrow_retained_frame(earlier.image) is holder
         assert cache.borrow_retained_frame(frame.image) is holder
         np.testing.assert_array_equal(sources.resolve_frame(frame.image),
                                       sources.resolve_frame(holder))
