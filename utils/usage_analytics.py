@@ -13,6 +13,7 @@ import uuid
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from constants import app_display_version
+from utils.feature_telemetry import get_feature_telemetry
 from utils.settings_store import get_settings
 from utils.tls import open_url
 
@@ -61,6 +62,7 @@ class UsageAnalytics(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.start)
         self._finished.connect(self._on_finished)
+        get_feature_telemetry().set_enabled(self.enabled(), reopen=True)
 
     def enabled(self):
         return str(self.settings.value(ENABLED_KEY, True)).lower() in ("true", "1", "yes", "on")
@@ -72,6 +74,7 @@ class UsageAnalytics(QObject):
                 self.settings.remove(LAST_SENT_KEY)
             self.settings.setValue(ENABLED_KEY, True)
             self.settings.sync()
+            get_feature_telemetry().set_enabled(True, reopen=True)
             self.start()
         else:
             self._timer.stop()
@@ -81,6 +84,7 @@ class UsageAnalytics(QObject):
             self.settings.remove(ID_KEY)
             self.settings.remove(LAST_SENT_KEY)
             self.settings.sync()
+            get_feature_telemetry().set_enabled(False)
 
     def _schedule(self, delay):
         if not self._closed and self.enabled():
@@ -88,7 +92,9 @@ class UsageAnalytics(QObject):
             self._timer.start(math.ceil(delay * 1000))
 
     def start(self):
-        if self._closed or not self.enabled():
+        is_enabled = self.enabled()
+        get_feature_telemetry().set_enabled(is_enabled, reopen=not self._closed)
+        if self._closed or not is_enabled:
             self._timer.stop()
             return
         if self._thread is not None:
@@ -162,3 +168,4 @@ class UsageAnalytics(QObject):
         self._timer.stop()
         if self._cancel is not None:
             self._cancel.set()
+        get_feature_telemetry().shutdown()

@@ -215,7 +215,7 @@ PACK = {
     "mosaic_icc_hint": "Questo motore non converte profili misti a 16 bit. Mantieni il primo profilo o omettilo per conservare i valori nativi; nessuna riduzione silenziosa a 8 bit.",
     "mosaic_error": "Operazione mosaico non riuscita: {error}",
     "usage_enabled": "Condividi statistiche di utilizzo",
-    "usage_disclosure": "Attivo per impostazione predefinita. OpenFocus invia solo un ID di installazione casuale, la versione e il sistema operativo a openfocus.top per stimare le installazioni attive. Nessuna immagine, percorso o informazione hardware. Disattiva in Impostazioni → Impostazioni avanzate per interrompere i rapporti futuri ed eliminare l’ID locale. Le precedenti scelte di disattivazione vengono mantenute.",
+    "usage_disclosure": "Attivo per impostazione predefinita. L’app desktop invia un ID di installazione casuale, versione e sistema operativo per stimare le installazioni attive. Quando attivo, sia desktop sia CLI inviano esiti privi di dati personali su funzioni e algoritmi con dimensioni dell’immagine, numero di livelli, categoria di formato, backend di calcolo e durata, aggregati subito sul server in contatori giornalieri per fasce. Nessun nome file, percorso, contenuto di immagine o identificatore personale viene inviato. Disattiva in Impostazioni → Impostazioni avanzate per interrompere i rapporti futuri ed eliminare l’ID locale. Le precedenti scelte di disattivazione vengono mantenute.",
     "magnifier_hint": "Tieni premuto il tasto sinistro per la lente; la rotella cambia l'ingrandimento, Ctrl+rotella la dimensione della lente.",
     "converter_drop_hint": "Trascina qui immagini o cartelle, oppure aggiungile con i pulsanti in alto.",
     "converter_queue_count": "{count} immagini in coda",

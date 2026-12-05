@@ -569,10 +569,25 @@ class MosaicDialog(QDialog):
         self.cancel.setEnabled(busy)
         self.progress.setVisible(busy)
 
-    def _run(self, operation, status, success, settled=None):
+    def _run(self, operation, status, success, settled=None, *, telemetry_feature=None):
         if self.worker is not None:
             return
+        import time as _time
         from ui.progress import show_waiting
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
+        started_at = _time.monotonic()
+        frame_profile = (
+            profile_stack_inputs(
+                frames=[getattr(f, "image", f) for f in self.frames],
+                paths=[getattr(f, "source_path", "") for f in self.frames if getattr(f, "source_path", "")],
+            )
+            if telemetry_feature is not None and is_feature_telemetry_enabled()
+            else {}
+        )
         self.status.setText(status)
         show_waiting(self.progress)
         worker = _Worker(operation, self)
@@ -584,12 +599,49 @@ class MosaicDialog(QDialog):
                     and (not worker._stop.is_set() or isinstance(value, _ExportResult))):
                 try:
                     success(value)
+                    if telemetry_feature is not None:
+                        record_feature_event(
+                            feature=telemetry_feature,
+                            outcome="success",
+                            source="gui",
+                            duration_ms=int(round((_time.monotonic() - started_at) * 1000)),
+                            **frame_profile,
+                        )
                 except Exception as error:
+                    if telemetry_feature is not None:
+                        record_feature_event(
+                            feature=telemetry_feature,
+                            outcome="failed",
+                            source="gui",
+                            duration_ms=int(round((_time.monotonic() - started_at) * 1000)),
+                            error_code=error,
+                            **frame_profile,
+                        )
                     self._error(str(error))
 
         def failed(error):
+            if telemetry_feature is not None:
+                record_feature_event(
+                    feature=telemetry_feature,
+                    outcome="failed",
+                    source="gui",
+                    duration_ms=int(round((_time.monotonic() - started_at) * 1000)),
+                    error_code=error,
+                    **frame_profile,
+                )
             if not self._close_pending:
                 self._error(error)
+
+        def on_cancelled():
+            if telemetry_feature is not None:
+                record_feature_event(
+                    feature=telemetry_feature,
+                    outcome="cancelled",
+                    source="gui",
+                    duration_ms=int(round((_time.monotonic() - started_at) * 1000)),
+                    **frame_profile,
+                )
+            self.status.setText(trans.t('compare_cancelled'))
 
         def finished():
             if self.worker is worker:
@@ -603,7 +655,7 @@ class MosaicDialog(QDialog):
 
         worker.result.connect(deliver)
         worker.error.connect(failed)
-        worker.cancelled.connect(lambda: self.status.setText(trans.t('compare_cancelled')))
+        worker.cancelled.connect(on_cancelled)
         worker.finished.connect(finished)
         worker.finished.connect(worker.deleteLater)
         self._refresh_controls()
@@ -1173,7 +1225,7 @@ class MosaicDialog(QDialog):
                     count=sum(not value for value in result.connected)))
             self._fit()
 
-        self._run(align, trans.t('render_stage_align'), complete)
+        self._run(align, trans.t('render_stage_align'), complete, telemetry_feature="stitch")
 
     def _snapshot(self):
         # GUI-only: workers receive immutable specs, owned pixels and copied matrices.
@@ -1452,7 +1504,7 @@ class MosaicDialog(QDialog):
                 self._plan, self._plan_revision = result.plan, revision
             self.status.setText(trans.t('depth_saved').format(path=result.path))
 
-        self._run(export, trans.t('mosaic_exporting'), complete)
+        self._run(export, trans.t('mosaic_exporting'), complete, telemetry_feature="stitch")
 
     def _retranslate(self):
         self.setWindowTitle(trans.t('mosaic_title'))

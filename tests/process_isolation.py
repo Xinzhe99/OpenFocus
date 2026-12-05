@@ -6,6 +6,7 @@ def sandbox_env(tmp_path, overrides=None, *, instance_name=None):
     scratch = tmp_path / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
+    env["OPENFOCUS_DISABLE_TELEMETRY"] = "1"
     env.update(overrides or {})
     env.update({
         "OPENFOCUS_DATA_DIR": str(tmp_path / "data"),
@@ -48,6 +49,9 @@ def install_test_account(*, seed=True):
         raise AssertionError("An isolated GUI must not contact the account service")
 
     account_client._http = unexpected_request
+    from utils import feature_telemetry
+    feature_telemetry._send = lambda payload, **kwargs: False
+    feature_telemetry.get_feature_telemetry().reset(enabled=False)
 
 
 def install_usage_sender():
@@ -69,4 +73,6 @@ def install_usage_sender():
 
     usage_analytics._send = sender
     usage_analytics.UsageAnalytics.__init__ = record_init
+    from utils import feature_telemetry
+    feature_telemetry._send = lambda payload, **kwargs: False
     return sender, reporters, calls

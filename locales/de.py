@@ -215,7 +215,7 @@ PACK = {
     "mosaic_icc_hint": "Dieses Backend kann gemischte 16-Bit-Profile nicht umwandeln. Behalten Sie das erste Profil oder lassen Sie es weg, um native Werte zu erhalten; keine stille Reduktion auf 8 Bit.",
     "mosaic_error": "Mosaikvorgang fehlgeschlagen: {error}",
     "usage_enabled": "Nutzungsstatistik teilen",
-    "usage_disclosure": "Standardmäßig aktiviert. OpenFocus sendet nur eine zufällige Installationskennung, App-Version und Betriebssystem an openfocus.top, um aktive Installationen zu schätzen. Keine Bilder, Pfade oder Hardwaredaten. Unter Einstellungen → Erweiterte Einstellungen abschalten, um künftige Berichte zu stoppen und die lokale Kennung zu löschen. Eine zuvor deaktivierte Einstellung bleibt erhalten.",
+    "usage_disclosure": "Standardmäßig aktiviert. Die Desktop-App sendet eine zufällige Installationskennung, App-Version und Betriebssystem zur Schätzung aktiver Installationen. Wenn aktiviert, senden Desktop- und CLI-Läufe zudem nicht-personenbezogene Funktions- und Algorithmusergebnisse mit Bildabmessungen, Ebenenanzahl, Formatkategorie, Rechen-Backend und Laufzeit, die der Server sofort in tägliche kategorisierte Zähler aggregiert. Keine Dateinamen, Pfade, Bildinhalte oder personenbezogene Kennungen. Unter Einstellungen → Erweiterte Einstellungen abschalten, um künftige Berichte zu stoppen und die lokale Kennung zu löschen. Eine zuvor deaktivierte Einstellung bleibt erhalten.",
     "magnifier_hint": "Linke Maustaste für die Lupe halten; Mausrad ändert die Vergrößerung, Strg+Mausrad die Lupengröße.",
     "converter_drop_hint": "Bilder oder Ordner hier ablegen oder oben hinzufügen.",
     "converter_queue_count": "{count} Bilder in der Warteschlange",

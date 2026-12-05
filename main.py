@@ -3359,6 +3359,16 @@ class OpenFocus(QMainWindow):
 
     def _apply_retouch_output(self, base_record, image):
         """Publish the edited buffer; the dialog stays open on failure."""
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
+        profile = (
+            profile_stack_inputs(frames=[image] if image is not None else ())
+            if is_feature_telemetry_enabled()
+            else {}
+        )
         try:
             self.output_manager.add_retouched_output(base_record, image)
             self.statusBar().showMessage(
@@ -3369,9 +3379,13 @@ class OpenFocus(QMainWindow):
                 recovery.write_snapshot(self)
             except Exception:
                 _log_suppressed("retouch recovery write_snapshot")
+            record_feature_event(feature="retouch", outcome="success", source="gui", **profile)
             return True, ""
         except Exception as exc:  # noqa: BLE001 - reported in the dialog
             _log_suppressed("retouch output publish")
+            record_feature_event(
+                feature="retouch", outcome="failed", source="gui", error_code=exc, **profile
+            )
             return False, str(exc)
 
     def show_advanced_settings_dialog(self) -> None:
@@ -3580,8 +3594,21 @@ class OpenFocus(QMainWindow):
             return False
         import time as _time
         from utils.dust_map import apply_flat_field_stack
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
         from core.resource_policy import ResourceLimitError
         t0 = _time.time()
+        ff_profile = (
+            profile_stack_inputs(
+                frames=self.raw_images,
+                paths=getattr(self, "image_source_paths", ()),
+            )
+            if is_feature_telemetry_enabled()
+            else {}
+        )
         # Apply to COPIES first: the previous order wrote raw_images and only
         # then tried base_images, so a failure on the second call left the
         # stack half-corrected with no way back.
@@ -3607,6 +3634,11 @@ class OpenFocus(QMainWindow):
                 corrected_base = [image for i, image in enumerate(corrected_base)
                                   if i != remove_index]
         except ResourceLimitError as exc:
+            record_feature_event(
+                feature="flat_field", outcome="failed", source="gui",
+                duration_ms=int(round((_time.time() - t0) * 1000)),
+                error_code=exc, **ff_profile,
+            )
             show_warning_box(self, trans.t("msg_error"), str(exc))
             return False
         except (ValueError, MemoryError) as exc:
@@ -3614,10 +3646,24 @@ class OpenFocus(QMainWindow):
             # silently in a Qt slot (the excepthook only writes a crash file).
             import logging
             logging.getLogger("openfocus").warning("flat-field apply failed: %s", exc)
+            record_feature_event(
+                feature="flat_field", outcome="failed", source="gui",
+                duration_ms=int(round((_time.time() - t0) * 1000)),
+                error_code=exc, **ff_profile,
+            )
             show_warning_box(self, trans.t("msg_error"),
                              trans.t("dust_err_not_white"))
             return False
-        self.push_undo()
+        try:
+            self.push_undo()
+        except Exception as exc:
+            if is_feature_telemetry_enabled():
+                record_feature_event(
+                    feature="flat_field", outcome="failed", source="gui",
+                    duration_ms=int(round((_time.time() - t0) * 1000)),
+                    error_code=exc, **ff_profile,
+                )
+            raise
         self.raw_images = corrected_raw
         if corrected_base is not None:
             self.base_images = corrected_base
@@ -3651,6 +3697,12 @@ class OpenFocus(QMainWindow):
         self.statusBar().showMessage(
             trans.t('dust_applied').format(n=len(self.raw_images),
                                            t=_time.time() - t0), 5000)
+        if is_feature_telemetry_enabled():
+            record_feature_event(
+                feature="flat_field", outcome="success", source="gui",
+                duration_ms=int(round((_time.time() - t0) * 1000)),
+                **ff_profile,
+            )
         return True
 
     def show_quick_start(self) -> None:

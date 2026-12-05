@@ -98,6 +98,14 @@ class BatchManager:
             if widget is not None:
                 widget.setEnabled(False)
         runtime = processing_settings.get('runtime_settings', {})
+        import time as _time
+        self._batch_started_at = _time.monotonic()
+        self._batch_fusion_method = processing_settings.get('fusion_method')
+        self._batch_align_method = (
+            processing_settings.get('alignment')
+            or processing_settings.get('alignment_method')
+        )
+        self._batch_total_items = total_items
         self._worker = _get_batch_worker()(
             folder_paths=folder_paths,
             output_type=output_type,
@@ -175,6 +183,29 @@ class BatchManager:
             failed_folders = results.get("failed", [])
             was_cancelled = results.get("cancelled", False)
             self.last_results = results
+            import time as _time
+            from utils.feature_telemetry import record_feature_event
+            started = getattr(self, "_batch_started_at", None)
+            dur_ms = int(round((_time.monotonic() - started) * 1000)) if started is not None else None
+            self._batch_started_at = None
+            if was_cancelled:
+                batch_outcome = "cancelled"
+                batch_error = None
+            elif success_count > 0 or (total_count == 0 and not failed_folders):
+                batch_outcome = "success"
+                batch_error = None
+            else:
+                batch_outcome = "failed"
+                batch_error = failed_folders[0] if failed_folders else "other"
+            record_feature_event(
+                feature="batch",
+                outcome=batch_outcome,
+                source="batch",
+                fusion_method=getattr(self, "_batch_fusion_method", None),
+                align_method=getattr(self, "_batch_align_method", None),
+                duration_ms=dur_ms,
+                error_code=batch_error,
+            )
 
             outputs = results.get("outputs") or []
             stacks = results.get('aligned_stacks') or []
@@ -262,6 +293,21 @@ class BatchManager:
 
     def _handle_error(self, error_msg: str) -> None:
         self.last_error = str(error_msg)
+        import time as _time
+        from utils.feature_telemetry import record_feature_event
+        started = getattr(self, "_batch_started_at", None)
+        dur_ms = int(round((_time.monotonic() - started) * 1000)) if started is not None else None
+        self._batch_started_at = None
+        is_cancelled = str(error_msg).startswith("CANCELLED")
+        record_feature_event(
+            feature="batch",
+            outcome="cancelled" if is_cancelled else "failed",
+            source="batch",
+            fusion_method=getattr(self, "_batch_fusion_method", None),
+            align_method=getattr(self, "_batch_align_method", None),
+            duration_ms=dur_ms,
+            error_code=None if is_cancelled else error_msg,
+        )
         self._close_progress_dialog()
         if self._window_unavailable():
             return
