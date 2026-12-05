@@ -1803,6 +1803,7 @@ PACK = {
     "video_fmt_mkv": "MKV (H.264)",
     "video_fmt_avi": "AVI (MJPEG)",
     "video_fmt_webm": "WebM (VP9)",
+    "video_fmt_webm_vp8": "WebM (VP8)",
     "video_export_quality_label": "Качество:",
     "video_export_quality_hint": "Профиль качества кодирования видео.",
     "video_quality_high": "Высокое",
