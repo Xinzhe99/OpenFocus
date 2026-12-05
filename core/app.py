@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QMenu, QS
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtCore import QEvent, QObject, QPointF, QTimer, Qt, QUrl
 
+from utils.file_dialogs import native_picker_active
+
 
 class PlatformFileHandler:
     """Normalizes and classifies file paths from different platform sources."""
@@ -281,16 +283,18 @@ class OpenFocusApplication(QApplication):
         exit_action = menu.addAction(exit_source.text())
 
         def exit_workspace():
-            if self._tray_window() is window and self.activeModalWidget() is None:
+            if (self._tray_window() is window and not native_picker_active()
+                    and self.activeModalWidget() is None):
                 exit_source.trigger()
 
         def refresh():
             live = self._tray_window() is window
-            ready = live and self.activeModalWidget() is None
+            native_modal = native_picker_active()
+            ready = live and not native_modal and self.activeModalWidget() is None
             workspace = ready and self._tray_workspace_available(window)
             hide = workspace and window.isVisible() and not window.isMinimized()
             visibility.setText(trans.t('tray_hide_window' if hide else 'tray_show_window'))
-            visibility.setEnabled(live)
+            visibility.setEnabled(live and not native_modal)
             for action, source in open_actions:
                 action.setText(source.text())
                 action.setEnabled(workspace and source.isEnabled())
@@ -314,6 +318,8 @@ class OpenFocusApplication(QApplication):
         return access is None or access.workspace_available()
 
     def _toggle_tray_window(self) -> None:
+        if native_picker_active():
+            return
         window = self._tray_window()
         if (window is not None and window.isVisible() and not window.isMinimized()
                 and self.activeModalWidget() is None and self._tray_workspace_available(window)):
@@ -330,6 +336,8 @@ class OpenFocusApplication(QApplication):
             self._restore_from_tray()
 
     def _restore_from_tray(self) -> bool:
+        if native_picker_active():
+            return False
         window = self._tray_window()
         if window is None:
             return False

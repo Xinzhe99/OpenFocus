@@ -96,6 +96,50 @@ def _exercise_tray(close_from):
     assert dialog.isVisible() and window.isVisible()
     dialog.reject()
 
+    from PyQt6.QtCore import QEventLoop
+    from utils import file_dialogs
+
+    actions = (visibility, frames, folder, quit_action)
+    native_results = []
+    loop = QEventLoop()
+
+    def during_native_picker():
+        try:
+            assert file_dialogs.native_picker_active()
+            assert app.activeModalWidget() is None
+            visibility.trigger()
+            visible = window.isVisible()
+            for action in actions[1:]:
+                action.trigger()
+            window.showMinimized()
+            tray.activated.emit(QSystemTrayIcon.ActivationReason.DoubleClick)
+            minimized = window.isMinimized()
+            window.showMaximized()
+            refresh_menu()
+            native_results.append((visible, minimized, tuple(action.isEnabled() for action in actions)))
+        finally:
+            loop.quit()
+
+    def native_backend(*_args):
+        QTimer.singleShot(0, during_native_picker)
+        loop.exec()
+        return []
+
+    refresh_menu()
+    assert all(action.isEnabled() for action in actions)
+    with (patch.object(file_dialogs, '_use_native_folder_dialog', return_value=True),
+          patch.object(file_dialogs, '_native_folder_paths', side_effect=native_backend),
+          patch.object(FileDialog, 'getOpenFileNames', return_value=([], '')) as open_frames,
+          patch.object(FileDialog, 'for_directories', wraps=FileDialog.for_directories) as open_folder,
+          patch.object(window.output_manager, 'confirm_unexported_on_exit', return_value=False) as confirm_close):
+        assert FileDialog.for_directories(window).exec() == QDialog.DialogCode.Rejected
+        open_frames.assert_not_called()
+        open_folder.assert_called_once_with(window)
+        confirm_close.assert_not_called()
+    assert native_results == [(True, True, (False, False, False, False))]
+    refresh_menu()
+    assert all(action.isEnabled() for action in actions)
+
     visibility.trigger()
     with patch.object(window._desktop_access, 'workspace_available', return_value=False):
         refresh_menu()
