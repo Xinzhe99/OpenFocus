@@ -1,11 +1,12 @@
 # Privacy Policy
 
 OpenFocus does not upload your images, file names or project data. Desktop
-usage reporting is enabled by default when no preference exists. An existing
-explicitly disabled preference stays disabled. Change the switch in
-**Settings → Advanced Settings → General → Share usage statistics**, then choose **OK**.
-Cancel, Esc or closing the settings dialog discards the draft. Usage statistics
-are independent of account sign-in and diagnostic reporting.
+usage reporting is enabled by default when no preference exists. You can change
+**Share usage statistics** and open this policy from the first-run welcome screen.
+An existing disabled preference stays disabled. You can also change the switch
+in **Settings → Advanced Settings → General → Share usage statistics**, then
+choose **OK**. Cancel, Esc or closing Advanced Settings discards the draft.
+Usage statistics are independent of account sign-in and diagnostic reporting.
 
 ## Network access
 
@@ -48,15 +49,16 @@ are independent of account sign-in and diagnostic reporting.
   performs at most one bounded flush of buffered non-PII events (up to 2
   seconds) and cancels future reports. A request already in flight may still
   complete.
-- **Account** — desktop use requires an account. Sign in online once in each
+- **Account** — the desktop offers an offline three-day trial. OpenFocus stores
+  the trial start locally. When the trial ends, sign in online once in each
   profile. Its saved session permits offline use until sign-out or removal.
-  A profile that has never signed in cannot enter while offline. Email, GitHub or
-  Google sign-in uses your browser and `account.openfocus.top`. The account service
-  receives the verified email and identity needed for sign-in. You can sign out
-  or delete your account. Authentication credentials are stored locally and are not included in
-  diagnostic reports. Signing out also requests server session revocation. If
-  local credential removal fails, the account dialog reports incomplete cleanup
-  and offers a retry; signing out in memory does not erase credentials on disk.
+  Email, GitHub or Google sign-in uses your browser and `account.openfocus.top`.
+  The account service receives the verified email and identity needed for sign-in.
+  You can sign out or delete your account. Authentication credentials are stored
+  locally and are excluded from diagnostic reports. Signing out also requests
+  server session revocation. If local credential removal fails, the account
+  dialog reports incomplete cleanup and offers a retry. Signing out in memory
+  leaves the credentials on disk in that case.
   OpenFocus uses a device ID to recognize desktop registrations and manage
   their sessions. The computer name is a display label. On Windows, installed,
   portable, source and recognized preview builds run by the same user share the
@@ -130,8 +132,9 @@ are independent of account sign-in and diagnostic reporting.
   algorithm outcomes (including image dimensions, layer count, format category,
   compute backend, and duration, which the server immediately aggregates into
   daily bucketed counters) to `account.openfocus.top/v1/telemetry/events`
-  before exit (bounded to 2 seconds); turning the setting off disables all CLI
-  telemetry as well.
+  before exit (bounded to 2 seconds). Turning the setting off also disables CLI
+  telemetry. To disable reporting for a CLI process without changing the saved
+  preference, set `OPENFOCUS_DISABLE_TELEMETRY=1` in its environment.
 
 Network requests include standard HTTP
 headers and network information such as the IP address. Cloudflare may retain

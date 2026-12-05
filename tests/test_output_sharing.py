@@ -191,9 +191,8 @@ def test_right_click_blank_does_not_share_the_current_row(qapp):
     actions = share_actions(window, target)
     assert [action.text() for action in actions] == [
         trans.t("share_copy_preview"), trans.t("share_copy_paths"),
-        trans.t("share_reveal"), trans.t("share_private_link")]
-    assert not any(action.isEnabled() for action in actions[:-1])
-    assert not actions[-1].isEnabled()
+        trans.t("share_reveal")]
+    assert not any(action.isEnabled() for action in actions)
     qapp.clipboard().setText("sentinel")
     window.output_manager.share_copy_paths(None)
     assert qapp.clipboard().text() == "sentinel"
@@ -211,20 +210,20 @@ def test_share_menu_state_follows_selection_and_record_kind(qapp):
     second.setSelected(True)
     actions = share_actions(window, first)
     assert [action.isEnabled() for action in actions] == [
-        True, True, True, False]
+        True, True, True]
 
     window.output_list.clearSelection()
     first.setSelected(True)
     aligned.setSelected(True)
     actions = share_actions(window, first)
     assert [action.isEnabled() for action in actions] == [
-        True, False, True, False]
+        True, False, True]
 
     window.output_list.clearSelection()
     aligned.setSelected(True)
     actions = share_actions(window, aligned)
     assert [action.isEnabled() for action in actions] == [
-        False, False, False, False]
+        False, False, False]
 
 
 def test_save_as_and_retouch_follow_the_right_click_target(qapp):
@@ -255,7 +254,7 @@ def test_batch_image_with_an_aligned_like_name_is_still_shareable(qapp):
     item, _ = add_record(window, np.zeros((8, 8, 3), np.uint8), "stack_aligned",
                          kind="batch")
     actions = share_actions(window, item)
-    assert all(action.isEnabled() for action in actions[:3])
+    assert all(action.isEnabled() for action in actions)
 
 
 # ----------------------------------------------------------------------

@@ -118,6 +118,7 @@ def _run_audit(lang, app):
     import main as app_main
     from dialogs import about, batch, help as help_dlg, roi, scalebar
     from dialogs import settings, welcome
+    from dialogs.advanced_settings import AdvancedSettingsDialog
 
     win = app_main.OpenFocus()
     # The audit owns a disposable profile and never edits a user's project.
@@ -135,7 +136,7 @@ def _run_audit(lang, app):
         ("roi", lambda: roi.ROIRenderOptionsDialog(3, win)),
         ("scalebar", lambda: scalebar.ScaleBarDialog(win)),
         ("welcome", lambda: welcome.WelcomeDialog(win)),
-        ("settings_tile", lambda: settings.TileSettingsDialog(win)),
+        ("settings_advanced", lambda: AdvancedSettingsDialog(win)),
         ("settings_thread", lambda: settings.ThreadSettingsDialog(win)),
         ("settings_ai", lambda: settings.AIBatchSettingsDialog(win)),
         ("settings_down", lambda: settings.DownsampleDialog(win)),

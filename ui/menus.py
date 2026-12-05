@@ -592,9 +592,6 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu = menubar.addMenu(trans.t('menu_settings'))
     window.ui_objs['menu_settings'] = settings_menu
 
-    # Everything that is a tuning knob moved to one Advanced page: spread
-    # across the menu they were impossible to reason about (which one affects
-    # speed, which one affects output?), and each had its own dialog.
     advanced_action = QAction(trans.t("advanced_settings_title"), window)
     advanced_action.setToolTip(trans.t("advanced_settings_hint"))
     advanced_action.triggered.connect(window.show_advanced_settings_dialog)
@@ -604,6 +601,17 @@ def setup_menus(window: QMainWindow) -> None:
     # after any language switch.
     advanced_action.setProperty("trans_key", 'advanced_settings_title')
     window.ui_objs['action_advanced_settings'] = advanced_action
+
+    for action_key, show_dialog in (
+        ('action_thread_settings', window.show_thread_settings),
+        ('action_ai_batch_settings', window.show_ai_batch_settings),
+    ):
+        action = QAction(trans.t(action_key), window)
+        action.setObjectName(action_key)
+        action.setProperty('trans_key', action_key)
+        action.triggered.connect(show_dialog)
+        settings_menu.addAction(action)
+        window.ui_objs[action_key] = action
 
     raw_develop_action = QAction(trans.t("raw_develop_title"), window)
     raw_develop_action.setToolTip(trans.t("raw_develop_menu_hint"))

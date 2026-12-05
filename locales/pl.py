@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Kopiuj obraz podglądu (JPEG)",
     "share_copy_paths": "Kopiuj ścieżki plików",
     "share_reveal": "Pokaż w folderze",
-    "share_private_link": "Utwórz prywatny link do udostępniania (w opracowaniu)",
     "msg_share_failed_title": "Udostępnianie nie powiodło się",
     "msg_share_preview_failed": "Nie można skopiować obrazu podglądu.",
     "msg_share_jpeg_failed": "Nie można utworzyć podglądu JPEG.",

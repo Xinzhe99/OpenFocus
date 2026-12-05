@@ -66,6 +66,34 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
         qapp.processEvents()
 
 
+@pytest.mark.parametrize('previous', [None, True, False], ids=['unset', 'enabled', 'disabled'])
+def test_welcome_shows_and_saves_usage_preference(setup, previous):
+    from PyQt6.QtWidgets import QWidget
+
+    from dialogs.welcome import WelcomeDialog
+
+    reporter, settings, _, _ = setup
+    if previous is not None:
+        settings.setValue(usage.ENABLED_KEY, previous)
+    host = QWidget()
+    host.usage_analytics = reporter
+    welcome = WelcomeDialog(host, main_window=host)
+    try:
+        welcome.show()
+        expected = previous is not False
+        assert welcome.chk_usage.isVisible() and welcome.chk_usage.isChecked() is expected
+        assert settings.contains(usage.ENABLED_KEY) is (previous is not None)
+        assert reporter.enabled() is expected
+        welcome.chk_usage.click()
+        reopened = QSettings(settings.fileName(), QSettings.Format.IniFormat)
+        assert reopened.value(usage.ENABLED_KEY, type=bool) is not expected
+        assert reporter.enabled() is not expected
+    finally:
+        welcome.close()
+        reporter.shutdown()
+        host.deleteLater()
+
+
 def test_default_on_persists_identity_and_payload_is_minimal(setup):
     reporter, settings, calls, now = setup
     assert reporter.enabled()

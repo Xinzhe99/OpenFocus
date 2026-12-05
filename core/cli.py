@@ -92,6 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
             "\nTransparent input: PNG frames must share one rectangular, constant-opacity\n"
             "region and bit depth. Output must be PNG; alignment, dust correction,\n"
             "sensor cleanup, depth maps and scale bars are unsupported. See the user manual.\n"
+            "\nSet OPENFOCUS_DISABLE_TELEMETRY=1 to disable feature and algorithm\n"
+            "usage reporting for this CLI process.\n"
         ),
     )
     parser.add_argument("--input", "-i", nargs="+", required=True,

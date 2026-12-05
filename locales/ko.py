@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "미리보기 이미지 복사(JPEG)",
     "share_copy_paths": "파일 경로 복사",
     "share_reveal": "폴더에서 보기",
-    "share_private_link": "비공개 공유 링크 만들기(개발 중)",
     "msg_share_failed_title": "공유 실패",
     "msg_share_preview_failed": "미리보기 이미지를 복사할 수 없습니다.",
     "msg_share_jpeg_failed": "JPEG 미리보기를 만들 수 없습니다.",

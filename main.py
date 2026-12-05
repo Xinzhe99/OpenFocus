@@ -6022,36 +6022,18 @@ class OpenFocus(QMainWindow):
                 import_mode=import_mode,
             )
 
-    def show_tile_settings(self):
-        """显示 Tile 设置对话框"""
-        from dialogs.settings import TileSettingsDialog
-        dialog = TileSettingsDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            # 设置已由对话框写回到 self 属性；可在此处触发必要的刷新
-            self.refresh_algorithm_parameters()
-            # 如果需要，可以在右侧面板或其它地方反映设置变化
-            return True
-        return False
-
-    def show_registration_settings(self):
-        """显示配准设置对话框，允许用户修改 downscale_width"""
-        from dialogs import RegistrationSettingsDialog
-        dialog = RegistrationSettingsDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            # 值已写回到 self.reg_downscale_width
-            return True
-        return False
-
     def show_thread_settings(self):
         """显示线程数设置对话框"""
         from dialogs import ThreadSettingsDialog
         dialog = ThreadSettingsDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
     def show_ai_batch_settings(self):
         """显示 StackMFF V3 批量大小设置对话框"""
         from dialogs.settings import AIBatchSettingsDialog
         dialog = AIBatchSettingsDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
     def rotate_stack(self, rotation_code):

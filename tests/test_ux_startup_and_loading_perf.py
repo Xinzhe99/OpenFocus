@@ -224,11 +224,11 @@ def test_load_from_filepaths_avoids_duplicate_tiff_and_exif_opens(monkeypatch, t
 def test_dialogs_and_locales_lazy_loading(monkeypatch):
     import locales
     import dialogs
-    from dialogs import TileSettingsDialog
-    from dialogs.settings import TileSettingsDialog as DirectTileSettingsDialog
+    from dialogs import ThreadSettingsDialog
+    from dialogs.settings import ThreadSettingsDialog as DirectThreadSettingsDialog
 
-    assert TileSettingsDialog is DirectTileSettingsDialog
-    assert "TileSettingsDialog" in dialogs.__all__
+    assert ThreadSettingsDialog is DirectThreadSettingsDialog
+    assert "ThreadSettingsDialog" in dialogs.__all__
 
     # Fresh TranslationManager loads English and its auto-detected locale without eager extras.
     imported = []

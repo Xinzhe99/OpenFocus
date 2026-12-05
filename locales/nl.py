@@ -606,7 +606,6 @@ PACK = {
     "share_copy_preview": "Voorbeeldafbeelding kopiëren (JPEG)",
     "share_copy_paths": "Bestandspaden kopiëren",
     "share_reveal": "Tonen in map",
-    "share_private_link": "Privédeellink maken (in ontwikkeling)",
     "msg_share_failed_title": "Delen mislukt",
     "msg_share_preview_failed": "Kan de voorbeeldafbeelding niet kopiëren.",
     "msg_share_jpeg_failed": "Kan geen JPEG-voorbeeld maken.",

@@ -16,9 +16,7 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QSlider,
     QPushButton,
-    QRadioButton,
 )
-from constants import TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from ui.styles import PRIMARY_BLUE, help_button_style
 from locales import trans
 from ui.context_help import register_help_target
@@ -447,213 +445,6 @@ class DownsampleDialog(QDialog):
         return bool(self.dont_ask_chk is not None and self.dont_ask_chk.isChecked())
 
 
-class TileSettingsDialog(QDialog):
-    """用于用户自定义 Tile 设置的对话框"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.parent_window = parent
-        self.setWindowTitle(trans.t("dialog_tile_title"))
-        self.resize(420, 260)
-
-        # 应用与其他对话框一致的深色样式
-
-        layout = QVBoxLayout(self)
-
-        # Group for tile options
-        from PyQt6.QtWidgets import QGroupBox
-
-        group = QGroupBox(trans.t("dialog_tile_group"))
-        g_layout = QVBoxLayout(group)
-
-        # tile_enabled (radio buttons)
-        enabled_layout = QHBoxLayout()
-        enabled_label = QLabel(trans.t("dialog_tile_enabled_label"))
-        enabled_layout.addWidget(enabled_label)
-        self.rb_enabled = QRadioButton(trans.t("dialog_tile_enabled"))
-        self.rb_disabled = QRadioButton(trans.t("dialog_tile_disabled"))
-        enabled_layout.addWidget(self.rb_enabled)
-        enabled_layout.addWidget(self.rb_disabled)
-        enabled_layout.addStretch()
-        g_layout.addLayout(enabled_layout)
-
-        # tile_block_size
-        block_layout = QHBoxLayout()
-        block_layout.addWidget(QLabel(trans.t("dialog_tile_block_size")))
-        self.spin_block = StepperSpinBox(minimum=1, maximum=16384,
-                                         decimals=0, step=1, value=TILE_BLOCK_SIZE)
-        # The -/+ pair needs room; 90 px was sized for a button-less spin.
-        self.spin_block.setMinimumWidth(150)
-        block_layout.addWidget(self.spin_block)
-        block_layout.addStretch()
-        g_layout.addLayout(block_layout)
-
-        # tile_overlap
-        overlap_layout = QHBoxLayout()
-        overlap_layout.addWidget(QLabel(trans.t("dialog_tile_overlap")))
-        self.spin_overlap = StepperSpinBox(minimum=0, maximum=4096,
-                                           decimals=0, step=1, value=TILE_OVERLAP)
-        self.spin_overlap.setMinimumWidth(150)
-        overlap_layout.addWidget(self.spin_overlap)
-        overlap_layout.addStretch()
-        g_layout.addLayout(overlap_layout)
-
-        # tile_threshold
-        threshold_layout = QHBoxLayout()
-        threshold_layout.addWidget(QLabel(trans.t("dialog_tile_threshold")))
-        self.spin_threshold = StepperSpinBox(minimum=256, maximum=131072,
-                                             decimals=0, step=1, value=TILE_THRESHOLD)
-        self.spin_threshold.setMinimumWidth(150)
-        threshold_layout.addWidget(self.spin_threshold)
-        threshold_layout.addStretch()
-        g_layout.addLayout(threshold_layout)
-
-        layout.addWidget(group)
-        register_help_target(self, "tiles")
-
-        # Buttons: help and OK/Cancel
-        btn_layout = QHBoxLayout()
-        help_btn = QPushButton("?")
-        help_btn.setToolTip(trans.t("help_btn_tile"))
-        help_btn.setFixedSize(26, 26)
-        # Text "?" styled by objectName: the old white SVG icon
-        # vanished on the light dialog background.
-        help_btn.setObjectName("helpButton")
-        help_btn.setStyleSheet(help_button_style())
-        help_btn.clicked.connect(self.show_help)
-        btn_layout.addWidget(help_btn)
-        btn_layout.addStretch()
-
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.clicked.connect(self.on_accept)
-        cancel_btn = QPushButton(trans.t("btn_cancel"))
-        cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(ok_btn)
-        btn_layout.addWidget(cancel_btn)
-
-        layout.addLayout(btn_layout)
-
-        # load defaults from parent if available
-        self.load_defaults()
-        self.spin_block.valueChanged.connect(
-            lambda value: self.spin_overlap.setMaximum(int(value) // 2))
-        self.spin_overlap.setMaximum(int(self.spin_block.value()) // 2)
-
-    def load_defaults(self):
-        if self.parent_window:
-            val = getattr(self.parent_window, "tile_enabled", True)
-            if val:
-                self.rb_enabled.setChecked(True)
-            else:
-                self.rb_disabled.setChecked(True)
-
-            self.spin_block.setValue(getattr(self.parent_window, "tile_block_size", TILE_BLOCK_SIZE))
-            self.spin_overlap.setValue(getattr(self.parent_window, "tile_overlap", TILE_OVERLAP))
-            self.spin_threshold.setValue(getattr(self.parent_window, "tile_threshold", TILE_THRESHOLD))
-        else:
-            self.rb_enabled.setChecked(True)
-
-    def show_help(self):
-        from dialogs.help import HelpDialog
-        help_text = trans.t("dialog_tile_help_text")
-        dlg = HelpDialog(trans.t("dialog_tile_help_title"), help_text, parent=self)
-        dlg.exec()
-
-    def on_accept(self):
-        enabled = True if self.rb_enabled.isChecked() else False
-        bsize = int(self.spin_block.value())
-        overlap = int(self.spin_overlap.value())
-        thr = int(self.spin_threshold.value())
-
-        if self.parent_window:
-            setattr(self.parent_window, "tile_enabled", enabled)
-            setattr(self.parent_window, "tile_block_size", bsize)
-            setattr(self.parent_window, "tile_overlap", overlap)
-            setattr(self.parent_window, "tile_threshold", thr)
-            if hasattr(self.parent_window, "persist_settings"):
-                self.parent_window.persist_settings()
-
-        self.accept()
-
-
-class RegistrationSettingsDialog(QDialog):
-    """Dialog to configure registration downscale_width."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.parent_window = parent
-        self.setWindowTitle(trans.t("dialog_reg_title"))
-        self.resize(360, 140)
-
-
-        layout = QVBoxLayout(self)
-
-        from PyQt6.QtWidgets import QGroupBox
-
-        group = QGroupBox(trans.t("dialog_reg_group"))
-        g_layout = QHBoxLayout(group)
-
-        lbl = QLabel(trans.t("dialog_reg_downscale"))
-        lbl.setMinimumWidth(max(120, lbl.sizeHint().width()))
-        g_layout.addWidget(lbl)
-
-        self.spin_downscale = QSpinBox()
-        self.spin_downscale.setRange(64, 8192)
-        self.spin_downscale.setSingleStep(1)
-        self.spin_downscale.setKeyboardTracking(False)
-        self.spin_downscale.setValue(1024)
-        self.spin_downscale.setMinimumWidth(110)
-        g_layout.addWidget(self.spin_downscale)
-        g_layout.addStretch()
-
-        layout.addWidget(group)
-        register_help_target(self, "registration_width")
-
-        btn_layout = QHBoxLayout()
-        help_btn = QPushButton("?")
-        help_btn.setToolTip(trans.t("help_btn_registration"))
-        help_btn.setFixedSize(26, 26)
-        # Text "?" styled by objectName: the old white SVG icon
-        # vanished on the light dialog background.
-        help_btn.setObjectName("helpButton")
-        help_btn.setStyleSheet(help_button_style())
-        help_btn.clicked.connect(self.show_help)
-        btn_layout.addWidget(help_btn)
-        btn_layout.addStretch()
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.clicked.connect(self.on_accept)
-        cancel_btn = QPushButton(trans.t("btn_cancel"))
-        cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(ok_btn)
-        btn_layout.addWidget(cancel_btn)
-
-        layout.addLayout(btn_layout)
-
-        self.load_defaults()
-
-    def load_defaults(self):
-        if self.parent_window:
-            val = getattr(self.parent_window, "reg_downscale_width", 1024)
-            try:
-                self.spin_downscale.setValue(int(val))
-            except Exception:
-                self.spin_downscale.setValue(1024)
-
-    def on_accept(self):
-        val = int(self.spin_downscale.value())
-        if self.parent_window:
-            setattr(self.parent_window, "reg_downscale_width", val)
-            if hasattr(self.parent_window, "persist_settings"):
-                self.parent_window.persist_settings()
-        self.accept()
-
-    def show_help(self):
-        from dialogs.help import HelpDialog
-        help_text = trans.t("dialog_reg_help_text")
-        dlg = HelpDialog(trans.t("dialog_reg_help_title"), help_text, parent=self)
-        dlg.exec()
-
-
 class ThreadSettingsDialog(QDialog):
     """Thread count settings dialog."""
 
@@ -663,32 +454,25 @@ class ThreadSettingsDialog(QDialog):
         self.setWindowTitle(trans.t("dialog_thread_title"))
         self.resize(420, 160)
 
-        # Apply the same dark dialog styling as TileSettingsDialog
-
         layout = QVBoxLayout(self)
-
-        from PyQt6.QtWidgets import QGroupBox
 
         group = QGroupBox(trans.t("dialog_thread_group"))
         g_layout = QHBoxLayout(group)
 
-        lbl = QLabel(trans.t("dialog_thread_label"))
+        lbl = QLabel(trans.t("advanced_threads"))
         lbl.setMinimumWidth(max(140, lbl.sizeHint().width()))
         g_layout.addWidget(lbl)
 
-        self.spin_threads = StepperSpinBox(minimum=1, maximum=256,
+        self.spin_threads = StepperSpinBox(minimum=0, maximum=256,
                                            decimals=0, step=1)
-        self.spin_threads.setRange(1, 256)
-        self.spin_threads.setSingleStep(1)
-        # A usable minimum: sizeHint for a NoButtons spin is only ~45 px.
-        self.spin_threads.setMinimumWidth(90)
+        self.spin_threads.setMinimumWidth(150)
         g_layout.addWidget(self.spin_threads)
         g_layout.addStretch()
 
         layout.addWidget(group)
         register_help_target(self, "adv_resources")
 
-        # Buttons: help and OK/Cancel (match Tile/Registration style)
+        # Buttons: help and OK/Cancel
         btn_layout = QHBoxLayout()
         help_btn = QPushButton("?")
         help_btn.setToolTip(trans.t("help_btn_app"))
@@ -719,12 +503,7 @@ class ThreadSettingsDialog(QDialog):
         dlg.exec()
 
     def load_defaults(self):
-        if self.parent_window:
-            val = getattr(self.parent_window, "thread_count", 4)
-            try:
-                self.spin_threads.setValue(int(val))
-            except Exception:
-                self.spin_threads.setValue(4)
+        self.spin_threads.setValue(getattr(self.parent_window, "thread_count", 0))
 
     def on_accept(self):
         val = int(self.spin_threads.value())
