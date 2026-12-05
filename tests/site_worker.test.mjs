@@ -169,8 +169,8 @@ function makeEnv(objects = {}) {
   return { DOWNLOADS: bucket(objects), ASSETS: assets() };
 }
 
-async function run(url, { method = "GET", headers = {}, body, env, consume } = {}) {
-  const request = new Request(url, { method, headers, body });
+async function run(url, { method = "GET", headers = {}, body, env, consume, signal } = {}) {
+  const request = new Request(url, { method, headers, body, signal });
   const pending = [];
   const response = await worker.fetch(request, env, {
     waitUntil(promise) {
@@ -1400,14 +1400,24 @@ test("website download outcomes preserve unmeasured history and count complete t
     start(controller) { controller.enqueue(PAYLOAD.subarray(0, 4)); },
     cancel() { cancelled = true; },
   }) });
-  await run(latest, { env, consume: async (response) => {
+  const controller = new AbortController();
+  await run(latest, { env, signal: controller.signal, consume: async (response) => {
     const reader = response.body.getReader();
     assert.deepEqual((await reader.read()).value, PAYLOAD.subarray(0, 4));
-    await reader.cancel();
+    controller.abort();
+    await assert.rejects(reader.read());
   } });
   assert.equal(cancelled, true);
   assert.deepEqual(counts(), [8, 10, 9, 1, 8, 2, 1]);
   assert.deepEqual(counts("2025-12-31"), [5, 3, 3, null, null, null, null]);
+
+  // A native fixed-length pipe can resolve even when the response body is short.
+  t.mock.method(globalThis, "FixedLengthStream", function () { return new TransformStream(); });
+  env.DOWNLOADS.get = async () => ({ ...fakeObject(PAYLOAD), body: new Blob([PAYLOAD.subarray(0, 4)]).stream() });
+  await run(latest, { env, consume: async (response) => {
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PAYLOAD.subarray(0, 4));
+  } });
+  assert.deepEqual(counts(), [8, 11, 10, 1, 9, 2, 1]);
 });
 
 test("download analytics write failures leave the complete file available", async () => {
@@ -1434,6 +1444,36 @@ test("download analytics write failures leave the complete file available", asyn
     } });
     assert.deepEqual(writes, failingStatement === "INSERT" ? ["INSERT"] : ["INSERT", "UPDATE"]);
   }
+});
+
+test("a late client disconnect reverses only that request's recorded completion", async () => {
+  installCache();
+  installReleaseFetch();
+  const env = makeEnv({ [NAMES["windows-zip"]]: PAYLOAD });
+  const client = new AbortController();
+  let completed = 5;
+  let disconnected;
+  const rollback = new Promise((resolve) => { disconnected = resolve; });
+  env.SITE_ANALYTICS = {
+    prepare(sql) {
+      return { bind: () => ({
+        async run() {
+          if (sql.includes("download_completions + 1")) {
+            completed++;
+            client.abort();
+          } else if (sql.includes("download_completions - 1")) {
+            completed--;
+            disconnected();
+          }
+          return { success: true, meta: { changes: 1 } };
+        },
+      }) };
+    },
+  };
+  await run("https://openfocus.top/download/latest/windows-zip", { env, signal: client.signal,
+    consume: async (response) => assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PAYLOAD) });
+  await rollback;
+  assert.equal(completed, 5);
 });
 
 test("usage accepts only bounded reports and stores no request metadata", async () => {

@@ -723,7 +723,53 @@ function recordWebsiteTraffic(db, ctx, { pageView = false, startedKind, click = 
   }
 }
 
-function trackDownloadCompletion(response, db, ctx, now, clickWrite) {
+async function writeCountedDownload(source, destination, length, signal) {
+  const writer = destination.getWriter();
+  let reader;
+  try {
+    reader = source.getReader({ mode: "byob" });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  let buffer;
+  if (typeof reader?.readAtLeast === "function") {
+    buffer = new Uint8Array(Math.min(length, 128 * 1024));
+  } else {
+    reader?.releaseLock();
+    reader = source.getReader();
+  }
+  const abort = () => {
+    reader.cancel(signal.reason).catch(() => {});
+    writer.abort(signal.reason).catch(() => {});
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  writer.closed.catch((error) => reader.cancel(error).catch(() => {}));
+  let remaining = length;
+  try {
+    if (signal.aborted) abort();
+    while (!signal.aborted) {
+      const { value, done } = buffer ? await reader.readAtLeast(buffer.byteLength, buffer)
+        : await reader.read();
+      if (done) {
+        await writer.close();
+        return remaining === 0;
+      }
+      remaining -= value.byteLength;
+      await writer.write(value);
+      // The native writer has consumed this view when the write resolves.
+      if (buffer) buffer = value.byteLength === buffer.byteLength ? value : new Uint8Array(value.buffer);
+    }
+  } catch (error) {
+    await Promise.allSettled([reader.cancel(error), writer.abort(error)]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+    reader.releaseLock();
+    writer.releaseLock();
+  }
+  return false;
+}
+
+function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
   if (!response.body || typeof FixedLengthStream !== "function") return response;
   const length = Number(response.headers.get("Content-Length"));
   if (!Number.isSafeInteger(length) || length <= 0) return response;
@@ -733,18 +779,27 @@ function trackDownloadCompletion(response, db, ctx, now, clickWrite) {
   try {
     const { readable, writable } = new FixedLengthStream(length);
     const tracked = new Response(readable, response);
-    // Register the task before piping so a failed registration leaves the original body available.
-    let registered = false;
-    const transfer = Promise.resolve().then(async () => {
-      if (!registered) return;
-      await response.body.pipeTo(writable);
-      if (await clickWrite) {
-        await db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
+    const transfer = writeCountedDownload(response.body, writable, length, signal);
+    let completion;
+    signal.addEventListener("abort", () => {
+      if (!completion) return;
+      // The runtime can report disconnect after accepting the final write into the pipe.
+      ctx.waitUntil(completion.then((result) => {
+        if (result?.success && result.meta.changes === 1) {
+          return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions - 1
+            WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
+        }
+      }).catch(() => {}));
+    }, { once: true });
+    transfer.then((complete) => {
+      if (!complete || signal.aborted) return;
+      completion = clickWrite.then((recorded) => {
+        if (!recorded || signal.aborted) return;
+        return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
           WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
-      }
-    });
-    ctx.waitUntil(transfer.catch(() => {}));
-    registered = true;
+      });
+      ctx.waitUntil(completion.catch(() => {}));
+    }).catch(() => {});
     return tracked;
   } catch {
     return response;
@@ -887,7 +942,7 @@ async function handleDownload(request, env, ctx) {
   }
 
   const write = recordWebsiteTraffic(db, ctx, { startedKind, click, now });
-  return click && write ? trackDownloadCompletion(response, db, ctx, now, write) : response;
+  return click && write ? trackDownloadCompletion(response, db, ctx, now, write, request.signal) : response;
 }
 
 async function serveLatestDownload(request, env, ctx, method, kind) {
