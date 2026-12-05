@@ -34,8 +34,13 @@ from constants import APP_VERSION, app_display_version
 from utils.logging_setup import get_logger
 from utils.tls import open_url
 
+_ORIG_OPEN_URL = open_url
 _logger = get_logger(__name__)
 _THREAD_LOCAL = threading.local()
+
+
+class _SendCancelled(Exception):
+    """Internal abort raised when consent/shutdown cancels a send right before socket open."""
 
 ENABLED_KEY = "usage/enabled"
 DISABLE_ENV_VAR = "OPENFOCUS_DISABLE_TELEMETRY"
@@ -772,6 +777,43 @@ def _parse_retry_after(
     return max(TELEMETRY_COOLDOWN_MIN_SECONDS, min(float(delay), TELEMETRY_COOLDOWN_MAX_SECONDS))
 
 
+def _open_with_tls_guard(
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+    should_send: Callable[[], bool] | None,
+) -> Any:
+    """Open request via bundled TLS/proxy config, re-checking consent right before socket open."""
+    from utils import tls as _tls
+
+    if open_url is not _ORIG_OPEN_URL or _tls.open_url is not _ORIG_OPEN_URL:
+        if _env_telemetry_disabled() or (should_send is not None and not should_send()):
+            raise _SendCancelled()
+        return open_url(urllib.request.urlopen, request, timeout=timeout)
+
+    raw = urllib.request.getproxies()
+    routes = _tls._proxy_routes(raw)
+    if (
+        "all" in raw
+        or "socks" in raw
+        or any(
+            not isinstance(value, str) or not _tls._is_supported_http_proxy(value)
+            for value in routes.values()
+        )
+    ):
+        opener = urllib.request.build_opener(
+            _tls._HTTPProxyHandler(routes), _tls.https_handler()
+        )
+        if _env_telemetry_disabled() or (should_send is not None and not should_send()):
+            raise _SendCancelled()
+        return opener.open(request, timeout=timeout)
+
+    ctx = _tls.create_ssl_context()
+    if _env_telemetry_disabled() or (should_send is not None and not should_send()):
+        raise _SendCancelled()
+    return urllib.request.urlopen(request, timeout=timeout, context=ctx)
+
+
 def _send(
     payload: Mapping[str, Any],
     *,
@@ -799,10 +841,10 @@ def _send(
             },
             method="POST",
         )
-        # Re-check consent/revocation/deadline right before opening the socket.
+        # Re-check consent/revocation/deadline right before TLS setup and socket open.
         if _env_telemetry_disabled() or (should_send is not None and not should_send()):
             return False
-        with open_url(urllib.request.urlopen, request, timeout=timeout) as response:
+        with _open_with_tls_guard(request, timeout=timeout, should_send=should_send) as response:
             status = getattr(response, "status", None)
             if status != 200:
                 if status == 429:
@@ -830,6 +872,8 @@ def _send(
             ok = isinstance(parsed, dict) and bool(parsed.get("ok"))
             _THREAD_LOCAL.last_send = (200, None)
             return ok
+    except _SendCancelled:
+        return False
     except urllib.error.HTTPError as exc:
         status = getattr(exc, "code", None)
         hdr = getattr(exc, "headers", None)
@@ -859,6 +903,16 @@ def _parse_bool_setting(value: Any, default: bool = True) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+
+def _split_config_dirs(raw: str) -> list[str]:
+    if not raw:
+        return []
+    if os.name != "nt":
+        return [d for d in raw.split(":") if d]
+    # On Windows hosts (including cross-platform unit tests), avoid splitting drive letters like D:\foo.
+    parts = raw.split(";") if ";" in raw else re.split(r"(?<!^[A-Za-z]):", raw)
+    return [d for d in parts if d]
 
 
 def _settings_ini_candidates() -> list[Path]:
@@ -902,6 +956,12 @@ def _settings_ini_candidates() -> list[Path]:
                 root / "OpenFocus" / "OpenFocus.ini",
                 root / "OpenFocus.ini",
             ])
+        progdata = os.environ.get("PROGRAMDATA") or "C:/ProgramData"
+        prog_root = Path(progdata)
+        candidates.extend([
+            prog_root / "OpenFocus" / "OpenFocus.ini",
+            prog_root / "OpenFocus.ini",
+        ])
     elif sys.platform == "darwin":
         home = Path.home()
         xdg = os.environ.get("XDG_CONFIG_HOME")
@@ -917,6 +977,13 @@ def _settings_ini_candidates() -> list[Path]:
             home / "Library" / "Preferences" / "OpenFocus" / "OpenFocus.ini",
             home / "Library" / "Preferences" / "OpenFocus.ini",
         ])
+        xdg_dirs = _split_config_dirs(os.environ.get("XDG_CONFIG_DIRS") or "")
+        for sys_dir in [*xdg_dirs, "/Library/Preferences", "/etc/xdg"]:
+            sys_root = Path(sys_dir)
+            candidates.extend([
+                sys_root / "OpenFocus" / "OpenFocus.ini",
+                sys_root / "OpenFocus.ini",
+            ])
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else (Path.home() / ".config")
@@ -926,6 +993,15 @@ def _settings_ini_candidates() -> list[Path]:
             base / "OpenFocus.ini",
             base / "OpenFocus.conf",
         ])
+        xdg_dirs = _split_config_dirs(os.environ.get("XDG_CONFIG_DIRS") or "") or ["/etc/xdg"]
+        for sys_dir in xdg_dirs:
+            sys_root = Path(sys_dir)
+            candidates.extend([
+                sys_root / "OpenFocus" / "OpenFocus.ini",
+                sys_root / "OpenFocus" / "OpenFocus.conf",
+                sys_root / "OpenFocus.ini",
+                sys_root / "OpenFocus.conf",
+            ])
     return candidates
 
 
@@ -1371,7 +1447,7 @@ class FeatureTelemetry:
             if self._cooldown_remaining_locked() > 0.0:
                 self._arm_timer_locked()
                 return None
-            if self._flush_thread is not None and self._flush_thread.is_alive():
+            if self._flush_thread is not None:
                 return self._flush_thread
             events, generation = self._drain_locked()
             timer_to_cancel = self._timer
@@ -1430,9 +1506,9 @@ class FeatureTelemetry:
         """Stop periodic flushes and perform one bounded final flush."""
         timer_to_cancel: threading.Timer | None = None
         events: list[dict[str, Any]] = []
-        generation = 0
+        shutdown_gen = 0
         active_thread: threading.Thread | None = None
-        active_cancel: threading.Event | None = None
+        prior_cancel: threading.Event | None = None
         bounded_timeout = max(0.0, float(timeout))
         headless_ok = self._refresh_headless_enabled()
 
@@ -1441,7 +1517,7 @@ class FeatureTelemetry:
             timer_to_cancel = self._timer
             self._timer = None
             active_thread = self._flush_thread
-            active_cancel = self._active_cancel
+            prior_cancel = self._active_cancel
             can_flush = (
                 headless_ok
                 and self._enabled
@@ -1450,14 +1526,25 @@ class FeatureTelemetry:
                 and bool(self._buffer)
             )
             if can_flush:
-                events, generation = self._drain_locked()
+                # Invalidate any prior registered/unstarted flush worker before
+                # minting a fresh generation solely for this bounded shutdown flush.
+                self._generation += 1
+                events, shutdown_gen = self._drain_locked()
             else:
                 self._buffer.clear()
+                # If no prior worker is actively alive (including registered-but-unstarted
+                # workers), unconditionally invalidate immediately so nothing can start later.
+                if active_thread is None or not active_thread.is_alive():
+                    self._generation += 1
+                    self._flush_thread = None
+                    self._active_cancel = None
 
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
 
         if events:
+            if prior_cancel is not None:
+                prior_cancel.set()
             cancel_event = threading.Event()
             deadline = self._clock() + bounded_timeout
             with self._lock:
@@ -1466,7 +1553,7 @@ class FeatureTelemetry:
             def final_run() -> None:
                 self._send_batches(
                     events,
-                    generation,
+                    shutdown_gen,
                     cancel_event=cancel_event,
                     deadline=deadline,
                 )
@@ -1492,10 +1579,15 @@ class FeatureTelemetry:
             except RuntimeError as exc:
                 _logger.debug("feature telemetry shutdown join skipped (%s)", type(exc).__name__)
             finally:
-                if active_cancel is not None:
-                    active_cancel.set()
+                if prior_cancel is not None:
+                    prior_cancel.set()
                 with self._lock:
                     self._generation += 1
+                    if self._active_cancel is prior_cancel:
+                        self._active_cancel = None
+        else:
+            if prior_cancel is not None:
+                prior_cancel.set()
 
 
 _SINGLETON_LOCK = threading.Lock()

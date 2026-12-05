@@ -1421,3 +1421,131 @@ def test_flat_field_undo_failure_emits_failed_not_success(qapp, monkeypatch):
         and e["error_code"] == "io_error"
         for e in recorded
     ), recorded
+
+
+def test_consent_revocation_during_tls_setup_blocks_socket_open(monkeypatch):
+    """Pausing utils.tls.create_ssl_context, revoking consent, then releasing must open 0 sockets."""
+    import importlib
+    from utils import tls as tls_mod
+
+    mod = importlib.reload(ft)
+    entered_tls = threading.Event()
+    release_tls = threading.Event()
+    urlopen_calls: list[str] = []
+    real_create_ctx = tls_mod.create_ssl_context
+
+    def paused_create_ssl_context():
+        entered_tls.set()
+        release_tls.wait(timeout=5.0)
+        return real_create_ctx()
+
+    def spy_urlopen(req, *args, **kwargs):
+        urlopen_calls.append(getattr(req, "full_url", str(req)))
+        raise AssertionError("urlopen must not be called after consent revocation during TLS setup")
+
+    monkeypatch.setattr(tls_mod, "create_ssl_context", paused_create_ssl_context)
+    monkeypatch.setattr(mod.urllib.request, "urlopen", spy_urlopen)
+    monkeypatch.setattr(mod.urllib.request, "getproxies", lambda: {})
+
+    reporter = mod.FeatureTelemetry(
+        enabled=True,
+        flush_threshold=100,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    reporter.record(feature="fusion", outcome="success", fusion_method="openfocus_b")
+    thread = reporter.flush_async()
+    assert thread is not None
+    assert entered_tls.wait(timeout=3.0), "flush worker did not enter create_ssl_context"
+
+    reporter.set_enabled(False)
+    release_tls.set()
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    assert urlopen_calls == []
+
+
+def test_shutdown_invalidates_registered_but_unstarted_flush_thread(monkeypatch):
+    """If flush_async registers a thread whose start() is delayed until after shutdown(), 0 POSTs occur."""
+    sent: list[dict] = []
+    started_threads: list[threading.Thread] = []
+    real_thread_cls = threading.Thread
+
+    class _DeferredStartThread(real_thread_cls):
+        def start(self):
+            started_threads.append(self)
+
+        def real_start(self):
+            super().start()
+
+    monkeypatch.setattr(ft.threading, "Thread", _DeferredStartThread)
+
+    reporter = ft.FeatureTelemetry(
+        sender=lambda p: sent.append(dict(p)) or True,
+        enabled=True,
+        flush_threshold=100,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    reporter.record(feature="fusion", outcome="success", fusion_method="openfocus_b")
+    t = reporter.flush_async()
+    assert t is not None
+    assert len(started_threads) == 1
+    assert not t.is_alive()
+    assert reporter.pending_count() == 0
+
+    # Shutdown runs while buffer is empty and flush thread has not yet started
+    reporter.shutdown(timeout=0.5)
+
+    # Now allow the previously registered thread to actually start -> must send 0 POSTs
+    started_threads[0].real_start()
+    started_threads[0].join(timeout=3.0)
+    assert not started_threads[0].is_alive()
+    assert sent == []
+
+
+def test_headless_system_scope_ini_fallback_and_precedence(tmp_path, monkeypatch):
+    """Headless reader honors PROGRAMDATA (Windows) and XDG_CONFIG_DIRS (Linux/macOS) with user override."""
+    from utils import app_paths
+
+    monkeypatch.delenv("OPENFOCUS_DATA_DIR", raising=False)
+    monkeypatch.setattr(app_paths, "is_portable_mode", lambda: False)
+
+    # 1. Windows PROGRAMDATA system-scope fallback + APPDATA user override
+    appdata = tmp_path / "win_appdata"
+    appdata.mkdir()
+    progdata = tmp_path / "win_progdata"
+    (progdata / "OpenFocus").mkdir(parents=True)
+    (progdata / "OpenFocus" / "OpenFocus.ini").write_text("[usage]\nenabled=false\n", encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("PROGRAMDATA", str(progdata))
+    monkeypatch.setattr(ft.sys, "platform", "win32")
+    assert ft._read_enabled_from_ini_candidates() is False
+
+    # User-scope app INI overrides system-scope
+    (appdata / "OpenFocus").mkdir(parents=True)
+    (appdata / "OpenFocus" / "OpenFocus.ini").write_text("[usage]\nenabled=true\n", encoding="utf-8")
+    assert ft._read_enabled_from_ini_candidates() is True
+
+    # 2. Linux XDG_CONFIG_DIRS system-scope fallback + XDG_CONFIG_HOME user override
+    xdg_home = tmp_path / "lin_xdg_home"
+    xdg_home.mkdir()
+    xdg_sys = tmp_path / "lin_xdg_sys"
+    (xdg_sys / "OpenFocus").mkdir(parents=True)
+    (xdg_sys / "OpenFocus" / "OpenFocus.ini").write_text("[usage]\nenabled=false\n", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_home))
+    monkeypatch.setenv("XDG_CONFIG_DIRS", str(xdg_sys))
+    monkeypatch.setattr(ft.sys, "platform", "linux")
+    assert ft._read_enabled_from_ini_candidates() is False
+
+    (xdg_home / "OpenFocus.ini").write_text("[usage]\nenabled=true\n", encoding="utf-8")
+    assert ft._read_enabled_from_ini_candidates() is True
+
+    # 3. Explicit OPENFOCUS_DATA_DIR stays isolated from system-scope PROGRAMDATA
+    isolated = tmp_path / "isolated_dir"
+    isolated.mkdir()
+    monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(isolated))
+    monkeypatch.setattr(ft.sys, "platform", "win32")
+    assert ft._read_enabled_from_ini_candidates() is True
