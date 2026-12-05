@@ -640,7 +640,12 @@ class ExportManager:
     def _layered_tiff_completed(self, success, message):
         if _window_unavailable(self.window):
             return
+        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        worker = self.layered_worker
+        img = getattr(worker, "image", None)
+        profile = profile_stack_inputs(frames=[img] if img is not None else ())
         if success:
+            record_feature_event(feature="export", outcome="success", source="gui", **profile)
             if self._layered_record is not None and self.layered_worker is not None:
                 # Layered output contains the captured pixels without live
                 # labels or scale bars. Compare those against the current
@@ -655,8 +660,13 @@ class ExportManager:
             from utils.output_share import notify_saved_path
             notify_saved_path(self.window, message)
         elif message:
+            record_feature_event(
+                feature="export", outcome="failed", source="gui", error_code=message, **profile
+            )
             show_error_box(self.window, trans.t('action_export_layered_tiff'),
                            f"{trans.t('msg_save_failed_text')}\n{message}")
+        else:
+            record_feature_event(feature="export", outcome="cancelled", source="gui", **profile)
 
     def _layered_tiff_finished(self):
         dialog, self.layered_progress_dialog = self.layered_progress_dialog, None
@@ -779,7 +789,12 @@ class ExportManager:
     def _layered_psd_completed(self, success, message):
         if _window_unavailable(self.window):
             return
+        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        worker = self.psd_worker
+        img = getattr(worker, "image", None)
+        profile = profile_stack_inputs(frames=[img] if img is not None else ())
         if success:
+            record_feature_event(feature="export", outcome="success", source="gui", **profile)
             if self._psd_record is not None and self.psd_worker is not None:
                 self.window.output_manager._mark_record_exported(
                     self._psd_record,
@@ -790,11 +805,16 @@ class ExportManager:
             from utils.output_share import notify_saved_path
             notify_saved_path(self.window, message)
         elif message:
+            record_feature_event(
+                feature="export", outcome="failed", source="gui", error_code=message, **profile
+            )
             show_error_box(
                 self.window,
                 trans.t("action_export_layered_psd"),
                 f"{trans.t('msg_save_failed_text')}\n{message}",
             )
+        else:
+            record_feature_event(feature="export", outcome="cancelled", source="gui", **profile)
 
     def _layered_psd_finished(self):
         dialog, self.psd_progress_dialog = self.psd_progress_dialog, None
@@ -1002,14 +1022,29 @@ class ExportManager:
 
             if not run_pixel_worker(window, title, write_map, progress=progress, cancellable=True):
                 if progress.cancelled:
+                    from utils.feature_telemetry import record_feature_event
+                    record_feature_event(feature="depth_map", outcome="cancelled", source="gui")
                     return
                 raise OSError(trans.t('msg_save_failed_info_write'))
             remember_image_save(path)
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="depth_map",
+                outcome="success",
+                source="gui",
+                fusion_method=getattr(context, "method", None),
+            )
             from utils.output_share import notify_saved_path
             notify_saved_path(window, path)
         except DepthMapCancelled:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="depth_map", outcome="cancelled", source="gui")
             return
         except Exception as exc:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="depth_map", outcome="failed", source="gui", error_code=exc
+            )
             show_error_box(window, trans.t('msg_save_failed_title'),
                            trans.t('msg_save_failed_text'), image_write_error_text(exc))
 
@@ -1187,9 +1222,20 @@ class ExportManager:
             self._safe_export_path(
                 file_path, record.source_paths if record is not None else ())
             if run_pixel_worker(window, trans.t('action_save'), write_result):
+                from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+                record_feature_event(
+                    feature="export",
+                    outcome="success",
+                    source="gui",
+                    **profile_stack_inputs(frames=[result_to_save]),
+                )
                 from utils.output_share import notify_saved_path
                 notify_saved_path(window, file_path)
             else:
+                from utils.feature_telemetry import record_feature_event
+                record_feature_event(
+                    feature="export", outcome="failed", source="gui", error_code="io_error"
+                )
                 show_message_box(
                     window,
                     trans.t("msg_save_failed_title"),
@@ -1198,6 +1244,8 @@ class ExportManager:
                     QMessageBox.Icon.Critical,
                 )
         except ImageWriteError as exc:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
             get_logger(__name__).exception("Image export metadata error: %s", file_path)
             show_message_box(
@@ -1208,6 +1256,8 @@ class ExportManager:
                 QMessageBox.Icon.Critical,
             )
         except cv2.error as exc:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
             get_logger(__name__).exception("Image export failed: %s", file_path)
             show_message_box(
@@ -1218,6 +1268,8 @@ class ExportManager:
                 QMessageBox.Icon.Critical,
             )
         except Exception as exc:  # pylint: disable=broad-except
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
             get_logger(__name__).exception("Image export failed: %s", file_path)
             show_message_box(
@@ -1401,20 +1453,36 @@ class ExportManager:
         if _window_unavailable(window):
             return None
         if cancelled:
+            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+            record_feature_event(
+                feature="export", outcome="cancelled", source="gui",
+                **profile_stack_inputs(frames=frames),
+            )
             status_bar = getattr(window, 'statusBar', None)
             if show_status and callable(status_bar) and status_bar() is not None:
                 status_bar().showMessage(trans.t('compare_cancelled'), 8000)
             return None
         if failures:
+            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+            record_feature_event(
+                feature="export", outcome="failed", source="gui",
+                error_code=failures[0], **profile_stack_inputs(frames=frames),
+            )
             show_message_box(window, trans.t('msg_save_failed_title'),
                              trans.t('msg_stack_saved_info').format(saved=saved, total=len(frames), folder=directory),
                              '\n'.join(failures), QMessageBox.Icon.Warning)
-        elif show_status:
-            from utils.output_share import show_status_path_message
-            show_status_path_message(
-                window,
-                trans.t('output_save_aligned_done').format(n=saved, path=directory),
-                directory, 9000)
+        else:
+            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+            record_feature_event(
+                feature="export", outcome="success", source="gui",
+                **profile_stack_inputs(frames=frames),
+            )
+            if show_status:
+                from utils.output_share import show_status_path_message
+                show_status_path_message(
+                    window,
+                    trans.t('output_save_aligned_done').format(n=saved, path=directory),
+                    directory, 9000)
         return directory if saved == len(frames) and saved else None
 
     def _registered_record(self):
@@ -1532,10 +1600,16 @@ class ExportManager:
             return
 
         if message == 'CANCELLED':
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="export", outcome="cancelled", source="gui")
             window.statusBar().showMessage(trans.t('compare_cancelled'), 8000)
             return
 
         if success:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="export", outcome="success", source="gui", duration_ms=duration_ms
+            )
             _show_saved_box_with_open_folder(
                 window,
                 trans.t("msg_success"),
@@ -1544,6 +1618,10 @@ class ExportManager:
                 message if os.path.exists(str(message or '')) else "",
             )
         else:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="export", outcome="failed", source="gui", error_code=message
+            )
             show_message_box(
                 window,
                 trans.t("msg_error"),
@@ -1781,11 +1859,18 @@ class ExportManager:
             return
 
         if message == "CANCELLED":
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="export", outcome="cancelled", source="gui")
             window.statusBar().showMessage(trans.t("compare_cancelled"), 8000)
             return
 
         if success:
+            from utils.feature_telemetry import record_feature_event
             frames = getattr(result, "frame_count", 0) if result is not None else 0
+            record_feature_event(
+                feature="export", outcome="success", source="gui",
+                layer_count=frames if frames else None,
+            )
             fps_val = getattr(result, "fps", 0.0) if result is not None else 0.0
             duration_val = getattr(result, "duration_sec", 0.0) if result is not None else 0.0
             info_text = trans.t("msg_video_saved_info").format(
@@ -1802,6 +1887,10 @@ class ExportManager:
                 message if os.path.exists(str(message or "")) else "",
             )
         else:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="export", outcome="failed", source="gui", error_code=message
+            )
             show_message_box(
                 window,
                 trans.t("msg_error"),
@@ -1879,6 +1968,11 @@ class ExportManager:
             if _window_unavailable(window):
                 return
             if saved:
+                from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+                record_feature_event(
+                    feature="export", outcome="success", source="gui",
+                    **profile_stack_inputs(frames=images),
+                )
                 _show_saved_box_with_open_folder(
                     window, trans.t("msg_success"),
                     trans.t("msg_multipage_saved_text"),
@@ -1887,10 +1981,20 @@ class ExportManager:
                     file_path,
                 )
             else:
+                from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+                record_feature_event(
+                    feature="export", outcome="failed", source="gui", error_code="io_error",
+                    **profile_stack_inputs(frames=images),
+                )
                 show_error_box(window, trans.t("msg_save_failed_title"),
                                trans.t("msg_save_failed_text"),
                                trans.t("msg_save_failed_info_write"))
         except Exception as exc:  # pylint: disable=broad-except
+            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+            record_feature_event(
+                feature="export", outcome="failed", source="gui", error_code=exc,
+                **profile_stack_inputs(frames=images),
+            )
             if not _window_unavailable(window):
                 show_error_box(window, trans.t("msg_error"),
                                trans.t("msg_save_failed_text"), image_write_error_text(exc))
@@ -2008,9 +2112,16 @@ class ExportManager:
         if _window_unavailable(window):
             return
         if message == 'CANCELLED':
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="export", outcome="cancelled", source="gui")
             window.statusBar().showMessage(trans.t('compare_cancelled'), 8000)
             return
         if success:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="export", outcome="success", source="gui",
+                layer_count=count if count else None,
+            )
             _show_saved_box_with_open_folder(
                 window,
                 trans.t('msg_success'),
@@ -2019,6 +2130,10 @@ class ExportManager:
                 message if os.path.exists(str(message or '')) else "",
             )
         else:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(
+                feature="export", outcome="failed", source="gui", error_code=message
+            )
             show_error_box(
                 window,
                 trans.t('msg_save_failed_title'),

@@ -32,6 +32,6 @@ for _package in ('rawpy', 'onnxruntime', 'certifi'):
         datas += copy_metadata(_distribution)
 
 hiddenimports = sorted(set(_EXPORTS.values()) | {
-    'utils.layered_tiff', 'utils.tls', 'certifi', 'PyQt6.QtCore', 'PyQt6.QtGui',
-    'PyQt6.QtWidgets', 'PyQt6.QtNetwork', 'PyQt6.QtSvg', 'rawpy', 'onnxruntime',
+    'utils.feature_telemetry', 'utils.layered_tiff', 'utils.tls', 'certifi', 'PyQt6.QtCore',
+    'PyQt6.QtGui', 'PyQt6.QtWidgets', 'PyQt6.QtNetwork', 'PyQt6.QtSvg', 'rawpy', 'onnxruntime',
 })

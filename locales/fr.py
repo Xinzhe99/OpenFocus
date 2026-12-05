@@ -215,7 +215,7 @@ PACK = {
     "mosaic_icc_hint": "Ce moteur ne convertit pas les profils mixtes 16 bits. Conservez le premier profil ou omettez-le pour garder les valeurs natives ; aucune réduction silencieuse à 8 bits.",
     "mosaic_error": "Échec de l’opération de mosaïque : {error}",
     "usage_enabled": "Partager des statistiques d’utilisation",
-    "usage_disclosure": "Activé par défaut. OpenFocus envoie uniquement un identifiant d’installation aléatoire, la version et le système d’exploitation à openfocus.top pour estimer les installations actives. Aucune image, aucun chemin ni détail matériel. Désactivez dans Paramètres → Paramètres avancés pour arrêter les futurs rapports et supprimer l’identifiant local. Un choix précédent de désactivation est conservé.",
+    "usage_disclosure": "Activé par défaut. OpenFocus envoie un identifiant d’installation aléatoire, la version et le système d’exploitation pour estimer les installations actives, ainsi que des résultats agrégés sans données personnelles sur les fonctions, les algorithmes et les profils d’entrée (résolution, nombre de couches, catégorie de format, moteur de calcul). Aucun nom de fichier, chemin, contenu d’image ou identifiant personnel n’est envoyé. Désactivez dans Paramètres → Paramètres avancés pour arrêter les futurs rapports et supprimer l’identifiant local. Un choix précédent de désactivation est conservé.",
     "magnifier_hint": "Maintenez le bouton gauche pour la loupe ; la molette change le grossissement, Ctrl+molette la taille de la loupe.",
     "converter_drop_hint": "Déposez des images ou des dossiers ici, ou ajoutez-les avec les boutons ci-dessus.",
     "converter_queue_count": "{count} images en attente",

@@ -65,11 +65,19 @@ def restore_unadmitted_accelerator():
 
 @pytest.fixture(autouse=True)
 def isolate_gui_usage_reports(request, monkeypatch):
-    """GUI tests cannot write synthetic installation IDs to production."""
-    if "qapp" not in request.fixturenames or request.module.__name__.rsplit(".", 1)[-1] == "test_usage_analytics":
-        return
-    from utils import usage_analytics
-    monkeypatch.setattr(usage_analytics, "_send", lambda payload: False)
+    """Tests must never send synthetic usage or telemetry reports to production."""
+    mod_name = request.module.__name__.rsplit(".", 1)[-1]
+    if mod_name != "test_feature_telemetry":
+        from utils import feature_telemetry
+        monkeypatch.setattr(feature_telemetry, "_send", lambda payload, **kwargs: False)
+        feature_telemetry.get_feature_telemetry().reset(enabled=False)
+    if "qapp" in request.fixturenames and mod_name != "test_usage_analytics":
+        from utils import usage_analytics
+        monkeypatch.setattr(usage_analytics, "_send", lambda payload: False)
+    yield
+    if mod_name != "test_feature_telemetry":
+        from utils import feature_telemetry
+        feature_telemetry.get_feature_telemetry().reset(enabled=False)
 
 
 def make_two_focus_stack(size=(120, 160)):

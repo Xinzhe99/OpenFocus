@@ -264,8 +264,8 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "adv_privacy": (
         "Crash Reports & Usage Telemetry",
-        "Controls whether OpenFocus submits anonymized crash diagnostics and lightweight feature-usage statistics.",
-        "• Crash reports help diagnose driver or decoder failures across GPUs and OS releases.|• You can toggle either option at any time.",
+        "Controls whether OpenFocus submits anonymized crash diagnostics and anonymous usage statistics, including non-PII aggregate feature/algorithm outcomes and input profile buckets (resolution, layer count, format category, compute backend).",
+        "• Crash reports help diagnose driver or decoder failures across GPUs and OS releases.|• Anonymous usage telemetry never includes filenames, paths, image content, or personal identifiers; you can toggle either option at any time.",
     ),
     "adv_storage": (
         "Working File Storage",
@@ -732,8 +732,8 @@ _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
     ),
     "adv_privacy": (
         "隐私、错误报告与使用统计",
-        "控制是否在遇到异常崩溃时自动上报诊断日志，以及是否分享匿名功能使用统计。",
-        "• 错误报告有助于定位特定显卡驱动或解码器的兼容性问题；可随时按需关闭。",
+        "控制是否在遇到异常崩溃时自动上报诊断日志，以及是否分享匿名使用统计（包含不含个人身份信息的聚合功能/算法结果与输入概况分桶，如分辨率、图层数、格式类别与计算后端）。",
+        "• 错误报告有助于定位特定显卡驱动或解码器的兼容性问题。|• 匿名使用统计绝不包含文件名、路径、图像内容或任何个人标识；两项设置均可随时关闭。",
     ),
     "adv_storage": (
         "工作文件临时目录",

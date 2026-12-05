@@ -48,6 +48,9 @@ def install_test_account(*, seed=True):
         raise AssertionError("An isolated GUI must not contact the account service")
 
     account_client._http = unexpected_request
+    from utils import feature_telemetry
+    feature_telemetry._send = lambda payload, **kwargs: False
+    feature_telemetry.get_feature_telemetry().reset(enabled=False)
 
 
 def install_usage_sender():
@@ -69,4 +72,6 @@ def install_usage_sender():
 
     usage_analytics._send = sender
     usage_analytics.UsageAnalytics.__init__ = record_init
+    from utils import feature_telemetry
+    feature_telemetry._send = lambda payload, **kwargs: False
     return sender, reporters, calls

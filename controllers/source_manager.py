@@ -596,6 +596,9 @@ class SourceManager(QObject):
 
         # A discarded generation never reaches the publication point.
         result_error = "CANCELLED"
+        import time as _time
+        load_started_at = _time.monotonic()
+        is_video_load = bool(video)
 
         def reject_changed_append():
             nonlocal result_error
@@ -838,6 +841,43 @@ class SourceManager(QObject):
                         previous_state.clear()
                 if on_finished is not None:
                     on_finished(None if worker._load_applied else result_error)
+                if not crash_restore:
+                    from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+                    dur_ms = int(round((_time.monotonic() - load_started_at) * 1000))
+                    was_cancelled = (
+                        getattr(worker, "is_cancelled", False)
+                        or str(result_error or "").startswith("CANCELLED")
+                    )
+                    if accepted:
+                        profile = profile_stack_inputs(
+                            frames=images,
+                            paths=filepaths,
+                            is_video=is_video_load,
+                        )
+                        record_feature_event(
+                            feature="import",
+                            outcome="success",
+                            source="gui",
+                            duration_ms=dur_ms,
+                            **profile,
+                        )
+                    elif was_cancelled:
+                        record_feature_event(
+                            feature="import",
+                            outcome="cancelled",
+                            source="gui",
+                            input_format="video" if is_video_load else "unknown",
+                            duration_ms=dur_ms,
+                        )
+                    else:
+                        record_feature_event(
+                            feature="import",
+                            outcome="failed",
+                            source="gui",
+                            input_format="video" if is_video_load else "unknown",
+                            duration_ms=dur_ms,
+                            error_code=result_error,
+                        )
                 result_handled = True
                 if thread_finished:
                     self._finish_load_worker(worker)

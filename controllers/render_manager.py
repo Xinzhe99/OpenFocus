@@ -188,6 +188,10 @@ class RenderManager:
         self._pending_storage = None
         self._active_queue_job: Optional[Any] = None
         self._queue_idle_scheduled = False
+        self._render_gpu_fallback = False
+        self._compare_started_at: Optional[float] = None
+        self._compare_profile: Optional[dict] = None
+        self._compare_align_method: Optional[str] = None
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.clear_prepared_cache)
@@ -924,6 +928,76 @@ class RenderManager:
                               if token is self._compare_token else None)
         timer.start(400)
 
+    def _record_render_telemetry(
+        self,
+        *,
+        context: Optional[dict],
+        outcome: str,
+        device_name: Optional[str] = None,
+        gpu_fallback: bool = False,
+        duration_ms: Optional[int] = None,
+        error: Any = None,
+    ) -> None:
+        ctx = context or {}
+        if ctx.get("preview"):
+            return
+        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+
+        method = ctx.get("algorithm")
+        if method == "none":
+            feature = "align"
+            fusion_method = None
+        else:
+            feature = "fusion"
+            fusion_method = method
+        profile = profile_stack_inputs(
+            frames=ctx.get("comparison_source") or ctx.get("source"),
+            paths=ctx.get("source_paths"),
+        )
+        if duration_ms is None and ctx.get("started_at") is not None:
+            duration_ms = int(round((monotonic() - ctx["started_at"]) * 1000))
+        record_feature_event(
+            feature=feature,
+            outcome=outcome,
+            source="gui",
+            fusion_method=fusion_method,
+            align_method=ctx.get("alignment_method"),
+            compute_backend=device_name,
+            gpu_fallback=gpu_fallback,
+            duration_ms=duration_ms,
+            error_code=error if outcome == "failed" else None,
+            **profile,
+        )
+        if outcome == "success" and ctx.get("roi") and ctx.get("roi_mode") == "crop":
+            record_feature_event(
+                feature="crop",
+                outcome="success",
+                source="gui",
+                duration_ms=duration_ms,
+                **profile,
+            )
+
+    def _record_compare_telemetry(self, *, outcome: str, error: Any = None) -> None:
+        started = getattr(self, "_compare_started_at", None)
+        if started is None:
+            return
+        self._compare_started_at = None
+        profile = getattr(self, "_compare_profile", None) or {}
+        align_method = getattr(self, "_compare_align_method", None)
+        self._compare_profile = None
+        self._compare_align_method = None
+        from utils.feature_telemetry import record_feature_event
+
+        record_feature_event(
+            feature="compare_all",
+            outcome=outcome,
+            source="gui",
+            align_method=align_method,
+            duration_ms=int(round((monotonic() - started) * 1000)),
+            error_code=error if outcome == "failed" else None,
+            **profile,
+        )
+
     def _abort_compare_run(self) -> None:
         """Abort a chained comparison whose next render failed to start."""
         self._stop_compare_timer()
@@ -933,6 +1007,7 @@ class RenderManager:
             self._compare_mode = False
             self._compare_queue = []
             self._compare_current = None
+            self._record_compare_telemetry(outcome="cancelled")
             self._restore_ui_controls()
             self._notify_queue_idle()
 
@@ -1334,6 +1409,7 @@ class RenderManager:
             else:
                 # Between two queued renders nothing is running, so the UI has
                 # to be unlocked here instead of by the cancel callback.
+                self._record_compare_telemetry(outcome="cancelled")
                 self._restore_ui_controls()
                 window.statusBar().showMessage(trans.t('msg_render_cancelled'), 4000)
                 self._notify_queue_idle()
@@ -1365,6 +1441,16 @@ class RenderManager:
         methods = [spec.id for spec in fusion_algorithms()
                    if not fusion_lock_reason(spec, window, ai_available)]
 
+        from utils.feature_telemetry import profile_stack_inputs
+        compare_frames, _compare_names, compare_idx = window.effective_stack()
+        compare_paths = tuple(
+            window.image_source_paths[i]
+            for i in compare_idx
+            if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
+        )
+        self._compare_started_at = monotonic()
+        self._compare_profile = profile_stack_inputs(frames=compare_frames, paths=compare_paths)
+        self._compare_align_method = window.current_alignment_method()
         self._compare_queue = list(methods)
         self._compare_total = len(methods)
         self._compare_failures = []
@@ -1593,7 +1679,21 @@ class RenderManager:
                                      trans.t('center_crop_stack_empty'))
                 return
             self.dismiss_live_preview()
+            crop_started = monotonic()
             record = window.output_manager.center_crop_stack((stack_images, stack_filenames, included_idx))
+            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+            crop_paths = tuple(
+                window.image_source_paths[i]
+                for i in included_idx
+                if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
+            )
+            record_feature_event(
+                feature="crop",
+                outcome="success",
+                source="gui",
+                duration_ms=int(round((monotonic() - crop_started) * 1000)),
+                **profile_stack_inputs(frames=stack_images, paths=crop_paths),
+            )
             self.last_state = 'done'
             self.last_error = None
             self.last_result = {
@@ -2088,7 +2188,9 @@ class RenderManager:
                 start=substack_range.display_start,
                 end=substack_range.display_end,
             )
+        self._render_gpu_fallback = False
         self._render_context = {
+            "started_at": monotonic(),
             "source": source_images,
             # Preserve the original input frames even when alignment reuse
             # supplies already-aligned arrays to the worker. Pixels follow the
@@ -2918,7 +3020,29 @@ class RenderManager:
             self.last_state = "done" if self.last_result is not None else "error"
             if self.last_state == "error":
                 self.last_error = "Render completed without producing a result"
+                self._record_render_telemetry(
+                    context=context,
+                    outcome="failed",
+                    device_name=device_name,
+                    gpu_fallback=bool(
+                        getattr(getattr(self.worker, "fusion_details", None), "cpu_fallback", False)
+                        or getattr(self, "_render_gpu_fallback", False)
+                    ),
+                    duration_ms=int(round(total_time * 1000)),
+                    error=self.last_error,
+                )
             else:
+                details_obj = getattr(self.worker, "fusion_details", None)
+                self._record_render_telemetry(
+                    context=context,
+                    outcome="success",
+                    device_name=(getattr(details_obj, "device", None) or device_name),
+                    gpu_fallback=bool(
+                        getattr(details_obj, "cpu_fallback", False)
+                        or getattr(self, "_render_gpu_fallback", False)
+                    ),
+                    duration_ms=int(round(total_time * 1000)),
+                )
                 from utils.logging_setup import log_action
                 log_action('render_finished', preview=bool(preview), seconds=round(total_time, 3),
                            alignment_seconds=round(alignment_time, 3), fusion_seconds=round(fusion_time, 3),
@@ -2933,6 +3057,13 @@ class RenderManager:
             self.last_state = "error"
             self.last_error = str(exc)
             self.last_result = None
+            self._record_render_telemetry(
+                context=context,
+                outcome="failed",
+                device_name=device_name,
+                gpu_fallback=bool(getattr(self, "_render_gpu_fallback", False)),
+                error=exc,
+            )
             if getattr(self, "_render_interactive", True):
                 show_message_box(
                     window,
@@ -3178,6 +3309,7 @@ class RenderManager:
 
 
     def on_render_cpu_fallback(self, reasons: tuple) -> None:
+        self._render_gpu_fallback = True
         if self._render_is_cancelling():
             return
         text = trans.t('render_gpu_cpu_fallback')
@@ -3263,6 +3395,10 @@ class RenderManager:
         self._restore_ui_controls()
         failures = list(getattr(self, "_compare_failures", []))
         done = self._compare_total - len(failures)
+        self._record_compare_telemetry(
+            outcome="success" if done > 0 else "failed",
+            error=(failures[0][1] if failures and done == 0 else None),
+        )
         window.statusBar().showMessage(
             trans.t('msg_compare_done').format(count=done), 10000)
         from PyQt6.QtWidgets import QWidget
@@ -3312,6 +3448,13 @@ class RenderManager:
         self._render_context = None
         failed_queue_job = self._active_queue_job
         self._active_queue_job = None
+        is_cancelled_error = error_message.startswith("CANCELLED")
+        self._record_render_telemetry(
+            context=context,
+            outcome="cancelled" if is_cancelled_error else "failed",
+            gpu_fallback=bool(getattr(self, "_render_gpu_fallback", False)),
+            error=None if is_cancelled_error else error_message,
+        )
         self._dispose_worker()
 
         if (getattr(self, '_compare_mode', False)
@@ -3356,6 +3499,7 @@ class RenderManager:
             self._compare_token = object()
             self._compare_context = None
             self._compare_current = None
+            self._record_compare_telemetry(outcome="cancelled")
 
         if getattr(self, '_substack_mode', False):
             # Stop the substack queue cleanly; already-published substack

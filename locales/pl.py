@@ -215,7 +215,7 @@ PACK = {
     "mosaic_icc_hint": "Ten silnik nie przelicza mieszanych profili 16-bitowych. Zachowaj pierwszy profil albo go pomiń, aby zachować wartości źródłowe; bez cichej redukcji do 8 bitów.",
     "mosaic_error": "Operacja mozaiki nie powiodła się: {error}",
     "usage_enabled": "Udostępniaj statystyki użycia",
-    "usage_disclosure": "Domyślnie włączone. OpenFocus wysyła do openfocus.top tylko losowy identyfikator instalacji, wersję aplikacji i system operacyjny, aby oszacować aktywne instalacje. Bez obrazów, ścieżek i danych sprzętu. Wyłącz w Ustawienia → Ustawienia zaawansowane, aby zatrzymać przyszłe raporty i usunąć lokalny identyfikator. Wcześniejsze wyłączenie pozostaje zachowane.",
+    "usage_disclosure": "Domyślnie włączone. OpenFocus wysyła losowy identyfikator instalacji, wersję aplikacji i system operacyjny, aby oszacować aktywne instalacje, a także nieosobowe zagregowane wyniki funkcji i algorytmów oraz przedziały profilu wejściowego (rozdzielczość, liczba warstw, kategoria formatu, backend obliczeniowy). Nie wysyła nazw plików, ścieżek, zawartości obrazów ani danych osobowych. Wyłącz w Ustawienia → Ustawienia zaawansowane, aby zatrzymać przyszłe raporty i usunąć lokalny identyfikator. Wcześniejsze wyłączenie pozostaje zachowane.",
     "magnifier_hint": "Przytrzymaj lewy przycisk myszy, aby użyć lupy; kółko zmienia powiększenie, a Ctrl+kółko rozmiar lupy.",
     "converter_drop_hint": "Upuść tutaj obrazy lub foldery albo dodaj je przyciskami powyżej.",
     "converter_queue_count": "Obrazy w kolejce: {count}",

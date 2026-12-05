@@ -828,6 +828,17 @@ class FolderMonitorEngine(QObject):
             return
         self._record_worker_outcome(candidate)
         self._processed_count += 1
+        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        cfg = self._config
+        record_feature_event(
+            feature="watch_folder",
+            outcome="success",
+            source="watch",
+            fusion_method=getattr(cfg, "fusion_method", None),
+            align_method=getattr(cfg, "alignment_method", None),
+            duration_ms=int(round(float(elapsed) * 1000)),
+            **profile_stack_inputs(paths=candidate.file_paths),
+        )
         self.stack_completed.emit(candidate.name, output_path, float(elapsed))
         self.log_message.emit(
             "success",
@@ -841,6 +852,16 @@ class FolderMonitorEngine(QObject):
         if self.sender() is not self._active_worker:
             return
         if error_message == "CANCELLED":
+            from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+            cfg = self._config
+            record_feature_event(
+                feature="watch_folder",
+                outcome="cancelled",
+                source="watch",
+                fusion_method=getattr(cfg, "fusion_method", None),
+                align_method=getattr(cfg, "alignment_method", None),
+                **profile_stack_inputs(paths=candidate.file_paths),
+            )
             self._in_flight_ids.discard(candidate.stack_id)
             if candidate.is_root_batch:
                 self._claimed_root_files.difference_update(
@@ -848,6 +869,17 @@ class FolderMonitorEngine(QObject):
             return
         # Mark real failures as seen so a broken folder does not spin infinitely.
         self._record_worker_outcome(candidate)
+        from utils.feature_telemetry import profile_stack_inputs, record_feature_event
+        cfg = self._config
+        record_feature_event(
+            feature="watch_folder",
+            outcome="failed",
+            source="watch",
+            fusion_method=getattr(cfg, "fusion_method", None),
+            align_method=getattr(cfg, "alignment_method", None),
+            error_code=error_message,
+            **profile_stack_inputs(paths=candidate.file_paths),
+        )
         self.stack_failed.emit(candidate.name, error_message)
         self.log_message.emit(
             "error",
