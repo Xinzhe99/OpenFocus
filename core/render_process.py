@@ -279,7 +279,7 @@ def _restore_algorithms(fusions, registrations):
 
 
 def _send_child_error(relay, exc):
-    logger.exception('isolated render failed')
+    logger.error('isolated render failed', exc_info=exc)
     relay.send(('error', str(exc), None,
                 (_render_error_category(exc), 'child_setup_or_transfer', relay.last_stage),
                 _capture_error_details(exc)))

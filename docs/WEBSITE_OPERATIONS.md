@@ -21,7 +21,7 @@ debug DNS without reading the original session.
 | Installer scripts | `site/install.sh`, `site/install.ps1` |
 | Build script | `tools/build_site.py` |
 | Release → R2 workflow | `.github/workflows/r2-mirror.yml` |
-| Build/deploy notes | `site/README.md` (short), this file (full) |
+| Build/deploy notes | this file |
 
 Cloudflare resources:
 

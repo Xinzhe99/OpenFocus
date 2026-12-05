@@ -60,4 +60,4 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 ## How to Keep This Map Accurate
 
 - `tools/check_arch.py` (`OF-DOCS-001`) scans inline backtick path tokens here and fails CI if any listed file or directory is missing.
-- Keep entries focused on OpenFocus modules, specs (`docs/AGENT_CONTROL_SPEC.md`, `docs/UI_UX_GUIDELINES.md`), and real test files.
+- Keep entries focused on OpenFocus modules, specs (`docs/AGENT_CONTROL_SPEC.md`, `docs/PERFORMANCE.md`), and real test files.
