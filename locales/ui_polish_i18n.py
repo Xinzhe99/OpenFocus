@@ -20,6 +20,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "No images in this folder · {subfolders} subfolders",
         "import_folder_summary_empty": "No supported images found in this folder",
         "source_list_interaction_hint": "Drag to select multiple frames · Ctrl+Drag to reorder",
+        "msg_drop_skipped_items": "Skipped {count} dropped item(s)",
     },
     "zh": {
         "output_export_menu": "导出",
@@ -39,6 +40,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "当前目录无图片 · 含 {subfolders} 个子文件夹",
         "import_folder_summary_empty": "当前目录未检测到支持的图片",
         "source_list_interaction_hint": "按住左键拖动可连续多选 · 按住 Ctrl 拖动可调整顺序",
+        "msg_drop_skipped_items": "已跳过 {count} 个拖入的项目",
     },
     "ja": {
         "output_export_menu": "書き出し",
@@ -58,6 +60,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "このフォルダに画像なし · サブフォルダ {subfolders} 個",
         "import_folder_summary_empty": "対応する画像が見つかりません",
         "source_list_interaction_hint": "ドラッグして複数フレームを選択 · Ctrl+ドラッグで順序を変更",
+        "msg_drop_skipped_items": "ドロップした項目を {count} 件スキップしました",
     },
     "ko": {
         "output_export_menu": "내보내기",
@@ -77,6 +80,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "이 폴더에 이미지 없음 · 하위 폴더 {subfolders}개",
         "import_folder_summary_empty": "지원되는 이미지를 찾을 수 없습니다",
         "source_list_interaction_hint": "드래그하여 여러 프레임 선택 · Ctrl+드래그로 순서 변경",
+        "msg_drop_skipped_items": "끌어 놓은 항목 {count}개를 건너뛰었습니다",
     },
     "de": {
         "output_export_menu": "Exportieren",
@@ -96,6 +100,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Keine Bilder in diesem Ordner · {subfolders} Unterordner",
         "import_folder_summary_empty": "Keine unterstützten Bilder in diesem Ordner gefunden",
         "source_list_interaction_hint": "Ziehen für Mehrfachauswahl · Strg+Ziehen zum Umsortieren",
+        "msg_drop_skipped_items": "Übersprungene abgelegte Elemente: {count}",
     },
     "fr": {
         "output_export_menu": "Exporter",
@@ -115,6 +120,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Aucune image dans ce dossier · {subfolders} sous-dossiers",
         "import_folder_summary_empty": "Aucune image prise en charge trouvée dans ce dossier",
         "source_list_interaction_hint": "Glisser pour sélectionner plusieurs images · Ctrl+Glisser pour réordonner",
+        "msg_drop_skipped_items": "Éléments déposés ignorés : {count}",
     },
     "es": {
         "output_export_menu": "Exportar",
@@ -134,6 +140,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Sin imágenes en esta carpeta · {subfolders} subcarpetas",
         "import_folder_summary_empty": "No se encontraron imágenes compatibles en esta carpeta",
         "source_list_interaction_hint": "Arrastra para seleccionar varios fotogramas · Ctrl+Arrastrar para reordenar",
+        "msg_drop_skipped_items": "Elementos arrastrados omitidos: {count}",
     },
     "it": {
         "output_export_menu": "Esporta",
@@ -153,6 +160,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Nessuna immagine in questa cartella · {subfolders} sottocartelle",
         "import_folder_summary_empty": "Nessuna immagine supportata trovata in questa cartella",
         "source_list_interaction_hint": "Trascina per selezionare più fotogrammi · Ctrl+Trascina per riordinare",
+        "msg_drop_skipped_items": "Elementi trascinati ignorati: {count}",
     },
     "nl": {
         "output_export_menu": "Exporteren",
@@ -172,6 +180,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Geen afbeeldingen in deze map · {subfolders} submappen",
         "import_folder_summary_empty": "Geen ondersteunde afbeeldingen gevonden in deze map",
         "source_list_interaction_hint": "Sleep om meerdere frames te selecteren · Ctrl+Sleep om te herschikken",
+        "msg_drop_skipped_items": "Overgeslagen neergezette items: {count}",
     },
     "pl": {
         "output_export_menu": "Eksportuj",
@@ -191,6 +200,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Brak obrazów w tym folderze · {subfolders} podfolderów",
         "import_folder_summary_empty": "Nie znaleziono obsługiwanych obrazów w tym folderze",
         "source_list_interaction_hint": "Przeciągnij, aby zaznaczyć wiele klatek · Ctrl+Przeciągnij, aby zmienić kolejność",
+        "msg_drop_skipped_items": "Pominięte przeciągnięte elementy: {count}",
     },
     "pt": {
         "output_export_menu": "Exportar",
@@ -210,6 +220,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Nenhuma imagem nesta pasta · {subfolders} subpastas",
         "import_folder_summary_empty": "Nenhuma imagem compatível encontrada nesta pasta",
         "source_list_interaction_hint": "Arraste para selecionar vários quadros · Ctrl+Arrastar para reordenar",
+        "msg_drop_skipped_items": "Itens arrastados ignorados: {count}",
     },
     "ru": {
         "output_export_menu": "Экспорт",
@@ -229,6 +240,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Нет изображений в этой папке · подпапок: {subfolders}",
         "import_folder_summary_empty": "Поддерживаемые изображения не найдены",
         "source_list_interaction_hint": "Перетащите для выбора нескольких кадров · Ctrl+Перетаскивание для изменения порядка",
+        "msg_drop_skipped_items": "Пропущено перетащенных элементов: {count}",
     },
 }
 
