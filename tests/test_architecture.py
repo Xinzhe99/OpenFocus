@@ -1,7 +1,18 @@
-"""Architecture and guardrail enforcement tests (Phase 1B)."""
-from pathlib import Path
+"""Architecture and guardrail enforcement tests (Phase 1B & Phase 2)."""
+import ast
 import json
+from pathlib import Path
+import sys
 
+from core.algorithms import (
+    DepthSpec,
+    FusionAlgorithm,
+    ParameterSpec,
+    RegistrationAlgorithm,
+    fusion_algorithms,
+    registration_algorithms,
+)
+import locales
 from tools import check_arch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -199,3 +210,503 @@ def test_of_docs_001_validates_feature_map_paths_and_ignores_commands_and_fences
     fmap.write_text("# OpenFocus Feature Map\n- Valid: `core/ok.py`, `core/`, `render.start`\n", encoding="utf-8")
     _, clean_violations = check_arch.run_check(repo)
     assert not [v for v in clean_violations if v.rule_id == "OF-DOCS-001"]
+
+
+def test_of_arch_003_enforces_stdlib_only_modules(tmp_path):
+    _write(tmp_path, "utils/app_paths.py", "import os\nfrom pathlib import Path\n")
+    _write(
+        tmp_path,
+        "core/control/protocol.py",
+        "import json\n"
+        "def discovery():\n"
+        "    from utils.app_paths import user_data_dir\n"
+        "    return user_data_dir\n",
+    )
+    _write(tmp_path, "core/algorithms.py", "from dataclasses import dataclass\nimport math\n")
+
+    _, clean = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not [v for v in clean if v.rule_id == "OF-ARCH-003"]
+
+    _write(tmp_path, "core/algorithms.py", "import numpy as np\n")
+    _write(
+        tmp_path,
+        "core/control/protocol.py",
+        "from PyQt6.QtCore import QObject\n"
+        "from .server import ControlServer\n",
+    )
+    _write(tmp_path, "core/control/server.py", "class ControlServer:\n    pass\n")
+    _write(
+        tmp_path,
+        "utils/app_paths.py",
+        "def bad():\n"
+        "    import cv2\n"
+        "    return cv2\n",
+    )
+
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    arch003 = [(v.path, v.summary) for v in violations if v.rule_id == "OF-ARCH-003"]
+    assert any(p == "core/algorithms.py" and "numpy" in s for p, s in arch003)
+    assert any(p == "core/control/protocol.py" and "PyQt6" in s for p, s in arch003)
+    assert any(p == "core/control/protocol.py" and "core.control.server" in s for p, s in arch003)
+    assert any(p == "utils/app_paths.py" and "cv2" in s for p, s in arch003)
+
+
+def test_of_ctrl_001_validates_control_protocol_handlers_exec_and_spec(tmp_path):
+    _write(
+        tmp_path,
+        "core/control/protocol.py",
+        "COMMANDS = ('ping', 'render.start')\n",
+    )
+    _write(
+        tmp_path,
+        "core/control/server.py",
+        "class ControlServer:\n"
+        "    def _cmd_ping(self, args):\n"
+        "        return {'pong': True}\n"
+        "    def _cmd_render_start(self, args):\n"
+        "        return {'started': True}\n",
+    )
+    _write(
+        tmp_path,
+        "docs/AGENT_CONTROL_SPEC.md",
+        "# Spec\n- `ping`\n- `render.start`\n",
+    )
+
+    _, clean = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not [v for v in clean if v.rule_id == "OF-CTRL-001"]
+
+    # Introduce missing handler, blocking .exec(), and undocumented command.
+    _write(
+        tmp_path,
+        "core/control/server.py",
+        "class ControlServer:\n"
+        "    def _cmd_ping(self, args):\n"
+        "        dlg.exec()\n"
+        "        return {'pong': True}\n",
+    )
+    _write(
+        tmp_path,
+        "docs/AGENT_CONTROL_SPEC.md",
+        "# Spec\n- `ping`\n- `render.state`\n",
+    )
+
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    ctrl = [(v.path, v.summary) for v in violations if v.rule_id == "OF-CTRL-001"]
+    assert any(p == "core/control/server.py" and "_cmd_render_start" in s for p, s in ctrl)
+    assert any(p == "core/control/server.py" and "'.exec()'" in s for p, s in ctrl)
+    assert any(p == "docs/AGENT_CONTROL_SPEC.md" and "render.start" in s for p, s in ctrl)
+
+    # Spec check is skipped cleanly when docs/AGENT_CONTROL_SPEC.md is absent.
+    (tmp_path / "docs" / "AGENT_CONTROL_SPEC.md").unlink()
+    _, without_spec = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    ctrl_no_spec = [v for v in without_spec if v.rule_id == "OF-CTRL-001"]
+    assert not any(v.path == "docs/AGENT_CONTROL_SPEC.md" for v in ctrl_no_spec)
+    assert len(ctrl_no_spec) == 2
+
+
+def test_of_conc_002_bans_qthread_terminate_and_allows_process_handles(tmp_path):
+    _write(
+        tmp_path,
+        "core/good_proc.py",
+        "import subprocess\n"
+        "import multiprocessing\n"
+        "class Runner:\n"
+        "    def __init__(self):\n"
+        "        self._proc = subprocess.Popen(['true'])\n"
+        "        self._child = multiprocessing.Process()\n"
+        "    def stop(self, proc, process, ffmpeg, worker_proc):\n"
+        "        p = subprocess.Popen(['true'])\n"
+        "        p.terminate()\n"
+        "        self._proc.terminate()\n"
+        "        self._child.terminate()\n"
+        "        proc.terminate()\n"
+        "        process.terminate()\n"
+        "        ffmpeg.terminate()\n"
+        "        worker_proc.terminate()\n"
+        "class SubProc(QProcess):\n"
+        "    def abort(self):\n"
+        "        self.terminate()\n",
+    )
+    _, clean = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not [v for v in clean if v.rule_id == "OF-CONC-002"]
+
+    _write(
+        tmp_path,
+        "core/bad_thread.py",
+        "class RenderWorker(QThread):\n"
+        "    def force_stop(self):\n"
+        "        self.terminate()\n"
+        "def kill_workers(self, worker, thread):\n"
+        "    self.render_worker.terminate()\n"
+        "    worker.terminate()\n"
+        "    thread.terminate()\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    conc2 = [v.summary for v in violations if v.rule_id == "OF-CONC-002"]
+    assert len(conc2) == 4
+    assert any("self.terminate" in s for s in conc2)
+    assert any("self.render_worker.terminate" in s for s in conc2)
+    assert any("worker.terminate" in s for s in conc2)
+    assert any("thread.terminate" in s for s in conc2)
+
+
+def test_of_log_001_requires_logger_exception_inside_except_handler(tmp_path):
+    _write(
+        tmp_path,
+        "core/good_log.py",
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "def ok(future, pending, exc):\n"
+        "    future.exception()\n"
+        "    pending[0].exception()\n"
+        "    logger.error('failed', exc_info=exc)\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except ZeroDivisionError:\n"
+        "        logger.exception('caught')\n"
+        "        get_logger(__name__).exception('also caught')\n",
+    )
+    _, clean = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not [v for v in clean if v.rule_id == "OF-LOG-001"]
+
+    _write(
+        tmp_path,
+        "core/bad_log.py",
+        "custom_l = get_logger(__name__)\n"
+        "def outside():\n"
+        "    logger.exception('outside')\n"
+        "    get_logger(__name__).exception('factory outside')\n"
+        "    custom_l.exception('custom outside')\n"
+        "    try:\n"
+        "        pass\n"
+        "    except ValueError:\n"
+        "        def deferred():\n"
+        "            logger.exception('nested def outside except')\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    log_v = [v for v in violations if v.rule_id == "OF-LOG-001"]
+    assert len(log_v) == 4
+    assert all(v.path == "core/bad_log.py" for v in log_v)
+
+
+def test_of_ui_002_validates_register_help_target_topics(tmp_path):
+    _write(
+        tmp_path,
+        "locales/context_help_i18n.py",
+        "_EN_TOPICS = {\n"
+        "    'fusion': ('Fusion', 'Body', 'Tips'),\n"
+        "    'en_only': ('EN Only', 'Body', 'Tips'),\n"
+        "}\n"
+        "_ZH_TOPICS = {\n"
+        "    'fusion': ('融合', '说明', '提示'),\n"
+        "    'zh_only': ('仅中文', '说明', '提示'),\n"
+        "}\n",
+    )
+    _write(
+        tmp_path,
+        "locales/overlay_i18n.py",
+        "OVERLAY = {\n"
+        "    'en': {'ctx_help_custom_pack_title': 'T', 'ctx_help_custom_pack_body': 'B'},\n"
+        "    'zh': {'ctx_help_custom_pack_title': '标', 'ctx_help_custom_pack_body': '文'},\n"
+        "}\n",
+    )
+    _write(
+        tmp_path,
+        "ui/good_help.py",
+        "def wire(btn, topic_var):\n"
+        "    register_help_target(btn, 'fusion')\n"
+        "    register_help_target(btn, 'custom_pack')\n"
+        "    register_help_target(btn, 'widget_tip')\n"
+        "    register_help_target(btn, topic_var)\n",
+    )
+    _, clean = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    assert not [v for v in clean if v.rule_id == "OF-UI-002"]
+
+    _write(
+        tmp_path,
+        "dialogs/bad_help.py",
+        "def wire(btn):\n"
+        "    register_help_target(btn, 'missing_both')\n"
+        "    register_help_target(btn, 'en_only')\n"
+        "    register_help_target(btn, topic_id='zh_only')\n",
+    )
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    ui2 = [v.summary for v in violations if v.rule_id == "OF-UI-002"]
+    assert len(ui2) == 3
+    assert any("'missing_both'" in s and "_EN_TOPICS" in s and "_ZH_TOPICS" in s for s in ui2)
+    assert any("'en_only'" in s and "_ZH_TOPICS" in s and "_EN_TOPICS" not in s for s in ui2)
+    assert any("'zh_only'" in s and "_EN_TOPICS" in s and "_ZH_TOPICS" not in s for s in ui2)
+
+
+# ---------------------------------------------------------------------------
+# OF-I18N-001: Algorithm & parameter i18n completeness across all 12 locales
+# ---------------------------------------------------------------------------
+
+
+def _collect_algorithm_i18n_keys(fusion_specs, reg_specs) -> list[tuple[str, str]]:
+    keys: list[tuple[str, str]] = []
+
+    def add_params(prefix: str, params) -> None:
+        for param in params:
+            keys.append((f"{prefix}.{param.key}.label_key", param.label_key))
+            if param.hint_key:
+                keys.append((f"{prefix}.{param.key}.hint_key", param.hint_key))
+            for idx, choice_label in enumerate(param.choice_labels):
+                keys.append((f"{prefix}.{param.key}.choice_labels[{idx}]", choice_label))
+
+    for algo in fusion_specs:
+        keys.append((f"fusion:{algo.id}.label_key", algo.label_key))
+        if algo.hint_key:
+            keys.append((f"fusion:{algo.id}.hint_key", algo.hint_key))
+        add_params(f"fusion:{algo.id}", algo.parameters)
+        if algo.depth is not None:
+            add_params(f"fusion:{algo.id}.depth", algo.depth.parameters)
+
+    for reg in reg_specs:
+        keys.append((f"registration:{reg.id}.label_key", reg.label_key))
+        if reg.hint_key:
+            keys.append((f"registration:{reg.id}.hint_key", reg.hint_key))
+        add_params(f"registration:{reg.id}", reg.parameters)
+
+    return keys
+
+
+def _check_algorithm_i18n(fusion_specs, reg_specs, tables: dict[str, dict[str, str]]) -> list[str]:
+    errors: list[str] = []
+    keys = _collect_algorithm_i18n_keys(fusion_specs, reg_specs)
+    for lang, table in sorted(tables.items()):
+        for ctx, key in keys:
+            val = table.get(key)
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"[OF-I18N-001] locale '{lang}' missing/empty key '{key}' (from {ctx})")
+    return errors
+
+
+def test_of_i18n_001_algorithm_translation_keys_complete():
+    tables = locales.trans.translations
+    expected_langs = set(locales.trans.PACK_ORDER)
+    assert len(expected_langs) == 12
+    assert expected_langs.issubset(tables.keys()), f"Missing locale tables: {expected_langs - set(tables)}"
+
+    errors = _check_algorithm_i18n(fusion_algorithms(), registration_algorithms(), tables)
+    assert not errors, "\n".join(errors)
+
+
+def test_of_i18n_001_catches_missing_and_empty_translation_keys():
+    fusion = FusionAlgorithm(
+        id="demo_fusion",
+        label_key="k_fusion_label",
+        display_name="Demo",
+        file_tag="Demo",
+        runner="core.demo:run",
+        hint_key="k_fusion_hint",
+        parameters=(
+            ParameterSpec(
+                key="mode",
+                label_key="k_param_label",
+                default="a",
+                choices=("a", "b"),
+                hint_key="k_param_hint",
+                choice_labels=("k_choice_a", "k_choice_b"),
+            ),
+        ),
+    )
+    reg = RegistrationAlgorithm(
+        id="demo_reg",
+        label_key="k_reg_label",
+        file_tag="Reg",
+        hint_key="k_reg_hint",
+    )
+    valid_table = {
+        "k_fusion_label": "Demo",
+        "k_fusion_hint": "Hint",
+        "k_param_label": "Mode",
+        "k_param_hint": "Mode hint",
+        "k_choice_a": "A",
+        "k_choice_b": "B",
+        "k_reg_label": "Reg",
+        "k_reg_hint": "Reg hint",
+    }
+    assert _check_algorithm_i18n((fusion,), (reg,), {"en": valid_table, "zh": dict(valid_table)}) == []
+
+    broken_zh = dict(valid_table)
+    del broken_zh["k_fusion_label"]
+    broken_zh["k_param_hint"] = "   "
+    broken_zh["k_choice_b"] = ""
+    broken_zh["k_reg_hint"] = ""
+    errors = _check_algorithm_i18n((fusion,), (reg,), {"en": valid_table, "zh": broken_zh})
+    assert len(errors) == 4
+    assert any("k_fusion_label" in e for e in errors)
+    assert any("k_param_hint" in e for e in errors)
+    assert any("k_choice_b" in e for e in errors)
+    assert any("k_reg_hint" in e for e in errors)
+
+
+# ---------------------------------------------------------------------------
+# OF-ALGO-001: AST-only module:callable entrypoint validation (no torch import)
+# ---------------------------------------------------------------------------
+
+
+def _iter_assigned_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        out: list[str] = []
+        for elt in target.elts:
+            out.extend(_iter_assigned_names(elt))
+        return out
+    return []
+
+
+def _find_ast_symbol(body: list[ast.stmt], name: str) -> ast.AST | None:
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            return node
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if name in _iter_assigned_names(tgt):
+                    return node
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            return node
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (alias.asname or alias.name) == name:
+                    return node
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.asname or alias.name.split(".", 1)[0]) == name:
+                    return node
+    return None
+
+
+def _resolve_entrypoint_ast(root: Path, entrypoint: str) -> str | None:
+    if not isinstance(entrypoint, str) or entrypoint.count(":") != 1:
+        return f"invalid entrypoint syntax '{entrypoint}'"
+    module, attrs = entrypoint.split(":")
+    if not module or not attrs or any(not part.isidentifier() for part in (module + "." + attrs).split(".")):
+        return f"invalid entrypoint identifiers '{entrypoint}'"
+
+    mod_parts = module.split(".")
+    mod_file = root.joinpath(*mod_parts).with_suffix(".py")
+    if not mod_file.is_file():
+        mod_file = root.joinpath(*mod_parts, "__init__.py")
+    if not mod_file.is_file():
+        return f"module '{module}' does not resolve to a .py file"
+
+    try:
+        tree = ast.parse(mod_file.read_text(encoding="utf-8", errors="replace"), filename=str(mod_file))
+    except SyntaxError as exc:
+        return f"syntax error in '{mod_file.as_posix()}': {exc.msg}"
+
+    attr_parts = attrs.split(".")
+    scope: list[ast.stmt] = tree.body
+    for idx, symbol in enumerate(attr_parts):
+        found = _find_ast_symbol(scope, symbol)
+        if found is None:
+            return f"symbol '{attrs}' (missing '{symbol}') not defined in '{mod_file.relative_to(root).as_posix()}'"
+        if idx < len(attr_parts) - 1:
+            if isinstance(found, ast.ClassDef):
+                scope = found.body
+            else:
+                return f"intermediate symbol '{symbol}' in '{attrs}' is not a class in '{mod_file.relative_to(root).as_posix()}'"
+    return None
+
+
+def _check_algorithm_entrypoints(root: Path, fusion_specs, reg_specs) -> list[str]:
+    errors: list[str] = []
+    fusion_fields = (
+        "runner",
+        "environment",
+        "resource_estimator",
+        "roi",
+        "tile_decider",
+        "tile_runner",
+        "depth_planner",
+    )
+    for algo in fusion_specs:
+        for field in fusion_fields:
+            ep = getattr(algo, field)
+            if ep is not None:
+                err = _resolve_entrypoint_ast(root, ep)
+                if err:
+                    errors.append(f"[OF-ALGO-001] fusion:{algo.id}.{field} -> {err}")
+        if algo.depth is not None and algo.depth.runner:
+            err = _resolve_entrypoint_ast(root, algo.depth.runner)
+            if err:
+                errors.append(f"[OF-ALGO-001] fusion:{algo.id}.depth.runner -> {err}")
+
+    for reg in reg_specs:
+        if reg.runner is not None:
+            err = _resolve_entrypoint_ast(root, reg.runner)
+            if err:
+                errors.append(f"[OF-ALGO-001] registration:{reg.id}.runner -> {err}")
+    return errors
+
+
+def test_of_algo_001_registered_entrypoints_resolve_via_ast():
+    before_modules = set(sys.modules)
+    errors = _check_algorithm_entrypoints(REPO_ROOT, fusion_algorithms(), registration_algorithms())
+    after_modules = set(sys.modules)
+
+    assert not errors, "\n".join(errors)
+    # Pure AST resolution must not import heavy runtime backends such as torch.
+    newly_imported = after_modules - before_modules
+    assert "torch" not in newly_imported
+    assert not any(m.startswith("fusion_methods") for m in newly_imported)
+
+
+def test_of_algo_001_catches_missing_module_and_symbol(tmp_path):
+    _write(
+        tmp_path,
+        "pkg/mod.py",
+        "def run():\n"
+        "    pass\n"
+        "class Engine:\n"
+        "    def tile(self):\n"
+        "        pass\n"
+        "ESTIMATOR = lambda *a: None\n",
+    )
+    _write(
+        tmp_path,
+        "pkg/heavy_torch.py",
+        "import torch\n"
+        "raise RuntimeError('must never execute during AST check')\n"
+        "def fuse_ai():\n"
+        "    pass\n",
+    )
+
+    good_fusion = FusionAlgorithm(
+        id="good",
+        label_key="k",
+        display_name="Good",
+        file_tag="G",
+        runner="pkg.heavy_torch:fuse_ai",
+        depth=DepthSpec(runner="pkg.mod:run"),
+        resource_estimator="pkg.mod:ESTIMATOR",
+        tile_runner="pkg.mod:Engine.tile",
+    )
+    assert _check_algorithm_entrypoints(tmp_path, (good_fusion,), ()) == []
+
+    bad_fusion = FusionAlgorithm(
+        id="bad",
+        label_key="k",
+        display_name="Bad",
+        file_tag="B",
+        runner="pkg.missing:run",
+        depth=DepthSpec(runner="pkg.mod:no_such_depth"),
+        tile_runner="pkg.mod:Engine.no_such_method",
+        depth_planner="pkg.mod.not_colon",
+    )
+    bad_reg = RegistrationAlgorithm(
+        id="bad_reg",
+        label_key="k",
+        file_tag="BR",
+        runner="pkg.mod:missing_reg",
+    )
+    errors = _check_algorithm_entrypoints(tmp_path, (bad_fusion,), (bad_reg,))
+    assert len(errors) == 5
+    assert any("bad.runner" in e and "does not resolve to a .py file" in e for e in errors)
+    assert any("bad.depth.runner" in e and "no_such_depth" in e for e in errors)
+    assert any("bad.tile_runner" in e and "no_such_method" in e for e in errors)
+    assert any("bad.depth_planner" in e and "invalid entrypoint syntax" in e for e in errors)
+    assert any("bad_reg.runner" in e and "missing_reg" in e for e in errors)

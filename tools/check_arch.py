@@ -47,6 +47,36 @@ QFILEDIALOG_ALLOWLIST = frozenset({
 })
 ALGO_CONSUMER_DIRS = frozenset({"controllers", "dialogs", "ui", "widgets"})
 ALGO_CONSUMER_FILES = frozenset({"main.py", "core/cli.py"})
+STDLIB_ONLY_FILES = frozenset({
+    "core/algorithms.py",
+    "core/control/protocol.py",
+    "utils/app_paths.py",
+})
+STDLIB_ONLY_MODULES = frozenset({
+    "core.algorithms",
+    "core.control.protocol",
+    "utils.app_paths",
+})
+_PROCESS_TERMINATE_NAMES = frozenset({
+    "proc",
+    "process",
+    "_proc",
+    "_process",
+    "subproc",
+    "subprocess",
+    "ffmpeg",
+    "worker_proc",
+    "child_proc",
+    "child_process",
+    "popen",
+    "_popen",
+})
+_PROCESS_CTORS = frozenset({"Popen", "Process", "QProcess"})
+_LOGGER_NAMES = frozenset({"logger", "_logger", "log", "_log", "logging"})
+_LOGGER_FACTORY_NAMES = frozenset({"get_logger", "getLogger"})
+_CONTEXT_HELP_DIRS = frozenset({"ui", "dialogs", "widgets", "controllers"})
+_CONTEXT_HELP_ROOT_FILES = frozenset({"main.py"})
+_BUILTIN_HELP_TOPICS = frozenset({"widget_tip"})
 DEFAULT_FUSION_IDS = frozenset({
     "openfocus_a",
     "openfocus_b",
@@ -299,10 +329,433 @@ def _check_feature_map_paths(root: Path) -> list[Violation]:
     return violations
 
 
+def _non_stdlib_imports(imp_node: ast.Import | ast.ImportFrom, base: str) -> list[str]:
+    """Return disallowed non-stdlib module names imported by *imp_node*."""
+    if isinstance(imp_node, ast.Import):
+        top = base.split(".", 1)[0]
+        if top in sys.stdlib_module_names or base in STDLIB_ONLY_MODULES:
+            return []
+        return [base]
+
+    if imp_node.level == 0:
+        top = base.split(".", 1)[0]
+        if top in sys.stdlib_module_names or base in STDLIB_ONLY_MODULES:
+            return []
+    elif base in STDLIB_ONLY_MODULES:
+        return []
+
+    imported_mods = [f"{base}.{alias.name}" if base else alias.name for alias in imp_node.names]
+    bad = [m for m in imported_mods if m not in STDLIB_ONLY_MODULES]
+    if not imported_mods:
+        return [base or ("." * imp_node.level)]
+    return bad
+
+
+def _extract_command_sequence(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Call) and len(node.args) == 1:
+        return _extract_command_sequence(node.args[0])
+    return _extract_string_constants(node)
+
+
+def _check_control_protocol(
+    root: Path,
+    parsed_trees: dict[str, tuple[str, ast.Module]] | None = None,
+) -> list[Violation]:
+    proto_path = root / "core" / "control" / "protocol.py"
+    server_path = root / "core" / "control" / "server.py"
+    spec_path = root / "docs" / "AGENT_CONTROL_SPEC.md"
+
+    violations: list[Violation] = []
+    commands: list[str] = []
+    proto_tree: ast.Module | None = None
+    if parsed_trees is not None and "core/control/protocol.py" in parsed_trees:
+        proto_tree = parsed_trees["core/control/protocol.py"][1]
+    elif proto_path.is_file():
+        try:
+            proto_tree = ast.parse(proto_path.read_text(encoding="utf-8", errors="replace"), filename="core/control/protocol.py")
+        except SyntaxError:
+            proto_tree = None
+    if proto_tree is not None:
+        for stmt in proto_tree.body:
+            if isinstance(stmt, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id == "COMMANDS" for t in stmt.targets):
+                    commands = _extract_command_sequence(stmt.value)
+                    break
+            elif isinstance(stmt, ast.AnnAssign):
+                if isinstance(stmt.target, ast.Name) and stmt.target.id == "COMMANDS" and stmt.value is not None:
+                    commands = _extract_command_sequence(stmt.value)
+                    break
+
+    server_tree: ast.Module | None = None
+    if parsed_trees is not None and "core/control/server.py" in parsed_trees:
+        server_tree = parsed_trees["core/control/server.py"][1]
+    elif server_path.is_file():
+        try:
+            server_tree = ast.parse(server_path.read_text(encoding="utf-8", errors="replace"), filename="core/control/server.py")
+        except SyntaxError:
+            server_tree = None
+    if server_tree is not None:
+        handlers: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        for node in ast.walk(server_tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("_cmd_"):
+                handlers[node.name] = node
+                for sub in ast.walk(node):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Attribute)
+                        and sub.func.attr in ("exec", "exec_")
+                    ):
+                        violations.append(Violation(
+                            "OF-CTRL-001",
+                            "core/control/server.py",
+                            sub.lineno,
+                            f"control command handler '{node.name}' calls blocking '.{sub.func.attr}()'.",
+                            "Control commands execute on the GUI thread; calling modal '.exec()' blocks the control socket and deadlocks callers.",
+                            "Schedule modal dialogs asynchronously (e.g. QTimer.singleShot / non-blocking show()) and return immediately.",
+                        ))
+        for cmd in commands:
+            expected = "_cmd_" + cmd.replace(".", "_")
+            if expected not in handlers:
+                violations.append(Violation(
+                    "OF-CTRL-001",
+                    "core/control/server.py",
+                    1,
+                    f"missing handler '{expected}' for protocol command '{cmd}'.",
+                    "Every command listed in core/control/protocol.py COMMANDS must have a matching ControlServer handler.",
+                    f"Implement '{expected}' on ControlServer in core/control/server.py or remove '{cmd}' from COMMANDS.",
+                ))
+
+    if commands and spec_path.is_file():
+        spec_text = spec_path.read_text(encoding="utf-8", errors="replace")
+        for cmd in commands:
+            if not re.search(rf"(?<![A-Za-z0-9_.]){re.escape(cmd)}(?![A-Za-z0-9_.])", spec_text):
+                violations.append(Violation(
+                    "OF-CTRL-001",
+                    "docs/AGENT_CONTROL_SPEC.md",
+                    1,
+                    f"protocol command '{cmd}' is not documented in docs/AGENT_CONTROL_SPEC.md.",
+                    "docs/AGENT_CONTROL_SPEC.md defines the public agent control contract and must cover every COMMANDS entry.",
+                    f"Document '{cmd}' (arguments and result) in docs/AGENT_CONTROL_SPEC.md.",
+                ))
+
+    return violations
+
+
+def _call_target_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _binding_key(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        return f"{target.value.id}.{target.attr}"
+    return None
+
+
+def _collect_ctor_bindings(node: ast.AST, ctor_names: frozenset[str], *, descend_classes: bool = False) -> set[str]:
+    bound: set[str] = set()
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef) and not descend_classes:
+            continue
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and not descend_classes:
+            continue
+        if isinstance(child, ast.Assign) and isinstance(child.value, ast.Call):
+            if _call_target_name(child.value.func) in ctor_names:
+                for tgt in child.targets:
+                    key = _binding_key(tgt)
+                    if key:
+                        bound.add(key)
+        elif isinstance(child, ast.AnnAssign) and isinstance(child.value, ast.Call):
+            if _call_target_name(child.value.func) in ctor_names:
+                key = _binding_key(child.target)
+                if key:
+                    bound.add(key)
+        bound.update(_collect_ctor_bindings(child, ctor_names, descend_classes=descend_classes))
+    return bound
+
+
+def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
+    violations: list[Violation] = []
+
+    def walk(node: ast.AST, proc_vars: set[str], in_qprocess: bool) -> None:
+        if isinstance(node, ast.ClassDef):
+            base_names = {_call_target_name(b) for b in node.bases}
+            cls_in_qprocess = "QProcess" in base_names
+            cls_vars = set(proc_vars)
+            # Collect self.<attr> = Popen/Process/QProcess bindings across class methods.
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call):
+                    if _call_target_name(sub.value.func) in _PROCESS_CTORS:
+                        for tgt in sub.targets:
+                            key = _binding_key(tgt)
+                            if key and key.startswith("self."):
+                                cls_vars.add(key)
+                elif isinstance(sub, ast.AnnAssign) and isinstance(sub.value, ast.Call):
+                    if _call_target_name(sub.value.func) in _PROCESS_CTORS:
+                        key = _binding_key(sub.target)
+                        if key and key.startswith("self."):
+                            cls_vars.add(key)
+            for child in node.body:
+                walk(child, cls_vars, cls_in_qprocess)
+            return
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_vars = set(proc_vars) | _collect_ctor_bindings(node, _PROCESS_CTORS)
+            for child in node.body:
+                walk(child, fn_vars, in_qprocess)
+            return
+
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "terminate":
+            recv = node.func.value
+            key = _binding_key(recv) or ""
+            leaf = recv.id if isinstance(recv, ast.Name) else (recv.attr if isinstance(recv, ast.Attribute) else "")
+            allowed = (
+                (leaf == "self" and in_qprocess)
+                or (leaf in _PROCESS_TERMINATE_NAMES)
+                or (bool(key) and key in proc_vars)
+            )
+            if not allowed:
+                violations.append(Violation(
+                    "OF-CONC-002",
+                    rel,
+                    node.lineno,
+                    f"calls '{ast.unparse(node.func)}()' which may forcefully terminate a QThread or worker.",
+                    "QThread.terminate() abruptly kills a thread without releasing C++/Qt locks, causing deadlocks and crashes.",
+                    "Use cooperative cancellation (cancel flags / requestInterruption() + wait()) or explicitly name subprocess handles (e.g. proc/process/_proc).",
+                ))
+
+        for child_node in ast.iter_child_nodes(node):
+            walk(child_node, proc_vars, in_qprocess)
+
+    top_vars = _collect_ctor_bindings(tree, _PROCESS_CTORS)
+    walk(tree, top_vars, False)
+    return violations
+
+
+def _is_logger_receiver(node: ast.AST, logger_vars: set[str]) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in _LOGGER_NAMES or node.id in logger_vars
+    if isinstance(node, ast.Attribute):
+        key = _binding_key(node)
+        if key and key in logger_vars:
+            return True
+        return node.attr in _LOGGER_NAMES
+    if isinstance(node, ast.Call):
+        return _call_target_name(node.func) in _LOGGER_FACTORY_NAMES
+    return False
+
+
+def _check_logger_exception_scope(rel: str, tree: ast.AST) -> list[Violation]:
+    violations: list[Violation] = []
+
+    def walk(node: ast.AST, logger_vars: set[str], in_except: bool) -> None:
+        if isinstance(node, ast.ExceptHandler):
+            for child in node.body:
+                walk(child, logger_vars, True)
+            return
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_vars = set(logger_vars) | _collect_ctor_bindings(node, _LOGGER_FACTORY_NAMES)
+            for child in node.body:
+                walk(child, fn_vars, False)
+            return
+
+        if isinstance(node, ast.ClassDef):
+            cls_vars = set(logger_vars) | _collect_ctor_bindings(node, _LOGGER_FACTORY_NAMES)
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call):
+                    if _call_target_name(sub.value.func) in _LOGGER_FACTORY_NAMES:
+                        for tgt in sub.targets:
+                            key = _binding_key(tgt)
+                            if key and key.startswith("self."):
+                                cls_vars.add(key)
+            for child in node.body:
+                walk(child, cls_vars, False)
+            return
+
+        if isinstance(node, ast.Lambda):
+            walk(node.body, logger_vars, False)
+            return
+
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "exception"
+            and not in_except
+            and _is_logger_receiver(node.func.value, logger_vars)
+        ):
+            violations.append(Violation(
+                "OF-LOG-001",
+                rel,
+                node.lineno,
+                f"calls '{ast.unparse(node.func)}(...)' outside an except handler.",
+                "logger.exception() inspects sys.exc_info(); calling it outside an active except block logs 'NoneType: None' instead of a traceback.",
+                "Move logger.exception(...) directly inside an except handler, or call logger.error(..., exc_info=exc) with the exception object.",
+            ))
+
+        for child_node in ast.iter_child_nodes(node):
+            walk(child_node, logger_vars, in_except)
+
+    top_vars = _collect_ctor_bindings(tree, _LOGGER_FACTORY_NAMES)
+    walk(tree, top_vars, False)
+    return violations
+
+
+def _extract_dict_string_keys(node: ast.AST) -> set[str]:
+    if not isinstance(node, ast.Dict):
+        return set()
+    return {k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+
+
+def _collect_context_help_topics(
+    root: Path,
+    parsed_trees: dict[str, tuple[str, ast.Module]] | None = None,
+) -> tuple[set[str], set[str]] | None:
+    i18n_rel = "locales/context_help_i18n.py"
+    i18n_path = root / "locales" / "context_help_i18n.py"
+    tree: ast.Module | None = None
+    if parsed_trees is not None and i18n_rel in parsed_trees:
+        tree = parsed_trees[i18n_rel][1]
+    elif i18n_path.is_file():
+        try:
+            tree = ast.parse(i18n_path.read_text(encoding="utf-8", errors="replace"), filename=i18n_rel)
+        except SyntaxError:
+            return None
+    if tree is None:
+        return None
+
+    en_topics: set[str] = set()
+    zh_topics: set[str] = set()
+    for stmt in tree.body:
+        name: str | None = None
+        val: ast.AST | None = None
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            name, val = stmt.target.id, stmt.value
+        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name, val = stmt.targets[0].id, stmt.value
+        if name == "_EN_TOPICS" and val is not None:
+            en_topics.update(_extract_dict_string_keys(val))
+        elif name == "_ZH_TOPICS" and val is not None:
+            zh_topics.update(_extract_dict_string_keys(val))
+
+    locales_dir = root / "locales"
+    if locales_dir.is_dir():
+        for overlay in sorted(locales_dir.glob("*_i18n.py")):
+            if overlay.name == "context_help_i18n.py":
+                continue
+            ov_rel = f"locales/{overlay.name}"
+            if parsed_trees is not None and ov_rel in parsed_trees:
+                ov_src, ov_tree = parsed_trees[ov_rel]
+                if "ctx_help_" not in ov_src:
+                    continue
+            else:
+                ov_src = overlay.read_text(encoding="utf-8", errors="replace")
+                if "ctx_help_" not in ov_src:
+                    continue
+                try:
+                    ov_tree = ast.parse(ov_src, filename=overlay.name)
+                except SyntaxError:
+                    continue
+            for stmt in ov_tree.body:
+                val = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else None
+                if not isinstance(val, ast.Dict):
+                    continue
+                for lang_node, inner in zip(val.keys, val.values):
+                    if not (isinstance(lang_node, ast.Constant) and lang_node.value in ("en", "zh")):
+                        continue
+                    keys = _extract_dict_string_keys(inner)
+                    target_set = en_topics if lang_node.value == "en" else zh_topics
+                    for k in keys:
+                        if k.startswith("ctx_help_") and k.endswith("_title"):
+                            topic = k[len("ctx_help_"):-len("_title")]
+                            if topic and f"ctx_help_{topic}_body" in keys:
+                                target_set.add(topic)
+
+    return en_topics, zh_topics
+
+
+def _check_context_help_topics(
+    root: Path,
+    parsed_trees: dict[str, tuple[str, ast.Module]] | None = None,
+) -> list[Violation]:
+    loaded = _collect_context_help_topics(root, parsed_trees)
+    if loaded is None:
+        return []
+    en_topics, zh_topics = loaded
+
+    files_to_scan: list[tuple[str, str, ast.Module]] = []
+    if parsed_trees is not None:
+        for rel, (src, tree) in parsed_trees.items():
+            top_pkg = "" if "/" not in rel else rel.split("/", 1)[0]
+            if (rel in _CONTEXT_HELP_ROOT_FILES or top_pkg in _CONTEXT_HELP_DIRS) and "register_help_target" in src:
+                files_to_scan.append((rel, src, tree))
+    else:
+        raw_files: list[tuple[str, Path]] = []
+        for root_name in sorted(_CONTEXT_HELP_ROOT_FILES):
+            p = root / root_name
+            if p.is_file():
+                raw_files.append((root_name, p))
+        for pkg in sorted(_CONTEXT_HELP_DIRS):
+            pkg_dir = root / pkg
+            if pkg_dir.is_dir():
+                for py in sorted(pkg_dir.rglob("*.py")):
+                    raw_files.append((py.relative_to(root).as_posix(), py))
+        for rel, path in raw_files:
+            src = path.read_text(encoding="utf-8", errors="replace")
+            if "register_help_target" not in src:
+                continue
+            try:
+                files_to_scan.append((rel, src, ast.parse(src, filename=rel)))
+            except SyntaxError:
+                continue
+
+    violations: list[Violation] = []
+    for rel, _src, tree in files_to_scan:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if _call_target_name(node.func) != "register_help_target":
+                continue
+            topic_node: ast.AST | None = None
+            if len(node.args) >= 2:
+                topic_node = node.args[1]
+            else:
+                for kw in node.keywords:
+                    if kw.arg in ("topic_id", "topic"):
+                        topic_node = kw.value
+                        break
+            if not (isinstance(topic_node, ast.Constant) and isinstance(topic_node.value, str)):
+                continue
+            topic = topic_node.value
+            if not topic or topic in _BUILTIN_HELP_TOPICS or topic.startswith("param:"):
+                continue
+            missing_tables: list[str] = []
+            if topic not in en_topics:
+                missing_tables.append("_EN_TOPICS")
+            if topic not in zh_topics:
+                missing_tables.append("_ZH_TOPICS")
+            if missing_tables:
+                violations.append(Violation(
+                    "OF-UI-002",
+                    rel,
+                    node.lineno,
+                    f"register_help_target topic '{topic}' is missing from {', '.join(missing_tables)} in locales/context_help_i18n.py.",
+                    "Every registered context-help topic must exist in both English and Chinese help tables so '?' and Hold-H help never display missing keys.",
+                    f"Add '{topic}' to both _EN_TOPICS and _ZH_TOPICS in locales/context_help_i18n.py (or provide en/zh ctx_help_{topic}_title and _body entries).",
+                ))
+    return violations
+
+
 def _scan_repo(root: Path):
     prod_files = _collect_prod_files(root)
     fusion_ids = _load_fusion_ids(root)
     module_graph: dict[str, set[str]] = {}
+    parsed_trees: dict[str, tuple[str, ast.Module]] = {}
     violations: list[Violation] = []
 
     counts: dict[str, dict[str, int]] = {
@@ -349,6 +802,16 @@ def _scan_repo(root: Path):
             if not is_lazy:
                 mod_deps.update(targets)
 
+            if rel in STDLIB_ONLY_FILES:
+                bad_imports = _non_stdlib_imports(imp_node, base)
+                if bad_imports:
+                    violations.append(Violation(
+                        "OF-ARCH-003", rel, lineno,
+                        f"stdlib-only module imports non-stdlib dependency '{', '.join(bad_imports)}'.",
+                        "core/algorithms.py, core/control/protocol.py, and utils/app_paths.py must remain stdlib-only so CLI and headless consumers import them without Qt/NumPy/OpenCV/torch.",
+                        "Restrict imports to Python standard library modules or allowed stdlib-only internal modules.",
+                    ))
+
             check_tops = {t.split(".", 1)[0] for t in ([base] if base else targets) if t}
             if top_pkg == "fusion_methods" and any(t in QT_MODULES or t in DESKTOP_DIRS for t in check_tops):
                 violations.append(Violation(
@@ -384,7 +847,12 @@ def _scan_repo(root: Path):
                         "Import and use utils.file_dialogs.FileDialog instead of QFileDialog.",
                     ))
 
+        parsed_trees[rel] = (src, tree)
         module_graph[mod_name] = mod_deps
+        if "terminate" in src:
+            violations.extend(_check_qthread_terminate(rel, tree))
+        if "exception" in src:
+            violations.extend(_check_logger_exception_scope(rel, tree))
 
         if top_pkg in DESKTOP_DIRS and rel != "ui/styles.py":
             for lineno, line_text in enumerate(src.splitlines(), 1):
@@ -487,6 +955,8 @@ def _scan_repo(root: Path):
         ))
 
     violations.extend(_check_feature_map_paths(root))
+    violations.extend(_check_control_protocol(root, parsed_trees))
+    violations.extend(_check_context_help_topics(root, parsed_trees))
 
     baseline_data = {
         bucket: dict(sorted(counter.items()))
