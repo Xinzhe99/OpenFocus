@@ -688,24 +688,66 @@ async function r2Download(request, env, key, name) {
   return new Response(object.body, { status, headers });
 }
 
-function recordWebsiteTraffic(db, ctx, downloadKind) {
+function beijingDay(epochSeconds) {
+  return Math.floor((epochSeconds + 8 * 60 * 60) / (24 * 60 * 60));
+}
+
+function recordWebsiteTraffic(db, ctx, { pageView = false, startedKind, click = false, now = Math.floor(Date.now() / 1000) }) {
   if (!ctx?.waitUntil) return;
-  const now = Math.floor(Date.now() / 1000);
-  const platform = downloadKind?.slice(0, downloadKind.indexOf("-"));
+  const platform = startedKind?.slice(0, startedKind.indexOf("-"));
+  const legacy = pageView || Boolean(startedKind);
+  const measured = pageView || click;
+  const write = Promise.resolve().then(() => db.prepare(`INSERT INTO website_traffic_daily
+    (day, page_views, download_starts, windows_downloads, macos_downloads, linux_downloads,
+      download_clicks, download_completions, download_tracking_views)
+    VALUES (date(?, 'unixepoch', '+8 hours'), ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(day) DO UPDATE SET page_views = page_views + excluded.page_views,
+    download_starts = download_starts + excluded.download_starts,
+    windows_downloads = COALESCE(windows_downloads + excluded.windows_downloads, windows_downloads, excluded.windows_downloads),
+    macos_downloads = COALESCE(macos_downloads + excluded.macos_downloads, macos_downloads, excluded.macos_downloads),
+    linux_downloads = COALESCE(linux_downloads + excluded.linux_downloads, linux_downloads, excluded.linux_downloads),
+    download_clicks = COALESCE(download_clicks + excluded.download_clicks, download_clicks, excluded.download_clicks),
+    download_completions = COALESCE(download_completions, excluded.download_completions),
+    download_tracking_views = COALESCE(download_tracking_views + excluded.download_tracking_views,
+      download_tracking_views, excluded.download_tracking_views)`)
+    .bind(now, Number(pageView), Number(Boolean(startedKind)),
+      legacy ? Number(platform === "windows") : null, legacy ? Number(platform === "macos") : null,
+      legacy ? Number(platform === "linux") : null,
+      measured ? Number(click) : null, measured ? 0 : null, measured ? Number(pageView) : null)
+    .run()).then((result) => result.success).catch(() => false);
   try {
-    ctx.waitUntil(Promise.resolve().then(() => db.prepare(`INSERT INTO website_traffic_daily
-      (day, page_views, download_starts, windows_downloads, macos_downloads, linux_downloads)
-      VALUES (date(?, 'unixepoch', '+8 hours'), ?, ?, ?, ?, ?)
-      ON CONFLICT(day) DO UPDATE SET page_views = page_views + excluded.page_views,
-      download_starts = download_starts + excluded.download_starts,
-      windows_downloads = COALESCE(windows_downloads, 0) + excluded.windows_downloads,
-      macos_downloads = COALESCE(macos_downloads, 0) + excluded.macos_downloads,
-      linux_downloads = COALESCE(linux_downloads, 0) + excluded.linux_downloads`)
-      .bind(now, Number(downloadKind === null), Number(downloadKind !== null),
-        Number(platform === "windows"), Number(platform === "macos"), Number(platform === "linux"))
-      .run()).catch(() => {}));
+    ctx.waitUntil(write);
+    return write;
   } catch {
     // Statistics must not delay or break the page or file response.
+  }
+}
+
+function trackDownloadCompletion(response, db, ctx, now, clickWrite) {
+  if (!response.body || typeof FixedLengthStream !== "function") return response;
+  const length = Number(response.headers.get("Content-Length"));
+  if (!Number.isSafeInteger(length) || length <= 0) return response;
+  if (response.status !== 200 && !(response.status === 206 &&
+      response.headers.get("Content-Range") === `bytes 0-${length - 1}/${length}`)) return response;
+
+  try {
+    const { readable, writable } = new FixedLengthStream(length);
+    const tracked = new Response(readable, response);
+    // Register the task before piping so a failed registration leaves the original body available.
+    let registered = false;
+    const transfer = Promise.resolve().then(async () => {
+      if (!registered) return;
+      await response.body.pipeTo(writable);
+      if (await clickWrite) {
+        await db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
+          WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
+      }
+    });
+    ctx.waitUntil(transfer.catch(() => {}));
+    registered = true;
+    return tracked;
+  } catch {
+    return response;
   }
 }
 
@@ -713,16 +755,15 @@ function isPrefetch(request) {
   return request.headers.get("Sec-Purpose")?.includes("prefetch") || request.headers.get("Purpose") === "prefetch";
 }
 
+function downloadStarted(response) {
+  return response.status === 200 || response.status === 302 ||
+    (response.status === 206 && /^bytes 0-\d+\/\d+$/.test(response.headers.get("Content-Range") || ""));
+}
+
 // Analytics is optional and must never interfere with serving a download.
 function recordDownload(request, response, env, ctx, version, kind, channel, source) {
-  const siteAnalytics = channel === "website" && env?.SITE_ANALYTICS;
-  if ((!siteAnalytics && !env?.ANALYTICS) || request.method !== "GET" || !ctx?.waitUntil) return;
-  if (response.status !== 200 && response.status !== 302 &&
-      !(response.status === 206 && /^bytes 0-\d+\/\d+$/.test(response.headers.get("Content-Range") || ""))) return;
-  if (siteAnalytics && new URL(request.url).hostname === "openfocus.top" && !isPrefetch(request)) {
-    recordWebsiteTraffic(siteAnalytics, ctx, kind);
-  }
-  if (!env.ANALYTICS || typeof version !== "string" || !/^v[0-9A-Za-z._+-]{1,80}$/.test(version)) return;
+  if (!env?.ANALYTICS || request.method !== "GET" || !ctx?.waitUntil || !downloadStarted(response)) return;
+  if (typeof version !== "string" || !/^v[0-9A-Za-z._+-]{1,80}$/.test(version)) return;
   try {
     const operation = Promise.resolve().then(() => env.ANALYTICS.prepare(
       "INSERT INTO download_counts (day, version, kind, channel, source, count) VALUES (date('now'), ?, ?, ?, ?, 1) " +
@@ -820,11 +861,36 @@ async function handleDownload(request, env, ctx) {
     return textResponse("Method Not Allowed", 405, { Allow: "GET, HEAD" }, method);
   }
 
-  const kind = new URL(request.url).pathname.slice(DOWNLOAD_PREFIX.length);
+  const url = new URL(request.url);
+  const kind = url.pathname.slice(DOWNLOAD_PREFIX.length);
   if (!DOWNLOAD_KINDS.has(kind)) {
     return textResponse("Unknown download kind", 404, {}, method);
   }
 
+  const db = env?.SITE_ANALYTICS;
+  if (!db || !ctx?.waitUntil || method !== "GET" || url.hostname !== "openfocus.top" || isPrefetch(request)) {
+    return serveLatestDownload(request, env, ctx, method, kind);
+  }
+
+  const range = request.headers.get("Range");
+  const click = range === null || /^\s*bytes\s*=\s*0+\s*-\s*\d*\s*$/i.test(range);
+  const now = click ? Math.floor(Date.now() / 1000) : undefined;
+  const response = await serveLatestDownload(request, env, ctx, method, kind);
+  let startedKind = downloadStarted(response) ? kind : undefined;
+  if (!click && !startedKind) return response;
+  if (click && startedKind) {
+    const startedAt = Math.floor(Date.now() / 1000);
+    if (beijingDay(startedAt) !== beijingDay(now)) {
+      recordWebsiteTraffic(db, ctx, { startedKind, now: startedAt });
+      startedKind = undefined;
+    }
+  }
+
+  const write = recordWebsiteTraffic(db, ctx, { startedKind, click, now });
+  return click && write ? trackDownloadCompletion(response, db, ctx, now, write) : response;
+}
+
+async function serveLatestDownload(request, env, ctx, method, kind) {
   let latest;
   try {
     latest = await stableRelease(ctx, env);
@@ -1151,7 +1217,7 @@ export default {
     if (env.SITE_ANALYTICS && homepage && url.hostname === "openfocus.top" && method === "GET" &&
         (response.status === 304 || (response.status === 200 && response.headers.get("Content-Type")?.startsWith("text/html"))) &&
         !isPrefetch(request)) {
-      recordWebsiteTraffic(env.SITE_ANALYTICS, ctx, null);
+      recordWebsiteTraffic(env.SITE_ANALYTICS, ctx, { pageView: true });
     }
     if (!languageHeaders) return response;
     const headers = new Headers(response.headers);
