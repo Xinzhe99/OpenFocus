@@ -749,10 +749,21 @@ function trackDownloadCompletion(response, db, ctx, now, clickWrite, signal) {
       },
       cancel: (reason) => reader.cancel(reason),
     }, { highWaterMark: 0 });
+    let completion;
+    signal.addEventListener("abort", () => {
+      if (!completion) return;
+      // The runtime can report disconnect after accepting the final write into the pipe.
+      ctx.waitUntil(completion.then((result) => {
+        if (result?.success && result.meta.changes === 1) {
+          return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions - 1
+            WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();
+        }
+      }).catch(() => {}));
+    }, { once: true });
     // Workerd can report a short fixed-length body to the consumer after the pipe resolves.
     body.pipeTo(writable, { signal }).then(() => {
       if (!complete || signal.aborted) return;
-      const completion = clickWrite.then((recorded) => {
+      completion = clickWrite.then((recorded) => {
         if (!recorded || signal.aborted) return;
         return db.prepare(`UPDATE website_traffic_daily SET download_completions = download_completions + 1
           WHERE day = date(?, 'unixepoch', '+8 hours')`).bind(now).run();

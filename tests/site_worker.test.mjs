@@ -1446,6 +1446,36 @@ test("download analytics write failures leave the complete file available", asyn
   }
 });
 
+test("a late client disconnect reverses only that request's recorded completion", async () => {
+  installCache();
+  installReleaseFetch();
+  const env = makeEnv({ [NAMES["windows-zip"]]: PAYLOAD });
+  const client = new AbortController();
+  let completed = 5;
+  let disconnected;
+  const rollback = new Promise((resolve) => { disconnected = resolve; });
+  env.SITE_ANALYTICS = {
+    prepare(sql) {
+      return { bind: () => ({
+        async run() {
+          if (sql.includes("download_completions + 1")) {
+            completed++;
+            client.abort();
+          } else if (sql.includes("download_completions - 1")) {
+            completed--;
+            disconnected();
+          }
+          return { success: true, meta: { changes: 1 } };
+        },
+      }) };
+    },
+  };
+  await run("https://openfocus.top/download/latest/windows-zip", { env, signal: client.signal,
+    consume: async (response) => assert.deepEqual(new Uint8Array(await response.arrayBuffer()), PAYLOAD) });
+  await rollback;
+  assert.equal(completed, 5);
+});
+
 test("usage accepts only bounded reports and stores no request metadata", async () => {
   const db = analyticsDb();
   const env = { ANALYTICS: db };
