@@ -255,9 +255,17 @@ def _default_render_stack(
             raise RegistrationCancelled()
         if not ok or not images:
             raise ValueError(message or f"Failed to load stack: {candidate.name}")
+        need_fusion = bool(config.fusion_method and config.fusion_method != "none")
+        if loader.failed_count:
+            if not need_fusion:
+                raise ValueError(message)
+            if config.exposure_match and config.exposure_reference_index is not None:
+                from locales import trans
+
+                raise ValueError(trans.t("watch_folder_exposure_reference_incomplete"))
         if ext == "dng" and getattr(loader, "linear_dng_metadata", None) is None:
             raise ValueError(message or f"Linear DNG export requires matching camera RAW frames ({candidate.name})")
-        if len(images) < 2 and config.fusion_method != "none":
+        if len(images) < 2 and need_fusion:
             raise ValueError(f"Fusion requires at least 2 frames ({candidate.name})")
 
         if config.defect_mask_path:
@@ -281,9 +289,6 @@ def _default_render_stack(
                          for frame in processed]
 
         steps = alignment_steps(config.alignment_method)
-        need_fusion = bool(config.fusion_method and config.fusion_method != "none")
-        if not need_fusion and loader.failed_count:
-            raise ValueError(message)
         if steps:
             reverse_registration = _ordered_openfocus_registration(
                 steps, config.fusion_method, config.sort_mode)
@@ -411,9 +416,15 @@ class _WatchRenderWorker(QThread):
         self.config = config
         self._render_fn = render_fn
         self._cancelled = False
+        self._completion: Optional[tuple[str, float, int]] = None
 
     def cancel(self) -> None:
         self._cancelled = True
+
+    def take_completion(self) -> Optional[tuple[str, float, int]]:
+        result = self._completion
+        self._completion = None
+        return result
 
     def run(self) -> None:
         from core.registration import RegistrationCancelled
@@ -421,11 +432,9 @@ class _WatchRenderWorker(QThread):
         started = time.monotonic()
         try:
             output = self._render_fn(self.candidate, self.config, lambda: self._cancelled)
-            if self._cancelled:
-                self.failed.emit(self.candidate, "CANCELLED")
-                return
             output_path, file_count = output if isinstance(output, tuple) else (str(output), 1)
-            self.completed.emit(self.candidate, output_path, time.monotonic() - started, file_count)
+            self._completion = (output_path, time.monotonic() - started, file_count)
+            self.completed.emit(self.candidate, *self._completion)
         except (RegistrationCancelled, InterruptedError):
             self.failed.emit(self.candidate, "CANCELLED")
         except Exception as exc:  # noqa: BLE001
@@ -517,7 +526,7 @@ class FolderMonitorEngine(QObject):
     @property
     def has_running_workers(self) -> bool:
         return (self._capture.busy or self._active_worker is not None
-                or any(worker.isRunning() for worker in self._retiring_workers))
+                or bool(self._retiring_workers))
 
     def _set_status(self, state: str) -> None:
         if state != self._status:
@@ -546,11 +555,10 @@ class FolderMonitorEngine(QObject):
         except Exception:
             logger.warning("Could not load watch-folder ledger %s", ledger_path, exc_info=True)
 
-    def _save_ledger(self) -> None:
-        cfg = self._config
-        if cfg is None or not cfg.ledger_path:
+    def _save_ledger(self, ledger_path: Optional[str]) -> None:
+        if not ledger_path:
             return
-        ledger_dir = os.path.dirname(os.path.abspath(cfg.ledger_path))
+        ledger_dir = os.path.dirname(os.path.abspath(ledger_path))
         try:
             os.makedirs(ledger_dir, exist_ok=True)
             data = {
@@ -562,7 +570,7 @@ class FolderMonitorEngine(QObject):
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     json.dump(data, fh, indent=2, sort_keys=True)
-                os.replace(tmp_path, cfg.ledger_path)
+                os.replace(tmp_path, ledger_path)
             except Exception:
                 try:
                     os.unlink(tmp_path)
@@ -631,7 +639,9 @@ class FolderMonitorEngine(QObject):
         self._processed_count = 0
         self._capture.reset(step_pattern)
         self._capture_root_paths = frozenset()
-        self._load_ledger(self._config.ledger_path)
+        # A retiring worker still owns the loaded ledger until its outcome is handled.
+        if not self._retiring_workers:
+            self._load_ledger(self._config.ledger_path)
 
         self._running = True
         self._paused = False
@@ -694,8 +704,8 @@ class FolderMonitorEngine(QObject):
         self.stop()
         self._capture.wait(timeout_ms)
         for worker in tuple(self._retiring_workers):
-            if worker.isRunning():
-                worker.wait(timeout_ms)
+            if not worker.isRunning() or worker.wait(timeout_ms):
+                self._record_worker_completion(worker)
 
 
     def _on_fs_event(self, _path: str) -> None:
@@ -712,7 +722,7 @@ class FolderMonitorEngine(QObject):
         Accepts an explicit monotonic timestamp *now* for deterministic testing.
         """
         cfg = self._config
-        if cfg is None or not self._running or self._paused:
+        if cfg is None or not self._running or self._paused or self._retiring_workers:
             return []
         if not os.path.isdir(cfg.watch_dir):
             self._capture.update([], self._clock(), 0.0)
@@ -866,12 +876,23 @@ class FolderMonitorEngine(QObject):
         self._active_worker = worker
         worker.start()
 
-    def _on_worker_completed(
-        self, candidate: StackCandidate, output_path: str, elapsed: float, file_count: int
-    ) -> None:
-        if self.sender() is not self._active_worker:
+    @pyqtSlot()
+    def _on_worker_completed(self) -> None:
+        worker = self.sender()
+        if isinstance(worker, _WatchRenderWorker):
+            self._record_worker_completion(worker)
+
+    def _record_worker_completion(self, worker: _WatchRenderWorker) -> None:
+        if worker is not self._active_worker and worker not in self._retiring_workers:
             return
-        self._record_worker_outcome(candidate)
+        completion = worker.take_completion()
+        if completion is None:
+            return
+        candidate, cfg = worker.candidate, worker.config
+        self._record_worker_outcome(candidate, cfg.ledger_path)
+        if cfg is not self._config:
+            return
+        output_path, elapsed, file_count = completion
         self._processed_count += 1
         from utils.feature_telemetry import (
             is_feature_telemetry_enabled,
@@ -879,7 +900,6 @@ class FolderMonitorEngine(QObject):
             record_feature_event,
         )
         if is_feature_telemetry_enabled():
-            cfg = self._config
             record_feature_event(
                 feature="watch_folder",
                 outcome="success",
@@ -894,7 +914,7 @@ class FolderMonitorEngine(QObject):
             "success",
             f"Completed '{candidate.name}' -> {output_path} ({file_count} file(s), {elapsed:.1f}s)",
         )
-        if self._config is not None and self._config.play_sound:
+        if self._running and cfg.play_sound:
             from utils.sound_notify import play_completion_sound
             play_completion_sound(True)
 
@@ -923,7 +943,7 @@ class FolderMonitorEngine(QObject):
                     os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths)
             return
         # Mark real failures as seen so a broken folder does not spin infinitely.
-        self._record_worker_outcome(candidate)
+        self._record_worker_outcome(candidate, self._config.ledger_path)
         from utils.feature_telemetry import (
             is_feature_telemetry_enabled,
             profile_stack_inputs,
@@ -946,25 +966,31 @@ class FolderMonitorEngine(QObject):
             f"Failed '{candidate.name}': {error_message}",
         )
 
-    def _record_worker_outcome(self, candidate: StackCandidate) -> None:
+    def _record_worker_outcome(self, candidate: StackCandidate, ledger_path: Optional[str]) -> None:
         self._in_flight_ids.discard(candidate.stack_id)
         self._processed_stacks[candidate.stack_id] = candidate.signature
         if candidate.is_root_batch:
             paths = {os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths}
             self._claimed_root_files.difference_update(paths)
             self._processed_root_files.update(paths)
-        self._save_ledger()
+        self._save_ledger(ledger_path)
 
     @pyqtSlot()
     def _on_worker_finished(self) -> None:
         worker = self.sender()
         if not isinstance(worker, _WatchRenderWorker):
             return
+        self._record_worker_completion(worker)
+        reload_ledger = worker in self._retiring_workers and self._config is not worker.config
         self._retiring_workers.discard(worker)
         if self._active_worker is worker:
             self._active_worker = None
         worker.deleteLater()
+        if reload_ledger:
+            self._load_ledger(self._config.ledger_path)
         if self._running and not self._paused:
+            if reload_ledger:
+                self.scan_once()
             self._drain_queue()
         elif not self._running:
             self._set_status("idle")

@@ -1563,6 +1563,17 @@ def test_render_settings_apply_and_discard_workspace_draft(qapp, tmp_path, monke
         assert read_workspace() == initial
         assert persisted == []
         assert dialog.btn_apply.isDefault()
+        window.render_manager._set_render_settings_enabled(False)
+        assert not dialog.btn_apply.isEnabled()
+        dialog.btn_apply.click()
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        dialog.accept()
+        assert dialog.isVisible() and read_workspace() == initial
+        assert window.sharpen_strength == 85 and persisted == []
+        window.render_manager._set_render_settings_enabled(True)
+        assert dialog.btn_apply.isEnabled()
+        assert dialog._strength_spin.value() == 175
+        assert {name: option.isChecked() for name, option in dialog._options.items()} == expected
         dialog.close()
 
         def apply_from_modal():

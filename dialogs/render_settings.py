@@ -54,6 +54,10 @@ class RenderSettingsDialog(QDialog):
         self._workspace_options = {
             getattr(window, f"chk_{name}"): option for name, option in self._options.items()
         }
+        components = getattr(window, "right_panel_components", None)
+        self._settings_button = getattr(window, "btn_render_settings", None)
+        if self._settings_button is None:
+            self._settings_button = getattr(components, "btn_render_settings", None)
         self._sharpen = self._options["sharpen_output"]
         self._exposure_match = self._options["exposure_match"]
         self._exposure_rgb = self._options["exposure_match_rgb"]
@@ -118,6 +122,9 @@ class RenderSettingsDialog(QDialog):
         root.addLayout(self._footer)
         for source in self._workspace_options:
             source.installEventFilter(self)
+        if self._settings_button is not None:
+            self._settings_button.installEventFilter(self)
+            self.btn_apply.setEnabled(self._settings_button.isEnabled())
         self._exposure_match.toggled.connect(self.sync_exposure_options)
         self._load_draft()
         self.retranslate()
@@ -180,6 +187,8 @@ class RenderSettingsDialog(QDialog):
         self.sync_exposure_options()
 
     def accept(self):
+        if not self.btn_apply.isEnabled():
+            return
         self._strength_spin.interpretText()
         for source, option in self._workspace_options.items():
             checked = option.isChecked()
@@ -239,6 +248,8 @@ class RenderSettingsDialog(QDialog):
 
 
     def eventFilter(self, watched, event):  # noqa: N802 (Qt casing)
+        if watched is self._settings_button and event.type() == QEvent.Type.EnabledChange:
+            self.btn_apply.setEnabled(watched.isEnabled())
         option = self._workspace_options.get(watched)
         if option is not None:
             if event.type() == QEvent.Type.ToolTipChange:
