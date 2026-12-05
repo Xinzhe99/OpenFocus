@@ -451,6 +451,66 @@ def test_opencv_fallback_and_unavailable_format_error(tmp_path, monkeypatch):
         export_stack_video(frames, str(tmp_path / "nope.webm"), VideoExportOptions(container="webm"))
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_opencv_rejects_unreadable_output_before_publishing(tmp_path, monkeypatch, existing):
+    class UnreadableWriter:
+        def __init__(self, path, *_args):
+            self.path = Path(path)
+
+        def isOpened(self):
+            return True
+
+        def write(self, _frame):
+            pass
+
+        def release(self):
+            self.path.write_bytes(b"truncated video")
+
+    monkeypatch.setattr(cv2, "VideoWriter", UnreadableWriter)
+    dest = tmp_path / "stack.mp4"
+    if existing:
+        dest.write_bytes(b"previous video")
+
+    with pytest.raises(OSError, match="unreadable video"):
+        export_stack_video(_solid_stack(2), str(dest), prefer_ffmpeg=False)
+
+    if existing:
+        assert dest.read_bytes() == b"previous video"
+    else:
+        assert not dest.exists()
+    assert not list(tmp_path.glob(".openfocus-video-*"))
+
+
+def test_opencv_rejects_decodable_output_with_dropped_frames(tmp_path, monkeypatch):
+    open_writer = cv2.VideoWriter
+
+    class DroppingWriter:
+        def __init__(self, *args):
+            self.writer = open_writer(*args)
+            self.first = True
+
+        def isOpened(self):
+            return self.writer.isOpened()
+
+        def write(self, frame):
+            if self.first:
+                self.writer.write(frame)
+                self.first = False
+
+        def release(self):
+            self.writer.release()
+
+    monkeypatch.setattr(cv2, "VideoWriter", DroppingWriter)
+    dest = tmp_path / "stack.avi"
+    dest.write_bytes(b"previous video")
+
+    with pytest.raises(OSError, match="exported 1 of 4 frames"):
+        export_stack_video(_solid_stack(4), str(dest), VideoExportOptions(container="avi"), prefer_ffmpeg=False)
+
+    assert dest.read_bytes() == b"previous video"
+    assert not list(tmp_path.glob(".openfocus-video-*"))
+
+
 def test_webm_falls_back_to_libvpx_when_vp9_missing(tmp_path, monkeypatch):
     if sve.find_ffmpeg_exe() is None:
         pytest.skip("FFmpeg executable not available")

@@ -38,6 +38,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   at reduced scale; previews fall back to Pillow.
 - The source canvas, frame slider and sharpness curve update when source
   frames are unchecked or checked again.
+- Report which RAW or DNG source file changed on disk when a stack can no
+  longer be processed.
+- Keep the destination video intact if the OpenCV fallback produces an
+  unreadable file or reports fewer frames than were exported.
+- Match RAW Develop preview scaling to the final decode on Bayer sensors
+  whose fourth channel has the lowest black level.
 
 ## [2.1.3] - 2026-12-03
 

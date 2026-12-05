@@ -1032,7 +1032,10 @@ def _try_extract_rawpy_linear_preview_entry(
         black_vals = getattr(raw, "black_level_per_channel", None)
         white_val = getattr(raw, "white_level", None)
         try:
-            black_min = float(np.min(np.asarray(black_vals, dtype=np.float64)[:3])) if black_vals is not None else 0.0
+            black_min = 0.0
+            if black_vals is not None:
+                black = np.asarray(black_vals, dtype=np.float64)
+                black_min = float((black[:1] if getattr(raw, "num_colors", None) == 1 else black).min())
             white_num = float(white_val) if white_val is not None else 65535.0
             white_range = white_num - black_min
             if not math.isfinite(white_range) or white_range <= 0.0:

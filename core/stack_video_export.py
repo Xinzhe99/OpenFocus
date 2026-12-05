@@ -853,6 +853,7 @@ class _OpenCvVideoWriter:
     ) -> None:
         self._writer: Optional[cv2.VideoWriter] = None
         self._overlay_frame: Optional[np.ndarray] = None
+        self._written_frames = 0
         self.codec = ""
         self._stage_path = output_path
         self._final_temp_path = output_path
@@ -910,11 +911,25 @@ class _OpenCvVideoWriter:
             self._overlay_frame[-len(bottom_rows):] = bottom_rows
             frame_bgr = self._overlay_frame
         self._writer.write(frame_bgr)
+        self._written_frames += 1
 
     def close(self) -> None:
-        if self._writer is not None:
-            self._writer.release()
-            self._writer = None
+        if self._writer is None:
+            return
+        self._writer.release()
+        self._writer = None
+        self._overlay_frame = None
+
+        capture = cv2.VideoCapture(self._stage_path)
+        try:
+            if not capture.isOpened() or not capture.read()[0]:
+                raise OSError("OpenCV produced an unreadable video file")
+            frame_count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+            if frame_count > 0 and frame_count != self._written_frames:
+                raise OSError(f"OpenCV exported {frame_count:g} of {self._written_frames} frames")
+        finally:
+            capture.release()
+
         if self._ascii_staged and os.path.exists(self._stage_path):
             shutil.move(self._stage_path, self._final_temp_path)
             self._ascii_staged = False
