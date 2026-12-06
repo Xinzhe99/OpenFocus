@@ -2028,7 +2028,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             try:
                 frames = materialize_for_repeated_access(
                     frames, cancelled, thread_count=prepare_workers, staging_bytes=scratch_bytes,
-                    resource_preference=resource_preference,
+                    resource_preference=resource_preference, required=True,
                     parallel_processed=prepare_workers > 1,
                     progress_callback=None if progress is None else
                     lambda done, total: advance(0.5 * done / total))

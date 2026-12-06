@@ -209,11 +209,7 @@ def test_retouch_background_reports_resource_path(qapp, tmp_path, monkeypatch, p
     elif mode == 'on_demand':
         frames = [source_frames.ProcessedFrame(frame, np.copy, frame.shape, frame.dtype,
                                                scratch_bytes=frame.nbytes) for frame in frames]
-
-        def no_source_scratch(*args, **kwargs):
-            raise frame_storage.ScratchSpaceError(str(tmp_path), 4096, 0)
-
-        monkeypatch.setattr(source_frames, 'materialize_for_repeated_access', no_source_scratch)
+        monkeypatch.setattr(frame_storage, '_space', lambda _directory: (0, 0, 0))
     elif mode == 'cpu_fallback':
         monkeypatch.setattr(bf, '_GPU_FOCUS_MIN_BYTES', 0)
         monkeypatch.setattr(gpu, 'device_available', lambda: True)
