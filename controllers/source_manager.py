@@ -1,13 +1,16 @@
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any
 
 import cv2
 import os
-from PyQt6.QtCore import QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
+from PyQt6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent
 from utils.file_dialogs import FileDialog
-from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QDialog
+from PyQt6.QtWidgets import (
+    QAbstractSpinBox, QApplication, QDialog, QLabel, QLineEdit, QListWidgetItem,
+    QMenu, QMessageBox, QPlainTextEdit, QTextEdit,
+)
 
 from utils import show_message_box, show_warning_box
 from utils.frame_pixels import block_signals, window_unavailable
@@ -1857,6 +1860,68 @@ class SourceManager(QObject):
         # No source frames left to compare against: exit wipe mode cleanly
         if getattr(window, "wipe_active", False) and hasattr(window, "btn_wipe"):
             window.btn_wipe.setChecked(False)
+
+    def bind_preview_stepping(self) -> None:
+        window = self.window
+        self._preview_wheel_widget = None
+        self._preview_wheel_remainder = 0
+        for widget in (window.stack_slider, window.file_list, window.file_list.viewport()):
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        kind = event.type()
+        if kind not in (QEvent.Type.KeyPress, QEvent.Type.Wheel):
+            return False
+        if kind == QEvent.Type.KeyPress:
+            if not watched.hasFocus() or event.modifiers() != Qt.KeyboardModifier.NoModifier:
+                return False
+            key = event.key()
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+                steps = -1
+            elif key in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+                steps = 1
+            else:
+                return False
+        else:
+            if isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+                return watched is self.window.stack_slider
+            if event.modifiers() != Qt.KeyboardModifier.NoModifier:
+                return False
+            delta = event.angleDelta().y()
+            if self._preview_wheel_widget is not watched or event.phase() in (
+                Qt.ScrollPhase.ScrollBegin, Qt.ScrollPhase.ScrollEnd,
+            ):
+                self._preview_wheel_widget = watched
+                self._preview_wheel_remainder = 0
+            if not delta:
+                return False
+            total = self._preview_wheel_remainder + delta
+            notches, remainder = divmod(abs(total), 120)
+            self._preview_wheel_remainder = remainder if total >= 0 else -remainder
+            steps = -notches if total >= 0 else notches
+
+        if steps:
+            self._step_preview(steps)
+        event.accept()
+        return True
+
+    def _step_preview(self, steps: int) -> None:
+        rows = self._preview_rows
+        if not rows:
+            return
+        direction = 1 if steps > 0 else -1
+        current = self.window.current_display_index
+        position = bisect_right(rows, current) if steps > 0 else bisect_left(rows, current) - 1
+        file_list = self.window.file_list
+        target = current
+        while steps and 0 <= position < len(rows):
+            row = rows[position]
+            if not file_list.isRowHidden(row):
+                target = row
+                steps -= direction
+            position += direction
+        if target != current:
+            self.show_preview_row(target)
 
     def update_slider_range(self) -> None:
         window = self.window

@@ -1036,6 +1036,7 @@ class OpenFocus(QMainWindow):
         self.btn_reg_clear_align_area = right_panel_components.btn_reg_clear_align_area
         self.source_images_label = right_panel_components.source_images_label
         self.file_list = right_panel_components.file_list
+        self.source_manager.bind_preview_stepping()
         self.output_label = right_panel_components.output_label
         self.output_list = right_panel_components.output_list
         
