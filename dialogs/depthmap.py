@@ -515,6 +515,7 @@ class DepthWorker(QThread):
 
 
 class MeshExportWorker(QThread):
+    telemetry_feature = "export_mesh_3d"
     ok = pyqtSignal(object)
     failed = pyqtSignal(str)
 
@@ -549,6 +550,7 @@ class MeshExportWorker(QThread):
 
 
 class Stereo3DExportWorker(QThread):
+    telemetry_feature = "export_stereo_3d"
     ok = pyqtSignal(object)
     failed = pyqtSignal(str)
 
@@ -633,6 +635,7 @@ class TurntableExportWorker(QThread):
 
 
 class Html3DExportWorker(QThread):
+    telemetry_feature = "export_html_3d"
     progress = pyqtSignal(int, int)
     ok = pyqtSignal(object)
     failed = pyqtSignal(str)
@@ -2116,6 +2119,11 @@ class DepthMapDialog(QDialog):
             if not hasattr(self.window_main, '_depth_calibrations'):
                 self.window_main._depth_calibrations = {}
             self.window_main._depth_calibrations[key] = values
+        else:
+            return
+        self._calibration_dirty = False
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="depth_measurement", outcome="success", source="gui")
 
     def _fill_textures(self):
         choice = self.texture_combo.currentData()
@@ -2286,6 +2294,8 @@ class DepthMapDialog(QDialog):
             remember_image_save(worker.result)
             self._measurement_message = measurement_text('saved').format(path=worker.result)
         elif not exporting and worker.result is not None:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="depth_measurement", outcome="success", source="gui")
             self._measurement_result = worker.result
             if isinstance(worker.result, DepthProfile):
                 self.measurement_plot.set_profile(worker.result)
@@ -3531,6 +3541,7 @@ class DepthMapDialog(QDialog):
             source_paths=self._export_source_paths(),
             parent=self,
         )
+        worker.telemetry_feature = "export_gif" if container == "gif" else "export_turntable"
         self._export_worker = worker
         self._export_outcome = None
         self._cancelling = False
@@ -3661,20 +3672,22 @@ class DepthMapDialog(QDialog):
             return
         outcome, self._export_outcome = self._export_outcome, None
         from utils.feature_telemetry import record_feature_event
+
+        feature = getattr(worker, "telemetry_feature", "export_image")
         if outcome is not None and outcome[0]:
             info = outcome[1]
             message = trans.t("depth_saved").format(path="\n".join(info["files"]))
             if isinstance(worker, Html3DExportWorker):
                 message += f" · {QLocale().toString(info['html_bytes'])} B"
             self.status_lbl.setText(message)
-            record_feature_event(feature="export", outcome="success", source="gui")
+            record_feature_event(feature=feature, outcome="success", source="gui")
         elif outcome is not None and outcome[1] == "cancelled":
             self.status_lbl.setText(trans.t("depth_cancelled"))
-            record_feature_event(feature="export", outcome="cancelled", source="gui")
+            record_feature_event(feature=feature, outcome="cancelled", source="gui")
         else:
             self.status_lbl.setText(outcome[1] if outcome else trans.t("depth_no_outcome"))
             record_feature_event(
-                feature="export", outcome="failed", source="gui",
+                feature=feature, outcome="failed", source="gui",
                 error_code=(outcome[1] if outcome else "other"),
             )
         self._cancelling = False

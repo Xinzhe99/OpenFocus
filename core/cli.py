@@ -819,12 +819,13 @@ def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg
     from utils.linear_dng import develop_linear, write_linear_dng
 
     if os.path.splitext(path)[1].lower() == ".dng":
-        if scale_cfg:
-            raise ValueError("Scale bars are not supported in native DNG output")
-        if watermark_cfg:
-            raise ValueError("Watermarks are not supported in native DNG output")
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        write_linear_dng(path, fused, metadata)
+        with _export_telemetry("export_image"):
+            if scale_cfg:
+                raise ValueError("Scale bars are not supported in native DNG output")
+            if watermark_cfg:
+                raise ValueError("Watermarks are not supported in native DNG output")
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            write_linear_dng(path, fused, metadata)
     else:
         if getattr(metadata, "profile_tags", None):
             print("warning: developed TIFF/PNG color is approximate; profile "
@@ -1802,6 +1803,25 @@ def _require_video_encoder(options):
     return replace(options, codec=codec)
 
 
+@contextmanager
+def _export_telemetry(feature):
+    from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
+
+    if not is_feature_telemetry_enabled():
+        yield
+        return
+    try:
+        yield
+    except KeyboardInterrupt:
+        record_feature_event(feature=feature, outcome="cancelled", source="cli")
+        raise
+    except Exception as exc:
+        record_feature_event(feature=feature, outcome="failed", source="cli", error_code=exc)
+        raise
+    else:
+        record_feature_event(feature=feature, outcome="success", source="cli")
+
+
 def _save_stack_video(args, frames, paths):
     from core.stack_video_export import VideoExportCancelled, export_stack_video
 
@@ -1845,7 +1865,7 @@ def _save_stack_video(args, frames, paths):
                     meta_cache[index] = meta
                 return meta, index + 1
 
-    with performance_profile.current().stage('video_export', resources=True):
+    with _export_telemetry("export_video"), performance_profile.current().stage('video_export', resources=True):
         try:
             result = export_stack_video(
                 frames, args.video_out, args._video_options,
@@ -1866,30 +1886,31 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
     from utils.image_utils import imwrite_auto
     from core.registration import RegistrationCancelled
 
-    if should_cancel is not None and should_cancel():
-        raise KeyboardInterrupt
-    if fused.ndim == 3 and fused.shape[2] == 4:
-        if os.path.splitext(path)[1].lower() != '.png':
-            raise ValueError("Transparent output requires a PNG file")
+    with _export_telemetry("export_image"):
+        if should_cancel is not None and should_cancel():
+            raise KeyboardInterrupt
+        if fused.ndim == 3 and fused.shape[2] == 4:
+            if os.path.splitext(path)[1].lower() != '.png':
+                raise ValueError("Transparent output requires a PNG file")
+            if scale_cfg:
+                raise ValueError("Scale bars are not supported on transparent output")
+        out_dir = os.path.dirname(os.path.abspath(path))
+        os.makedirs(out_dir, exist_ok=True)
         if scale_cfg:
-            raise ValueError("Scale bars are not supported on transparent output")
-    out_dir = os.path.dirname(os.path.abspath(path))
-    os.makedirs(out_dir, exist_ok=True)
-    if scale_cfg:
-        from utils import scalebar
-        fused = scalebar.burn(fused, scale_cfg, strict=True)
-    if watermark_cfg is not None:
-        from utils import watermark
+            from utils import scalebar
+            fused = scalebar.burn(fused, scale_cfg, strict=True)
+        if watermark_cfg is not None:
+            from utils import watermark
+            try:
+                fused = watermark.burn(fused, watermark_cfg, should_cancel=should_cancel)
+            except watermark.WatermarkCancelled as exc:
+                raise KeyboardInterrupt from exc
         try:
-            fused = watermark.burn(fused, watermark_cfg, should_cancel=should_cancel)
-        except watermark.WatermarkCancelled as exc:
+            if not imwrite_auto(path, fused, exif=exif, icc_profile=icc_profile,
+                                should_cancel=should_cancel):
+                raise RuntimeError(f"Failed to write output: {path}")
+        except RegistrationCancelled as exc:
             raise KeyboardInterrupt from exc
-    try:
-        if not imwrite_auto(path, fused, exif=exif, icc_profile=icc_profile,
-                            should_cancel=should_cancel):
-            raise RuntimeError(f"Failed to write output: {path}")
-    except RegistrationCancelled as exc:
-        raise KeyboardInterrupt from exc
 
 
 def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
@@ -2930,11 +2951,11 @@ def _run_cli_parsed(args) -> int:
             record_feature_event,
         )
 
-        single_started_at = time.monotonic()
+        single_started_at = time.monotonic() if is_feature_telemetry_enabled() else None
         raw_cfg = _cli_raw_develop_settings(args)
         if args.video_out:
             raw_cfg = raw_cfg or RawDevelopSettings()
-        is_video_input = any(is_video_file(p) for p in (args.input or ()))
+        is_video_input = single_started_at is not None and any(is_video_file(p) for p in (args.input or ()))
         with _video_directory(args, storage_directory()) as video_temp, override_raw_develop_settings(raw_cfg):
             _src, paths = _resolve_stack(args, video_temp)
             if is_feature_telemetry_enabled():
@@ -3076,7 +3097,8 @@ def _run_cli_parsed(args) -> int:
             summary["auto_background"] = {"preset": args.auto_background,
                                           "mode": args.background_mode,
                                           **_background_summary(background)}
-        cli_dur_ms = int(round((time.monotonic() - single_started_at) * 1000))
+        cli_dur_ms = (int(round((time.monotonic() - single_started_at) * 1000))
+                      if single_started_at is not None and is_feature_telemetry_enabled() else None)
         cli_feature = "align" if args.method == "none" else "fusion"
         record_feature_event(
             feature=cli_feature,

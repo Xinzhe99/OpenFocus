@@ -49,8 +49,8 @@ TELEMETRY_MAX_EVENTS_PER_BATCH = 50
 TELEMETRY_MAX_BODY_BYTES = 32768
 TELEMETRY_MAX_COUNT = 1000
 TELEMETRY_MAX_BUFFER_KEYS = 500
-TELEMETRY_FLUSH_THRESHOLD = 20
-TELEMETRY_FLUSH_INTERVAL_SECONDS = 15.0 * 60.0
+TELEMETRY_FLUSH_THRESHOLD = 8
+TELEMETRY_FLUSH_INTERVAL_SECONDS = 60.0
 TELEMETRY_HTTP_TIMEOUT_SECONDS = 5.0
 TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS = 2.0
 TELEMETRY_COOLDOWN_MIN_SECONDS = 60.0
@@ -72,14 +72,20 @@ _APP_VERSION_RE = re.compile(
 ALLOWED_PLATFORMS = frozenset({"windows", "macos", "linux"})
 
 ALLOWED_FEATURES = frozenset({
-    "fusion", "align", "compare_all", "retouch", "crop", "export",
-    "batch", "watch_folder", "stitch", "depth_map", "import",
-    "flat_field", "other",
+    "fusion", "align", "crop_only", "compare_all", "flat_field",
+    "live_preview", "wipe_compare", "retouch", "auto_background", "raw_develop",
+    "roi", "crop", "label", "scale_bar", "watermark", "exposure_match", "sharpness_curve",
+    "depth_map", "depth_measurement", "stitch",
+    "import", "demo_stack", "project_save", "project_open", "render_queue",
+    "render_substacks", "batch", "batch_converter", "watch_folder",
+    "export", "export_image", "export_layered_tiff", "export_video", "export_gif",
+    "export_turntable", "export_stereo_3d", "export_html_3d", "export_html_anim",
+    "export_mesh_3d", "other",
 })
 
 ALLOWED_OUTCOMES = frozenset({"success", "failed", "cancelled"})
 
-ALLOWED_SOURCES = frozenset({"gui", "cli", "batch", "watch"})
+ALLOWED_SOURCES = frozenset({"gui", "cli", "batch", "watch", "control"})
 
 ALLOWED_FUSION_METHODS = frozenset({
     "stackmffv4", "stackmffv3", "stackmffv2", "stackmff",
@@ -1230,6 +1236,13 @@ class FeatureTelemetry:
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
 
+    def has_pending(self) -> bool:
+        """Check for buffered work without resolving persisted settings."""
+        if _env_telemetry_disabled():
+            return False
+        with self._lock:
+            return bool(self._enabled and not self._closed and self._buffer)
+
     def pending_count(self) -> int:
         with self._lock:
             return len(self._buffer)
@@ -1431,7 +1444,7 @@ class FeatureTelemetry:
             return None
         timer_to_cancel: threading.Timer | None = None
         with self._lock:
-            if not self._enabled or not self._buffer:
+            if self._closed or not self._enabled or not self._buffer:
                 return None
             if self._cooldown_remaining_locked() > 0.0:
                 self._arm_timer_locked()
@@ -1445,16 +1458,26 @@ class FeatureTelemetry:
             self._active_cancel = cancel_event
 
             def run() -> None:
+                sent = False
                 try:
-                    self._send_batches(events, generation, cancel_event=cancel_event)
+                    sent = self._send_batches(events, generation, cancel_event=cancel_event)
                 finally:
+                    continue_flush = False
                     with self._lock:
                         if self._flush_thread is threading.current_thread():
                             self._flush_thread = None
                             if self._active_cancel is cancel_event:
                                 self._active_cancel = None
-                        if self._buffer and self._enabled and not self._closed:
-                            self._arm_timer_locked()
+                            if self._buffer and self._enabled and not self._closed:
+                                continue_flush = (
+                                    sent
+                                    and len(self._buffer) >= self._flush_threshold
+                                    and self._cooldown_remaining_locked() <= 0.0
+                                )
+                                if not continue_flush:
+                                    self._arm_timer_locked()
+                    if continue_flush:
+                        self.flush_async()
 
             thread = threading.Thread(
                 target=run, daemon=True, name="feature-telemetry-flush"

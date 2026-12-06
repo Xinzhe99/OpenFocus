@@ -673,7 +673,7 @@ class ExportManager:
             else {}
         )
         if success:
-            record_feature_event(feature="export", outcome="success", source="gui", **profile)
+            record_feature_event(feature="export_layered_tiff", outcome="success", source="gui", **profile)
             if self._layered_record is not None and self.layered_worker is not None:
                 self.window.output_manager._mark_record_exported(
                     self._layered_record, self.layered_worker.image, message,
@@ -685,12 +685,12 @@ class ExportManager:
                               elapsed_ms=_elapsed_ms(getattr(self, '_layered_started_at', None)))
         elif message:
             record_feature_event(
-                feature="export", outcome="failed", source="gui", error_code=message, **profile
+                feature="export_layered_tiff", outcome="failed", source="gui", error_code=message, **profile
             )
             show_error_box(self.window, trans.t('action_export_layered_tiff'),
                            f"{trans.t('msg_save_failed_text')}\n{message}")
         else:
-            record_feature_event(feature="export", outcome="cancelled", source="gui", **profile)
+            record_feature_event(feature="export_layered_tiff", outcome="cancelled", source="gui", **profile)
 
     def _layered_tiff_finished(self):
         dialog, self.layered_progress_dialog = self.layered_progress_dialog, None
@@ -1260,7 +1260,7 @@ class ExportManager:
                 )
                 if is_feature_telemetry_enabled():
                     record_feature_event(
-                        feature="export",
+                        feature="export_image",
                         outcome="success",
                         source="gui",
                         **profile_stack_inputs(frames=[result_to_save]),
@@ -1270,7 +1270,7 @@ class ExportManager:
             else:
                 from utils.feature_telemetry import record_feature_event
                 record_feature_event(
-                    feature="export", outcome="failed", source="gui", error_code="io_error"
+                    feature="export_image", outcome="failed", source="gui", error_code="io_error"
                 )
                 show_message_box(
                     window,
@@ -1281,7 +1281,7 @@ class ExportManager:
                 )
         except ImageWriteError as exc:
             from utils.feature_telemetry import record_feature_event
-            record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
+            record_feature_event(feature="export_image", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
             get_logger(__name__).exception("Image export metadata error: %s", file_path)
             show_message_box(
@@ -1293,7 +1293,7 @@ class ExportManager:
             )
         except cv2.error as exc:
             from utils.feature_telemetry import record_feature_event
-            record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
+            record_feature_event(feature="export_image", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
             get_logger(__name__).exception("Image export failed: %s", file_path)
             show_message_box(
@@ -1305,7 +1305,7 @@ class ExportManager:
             )
         except Exception as exc:
             from utils.feature_telemetry import record_feature_event
-            record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
+            record_feature_event(feature="export_image", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
             get_logger(__name__).exception("Image export failed: %s", file_path)
             show_message_box(
@@ -1696,7 +1696,7 @@ class ExportManager:
         if message == 'CANCELLED':
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="cancelled", source="gui", duration_ms=elapsed_ms
+                feature="export_gif", outcome="cancelled", source="gui", duration_ms=elapsed_ms
             )
             window.statusBar().showMessage(trans.t('compare_cancelled'), 8000)
             return
@@ -1704,7 +1704,7 @@ class ExportManager:
         if success:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="success", source="gui", duration_ms=elapsed_ms
+                feature="export_gif", outcome="success", source="gui", duration_ms=elapsed_ms
             )
             _show_saved_box_with_open_folder(
                 window,
@@ -1716,7 +1716,7 @@ class ExportManager:
         else:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export",
+                feature="export_gif",
                 outcome="failed",
                 source="gui",
                 duration_ms=elapsed_ms,
@@ -1945,7 +1945,7 @@ class ExportManager:
 
         if message == "CANCELLED":
             from utils.feature_telemetry import record_feature_event
-            record_feature_event(feature="export", outcome="cancelled", source="gui")
+            record_feature_event(feature="export_video", outcome="cancelled", source="gui")
             window.statusBar().showMessage(trans.t("compare_cancelled"), 8000)
             return
 
@@ -1953,7 +1953,7 @@ class ExportManager:
             from utils.feature_telemetry import record_feature_event
             frames = getattr(result, "frame_count", 0) if result is not None else 0
             record_feature_event(
-                feature="export", outcome="success", source="gui",
+                feature="export_video", outcome="success", source="gui",
                 layer_count=frames if frames else None,
             )
             fps_val = getattr(result, "fps", 0.0) if result is not None else 0.0
@@ -1974,7 +1974,7 @@ class ExportManager:
         else:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="failed", source="gui", error_code=message
+                feature="export_video", outcome="failed", source="gui", error_code=message
             )
             show_message_box(
                 window,
@@ -2062,7 +2062,7 @@ class ExportManager:
                 )
                 if is_feature_telemetry_enabled():
                     record_feature_event(
-                        feature="export", outcome="success", source="gui",
+                        feature="export_layered_tiff", outcome="success", source="gui",
                         **profile_stack_inputs(frames=images),
                     )
                 _show_saved_box_with_open_folder(
@@ -2080,7 +2080,7 @@ class ExportManager:
                 )
                 if is_feature_telemetry_enabled():
                     record_feature_event(
-                        feature="export", outcome="failed", source="gui", error_code="io_error",
+                        feature="export_layered_tiff", outcome="failed", source="gui", error_code="io_error",
                         **profile_stack_inputs(frames=images),
                     )
                 show_error_box(window, trans.t("msg_save_failed_title"),
@@ -2094,7 +2094,7 @@ class ExportManager:
             )
             if is_feature_telemetry_enabled():
                 record_feature_event(
-                    feature="export", outcome="failed", source="gui", error_code=exc,
+                    feature="export_layered_tiff", outcome="failed", source="gui", error_code=exc,
                     **profile_stack_inputs(frames=images),
                 )
             if not _window_unavailable(window):
@@ -2223,13 +2223,13 @@ class ExportManager:
             return
         if message == 'CANCELLED':
             from utils.feature_telemetry import record_feature_event
-            record_feature_event(feature="export", outcome="cancelled", source="gui")
+            record_feature_event(feature="export_html_anim", outcome="cancelled", source="gui")
             window.statusBar().showMessage(trans.t('compare_cancelled'), 8000)
             return
         if success:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="success", source="gui",
+                feature="export_html_anim", outcome="success", source="gui",
                 layer_count=count if count else None,
             )
             _show_saved_box_with_open_folder(
@@ -2242,7 +2242,7 @@ class ExportManager:
         else:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(
-                feature="export", outcome="failed", source="gui", error_code=message
+                feature="export_html_anim", outcome="failed", source="gui", error_code=message
             )
             show_error_box(
                 window,

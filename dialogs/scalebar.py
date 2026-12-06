@@ -1035,4 +1035,6 @@ class ScaleBarDialog(QDialog):
             parent.refresh_annotation_views()
         elif getattr(parent, "current_display_index", None) is not None:
             parent.update_source_view(parent.current_display_index)
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="scale_bar", outcome="success", source="gui")
         self.accept()

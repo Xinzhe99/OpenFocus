@@ -1176,6 +1176,8 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._window is not None:
             self._window.raw_develop_settings = saved
             self._refresh_parent_source_frames(self._window, saved)
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="raw_develop", outcome="success", source="gui")
         self.settingsApplied.emit(saved)
         self.accept()
 

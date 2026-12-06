@@ -764,6 +764,17 @@ class BatchConverterDialog(QDialog):
             self._remember_result(source, record)
         self._workspace_dirty = True
         counts = result['counts']
+        from utils.feature_telemetry import record_feature_event
+
+        if result['scheduler_error']:
+            outcome = 'failed'
+        elif result.get('user_cancelled', False):
+            outcome = 'cancelled'
+        elif counts['failed'] or counts['partial']:
+            outcome = 'failed'
+        else:
+            outcome = 'success'
+        record_feature_event(feature="batch_converter", outcome=outcome, source="gui")
         summary = ' · '.join(f"{trans.t('converter_status_' + status)}: {counts[status]}"
                              for status in ('success', 'skipped', 'failed', 'partial', 'cancelled', 'not_started'))
         if result['scheduler_error']:
