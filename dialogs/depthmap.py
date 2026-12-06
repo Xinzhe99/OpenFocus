@@ -5,6 +5,7 @@ measure (core.depth_map), previews it colorized, and exports visualizations,
 frame indices, or an image assembled from the selected source frames. Custom
 color schemes are interpolated from user color stops and persisted in QSettings.
 """
+import hashlib
 import json
 import os
 from functools import partial
@@ -47,8 +48,8 @@ from core.algorithms import (FUSION_DEFAULT, alignment_steps, depth_algorithms, 
     registration_algorithms, resolve_fusion_parameters, desktop_registration_parameters)
 from core.depth_measurement import DepthCalibration, DepthProfile, measure_step, sample_profile
 from core.experimental import alignment_is_experimental, experimental_enabled
-from dialogs.depth_measurement import (DepthMeasurementCanvas, DepthMeasurementWorker,
-    DepthProfilePlot, write_measurement_csv)
+from dialogs.depth_measurement import (DepthMeasurementCanvas, DepthMeasurementCoordinates,
+    DepthMeasurementWorker, DepthProfilePlot, write_measurement_csv)
 from locales import trans
 from locales.depth_measurement_i18n import measurement_text
 from ui.algorithm_combo import apply_method_availability, selected_item_enabled
@@ -1246,6 +1247,8 @@ class DepthMapDialog(QDialog):
         self._measurement_worker = None
         self._measurement_result = None
         self._measurement_message = ''
+        self._calibration_dirty = False
+        self._calibration_keys = {}
         self._visual_revision = 0
         self._export_after_surface = False
         self._visual_ready_revision = -1
@@ -1323,6 +1326,12 @@ class DepthMapDialog(QDialog):
         self.btn_measure_csv.clicked.connect(self._save_measurement_csv)
         self.preview_lbl.selection_changed.connect(self._measure_selection)
         map_lay.addWidget(measurement_bar)
+        self.measurement_coordinates = tuple(DepthMeasurementCoordinates(i) for i in range(2))
+        for row in self.measurement_coordinates:
+            row.applied.connect(self.preview_lbl.set_selection)
+            map_lay.addWidget(row)
+        self.preview_lbl.coordinates_changed.connect(
+            lambda index, points: self.measurement_coordinates[index].set_points(points))
         map_lay.addWidget(self.preview_lbl, 1)
         self.measurement_plot = DepthProfilePlot()
         map_lay.addWidget(self.measurement_plot)
@@ -1651,7 +1660,7 @@ class DepthMapDialog(QDialog):
             control.setToolTip(measurement_text('spacing_tip'))
             control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             phys_form.addRow(measurement_text(key), control)
-            control.valueChanged.connect(self._clear_measurement)
+            control.valueChanged.connect(self._on_calibration_changed)
         self.btn_save_physical = QPushButton(trans.t("depth_save_physical"))
         self.btn_save_physical.setAccessibleName(trans.t("depth_save_physical"))
         self.btn_save_physical.clicked.connect(self._save_physical)
@@ -1677,7 +1686,7 @@ class DepthMapDialog(QDialog):
         for signal in (self.physical_chk.toggled, self.z_start.valueChanged,
                        self.z_step.valueChanged, self.z_unit.currentIndexChanged,
                        self.z_direction.currentIndexChanged, self.z_mapping.toggled):
-            signal.connect(self._clear_measurement)
+            signal.connect(self._on_calibration_changed)
         self.overlay_chk = QCheckBox(trans.t("depth_overlay"))
         self.overlay_chk.setToolTip(trans.t("depth_overlay_hint"))
         self.opacity_spin = StepperSpinBox(minimum=0.05, maximum=1.0, decimals=2, step=0.05, value=0.55)
@@ -1837,6 +1846,7 @@ class DepthMapDialog(QDialog):
         self.align_combo.currentIndexChanged.connect(self._on_alignment_changed)
         self.fusion_parameter_panel.valuesChanged.connect(self._on_parameter_changed)
 
+        self._restore_calibration()
         self._load_prefs()
         self._update_overlay_availability()
         self._update_source_summary()
@@ -1953,19 +1963,114 @@ class DepthMapDialog(QDialog):
 
 
     def _on_source_changed(self):
+        confirmed = self.z_mapping.isChecked()
+        self._save_calibration()
         self._source_mode = self.source_combo.currentData()
+        self._restore_calibration()
         self._sync_registration_controls()
         self._sync_method_controls()
         self._invalidate_computation()
         self._fill_textures()
         self._update_source_summary()
         self._update_overlay_availability()
-        # Identical names and indices can belong to different stacks, so the
-        # capture-order confirmation must be renewed for each source.
-        if self.z_mapping.isChecked():
-            self.z_mapping.setChecked(False)
+        if confirmed and not self.z_mapping.isChecked():
             self.status_lbl.setText(trans.t("depth_z_mapping_source_changed"))
         self._load_rendered_depth()
+
+    def _calibration_source_key(self):
+        context = self._source_context()
+        if self._source_mode == 'current':
+            win = self.window_main
+            all_paths = getattr(win, 'image_source_paths', ()) or ()
+            indices = self._current_indices
+            paths = [all_paths[i] for i in indices] if len(all_paths) == self._total_frames else ()
+            names = self._current_names
+            originals = getattr(win, 'base_images', ()) or ()
+            images = [originals[i] for i in indices] if len(originals) == self._total_frames else self._current_images
+            scale = getattr(win, 'current_scale_factor', 1.0)
+            session_key = ('current', self._current_source_revision, tuple(map(id, self._current_images)))
+        elif context is not None:
+            indices, paths = context.source_indices, context.source_paths
+            names = [frame.name for frame in context.frames]
+            images = [frame.image for frame in context.frames]
+            scale = context.source_scale_factor
+            session_key = ('output', context.context_id)
+        else:
+            return None
+        if len(paths) < 2 or len(paths) != len(indices) or len(paths) != len(names) or not all(paths):
+            return session_key
+        stamps = {}
+        references = []
+        try:
+            for index, path, name, image in zip(indices, paths, names, images):
+                path = os.path.normcase(os.path.abspath(path))
+                if path not in stamps:
+                    stat = os.stat(path)
+                    stamps[path] = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+                    if context is not None and stat.st_mtime_ns > context.created_at * 1e9:
+                        return session_key
+                loaded = getattr(image, 'fingerprint', ())
+                if loaded and loaded != stamps[path][:2]:
+                    return session_key
+                references.append((index, path, name))
+        except OSError:
+            return session_key
+        # Multi-page and video frames can share a source path. Keep the ordered
+        # frame references and original indices used by the Z mapping.
+        reference = json.dumps((float(scale), sorted(references), stamps), sort_keys=True)
+        return 'depthmap/calibration/' + hashlib.sha256(reference.encode()).hexdigest()
+
+    def _calibration_controls(self):
+        return (
+            ('physical', self.physical_chk), ('z_start', self.z_start), ('z_step', self.z_step),
+            ('z_unit', self.z_unit), ('z_direction', self.z_direction), ('z_mapping', self.z_mapping),
+            ('x_spacing', self.measurement_x_spacing), ('y_spacing', self.measurement_y_spacing),
+        )
+
+    def _restore_calibration(self):
+        if self._source_mode not in self._calibration_keys:
+            self._calibration_keys[self._source_mode] = self._calibration_source_key()
+        key = self._calibration_keys[self._source_mode]
+        if isinstance(key, str):
+            values = get_settings().value(key, {})
+        else:
+            values = getattr(self.window_main, '_depth_calibrations', {}).get(key, {})
+        if not isinstance(values, dict):
+            values = {}
+        for name, control in self._calibration_controls():
+            value = values.get(name)
+            with QSignalBlocker(control):
+                if isinstance(control, QCheckBox):
+                    control.setChecked(value is True)
+                elif isinstance(control, QComboBox):
+                    control.setCurrentIndex(max(0, control.findData(value)) if value is not None else 0)
+                else:
+                    control.setValue(value if isinstance(value, (float, int)) and np.isfinite(value) else 0)
+        self._calibration_dirty = False
+        self._sync_progressive_controls()
+
+    def _on_calibration_changed(self):
+        self._calibration_dirty = True
+        self._clear_measurement()
+
+    def _save_calibration(self):
+        key = self._calibration_keys.get(self._source_mode)
+        if key is None or not self._calibration_dirty:
+            return
+        values = {}
+        for name, control in self._calibration_controls():
+            if isinstance(control, QCheckBox):
+                values[name] = control.isChecked()
+            elif isinstance(control, QComboBox):
+                values[name] = control.currentData()
+            else:
+                values[name] = control.value()
+        if isinstance(key, str):
+            get_settings().setValue(key, values)
+        elif self.window_main is not None:
+            if not hasattr(self.window_main, '_depth_calibrations'):
+                self.window_main._depth_calibrations = {}
+            self.window_main._depth_calibrations[key] = values
 
     def _fill_textures(self):
         choice = self.texture_combo.currentData()
@@ -2044,6 +2149,9 @@ class DepthMapDialog(QDialog):
         ready = self._has_current_map() and not self.preview_lbl.image_rect().isEmpty()
         calibration, unmet = self._measurement_calibration() if ready else (None, '')
         idle = self._measurement_worker is None
+        self.measurement_coordinates[0].setEnabled(ready and idle and calibration is not None)
+        self.measurement_coordinates[1].setEnabled(
+            ready and idle and calibration is not None and self.preview_lbl.has_reference_region())
         for button in (self.btn_measure_profile, self.btn_measure_step):
             button.setEnabled(calibration is not None and idle)
         self.btn_measure_csv.setEnabled(ready and idle and self._measurement_result is not None)
@@ -2064,8 +2172,13 @@ class DepthMapDialog(QDialog):
         self._measurement_result = None
         self._measurement_message = ''
         self.preview_lbl.clear_selection()
+        layout_changed = any(not row.isHidden() for row in self.measurement_coordinates)
+        for row in self.measurement_coordinates:
+            row.hide()
         if not self.measurement_plot.isHidden():
             self.measurement_plot.set_profile(None)
+            layout_changed = True
+        if layout_changed:
             self._refresh_preview()
         self._update_measurement_controls()
 
@@ -2074,8 +2187,11 @@ class DepthMapDialog(QDialog):
             return
         self._clear_measurement()
         self.preview_lbl.begin_selection(mode)
+        for index, row in enumerate(self.measurement_coordinates):
+            row.begin(mode, self._index01.shape)
+            row.setVisible(index == 0 or mode == 'step')
         self._measurement_message = measurement_text('select_line' if mode == 'profile' else 'select_a')
-        self._update_measurement_controls()
+        self._refresh_preview()
 
     def _measure_selection(self, mode, selection):
         calibration, _ = self._measurement_calibration()
@@ -2086,6 +2202,10 @@ class DepthMapDialog(QDialog):
             self._measurement_message = measurement_text('select_b')
             self._update_measurement_controls()
             return
+        self._measurement_result = None
+        if not self.measurement_plot.isHidden():
+            self.measurement_plot.set_profile(None)
+            self._refresh_preview()
         context = self._map_context
         offset = self._domain_metadata()['offset']
         if context is not None and context.roi_rect and context.roi_mode != 'paste':
@@ -3626,6 +3746,7 @@ class DepthMapDialog(QDialog):
         self._clear_measurement()
         self._detach_export()
         self._detach_worker()
+        self._save_calibration()
         self._save_prefs()
         self._index01 = self._map_valid_mask = None
         self._map_frames = []
