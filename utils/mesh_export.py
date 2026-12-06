@@ -208,10 +208,10 @@ def _export_mesh(path, index01, texture, relief, invert, max_side, max_texture,
     valid = np.isfinite(hf)
     # A cell touching missing data creates no triangles across its hole.
     cells = valid[:-1, :-1] & valid[:-1, 1:] & valid[1:, :-1] & valid[1:, 1:]
-    face_count = 2 * np.count_nonzero(cells)
+    face_count = 2 * int(np.count_nonzero(cells))
     if not face_count:
         raise ValueError("No valid surface cells")
-    vertex_count = np.count_nonzero(valid)
+    vertex_count = int(np.count_nonzero(valid))
     folder = os.path.dirname(os.path.abspath(files[0]))
     staging = tempfile.mkdtemp(prefix=".openfocus-mesh-", dir=folder)
     staged = [os.path.join(staging, os.path.basename(name)) for name in files]
