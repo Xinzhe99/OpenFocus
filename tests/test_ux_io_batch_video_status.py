@@ -207,7 +207,8 @@ def test_video_import_reports_determinate_progress_and_source_manager_displays_i
         qapp.processEvents()
 
 
-def test_workspace_status_bar_inline_show_in_folder_tracks_message_lifetime(qapp, tmp_path, monkeypatch):
+def test_workspace_status_bar_inline_show_in_folder_tracks_message_lifetime(
+        qapp, tmp_path, monkeypatch, isolated_clipboard):
     import utils.file_manager as file_manager
 
     saved = tmp_path / "result.png"

@@ -817,7 +817,7 @@ def test_contrast_dialog_uses_translated_filter_identity(tmp_path, monkeypatch, 
     manager = export_manager.ExportManager(window)
     monkeypatch.setattr(trans, 'current_lang', locale)
     monkeypatch.setattr(export_manager, 'run_pixel_worker', lambda _window, _title, write: write())
-    monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *_: None)
+    monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *a, **kw: None)
     selected = PRO_EXPORTS_TRANSLATIONS[locale]
     for filter_key, suffix, dtype, dimensions in (
         ('contrast_map_filter_png16', '.png', np.uint16, 2),

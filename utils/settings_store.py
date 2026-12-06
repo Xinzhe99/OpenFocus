@@ -100,6 +100,7 @@ _PERSISTED_FIELDS = {
     "align_cache_enabled": ("rendering/align_cache_enabled", True, "bool"),
     "output_name_prefix": ("export/name_prefix", "", "str"),
     "strip_exif_on_export": ("export/strip_exif_on_export", False, "bool"),
+    "export_copy_path": ("export/copy_path", "default", "str"),
     "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, "bool"),
     "output_filename_template": ("export/filename_template", "", "str"),
     "render_complete_sound": ("ui/render_complete_sound", True, "bool"),
