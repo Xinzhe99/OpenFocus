@@ -89,6 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
             "  openfocus --input ./stackA ./stackB --output-dir ./results --legacy -m stackmffv3\n"
             "  openfocus --input img1.jpg img2.jpg img3.jpg --output fused.png --method openfocus_a\n"
             "  openfocus --input ./stack --output fused.tif --align ecc --auto-background\n"
+            "  openfocus --input ./stack --video-out sweep.mp4 --video-fps 24\n"
+            "  openfocus --input ./stack --align ecc --video-out aligned.mp4 --video-source rendered\n"
+            "  openfocus --input ./stack --output fused.png --video-out sweep.mp4 --watermark 'My stack'\n"
+            "\nVideo export is silent and requires FFmpeg. Original uses input frames in input\n"
+            "order. Rendered uses the processed stack after registration, before fusion.\n"
+            "Add --output to also save a fused still image.\n"
             "\nTransparent input: PNG frames must share one rectangular, constant-opacity\n"
             "region and bit depth. Output must be PNG; alignment, dust correction,\n"
             "sensor cleanup, depth maps and scale bars are unsupported. See the user manual.\n"
@@ -102,9 +108,23 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Report JSON suggestions for adjacent files in input order; "
                              "reconsider suggestions if their reference is excluded")
     parser.add_argument("--output", "-o", default=None,
-                        help="Output file for a single stack (required without --output-dir)")
+                        help="Fused still image for a single stack (required unless using --output-dir or --video-out)")
     parser.add_argument("--output-dir", "-d", default=None,
                         help="Batch mode: fuse every input folder, writing <folder>.png here")
+    from core.stack_video_export import PLAYBACK_MODES, QUALITY_PRESETS, RESOLUTION_ORDER, VIDEO_FORMAT_ORDER
+
+    video = parser.add_argument_group("stack video export")
+    video.add_argument("--video-out", metavar="PATH",
+                       help=f"Write a silent single-stack video ({', '.join(VIDEO_FORMAT_ORDER)}); extension selects container")
+    video.add_argument("--video-source", choices=("original", "rendered"),
+                       help="Original input frames (default) or processed frames after explicit --align")
+    video.add_argument("--video-fps", type=float, metavar="FPS",
+                       help="Frame rate from 0.5 to 120 (default: 15)")
+    video.add_argument("--video-codec", metavar="CODEC",
+                       help="Encoder: auto (default), h264, hevc, h264_lossless, prores, mjpeg, vp9 or vp8; depends on container")
+    video.add_argument("--video-quality", choices=QUALITY_PRESETS, help="Encoding quality (default: balanced)")
+    video.add_argument("--video-resolution", choices=RESOLUTION_ORDER, help="Video resolution (default: original)")
+    video.add_argument("--video-playback", choices=PLAYBACK_MODES, help="Playback order (default: forward)")
     parser.add_argument("--native-raw", action="store_true",
                         help="Fuse compatible RAW files in camera-linear space; export DNG, 16-bit TIFF or PNG")
     parser.add_argument("--native-batch-format", choices=["dng", "tiff", "png"], default=None,
@@ -209,7 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scale-um", type=float, default=None,
                         help="Pixel size in um/px, overriding metadata (implies --scale-bar)")
     parser.add_argument("--watermark", default=None, metavar="TEXT",
-                        help="Burn a visible tiled text watermark onto the exported image (except native DNG)")
+                        help="Burn a visible tiled text watermark onto exported still images and stack video (except native DNG)")
     parser.add_argument("--watermark-opacity", type=float, default=None,
                         help="Watermark opacity from 0.05 to 0.90 (default: 0.28; requires --watermark)")
     parser.add_argument("--watermark-size", type=float, default=None,
@@ -634,8 +654,16 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
     # A single multi-page TIFF is a whole stack: count its pages, not files
     from core.image_loader import count_frames
     total_frames = len(paths) if getattr(args, "native_raw", False) else sum(count_frames(p) for p in paths)
-    if total_frames < 2:
-        raise RuntimeError("Need at least 2 images in the stack for fusion")
+    minimum_frames = 2
+    message = "Need at least 2 images in the stack for fusion"
+    if getattr(args, "video_out", None) and not args.output:
+        if args.video_source == "rendered":
+            message = "Need at least 2 images in the stack for registration"
+        else:
+            minimum_frames = 1
+            message = "Need at least 1 image for video export"
+    if total_frames < minimum_frames:
+        raise RuntimeError(message)
     _exposure_reference_index(args, total_frames)
     return ", ".join(args.input), paths
 
@@ -958,7 +986,7 @@ def _fuse_stack_admitted(images, args):
 
 
 def _fuse_stack_admitted_body(images, args):
-    """Register and fuse one stack; returns the fused image."""
+    """Run registration and return the fused image when a still was requested."""
     import cv2
     from core.registration import ImageRegistration
     from core.multi_focus_fusion import MultiFocusFusion
@@ -1035,6 +1063,10 @@ def _fuse_stack_admitted_body(images, args):
                                  resource_preference=getattr(args, "resource_preference", "balanced"),
                                  should_cancel=should_cancel)
         _say(f"Registration ({args.align}) done in {time.time() - t0:.1f}s")
+    video_frames = images if getattr(args, "video_source", None) == "rendered" else None
+    if video_frames is not None and not args.output:
+        _save_stack_video(args, video_frames, args._video_frame_paths)
+        return None
     color_plan = getattr(args, '_fusion_color_plan', None)
     if color_plan is not None:
         # Registration may already have reversed the stack. Fusion's own sort
@@ -1147,6 +1179,8 @@ def _fuse_stack_admitted_body(images, args):
     if deferred_align > 0 and args.align != "none":
         _say(f"Registration warp ({args.align}) done in {deferred_align:.1f}s")
     _say(f"Fusion ({args.method}, device={info['device']}) done in {fusion_elapsed:.1f}s")
+    if video_frames is not None:
+        _save_stack_video(args, video_frames, args._video_frame_paths)
     return fused
 
 
@@ -1376,7 +1410,9 @@ def _background_out_paths(args, fused_out: str) -> List[str]:
 
 def _result_outputs(args, fused_out: str):
     """(flag, path) for every file one result run writes for `fused_out`."""
-    outputs = [("--output", fused_out)]
+    outputs = [("--output", fused_out)] if fused_out else []
+    if getattr(args, "video_out", None):
+        outputs.append(("--video-out", args.video_out))
     if getattr(args, "depth_map", None):
         outputs.append(("--depth-map", _depth_out_path(args, fused_out)))
     if getattr(args, "auto_background", None):
@@ -1677,6 +1713,104 @@ def _resolve_watermark_cfg(args):
     if "copyright_position" in payload:
         payload["copyright_enabled"] = True
     return watermark.normalize_config(payload)
+
+
+def _validate_video_args(args):
+    if args.video_out is None:
+        for name in ("source", "fps", "codec", "quality", "resolution", "playback"):
+            if getattr(args, f"video_{name}") is not None:
+                raise ValueError(f"--video-{name} requires --video-out PATH")
+        return None
+
+    from core.stack_video_export import (
+        FPS_MAX, FPS_MIN, VIDEO_FORMAT_ORDER, VideoExportOptions, compatible_video_codecs,
+    )
+
+    conflicts = [flag for flag, used in (
+        ("--output-dir", args.output_dir is not None), ("--suggest-duplicates", args.suggest_duplicates),
+        ("--native-raw", args.native_raw),
+    ) if used]
+    if conflicts:
+        raise ValueError(f"--video-out cannot be combined with {', '.join(conflicts)}")
+    if args.video_source == "rendered":
+        if args.group_size:
+            raise ValueError("--video-source rendered is unavailable with --group-size")
+        if args.align == "none":
+            raise ValueError("--video-source rendered requires an alignment method (--align)")
+    if not args.output:
+        still_only = [flag for flag, used in (
+            ("--auto-background", args.auto_background), ("--depth-map", args.depth_map),
+            ("--alignment-report", args.alignment_report), ("--group-size", args.group_size),
+            ("--profile-performance", args.profile_performance is not None),
+            ("--sharpen-output", args.sharpen_output),
+        ) if used]
+        if still_only:
+            raise ValueError(f"{', '.join(still_only)} requires a still image --output")
+        if args.video_source != "rendered" and (args.align != "none" or args.align_param or
+                args.align_shift_limit is not None or args.downscale is not None or
+                args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair):
+            raise ValueError("Alignment and sensor cleanup for video-only export require --video-source rendered and --align")
+
+    container = os.path.splitext(args.video_out)[1].lower().removeprefix(".")
+    if container not in VIDEO_FORMAT_ORDER:
+        formats = ', '.join(f'.{name}' for name in VIDEO_FORMAT_ORDER)
+        raise ValueError(f"--video-out requires a video extension ({formats})")
+    if os.path.isdir(args.video_out):
+        raise ValueError("--video-out must name a file")
+    if args.video_fps is not None and not FPS_MIN <= args.video_fps <= FPS_MAX:
+        raise ValueError(f"--video-fps must be between {FPS_MIN:g} and {FPS_MAX:g}")
+    codecs = compatible_video_codecs(container)
+    codec = args.video_codec if args.video_codec is not None else "auto"
+    if codec != "auto" and codec not in codecs:
+        raise ValueError(f"--video-codec {codec!r} is incompatible with .{container}; "
+                         f"choose auto or {', '.join(codecs)}")
+    if args.video_quality is not None and codec in ("h264_lossless", "prores"):
+        raise ValueError(f"--video-quality is unavailable with {codec}")
+    defaults = VideoExportOptions()
+    return VideoExportOptions(
+        container=container,
+        fps=defaults.fps if args.video_fps is None else args.video_fps,
+        codec=codec,
+        quality=args.video_quality or defaults.quality,
+        resolution=args.video_resolution or defaults.resolution,
+        playback_mode=args.video_playback or defaults.playback_mode,
+    )
+
+
+def _require_video_encoder(options):
+    from dataclasses import replace
+
+    from core.stack_video_export import auto_video_codec, available_video_codecs, find_ffmpeg_exe
+
+    ffmpeg = find_ffmpeg_exe()
+    if not ffmpeg:
+        raise RuntimeError("Stack video export requires FFmpeg. Install FFmpeg and add it to PATH, "
+                           "or set IMAGEIO_FFMPEG_EXE to its executable.")
+    choices = available_video_codecs(options.container, ffmpeg_exe=ffmpeg)
+    codec = auto_video_codec(options.container, choices) if options.codec == "auto" else options.codec
+    if codec not in choices:
+        available = ', '.join(choices[1:])
+        hint = (f"Use --video-codec with {available}." if available else
+                "Install an FFmpeg build with a compatible encoder or choose another extension.")
+        raise ValueError(f"--video-codec {options.codec!r} is unavailable for .{options.container}. {hint}")
+    return replace(options, codec=codec)
+
+
+def _save_stack_video(args, frames, paths):
+    from core.stack_video_export import VideoExportCancelled, export_stack_video
+
+    with performance_profile.current().stage('video_export', resources=True):
+        try:
+            result = export_stack_video(
+                frames, args.video_out, args._video_options,
+                target_type="registered" if args.video_source == "rendered" else "input",
+                scale_cfg=_resolve_scale_cfg(args, paths), watermark_cfg=_resolve_watermark_cfg(args),
+                should_cancel=getattr(args, "_should_cancel", None),
+            )
+        except VideoExportCancelled as exc:
+            raise KeyboardInterrupt from exc
+    _say(f"Saved video: {args.video_out} ({result.frame_count} frames)")
+    args._progress(event="save", output=args.video_out, kind="video")
 
 
 def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
@@ -2402,6 +2536,11 @@ def _run_cli_profiled(args) -> int:
 
 
 def _run_cli_parsed(args) -> int:
+    try:
+        args._video_options = _validate_video_args(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
         print("error: --native-batch-format requires --native-raw and --output-dir", file=sys.stderr)
         return EXIT_USAGE
@@ -2508,7 +2647,7 @@ def _run_cli_parsed(args) -> int:
                   f"{', '.join(VALID_FORMATS)}", file=sys.stderr)
             return EXIT_USAGE
 
-    if args.output and not args.output_dir:
+    if (args.output or args.video_out) and not args.output_dir:
         # One single-stack run writes the result, its depth map, the background
         # extras (one mask per missing-data class included), the JSON summary
         # and the alignment report.  Two of those may not share a path: the
@@ -2663,8 +2802,8 @@ def _run_cli_parsed(args) -> int:
         if args.resume:
             print("error: --resume requires batch mode (--output-dir)", file=sys.stderr)
             return EXIT_USAGE
-        if not args.output:
-            print("error: one of --output / --output-dir is required", file=sys.stderr)
+        if not args.output and not args.video_out:
+            print("error: one of --output / --output-dir / --video-out is required", file=sys.stderr)
             return EXIT_USAGE
         # A single output means "one stack". Several folders used to be
         # silently concatenated into one unrelated stack; batch users must
@@ -2675,12 +2814,30 @@ def _run_cli_parsed(args) -> int:
                   "(--output fuses every input into a single stack)",
                   file=sys.stderr)
             return EXIT_USAGE
-        ext = os.path.splitext(args.output)[1].lower()
-        formats = [".dng", ".tif", ".tiff", ".png"] if args.native_raw else VALID_FORMATS
-        if not ext or ext not in formats:
-            print(f"error: unsupported output extension '{ext or '(none)'}'; "
-                  f"expected one of {', '.join(formats)}", file=sys.stderr)
+        if args.output:
+            ext = os.path.splitext(args.output)[1].lower()
+            formats = [".dng", ".tif", ".tiff", ".png"] if args.native_raw else VALID_FORMATS
+            if not ext or ext not in formats:
+                print(f"error: unsupported output extension '{ext or '(none)'}'; "
+                      f"expected one of {', '.join(formats)}", file=sys.stderr)
+                return EXIT_USAGE
+
+    if args.video_out:
+        from utils.path_identity import same_path
+
+        if any(same_path(args.video_out, path) for path in args.input):
+            print("error: --video-out would overwrite an input", file=sys.stderr)
             return EXIT_USAGE
+        if not args.dry_run:
+            try:
+                args._video_options = _require_video_encoder(args._video_options)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_USAGE
+            except RuntimeError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                _progress(event="error", code="processing_error", message=str(exc))
+                return EXIT_ERROR
 
     if args.native_raw:
         # Check all batch destinations against all inputs before writing any result.
@@ -2746,7 +2903,7 @@ def _run_cli_parsed(args) -> int:
 
         from core.multi_focus_fusion import MultiFocusFusion
         from core.frame_storage import storage_directory
-        from core.raw_develop import override_raw_develop_settings
+        from core.raw_develop import RawDevelopSettings, override_raw_develop_settings
         from core.video_import import is_video_file
         from utils.feature_telemetry import (
             is_feature_telemetry_enabled,
@@ -2756,6 +2913,8 @@ def _run_cli_parsed(args) -> int:
 
         single_started_at = time.monotonic()
         raw_cfg = _cli_raw_develop_settings(args)
+        if args.video_out:
+            raw_cfg = raw_cfg or RawDevelopSettings()
         is_video_input = any(is_video_file(p) for p in (args.input or ()))
         # Video inputs are unpacked to a temp dir that is always cleaned up
         with _video_directory(args, storage_directory()) as video_temp, override_raw_develop_settings(raw_cfg):
@@ -2781,13 +2940,28 @@ def _run_cli_parsed(args) -> int:
                       f"frames={len(paths)} output={args.output}")
                 for p in paths:
                     _say(f"[dry-run]   {p}")
-                _emit_json({"mode": "single", "dry_run": True,
-                            "method": args.method, "align": args.align,
-                            "frames": len(paths), "input": args.input,
-                            "output": args.output})
+                summary = {"mode": "single", "dry_run": True,
+                           "method": args.method, "align": args.align,
+                           "frames": len(paths), "input": args.input, "output": args.output}
+                if args.video_out:
+                    _say(f"[dry-run] video={args.video_out} source={args.video_source or 'original'}")
+                    summary["video_out"] = args.video_out
+                _emit_json(summary)
                 return EXIT_OK
 
             _progress(event="load", done=1, total=1, frames=len(paths))
+            if args.video_out and not args.output:
+                images = _load_images(paths, lazy=True, should_cancel=getattr(args, "_should_cancel", None))
+                if args.video_source == "rendered":
+                    args._video_frame_paths = paths
+                    _fuse_stack(images, args)
+                else:
+                    _save_stack_video(args, images, paths)
+                outputs = [args.video_out]
+                args._machine_state['outputs'] = outputs
+                _emit_json({"mode": "single", "frames": len(images), "input": args.input,
+                            "output": None, "outputs": outputs, "video_out": args.video_out})
+                return EXIT_OK
             args._performance_started = True
             if args.native_raw:
                 images, native_metadata = _load_native_stack(paths, args)
@@ -2814,6 +2988,8 @@ def _run_cli_parsed(args) -> int:
                 from core.image_loader import _read_exif_bytes
                 set_source_exif(_read_exif_bytes(paths[0]))
 
+            if args.video_source == "rendered":
+                args._video_frame_paths = paths
             if args.alignment_report:
                 from core.registration import alignment_report
                 entries = []
@@ -2840,6 +3016,9 @@ def _run_cli_parsed(args) -> int:
                 stacked = fused
                 background = _auto_background(args, fused)
                 fused = background.image
+            if args.video_out and args.video_source != "rendered":
+                originals = _load_images(paths, lazy=True, should_cancel=getattr(args, "_should_cancel", None))
+                _save_stack_video(args, originals, paths)
 
         single_cancel = getattr(args, "_should_cancel", None)
         with performance_profile.current().stage('save'):
@@ -2877,6 +3056,9 @@ def _run_cli_parsed(args) -> int:
         summary = {"mode": "single", "method": args.method, "align": args.align,
                    "frames": len(paths), "input": args.input,
                    "output": args.output, "outputs": outputs}
+        if args.video_out:
+            outputs.append(args.video_out)
+            summary["video_out"] = args.video_out
         if background is not None:
             summary["auto_background"] = {"preset": args.auto_background,
                                           "mode": args.background_mode,
@@ -3008,7 +3190,9 @@ def describe_payload() -> dict:
                        "--sharpen-output", "--sharpen-strength", "--native-raw",
                        "--native-batch-format", "--watermark", "--watermark-opacity",
                        "--watermark-size", "--watermark-color", "--watermark-angle",
-                       "--watermark-density", "--watermark-copyright", "--watermark-font"],
+                       "--watermark-density", "--watermark-copyright", "--watermark-font",
+                       "--video-out", "--video-source", "--video-fps", "--video-codec",
+                       "--video-quality", "--video-resolution", "--video-playback"],
             "background": ["--auto-background", "--background-mode", "--keep-soft-parts",
                            "--save-stacked", "--missing-data-map"],
             "order": ["--sort", "--frame-order"],
