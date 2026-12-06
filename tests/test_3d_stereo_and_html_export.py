@@ -393,10 +393,10 @@ def test_turntable_gif_export(tmp_path):
     target = tmp_path / "turntable.gif"
     opts = TurntableOptions(
         output_format="gif",
-        width=200,
-        height=150,
-        frame_count=8,
-        fps=10,
+        width=201,
+        height=151,
+        frame_count=12,
+        fps=31,
         motion_mode="rock_25",
         render_mode="shaded_clay",
         pan=(0.08, -0.04),
@@ -408,15 +408,20 @@ def test_turntable_gif_export(tmp_path):
         texture,
         options=opts,
         progress_callback=lambda i, n: progress.append((i, n)),
+        strict_container=True,
     )
     assert written == str(target)
     assert target.exists() and target.stat().st_size > 1000
-    assert progress[-1] == (8, 8)
+    assert progress == [(index, 12) for index in range(1, 13)]
 
     with Image.open(target) as gif:
         assert getattr(gif, "is_animated", False)
-        assert gif.n_frames == 8
-        assert gif.size == (200, 150)
+        assert gif.n_frames == 12
+        assert gif.size == (201, 151)
+        for index in range(gif.n_frames):
+            gif.seek(index)
+            assert gif.info["duration"] == 30  # GIF stores delays in 10 ms units.
+        gif.seek(0)
         rgb = np.asarray(gif.convert("RGB"))
     centered = render_heightfield(height, texture, opts.width, opts.height,
                                   mesh_step=opts.mesh_step, render_mode=opts.render_mode)
@@ -426,55 +431,81 @@ def test_turntable_gif_export(tmp_path):
         np.argwhere(source_mask).mean(axis=0) + [-6, 12], abs=0.5)
 
 
-def test_turntable_mp4_export(tmp_path):
+def test_turntable_gif_keeps_identical_frames(tmp_path):
+    height, texture = _synthetic_surface(48, 64)
+    target = tmp_path / "identical.gif"
+    opts = TurntableOptions(output_format="gif", width=101, height=81, frame_count=12,
+                            fps=50, pan=(10.0, 10.0))
+    export_turntable_video(target, height, texture, options=opts, strict_container=True)
+
+    with Image.open(target) as gif:
+        assert gif.n_frames == 12
+        for index in range(gif.n_frames):
+            gif.seek(index)
+            assert gif.info["duration"] == 20
+            assert gif.convert("RGB").getextrema() == tuple((c, c) for c in opts.background_rgb)
+
+
+@pytest.mark.parametrize("output_format", ["mp4", "avi"])
+def test_turntable_video_export(tmp_path, output_format):
     height, texture = _synthetic_surface(64, 80)
-    target = tmp_path / "turntable.mp4"
+    target = tmp_path / f"turntable.{output_format}"
     opts = TurntableOptions(
-        output_format="mp4",
-        width=240,
-        height=180,
-        frame_count=10,
-        fps=20,
+        output_format=output_format,
+        width=242,
+        height=178,
+        frame_count=12,
+        fps=29,
         motion_mode="turntable_360",
         render_mode="textured_wireframe",
     )
-    written = export_turntable_video(str(target), height, texture, options=opts)
-    assert written.endswith((".mp4", ".avi"))
+    written = export_turntable_video(str(target), height, texture, options=opts, strict_container=True)
+    assert written == str(target)
+    with target.open("rb") as video:
+        header = video.read(12)
+    if output_format == "avi":
+        assert header[:4] == b"RIFF" and header[8:] == b"AVI "
+    else:
+        assert header[4:8] == b"ftyp"
     cap = cv2.VideoCapture(written)
     try:
         assert cap.isOpened()
+        assert cap.get(cv2.CAP_PROP_FPS) == pytest.approx(29)
         frames = []
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
             frames.append(frame)
-        assert len(frames) == 10
-        assert frames[0].shape == (180, 240, 3)
+        assert len(frames) == 12
+        assert all(frame.shape == (178, 242, 3) for frame in frames)
         # Camera actually rotated between frame 0 and frame 3
         assert np.mean(np.abs(frames[0].astype(np.float32) - frames[3].astype(np.float32))) > 1.0
     finally:
         cap.release()
 
 
-def test_turntable_export_cancellation_and_angles(tmp_path):
+@pytest.mark.parametrize("output_format", ["gif", "mp4", "avi"])
+def test_turntable_export_cancellation_and_angles(tmp_path, output_format):
     height, texture = _synthetic_surface(48, 64)
-    opts = TurntableOptions(output_format="gif", width=160, height=120, frame_count=12, motion_mode="orbit_pitch")
+    opts = TurntableOptions(output_format=output_format, width=160, height=120,
+                            frame_count=12, motion_mode="orbit_pitch")
     y0, p0 = turntable_camera_angles(0, opts)
     y3, p3 = turntable_camera_angles(3, opts)
     assert y3 != y0 and p3 != p0
 
-    target = tmp_path / "cancelled.gif"
-    calls = 0
-
-    def cancel():
-        nonlocal calls
-        calls += 1
-        return calls >= 2
-
+    target = tmp_path / f"cancelled.{output_format}"
+    target.write_bytes(b"existing export")
+    progress = []
     with pytest.raises(Stereo3DExportCancelled):
-        export_turntable_video(str(target), height, texture, options=opts, should_cancel=cancel)
-    assert not target.exists()
+        export_turntable_video(
+            target, height, texture, options=opts, max_workers=4, strict_container=True,
+            progress_callback=lambda index, _: progress.append(index),
+            should_cancel=lambda: len(progress) == 3,
+        )
+    assert progress == [1, 2, 3]
+    assert target.read_bytes() == b"existing export"
+    assert set(tmp_path.iterdir()) == {target}
 
 
 @pytest.mark.parametrize("output_format", ["gif", "mp4"])
@@ -1111,29 +1142,23 @@ def test_html_animation_defaults_to_app_language_and_embeds_12_lang_switcher(qap
         assert proc.returncode == 0, proc.stderr
 
 
-@pytest.mark.parametrize('collision', ['source', 'existing', 'race', 'free'])
+@pytest.mark.parametrize('collision', ['source', 'existing', 'race', 'free', 'strict'])
 def test_turntable_video_container_fallback_never_replaces_derived_target(tmp_path, monkeypatch, collision):
     from pathlib import Path
     from core import stereo_3d_export as stereo
 
     requested, derived = tmp_path / 'clip.mp4', tmp_path / 'clip.avi'
-    if collision in ('source', 'existing'):
+    if collision in ('source', 'existing', 'strict'):
         derived.write_bytes(b'existing clip')
 
-    class VideoWriter:
-        def __init__(self, path, *_):
-            self.path = Path(path)
+    video_writer = cv2.VideoWriter
 
-        def isOpened(self):
-            return self.path.suffix == '.avi'
+    def unavailable_mp4(path, *args):
+        if Path(path).suffix == '.mp4':
+            path = str(tmp_path / 'missing' / Path(path).name)
+        return video_writer(path, *args)
 
-        def write(self, _):
-            self.path.write_bytes(b'encoded clip')
-
-        def release(self):
-            pass
-
-    monkeypatch.setattr(stereo.cv2, 'VideoWriter', VideoWriter)
+    monkeypatch.setattr(stereo.cv2, 'VideoWriter', unavailable_mp4)
     if collision == 'race':
         monkeypatch.setattr(stereo, 'apply_default_mode', lambda *_: derived.write_bytes(b'existing clip'))
     height, texture = _synthetic_surface(12, 16)
@@ -1141,11 +1166,23 @@ def test_turntable_video_container_fallback_never_replaces_derived_target(tmp_pa
 
     def export():
         return export_turntable_video(requested, height, texture, options=opts, max_workers=1,
-                                      protected_sources=(derived,) if collision == 'source' else ())
+                                      protected_sources=(derived,) if collision == 'source' else (),
+                                      strict_container=collision == 'strict')
 
     if collision == 'free':
         assert export() == str(derived)
-        assert derived.read_bytes() == b'encoded clip'
+        capture = cv2.VideoCapture(str(derived))
+        try:
+            frames = []
+            while (result := capture.read())[0]:
+                frames.append(result[1].shape)
+            assert frames == [(128, 128, 3)] * 4
+        finally:
+            capture.release()
+    elif collision == 'strict':
+        with pytest.raises(RuntimeError, match='codec .* available for MP4'):
+            export()
+        assert derived.read_bytes() == b'existing clip'
     else:
         with pytest.raises(ValueError if collision == 'source' else FileExistsError):
             export()
@@ -1164,6 +1201,21 @@ def test_turntable_gif_suffix_change_preserves_existing_artifact(tmp_path, monke
                                options=TurntableOptions(output_format='gif'))
     assert derived.read_bytes() == b'existing GIF'
     assert set(tmp_path.iterdir()) == {derived}
+
+
+@pytest.mark.parametrize(("filename", "width", "message"), [
+    ("clip.avi", 128, r"must end in \.mp4"),
+    ("clip.mp4", 129, "even width and height"),
+])
+def test_turntable_strict_rejects_incompatible_path_or_size(tmp_path, filename, width, message):
+    target = tmp_path / filename
+    target.write_bytes(b"existing export")
+    height, texture = _synthetic_surface(48, 64)
+    opts = TurntableOptions(width=width, height=128, frame_count=12)
+    with pytest.raises(ValueError, match=message):
+        export_turntable_video(target, height, texture, options=opts, strict_container=True)
+    assert target.read_bytes() == b"existing export"
+    assert set(tmp_path.iterdir()) == {target}
 
 
 def test_html_original_size_admits_before_encoding_and_preserves_existing_file(tmp_path, monkeypatch):

@@ -625,6 +625,7 @@ class TurntableExportWorker(QThread):
                 colormap_lut=self.colormap_lut,
                 options=self.options,
                 protected_sources=self.source_paths,
+                strict_container=True,
                 progress_callback=lambda i, n: self.progress.emit(i, n),
                 should_cancel=self.isInterruptionRequested,
             )
@@ -3459,6 +3460,7 @@ class DepthMapDialog(QDialog):
         from ui.styles import tokens
         dlg = TurntableExportDialog(self)
         if not dlg.exec() or not self._require_current_map():
+            dlg.deleteLater()
             return
         theme = tokens()
         bg_c = QColor(theme["inspectionCanvas"])
@@ -3479,22 +3481,31 @@ class DepthMapDialog(QDialog):
             accent_rgb=(ac_c.red(), ac_c.green(), ac_c.blue()),
             wireframe_rgb=(wf_c.red(), wf_c.green(), wf_c.blue()) if self.surface.render_mode() == "wireframe" else None,
         )
-        start_dir = image_save_dir()
-        if options.output_format == "gif":
-            default = os.path.join(start_dir, "depth_turntable.gif")
-            file_filter = "Animated GIF (*.gif)"
-        else:
-            default = os.path.join(start_dir, "depth_turntable.mp4")
-            file_filter = "MP4 Video (*.mp4);;AVI Video (*.avi)"
+        container = options.output_format
+        suffix = f".{container}"
+        default = os.path.join(image_save_dir(), f"depth_turntable{suffix}")
+        format_name = trans.t(f"depth_3d_video_format_{container}")
+        file_filter = f"{format_name} (*{suffix})"
         path, _ = FileDialog.getSaveFileName(
             self, trans.t("depth_3d_turntable_title"), default, file_filter)
         if not path or not self._require_current_map():
+            dlg.deleteLater()
+            return
+        path_suffix = os.path.splitext(path)[1]
+        if not path_suffix:
+            path += suffix
+        elif path_suffix.lower() != suffix:
+            self.status_lbl.setText(trans.t("depth_3d_video_suffix").format(suffix=suffix))
+            dlg.deleteLater()
             return
         try:
             self._safe_export_paths([path])
         except (ValueError, OSError) as exc:
+            dlg.deleteLater()
             self.status_lbl.setText(str(exc))
             return
+        dlg.remember_options(options)
+        dlg.deleteLater()
         worker = TurntableExportWorker(
             path,
             self._surface_height,
