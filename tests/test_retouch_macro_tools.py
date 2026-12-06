@@ -353,6 +353,12 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
     keys = (Qt.Key.Key_X, Qt.Key.Key_T, Qt.Key.Key_A)
     opened = []
 
+    def focus_canvas(widget):
+        # Offscreen Qt has no window manager to reactivate the owner of a closed modal.
+        QApplication.setActiveWindow(dlg)
+        widget.setFocus()
+        assert qapp.focusWidget() is widget
+
     def dismiss_action():
         modal = qapp.activeModalWidget()
         if modal is not None and modal is not dlg:
@@ -367,10 +373,8 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
     timer.start(10)
     try:
         dlg.activateWindow()
-        QApplication.setActiveWindow(dlg)
         for widget in (dlg.source_canvas, canvas):
-            widget.setFocus()
-            assert qapp.focusWidget() is widget
+            focus_canvas(widget)
             QTest.keyClick(widget, Qt.Key.Key_B)
             assert dlg.doc.tool == "source"
             QTest.keyClick(widget, Qt.Key.Key_X)
@@ -378,14 +382,14 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
 
         for key, title in ((Qt.Key.Key_T, "retouch_tones_title"),
                            (Qt.Key.Key_A, "retouch_auto_bg")):
-            canvas.setFocus()
+            focus_canvas(canvas)
             QTest.keyClick(canvas, key)
             assert opened[-1] == trans.t(title)
             assert dlg.doc.tool == "exposure"
         assert len(opened) == 2
         opened.clear()
 
-        canvas.setFocus()
+        focus_canvas(canvas)
         QTest.keyClick(canvas, Qt.Key.Key_E)
         assert dlg.doc.tool == "restore"
         QTest.keyClick(canvas, Qt.Key.Key_S)
@@ -405,7 +409,7 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
             assert not opened
         text.hide()
 
-        canvas.setFocus()
+        focus_canvas(canvas)
         for key in keys:
             for modifier in (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier,
                              Qt.KeyboardModifier.MetaModifier, Qt.KeyboardModifier.ShiftModifier):
@@ -433,7 +437,7 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
         assert dlg.doc.tool == "source"
         assert not opened
 
-        canvas.setFocus()
+        focus_canvas(canvas)
         QTest.keyPress(canvas, Qt.Key.Key_Tab)
         assert dlg.preview_mode == "before"
         for key in keys:
@@ -455,6 +459,7 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
         assert dlg._confirm_box is confirm
         assert not opened
         confirm.reject()
+        focus_canvas(canvas)
 
         def apply_with_keyboard_attempts(*_):
             assert dlg._applying
@@ -468,6 +473,7 @@ def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
         assert not opened
     finally:
         timer.stop()
+        dlg._allow_close = True
         dlg.close()
 
 
