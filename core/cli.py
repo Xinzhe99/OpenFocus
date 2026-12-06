@@ -37,7 +37,9 @@ from core.frame_storage import scratch_directory
 from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion,
                              get_registration, resolve_fusion_parameters,
                              resolve_registration_parameters, alignment_steps)
-from constants import CLI_SUBCOMMANDS, TILE_BLOCK_SIZE, TILE_OVERLAP, app_display_version
+from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, Message, print_error, selected_language, text
+from constants import (CLI_SUBCOMMANDS, LANGUAGE_PACK_ORDER, TILE_BLOCK_SIZE, TILE_OVERLAP,
+                       app_display_version)
 from utils.logging_setup import (setup_logging, log_session_start, log_operation,
                                  log_action, get_logger, frame_details)
 
@@ -69,21 +71,24 @@ class _StderrProxy:
         return False
 
 
-def _parse_sharpen_strength(value):
+def _parse_sharpen_strength(value, language):
     try:
         return validate_sharpen_strength(int(value))
     except ValueError as exc:
         raise argparse.ArgumentTypeError(
-            f"expected an integer from 0 to {MAX_SHARPEN_STRENGTH}") from exc
+            text("sharpen_strength", language, maximum=MAX_SHARPEN_STRENGTH)) from exc
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def build_parser(language="en") -> argparse.ArgumentParser:
+    def label(key, **fields):
+        return text(key, language, **fields)
+
+    parser = CliArgumentParser(
+        language,
         prog="OpenFocus",
-        description="Multi-focus image fusion (headless mode).",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=label("description"),
         epilog=(
-            "examples:\n"
+            label("examples") + "\n"
             "  openfocus --input ./stack --output ./result/fused.png\n"
             "  openfocus --input ./stack --output ./result/fused.png --method openfocus_c --align ecc --threads 8\n"
             "  openfocus --input ./stackA ./stackB --output-dir ./results --legacy -m stackmffv3\n"
@@ -92,39 +97,37 @@ def build_parser() -> argparse.ArgumentParser:
             "  openfocus --input ./stack --video-out sweep.mp4 --video-fps 24\n"
             "  openfocus --input ./stack --align ecc --video-out aligned.mp4 --video-source rendered\n"
             "  openfocus --input ./stack --output fused.png --video-out sweep.mp4 --watermark 'My stack'\n"
-            "\nVideo export is silent and requires FFmpeg. Original uses input frames in input\n"
-            "order. Rendered uses the processed stack after registration, before fusion.\n"
-            "Add --output to also save a fused still image.\n"
-            "\nTransparent input: PNG frames must share one rectangular, constant-opacity\n"
-            "region and bit depth. Output must be PNG; alignment, dust correction,\n"
-            "sensor cleanup, depth maps and scale bars are unsupported. See the user manual.\n"
-            "\nSet OPENFOCUS_DISABLE_TELEMETRY=1 to disable feature and algorithm\n"
-            "usage reporting for this CLI process.\n"
+            "\n" + label("video_notes") + "\n\n"
+            + label("transparent_notes") + "\n\n"
+            + label("telemetry_notes") + "\n"
         ),
     )
+    parser.add_argument(LANGUAGE_OPTION, choices=LANGUAGE_PACK_ORDER,
+                        metavar="LANG", default="en",
+                        help=label("language_help", codes=", ".join(LANGUAGE_PACK_ORDER)))
     parser.add_argument("--input", "-i", nargs="+", required=True,
-                        help="Image folder(s), video file(s), or a list of image files")
+                        help=label("input_help"))
     parser.add_argument("--suggest-duplicates", action="store_true",
                         help="Report JSON suggestions for adjacent files in input order; "
                              "reconsider suggestions if their reference is excluded")
     parser.add_argument("--output", "-o", default=None,
-                        help="Fused still image for a single stack (required unless using --output-dir or --video-out)")
+                        help=label("output_help"))
     parser.add_argument("--output-dir", "-d", default=None,
-                        help="Batch mode: fuse every input folder, writing <folder>.png here")
+                        help=label("output_dir_help"))
     from core.stack_video_export import PLAYBACK_MODES, QUALITY_PRESETS, RESOLUTION_ORDER, VIDEO_FORMAT_ORDER
 
-    video = parser.add_argument_group("stack video export")
+    video = parser.add_argument_group(label("video_group"))
     video.add_argument("--video-out", metavar="PATH",
-                       help=f"Write a silent single-stack video ({', '.join(VIDEO_FORMAT_ORDER)}); extension selects container")
+                       help=label("video_help", formats=", ".join(VIDEO_FORMAT_ORDER)))
     video.add_argument("--video-source", choices=("original", "rendered"),
-                       help="Original input frames (default) or processed frames after explicit --align")
+                       help=label("video_source_help"))
     video.add_argument("--video-fps", type=float, metavar="FPS",
-                       help="Frame rate from 0.5 to 120 (default: 15)")
+                       help=label("video_fps_help"))
     video.add_argument("--video-codec", metavar="CODEC",
-                       help="Encoder: auto (default), h264, hevc, h264_lossless, prores, mjpeg, vp9 or vp8; depends on container")
-    video.add_argument("--video-quality", choices=QUALITY_PRESETS, help="Encoding quality (default: balanced)")
-    video.add_argument("--video-resolution", choices=RESOLUTION_ORDER, help="Video resolution (default: original)")
-    video.add_argument("--video-playback", choices=PLAYBACK_MODES, help="Playback order (default: forward)")
+                       help=label("video_codec_help"))
+    video.add_argument("--video-quality", choices=QUALITY_PRESETS, help=label("video_quality_help"))
+    video.add_argument("--video-resolution", choices=RESOLUTION_ORDER, help=label("video_resolution_help"))
+    video.add_argument("--video-playback", choices=PLAYBACK_MODES, help=label("video_playback_help"))
     parser.add_argument("--native-raw", action="store_true",
                         help="Fuse compatible RAW files in camera-linear space; export DNG, 16-bit TIFF or PNG")
     parser.add_argument("--native-batch-format", choices=["dng", "tiff", "png"], default=None,
@@ -162,9 +165,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Registration applied before fusion (default: none); openfocus = "
                              "fast bounded similarity search with auto-crop")
     parser.add_argument("--param", action="append", default=[], metavar="KEY=JSON_VALUE",
-                        help="Fusion parameter; repeat for multiple keys. Overrides legacy flags.")
+                        help=label("param_help"))
     parser.add_argument("--align-param", action="append", default=[], metavar="KEY=JSON_VALUE",
-                        help="Registration parameter; repeat for multiple keys.")
+                        help=label("align_param_help"))
     parser.add_argument("--align-shift-limit", type=float, default=None, metavar="RATIO",
                         help="openfocus alignment only: translation search domain as a fraction "
                              "of the frame size (default 0.03)")
@@ -185,7 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "(requires an ungrouped stack).")
     parser.add_argument("--sharpen-output", action="store_true",
                         help="Apply unsharp masking to the fused output (off by default).")
-    parser.add_argument("--sharpen-strength", type=_parse_sharpen_strength,
+    parser.add_argument("--sharpen-strength", type=lambda value: _parse_sharpen_strength(value, language),
                         default=DEFAULT_SHARPEN_STRENGTH, metavar="PERCENT",
                         help=f"Output sharpening strength (0–{MAX_SHARPEN_STRENGTH} percent, "
                              "default: %(default)s). Does not enable sharpening on its own.")
@@ -309,11 +312,11 @@ def _parameter_assignments(assignments):
     for assignment in assignments or ():
         key, separator, encoded = assignment.partition("=")
         if not separator or not key:
-            raise ValueError(f"Expected KEY=JSON_VALUE, got {assignment!r}")
+            raise ValueError(Message("assignment", assignment=assignment))
         try:
             values[key] = json.loads(encoded)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid JSON for parameter {key}: {exc}") from exc
+            raise ValueError(Message("parameter_json", key=key, detail=exc)) from exc
     return values
 
 
@@ -433,12 +436,16 @@ def _resolve_algorithm_arguments(args):
     alignment = {}
     if getattr(args, "align_shift_limit", None) is not None:
         if args.align != "openfocus":
-            raise ValueError("--align-shift-limit requires --align openfocus")
+            raise ValueError(Message("requires", flag="--align-shift-limit",
+                                     dependency="--align openfocus"))
         alignment["max_shift_ratio"] = args.align_shift_limit
     alignment.update(registration)
     alignment.update(_parameter_assignments(getattr(args, "align_param", ())))
-    args._fusion_parameters = resolve_fusion_parameters(args.method, values)
-    args._registration_parameters = resolve_registration_parameters(args.align, alignment)
+    try:
+        args._fusion_parameters = resolve_fusion_parameters(args.method, values)
+        args._registration_parameters = resolve_registration_parameters(args.align, alignment)
+    except ValueError as exc:
+        raise ValueError(Message("algorithm_parameters", detail=exc)) from exc
     if getattr(args, "depth_map", None) and spec.depth is None:
         raise ValueError(f"--depth-map is not available for method '{args.method}'")
     return args
@@ -628,7 +635,7 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
                                  "still images or disable the defect mask.")
             ok, message, frames, _names = loader.load_from_video(entry)
             if not ok:
-                raise RuntimeError(f"Failed to read video {entry}: {message}")
+                raise RuntimeError(Message("video_read_failed", path=entry, detail=message))
             for i, frame in enumerate(frames):
                 frame_path = os.path.join(video_temp_root, f"video_{len(paths):05d}.png")
                 recorded = getattr(args, '_video_scratch', None)
@@ -646,7 +653,7 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
         elif os.path.isfile(entry):
             paths.append(entry)
         else:
-            raise FileNotFoundError(f"Input not found: {entry}")
+            raise FileNotFoundError(Message("missing_input", path=entry))
     paths = _filter_stack_paths(paths, args.dust_map)
     paths = _filter_stack_paths(paths, getattr(args, "defect_mask_path", None))
     _validate_sensor_sources(paths, args)
@@ -655,15 +662,15 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
     from core.image_loader import count_frames
     total_frames = len(paths) if getattr(args, "native_raw", False) else sum(count_frames(p) for p in paths)
     minimum_frames = 2
-    message = "Need at least 2 images in the stack for fusion"
+    message_key = "fusion_frames"
     if getattr(args, "video_out", None) and not args.output:
         if args.video_source == "rendered":
-            message = "Need at least 2 images in the stack for registration"
+            message_key = "registration_frames"
         else:
             minimum_frames = 1
-            message = "Need at least 1 image for video export"
+            message_key = "video_frames"
     if total_frames < minimum_frames:
-        raise RuntimeError(message)
+        raise RuntimeError(Message(message_key))
     _exposure_reference_index(args, total_frames)
     return ", ".join(args.input), paths
 
@@ -740,7 +747,7 @@ def _load_images_admitted(paths, thread_count, resource_preference,
                 if item.error is not None:
                     # The CLI is strict: one unreadable frame is an error,
                     # never a silently shorter stack.
-                    raise RuntimeError(f"Failed to decode image: {item.path}: {item.error}")
+                    raise RuntimeError(Message("decode_failed", path=item.path, detail=item.error))
                 images.extend(page if is_mapped_frame(page) else store_frame(page)
                               for page in item.pages)
                 if loaded_paths is not None:
@@ -852,11 +859,11 @@ def _suggest_duplicates(args):
     from utils.path_identity import same_path
 
     if args.output or args.output_dir or args.json_progress or args.dry_run:
-        print("error: --suggest-duplicates cannot be combined with --output, "
-              "--output-dir, --json-progress or --dry-run", file=sys.stderr)
+        print_error(args, "--suggest-duplicates cannot be combined with --output, "
+                    "--output-dir, --json-progress or --dry-run")
         return EXIT_USAGE
     if args.threads < 0:
-        print("error: --threads must be >= 0 (0 = automatic)", file=sys.stderr)
+        print_error(args, Message("threads"))
         return EXIT_USAGE
 
     try:
@@ -872,9 +879,9 @@ def _suggest_duplicates(args):
                     raise ValueError(f"Expected an image file: {source}")
                 paths.append(source)
             else:
-                raise FileNotFoundError(f"Input not found: {source}")
+                raise FileNotFoundError(Message("missing_input", path=source))
         if len(paths) < 2:
-            raise ValueError("Need at least 2 image files for review")
+            raise ValueError(Message("review_frames"))
         if args.json and any(same_path(args.json, path) for path in paths):
             raise ValueError("--json must not overwrite an input image")
 
@@ -892,7 +899,7 @@ def _suggest_duplicates(args):
             try:
                 for item in decoded:
                     if item.error is not None:
-                        raise RuntimeError(f"Failed to decode image: {item.path}: {item.error}")
+                        raise RuntimeError(Message("decode_failed", path=item.path, detail=item.error))
                     if len(item.pages) != 1:
                         raise ValueError(f"Review requires single-frame image files: {item.path}")
                     yield item.pages[0]
@@ -932,7 +939,7 @@ def _suggest_duplicates(args):
         print(result, file=_machine_stream or sys.stdout)
         return EXIT_OK
     except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(args, exc)
         return EXIT_ERROR
 
 
@@ -1719,7 +1726,8 @@ def _validate_video_args(args):
     if args.video_out is None:
         for name in ("source", "fps", "codec", "quality", "resolution", "playback"):
             if getattr(args, f"video_{name}") is not None:
-                raise ValueError(f"--video-{name} requires --video-out PATH")
+                raise ValueError(Message("requires", flag=f"--video-{name}",
+                                         dependency="--video-out PATH"))
         return None
 
     from core.stack_video_export import (
@@ -1731,12 +1739,12 @@ def _validate_video_args(args):
         ("--native-raw", args.native_raw),
     ) if used]
     if conflicts:
-        raise ValueError(f"--video-out cannot be combined with {', '.join(conflicts)}")
+        raise ValueError(Message("video_conflicts", flags=", ".join(conflicts)))
     if args.video_source == "rendered":
         if args.group_size:
-            raise ValueError("--video-source rendered is unavailable with --group-size")
+            raise ValueError(Message("video_rendered_group"))
         if args.align == "none":
-            raise ValueError("--video-source rendered requires an alignment method (--align)")
+            raise ValueError(Message("video_rendered_align"))
     if not args.output:
         still_only = [flag for flag, used in (
             ("--auto-background", args.auto_background), ("--depth-map", args.depth_map),
@@ -1745,27 +1753,27 @@ def _validate_video_args(args):
             ("--sharpen-output", args.sharpen_output),
         ) if used]
         if still_only:
-            raise ValueError(f"{', '.join(still_only)} requires a still image --output")
+            raise ValueError(Message("video_still", flags=", ".join(still_only)))
         if args.video_source != "rendered" and (args.align != "none" or args.align_param or
                 args.align_shift_limit is not None or args.downscale is not None or
                 args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair):
-            raise ValueError("Alignment and sensor cleanup for video-only export require --video-source rendered and --align")
+            raise ValueError(Message("video_alignment"))
 
     container = os.path.splitext(args.video_out)[1].lower().removeprefix(".")
     if container not in VIDEO_FORMAT_ORDER:
         formats = ', '.join(f'.{name}' for name in VIDEO_FORMAT_ORDER)
-        raise ValueError(f"--video-out requires a video extension ({formats})")
+        raise ValueError(Message("video_extension", formats=formats))
     if os.path.isdir(args.video_out):
-        raise ValueError("--video-out must name a file")
+        raise ValueError(Message("video_file"))
     if args.video_fps is not None and not FPS_MIN <= args.video_fps <= FPS_MAX:
-        raise ValueError(f"--video-fps must be between {FPS_MIN:g} and {FPS_MAX:g}")
+        raise ValueError(Message("video_fps", minimum=FPS_MIN, maximum=FPS_MAX))
     codecs = compatible_video_codecs(container)
     codec = args.video_codec if args.video_codec is not None else "auto"
     if codec != "auto" and codec not in codecs:
-        raise ValueError(f"--video-codec {codec!r} is incompatible with .{container}; "
-                         f"choose auto or {', '.join(codecs)}")
+        raise ValueError(Message("video_codec_incompatible", codec=codec,
+                                 container=container, choices=", ".join(codecs)))
     if args.video_quality is not None and codec in ("h264_lossless", "prores"):
-        raise ValueError(f"--video-quality is unavailable with {codec}")
+        raise ValueError(Message("video_quality", codec=codec))
     defaults = VideoExportOptions()
     return VideoExportOptions(
         container=container,
@@ -1784,15 +1792,15 @@ def _require_video_encoder(options):
 
     ffmpeg = find_ffmpeg_exe()
     if not ffmpeg:
-        raise RuntimeError("Stack video export requires FFmpeg. Install FFmpeg and add it to PATH, "
-                           "or set IMAGEIO_FFMPEG_EXE to its executable.")
+        raise RuntimeError(Message("missing_ffmpeg"))
     choices = available_video_codecs(options.container, ffmpeg_exe=ffmpeg)
     codec = auto_video_codec(options.container, choices) if options.codec == "auto" else options.codec
     if codec not in choices:
         available = ', '.join(choices[1:])
-        hint = (f"Use --video-codec with {available}." if available else
-                "Install an FFmpeg build with a compatible encoder or choose another extension.")
-        raise ValueError(f"--video-codec {options.codec!r} is unavailable for .{options.container}. {hint}")
+        hint = (Message("video_encoder_hint", choices=available) if available else
+                Message("video_build_hint"))
+        raise ValueError(Message("video_codec_unavailable", codec=options.codec,
+                                 container=options.container, hint=hint))
     return replace(options, codec=codec)
 
 
@@ -1864,7 +1872,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     for p in skipped:
         print(f"warning: skipping non-folder input in batch mode: {p}", file=sys.stderr)
     if not folders:
-        print("error: --output-dir requires image folder(s) or video file(s) as --input", file=sys.stderr)
+        print_error(args, Message("batch_input"))
         return EXIT_USAGE
     if args.output:
         print(f"warning: --output is ignored in batch mode (using --output-dir)", file=sys.stderr)
@@ -1892,11 +1900,11 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     if duplicate is not None:
         path, flag, earlier = duplicate
         if flag == earlier:
-            print(f"error: two folders would write to {path}; "
-                  f"rename one of them or choose another --output-dir", file=sys.stderr)
+            print_error(args, f"two folders would write to {path}; "
+                        f"rename one of them or choose another --output-dir")
         else:
-            print(f"error: {path} would be written twice ({earlier} and {flag}); "
-                  f"rename the folder or choose another --output-dir", file=sys.stderr)
+            print_error(args, f"{path} would be written twice ({earlier} and {flag}); "
+                        f"rename the folder or choose another --output-dir")
         return EXIT_USAGE
     # An output may not replace a frame, the dust or defect reference, or the
     # config in any folder.  Nothing is written (not even the output dir)
@@ -1905,17 +1913,17 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     try:
         folder_paths, candidates, (input_keys, input_files) = _batch_inputs(args, folders, loader)
     except Exception as exc:  # noqa: BLE001 - refuse rather than write blind
-        print(f"error: cannot list the batch inputs: {exc}", file=sys.stderr)
+        print_error(args, f"cannot list the batch inputs: {exc}")
         return EXIT_USAGE
     overlap = _first_input_overlap(planned, input_keys, input_files)
     if overlap is not None:
         flag, path = overlap
-        print(f"error: {flag} would overwrite an input image: {path}", file=sys.stderr)
+        print_error(args, Message("output_overlap", flag=flag, path=path))
     output_key = path_key(args.output_dir)
     output_is_source = any(path_key(folder) == output_key for folder in folders)
     if output_is_source:
-        print("error: --output-dir is also an input folder. Batch results there are discovered "
-              "as source frames. Choose a separate folder.", file=sys.stderr)
+        print_error(args, "--output-dir is also an input folder. Batch results there are discovered "
+                    "as source frames. Choose a separate folder.")
     if overlap is not None or output_is_source:
         return EXIT_USAGE
     if _allow_summary is not None:
@@ -1945,7 +1953,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     or (folder_args.auto_background and any(
                         folder_args_mask_conflict(folder_args, path)
                         for path in _background_out_paths(folder_args, out_path)))):
-                print(f"error: output would overwrite defect mask: {out_path}", file=sys.stderr)
+                print_error(args, f"output would overwrite defect mask: {out_path}")
                 failures.append(name)
                 continue
             _say(f"\n=== {name} ===")
@@ -1963,7 +1971,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                         if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
                             complete = False
                 except OSError as exc:
-                    print(f"error: {name}: cannot inspect {result_path}: {exc}", file=sys.stderr)
+                    print_error(args, f"cannot inspect {result_path}: {exc}", source=name)
                     failures.append(name)
                     continue
                 if complete:
@@ -2011,7 +2019,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     if machine is not None:
                         machine['succeeded'] = ok_count
                 except Exception as exc:
-                    print(f"error: {name}: {exc}", file=sys.stderr)
+                    print_error(args, exc, source=name)
                     failures.append(name)
                 continue
 
@@ -2038,7 +2046,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                         folder, 1.0, cancel_fn, session=get_video_session(),
                     )
                     if not ok or not images:
-                        raise RuntimeError(f"Failed to read video {folder}: {message}")
+                        raise RuntimeError(Message("video_read_failed", path=folder, detail=message))
                     folder_args._stack_paths = None
                     try:
                         fused = _fuse_stack(images, folder_args)
@@ -2118,7 +2126,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     machine['succeeded'] = ok_count
             except Exception as exc:
                 _log.exception("batch folder failed: %s", folder)
-                print(f"error: {name}: {exc}", file=sys.stderr)
+                print_error(args, exc, source=name)
                 failures.append(name)
             finally:
                 # Each folder's aligned frames were kept for its depth map and
@@ -2400,7 +2408,7 @@ def _run_with_logging(argv: List[str]) -> int:
         state = None
         result = EXIT_ERROR
         try:
-            args = build_parser().parse_args(argv)
+            args = build_parser(selected_language(argv)).parse_args(argv)
             state = args._machine_state = {
                 'start_emitted': False, 'terminal_emitted': False, 'broken': False,
                 'mode': 'batch' if args.output_dir is not None else 'single',
@@ -2413,7 +2421,7 @@ def _run_with_logging(argv: List[str]) -> int:
                 try:
                     directory = validate_storage_directory(args.temp_dir)
                 except OSError as exc:
-                    print(f"error: --temp-dir is not a writable directory: {exc}", file=sys.stderr)
+                    print_error(args, f"--temp-dir is not a writable directory: {exc}")
                     return EXIT_USAGE
             try:
                 from core import scratch_registry
@@ -2539,72 +2547,75 @@ def _run_cli_parsed(args) -> int:
     try:
         args._video_options = _validate_video_args(args)
     except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(args, exc)
         return EXIT_USAGE
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
-        print("error: --native-batch-format requires --native-raw and --output-dir", file=sys.stderr)
+        print_error(args, Message("requires", flag="--native-batch-format",
+                                  dependency="--native-raw and --output-dir"))
         return EXIT_USAGE
     if args.native_raw:
         if (args.suggest_duplicates or args.group_size or
                 args.defect_mask_path or args.sensor_denoise or args.depth_map):
-            print("error: --native-raw cannot be combined with duplicate review, grouped fusion, sensor cleanup or depth maps", file=sys.stderr)
+            print_error(args, "--native-raw cannot be combined with duplicate review, "
+                        "grouped fusion, sensor cleanup or depth maps")
             return EXIT_USAGE
     if args.profile_performance is not None:
         if args.suggest_duplicates or args.output_dir or args.group_size or args.dry_run:
-            print("error: --profile-performance requires a single, non-grouped fusion run", file=sys.stderr)
+            print_error(args, "--profile-performance requires a single, non-grouped fusion run")
             return EXIT_USAGE
     if args.alignment_report:
         if args.suggest_duplicates or args.output_dir or args.group_size or args.dry_run:
-            print("error: --alignment-report requires a single, non-grouped fusion run", file=sys.stderr)
+            print_error(args, "--alignment-report requires a single, non-grouped fusion run")
             return EXIT_USAGE
         if args.align == "none":
-            print("error: --alignment-report requires an alignment method", file=sys.stderr)
+            print_error(args, "--alignment-report requires an alignment method")
             return EXIT_USAGE
         try:
             _validate_alignment_report_path(args)
         except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print_error(args, exc)
             return EXIT_USAGE
     if args.suggest_duplicates:
         if args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair:
-            print("error: sensor cleanup is unavailable with --suggest-duplicates", file=sys.stderr)
+            print_error(args, "sensor cleanup is unavailable with --suggest-duplicates")
             return EXIT_USAGE
         if args.exposure_reference_frame is not None:
-            print("error: --exposure-reference-frame is unavailable with --suggest-duplicates", file=sys.stderr)
+            print_error(args, "--exposure-reference-frame is unavailable with --suggest-duplicates")
             return EXIT_USAGE
         return _suggest_duplicates(args)
 
     if args.threads < 0:
-        print("error: --threads must be >= 0 (0 = automatic)", file=sys.stderr)
+        print_error(args, Message("threads"))
         return EXIT_USAGE
     if args.downscale is not None and args.downscale < 1:
-        print("error: --downscale must be >= 1", file=sys.stderr)
+        print_error(args, Message("minimum", flag="--downscale", min=1))
         return EXIT_USAGE
     if args.batch_size < 1:
-        print("error: --batch-size must be >= 1", file=sys.stderr)
+        print_error(args, Message("minimum", flag="--batch-size", min=1))
         return EXIT_USAGE
     if args.tile_size is not None and args.tile_size < 64:
-        print("error: --tile-size must be >= 64", file=sys.stderr)
+        print_error(args, Message("minimum", flag="--tile-size", min=64))
         return EXIT_USAGE
     if args.group_size < 0 or args.group_size == 1:
-        print("error: --group-size must be 0 or at least 2", file=sys.stderr)
+        print_error(args, "--group-size must be 0 or at least 2")
         return EXIT_USAGE
     if args.group_overlap < 0 or (args.group_size and args.group_overlap > args.group_size - 2):
-        print("error: --group-overlap must be between 0 and group size minus 2", file=sys.stderr)
+        print_error(args, "--group-overlap must be between 0 and group size minus 2")
         return EXIT_USAGE
     if args.group_size:
         if args.depth_map:
-            print("error: --depth-map is unavailable with grouped fusion: group positions are not original frame indices", file=sys.stderr)
+            print_error(args, "--depth-map is unavailable with grouped fusion: "
+                        "group positions are not original frame indices")
             return EXIT_USAGE
         if any(not os.path.isdir(path) for path in args.input):
-            print("error: grouped fusion accepts folders only", file=sys.stderr)
+            print_error(args, "grouped fusion accepts folders only")
             return EXIT_USAGE
     if args.tile_overlap is not None and (args.tile_overlap < 0 or
             args.tile_size is not None and args.tile_overlap >= args.tile_size):
-        print("error: --tile-overlap must be nonnegative and smaller than --tile-size", file=sys.stderr)
+        print_error(args, "--tile-overlap must be nonnegative and smaller than --tile-size")
         return EXIT_USAGE
     if args.tile_threshold is not None and args.tile_threshold < 1:
-        print("error: --tile-threshold must be >= 1", file=sys.stderr)
+        print_error(args, Message("minimum", flag="--tile-threshold", min=1))
         return EXIT_USAGE
     if args.depth_map:
         # 提前校验：否则拼写错误要到融合全部跑完后才在 colorize 里炸掉
@@ -2612,7 +2623,7 @@ def _run_cli_parsed(args) -> int:
             from utils.colormap import get_lut
             get_lut(args.depth_colormap)
         except ValueError as exc:
-            print(f"error: --depth-colormap: {exc}", file=sys.stderr)
+            print_error(args, f"--depth-colormap: {exc}")
             return EXIT_USAGE
     background_extras = [flag for flag, used in (
         ("--background-mode", args.background_mode != "clean"),
@@ -2620,31 +2631,32 @@ def _run_cli_parsed(args) -> int:
         ("--save-stacked", args.save_stacked),
         ("--missing-data-map", args.missing_data_map)) if used]
     if background_extras and not args.auto_background:
-        print(f"error: {', '.join(background_extras)} requires --auto-background", file=sys.stderr)
+        print_error(args, Message("requires", flag=", ".join(background_extras),
+                                  dependency="--auto-background"))
         return EXIT_USAGE
     if args.auto_background:
         if args.group_size:
-            print("error: --auto-background is unavailable with grouped fusion: it needs the "
-                  "aligned frames of one stack", file=sys.stderr)
+            print_error(args, "--auto-background is unavailable with grouped fusion: it needs the "
+                        "aligned frames of one stack")
             return EXIT_USAGE
         if args.native_raw:
-            print("error: --auto-background is unavailable with --native-raw: it works on "
-                  "rendered colour, not camera-linear samples", file=sys.stderr)
+            print_error(args, "--auto-background is unavailable with --native-raw: it works on "
+                        "rendered colour, not camera-linear samples")
             return EXIT_USAGE
         if args.output_dir and any(isinstance(value, str) for value in
                                    (args.save_stacked, args.missing_data_map)):
-            print("error: --save-stacked / --missing-data-map with an explicit path cannot be "
-                  "used with --output-dir (every stack would overwrite the same file); use them "
-                  "without a value to derive one per stack", file=sys.stderr)
+            print_error(args, "--save-stacked / --missing-data-map with an explicit path cannot be "
+                        "used with --output-dir (every stack would overwrite the same file); use them "
+                        "without a value to derive one per stack")
             return EXIT_USAGE
         if isinstance(args.missing_data_map, str) and \
                 not args.missing_data_map.lower().endswith(".png"):
-            print("error: --missing-data-map must be a .png path", file=sys.stderr)
+            print_error(args, "--missing-data-map must be a .png path")
             return EXIT_USAGE
         if isinstance(args.save_stacked, str) and \
                 os.path.splitext(args.save_stacked)[1].lower() not in VALID_FORMATS:
-            print(f"error: --save-stacked: unsupported extension; expected one of "
-                  f"{', '.join(VALID_FORMATS)}", file=sys.stderr)
+            print_error(args, f"--save-stacked: unsupported extension; expected one of "
+                        f"{', '.join(VALID_FORMATS)}")
             return EXIT_USAGE
 
     if (args.output or args.video_out) and not args.output_dir:
@@ -2655,8 +2667,8 @@ def _run_cli_parsed(args) -> int:
         duplicate = _first_duplicate(_run_outputs(args, args.output))
         if duplicate is not None:
             path, flag, earlier = duplicate
-            print(f"error: {path} would be written twice ({earlier} and {flag}); "
-                  f"choose different paths", file=sys.stderr)
+            print_error(args, f"{path} would be written twice ({earlier} and {flag}); "
+                        "choose different paths")
             return EXIT_USAGE
 
     # Per-folder overrides (--config) are batch-only; load once here so a bad
@@ -2664,7 +2676,7 @@ def _run_cli_parsed(args) -> int:
     args._folder_overrides = {}
     if args.config:
         if not args.output_dir:
-            print("error: --config requires batch mode (--output-dir)", file=sys.stderr)
+            print_error(args, "--config requires batch mode (--output-dir)")
             return EXIT_USAGE
         try:
             def pairs(items):
@@ -2684,7 +2696,7 @@ def _run_cli_parsed(args) -> int:
             if not isinstance(args._folder_overrides, dict):
                 raise ValueError("top level must be a JSON object")
         except Exception as exc:
-            print(f"error: --config: {exc}", file=sys.stderr)
+            print_error(args, f"--config: {exc}")
             return EXIT_USAGE
 
     try:
@@ -2716,7 +2728,7 @@ def _run_cli_parsed(args) -> int:
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"config {folder}: {exc}") from exc
     except (TypeError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(args, exc)
         return EXIT_USAGE
 
     summary_write_allowed = False
@@ -2787,10 +2799,9 @@ def _run_cli_parsed(args) -> int:
 
     batch_mode = args.output_dir is not None
     if batch_mode and isinstance(args.depth_map, str) and args.depth_map:
-        print("error: --depth-map with an explicit path cannot be used with "
-              "--output-dir (every stack would overwrite the same file); "
-              "use --depth-map without a value to derive one per stack",
-              file=sys.stderr)
+        print_error(args, "--depth-map with an explicit path cannot be used with "
+                    "--output-dir (every stack would overwrite the same file); "
+                    "use --depth-map without a value to derive one per stack")
         return EXIT_USAGE
     if args.json_progress:
         _progress(event="start", version=app_display_version(),
@@ -2800,42 +2811,40 @@ def _run_cli_parsed(args) -> int:
         args._batch_ext = ("." + (args.native_batch_format or "dng")) if args.native_raw else ".png"
     else:
         if args.resume:
-            print("error: --resume requires batch mode (--output-dir)", file=sys.stderr)
+            print_error(args, "--resume requires batch mode (--output-dir)")
             return EXIT_USAGE
         if not args.output and not args.video_out:
-            print("error: one of --output / --output-dir / --video-out is required", file=sys.stderr)
+            print_error(args, Message("missing_output"))
             return EXIT_USAGE
         # A single output means "one stack". Several folders used to be
         # silently concatenated into one unrelated stack; batch users must
         # opt into --output-dir.
         dir_inputs = [p for p in args.input if os.path.isdir(os.path.abspath(p))]
         if len(dir_inputs) > 1:
-            print("error: multiple input folders require --output-dir "
-                  "(--output fuses every input into a single stack)",
-                  file=sys.stderr)
+            print_error(args, Message("multiple_input_folders"))
             return EXIT_USAGE
         if args.output:
             ext = os.path.splitext(args.output)[1].lower()
             formats = [".dng", ".tif", ".tiff", ".png"] if args.native_raw else VALID_FORMATS
             if not ext or ext not in formats:
-                print(f"error: unsupported output extension '{ext or '(none)'}'; "
-                      f"expected one of {', '.join(formats)}", file=sys.stderr)
+                print_error(args, Message("still_extension", ext=ext or "(none)",
+                                          formats=", ".join(formats)))
                 return EXIT_USAGE
 
     if args.video_out:
         from utils.path_identity import same_path
 
         if any(same_path(args.video_out, path) for path in args.input):
-            print("error: --video-out would overwrite an input", file=sys.stderr)
+            print_error(args, Message("video_overlap"))
             return EXIT_USAGE
         if not args.dry_run:
             try:
                 args._video_options = _require_video_encoder(args._video_options)
             except ValueError as exc:
-                print(f"error: {exc}", file=sys.stderr)
+                print_error(args, exc)
                 return EXIT_USAGE
             except RuntimeError as exc:
-                print(f"error: {exc}", file=sys.stderr)
+                print_error(args, exc)
                 _progress(event="error", code="processing_error", message=str(exc))
                 return EXIT_ERROR
 
@@ -2856,7 +2865,7 @@ def _run_cli_parsed(args) -> int:
                     paths = [entry]
                     protect_paths.extend(paths)
                 else:
-                    raise FileNotFoundError(f"Input not found: {entry}")
+                    raise FileNotFoundError(Message("missing_input", path=entry))
                 all_paths.extend(paths)
                 if batch_mode:
                     _validate_native_paths(paths)
@@ -2872,7 +2881,7 @@ def _run_cli_parsed(args) -> int:
                 if destination and any(same_path(destination, path) for path in protect_paths):
                     raise ValueError(f"Output would overwrite an input image: {destination}")
         except (OSError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print_error(args, exc)
             return EXIT_USAGE
 
     if args.defect_mask_path:
@@ -2882,7 +2891,7 @@ def _run_cli_parsed(args) -> int:
         if args.output and args.auto_background:
             destinations += _background_out_paths(args, args.output)
         if any(folder_args_mask_conflict(args, path) for path in destinations if path):
-            print("error: an output would overwrite the defect mask", file=sys.stderr)
+            print_error(args, "an output would overwrite the defect mask")
             return EXIT_USAGE
     single_profile: dict = {}
     try:
@@ -2898,7 +2907,7 @@ def _run_cli_parsed(args) -> int:
             try:
                 _allow_summary(planned, candidates, input_keys, input_files)
             except ValueError as exc:
-                print(f"error: {exc}", file=sys.stderr)
+                print_error(args, exc)
                 return EXIT_USAGE
 
         from core.multi_focus_fusion import MultiFocusFusion
@@ -2926,8 +2935,7 @@ def _run_cli_parsed(args) -> int:
             overlap = _output_over_inputs(args, args.output, paths)
             if overlap is not None:
                 flag, path = overlap
-                print(f"error: {flag} would overwrite an input image: {path}",
-                      file=sys.stderr)
+                print_error(args, Message("output_overlap", flag=flag, path=path))
                 return EXIT_USAGE
             if args.alignment_report:
                 _validate_alignment_report_path(args, paths)
@@ -3121,7 +3129,7 @@ def _run_cli_parsed(args) -> int:
                 error_code=exc,
                 **single_profile,
             )
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(args, exc)
         _log.exception("CLI processing failed")
         _emit_json({"mode": "batch" if batch_mode else "single", "error": str(exc)})
         if args.json_progress:
@@ -3199,9 +3207,11 @@ def describe_payload() -> dict:
             "parameters": ["--kernel", "--ai-mode", "--align-shift-limit",
                            "--param", "--align-param"],
             "subcommands": sorted(CLI_SUBCOMMANDS),
+            # Help language is a presentation option. Keep the agent-facing payload stable.
             "options": sorted(option for action in build_parser()._actions
                               if action.help != argparse.SUPPRESS
-                              for option in action.option_strings if option.startswith("--")),
+                              for option in action.option_strings
+                              if option.startswith("--") and option != LANGUAGE_OPTION),
             "control": ["gui", "ctl <command>", "describe", "version"],
         },
     }
