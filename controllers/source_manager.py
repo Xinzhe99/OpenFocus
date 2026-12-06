@@ -539,19 +539,44 @@ class SourceManager(QObject):
                              trans.t("linear_raw_profile_hint"), "",
                              QMessageBox.Icon.Information)
 
-    def _show_load_issues_notice(self, worker, loaded_count: int, skipped_drop_items: int) -> None:
-        if getattr(worker, "video", None):
-            return
-        loader = getattr(self.window, "image_loader", None)
-        if loader is None:
-            return
+    def _append_source_paths(self):
+        return getattr(self.window, "image_source_paths", ()) or tuple(
+            getattr(frame, "path", "") for frame in getattr(self.window, "raw_images", ()) or ())
+
+    @staticmethod
+    def _new_append_paths(paths, existing):
+        from utils.path_identity import file_identity, path_key
+
+        def identity(path):
+            return file_identity(path) or path_key(path)
+
+        # A container can contribute many rows. Probe each recorded spelling once.
+        spellings = set(existing)
+        seen = {identity(path) for path in spellings if path}
+        unique = []
+        for path in paths:
+            if path in spellings:
+                continue
+            spellings.add(path)
+            key = identity(path)
+            if key not in seen:
+                seen.add(key)
+                unique.append(path)
+        return unique, len(paths) - len(unique)
+
+    def _show_load_issues_notice(self, worker=None, loaded_count: int = 0,
+                                 skipped_drop_items: int = 0, duplicate_sources: int = 0) -> None:
+        loader = (getattr(self.window, "image_loader", None)
+                  if worker is not None and not getattr(worker, "video", None) else None)
         failed = int(getattr(loader, "failed_count", 0) or 0)
         skipped = int(getattr(loader, "skipped_derived_count", 0) or 0)
-        if not (skipped_drop_items or failed or skipped):
+        if not (skipped_drop_items or duplicate_sources or failed or skipped):
             return
         notices = []
         if skipped_drop_items:
             notices.append(trans.t("msg_drop_skipped_items").format(count=skipped_drop_items))
+        if duplicate_sources:
+            notices.append(trans.t("msg_append_duplicate_sources").format(count=duplicate_sources))
         if failed > 0 and skipped > 0:
             notices.append(trans.t("msg_load_frames_partial").format(
                 loaded=loaded_count, failed=failed, skipped=skipped))
@@ -571,7 +596,7 @@ class SourceManager(QObject):
                            accept_event=None, prepare_options=None, on_error=None,
                            linear_raw=False, on_finished=None, crash_restore=False,
                            non_interactive: bool = False, skipped_drop_items: int = 0,
-                           required_frame_paths=()) -> None:
+                           required_frame_paths=(), duplicate_sources: int | None = None) -> None:
         """Run the loader on a background thread and apply results on the
         UI thread when it finishes."""
         window = self.window
@@ -598,6 +623,18 @@ class SourceManager(QObject):
                 show_warning_box(window, trans.t("msg_load_failed"), message)
             if on_finished is not None:
                 on_finished(message)
+
+        if append and duplicate_sources is None and (filepaths or video):
+            fresh_paths, duplicate_sources = self._new_append_paths(filepaths or [video],
+                                                                    self._append_source_paths())
+            if not fresh_paths:
+                self._show_load_issues_notice(skipped_drop_items=skipped_drop_items,
+                                              duplicate_sources=duplicate_sources)
+                if on_finished is not None:
+                    on_finished(None)
+                return
+            if filepaths:
+                filepaths = fresh_paths
 
         current_metadata = getattr(window, "linear_dng_metadata", None)
         if append and getattr(window, "raw_images", None):
@@ -677,6 +714,12 @@ class SourceManager(QObject):
                 show_warning_box(window, trans.t("msg_load_failed"), message)
             return True
 
+        folder_filter = {}
+        if append and folder:
+            from functools import partial
+            folder_filter["filter_append_paths"] = partial(
+                self._new_append_paths, existing=self._append_source_paths())
+
         self._load_worker = _resolve_lazy('StackLoadWorker')(
             window.image_loader, folder=folder, video=video,
             filepaths=filepaths, scale=scale,
@@ -686,6 +729,7 @@ class SourceManager(QObject):
             resource_preference=getattr(window, "resource_preference", "balanced"),
             linear_raw=linear_raw,
             expected_metadata=current_metadata if append and window.raw_images else None,
+            **folder_filter,
         )
         self._load_worker._load_applied = False
         self._load_accept_event = accept_event
@@ -722,6 +766,12 @@ class SourceManager(QObject):
             try:
                 if not load_is_current():
                     return  # superseded by a newer load request
+                skipped_duplicates = (duplicate_sources or 0) + getattr(worker, "duplicate_sources", 0)
+                if getattr(worker, "duplicates_only", False):
+                    if not reject_changed_append():
+                        result_error = None
+                        self._show_load_issues_notice(duplicate_sources=skipped_duplicates)
+                    return
                 if not ok:
                     result_error = message or "Load failed"
                     if on_error is not None:
@@ -729,6 +779,9 @@ class SourceManager(QObject):
                     elif not message.startswith("CANCELLED") and accept_event is None:
                         show_warning_box(window, trans.t("msg_load_failed"),
                                          trans.t("msg_load_stack_failed_text"), message)
+                    if not message.startswith("CANCELLED"):
+                        self._show_load_issues_notice(skipped_drop_items=skipped_drop_items,
+                                                      duplicate_sources=skipped_duplicates)
                     return
                 if reject_changed_append():
                     return
@@ -875,7 +928,8 @@ class SourceManager(QObject):
                     recovery.write_snapshot(window)
                 self._show_linear_profile_notice(getattr(window, "linear_dng_metadata", None))
                 if load_is_current():
-                    self._show_load_issues_notice(worker, len(images), skipped_drop_items)
+                    self._show_load_issues_notice(worker, len(images), skipped_drop_items,
+                                                  skipped_duplicates)
                 worker._load_applied = load_is_current()
             except Exception as exc:  # pylint: disable=broad-except
                 result_error = str(exc) or "Load failed"
@@ -913,7 +967,7 @@ class SourceManager(QObject):
                         previous_state.clear()
                 if on_finished is not None:
                     on_finished(None if worker._load_applied else result_error)
-                if not crash_restore:
+                if not crash_restore and result_error is not None:
                     from utils.feature_telemetry import (
                         is_feature_telemetry_enabled,
                         profile_stack_inputs,
@@ -1281,13 +1335,21 @@ class SourceManager(QObject):
     def load_video_stack(self, video_path: str, append: bool = False) -> None:
         """Load image stack from a video file."""
         window = self.window
+        if append:
+            _, duplicate_sources = self._new_append_paths([video_path], self._append_source_paths())
+            if duplicate_sources:
+                self._show_load_issues_notice(duplicate_sources=duplicate_sources)
+                return
+        source_revision = getattr(window, "source_revision", 0)
 
         scale_factor = self._ask_load_scale(video=video_path)
         if scale_factor is None:
             return
+        if append and self._append_prompt_target_changed(source_revision):
+            return
 
         self._start_load_worker(
-            video=video_path, scale=scale_factor, append=append,
+            video=video_path, scale=scale_factor, append=append, duplicate_sources=0,
             on_success=lambda: window.add_recent_file(video_path) if hasattr(window, "add_recent_file") else None,
         )
 
@@ -1327,7 +1389,8 @@ class SourceManager(QObject):
             if qt_picker:
                 dialog.deleteLater()
 
-    def _offer_ome_import(self, paths, *, skipped_drop_items: int = 0) -> bool:
+    def _offer_ome_import(self, paths, *, skipped_drop_items: int = 0,
+                          duplicate_sources: int = 0) -> bool:
         """Route OME file opens to the same confirmation screen as OME batch jobs."""
         from core.ome_tiff import OME_TIFF_SUFFIXES, is_ome_tiff
 
@@ -1353,9 +1416,8 @@ class SourceManager(QObject):
             dialog.preload_ome_tiffs(ome_paths, focused=True)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.window._start_batch_from_dialog(dialog)
-                if skipped_drop_items:
-                    self.window.statusBar().showMessage(
-                        trans.t("msg_drop_skipped_items").format(count=skipped_drop_items), 9000)
+                self._show_load_issues_notice(skipped_drop_items=skipped_drop_items,
+                                              duplicate_sources=duplicate_sources)
                 return True
             return not dialog.ome_open_as_regular
         finally:
@@ -1545,32 +1607,17 @@ class SourceManager(QObject):
             return
         skipped_drop_items = len(paths) - len(valid_paths)
 
-        # Prompt for downsample (same UX as folder loading)
         try:
-            if self._offer_ome_import(valid_paths, skipped_drop_items=skipped_drop_items):
-                event.acceptProposedAction()
-                return
+            invalid_linear_drop = False
             if getattr(self.window, 'linear_dng_metadata', None) is not None:
                 from core.image_loader import is_raw_source
-                if len(filepaths) != len(paths) or any(not is_raw_source(path) for path in paths):
-                    show_warning_box(self.window, trans.t('msg_load_failed'), trans.t('linear_raw_invalid'))
-                    event.ignore()
-                    return
-            linear_raw = self._choose_raw_import_mode(valid_paths, append=True)
-            if linear_raw is None:
+                invalid_linear_drop = (len(filepaths) != len(paths)
+                                       or any(not is_raw_source(path) for path in paths))
+            if self._load_appended_image_files(valid_paths, skipped_drop_items=skipped_drop_items,
+                                               invalid_linear_drop=invalid_linear_drop):
+                event.acceptProposedAction()
+            else:
                 event.ignore()
-                return
-            scale = self._ask_load_scale(paths=valid_paths, linear_raw=linear_raw)
-            if scale is None:
-                # user cancelled
-                event.ignore()
-                return
-
-            # Decode on the load worker like folder loads: dropping a large
-            # file set used to freeze the window while it decoded.
-            self._start_load_worker(filepaths=valid_paths, scale=scale, append=True,
-                                    linear_raw=linear_raw, skipped_drop_items=skipped_drop_items)
-            event.acceptProposedAction()
         except Exception as exc:  # pylint: disable=broad-except
             show_message_box(
                 self.window,
@@ -2587,15 +2634,38 @@ class SourceManager(QObject):
         """Load video file dropped on app icon."""
         self.load_video_stack(video_path)
 
-    def load_image_files_from_icon(self, file_paths: list[str]) -> None:
-        """Load image files dropped on app icon."""
-        if self._offer_ome_import(file_paths):
-            return
-        linear_raw = self._choose_raw_import_mode(file_paths, append=True)
-        if linear_raw is None:
-            return
-        scale = self._ask_load_scale(paths=file_paths, linear_raw=linear_raw)
-        if scale is None:
-            return
+    def _append_prompt_target_changed(self, source_revision: int) -> bool:
+        if getattr(self.window, "source_revision", 0) == source_revision:
+            return False
+        self.window.statusBar().showMessage(trans.t("msg_append_target_changed"), 9000)
+        return True
 
-        self._start_load_worker(filepaths=list(file_paths), scale=scale, append=True, linear_raw=linear_raw)
+    def _load_appended_image_files(self, paths, *, skipped_drop_items=0,
+                                   invalid_linear_drop=False) -> bool:
+        source_revision = getattr(self.window, "source_revision", 0)
+        paths, duplicate_sources = self._new_append_paths(paths, self._append_source_paths())
+        if not paths:
+            self._show_load_issues_notice(skipped_drop_items=skipped_drop_items,
+                                          duplicate_sources=duplicate_sources)
+            return True
+        if self._offer_ome_import(paths, skipped_drop_items=skipped_drop_items,
+                                  duplicate_sources=duplicate_sources):
+            return True
+        if invalid_linear_drop:
+            show_warning_box(self.window, trans.t('msg_load_failed'), trans.t('linear_raw_invalid'))
+            return False
+        linear_raw = self._choose_raw_import_mode(paths, append=True)
+        if linear_raw is None:
+            return False
+        scale = self._ask_load_scale(paths=paths, linear_raw=linear_raw)
+        if scale is None or self._append_prompt_target_changed(source_revision):
+            return False
+
+        self._start_load_worker(filepaths=paths, scale=scale, append=True,
+                                linear_raw=linear_raw, skipped_drop_items=skipped_drop_items,
+                                duplicate_sources=duplicate_sources)
+        return True
+
+    def load_image_files_from_icon(self, file_paths: list[str]) -> None:
+        """Append image files dropped on the app icon or passed on the command line."""
+        self._load_appended_image_files(file_paths)
