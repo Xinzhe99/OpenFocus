@@ -862,8 +862,9 @@ class FolderMonitorEngine(QObject):
             subdirs_to_watch.append(sub_path)
             stack_id = f"dir:{name}"
             retry_job = self._retry_jobs.get(stack_id)
+            source_config = retry_job.config if retry_job is not None else cfg
             entries, writing, _, pending = _list_stack_files(
-                sub_path, ignore_hidden=expect_frames and retry_job is None,
+                sub_path, ignore_hidden=source_config.expected_frames > 0,
             )
             sig = _snapshot_digest(entries) if entries else ""
             already_submitted = self._processed_stacks.get(stack_id) == sig

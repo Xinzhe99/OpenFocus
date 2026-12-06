@@ -876,6 +876,58 @@ def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypa
         reopened.close()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='NTFS hidden attributes')
+@pytest.mark.parametrize('initial_expected', [0, 3])
+def test_watch_expected_frames_retry_keeps_hidden_file_policy(qapp, tmp_path, initial_expected):
+    import ctypes
+    import stat
+    from dataclasses import replace
+
+    from PyQt6.QtTest import QSignalSpy
+
+    from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
+
+    watch = tmp_path / 'watch'
+    stack = watch / 'capture'
+    stack.mkdir(parents=True)
+    visible = [stack / f'{index}.jpg' for index in range(3)]
+    hidden = stack / 'hidden.jpg'
+    for path in (*visible, hidden):
+        _write_exif_jpeg(path)
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(hidden), stat.FILE_ATTRIBUTE_HIDDEN)
+    expected = visible if initial_expected else [*visible, hidden]
+    output = tmp_path / 'output'
+    config = WatchFolderConfig(str(watch), str(output), expected_frames=initial_expected,
+                               settle_seconds=1, poll_interval_ms=60_000)
+    calls = []
+    clock = [0.0]
+
+    def render(candidate, _config, _cancelled):
+        calls.append(candidate.file_paths)
+        if len(calls) == 1:
+            raise ValueError('Recoverable decode failure')
+        return str(output / 'capture.png')
+
+    engine = FolderMonitorEngine(clock=lambda: clock[0], render_fn=render)
+    failed = QSignalSpy(engine.stack_failed)
+    complete = QSignalSpy(engine.stack_completed)
+    try:
+        engine.start(config)
+        clock[0] += 2
+        engine.scan_once()
+        assert len(failed) or failed.wait(3000)
+        job = failed[0][2]
+        engine.stop()
+        engine.start(replace(config, expected_frames=0 if initial_expected else 3))
+        assert engine.retry(job)
+        clock[0] += 2
+        engine.scan_once()
+        assert len(complete) or complete.wait(3000)
+        assert calls == [tuple(map(str, expected))] * 2
+    finally:
+        engine.shutdown()
+
+
 @pytest.mark.parametrize('loose', [False, True])
 @pytest.mark.parametrize('fully_unreadable', [False, True])
 @pytest.mark.parametrize('expected_frames', [0, 3])
