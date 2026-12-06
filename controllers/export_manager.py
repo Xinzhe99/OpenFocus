@@ -344,7 +344,9 @@ class HtmlAnimationWorker(QThread):
                 should_cancel=self._cancelled.is_set,
                 linear_dng_metadata=self.linear_dng_metadata,
             )
-            self.completed.emit(True, written, len(self.frames))
+            selected = self.options.frame_range
+            count = selected[1] - selected[0] if selected is not None else len(self.frames)
+            self.completed.emit(True, written, count)
         except HtmlAnimationExportCancelled:
             self.completed.emit(False, 'CANCELLED', 0)
         except ResourceLimitError:
@@ -2107,8 +2109,8 @@ class ExportManager:
         window = self.window
         if self.html_anim_worker is not None:
             return
-        reg_frames = list(getattr(window, 'registration_results', ()) or ())
-        raw_frames = list(getattr(window, 'raw_images', ()) or ())
+        reg_frames = tuple(getattr(window, 'registration_results', ()) or ())
+        raw_frames = tuple(getattr(window, 'raw_images', ()) or ())
         if not reg_frames and not raw_frames:
             show_warning_box(
                 window,
@@ -2121,26 +2123,36 @@ class ExportManager:
         fused_img = selected_out[0] if selected_out is not None else getattr(window, 'fusion_result', None)
         folder_name = os.path.basename(getattr(window, 'current_folder_path', '') or '').strip()
         default_title = folder_name or "OpenFocus Interactive Focus Stack"
+        record = self._registered_record() if reg_frames else None
+        metadata = getattr(window, 'linear_dng_metadata', None)
+        names = getattr(window, 'image_filenames', ())
+        sources = {}
+        if reg_frames:
+            sources['registered'] = (
+                reg_frames,
+                tuple(getattr(window, 'registration_filenames', names) or ()),
+                getattr(record, 'linear_dng_metadata', None) if record is not None else metadata,
+            )
+        if raw_frames:
+            sources['input'] = (raw_frames, tuple(names or ()), metadata)
 
         dlg = _resolve_lazy('HtmlAnimationDialog')(
             window,
-            has_registered=bool(reg_frames),
-            has_input=bool(raw_frames),
-            has_fused=fused_img is not None,
+            sources=sources,
+            fused_image=fused_img,
             default_title=default_title,
         )
-        if not dlg.exec():
-            return
+        try:
+            if not dlg.exec() or _window_unavailable(window):
+                return
+            options = dlg.options()
+            source_choice = dlg.selected_source()
+        finally:
+            if is_qobject_alive(dlg):
+                dlg.deleteLater()
 
-        options = dlg.options()
-        source_choice = dlg.selected_source()
-        if source_choice == 'registered' and reg_frames:
-            frames = tuple(reg_frames)
-            names = tuple(getattr(window, 'registration_filenames', getattr(window, 'image_filenames', ())) or ())
-            record = self._registered_record()
-        else:
-            frames = tuple(raw_frames if raw_frames else reg_frames)
-            names = tuple(getattr(window, 'image_filenames', ()) or ())
+        frames, names, metadata = sources[source_choice]
+        if source_choice != 'registered':
             record = None
 
         default_filename = self.generate_default_filename() + "_interactive.html"
@@ -2163,9 +2175,6 @@ class ExportManager:
         except ValueError as exc:
             show_error_box(window, trans.t('msg_save_failed_title'), trans.t('msg_save_failed_text'), str(exc))
             return
-
-        metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
-                    else getattr(window, 'linear_dng_metadata', None))
 
         from utils.frame_pixels import _PixelProgress
         self.html_anim_progress_dialog = _PixelProgress(
