@@ -53,6 +53,10 @@ RECENT_DIALOG_DIRS_KEY = "ui/recent_dialog_dirs"
 LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
+_MAGNIFIER_KEYS = {
+    'source': ('ui/source_magnifier_size', 'ui/source_magnifier_zoom'),
+    'result': ('ui/result_magnifier_size', 'ui/result_magnifier_zoom'),
+}
 IMAGE_SAVE_TYPES = frozenset({
     ".png", ".tif", ".tiff", ".jpg", ".jpeg", ".jpe", ".jfif", ".bmp", ".webp", ".dng", ".jp2", ".psd",
 })
@@ -564,6 +568,7 @@ def restore_default_settings(window) -> None:
                  'raw_develop/demosaic', 'raw_develop/exposure_ev',
                  'raw_develop/auto_bright', 'raw_develop/output_color',
                  'raw_develop/external_dng_converter_path'))
+    keys.update(key for pair in _MAGNIFIER_KEYS.values() for key in pair)
     previous = {key: settings.value(key) for key in keys if settings.contains(key)}
     attributes = {attr: getattr(window, attr, default)
                   for attr, (_key, default, _kind) in _PERSISTED_FIELDS.items()}
@@ -597,6 +602,15 @@ def restore_default_settings(window) -> None:
         settings.sync()
         raise
 
+
+
+def bind_magnifier_settings(canvas, panel: str) -> None:
+    size_key, zoom_key = _MAGNIFIER_KEYS[panel]
+    settings = get_settings()
+    canvas.set_magnifier_settings(size=_cast(settings.value(size_key), float, None),
+                                  zoom=_cast(settings.value(zoom_key), float, None))
+    canvas.magnifierSizeChanged.connect(lambda size: settings.setValue(size_key, size))
+    canvas.magnifierZoomChanged.connect(lambda zoom: settings.setValue(zoom_key, zoom))
 
 
 def get_saved_language():

@@ -256,6 +256,7 @@ from utils.image_utils import cv2_to_pixmap
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.platform_utils import get_ui_font_families
 from utils.settings_store import (
+    bind_magnifier_settings,
     load_window_settings,
     save_window_settings,
     get_saved_language,
@@ -901,6 +902,7 @@ class OpenFocus(QMainWindow):
         self._panel_widgets = [source_panel.widget]
         self.lbl_source_title = source_panel.title
         self.lbl_source_img = source_panel.image_label
+        bind_magnifier_settings(self.lbl_source_img, 'source')
         self.exposure_reference_badge = source_panel.exposure_reference_badge
         self.lbl_source_img.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.lbl_source_img.customContextMenuRequested.connect(
@@ -938,6 +940,7 @@ class OpenFocus(QMainWindow):
         self._panel_widgets.append(result_panel.widget)
         self.lbl_result_title = result_panel.title
         self.lbl_result_img = result_panel.image_label
+        bind_magnifier_settings(self.lbl_result_img, 'result')
         self.result_control_bar = result_panel.control_bar
         self.result_slider = result_panel.slider
         self.live_preview_page = result_panel.live_preview_page
@@ -3457,6 +3460,8 @@ class OpenFocus(QMainWindow):
         try:
             with self._restore_scope():
                 restore_default_settings(self)
+                self.lbl_source_img.reset_magnifier_settings()
+                self.lbl_result_img.reset_magnifier_settings()
                 configure_storage_directory(self.storage_directory)
                 self.drag_export_format = '.jpg'
                 self.reset_to_default()

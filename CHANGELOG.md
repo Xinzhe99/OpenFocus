@@ -37,6 +37,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Export All** honors the output format explicitly selected in the output menu.
 - Method Comparison restores its window size and the reference/result divider
   when reopened.
+- The source and result magnifiers remember their size and magnification across
+  desktop sessions.
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
