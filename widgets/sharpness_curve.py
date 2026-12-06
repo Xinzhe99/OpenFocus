@@ -3,12 +3,19 @@
 Displays a normalized Laplacian-variance curve over the frame stack so users
 can spot out-of-focus or duplicated frames at a glance and jump to them.
 """
+import csv
+import html
 from bisect import bisect_left
 from typing import List
 
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QInputDialog, QMenu, QWidget
+
+from locales import trans
+from utils.file_dialogs import FileDialog
+from utils.settings_store import image_save_default, remember_image_save
+from utils.ui_utils import show_error_box
 
 OUTLIER_RATIO = 0.35  # frames below this fraction of the max are flagged
 
@@ -20,6 +27,9 @@ class SharpnessCurveWidget(QWidget):
         super().__init__(parent)
         self._values: List[float] = []
         self._rows: List[int] = []
+        self._sources: list[tuple[str, str]] | None = None
+        self._peak = 1.0
+        self._threshold_percent = round(OUTLIER_RATIO * 100)
         self._current = -1
         self.setMinimumHeight(34)
         self.setMaximumHeight(44)
@@ -32,9 +42,12 @@ class SharpnessCurveWidget(QWidget):
         self._tooltip_base = text
         self.setToolTip(text)
 
-    def set_data(self, values: List[float], *, rows: List[int] | None = None) -> None:
+    def set_data(self, values: List[float], *, rows: List[int] | None = None,
+                 sources: list[tuple[str, str]] | None = None) -> None:
         self._values = [max(0.0, float(v)) for v in values]
         self._rows = list(range(len(values))) if rows is None else rows
+        self._sources = sources
+        self._peak = (max(self._values) if self._values else 0.0) or 1.0
         self.setToolTip(self._tooltip_base)
         self.setVisible(len(self._values) >= 2)
         self.update()
@@ -47,6 +60,8 @@ class SharpnessCurveWidget(QWidget):
     def clear(self) -> None:
         self._values = []
         self._rows = []
+        self._sources = None
+        self._peak = 1.0
         self._current = -1
         self.setToolTip(self._tooltip_base)
         self.setVisible(False)
@@ -64,12 +79,73 @@ class SharpnessCurveWidget(QWidget):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        n = len(self._values)
-        if n:
-            row = self._rows[self._index_from_x(event.position().x())]
-            extra = f" — #{row + 1}" if self._tooltip_base else f"#{row + 1}"
-            self.setToolTip(self._tooltip_base + extra)
+        if self._values:
+            index = self._index_from_x(event.position().x())
+            row = self._rows[index] + 1
+            value = self._values[index]
+            text = trans.t("sharpness_point").format(row=row, score=format(value, ".8g"))
+            if self._sources is not None and self._sources[index][0]:
+                text += "\n" + self._sources[index][0]
+            if value < self._cutoff():
+                text += "\n" + trans.t("sharpness_below_threshold")
+            if self._tooltip_base:
+                text += "\n" + self._tooltip_base
+            self.setToolTip("<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>")
         super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.setToolTip(self._tooltip_base)
+        super().leaveEvent(event)
+
+    def _cutoff(self) -> float:
+        if len(self._values) < 4:
+            return 0.0
+        return self._peak * (self._threshold_percent / 100)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        if len(self._values) < 2:
+            return
+        menu = QMenu(self)
+        threshold = menu.addAction(trans.t("sharpness_threshold_action"))
+        export = menu.addAction(trans.t("sharpness_export_csv"))
+        action = menu.exec(event.globalPos())
+        menu.deleteLater()
+        if action is threshold:
+            self._edit_threshold()
+        elif action is export:
+            self._export_csv()
+        event.accept()
+
+    def _edit_threshold(self) -> None:
+        percent, accepted = QInputDialog.getInt(
+            self, trans.t("sharpness_threshold_title"), trans.t("sharpness_threshold_percent"),
+            self._threshold_percent, 0, 100,
+        )
+        if accepted:
+            self._threshold_percent = percent
+            self.update()
+
+    def _export_csv(self) -> None:
+        values, rows, sources = self._values, self._rows, self._sources
+        cutoff, percent = self._cutoff(), self._threshold_percent
+        path, _ = FileDialog.getSaveFileName(
+            self, trans.t("sharpness_export_csv"), image_save_default("sharpness.csv"),
+            trans.t("sharpness_csv_filter"),
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("source_row", "source_filename", "source_frame_id",
+                                 "sharpness_score", "threshold_percent", "marked_below_threshold"))
+                for index, (row, value) in enumerate(zip(rows, values)):
+                    name, frame_id = sources[index] if sources is not None else ("", "")
+                    writer.writerow((row + 1, name, frame_id, value, percent, int(value < cutoff)))
+        except OSError as exc:
+            show_error_box(self, trans.t("msg_save_failed_title"), str(exc))
+            return
+        remember_image_save(path)
 
     def _theme_colors(self):
         """Read paint colors from the applied theme, independent of the OS."""
@@ -92,21 +168,21 @@ class SharpnessCurveWidget(QWidget):
         n = len(self._values)
         if n < 2:
             return
-        vmax = max(self._values) or 1.0
+        cutoff = self._cutoff()
 
         flagged = []
         poly = QPolygonF()
         for i, v in enumerate(self._values):
             x = i / (n - 1) * (w - 2) + 1
-            y = (h - 8) * (1.0 - v / vmax) + 4
+            y = (h - 8) * (1.0 - v / self._peak) + 4
             poly.append(QPointF(x, y))
-            if v < vmax * OUTLIER_RATIO:
+            if v < cutoff:
                 flagged.append((x, y))
 
         painter.setPen(QPen(line, 1.6))
         painter.drawPolyline(poly)
 
-        if flagged and n >= 4:
+        if flagged:
             painter.setPen(QPen(alert, 1))
             painter.setBrush(alert)
             for x, y in flagged:
