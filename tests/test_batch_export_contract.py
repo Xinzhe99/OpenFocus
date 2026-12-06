@@ -296,7 +296,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     window.show()
     manager = BatchManager(window)
     success = make_stack(tmp_path / 'first')
-    failed = make_stack(tmp_path / 'second')
+    failed = make_stack(tmp_path / 'second.mp4')
     removed = tmp_path / 'removed'
     removed.mkdir()
     damaged = failed / 'img2.png'
@@ -304,7 +304,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     damaged.write_bytes(b'broken image')
     output = tmp_path / 'out'
     output.mkdir()
-    collision = output / 'capture_second.png'
+    collision = output / 'capture_second.mp4.png'
     collision.write_bytes(b'existing output')
     settings = {'format': 'png', 'fusion_method': 'guided_filter', 'reg_methods': [],
                 'output_name_prefix': 'capture', 'runtime_settings': {'thread_count': 1}}
@@ -404,7 +404,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
         else:
             assert final_title == trans.t('batch_done_title')
             assert manager.last_results['counts']['success'] == 1
-            assert set(output.iterdir()) == {first_output, collision, output / 'capture_second_2.png'}
+            assert set(output.iterdir()) == {first_output, collision, output / 'capture_second.mp4_2.png'}
     finally:
         poll.stop()
         deadline.stop()

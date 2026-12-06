@@ -2217,7 +2217,9 @@ class BatchWorker(QThread):
                                     paths = tuple(dict.fromkeys(item[0] for item in data))
                                     retry_tasks.append(_BatchRetryTask(name, data, paths, split_source=source))
                             else:
-                                directory = not ome and not is_video_file(source_path)
+                                directory = not ome and (
+                                    not is_video_file(source_path) or os.path.isdir(source_path)
+                                )
                                 retry_tasks.append(_BatchRetryTask(name, data, (source_path,), directory))
                     self.progress_updated.emit(index + 1, total, trans_batch_progress(index + 1, total, name))
                 counts = _count_task_states(self.task_results, total)
