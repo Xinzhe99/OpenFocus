@@ -577,8 +577,13 @@ def test_deep_curve_hover_uses_indexing_and_export_streams_rows(qapp, monkeypatc
 
     path = tmp_path / 'deep.csv'
     monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *args: (str(path), ''))
-    monkeypatch.setattr('widgets.sharpness_curve.remember_image_save', lambda path: None)
+    remembered = []
+    reported = []
+    monkeypatch.setattr('widgets.sharpness_curve.set_last_dialog_dir', lambda p: remembered.append(p))
+    monkeypatch.setattr('widgets.sharpness_curve.report_export_saved', lambda *a, **k: reported.append((a, k)))
     curve._export_csv()
+    assert remembered == [str(path)]
+    assert len(reported) == 1 and reported[0][0][1] == (str(path),)
     with path.open(encoding='utf-8-sig', newline='') as stream:
         reader = csv.DictReader(stream)
         for index, row in enumerate(reader):

@@ -1081,7 +1081,9 @@ def test_sharpness_curve_follows_the_applied_theme(qapp, monkeypatch):
     assert light[2] != dark[2]
     assert dark[2].lightness() > light[2].lightness()  # text brighter on dark
     assert dark[0].lightness() > light[0].lightness()  # curve stays visible
-    assert dark[3].lightness() > light[3].lightness()  # out-of-focus alert
+    assert dark[3].lightness() > light[3].lightness()  # out-of-focus marker stays visible
+    assert dark[3].name().lower() != styles.palette("dark")["danger"].lower()
+    assert light[3].name().lower() != styles.palette("light")["danger"].lower()
     # the axis keeps the opposite sense: a faint grey rule on white, a mid
     # grey one on the dark background
     assert light[1].lightness() > dark[1].lightness()
@@ -2173,3 +2175,90 @@ def test_old_comparison_timer_cannot_cancel_a_restarted_run(qapp, monkeypatch):
         assert rm._compare_mode
     finally:
         rm.on_render_error("CANCELLED: test cleanup")
+
+
+def test_styles_status_bar_buttons_spinbox_padding_and_panel_caption_font(qapp, monkeypatch):
+    from ui import styles
+    from ui.image_panels import _panel_qss
+    from ui.right_panel import _MethodHelpButton
+    from utils.design_tokens import ui_font_sizes
+
+    for theme in ("light", "dark", "gray"):
+        qss = styles.get_theme_style(theme)
+        assert "QStatusBar QPushButton {" in qss
+        assert "padding: 0 2px 0 6px;" in qss
+
+    monkeypatch.setattr(styles, "CURRENT_FONT_SIZE", 13)
+    expected_caption = ui_font_sizes(13)["caption"]
+    panel_qss = _panel_qss("dark")
+    assert f"font-size: {expected_caption}pt;" in panel_qss
+    assert "font-size: 9pt;" not in panel_qss
+
+    help_btn = _MethodHelpButton(None, "help_method_title")
+    try:
+        assert help_btn.objectName() == "helpButton"
+        assert help_btn.styleSheet() == ""
+    finally:
+        help_btn.deleteLater()
+
+
+def test_crop_only_guards_substacks_compare_and_depth_map_in_main_window(qapp, monkeypatch):
+    from core.algorithms import CROP_ONLY_ALIGNMENT
+    from main import OpenFocus
+
+    window = OpenFocus()
+    try:
+        window.raw_images = [np.zeros((24, 32, 3), dtype=np.uint8) for _ in range(5)]
+        window.image_filenames = [f"f{i}.png" for i in range(5)]
+        window.image_source_paths = [f"f{i}.png" for i in range(5)]
+        window._sync_crop_only_actions()
+
+        assert window.ui_objs["action_render_substacks"].isEnabled()
+        assert window.ui_objs["action_method_compare"].isEnabled()
+        assert window.ui_objs["menu_depth_map"].isEnabled()
+
+        window.set_alignment_method(CROP_ONLY_ALIGNMENT)
+        assert window.is_crop_only_selected()
+        assert not window.ui_objs["action_render_substacks"].isEnabled()
+        assert not window.ui_objs["action_method_compare"].isEnabled()
+        assert not window.ui_objs["menu_depth_map"].isEnabled()
+
+        warnings = []
+        monkeypatch.setattr("main.show_warning_box", lambda *a, **k: warnings.append(a))
+        window.show_render_substacks_dialog()
+        assert len(warnings) == 1
+
+        # Compare and Depth Map refuse to launch while Crop-Only is selected.
+        from dialogs.compare import CompareDialog
+        from dialogs.depthmap import DepthMapDialog
+
+        opened = []
+        monkeypatch.setattr(CompareDialog, "exec", lambda self: opened.append("compare"))
+        monkeypatch.setattr(DepthMapDialog, "exec", lambda self: opened.append("depth"))
+        window.show_compare_dialog()
+        window.show_depth_map_dialog()
+        assert opened == []
+
+        # ROI context menu disables numeric editing while render pipeline is busy.
+        window.set_alignment_method("none")
+        assert window.ui_objs["action_render_substacks"].isEnabled()
+        assert window.ui_objs["action_method_compare"].isEnabled()
+        assert window.ui_objs["menu_depth_map"].isEnabled()
+
+        window.roi_aligned_images = [np.zeros((24, 32, 3), dtype=np.uint8)]
+        window.roi_mode_active = True
+        window.lbl_result_img.roi_mode = True
+        monkeypatch.setattr(window.render_manager, "is_pipeline_busy", lambda: True)
+        menu = window.build_roi_context_menu()
+        assert menu is not None
+        try:
+            action = next(a for a in menu.actions() if a.objectName() == "action_edit_roi_coordinates")
+            assert not action.isEnabled()
+        finally:
+            menu.deleteLater()
+        assert window.show_roi_coordinates_dialog() is False
+    finally:
+        window._force_quit = True
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()

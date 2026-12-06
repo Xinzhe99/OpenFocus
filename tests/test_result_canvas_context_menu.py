@@ -370,3 +370,62 @@ def test_result_line_follows_history_through_zoom_compare_and_empty(qapp):
         host.close()
         host.deleteLater()
         qapp.processEvents()
+
+
+def test_roi_inside_right_click_emits_context_menu_and_dialog_enforces_bounds(qapp):
+    from ui.image_panels import ROICoordinatesDialog, _ResultZoomBar
+    from widgets.stepper import StepperSpinBox
+
+    source_panel = create_source_panel()
+    result_panel = create_result_panel()
+    canvas = result_panel.image_label
+    try:
+        assert source_panel.control_bar.height() == result_panel.control_bar.height() == 52
+        src_zoom = source_panel.widget.findChild(_ResultZoomBar)
+        res_zoom = result_panel.widget.findChild(_ResultZoomBar)
+        assert src_zoom is not None and src_zoom.isHidden()
+        assert res_zoom is not None and res_zoom.isHidden()
+
+        result_panel.widget.resize(640, 520)
+        canvas.set_display_pixmap(_pixmap(320, 240))
+        result_panel.widget.show()
+        qapp.processEvents()
+        assert res_zoom.isVisible()
+
+        emitted = []
+        roi_exited = []
+        canvas.customContextMenuRequested.connect(lambda pt: emitted.append((pt.x(), pt.y())))
+        canvas.roiModeExitRequested.connect(lambda: roi_exited.append(True))
+
+        canvas.roi_mode = True
+        canvas.set_roi_rect(QRectF(80, 60, 120, 100))
+        inside = canvas._map_from_base(QPointF(140, 110)).toPoint()
+        pos = (inside.x(), inside.y())
+        _mouse(canvas, QEvent.Type.MouseButtonPress, pos,
+               Qt.MouseButton.RightButton, Qt.MouseButton.RightButton)
+        _mouse(canvas, QEvent.Type.MouseButtonRelease, pos,
+               Qt.MouseButton.RightButton, Qt.MouseButton.NoButton)
+        _send_mouse_context_event(canvas, pos)
+        assert roi_exited == []
+        assert emitted == [pos]
+
+        dialog = ROICoordinatesDialog(320, 240, QRectF(80, 60, 120, 100))
+        try:
+            for spin in (dialog.spin_x, dialog.spin_y, dialog.spin_w, dialog.spin_h):
+                assert isinstance(spin, StepperSpinBox)
+                assert spin.minimumWidth() == spin.maximumWidth() == 132
+            assert dialog.spin_w.minimum() == 5
+            assert dialog.spin_h.minimum() == 5
+            dialog.spin_x.setValue(310)
+            assert dialog.spin_w.maximum() == 10
+            dialog.spin_w.setValue(1)  # clamped to min 5
+            assert dialog.roi_rect() == QRectF(310, 60, 5, 100)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+    finally:
+        source_panel.widget.close()
+        source_panel.widget.deleteLater()
+        result_panel.widget.close()
+        result_panel.widget.deleteLater()
+        qapp.processEvents()
