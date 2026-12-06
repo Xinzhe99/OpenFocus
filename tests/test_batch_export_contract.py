@@ -228,6 +228,191 @@ def test_batch_summary_releases_previous_progress_dialog(qapp, outcome):
     window.close()
 
 
+@pytest.mark.parametrize('mode', ['multiple_folders', 'single_folder', 'ome_tiff'])
+def test_batch_retry_keeps_partial_exports_and_original_stack_identity(qapp, tmp_path, monkeypatch, mode):
+    source = make_stack(tmp_path / 'stack')
+    options = {'folder_paths': [str(source)], 'import_mode': mode, 'output_type': 'same',
+               'output_path': '', 'use_gpu': False, 'thread_count': 1}
+    settings = {'format': 'png', 'fusion_method': 'guided_filter', 'save_aligned': True}
+    initial_settings = settings.copy()
+    if mode == 'single_folder':
+        entries = [(str(path), _read_image_any(str(path)), None) for path in sorted(source.iterdir())]
+        initial_settings['frozen_stacks'] = [entries, entries]
+    elif mode == 'ome_tiff':
+        import tifffile
+
+        path = source / 'study.ome.tiff'
+        volumes = np.full((2, 2, 12, 16), 1000, np.uint16)
+        tifffile.imwrite(path, volumes, ome=True, metadata={'axes': 'TZYX'}, photometric='minisblack')
+        options['folder_paths'] = [str(path)]
+
+    save_image = BatchWorker._save_image
+    fail_once = True
+    task_index = 0 if mode == 'multiple_folders' else 1
+
+    def reject_one_aligned_frame(worker, path, *args, **kwargs):
+        nonlocal fail_once
+        if fail_once and worker._task_progress[0] == task_index and Path(path).parent.name.endswith('_aligned'):
+            fail_once = False
+            return False
+        return save_image(worker, path, *args, **kwargs)
+
+    def run(worker):
+        errors, result = [], {}
+        worker.finished.connect(result.update)
+        worker.error.connect(errors.append)
+        worker.run()
+        assert not errors, errors
+        return result
+
+    monkeypatch.setattr(BatchWorker, '_save_image', reject_one_aligned_frame)
+    initial = run(BatchWorker(processing_settings=initial_settings, **options))
+    assert initial['counts']['success'] == task_index
+    assert initial['counts']['partial'] == 1
+    previous = {path: path.read_bytes() for path in source.rglob('*') if path.is_file()}
+    artifacts = [path for task in initial['tasks'] for path in task['artifacts']]
+    options['folder_paths'] = []
+    retry = run(BatchWorker(processing_settings=settings, retry_tasks=initial['retry_tasks'],
+                            previous_artifacts=artifacts, **options))
+    assert retry['success'] == retry['total'] == 1
+    assert retry['tasks'][0]['name'] == initial['tasks'][task_index]['name']
+    assert retry['outputs'][0] not in initial['outputs']
+    assert all(path.read_bytes() == content for path, content in previous.items())
+
+
+@pytest.mark.parametrize('cancel_retry', [False, True])
+def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, cancel_retry):
+    from threading import Event
+
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    from controllers.batch_manager import BatchManager
+    from locales import trans
+
+    window = QWidget()
+    window.render_complete_sound = False
+    window.use_gpu = False
+    window.show()
+    manager = BatchManager(window)
+    success = make_stack(tmp_path / 'first')
+    failed = make_stack(tmp_path / 'second.mp4')
+    removed = tmp_path / 'removed'
+    removed.mkdir()
+    damaged = failed / 'img2.png'
+    repaired = damaged.read_bytes()
+    damaged.write_bytes(b'broken image')
+    output = tmp_path / 'out'
+    output.mkdir()
+    collision = output / 'capture_second.mp4.png'
+    collision.write_bytes(b'existing output')
+    settings = {'format': 'png', 'fusion_method': 'guided_filter', 'reg_methods': [],
+                'output_name_prefix': 'capture', 'runtime_settings': {'thread_count': 1}}
+    paths = [str(path) for path in (success, failed, removed)]
+    entered, release = Event(), Event()
+    processed = []
+    real_process = BatchWorker.process_single_folder
+
+    def process_folder(worker, path):
+        processed.append((path, worker.thread_count, worker.use_gpu))
+        if cancel_retry and worker._retry_tasks is not None:
+            entered.set()
+            release.wait(5)
+        return real_process(worker, path)
+
+    monkeypatch.setattr(BatchWorker, 'process_single_folder', process_folder)
+    loop = QEventLoop()
+    poll = QTimer()
+    initial_results, final_buttons, competing_dialogs = [], [], []
+    errors = []
+    first_output = output / 'capture_first.png'
+
+    def interact():
+        dialog = qapp.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            buttons = {button.text(): button for button in dialog.buttons()}
+            if dialog.windowTitle() == trans.t('batch_error_title') or (
+                not initial_results and dialog.windowTitle() != trans.t('batch_running_title')
+                and not first_output.exists()
+            ):
+                errors.append(dialog.informativeText())
+                dialog.accept()
+                loop.quit()
+                return
+            if dialog.windowTitle() == trans.t('batch_running_title'):
+                competing_dialogs.append(dialog.windowTitle())
+                dialog.accept()
+            elif not initial_results:
+                initial_results.append((manager.last_results, first_output.read_bytes(), buttons.keys()))
+                damaged.write_bytes(repaired)
+                removed.rmdir()
+                settings['format'] = 'jpg'
+                settings['runtime_settings']['thread_count'] = 3
+                window.use_gpu = True
+                poll.stop()
+                QTimer.singleShot(0, poll.start)
+                manager.start_batch_processing(paths, 'custom', str(output), settings)
+                retry = buttons.get(trans.t('batch_retry_failed'))
+                (retry or dialog.button(QMessageBox.StandardButton.Ok)).click()
+                if retry:
+                    retry.click()
+            else:
+                final_buttons.append((dialog.windowTitle(), set(buttons)))
+                dialog.button(QMessageBox.StandardButton.Ok).click()
+        elif entered.is_set() and not release.is_set():
+            manager._progress_dialog._cancel_btn.click()
+            release.set()
+        elif final_buttons and manager._thread is None:
+            loop.quit()
+
+    poll.setInterval(10)
+    poll.timeout.connect(interact)
+    deadline = QTimer()
+    deadline.setSingleShot(True)
+
+    def abort():
+        poll.stop()
+        release.set()
+        manager._cancel_running_batch()
+        dialog = qapp.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            dialog.reject()
+        loop.quit()
+
+    deadline.timeout.connect(abort)
+    try:
+        manager.start_batch_processing(paths, 'custom', str(output), settings)
+        poll.start()
+        deadline.start(15000)
+        loop.exec()
+        assert not errors, errors
+        assert deadline.isActive(), (processed, initial_results, final_buttons, manager.last_error)
+        assert competing_dialogs == [trans.t('batch_running_title')]
+        initial, original_content, initial_buttons = initial_results[0]
+        assert (initial['counts']['success'], initial['counts']['failed']) == (1, 2)
+        assert trans.t('batch_retry_failed') in initial_buttons
+        assert processed == [(path, 1, False) for path in (*paths, paths[1])]
+        assert first_output.read_bytes() == original_content
+        assert collision.read_bytes() == b'existing output'
+        final_title, buttons = final_buttons[0]
+        assert trans.t('batch_retry_failed') not in buttons
+        assert manager.last_results['total'] == 1
+        if cancel_retry:
+            assert final_title == trans.t('compare_cancelled')
+            assert manager.last_results['counts']['cancelled'] == 1
+            assert set(output.iterdir()) == {first_output, collision}
+        else:
+            assert final_title == trans.t('batch_done_title')
+            assert manager.last_results['counts']['success'] == 1
+            assert set(output.iterdir()) == {first_output, collision, output / 'capture_second.mp4_2.png'}
+    finally:
+        poll.stop()
+        deadline.stop()
+        release.set()
+        manager._teardown_worker()
+        window.close()
+
+
 def test_explicit_encoding_and_duplicate_stems_do_not_overwrite(qapp, tmp_path):
     source = make_stack(tmp_path / 'stack', ('frame.png', 'frame.tif'))
     _, result = run_batch([source], tmp_path / 'out', format='jpg')
@@ -592,16 +777,109 @@ def checked_export_stack(qapp, tmp_path, monkeypatch):
     assert not errors
 
 
+@pytest.fixture
+def gif_export_settings(tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'gif-settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    return settings
+
+
+@pytest.mark.parametrize('cancel_in_picker', [False, True])
+def test_gif_cancel_preserves_saved_options_and_image_folder(
+        qapp, tmp_path, checked_export_stack, gif_export_settings, cancel_in_picker):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialogButtonBox
+    from utils.file_dialogs import FileDialog, control_picker_context
+    from utils.settings_store import LAST_IMAGE_SAVE_DIR_KEY
+
+    settings = gif_export_settings
+    settings.setValue('export/gif_duration_ms', 750)
+    settings.setValue('export/gif_resolution', '1080p')
+    settings.setValue(LAST_IMAGE_SAVE_DIR_KEY, str(tmp_path))
+    settings.sync()
+    original = {key: settings.value(key) for key in settings.allKeys()}
+    seen = []
+
+    def dismiss_picker():
+        picker = qapp.activeModalWidget()
+        seen.append(type(picker))
+        buttons = picker.findChild(QDialogButtonBox)
+        QTest.mouseClick(buttons.button(QDialogButtonBox.StandardButton.Cancel), Qt.MouseButton.LeftButton)
+
+    def change_options():
+        dialog = qapp.activeModalWidget()
+        seen.append((dialog.get_duration(), dialog.get_resolution()))
+        dialog.duration_spinbox.setValue(200)
+        dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData('720p'))
+        if cancel_in_picker:
+            QTimer.singleShot(0, dismiss_picker)
+        QTest.mouseClick(dialog.ok_button if cancel_in_picker else dialog.cancel_button,
+                         Qt.MouseButton.LeftButton)
+
+    QTimer.singleShot(0, change_options)
+    manager = checked_export_stack.export_manager
+    with control_picker_context():
+        manager.save_as_gif('input')
+
+    assert seen == ([(750, '1080p'), FileDialog] if cancel_in_picker else [(750, '1080p')])
+    assert manager.gif_worker is None
+    assert {key: settings.value(key) for key in settings.allKeys()} == original
+
+
+def test_gif_dialog_falls_back_from_invalid_preferences(qapp, gif_export_settings):
+    from dialogs.settings import DurationDialog
+
+    settings = gif_export_settings
+    settings.setValue('export/gif_duration_ms', 'invalid')
+    settings.setValue('export/gif_resolution', 'custom')
+    dialog = DurationDialog()
+    assert (dialog.get_duration(), dialog.get_resolution()) == (500, 'original')
+    assert settings.value('export/gif_duration_ms') == 'invalid'
+    assert settings.value('export/gif_resolution') == 'custom'
+
+
 @pytest.mark.parametrize(('target', 'values'), [('input', [20, 140]), ('registered', [140, 20])])
 def test_gif_skips_unchecked_frames_and_keeps_frame_labels(
-        qapp, tmp_path, monkeypatch, checked_export_stack, target, values):
+        qapp, tmp_path, monkeypatch, checked_export_stack, gif_export_settings, target, values):
     from PIL import Image, ImageSequence
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
     from controllers import export_manager
+    from dialogs.settings import DurationDialog
+    from ui.context_help import resolve_help_target
+    from utils import settings_store
+
+    window = checked_export_stack
+    window.raw_images = tuple(np.full((1002, 1601, 3), int(frame[0, 0, 0]), np.uint8)
+                              for frame in window.raw_images)
+    window.registration_results = tuple(window.raw_images[i] for i in (1, 2, 0))
 
     destination = tmp_path / 'checked.gif'
-    duration = SimpleNamespace(exec=lambda: True, get_duration=lambda: 120)
-    monkeypatch.setattr(export_manager, 'DurationDialog', lambda _window: duration)
-    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', lambda *a: (str(destination), ''))
+    remembered = []
+    remember = settings_store.remember_image_save
+
+    def remember_destination(path):
+        remembered.append(path)
+        remember(path)
+
+    seen = []
+
+    def accept_options():
+        dialog = qapp.activeModalWidget()
+        seen.append((dialog.get_duration(), dialog.get_resolution(),
+                     resolve_help_target(dialog.resolution_combo)[1]))
+        dialog.duration_spinbox.setValue(120)
+        dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData('720p'))
+        QTest.mouseClick(dialog.ok_button, Qt.MouseButton.LeftButton)
+
+    monkeypatch.setattr(settings_store, 'remember_image_save', remember_destination)
+    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName',
+                        lambda *a: (str(destination.with_suffix('.png')), ''))
+    QTimer.singleShot(0, accept_options)
 
     manager = checked_export_stack.export_manager
     manager.save_as_gif(target)
@@ -612,7 +890,12 @@ def test_gif_skips_unchecked_frames_and_keeps_frame_labels(
         worker.wait()
         pytest.fail('GIF export did not finish')
     qapp.processEvents()
+    assert seen == [(500, 'original', 'gif_export')]
+    assert remembered == [str(destination)]
+    reopened = DurationDialog(window)
+    assert (reopened.get_duration(), reopened.get_resolution()) == (120, '720p')
     with Image.open(destination) as saved:
+        assert saved.size == (1280, 801)
         decoded = []
         for frame in ImageSequence.Iterator(saved):
             with frame.convert('RGB') as rgb:
@@ -643,15 +926,18 @@ def test_multipage_tiff_skips_unchecked_frames_and_keeps_page_metadata(
 
 @pytest.mark.parametrize('target', ['input', 'registered'])
 @pytest.mark.parametrize('ext', ['tif', 'gif', 'avi'])
-def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path, monkeypatch, target, ext):
-    from PIL import Image
+def test_stack_exports_burn_macros_for_the_exported_source_frames(
+        qapp, tmp_path, monkeypatch, gif_export_settings, target, ext):
+    from PIL import Image, ImageSequence
+    from PyQt6.QtCore import QTimer
     from controllers import export_manager
     from controllers.label_manager import LabelManager
     from core.stack_video_export import VideoExportOptions
     from utils import watermark
 
     window = host(qapp)
-    window.raw_images = tuple(np.full((150, 220, 3), level, np.uint8) for level in (40, 80, 120))
+    shape = (800, 1408, 3) if ext == 'gif' else (150, 220, 3)
+    window.raw_images = tuple(np.full(shape, level, np.uint8) for level in (40, 80, 120))
     window.image_filenames = ['20261203T133634.tif', '20261203T140302.tif', '20261203T141202.tif']
     exif = Image.Exif()
     exif[306] = '2026:11:27 08:00:00'
@@ -697,8 +983,13 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path
         if ext == 'tif':
             manager.save_stack_as_multipage_tiff(target)
         elif ext == 'gif':
-            duration = SimpleNamespace(exec=lambda: True, get_duration=lambda: 120)
-            monkeypatch.setattr(export_manager, 'DurationDialog', lambda _window: duration)
+            def accept_gif_options():
+                dialog = qapp.activeModalWidget()
+                dialog.duration_spinbox.setValue(120)
+                dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData('720p'))
+                dialog.ok_button.click()
+
+            QTimer.singleShot(0, accept_gif_options)
             manager.save_as_gif(target)
             worker = manager.gif_worker
         else:
@@ -711,6 +1002,12 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path
             assert worker.wait(5000), 'Stack export did not finish'
             qapp.processEvents()
         assert destination.stat().st_size > 0
+        if ext == 'gif':
+            with Image.open(destination) as saved:
+                assert saved.size == (1280, 727)
+                frames = [(frame.convert('RGB').getpixel((0, 0))[0], frame.info['duration'])
+                          for frame in ImageSequence.Iterator(saved)]
+            assert frames == ([(40, 120), (120, 120)] if target == 'input' else [(120, 120), (40, 120)])
         first, last = ('1', '3') if target == 'input' else ('3', '1')
         assert burned_text == {
             40: f'20261203T133634.tif | 20261127 13:36 | {first}',
