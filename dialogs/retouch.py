@@ -53,6 +53,15 @@ from widgets.wipe_compare import WipeCompareWidget
 from dialogs.render_settings import _OptionLabel
 
 
+_EXPOSURE_KEY = Qt.Key.Key_X
+_TONES_KEY = Qt.Key.Key_T
+_AUTO_BACKGROUND_KEY = Qt.Key.Key_A
+
+
+def _canvas_shortcut_tip(hint: str, key: Qt.Key) -> str:
+    return f"{trans.t(hint)} ({chr(key)})"
+
+
 def _add_wrapped_option(layout, option):
     """Use the render-settings label convention for narrow option columns."""
     text = option.text()
@@ -2487,7 +2496,7 @@ class RetouchDialog(QDialog):
             lambda on: self._set_tool("clone") if on else None)
         self.rb_source.setToolTip(trans.t("retouch_help") + " (B)")
         self.rb_restore.setToolTip(trans.t("retouch_help_restore") + " (E)")
-        self.rb_exposure.setToolTip(trans.t("retouch_exposure_hint") + "\n" + no_key)
+        self.rb_exposure.setToolTip(_canvas_shortcut_tip("retouch_exposure_hint", _EXPOSURE_KEY))
         self.rb_clone.setToolTip(trans.t("retouch_clone_hint") + " (S)")
         tool_strip = QHBoxLayout()
         tool_strip.setContentsMargins(0, 0, 0, 0)
@@ -2664,7 +2673,7 @@ class RetouchDialog(QDialog):
         ov_layout.addWidget(self.depth_overlay_controls)
 
         self.btn_auto_bg = ElidingButton(trans.t("retouch_auto_bg") + "…")
-        self.btn_auto_bg.setToolTip(trans.t("retouch_auto_bg_hint") + "\n" + no_key)
+        self.btn_auto_bg.setToolTip(_canvas_shortcut_tip("retouch_auto_bg_hint", _AUTO_BACKGROUND_KEY))
         self.btn_auto_bg.clicked.connect(self._auto_background)
         ov_layout.addWidget(self.btn_auto_bg)
         self.chk_missing = QCheckBox(trans.t("retouch_missing_show"))
@@ -2678,7 +2687,7 @@ class RetouchDialog(QDialog):
         self.btn_save_missing.setVisible(False)
         ov_layout.addWidget(self.btn_save_missing)
         self.btn_tones = ElidingButton(trans.t("retouch_tones_title") + "…")
-        self.btn_tones.setToolTip(trans.t("retouch_tones_hint") + "\n" + no_key)
+        self.btn_tones.setToolTip(_canvas_shortcut_tip("retouch_tones_hint", _TONES_KEY))
         self.btn_tones.clicked.connect(self._adjust_tones)
         ov_layout.addWidget(self.btn_tones)
         self.btn_restore_all = ElidingButton(trans.t("retouch_restore_all"))
@@ -3622,6 +3631,7 @@ class RetouchDialog(QDialog):
             ('retouch_tools', (
                 ('B', 'retouch_tool_source'), ('E', 'retouch_tool_restore'),
                 ('S', 'retouch_tool_clone'),
+                (chr(_EXPOSURE_KEY), 'retouch_tool_exposure'),
                 ('Alt + Click', 'retouch_clone_pick_hint'),
                 ('Shift + ↑↓←→', 'retouch_local_offset_hint'),
                 ('[ / ]', 'retouch_diameter'),
@@ -3632,6 +3642,8 @@ class RetouchDialog(QDialog):
                 (trans.t('retouch_shortcut_wheel'), 'retouch_shortcut_zoom'),
                 (trans.t('retouch_shortcut_pan_keys'), 'retouch_shortcut_pan'))),
             ('retouch_shortcut_actions', (
+                (chr(_TONES_KEY), 'retouch_tones_title'),
+                (chr(_AUTO_BACKGROUND_KEY), 'retouch_auto_bg'),
                 ('Ctrl+Z', 'retouch_undo'), ('Ctrl+Y / Ctrl+Shift+Z', 'retouch_redo'),
                 (_CHECKPOINT_SAVE_KEY, 'retouch_checkpoint_save'),
                 (_CHECKPOINT_LOAD_KEY, 'retouch_checkpoint_load'),
@@ -5054,6 +5066,18 @@ class RetouchDialog(QDialog):
             return True
         if key == Qt.Key.Key_S:
             self._set_tool("clone")
+            return True
+        if key in (_EXPOSURE_KEY, _TONES_KEY, _AUTO_BACKGROUND_KEY):
+            modal = QApplication.activeModalWidget()
+            if (mods != Qt.KeyboardModifier.NoModifier or self._action_blocked()
+                    or (modal is not None and modal is not self)):
+                return False
+            if key == _EXPOSURE_KEY:
+                self.rb_exposure.click()
+            elif key == _TONES_KEY:
+                self.btn_tones.click()
+            else:
+                self.btn_auto_bg.click()
             return True
         if key == Qt.Key.Key_BracketLeft:
             self._bump_diameter(0.8)
