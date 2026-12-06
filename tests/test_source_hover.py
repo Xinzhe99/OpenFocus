@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
-from PyQt6.QtCore import QPoint
-from PyQt6.QtGui import QCursor
+from PyQt6.QtCore import QEvent
+from PyQt6.QtGui import QCursor, QHelpEvent
 from PyQt6.QtWidgets import QListWidget, QToolTip
 
 from controllers.source_hover import SourceHover, _read_details
@@ -70,6 +70,59 @@ def test_hover_is_lazy_and_obsolete_results_are_discarded(qapp, tmp_path, monkey
     hover._finished(request, {'fields': [('source_hover_model', 'deleted')]})
     assert all('deleted' not in text for text in shown)
     view.close()
+
+
+def test_review_tooltip_follows_the_current_visible_frame(qapp, tmp_path, monkeypatch):
+    view = QListWidget()
+    view.addItems(['near.jpg', 'far.jpg'])
+    view.item(0).setToolTip('Difference < 1%')
+    view.item(1).setToolTip('Reference frame 2')
+    view.resize(300, 120)
+    view.show()
+    window = SimpleNamespace(
+        raw_images=[np.zeros((5, 7, 3), np.uint8) for _ in range(2)],
+        image_filenames=['near.jpg', 'far.jpg'],
+        image_source_paths=[str(tmp_path / name) for name in ('near.jpg', 'far.jpg')],
+    )
+    hover = SourceHover(SimpleNamespace(window=window), view)
+    started, shown = [], []
+
+    def start(request):
+        started.append(request)
+        hover.running = True
+
+    def show(row):
+        local = view.visualItemRect(view.item(row)).center()
+        position = view.viewport().mapToGlobal(local)
+        monkeypatch.setattr(QCursor, 'pos', lambda: position)
+        event = QHelpEvent(QEvent.Type.ToolTip, local, position)
+        qapp.sendEvent(view.viewport(), event)
+
+    monkeypatch.setattr(hover, '_start', start)
+    monkeypatch.setattr(QToolTip, 'showText', lambda *args: shown.append(args[1]))
+    try:
+        show(0)
+        assert 'Difference &lt; 1%' in shown[-1]
+        show(1)
+        assert 'Reference frame 2' in shown[-1]
+        assert 'Difference' not in shown[-1]
+        hover._finished(started[0], {'fields': [('source_hover_model', 'stale camera')]})
+        assert 'stale camera' not in shown[-1]
+        hover._finished(started[1], {'fields': [('source_hover_model', 'current camera')]})
+        assert 'Reference frame 2' in shown[-1] and 'current camera' in shown[-1]
+        show(1)
+        view.item(1).setHidden(True)
+        hover._finished(started[-1], {'fields': [('source_hover_model', 'filtered camera')]})
+        assert all('filtered camera' not in text for text in shown)
+
+        view.item(0).setToolTip('')
+        show(0)
+        assert 'Difference' not in shown[-1]
+        view.close()
+        hover._finished(started[-1], {'fields': [('source_hover_model', 'closed camera')]})
+        assert all('closed camera' not in text for text in shown)
+    finally:
+        view.close()
 
 
 def test_multipage_tiff_uses_page_metadata(tmp_path):

@@ -109,6 +109,8 @@ class SourceHover(QObject):
         self.signals = _Signals()
         self.signals.done.connect(self._finished)
         view.viewport().installEventFilter(self)
+        view.verticalScrollBar().valueChanged.connect(self.invalidate)
+        view.horizontalScrollBar().valueChanged.connect(self.invalidate)
 
     def invalidate(self):
         self.generation += 1
@@ -126,7 +128,9 @@ class SourceHover(QObject):
                 return True
             self.show_row(self.view.row(item), event.globalPos())
             return True
-        if event.type() in (QEvent.Type.Leave, QEvent.Type.MouseMove):
+        if event.type() == QEvent.Type.Hide:
+            self.invalidate()
+        elif event.type() in (QEvent.Type.Leave, QEvent.Type.MouseMove):
             self.serial += 1
             self.pending = None
         return False
@@ -136,6 +140,9 @@ class SourceHover(QObject):
         frames = getattr(window, 'raw_images', ())
         names = getattr(window, 'image_filenames', ())
         if row < 0 or row >= len(frames) or row >= len(names):
+            return
+        item = self.view.item(row)
+        if item is None or item.isHidden():
             return
         frame = frames[row]
         paths = getattr(window, 'image_source_paths', ()) or ()
@@ -151,7 +158,7 @@ class SourceHover(QObject):
         self.serial += 1
         request = (self.generation, self.serial, row, path, page,
                    getattr(frame, 'fingerprint', None), name, shape, native, position, frame)
-        QToolTip.showText(position, self._format(request, {}), self.view)
+        self._show_tooltip(item, request, {})
         if not path:
             return
         if self.running:
@@ -163,6 +170,10 @@ class SourceHover(QObject):
         self.running = True
         QThreadPool.globalInstance().start(_Read(request, self.signals))
 
+    def _show_tooltip(self, item, request, details):
+        text = self._format(request, details, item.toolTip())
+        QToolTip.showText(request[9], text, self.view.viewport(), self.view.visualItemRect(item))
+
     def _finished(self, request, details):
         self.running = False
         from PyQt6 import sip
@@ -171,7 +182,7 @@ class SourceHover(QObject):
         window = getattr(self.manager, 'window', None)
         if (self.view is None or (isinstance(self.view, QObject) and sip.isdeleted(self.view))
                 or window is None or (isinstance(window, QObject) and sip.isdeleted(window))
-                or getattr(window, '_shutting_down', False)):
+                or getattr(window, '_shutting_down', False) or not self.view.isVisible()):
             self.pending = None
             return
         generation, serial, row = request[:3]
@@ -181,15 +192,17 @@ class SourceHover(QObject):
         if (generation == self.generation and serial == self.serial
                 and row < len(frames) and frames[row] is request[10]
                 and item is not None and self.view.row(item) == row):
-            QToolTip.showText(request[9], self._format(request, details), self.view)
+            self._show_tooltip(item, request, details)
         pending, self.pending = self.pending, None
         if pending is not None and pending[0] == self.generation and pending[1] == self.serial:
             self._start(pending)
 
     @staticmethod
-    def _format(request, details):
+    def _format(request, details, review):
         _, _, _, path, page, _, name, shape, native, _, _ = request
         lines = [html.escape(name)]
+        if review:
+            lines.append(html.escape(review))
         if path:
             lines.append(html.escape(str(path)))
         if page is not None and str(path).lower().endswith(('.tif', '.tiff')):

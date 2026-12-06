@@ -34,6 +34,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - When only part of an image drop is imported, the status bar reports how many
   dropped items were skipped.
+- Frame review findings appear with image and camera details when hovering
+  over a source row.
 - **Export All** honors the output format explicitly selected in the output menu.
 - Method Comparison restores its window size and the reference/result divider
   when reopened.
