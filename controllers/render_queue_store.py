@@ -62,7 +62,8 @@ def capture_source(window, indices, options):
     from core.source_frames import SourceFrame
     from utils.scalebar import effective_px_um
 
-    if getattr(window, 'roi_mode_active', False) and getattr(window, 'roi_aligned_images', None):
+    if (not options.get('substack_plan') and getattr(window, 'roi_mode_active', False)
+            and getattr(window, 'roi_aligned_images', None)):
         return None
     names = window.image_filenames or ()
     frames = []
@@ -107,14 +108,18 @@ def _identity_for(path, identities):
     return identity
 
 
-def _verify_source(source, identities, *, accept_changes=False):
+def _verify_source(source, identities, *, accept_changes=False, stamps=None):
     if source is None:
         raise _SourceIssue('unavailable', '')
     changed = None
     for ref in _references(source):
         stamp, generation = _identity_for(ref.path, identities)
-        if (ref.fingerprint != stamp
-                or (ref.generation is not None and ref.generation != generation)):
+        expected_stamp, expected_generation = ref.fingerprint, ref.generation
+        if stamps is not None and expected_generation is None:
+            expected_stamp, expected_generation = stamps.get(
+                (ref.path, expected_stamp), (expected_stamp or stamp, None))
+        if (expected_stamp != stamp
+                or (expected_generation is not None and expected_generation != generation)):
             if not accept_changes:
                 changed = changed or ref.path
     if changed:
@@ -136,15 +141,15 @@ def _verified_source(source, identities):
                    mask=update(source.mask) if source.mask else None)
 
 
-def _resolve_source(source, *, accept_changes):
+def _resolve_source(source, *, accept_changes, stamps=None):
     from collections import defaultdict
 
     from core.image_loader import linear_raw_metadata_matches
     from core.source_frames import scan_source, transform_frame
 
     identities = {}
-    _verify_source(source, identities, accept_changes=accept_changes)
-    accepted = _verified_source(source, identities) if accept_changes else source
+    _verify_source(source, identities, accept_changes=accept_changes, stamps=stamps)
+    accepted = _verified_source(source, identities) if accept_changes or stamps is not None else source
     containers = defaultdict(set)
     for ref in source.frames:
         containers[ref.path, ref.scale].add(ref.page)
@@ -278,6 +283,12 @@ def _read_job(raw, references):
     if alignment != CROP_ONLY_ALIGNMENT:
         desktop_registration_parameters(alignment, raw['align_params'])
     options = dict(raw['options'])
+    if 'substack_plan' in options:
+        from core.substack_utils import read_substack_plan
+
+        if method == 'none' or alignment == CROP_ONLY_ALIGNMENT:
+            raise ValueError('Queued substacks require a fusion method')
+        options['substack_plan'] = read_substack_plan(options['substack_plan'], count)
     if 'fusion_masks' in options:
         from core.fusion_masks import validate_mask_strokes
 
@@ -307,8 +318,7 @@ def _read_job(raw, references):
 def _write_pending(path, items, stamps):
     if not items:
         path.unlink(missing_ok=True)
-        stamps.clear()
-        return
+        return {}
     from utils.project_file import atomic_json_write
 
     live_stamps = {}
@@ -354,8 +364,7 @@ def _write_pending(path, items, stamps):
         records.append(record)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json_write(path, {'version': _VERSION, 'references': references, 'jobs': records}, indent=None)
-    stamps.clear()
-    stamps.update(live_stamps)
+    return live_stamps
 
 
 def _incompatible_record(raw, references):
@@ -504,10 +513,12 @@ class RenderQueueStore(QObject):
                 self._dirty = True
                 self.write_error = True
                 self.queue.queue_changed.emit()
+            else:
+                self._stamps = result
         self.flush()
 
     def prepare(self, item):
-        if not item.restored:
+        if not item.restored and not (item.options.get('substack_plan') and item.source_reference):
             return True
         if item.resolved_source is not None:
             return True
@@ -528,10 +539,11 @@ class RenderQueueStore(QObject):
         item.checking_source = True
         self.queue.queue_changed.emit()
         job_id, source = item.job_id, item.source_reference
+        stamps = None if item.restored else self._stamps
 
         def run():
             try:
-                result, issue = _resolve_source(source, accept_changes=reconfirm), None
+                result, issue = _resolve_source(source, accept_changes=reconfirm, stamps=stamps), None
             except _SourceIssue as exc:
                 result, issue = None, exc.issue
             except Exception:
@@ -557,6 +569,7 @@ class RenderQueueStore(QObject):
             self.queue.pause()
         elif reconfirm:
             item.source_reference = result[0]
+            item.source_frame_ids = ()
             self.queue.pending_changed.emit()
         else:
             item.resolved_source = result[1]

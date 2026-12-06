@@ -2268,7 +2268,7 @@ class SourceManager(QObject):
             active_count = len(window.included_indices())
         except Exception:
             active_count = len(getattr(window, "raw_images", ()) or ())
-        substack_action.setEnabled(active_count >= 4 and not self._render_blocks_load())
+        substack_action.setEnabled(active_count >= 4)
         substack_action.triggered.connect(
             lambda: getattr(window, "show_render_substacks_dialog", lambda *_a, **_k: None)()
         )

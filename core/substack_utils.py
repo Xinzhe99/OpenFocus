@@ -164,6 +164,29 @@ def partition_substacks(
     ]
 
 
+def read_substack_plan(plan, frame_count: int) -> dict:
+    """Validate and normalize persisted spans over a queue job's ordered frames."""
+    if (not isinstance(plan, dict) or type(plan.get("auto_restack")) is not bool
+            or not isinstance(plan.get("ranges"), (list, tuple)) or not plan["ranges"]
+            or frame_count < MIN_SUBSTACK_STACK_FRAMES):
+        raise ValueError("Invalid queued substack plan")
+    ranges = []
+    previous_start, previous_end = -1, 0
+    for span in plan["ranges"]:
+        if (not isinstance(span, (list, tuple)) or len(span) != 2
+                or any(type(value) is not int for value in span)):
+            raise ValueError("Invalid queued substack range")
+        start, end = span
+        if (not previous_start < start <= previous_end < end <= frame_count
+                or end - start < MIN_SUBSTACK_SIZE):
+            raise ValueError("Invalid queued substack range")
+        ranges.append((start, end))
+        previous_start, previous_end = start, end
+    if previous_end != frame_count:
+        raise ValueError("Queued substack ranges must cover all frames")
+    return {"ranges": tuple(ranges), "auto_restack": plan["auto_restack"]}
+
+
 def _normalize_channels(image: np.ndarray, target_channels: int) -> np.ndarray:
     """Normalize grayscale / BGR / BGRA arrays to ``target_channels``."""
     if target_channels == 1:

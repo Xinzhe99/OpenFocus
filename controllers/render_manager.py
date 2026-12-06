@@ -1,3 +1,4 @@
+from collections import deque
 from typing import Any, List, Optional
 from copy import deepcopy
 from math import ceil
@@ -156,9 +157,7 @@ class RenderManager:
         self._compare_context = None
         self._substack_mode = False
         self._substack_cancelling = False
-        self._substack_queue: List[Any] = []
-        self._substack_total = 0
-        self._substack_current = None
+        self._substack_queue = deque()
         self._substack_auto_restack = False
         self._substack_interactive = True
         self._substack_confirmed = False
@@ -166,6 +165,8 @@ class RenderManager:
         self._substack_token = object()
         self._substack_context = None
         self._substack_chain_timer = None
+        self._substack_source = None
+        self._substack_alignment = None
         self._preview_mode = False
         self._live_preview_timer = None
         # What the *running* render was launched with; see start_render().
@@ -278,15 +279,8 @@ class RenderManager:
         self._compare_context = None
         self._compare_current = None
         self._compare_mode = False
-        self._stop_substack_timer()
-        self._substack_token = object()
-        self._substack_queue = []
-        self._substack_context = None
-        self._substack_current = None
-        self._substack_mode = False
-        self._substack_cancelling = False
-        self._substack_auto_restack = False
-        self._substack_results = []
+        if getattr(self, '_substack_mode', False):
+            self.cancel_substack_render()
         self._render_after_load = None
         self.cancel_storage_preflight()
         if queued:
@@ -815,6 +809,28 @@ class RenderManager:
 
     def start_queued_render(self, item) -> str:
         """Execute a frozen RenderQueueItem without blocking parameter controls."""
+        plan = item.options.get("substack_plan")
+        if plan is not None:
+            if self.is_pipeline_busy():
+                return 'busy'
+            from core.substack_utils import SubstackRange
+
+            window = self.window
+            same_source = (item.source_content_revision == getattr(window, 'source_content_revision', 0)
+                           and item.source_frame_ids == tuple(map(id, window.raw_images)))
+            if item.resolved_source is None and not same_source:
+                return trans.t('msg_render_stack_changed')
+            spans = plan['ranges']
+            ranges = (SubstackRange(i, len(spans), start, end)
+                      for i, (start, end) in enumerate(spans, 1))
+            self._substack_source = item.resolved_source
+            if same_source and getattr(window, 'is_images_aligned', False):
+                key = self._alignment_key(item.frame_indices, queue_item=item)
+                if key == getattr(window, 'alignment_request_key', None):
+                    self._substack_alignment = (window.raw_images, key)
+            self._active_queue_job = item
+            return self._begin_substack_run(ranges, plan['auto_restack'], False, True)
+
         status = self.start_render(
             force_algorithm=item.method,
             interactive=False,
@@ -830,6 +846,9 @@ class RenderManager:
             queue = getattr(self.window, "render_queue", None)
             if queue is not None and item is not None:
                 queue.notify_job_cancelled(item.job_id)
+            return
+        if self._substack_mode:
+            self.cancel_substack_render()
             return
         context_worker = getattr(self, "context_worker", None)
         if context_worker is not None:
@@ -1068,18 +1087,21 @@ class RenderManager:
                               if token is self._substack_token else None)
         timer.start(50)
 
-    def _abort_substack_run(self) -> None:
-        """Abort a queued substack run and unlock UI controls."""
+    def _clear_substack_run(self) -> None:
         self._stop_substack_timer()
         self._substack_token = object()
         self._substack_context = None
-        was_active = bool(getattr(self, '_substack_mode', False))
+        self._substack_source = None
+        self._substack_alignment = None
         self._substack_mode = False
         self._substack_cancelling = False
-        self._substack_queue = []
-        self._substack_current = None
+        self._substack_queue = deque()
         self._substack_auto_restack = False
         self._substack_results = []
+
+    def _abort_substack_run(self) -> None:
+        was_active = getattr(self, '_substack_mode', False)
+        self._clear_substack_run()
         if was_active:
             self._restore_ui_controls()
             self._notify_queue_idle()
@@ -1088,7 +1110,7 @@ class RenderManager:
         """Cancel an active or queued substack render cleanly."""
         if not getattr(self, '_substack_mode', False):
             return
-        self._substack_queue = []
+        self._substack_queue.clear()
         self._substack_auto_restack = False
         self._stop_substack_timer()
         self._substack_token = object()
@@ -1104,10 +1126,14 @@ class RenderManager:
             self.refresh_action_labels()
             self._show_progress_bar(trans.t('depth_cancelling'))
         else:
+            job = self._active_queue_job
+            self._active_queue_job = None
             self._abort_substack_run()
             self.last_state = 'cancelled'
             self._hide_progress_bar()
             self.window.statusBar().showMessage(trans.t('msg_render_cancelled'), 4000)
+            if job is not None:
+                self.window.render_queue.notify_job_cancelled(job.job_id)
 
     def start_substack_render(
         self,
@@ -1119,18 +1145,12 @@ class RenderManager:
     ) -> str:
         """Sequentially render overlapping substacks and keep every output."""
         window = self.window
-        if (getattr(self, "_render_pending", False) or self._render_after_load is not None
-                or self._pending_storage is not None
-                or getattr(self, 'context_worker', None) is not None
-                or self._render_worker_active()
-                or getattr(self, '_compare_mode', False)
-                or getattr(self, '_substack_mode', False)):
+        if self.is_pipeline_busy():
             if interactive:
                 window.statusBar().showMessage(trans.t('substack_busy'), 3000)
             return "busy"
 
-        queue = list(ranges or ())
-        if not queue:
+        if not ranges:
             return "no_frames"
 
         if len(window.effective_stack()[0]) < 2:
@@ -1149,9 +1169,10 @@ class RenderManager:
                 show_warning_box(window, trans.t("msg_error"), reason)
             return "unavailable"
 
-        self._substack_queue = queue
-        self._substack_total = len(queue)
-        self._substack_current = None
+        return self._begin_substack_run(ranges, auto_restack, interactive, confirmed)
+
+    def _begin_substack_run(self, ranges, auto_restack, interactive, confirmed) -> str:
+        self._substack_queue = deque(ranges)
         self._substack_auto_restack = bool(auto_restack)
         self._substack_interactive = bool(interactive)
         self._substack_confirmed = bool(confirmed)
@@ -1162,57 +1183,71 @@ class RenderManager:
         self._substack_cancelling = False
         self._substack_mode = True
         self.refresh_action_labels()
-        return self._start_next_substack()
+        return self._start_next_substack(initial=True)
 
-    def _start_next_substack(self) -> str:
+    def _start_next_substack(self, *, initial=False) -> str:
         if not self._substack_mode or not self._substack_queue:
             return "idle"
         if self._stack_changed_since(self._substack_context):
-            self._abort_substack_run()
-            self.window.statusBar().showMessage(trans.t('msg_render_stack_changed'), 8000)
-            return "stack_changed"
-        sr = self._substack_queue.pop(0)
-        self._substack_current = sr
+            self.on_render_error(trans.t('msg_render_stack_changed'))
+            return 'stack_changed'
+        sr = self._substack_queue.popleft()
         self.window.statusBar().showMessage(
             trans.t("substack_progress").format(
                 i=sr.index, n=sr.total, start=sr.display_start, end=sr.display_end
             ),
             5000,
         )
-        return self.start_render(
-            interactive=self._substack_interactive,
-            confirmed=self._substack_confirmed,
-            _substack_range=sr,
+        job = self._active_queue_job
+        return self._launch_substack_stage(
+            job, initial, self.start_render,
+            force_algorithm=job.method if job is not None else None,
+            interactive=self._substack_interactive, confirmed=self._substack_confirmed,
+            _substack_range=sr, queue_item=job,
         )
+
+    def _launch_substack_stage(self, job, initial, start, **kwargs) -> str:
+        try:
+            status = start(**kwargs)
+        except Exception as exc:
+            if initial:
+                raise
+            self._active_queue_job = job
+            self.on_render_error(str(exc))
+            return 'error'
+        if status != 'started':
+            if initial:
+                self._active_queue_job = None
+                self._abort_substack_run()
+                return trans.t('msg_render_stack_changed') if status == 'stack_changed' and job else status
+            self._active_queue_job = job
+            self.on_render_error('CANCELLED' if status == 'cancelled' else
+                                 trans.t('msg_render_stack_changed') if status == 'stack_changed' else
+                                 self.last_error or trans.t('msg_proc_error'))
+        return status
 
     def _finish_substack_run(self) -> None:
         """Complete a substack run and optionally stack the kept substack outputs."""
         window = self.window
-        results = list(self._substack_results)
-        auto_restack = bool(self._substack_auto_restack)
-        interactive = bool(self._substack_interactive)
-        self._substack_mode = False
-        self._substack_cancelling = False
-        self._substack_queue = []
-        self._substack_current = None
-        self._substack_auto_restack = False
-        self._substack_results = []
-        self._substack_context = None
-        self._stop_substack_timer()
-        self._substack_token = object()
+        job = self._active_queue_job
+        results = self._substack_results
+        auto_restack = self._substack_auto_restack
+        interactive = self._substack_interactive
+        self._clear_substack_run()
         self._restore_ui_controls()
 
         if auto_restack and len(results) >= 2:
-            method_name = self.algo_display_name(window.current_fusion_method())
+            method_name = self.algo_display_name(job.method if job is not None else window.current_fusion_method())
             composite_label = trans.t("substack_composite_label").format(
                 count=len(results), method=method_name
             )
-            self.start_stack_outputs(
-                results,
+            self._launch_substack_stage(
+                job, False, self.start_stack_outputs, records=results,
                 composite_label=composite_label,
                 interactive=interactive,
                 confirmed=True,
                 _from_substack_count=len(results),
+                _queue_item=job,
             )
             return
 
@@ -1222,6 +1257,11 @@ class RenderManager:
         from PyQt6.QtWidgets import QWidget
         if isinstance(window, QWidget):
             QApplication.alert(window)
+        if job is not None:
+            self._active_queue_job = None
+            record = results[-1]
+            window.render_queue.notify_job_completed(
+                job.job_id, result_name=record.label, result_output_id=record.output_id)
         self._notify_queue_idle()
 
     def start_stack_outputs(
@@ -1232,6 +1272,7 @@ class RenderManager:
         interactive: bool = True,
         confirmed: bool = False,
         _from_substack_count: int | None = None,
+        _queue_item=None,
     ) -> str:
         """Directly fuse 2+ selected OutputRecord pixel buffers into a composite output."""
         window = self.window
@@ -1259,7 +1300,7 @@ class RenderManager:
                 )
             return "no_frames"
 
-        method = window.current_fusion_method()
+        method = _queue_item.method if _queue_item is not None else window.current_fusion_method()
         if method == "none":
             if interactive:
                 show_warning_box(
@@ -1304,7 +1345,7 @@ class RenderManager:
         )
 
         if needs_alignment:
-            ws_align = window.current_alignment_method()
+            ws_align = _queue_item.align_method if _queue_item is not None else window.current_alignment_method()
             effective_alignment = (
                 ws_align
                 if ws_align != "none" and not alignment_is_locked(window, ws_align)
@@ -1344,6 +1385,7 @@ class RenderManager:
             interactive=interactive,
             confirmed=confirmed,
             _stack_outputs=spec,
+            queue_item=_queue_item,
         )
 
     def _restore_ui_controls(self) -> None:
@@ -1570,7 +1612,9 @@ class RenderManager:
         window = self.window
         is_substack = substack_range is not None
         is_stack_outputs = stack_outputs is not None
-        restored = queue_item.resolved_source if queue_item is not None else None
+        restored = (self._substack_source if is_substack else queue_item.resolved_source
+                    if queue_item is not None and not is_stack_outputs else None)
+        detached_source = restored is not None or (is_stack_outputs and queue_item is not None)
         independent_stack = is_stack_outputs or restored is not None
         queue_options = (queue_item.options or {}) if queue_item is not None else {}
 
@@ -1666,7 +1710,7 @@ class RenderManager:
         source_ref = window.raw_images
         source_revision = getattr(window, "source_revision", 0)
         source_content_revision = getattr(window, "source_content_revision", 0)
-        if queue_item is not None and restored is None and (
+        if queue_item is not None and restored is None and not is_stack_outputs and (
                 (queue_item.source_content_revision is not None
                  and queue_item.source_content_revision != source_content_revision)
                 or (queue_item.source_frame_ids and queue_item.source_frame_ids != tuple(map(id, source_ref)))):
@@ -1677,34 +1721,32 @@ class RenderManager:
         full_included_idx = None
         full_alignment_key = None
         reusable_aligned_slice = []
+        span = slice(substack_range.start, substack_range.end) if is_substack else slice(None)
         if restored is not None:
-            stack_images = restored.frames
-            stack_filenames = restored.names
-            included_idx = list(queue_item.frame_indices)
+            stack_images = restored.frames[span]
+            stack_filenames = restored.names[span]
+            included_idx = list(queue_item.frame_indices[span])
         elif is_stack_outputs:
             stack_images = list(stack_outputs["images"])
             stack_filenames = list(stack_outputs["filenames"])
             included_idx = list(range(len(stack_images)))
-        elif is_substack:
-            full_images, full_filenames, full_included_idx = window.effective_stack()
-            stack_images = list(full_images[substack_range.start:substack_range.end])
-            stack_filenames = list(full_filenames[substack_range.start:substack_range.end])
-            included_idx = list(full_included_idx[substack_range.start:substack_range.end])
         elif queue_item is not None and queue_item.frame_indices is not None:
-            raw_list = list(window.raw_images or [])
-            all_names = list(window.image_filenames or [])
-            if any(i < 0 or i >= len(raw_list) for i in queue_item.frame_indices):
+            all_names = window.image_filenames or ()
+            included_idx = list(queue_item.frame_indices[span])
+            if any(i < 0 or i >= len(source_ref) for i in included_idx):
                 self._start_status = "no_frames"
                 return
-            included_idx = list(queue_item.frame_indices)
-            stack_images = [raw_list[i] for i in included_idx]
-            stack_filenames = [
-                all_names[i] if i < len(all_names) else f"frame_{i + 1}"
-                for i in included_idx
-            ]
+            stack_images = [source_ref[i] for i in included_idx]
+            stack_filenames = [all_names[i] if i < len(all_names) else f"frame_{i + 1}"
+                               for i in included_idx]
+        elif is_substack:
+            full_images, full_filenames, full_included_idx = window.effective_stack()
+            stack_images = full_images[span]
+            stack_filenames = full_filenames[span]
+            included_idx = full_included_idx[span]
         else:
             stack_images, stack_filenames, included_idx = window.effective_stack()
-        if queue_options.get('raw_develop'):
+        if queue_options.get('raw_develop') and not is_stack_outputs:
             from dataclasses import replace
             from core.raw_develop import RawDevelopSettings
             from core.source_frames import SourceFrame
@@ -1809,8 +1851,13 @@ class RenderManager:
         if queue_item is not None:
             fusion_method = queue_item.method
             method = queue_item.method
-            alignment_method = queue_item.align_method
-            registration_parameters = deepcopy(queue_item.align_params or {})
+            alignment_method = stack_outputs['alignment'] if is_stack_outputs else queue_item.align_method
+            if alignment_method == queue_item.align_method:
+                registration_parameters = deepcopy(queue_item.align_params or {})
+            else:
+                from core.algorithms import desktop_registration_parameters
+
+                registration_parameters = desktop_registration_parameters(alignment_method, {})
             need_fusion = method != "none"
         else:
             fusion_method = window.current_fusion_method()
@@ -1825,7 +1872,18 @@ class RenderManager:
                              if queue_item is not None else preview)
         cached_scale_recovery = ()
         cached_defect_repair = None
-        if independent_stack:
+        if is_substack and queue_item is not None:
+            alignment_key = None
+            reusable = False
+            shared = self._substack_alignment
+            if (shared is not None and window.raw_images is shared[0]
+                    and window.alignment_request_key == shared[1]
+                    and window.is_images_aligned and not cleanup and not collect_report
+                    and len(window.aligned_images) == len(queue_item.frame_indices)):
+                alignment_key = full_alignment_key = shared[1]
+                reusable = True
+                reusable_aligned_slice = window.aligned_images[span]
+        elif independent_stack:
             alignment_key = None
             reusable = False
         elif is_substack:
@@ -2114,6 +2172,7 @@ class RenderManager:
                 effective_last_alignment_options = None
         elif requested_steps \
                 and not reusable and not independent_stack and not auto_defect_repair \
+                and not (is_substack and queue_item is not None) \
                 and self._disk_cache_eligible() \
                 and getattr(window, "align_cache_enabled", True):
             # Ask the worker to look in the on-disk registration cache.
@@ -2231,14 +2290,20 @@ class RenderManager:
         if restored is not None:
             from core.image_loader import _raw_output_icc_profile
 
-            frame_profiles = restored.profiles
+            frame_profiles = restored.profiles[span]
             linear_metadata = restored.linear_metadata
             if queue_options.get('raw_develop') and linear_metadata is None:
                 raw_profile = _raw_output_icc_profile(queue_options['raw_develop']['output_color'])
                 frame_profiles = tuple(raw_profile if frame._raw_kind else profile
-                                       for frame, profile in zip(restored.frames, frame_profiles))
+                                       for frame, profile in zip(stack_images, frame_profiles))
         fusion_color = (plan_fusion_colors(stack_images, frame_profiles)
                         if need_fusion and linear_metadata is None else None)
+        from core.workers import _ordered_openfocus_registration
+
+        reverse_order = (queue_options.get('reverse_order', False) if queue_item is not None
+                         else getattr(window, 'stack_reverse_order', False))
+        reverse_registration = not is_stack_outputs and _ordered_openfocus_registration(
+            alignment_method, method, 'desc' if reverse_order else 'asc')
         custom_output_label = None
         if is_stack_outputs:
             custom_output_label = stack_outputs["composite_label"]
@@ -2261,11 +2326,10 @@ class RenderManager:
             # "source" is a filtered copy, so identity must be checked against
             # this, never against "source".
             "source_ref": window.raw_images,
-            'restored_queue_source': restored is not None,
+            'restored_queue_source': detached_source,
             "alignment_method": alignment_method,
             "alignment_options": requested_steps,
-            "alignment_identity": ((requested_steps, registration_parameters,
-                                    bool(alignment_key and alignment_key[-1] == 'reverse-registration-v1'))
+            "alignment_identity": ((requested_steps, registration_parameters, reverse_registration)
                                    if 'openfocus' in requested_steps
                                    else (requested_steps, registration_parameters)),
             "preview": self._preview_mode,
@@ -2290,10 +2354,11 @@ class RenderManager:
             "cached_defect_repair": cached_defect_repair if reusable and not collect_report else None,
             "filenames": list(stack_filenames),
             "included": list(included_idx),
-            'source_revision': -1 if restored is not None else getattr(window, 'source_revision', 0),
-            'source_content_revision': None if restored is not None else source_content_revision,
+            'source_revision': -1 if detached_source else getattr(window, 'source_revision', 0),
+            'source_content_revision': None if detached_source else source_content_revision,
             "disk_alignment_options": disk_alignment_options,
-            "full_filenames": list(window.image_filenames),
+            "alignment_key": alignment_key,
+            "full_filenames": () if independent_stack else list(window.image_filenames),
             "icc_profile": (fusion_color.output_profile if fusion_color is not None
                             else stack_outputs["icc_profile"] if is_stack_outputs
                             else common_profile_values(frame_profiles) if restored is not None
@@ -2301,12 +2366,12 @@ class RenderManager:
             "linear_dng_metadata": deepcopy(linear_metadata),
             # Match the frames actually sent to the worker, not every loaded
             # file: EXIF/source provenance is indexed by processed_images.
-            'source_paths': (restored.paths if restored is not None else () if is_stack_outputs else tuple(
+            'source_paths': (restored.paths[span] if restored is not None else () if is_stack_outputs else tuple(
                 window.image_source_paths[i]
                 for i in included_idx
                 if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
             )),
-            'frame_exif': (restored.exifs if restored is not None else () if is_stack_outputs
+            'frame_exif': (restored.exifs[span] if restored is not None else () if is_stack_outputs
                            else self._source_exif_snapshot(included_idx)),
             "frame_icc_profiles": frame_profiles,
             "fusion_color": fusion_color,
@@ -2314,7 +2379,7 @@ class RenderManager:
                 method, queue_item=queue_item, included=() if is_stack_outputs else included_idx),
             "substack": is_substack,
             "substack_range": substack_range,
-            "full_included": list(full_included_idx) if is_substack else None,
+            "full_included": full_included_idx,
             "full_alignment_key": full_alignment_key if is_substack else None,
             "stack_outputs": is_stack_outputs,
             "output_label": custom_output_label,
@@ -2331,7 +2396,7 @@ class RenderManager:
         if callable(frame_ids) and not independent_stack:
             identities = frame_ids("input")
             self._render_context["frame_ids"] = [identities[i] for i in included_idx]
-        source_recipe = queue_item.source_reference if restored is not None else None
+        source_recipe = queue_item.source_reference if detached_source else None
         self._render_context.update(
             pixel_size_um=source_recipe.pixel_size_um if source_recipe else effective_px_um(window),
             source_px_um=source_recipe.source_px_um if source_recipe else getattr(window, 'source_px_um', None),
@@ -2340,6 +2405,12 @@ class RenderManager:
         from utils.logging_setup import log_action
         processing = self._render_context["parameters"]
         processing["auto_defect_repair"] = auto_defect_repair
+        if is_stack_outputs:
+            processing['stack_reverse_order'] = False
+            processing['sort_mode'] = 'asc'
+            processing['registration_parameters'] = registration_parameters
+            processing['sensor_denoise'] = False
+            processing['defect_mask_path'] = ''
         log_action("render_start", method=force_algorithm or fusion_method,
                    align=alignment_method, preview=self._preview_mode,
                    frames=len(stack_images), loaded_frames=len(window.raw_images or []),
@@ -2358,12 +2429,9 @@ class RenderManager:
             self.on_render_finished(effective_aligned_images, None, True, 0.0, 0.0, "CPU")
             return
 
-        all_source_paths = list(getattr(window, "image_source_paths", None) or [])
-        source_paths = (
-            restored.paths if restored is not None else [] if is_stack_outputs
-            else ([all_source_paths[i] for i in included_idx]
-                  if len(all_source_paths) == len(window.raw_images) else [])
-        )
+        source_paths = self._render_context['source_paths']
+        if not independent_stack and len(getattr(window, 'image_source_paths', ()) or ()) != len(source_ref):
+            source_paths = ()
         # Retain one prepared stack. Methods that do not build snapshots can
         # leave it in place as long as the full-resolution alignment is valid.
         from core.source_frames import SourceFrame
@@ -3151,7 +3219,8 @@ class RenderManager:
 
         finally:
             finished_queue_job = self._active_queue_job
-            self._active_queue_job = None
+            if not substack:
+                self._active_queue_job = None
             self._dispose_worker()
             if not compare and not substack:
                 self._restore_ui_controls()
@@ -3169,7 +3238,22 @@ class RenderManager:
                     )
                 else:
                     gallery.on_render_ended()
-            if finished_queue_job is not None:
+            if substack:
+                if self.last_state != 'done' or output_record is None:
+                    self._active_queue_job = None
+                    self._abort_substack_run()
+                    if finished_queue_job is not None:
+                        window.render_queue.notify_job_failed(
+                            finished_queue_job.job_id, self.last_error or trans.t('msg_proc_error'))
+                else:
+                    self._substack_results.append(output_record)
+                    if finished_queue_job is not None:
+                        finished_queue_job.result_output_ids.append(output_record.output_id)
+                    if self._substack_queue:
+                        self._queue_next_substack()
+                    else:
+                        self._finish_substack_run()
+            elif finished_queue_job is not None:
                 queue = getattr(window, "render_queue", None)
                 if queue is not None:
                     if self.last_state == 'done':
@@ -3192,17 +3276,6 @@ class RenderManager:
                     self._queue_next_compare()
                 else:
                     self._finish_compare_run()
-            elif substack:
-                if self.last_state == 'done' and fusion_result is not None and window.output_list.count() > 0:
-                    rec = window.output_manager.record_for_row(0)
-                    if rec is not None:
-                        self._substack_results.append(rec)
-                if self._substack_cancelling:
-                    self._abort_substack_run()
-                elif self._substack_queue:
-                    self._queue_next_substack()
-                else:
-                    self._finish_substack_run()
             else:
                 self._notify_queue_idle()
 
@@ -3461,7 +3534,13 @@ class RenderManager:
             if self._active_queue_job is not None:
                 queue = getattr(self.window, "render_queue", None)
                 if queue is not None:
-                    queue.notify_job_progress(self._active_queue_job.job_id, pct, text)
+                    job = self._active_queue_job
+                    plan = job.options.get('substack_plan')
+                    if plan is not None:
+                        count = len(plan['ranges'])
+                        final = plan['auto_restack'] and count > 1
+                        pct = max(job.progress, min(99, (100 * len(job.result_output_ids) + pct) // (count + final)))
+                    queue.notify_job_progress(job.job_id, pct, text)
 
     def _finish_compare_run(self) -> None:
         """End a comparison run: unlock the UI and report skipped methods."""
@@ -3581,17 +3660,7 @@ class RenderManager:
             self._record_compare_telemetry(outcome="cancelled")
 
         if getattr(self, '_substack_mode', False):
-            # Stop the substack queue cleanly; already-published substack
-            # outputs remain in the Output list.
-            self._substack_mode = False
-            self._substack_cancelling = False
-            self._substack_queue = []
-            self._stop_substack_timer()
-            self._substack_token = object()
-            self._substack_context = None
-            self._substack_current = None
-            self._substack_auto_restack = False
-            self._substack_results = []
+            self._clear_substack_run()
 
         self._restore_ui_controls()
 
