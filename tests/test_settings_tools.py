@@ -636,6 +636,61 @@ def test_openfocus_advanced_draft_accept_and_persistence(settings_window, tmp_pa
     assert restored._registration_parameters_by_method['ecc']['failure_policy'] == 'continue'
 
 
+def test_ecc_advanced_settings_persist_and_reach_opencv(settings_window, qapp, tmp_path, monkeypatch):
+    import cv2
+    from PyQt6.QtCore import QSettings
+    from core.registration import ImageRegistration
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    from utils import settings_store
+
+    store = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: store)
+    window = settings_window
+    window.persist_settings = lambda: settings_store.save_parameter_memories(window)
+    dialog = AdvancedSettingsDialog(window)
+    dialog.show()
+    dialog.tabs.setCurrentIndex(2)
+    dialog.ecc_registration_disclosure.click()
+    qapp.processEvents()
+    panel = dialog.ecc_registration_panel
+    assert panel.isVisible()
+    assert panel.values() == {'iterations': 50, 'epsilon': 1e-4}
+    panel.editors['iterations'].setValue(1)
+    panel.editors['epsilon'].setValue(0.002)
+    dialog._apply()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    store.sync()
+    reloaded = QSettings(store.fileName(), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: reloaded)
+    restored = SimpleNamespace()
+    settings_store.load_parameter_memories(restored)
+    values = restored._registration_parameters_by_method['ecc']
+    assert values['iterations'] == 1
+    assert values['epsilon'] == 0.002
+
+    solver = cv2.findTransformECC
+    calls = []
+
+    def record(*args):
+        result = solver(*args)
+        calls.append((args[4], result[1].copy()))
+        return result
+
+    monkeypatch.setattr(cv2, 'findTransformECC', record)
+    frame = np.random.default_rng(34).integers(0, 256, (128, 160), dtype=np.uint8)
+    shifted = cv2.warpAffine(frame, np.float32([[1, 0, 1.4], [0, 1, -0.8]]), (160, 128),
+                             borderMode=cv2.BORDER_REFLECT)
+    frames = [cv2.cvtColor(image, cv2.COLOR_GRAY2BGR) for image in (frame, shifted)]
+    for parameters in ({}, {'iterations': 50, 'epsilon': 1e-4}, values):
+        registration = ImageRegistration(method='ecc', parameters=parameters, accelerate_ecc=False)
+        registration.process(frames, thread_count=1)
+
+    flags = cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT
+    assert [criteria for criteria, _ in calls] == [(flags, 50, 1e-4)] * 2 + [(flags, 1, 0.002)]
+    np.testing.assert_array_equal(calls[0][1], calls[1][1])
+    assert not np.array_equal(calls[0][1], calls[2][1])
+
+
 def test_openfocus_advanced_invalid_and_save_failure_roll_back(settings_window):
     from core.algorithms import desktop_registration_parameters
     from dialogs.advanced_settings import AdvancedSettingsDialog
