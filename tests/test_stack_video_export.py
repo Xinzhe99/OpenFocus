@@ -699,6 +699,57 @@ def test_stack_video_export_dialog_gui_presets_summary_persistence_and_themes(qa
     qapp.processEvents()
 
 
+@pytest.mark.parametrize(("source_size", "limit", "expected"), [
+    ((161, 129), 161, (160, 128)),
+    ((72, 126), 101, (58, 100)),
+    ((81, 65), 8192, (82, 66)),
+    ((7, 7), 2, (2, 2)),
+])
+def test_custom_video_long_edge_matches_summary_and_export(qapp, tmp_path, source_size, limit, expected):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QDialog
+
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    settings = QSettings(str(tmp_path / "video.ini"), QSettings.Format.IniFormat)
+    kwargs = {"target_type": "input", "frame_count": 3, "source_size": source_size, "settings": settings}
+    dialog = StackVideoExportDialog(**kwargs)
+    try:
+        assert dialog.max_edge_spin.isHidden()
+        dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData("custom"))
+        assert not dialog.max_edge_spin.isHidden()
+        dialog.max_edge_spin.setValue(limit)
+        assert dialog.output_dimensions()[:2] == expected
+        assert str(expected[0]) in dialog.output_summary_label.text()
+        assert str(expected[1]) in dialog.output_summary_label.text()
+        dialog.export_btn.click()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        opts = dialog.options()
+        result = export_stack_video(_solid_stack(3, h=source_size[1], w=source_size[0]),
+                                    str(tmp_path / "custom.mp4"), opts)
+        frames, _, width, height = _read_video_frames(Path(result.output_path))
+        assert (width, height) == expected
+        assert len(frames) == 3
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+    reopened = StackVideoExportDialog(**kwargs)
+    try:
+        assert not reopened.max_edge_spin.isHidden()
+        assert reopened.max_edge_spin.value() == limit
+        assert reopened.output_dimensions()[:2] == expected
+        reopened.resolution_combo.setCurrentIndex(reopened.resolution_combo.findData("original"))
+        assert reopened.max_edge_spin.isHidden()
+        assert reopened.output_dimensions() == compute_output_dimensions(*source_size)
+        reopened.reject()
+        assert settings.value("export/video_resolution") == "custom"
+    finally:
+        reopened.close()
+        reopened.deleteLater()
+        qapp.processEvents()
+
+
 def test_video_saver_worker_runs_and_emits_signals(qapp, tmp_path):
     from PyQt6.QtCore import QEventLoop
     from core.workers import VideoSaverWorker
