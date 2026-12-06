@@ -1423,6 +1423,47 @@ def test_batch_reports_output_directory_creation_error(tmp_path, monkeypatch):
     assert source.read_bytes() == before and not directory.exists()
 
 
+def test_retry_rejects_redirected_output_after_blocked_target(tmp_path):
+    import subprocess
+    import sys
+
+    source = tmp_path / 'input.png'
+    Image.new('RGB', (8, 8)).save(source)
+    target = tmp_path / 'target'
+    target.write_bytes(b'blocked')
+    other = tmp_path / 'other'
+    other.mkdir()
+
+    def run(previous):
+        result = converter.convert_batch([str(source)], str(target), '.jpg', lambda: False,
+                                         lambda event: None, lambda count: None,
+                                         recovery_paths=[previous])
+        return result['items'][0]
+
+    first = run(None)
+    assert first['status'] == 'failed' and target.read_bytes() == b'blocked'
+    target.unlink()
+    if sys.platform == 'win32':
+        junction = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(target), str(other)],
+                                  capture_output=True, check=False)
+        if junction.returncode:
+            pytest.skip('Could not create a directory junction on this test volume')
+    else:
+        target.symlink_to(other, target_is_directory=True)
+
+    retry = run(first['recovery_paths'])
+    assert retry['status'] == 'failed' and not retry['outputs']
+    assert retry['errors'] == [converter.trans.t('converter_retry_path_changed')]
+    assert not list(other.iterdir())
+
+    if sys.platform == 'win32':
+        target.rmdir()
+    else:
+        target.unlink()
+    repaired = run(retry['recovery_paths'])
+    assert repaired['status'] == 'success' and (target / 'input.jpg').is_file()
+
+
 def test_batch_admits_one_job_above_comfortable_budget_only_up_to_ceiling(tmp_path, monkeypatch):
     from types import SimpleNamespace
     plan = SimpleNamespace(workers=1, native_threads=1, max_in_flight=1,

@@ -57,6 +57,12 @@ def _validate_component(name):
 
 def output_directory(source, mode, value=None):
     """Resolve a destination without creating it (also used by the UI preview)."""
+    destination = _output_path(source, mode, value)
+    _check_output_directory(destination)
+    return os.fspath(destination)
+
+
+def _output_path(source, mode, value):
     if mode == 'custom':
         if not value or not os.fspath(value).strip():
             raise ValueError(trans.t('converter_required'))
@@ -83,12 +89,15 @@ def output_directory(source, mode, value=None):
             destination = parent / component
         else:
             raise ValueError(f"{trans.t('batch_path_invalid')} {mode}")
+    return destination
+
+
+def _check_output_directory(destination):
     ancestor = destination
     while not os.path.lexists(ancestor) and ancestor != ancestor.parent:
         ancestor = ancestor.parent
     if not ancestor.is_dir():
         raise ValueError(f"{trans.t('batch_path_invalid')} {ancestor}")
-    return os.fspath(destination)
 
 
 def _resize_options(ext, max_edge, scale):
@@ -773,20 +782,23 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                                         next_index += 1
                                         source = sources[index]
                                         try:
-                                            if recovery_paths is not None:
+                                            if recovery_paths is None:
+                                                dest = custom_dir or output_directory(source, output_mode, directory)
+                                            else:
                                                 previous = recovery_paths[index]
                                                 current_source = os.path.realpath(source)
                                                 if previous and os.path.normcase(current_source) != os.path.normcase(previous[0]):
                                                     raise ValueError(trans.t('converter_retry_path_changed'))
                                                 records[index]['recovery_paths'] = [current_source, None]
-                                            dest = custom_dir or output_directory(source, output_mode, directory)
-                                            if recovery_paths is not None:
+                                                destination = _output_path(source, output_mode, directory)
+                                                dest = os.fspath(destination)
                                                 current_dest = os.path.realpath(dest)
                                                 if previous and previous[1]:
                                                     if os.path.normcase(current_dest) != os.path.normcase(previous[1]):
                                                         raise ValueError(trans.t('converter_retry_path_changed'))
                                                     dest = current_dest
                                                 records[index]['recovery_paths'][1] = current_dest
+                                                _check_output_directory(destination)
                                                 if not os.path.isfile(source):
                                                     raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source)
                                             if skip_same_format and _unchanged(source, ext, max_edge, scale, stopped):
