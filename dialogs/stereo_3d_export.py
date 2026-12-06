@@ -239,6 +239,7 @@ class TurntableExportDialog(QDialog):
         background_rgb: tuple[int, int, int],
         accent_rgb: tuple[int, int, int],
         wireframe_rgb: tuple[int, int, int] | None = None,
+        pan: tuple[float, float] = (0.0, 0.0),
     ) -> TurntableOptions:
         width, height = self.res_combo.currentData() or (800, 600)
         return TurntableOptions(
@@ -259,4 +260,5 @@ class TurntableExportDialog(QDialog):
             background_rgb=background_rgb,
             accent_rgb=accent_rgb,
             wireframe_rgb=wireframe_rgb,
+            pan=pan,
         ).normalized()

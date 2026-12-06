@@ -96,6 +96,7 @@ class TurntableOptions:
     background_rgb: Tuple[int, int, int] = (18, 22, 27)
     accent_rgb: Tuple[int, int, int] = (76, 141, 255)
     wireframe_rgb: Optional[Tuple[int, int, int]] = None
+    pan: Tuple[float, float] = (0.0, 0.0)
 
     def normalized(self) -> "TurntableOptions":
         fmt = str(self.output_format or "mp4").strip().lower().lstrip(".")
@@ -107,6 +108,7 @@ class TurntableOptions:
         mode = str(self.render_mode or "textured").strip().lower()
         if mode not in RENDER_MODES:
             mode = "textured"
+        pitch = float(self.base_pitch)
         return TurntableOptions(
             output_format=fmt,
             width=max(64, int(self.width)),
@@ -115,7 +117,7 @@ class TurntableOptions:
             fps=max(1, min(60, int(self.fps))),
             motion_mode=motion,
             start_yaw=float(self.start_yaw),
-            base_pitch=max(-85.0, min(85.0, float(self.base_pitch))),
+            base_pitch=math.remainder(pitch, 360.0) if math.isfinite(pitch) else 45.0,
             pitch_amplitude=max(0.0, min(40.0, float(self.pitch_amplitude))),
             zoom=max(0.2, min(6.0, float(self.zoom))),
             relief=max(0.01, min(2.0, float(self.relief))),
@@ -130,6 +132,7 @@ class TurntableOptions:
                 if self.wireframe_rgb is not None
                 else None
             ),
+            pan=self.pan,
         )
 
 
@@ -574,6 +577,7 @@ def render_heightfield(
     yaw: float = -35.0,
     pitch: float = 45.0,
     zoom: float = 1.0,
+    pan: Tuple[float, float] = (0.0, 0.0),
     relief: float = 0.15,
     invert: bool = False,
     extent: Optional[Tuple[int, int]] = None,
@@ -629,10 +633,12 @@ def render_heightfield(
     )
     v = verts @ rot_t
 
-    cam_extent = 1.25
-    scale = np.float32((min(w, h) * 0.5 / cam_extent) * float(zoom))
-    px_all = np.rint(np.float32(w * 0.5) + v[:, 0] * scale).astype(np.int32)
-    py_all = np.rint(np.float32(h * 0.5) - v[:, 1] * scale).astype(np.int32)
+    short_edge = min(w, h)
+    scale = np.float32(short_edge * 0.5 / 1.25 * float(zoom))
+    center_x = np.float32(w * 0.5 + pan[0] * short_edge)
+    center_y = np.float32(h * 0.5 + pan[1] * short_edge)
+    px_all = np.rint(center_x + v[:, 0] * scale).astype(np.int32)
+    py_all = np.rint(center_y - v[:, 1] * scale).astype(np.int32)
     depth_all = v[:, 2]
 
     canvas = np.empty((h, w, 3), dtype=np.uint8)
@@ -953,7 +959,9 @@ def turntable_camera_angles(frame_index: int, options: TurntableOptions) -> Tupl
         pitch = options.base_pitch
     elif options.motion_mode == "orbit_pitch":
         yaw = options.start_yaw + 360.0 * t
-        pitch = max(-85.0, min(85.0, options.base_pitch + options.pitch_amplitude * math.sin(2.0 * math.pi * t)))
+        pitch = options.base_pitch + options.pitch_amplitude * math.sin(2.0 * math.pi * t)
+        if abs(options.base_pitch) <= 85.0:
+            pitch = max(-85.0, min(85.0, pitch))
     else:  # turntable_360
         yaw = options.start_yaw + 360.0 * t
         pitch = options.base_pitch
@@ -1096,6 +1104,7 @@ def export_turntable_video(
             yaw=yaw,
             pitch=pitch,
             zoom=opts.zoom,
+            pan=opts.pan,
             relief=opts.relief,
             invert=opts.invert,
             extent=extent,

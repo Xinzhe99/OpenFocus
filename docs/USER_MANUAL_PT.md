@@ -284,7 +284,7 @@ Clique em **Revisar quadros** abaixo do cabeçalho da lista de origem para encon
 - **Aumentar/Diminuir zoom**: roda sobre a origem ou o resultado, também com `Ctrl` pressionado
 - **Lupa**: mantenha o botão esquerdo pressionado; a roda muda a ampliação e `Ctrl` + roda muda o tamanho do quadrado. Cada painel memoriza seu tamanho
 - **Ajustar à janela**: clique com o botão central
-- **Deslocar**: arraste com o botão direito ou mantenha Espaço e arraste com o esquerdo
+- Para **deslocar** qualquer uma das imagens, segure a barra de espaço e arraste com o botão esquerdo. A imagem de origem também pode ser arrastada com o botão direito. Clique com o botão direito na imagem do resultado para abrir o menu.
 
 Em originais grandes, a lupa começa em 100% nativo; a porcentagem indica pixels do dispositivo por pixel original. A visualização principal chega a 800%. Pilhas JPEG e RAW abrem com prévias limitadas quando disponíveis. Para examinar detalhes, uma tarefa em segundo plano carrega os pixels originais e entrega apenas a região visível. O original selecionado permanece disponível para novas inspeções; trocar ou limpar a origem o libera. A primeira decodificação ainda exige RAM suficiente e pode demorar mais que abrir a prévia.
 

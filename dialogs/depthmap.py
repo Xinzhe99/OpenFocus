@@ -1384,6 +1384,7 @@ class DepthMapDialog(QDialog):
 
         self.surface = DepthSurface()
         self.surface.setMinimumSize(180, 160)
+        self.surface.setToolTip(trans.t("depth_3d_surface_gestures"))
         surf_lay.addWidget(self.surface, 1)
 
         self.lbl_surface_state = QLabel("")
@@ -3309,6 +3310,7 @@ class DepthMapDialog(QDialog):
             start_yaw=yaw,
             base_pitch=pitch,
             zoom=zoom,
+            pan=self.surface.pan_offset(),
             relief=1.0 if self.physical_chk.isChecked() else self.relief_spin.value() / 100.0,
             invert=False,
             mesh_step=self.detail_slider.value(),
@@ -3410,6 +3412,7 @@ class DepthMapDialog(QDialog):
             initial_yaw=yaw,
             initial_pitch=pitch,
             initial_zoom=zoom,
+            pan=self.surface.pan_offset(),
             relief=1.0 if self.physical_chk.isChecked() else self.relief_spin.value() / 100.0,
             invert_depth=False,
             lighting=self.surface.lighting(),
@@ -3520,6 +3523,16 @@ class DepthMapDialog(QDialog):
         return start_dir.rstrip("/\\") + "/" + base + ext if start_dir else base + ext
 
     # ------------------------------------------------------------------
+    def _surface_preference_sliders(self):
+        return (
+            ("detail", self.detail_slider),
+            ("azimuth", self.light_azimuth_slider),
+            ("elevation", self.light_elevation_slider),
+            ("key", self.light_key_slider),
+            ("fill", self.light_fill_slider),
+            ("ambient", self.light_ambient_slider),
+        )
+
     def _load_prefs(self):
         s = get_settings()
         cid = s.value("depthmap/colormap", _DEFAULT_METHOD_COLORMAP)
@@ -3530,6 +3543,21 @@ class DepthMapDialog(QDialog):
         self.smooth_spin.setValue(int(s.value("depthmap/smooth", 0)))
         self.invert_chk.setChecked(s.value("depthmap/invert", False, type=bool))
         self.relief_spin.setValue(int(s.value("depthmap/relief", 15)))
+        view = s.value("depthmap/surface_view", {})
+        if isinstance(view, dict) and view:
+            try:
+                yaw, pitch, zoom = map(float, view.get("camera", self.surface.camera_state()))
+                x, y = map(float, view.get("pan", self.surface.pan_offset()))
+            except (TypeError, ValueError, OverflowError):
+                pass
+            else:
+                self.surface.set_camera_state(yaw, pitch, zoom, (x, y))
+            for name, slider in self._surface_preference_sliders():
+                try:
+                    value = int(view.get(name, slider.value()))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                slider.setValue(max(slider.minimum(), min(slider.maximum(), value)))
         self._refresh_preview()
 
     def _save_prefs(self):
@@ -3539,6 +3567,10 @@ class DepthMapDialog(QDialog):
         s.setValue("depthmap/smooth", self.smooth_spin.value())
         s.setValue("depthmap/invert", self.invert_chk.isChecked())
         s.setValue("depthmap/relief", self.relief_spin.value())
+        view = {name: slider.value() for name, slider in self._surface_preference_sliders()}
+        view["camera"] = list(self.surface.camera_state())
+        view["pan"] = list(self.surface.pan_offset())
+        s.setValue("depthmap/surface_view", view)
 
     @staticmethod
     def _bind_worker(worker, bindings):
