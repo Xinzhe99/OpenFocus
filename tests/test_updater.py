@@ -536,7 +536,7 @@ class TestOneClickUpdateFlow:
         flow.zip_path = self_update.portable_zip_path("v9.9")
         flow.result_path = self_update.result_path("v9.9")
 
-        def fake_download(url, dest, on_progress=None, should_cancel=None):
+        def fake_download(url, dest, on_progress=None, should_cancel=None, **metadata):
             targets.append(Path(dest))
             flow.entered.set()
             while not flow.release.wait(0.01):
