@@ -29,6 +29,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Windows notification area icon opens a menu for showing or hiding the
   workspace, opening image frames or a folder, and exiting OpenFocus.
 - Open fusion and alignment help beside their workspace selectors.
+- Text labels and watermarks can insert the image filename, a compact capture
+  date, and the capture time in hours and minutes.
 - Set desktop processing thread count and StackMFF V3 batch size from Settings.
 - Change usage reporting from the first-run welcome screen. CLI help shows the
   `OPENFOCUS_DISABLE_TELEMETRY` switch for a single process.

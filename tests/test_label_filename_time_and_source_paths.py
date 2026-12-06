@@ -319,6 +319,23 @@ def test_macro_extraction_filename_vs_exif_and_toggle():
     assert expand_exif_macros("{time}", {"date": "2026-12-03 13:36:34.750"}) == "13:36:34"
 
 
+def test_filename_and_compact_timestamp_macros_keep_existing_precedence():
+    filename = r'D:\captures\20261203T133634.343.tif'
+    template = '{filename} | {date_compact} {time_short} | {time_ms}'
+    exif = _make_exif('2026:11:27 14:30:00', subsec='75')
+    scanned = extract_exif_metadata(exif, filename=filename)
+    assert expand_exif_macros(template, scanned) == '20261203T133634.343.tif | 20261127 13:36 | 13:36:34.343'
+
+    exif_only = extract_exif_metadata(exif, filename=filename, extract_time_from_filename=False)
+    assert expand_exif_macros(template, exif_only) == '20261203T133634.343.tif | 20261127 14:30 | 14:30:00.750'
+    assert expand_exif_macros(template, exif, filename=filename, extract_time_from_filename=False) == (
+        '20261203T133634.343.tif | 20261127 14:30 | 14:30:00.750'
+    )
+    assert expand_exif_macros('{filename}', {'filename': '/captures/frame.tif'}) == 'frame.tif'
+    assert expand_exif_macros('{filename}{date_compact}{time_short}') == ''
+    assert expand_exif_macros('{date_compact} {time_short}', {'date': '2026-02-30', 'time': '25:00:00'}) == ' '
+
+
 @pytest.mark.parametrize(
     "date_tag,subsec_tag,fraction",
     [
@@ -478,6 +495,8 @@ def test_add_label_dialog_filename_time_controls_live_preview_and_chips(qapp, mo
             assert "{datetime}" in manager.macro_bar.buttons
             assert "13:36:34.343" in manager.macro_bar.buttons["{time_ms}"].toolTip()
             assert manager.macro_bar.buttons["{time_ms}"].property("hasSample") is True
+            assert '20261203' in manager.macro_bar.buttons['{date_compact}'].toolTip()
+            assert '13:36' in manager.macro_bar.buttons['{time_short}'].toolTip()
 
             # Checkbox checked by default & live detection readout shows full timestamp.
             assert manager.extract_filename_time_checkbox.isChecked() is True
@@ -495,6 +514,21 @@ def test_add_label_dialog_filename_time_controls_live_preview_and_chips(qapp, mo
             qapp.processEvents()
             assert manager.macro_bar.buttons["{time}"].property("hasSample") is False
             assert manager._ok_button.isEnabled() is False
+            manager.format_edit.clear()
+            manager.macro_bar.buttons['{filename}'].click()
+            qapp.processEvents()
+            assert manager.format_edit.text() == '{filename}'
+            assert filenames[0] in manager.macro_preview_label.text()
+            assert manager._ok_button.isEnabled()
+            config = LabelConfig()
+            config.target = 'input'
+            config.format = '{filename}'
+            config.extract_time_from_filename = False
+            dialog_label = Label(config)
+            snapshot = manager._preview_snapshot(dialog_label, 'input', 0)
+            assert expand_exif_macros('{filename}{time_short}', snapshot._exif_meta_for(
+                'input', 0, extract_time_from_filename=False,
+            )) == filenames[0]
 
             # Clicking 1-click button re-enables extraction automatically.
             manager.use_filename_time_button.click()
@@ -511,6 +545,10 @@ def test_add_label_dialog_filename_time_controls_live_preview_and_chips(qapp, mo
 
             # Stepping to frame 2 (no timestamp in filename) updates readout cleanly.
             manager._preview_index.setValue(2)
+            manager.format_edit.setText('{date_compact}')
+            qapp.processEvents()
+            assert manager._ok_button.isEnabled()
+            manager.format_edit.setText('{time_ms}')
             qapp.processEvents()
             assert "13:36:34" not in manager.filename_time_status_label.text()
 

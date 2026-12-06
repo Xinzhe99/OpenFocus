@@ -674,18 +674,8 @@ class LabelManager:
         single = getattr(self, "_snapshot_single_meta", None)
         if single is not None:
             meta = dict(single["base_meta"])
-            if extract_time_from_filename and single["filename"]:
-                from core.exif_macros import parse_filename_timestamp
-                fn_ts = parse_filename_timestamp(single["filename"])
-                if fn_ts:
-                    if "time" in fn_ts:
-                        meta["time"] = fn_ts["time"]
-                    if "time_ms" in fn_ts:
-                        meta["time_ms"] = fn_ts["time_ms"]
-                    if "datetime" in fn_ts:
-                        meta["datetime"] = fn_ts["datetime"]
-                    if "date" in fn_ts and "date" not in meta:
-                        meta["date"] = fn_ts["date"]
+            from core.exif_macros import _apply_filename_metadata
+            _apply_filename_metadata(meta, single["filename"], extract_time_from_filename)
             return meta
 
         if hasattr(self, "_snapshot_filenames"):
@@ -1947,30 +1937,40 @@ class LabelManager:
         if cached is not None:
             return cached
 
-        from core.exif_macros import extract_exif_metadata, parse_filename_timestamp
+        from core.exif_macros import (
+            _TIMESTAMP_DISPLAYS, _basename, extract_exif_metadata, parse_filename_timestamp,
+        )
         present: set[str] = set()
         if total <= 0:
             result = frozenset(present)
             cache[key] = result
             return result
 
+        def remember(meta):
+            present.update(k for k, v in meta.items() if v)
+            for name, (base, formatter) in _TIMESTAMP_DISPLAYS.items():
+                if name not in present and (value := meta.get(base)) and formatter(value):
+                    present.add(name)
+
         # Always check frame 0 (captures stack-level method/frames and frame-0 EXIF/filename).
         first_meta = self._exif_meta_for(wanted, 0, output_id, extract_time_from_filename=extract_fn)
-        present.update(k for k, v in first_meta.items() if v)
+        remember(first_meta)
+        if first_meta.get('source_basename'):
+            present.add('filename')
 
         if wanted != "output" and total > 1:
-            # 1. Scan filenames once via O(1) indexing (fast prefilter skips untimestamped stems).
+            filename_keys = {'filename'}
             if extract_fn:
-                fn_keys = {"date", "time", "time_ms", "datetime"}
-                if not fn_keys.issubset(present):
-                    for i in range(1, total):
-                        fn = self._frame_filename_at(wanted, i, output_id)
-                        if fn:
-                            parsed = parse_filename_timestamp(fn)
-                            if parsed:
-                                present.update(k for k, v in parsed.items() if v)
-                                if fn_keys.issubset(present):
-                                    break
+                filename_keys.update(('date', 'date_compact', 'time', 'time_short', 'time_ms', 'datetime'))
+            for i in range(1, total):
+                if filename_keys.issubset(present):
+                    break
+                filename = self._frame_filename_at(wanted, i, output_id)
+                if filename:
+                    if 'filename' not in present and _basename(filename):
+                        present.add('filename')
+                    if extract_fn and (parsed := parse_filename_timestamp(filename)):
+                        remember(parsed)
 
             # 2. Only inspect per-frame EXIF when non-empty EXIF blobs actually exist,
             # using the exact same per-frame addressing as live metadata.
@@ -1995,7 +1995,7 @@ class LabelManager:
                     if raw and raw not in seen_blobs:
                         seen_blobs.add(raw)
                         meta = extract_exif_metadata(raw, extract_time_from_filename=False)
-                        present.update(k for k, v in meta.items() if v)
+                        remember(meta)
 
         result = frozenset(present)
         cache[key] = result

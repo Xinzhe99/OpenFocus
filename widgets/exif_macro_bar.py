@@ -6,7 +6,7 @@ from typing import Mapping, Optional, Sequence
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from core.exif_macros import EXIF_MACRO_TOKENS
+from core.exif_macros import EXIF_MACRO_TOKENS, expand_exif_macros
 from locales import trans
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
 from widgets.flow_layout import FlowPanel
@@ -17,6 +17,9 @@ _TOKEN_TIP_KEYS = {
     "{time}": "exif_macro_tip_time",
     "{time_ms}": "exif_macro_tip_time_ms",
     "{datetime}": "exif_macro_tip_datetime",
+    "{filename}": "exif_macro_tip_filename",
+    "{date_compact}": "exif_macro_tip_date_compact",
+    "{time_short}": "exif_macro_tip_time_short",
     "{camera}": "exif_macro_tip_camera",
     "{lens}": "exif_macro_tip_lens",
     "{aperture}": "exif_macro_tip_aperture",
@@ -147,6 +150,8 @@ class ExifMacroChipBar(QWidget):
             desc = trans.t(key) if key else token
             name = token[1:-1]
             sample = str(sample_meta.get(name, "") or "").strip()
+            if name in ("filename", "date_compact", "time_short"):
+                sample = expand_exif_macros(token, sample_meta, extract_time_from_filename=False)
             has_sample = bool(sample) or token == "{value}"
             if sample:
                 detail = trans.t("exif_macro_tip_current").format(value=sample)
