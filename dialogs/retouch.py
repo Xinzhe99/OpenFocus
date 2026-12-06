@@ -41,6 +41,9 @@ from utils.design_tokens import SPACE, palette
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
+from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
+                       RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES)
+from utils import memory
 from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
                            prepare_retouch_document, retouch_filmstrip_preview)
 from core.source_frames import PREVIEW_EDGE, display_image
@@ -778,6 +781,16 @@ class _RetouchIconButton(QPushButton):
             p.end()
 
 
+class _RetouchNumberSpinBox(QSpinBox):
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        size.setWidth(size.width() + SPACE['sm'])
+        return size
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class _NumberRow(QWidget):
     """A labelled slider plus a numeric input, kept in sync."""
 
@@ -791,15 +804,11 @@ class _NumberRow(QWidget):
         self._label.setWordWrap(True)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(minimum, maximum)
-        self.spin = QSpinBox()
+        self.spin = _RetouchNumberSpinBox(self)
         self.spin.setProperty("compactSpin", True)
         self.spin.setRange(minimum, maximum)
         self.spin.setKeyboardTracking(False)
-        self.spin.ensurePolished()
-        metrics = self.spin.fontMetrics()
-        text_width = max(metrics.horizontalAdvance(str(minimum)),
-                         metrics.horizontalAdvance(str(maximum)))
-        self.spin.setFixedWidth(max(self.spin.minimumSizeHint().width(), text_width + 38))
+        self.spin.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
@@ -2198,7 +2207,17 @@ class RetouchDialog(QDialog):
         stacked = stacked_source(record) if callable(stacked_source) else None
 
         def prepare():
-            document = prepare_retouch_document(record.image, record.context)
+            strokes = getattr(window_main, "retouch_undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES)
+            mib = getattr(window_main, "retouch_undo_mib", RETOUCH_UNDO_DEFAULT_MIB)
+            max_strokes = max(1, min(strokes, RETOUCH_UNDO_MAX_STROKES))
+            max_bytes = max(1, min(mib, RETOUCH_UNDO_MAX_MIB)) * 1024**2
+            if mib != RETOUCH_UNDO_DEFAULT_MIB:
+                available, _, commit, job = memory.admission_memory_bytes()
+                headroom = min(value for value in (available, commit, job) if value is not None)
+                # Leave room for the edit and its rollback tile copies.
+                max_bytes = min(max_bytes, max(1, headroom // 4))
+            document = prepare_retouch_document(record.image, record.context,
+                                                undo_limits=(max_strokes, max_bytes))
             if stacked is not None:
                 from core.source_frames import resolve_frame
                 document.stacked_image = resolve_frame(stacked.image)
@@ -2762,16 +2781,24 @@ class RetouchDialog(QDialog):
         strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         register_help_target(strip, "retouch_filmstrip")
 
-        status = QHBoxLayout()
+        status = QVBoxLayout()
         status.setContentsMargins(6, 0, 6, 0)
+        status.setSpacing(2)
+        status_row = QHBoxLayout()
         self.lbl_coords = QLabel("")
         self.lbl_frame_status = QLabel("")
         self.lbl_state = QLabel("")
+        self.lbl_state.setWordWrap(True)
+        self.lbl_undo_status = QLabel("")
+        self.lbl_undo_status.setProperty("controlId", "retouch_undo_status")
+        self.lbl_undo_status.setWordWrap(True)
         self.lbl_state.setSizePolicy(QSizePolicy.Policy.Expanding,
                                      QSizePolicy.Policy.Preferred)
-        status.addWidget(self.lbl_coords)
-        status.addWidget(self.lbl_frame_status, 1)
-        status.addWidget(self.lbl_state)
+        status_row.addWidget(self.lbl_coords)
+        status_row.addWidget(self.lbl_frame_status, 1)
+        status_row.addWidget(self.lbl_state)
+        status.addLayout(status_row)
+        status.addWidget(self.lbl_undo_status)
 
         outer.addLayout(top)
         outer.addWidget(toolbar)
@@ -3945,10 +3972,6 @@ class RetouchDialog(QDialog):
         elif status == "record_limit":
             self._refresh_result_display()
             self._show_record_limit()
-        elif status == "committed" and self.doc.history.evicted:
-            if not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
         self._update_dirty_ui()
         self._update_controls()
 
@@ -4025,9 +4048,6 @@ class RetouchDialog(QDialog):
             dialog.deleteLater()
         if accepted:
             self._refresh_result_display()
-            if self.doc.history.evicted and not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
             self._update_dirty_ui()
             self._update_controls()
 
@@ -4049,9 +4069,6 @@ class RetouchDialog(QDialog):
             elif fill is not None and dialog.preset == "auto":
                 self._set_notice(trans.t("retouch_auto_bg_used_sharp" if fill.preset_used == "sharp"
                                          else "retouch_auto_bg_used_soft"))
-            if self.doc.history.evicted and not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
             self._update_dirty_ui()
             self._update_controls()
 
@@ -4315,6 +4332,14 @@ class RetouchDialog(QDialog):
         return self.doc._operations is not self._project_saved_operations
 
     def _update_dirty_ui(self) -> None:
+        undo, redo, used = self.doc.undo_usage()
+        history = self.doc.history
+        self.lbl_undo_status.setText(trans.t("retouch_undo_status").format(
+            undo=undo, redo=redo, steps=history.max_strokes,
+            used=used / 1024**2, limit=history.max_bytes / 1024**2))
+        if history.evicted and not self._eviction_announced:
+            self._eviction_announced = True
+            self._set_notice(trans.t("retouch_history_evicted"))
         dirty = self._has_unsaved_changes()
         self.lbl_unsaved.setText(trans.t("retouch_state_unsaved") if dirty else "")
         self.setWindowTitle(trans.t("retouch_title") + (" ●" if dirty else ""))

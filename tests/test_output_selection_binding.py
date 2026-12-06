@@ -86,7 +86,9 @@ def test_defect_map_export_follows_clicked_output(qapp, tmp_path, monkeypatch):
                    if action.text() == trans.t('output_export_menu'))
     assert all(action.text() != action_name for action in menu.actions())
     action = next(action for action in exports.actions() if action.text() == action_name)
-    assert action.toolTip() == trans.t('action_export_defect_map_hint')
+    assert action.toolTip().splitlines() == [
+        trans.t('action_export_defect_map_hint'), trans.t('export_without_watermark'),
+    ]
     for item, offered in [(other, True), (legacy, False), (None, False)]:
         candidate_menu = manager._build_output_context_menu(item)
         candidate_exports = next(action.menu() for action in candidate_menu.actions()
@@ -105,7 +107,7 @@ def test_defect_map_export_follows_clicked_output(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', choose_path)
     monkeypatch.setattr(settings_store, 'image_save_default', lambda name: name)
     monkeypatch.setattr(settings_store, 'remember_image_save', remembered.append)
-    monkeypatch.setattr(output_share, 'notify_saved_path', lambda _window, path: saved.append(path))
+    monkeypatch.setattr(output_share, 'notify_saved_path', lambda _window, path, **kw: saved.append(path))
     monkeypatch.setattr(export_manager, 'show_error_box', lambda *args: errors.append(args[-1]))
     action.trigger()
     assert len(errors) == 1 and str(original_source) in errors[0]

@@ -21,6 +21,7 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
+from constants import RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES
 from core.render_context import RenderContext, SourceFrame
 from utils.logging_setup import get_logger
 
@@ -97,14 +98,18 @@ def retouch_filmstrip_preview(image, metadata, edge, *, cancelled=None):
         return display
 
 
-def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=False):
+def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=False,
+                             undo_limits=None):
     """Prepare strip icons and frame-local navigation pixels on the pixel worker."""
     from core.aligned_previews import registered_preview
     from core.frame_storage import frame_region
     from core.source_frames import _small, resolve_frame
 
-    document = RetouchDocument(resolve_frame(base_image, should_cancel=cancelled), context,
-                                restoring=restoring)
+    base = resolve_frame(base_image, should_cancel=cancelled)
+    max_strokes, max_bytes = undo_limits if undo_limits is not None else (
+        DEFAULT_MAX_STROKES, DEFAULT_MAX_BYTES)
+    document = RetouchDocument(base, context, restoring=restoring,
+                               max_strokes=max_strokes, max_bytes=max_bytes)
     document.source_previews = []
     document.source_navigation_previews = []
     edge = _navigation_edge(document.frames)
@@ -137,8 +142,8 @@ def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=F
     return document
 
 TILE = 128  # undo granularity (pixels)
-DEFAULT_MAX_STROKES = 100
-DEFAULT_MAX_BYTES = 512 * 1024 * 1024
+DEFAULT_MAX_STROKES = RETOUCH_UNDO_DEFAULT_STROKES
+DEFAULT_MAX_BYTES = RETOUCH_UNDO_DEFAULT_MIB * 1024 * 1024
 
 
 class _LazyRegionSource:
@@ -813,9 +818,10 @@ class TileHistory:
             return "cancelled"
         undo = self._undo + [self._current]
         evicted = self.evicted
+        retained_bytes = sum(self._entry_bytes(entry) for entry in self._undo) + self._current_bytes
         while (len(undo) > self.max_strokes or
-               sum(self._entry_bytes(entry) for entry in undo) + self._reserved_bytes > self.max_bytes):
-            undo.pop(0)
+               retained_bytes + self._reserved_bytes > self.max_bytes):
+            retained_bytes -= self._entry_bytes(undo.pop(0))
             evicted = True
         self._undo = undo
         self._redo = []
@@ -851,13 +857,13 @@ class TileHistory:
         undo_entries = self._undo[:-1] if undo else self._undo + [back]
         redo_entries = self._redo + [back] if undo else self._redo[:-1]
         evicted = self.evicted
+        retained_bytes = self._total_bytes()  # A swap preserves the size of its tiles.
         while (len(undo_entries) + len(redo_entries) > self.max_strokes
-               or sum(self._entry_bytes(e) for e in undo_entries + redo_entries)
-               + self._reserved_bytes > self.max_bytes):
+               or retained_bytes + self._reserved_bytes > self.max_bytes):
             if undo_entries:
-                undo_entries.pop(0)
+                retained_bytes -= self._entry_bytes(undo_entries.pop(0))
             elif redo_entries:
-                redo_entries.pop(0)
+                retained_bytes -= self._entry_bytes(redo_entries.pop(0))
             else:
                 break
             evicted = True
@@ -1221,6 +1227,12 @@ class RetouchDocument:
     @property
     def can_redo(self) -> bool:
         return self.history.can_redo
+
+    def undo_usage(self) -> tuple[int, int, int]:
+        """Undo steps, redo steps and retained tile/diagnostic bytes."""
+        history = self.history
+        return (len(history._undo), len(history._redo), history._total_bytes() +
+                sum(self._background_map_bytes(fill) for fill in self._background_fills.values()))
 
     def _first_usable_frame(self) -> int:
         from core.source_frames import SourceFrame as LazySourceFrame, ProcessedFrame
@@ -2322,13 +2334,16 @@ class RetouchDocument:
         if self._checkpoint_background_states is not None:
             self.history._reserved_bytes = 0
             return
-        while (self.history._total_bytes() + sum(self._background_map_bytes(fill)
-                                                for fill in self._background_fills.values())
-               > self.history.max_bytes):
+        if not self._background_fills:
+            self.history._reserved_bytes = 0
+            return
+        tile_bytes = self.history._total_bytes()
+        while (tile_bytes + sum(self._background_map_bytes(fill)
+                                for fill in self._background_fills.values()) > self.history.max_bytes):
             if self.history._undo:
-                self.history._undo.pop(0)
+                tile_bytes -= self.history._entry_bytes(self.history._undo.pop(0))
             elif self.history._redo:
-                self.history._redo.pop(0)
+                tile_bytes -= self.history._entry_bytes(self.history._redo.pop(0))
                 self._drop_operations_from(self._cursor + len(self.history._redo))
             else:
                 raise RuntimeError("Background diagnostics exceed the history budget")

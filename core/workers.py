@@ -177,7 +177,7 @@ class StackLoadWorker(QThread):
 
     def __init__(self, loader, folder=None, video=None, filepaths=None, scale=1.0,
                  thread_count: int = 0, resource_preference: str = "balanced", exclude_paths=(),
-                 linear_raw=False, expected_metadata=None):
+                 linear_raw=False, expected_metadata=None, filter_append_paths=None):
         super().__init__()
         configure_native_worker_stack(self)
         self.loader = loader
@@ -190,6 +190,9 @@ class StackLoadWorker(QThread):
         self.exclude_paths = tuple(path for path in exclude_paths if path)
         self.linear_raw = linear_raw
         self.expected_metadata = expected_metadata
+        self.filter_append_paths = filter_append_paths
+        self.duplicate_sources = 0
+        self.duplicates_only = False
         self.linear_dng_metadata = None
         self.source_icc_profiles = ()
         self.prepare_result = None
@@ -217,6 +220,11 @@ class StackLoadWorker(QThread):
             else:
                 setattr(self.loader, name, value)
         self._previous_loader_state.clear()
+
+    def _filter_folder_append_paths(self, paths):
+        paths, self.duplicate_sources = self.filter_append_paths(paths)
+        self.duplicates_only = bool(self.duplicate_sources and not paths)
+        return paths
 
     def run(self):
         from core.image_loader import SourceExifTooLarge
@@ -258,13 +266,20 @@ class StackLoadWorker(QThread):
                             paths = list(self.filepaths or ([self.video] if self.video else []))
                         paths = [path for path in paths if not any(
                             same_path(path, excluded) for excluded in self.exclude_paths)]
-                        ok, msg, imgs, names = self.loader.load_linear_raw_stack(
-                            paths, scale_factor=self.scale, thread_count=self.thread_count,
-                            resource_preference=self.resource_preference,
-                            expected_metadata=self.expected_metadata)
+                        if self.filter_append_paths is not None:
+                            paths = self._filter_folder_append_paths(paths)
+                        if self.duplicates_only:
+                            ok, msg, imgs, names = False, '', [], []
+                        else:
+                            ok, msg, imgs, names = self.loader.load_linear_raw_stack(
+                                paths, scale_factor=self.scale, thread_count=self.thread_count,
+                                resource_preference=self.resource_preference,
+                                expected_metadata=self.expected_metadata)
                         if ok:
                             self.linear_dng_metadata = self.loader.linear_dng_metadata
                     elif self.folder:
+                        if self.filter_append_paths is not None:
+                            options['filter_paths'] = self._filter_folder_append_paths
                         ok, msg, imgs, names = self.loader.load_from_folder(
                             self.folder, scale_factor=self.scale, exclude_paths=self.exclude_paths, **options)
                     elif self.video:
@@ -285,7 +300,7 @@ class StackLoadWorker(QThread):
                     # Only a successful image load publishes a fresh failure count.
                     image_load = bool(self.folder) or not self.video
                     failed_count = getattr(self.loader, 'failed_count', 0) if image_load and ok else 0
-                    if not ok or failed_count:
+                    if (not ok or failed_count) and not self.duplicates_only:
                         if self.is_cancelled or msg == 'CANCELLED':
                             operation.cancel()
                         else:

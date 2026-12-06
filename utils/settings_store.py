@@ -18,6 +18,7 @@ from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, get_fusion,
 from locales import trans
 from utils import app_paths
 from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES
 from utils.design_tokens import PALETTES, UI_FONT_PRESETS, UI_FONT_RANGE
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.validators import normalize_kernel_size
@@ -49,6 +50,7 @@ LAST_UPDATE_CHECK_KEY = "updates/last_check_epoch"
 UPDATE_BANNER_DISMISSED_KEY = "updates/banner_dismissed_tag"
 LAST_STACK_FOLDER_KEY = "ui/last_stack_folder"
 LAST_STACK_MODE_KEY = "ui/last_stack_mode"
+LAST_STACK_KEY = "ui/last_stack"
 LAST_DIALOG_DIR_KEY = "ui/last_dialog_dir"
 RECENT_DIALOG_DIRS_KEY = "ui/recent_dialog_dirs"
 WATCH_FOLDER_METHODS_KEY = "watch_folder/methods_by_pair"
@@ -101,6 +103,7 @@ _PERSISTED_FIELDS = {
     "align_cache_enabled": ("rendering/align_cache_enabled", True, "bool"),
     "output_name_prefix": ("export/name_prefix", "", "str"),
     "strip_exif_on_export": ("export/strip_exif_on_export", False, "bool"),
+    "export_copy_path": ("export/copy_path", "default", "str"),
     "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, "bool"),
     "output_filename_template": ("export/filename_template", "", "str"),
     "render_complete_sound": ("ui/render_complete_sound", True, "bool"),
@@ -145,6 +148,8 @@ _PERSISTED_FIELDS = {
     "sharpen_strength": ("fusion/sharpen_strength", DEFAULT_SHARPEN_STRENGTH, "sharpen_strength"),
     "ask_load_scale": ("ui/ask_load_scale", True, "bool"),
     "load_scale_default": ("ui/load_scale_default", 1.0, "float"),
+    "retouch_undo_strokes": ("retouch/undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES, "int"),
+    "retouch_undo_mib": ("retouch/undo_mib", RETOUCH_UNDO_DEFAULT_MIB, "int"),
 }
 
 
@@ -904,6 +909,28 @@ def _valid_recent_file(entry) -> bool:
         return False
     paths = entry.get("paths")
     return isinstance(paths, list) and bool(paths) and all(isinstance(p, str) and p for p in paths)
+
+
+def has_last_stack() -> bool:
+    settings = get_settings()
+    if settings.contains(LAST_STACK_KEY):
+        return True
+    return bool(settings.value(LAST_STACK_FOLDER_KEY, ""))
+
+
+def load_last_stack() -> dict:
+    settings = get_settings()
+    snapshot = settings.value(LAST_STACK_KEY)
+    if isinstance(snapshot, dict):
+        if (snapshot.get("kind") == "frames" and _valid_recent_file(snapshot)
+                or snapshot.get("kind") in ("folder", "video")
+                and isinstance(snapshot.get("path"), str) and snapshot["path"]):
+            return snapshot
+    folder = settings.value(LAST_STACK_FOLDER_KEY, "")
+    if not folder:
+        return {}
+    return {"kind": "folder", "path": str(folder),
+            "linear_raw": settings.value(LAST_STACK_MODE_KEY) == "linear"}
 
 
 def add_recent_file(window, path: str) -> None:

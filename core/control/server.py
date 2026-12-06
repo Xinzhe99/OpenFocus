@@ -1320,10 +1320,7 @@ class ControlServer(QObject):
             manager.display_output_image_in_result_view(
                 window.output_list.item(new_index))
         else:
-            window.fusion_result = None
-            window.lbl_result_img.clear()
-            window.lbl_result_img.setText(trans.t("result_hint"))
-            window.result_control_bar.setVisible(False)
+            manager._sync_output_selection_after_removal(0)
         return {"deleted": True, "index": index}
 
     # ------------------------------------------------------------- project

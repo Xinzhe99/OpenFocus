@@ -1,5 +1,6 @@
 APP_VERSION = "2.1.3"
 CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
+LANGUAGE_PACK_ORDER = ("en", "zh", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl", "ja")
 
 
 def app_display_version():
@@ -19,6 +20,11 @@ TILE_BLOCK_MAX = 16384
 TILE_OVERLAP_MAX = 4096
 TILE_THRESHOLD_MIN = 256
 TILE_THRESHOLD_MAX = 131072
+
+RETOUCH_UNDO_DEFAULT_STROKES = 100
+RETOUCH_UNDO_DEFAULT_MIB = 512
+RETOUCH_UNDO_MAX_STROKES = 1000
+RETOUCH_UNDO_MAX_MIB = 4096
 
 REG_DOWNSCALE_WIDTH = 1024
 HOMOGRAPHY_DOWNSCALE_WIDTH = 1600
