@@ -154,9 +154,9 @@ def test_insufficient_memory_and_existing_file(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_converter_workspace(request, monkeypatch):
     if 'qapp' in request.fixturenames:
-        from utils import converter_recovery
+        from dialogs import _converter_recovery
         path = request.getfixturevalue('tmp_path') / 'workspace'
-        monkeypatch.setattr(converter_recovery, 'user_data_dir', lambda: path)
+        monkeypatch.setattr(_converter_recovery, 'user_data_dir', lambda: path)
 
 
 @pytest.fixture

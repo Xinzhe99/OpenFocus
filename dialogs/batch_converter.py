@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabe
 
 from core.batch_converter import (INPUT_EXTENSIONS, OUTPUT_EXTENSIONS, OUTPUT_FORMAT_ORDER,
                                   convert_batch, output_directory, same_output_format, thumbnail_rgb)
-from utils.converter_recovery import load_workspace, save_workspace
+from dialogs._converter_recovery import load_workspace, save_workspace
 from utils.file_dialogs import FileDialog, expand_dialog_path
 from utils.settings_store import get_converter_output_format, set_converter_output_format
 from utils.sorting import natural_sort_key
