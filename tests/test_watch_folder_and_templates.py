@@ -882,8 +882,9 @@ def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypa
 def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, monkeypatch, loose, fully_unreadable, expected_frames):
     import json
 
-    from PyQt6.QtTest import QSignalSpy, QTest
     from PyQt6.QtCore import QSettings, Qt
+    from PyQt6.QtTest import QSignalSpy, QTest
+    from PyQt6.QtWidgets import QWidget
 
     from core.watch_folder import FolderMonitorEngine
     from dialogs import watch_folder
@@ -913,7 +914,10 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, monkeypatch, loos
 
     now = [100.0]
     engine = FolderMonitorEngine(clock=lambda: now[0])
-    dialog = watch_folder.WatchFolderDialog(engine=engine)
+    host = QWidget()
+    host.use_gpu = False
+    host.thread_count = 1
+    dialog = watch_folder.WatchFolderDialog(host, engine=engine)
     partial = QSignalSpy(engine.stack_partial)
     failed = QSignalSpy(engine.stack_failed)
     completed = QSignalSpy(engine.stack_completed)
@@ -943,7 +947,8 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, monkeypatch, loos
         dialog.expected_frames_spin.setValue(expected_frames)
         assert dialog.start_monitoring()
         assert len(advance_settle()) == 1
-        assert len(outcomes) or outcomes.wait(5000)
+        # The first CPU render may compile the guided-filter kernels.
+        assert len(outcomes) or outcomes.wait(30_000)
         row = dialog.activity_table.rowCount() - 1
         status = dialog.activity_table.item(row, 2)
         assert status.text() == trans.t(status_key)
@@ -1039,6 +1044,7 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, monkeypatch, loos
     finally:
         engine.shutdown()
         dialog.close()
+        host.close()
 
 
 @pytest.mark.parametrize('stop_before_publish', [True, False])
@@ -1081,7 +1087,8 @@ def test_watch_stop_at_repaired_retry_publish(qapp, tmp_path, monkeypatch, stop_
 
     try:
         engine.start(config)
-        assert len(partial) == 1 or partial.wait(5000)
+        # This case can also run alone, with a cold guided-filter cache.
+        assert len(partial) == 1 or partial.wait(30_000)
         job, first_output, _, _ = partial[0]
         first_output = Path(first_output)
         first_bytes = first_output.read_bytes()
