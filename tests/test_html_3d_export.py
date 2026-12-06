@@ -198,6 +198,27 @@ def test_html_3d_estimate_samples_large_texture_at_output_scale():
     assert estimated == pytest.approx(stats["html_bytes"], rel=0.10)
 
 
+def test_html_3d_estimate_memory_failure_falls_back_to_grid(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QPushButton
+    from dialogs import html_3d_export
+    from tests.test_depth_dialog import _wait
+
+    def fail_estimate(*args, **kwargs):
+        raise MemoryError('texture encoding exceeded memory')
+
+    monkeypatch.setattr(html_3d_export, 'estimate_html_3d_size', fail_estimate)
+    height, texture = _surface(48, 64)
+    dialog = html_3d_export.Html3DExportDialog(height=height, texture=texture)
+    try:
+        dialog.show()
+        _wait(qapp, lambda: '64 × 48' in dialog.lbl_mesh_estimate.text(), timeout=3000)
+        assert '≈' not in dialog.lbl_mesh_estimate.text()
+        assert dialog.findChild(QPushButton, 'primaryButton').isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
 def test_html_3d_export_performance_and_compact_size():
     z, tex = _surface(512, 640)
     t0 = time.perf_counter()

@@ -208,7 +208,7 @@ class Html3DExportDialog(QDialog):
                 self._estimate_timer.stop()
                 try:
                     gw, gh, size = future.result()
-                except (cv2.error, ValueError, OSError, RuntimeError):
+                except (cv2.error, ValueError, OSError, RuntimeError, MemoryError):
                     self._show_grid_dimensions()
                 else:
                     tris = (gw - 1) * (gh - 1) * 2
