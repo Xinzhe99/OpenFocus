@@ -1002,6 +1002,7 @@ EN = {
     "retouch_current": "Current result",
     "retouch_stack": "Source stack",
     "retouch_stack_hint": "Pick the frame to copy pixels from; each thumbnail shows where that frame is sharp.",
+    "retouch_filmstrip_size_hint": "Hold Ctrl and scroll to resize the thumbnails.",
     "retouch_show_sharpness": "Show sharpness map",
     "retouch_show_sharpness_hint": "Tint the frame by local detail: green areas are sharp (good source), red areas are flat.",
     "retouch_auto_badge": "(auto)",

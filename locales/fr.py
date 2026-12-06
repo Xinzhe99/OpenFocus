@@ -958,6 +958,7 @@ PACK = {
     "retouch_current": "Résultat actuel",
     "retouch_stack": "Pile source",
     "retouch_stack_hint": "Choisissez l'image d'où copier les pixels ; chaque vignette montre où elle est nette.",
+    "retouch_filmstrip_size_hint": "Maintenez Ctrl et faites défiler pour redimensionner les vignettes.",
     "retouch_show_sharpness": "Afficher la carte de netteté",
     "retouch_show_sharpness_hint": "Colore l'image selon le détail local : vert = net (bonne source), rouge = plat.",
     "retouch_auto_badge": "(auto)",

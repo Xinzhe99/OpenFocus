@@ -958,6 +958,7 @@ PACK = {
     "retouch_current": "Aktuelles Ergebnis",
     "retouch_stack": "Quellstapel",
     "retouch_stack_hint": "Wähle das Bild, aus dem Pixel kopiert werden; jedes Vorschaubild zeigt, wo es scharf ist.",
+    "retouch_filmstrip_size_hint": "Strg gedrückt halten und scrollen, um die Größe der Vorschaubilder zu ändern.",
     "retouch_show_sharpness": "Schärfekarte anzeigen",
     "retouch_show_sharpness_hint": "Färbt das Bild nach lokalem Detail: Grün ist scharf (gute Quelle), Rot ist flach.",
     "retouch_auto_badge": "(automatisch)",

@@ -958,6 +958,7 @@ PACK = {
     "retouch_current": "현재 결과",
     "retouch_stack": "소스 스택",
     "retouch_stack_hint": "픽셀을 복사할 프레임을 선택하십시오. 각 썸네일은 해당 프레임이 선명한 영역을 보여줍니다.",
+    "retouch_filmstrip_size_hint": "Ctrl 키를 누른 상태로 스크롤하여 썸네일 크기를 조절합니다.",
     "retouch_show_sharpness": "선명도 맵 표시",
     "retouch_show_sharpness_hint": "국소 디테일에 따라 프레임을 색칠합니다. 녹색은 선명(좋은 소스), 빨강은 평탄합니다.",
     "retouch_auto_badge": "(자동)",

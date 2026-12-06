@@ -958,6 +958,7 @@ PACK = {
     "retouch_current": "Resultado atual",
     "retouch_stack": "Pilha de origem",
     "retouch_stack_hint": "Escolha o quadro de onde copiar pixels; cada miniatura mostra onde ele está nítido.",
+    "retouch_filmstrip_size_hint": "Mantenha Ctrl pressionado e role para redimensionar as miniaturas.",
     "retouch_show_sharpness": "Mostrar mapa de nitidez",
     "retouch_show_sharpness_hint": "Colore o quadro conforme o detalhe local: verde é nítido (boa fonte), vermelho é plano.",
     "retouch_auto_badge": "(auto)",
