@@ -43,6 +43,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   when reopened.
 - The source and result magnifiers remember their size and magnification across
   desktop sessions.
+- The workspace remembers the Wipe comparison divider position. Focus the
+  divider and press Left or Right to move it one pixel at a time.
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.

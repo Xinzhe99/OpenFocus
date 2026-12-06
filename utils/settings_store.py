@@ -53,6 +53,7 @@ RECENT_DIALOG_DIRS_KEY = "ui/recent_dialog_dirs"
 LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
+_WIPE_DIVIDER_KEY = 'ui/wipe_divider_ratio'
 _MAGNIFIER_KEYS = {
     'source': ('ui/source_magnifier_size', 'ui/source_magnifier_zoom'),
     'result': ('ui/result_magnifier_size', 'ui/result_magnifier_zoom'),
@@ -557,6 +558,7 @@ def restore_default_settings(window) -> None:
                  KERNEL_BY_MODE_KEY, FUSION_METHOD_KEY, ALIGNMENT_METHOD_KEY,
                  DRAG_FORMAT_KEY, CONVERTER_FORMAT_KEY,
                  AI_CPU_WARNING_DISMISSED_KEY,
+                 _WIPE_DIVIDER_KEY,
                  'fusion/ai_mode', 'fusion/dtcwt_levels',
                  'fusion/ofb_depth_smoothing', 'fusion/of_blend_smoothing',
                  'retouch/auto_bg_mode', 'retouch/auto_bg_clean',
@@ -611,6 +613,14 @@ def bind_magnifier_settings(canvas, panel: str) -> None:
                                   zoom=_cast(settings.value(zoom_key), float, None))
     canvas.magnifierSizeChanged.connect(lambda size: settings.setValue(size_key, size))
     canvas.magnifierZoomChanged.connect(lambda zoom: settings.setValue(zoom_key, zoom))
+
+
+def bind_wipe_divider_settings(canvas) -> None:
+    settings = get_settings()
+    ratio = _cast(settings.value(_WIPE_DIVIDER_KEY), float, None)
+    if ratio is not None:
+        canvas.set_divider_ratio(ratio)
+    canvas.dividerRatioChanged.connect(lambda value: settings.setValue(_WIPE_DIVIDER_KEY, value))
 
 
 def get_saved_language():

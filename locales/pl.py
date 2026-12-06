@@ -913,7 +913,7 @@ PACK = {
     "tour_step6_hint": "Udanych kadrów o pełnej ostrości!",
     "tour_step6_shortcuts": "Skróty: Ctrl+O Otwórz folder · Ctrl+S Zapisz · Ctrl+E Porównaj · Spacja Przesuwanie · Ctrl+Z Cofnij",
     "menu_drag_format_hint": "Format obrazu używany przy przeciąganiu wyników z aplikacji",
-    "wipe_hint": "Porównanie suwakiem A/B: przeciągnij dzielnik, aby porównać, kółkiem powiększ, dwuklik resetuje",
+    "wipe_hint": "Porównanie A/B. Przeciągnij dzielnik albo przenieś na niego fokus i użyj strzałek w lewo lub w prawo. Kółko zmienia powiększenie, a dwuklik przywraca widok.",
     "wipe_side_a": "A:",
     "wipe_side_b": "B:",
     "wipe_opt_source_current": "Źródło: bieżąca klatka",
