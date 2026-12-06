@@ -56,7 +56,7 @@ class MagnifierLabel(QLabel):
 
     enterPreview = pyqtSignal()
     leavePreview = pyqtSignal()
-    roiChanged = pyqtSignal(QRectF)  # Emits normalized ROI (0-1) or base coords? Let's use base coords (pixels)
+    roiChanged = pyqtSignal(QRectF)  # Committed ROI in source pixels
     roiDeleted = pyqtSignal()
     roiModeExitRequested = pyqtSignal()  # 请求退出ROI模式（点击X按钮或右键）
     alignRoiChanged = pyqtSignal(QRectF)
@@ -197,10 +197,7 @@ class MagnifierLabel(QLabel):
         self._reset_interaction()
         self._roi_mode = enabled
         if not enabled:
-            # self._roi_rect = None # Keep the rect even if mode disabled? Maybe clear. 
-            # Usually switching tools clears state or persists. Let's persist but hide? 
-            # Prompt says "In this mode...". Let's clear rect if we exit mode? 
-            # Or maybe just hide interactions. Let's clear for now to avoid confusion.
+            # Exiting the tool keeps the next render independent of this selection.
             self._roi_rect = None
             self.roiDeleted.emit()
         self.update()
@@ -209,6 +206,8 @@ class MagnifierLabel(QLabel):
         self._is_panning = False
         self._pan_button = Qt.MouseButton.NoButton
         self._last_mouse_pos = QPointF()
+        if self._roi_state != "none":
+            self._roi_rect = self._roi_original_rect
         self._roi_state = "none"
         self._align_roi_state = "none"
         if self._hovering_handle is not None or self._align_hovering_handle is not None:
@@ -231,8 +230,8 @@ class MagnifierLabel(QLabel):
             self._update_scaled_pixmap(clamp=False)
 
     def get_roi_rect(self) -> Optional[QRectF]:
-        """Returns the current ROI in base image coordinates."""
-        return self._roi_rect
+        """Return the committed ROI in base image coordinates."""
+        return self._roi_rect if self._roi_state == "none" else self._roi_original_rect
 
     def _clamp_point_to_source(self, point: QPointF) -> QPointF:
         if self._source_size.isEmpty():
@@ -258,11 +257,20 @@ class MagnifierLabel(QLabel):
         b = max(0.0, min(rect.bottom(), max_h))
         return QRectF(QPointF(l, t), QPointF(r, b)).normalized()
 
-    def set_roi_rect(self, rect: Optional[QRectF]):
+    def set_roi_rect(self, rect: Optional[QRectF], *, edited=False) -> bool:
         if rect is not None and not self._source_size.isEmpty():
             rect = self._clamp_roi_rect(rect)
+        previous = self.get_roi_rect()
+        self._roi_state = "none"
         self._roi_rect = rect
+        changed = rect != previous
+        if edited and changed:
+            if rect is None:
+                self.roiDeleted.emit()
+            else:
+                self.roiChanged.emit(rect)
         self.update()
+        return changed
 
     # ... existing helpers ...
 
@@ -886,8 +894,8 @@ class MagnifierLabel(QLabel):
             # Start new ROI (only if not clicking delete button)
             self._roi_state = "creating"
             self._roi_start_pos = self._clamp_point_to_source(base_pos)
+            self._roi_original_rect = self._roi_rect
             self._roi_rect = None
-            # Do NOT emit roiDeleted here, otherwise it toggles the button off!
             event.accept()
             return
 
@@ -919,8 +927,8 @@ class MagnifierLabel(QLabel):
                 if not is_inside_roi:
                     # 右键点击非ROI区域，请求退出ROI模式
                     self._suppress_mouse_context_menu = True
-                    self._roi_rect = None
                     self._reset_interaction()
+                    self._roi_rect = None
                     self.roiModeExitRequested.emit()
                     self.update()
                     event.accept()
@@ -1140,11 +1148,18 @@ class MagnifierLabel(QLabel):
         if self._roi_mode:
             if event.button() == Qt.MouseButton.LeftButton and self._roi_state != "none":
                 self._update_roi_drag(event.position())
-                if self._roi_rect.width() < 5 or self._roi_rect.height() < 5:
-                    self._roi_rect = None
-                else:
-                    self.roiChanged.emit(self._roi_rect)
+                previous = self._roi_original_rect
+                creating_or_resizing = self._roi_state != "moving"
+                rect = QRectF(*map(int, self._roi_rect.getRect()))
                 self._roi_state = "none"
+                if creating_or_resizing and min(rect.width(), rect.height()) < 5:
+                    self._roi_rect = None
+                    if previous is not None:
+                        self.roiDeleted.emit()
+                else:
+                    self._roi_rect = rect
+                    if rect != previous:
+                        self.roiChanged.emit(rect)
                 self.update()
             return
 
