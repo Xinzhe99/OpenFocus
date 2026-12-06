@@ -404,7 +404,7 @@ QSpinBox:disabled, QDoubleSpinBox:disabled {{
 QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{
     background: transparent;
     border: none;
-    padding: 0;
+    padding: 0 2px 0 6px;
     min-height: 0;
 }}
 
@@ -611,6 +611,26 @@ QStatusBar {{
 }}
 QStatusBar::item {{ border: none; }}
 QStatusBar QLabel {{ color: {t['textMuted']}; font-size: {f['caption']}pt; }}
+QStatusBar QPushButton {{
+    background-color: transparent;
+    color: {t['accentSoftText']};
+    border: none;
+    border-radius: {r['xs']}px;
+    padding: 1px 6px;
+    min-height: 18px;
+    font-size: {f['caption']}pt;
+}}
+QStatusBar QPushButton:hover {{
+    background-color: {t['surfaceHover']};
+    color: {t['text']};
+}}
+QStatusBar QPushButton:pressed {{
+    background-color: {t['surfaceActive']};
+}}
+QStatusBar QPushButton:disabled {{
+    background-color: transparent;
+    color: {t['textFaint']};
+}}
 
 /* ===================== misc ===================== */
 QLabel {{ background: transparent; }}

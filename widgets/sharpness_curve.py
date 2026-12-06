@@ -5,6 +5,9 @@ can spot out-of-focus or duplicated frames at a glance and jump to them.
 """
 import csv
 import html
+import os
+import tempfile
+import time
 from bisect import bisect_left
 from typing import List
 
@@ -14,7 +17,9 @@ from PyQt6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from locales import trans
 from utils.file_dialogs import FileDialog
-from utils.settings_store import image_save_default, remember_image_save
+from utils.file_modes import apply_destination_mode
+from utils.output_share import report_export_saved
+from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 from utils.ui_utils import show_error_box
 
 OUTLIER_RATIO = 0.35  # frames below this fraction of the max are flagged
@@ -128,24 +133,48 @@ class SharpnessCurveWidget(QWidget):
     def _export_csv(self) -> None:
         values, rows, sources = self._values, self._rows, self._sources
         cutoff, percent = self._cutoff(), self._threshold_percent
+        default_dir = get_last_dialog_dir() or os.path.expanduser("~")
         path, _ = FileDialog.getSaveFileName(
-            self, trans.t("sharpness_export_csv"), image_save_default("sharpness.csv"),
+            self, trans.t("sharpness_export_csv"), os.path.join(default_dir, "sharpness.csv"),
             trans.t("sharpness_csv_filter"),
         )
         if not path:
             return
+        started = time.perf_counter()
+        target_path = os.path.abspath(path)
+        target_dir = os.path.dirname(target_path) or "."
+        tmp_path = None
         try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as stream:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                newline="",
+                encoding="utf-8-sig",
+                dir=target_dir,
+                prefix=".openfocus-sharpness-",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                tmp_path = stream.name
                 writer = csv.writer(stream)
                 writer.writerow(("source_row", "source_filename", "source_frame_id",
                                  "sharpness_score", "threshold_percent", "marked_below_threshold"))
                 for index, (row, value) in enumerate(zip(rows, values)):
                     name, frame_id = sources[index] if sources is not None else ("", "")
                     writer.writerow((row + 1, name, frame_id, value, percent, int(value < cutoff)))
-        except OSError as exc:
+            apply_destination_mode(tmp_path, target_path)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+        except (OSError, UnicodeError) as exc:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
             show_error_box(self, trans.t("msg_save_failed_title"), str(exc))
             return
-        remember_image_save(path)
+        set_last_dialog_dir(target_path)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        report_export_saved(self.window(), (target_path,), elapsed_ms=elapsed_ms)
 
     def _theme_colors(self):
         """Read paint colors from the applied theme, independent of the OS."""
@@ -153,14 +182,17 @@ class SharpnessCurveWidget(QWidget):
 
         t = tokens()
         return (QColor(t['curveLine']), QColor(t['controlBorder']),
-                QColor(t['accent']), QColor(t['danger']))
+                QColor(t['accent']), QColor(t['accentSoftText']))
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        from ui.styles import tokens
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
 
-        line, axis, text, alert = self._theme_colors()
+        line, axis, text, marker = self._theme_colors()
+        marker_fill = QColor(tokens()['surface'])
 
         painter.setPen(QPen(axis, 1))
         painter.drawLine(QPointF(0, h - 4), QPointF(w, h - 4))
@@ -183,10 +215,10 @@ class SharpnessCurveWidget(QWidget):
         painter.drawPolyline(poly)
 
         if flagged:
-            painter.setPen(QPen(alert, 1))
-            painter.setBrush(alert)
+            painter.setPen(QPen(marker, 1.5))
+            painter.setBrush(marker_fill)
             for x, y in flagged:
-                painter.drawEllipse(QPointF(x, y), 2.6, 2.6)
+                painter.drawEllipse(QPointF(x, y), 2.8, 2.8)
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
         if 0 <= self._current < n:
