@@ -228,6 +228,8 @@ def registration_ecc(registration, images, thread_count=4, should_cancel=None, *
         max_scale_change=parameters.get('max_scale_change'),
         auto_crop=parameters.get('auto_crop', True),
         interpolation=parameters.get('interpolation', 'lanczos'),
+        iterations=parameters['iterations'],
+        epsilon=parameters['epsilon'],
     )
 
 
