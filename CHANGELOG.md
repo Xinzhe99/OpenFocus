@@ -31,6 +31,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Windows notification area icon opens a menu for showing or hiding the
   workspace, opening image frames or a folder, and exiting OpenFocus.
 - Open fusion and alignment help beside their workspace selectors.
+- Text labels and watermarks can insert the image filename, a compact capture
+  date, and the capture time in hours and minutes.
 - Set desktop processing thread count and StackMFF V3 batch size from Settings.
 - Change usage reporting from the first-run welcome screen. CLI help shows the
   `OPENFOCUS_DISABLE_TELEMETRY` switch for a single process.
@@ -50,6 +52,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
+- Hold Ctrl and scroll over the Retouch filmstrip to resize its thumbnails.
+  Retouch remembers the selected size.
 - Auto background reports disk storage, on-demand decoding, and a switch from
   GPU to CPU when they occur. Memory errors include recovery guidance.
 - Linear RAW decoding demosaics Bayer frames with a native AHD kernel that
@@ -63,6 +67,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rotate the desktop 3D depth surface through every angle. Pan with the middle
   mouse button or Shift+drag. The dialog remembers the view, detail, and lights.
   Turntable and interactive HTML exports open with the same orientation.
+- Stack video export shows why compatible codecs are unavailable and refreshes
+  the list when you change FFmpeg settings.
 
 ### Fixed
 - The result zoom button, tooltip, and screen reader label all report the same

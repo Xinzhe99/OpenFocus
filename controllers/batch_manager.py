@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 from typing import Any, Iterable, Optional
 
 from PyQt6.QtCore import QThread, Qt
@@ -49,6 +50,8 @@ class BatchManager:
         self._worker: Optional[Any] = None
         self._progress_dialog: Optional[_PixelProgress] = None
         self._finishing_batch = False
+        self._batch_options = None
+        self._pending_retry = None
 
     def add_folder(self, folder_path: str) -> None:
         """Add a folder to the batch processing dialog when it opens."""
@@ -84,33 +87,19 @@ class BatchManager:
         if processing_settings is None:
             return
 
-        if import_mode in ('multiple_folders', 'ome_tiff'):
-            folder_paths = list(folder_paths)
-            if not folder_paths:
-                return
-            total_items = 0 if import_mode == 'ome_tiff' else len(folder_paths)
-        else:
-            total_items = 1
-
-        self._initialise_progress_dialog(total_items)
-        for name in self._LOCKED_CONTROLS:
-            widget = getattr(self.window, name, None)
-            if widget is not None:
-                widget.setEnabled(False)
-        runtime = processing_settings.get('runtime_settings', {})
-        import time as _time
-        self._batch_started_at = _time.monotonic()
-        self._batch_fusion_method = processing_settings.get('fusion_method')
-        self._batch_align_method = (
-            processing_settings.get('alignment')
-            or processing_settings.get('alignment_method')
-        )
-        self._batch_total_items = total_items
-        self._worker = _get_batch_worker()(
+        folder_paths = list(folder_paths)
+        if import_mode in ('multiple_folders', 'ome_tiff') and not folder_paths:
+            return
+        settings = deepcopy({key: value for key, value in processing_settings.items()
+                             if key != 'frozen_stacks'})
+        if 'frozen_stacks' in processing_settings:
+            settings['frozen_stacks'] = processing_settings['frozen_stacks']
+        runtime = settings.get('runtime_settings', {})
+        self._start_worker(dict(
             folder_paths=folder_paths,
             output_type=output_type,
             output_path=output_path,
-            processing_settings=processing_settings,
+            processing_settings=settings,
             reg_downscale_width=runtime.get('reg_downscale_width', getattr(self.window, 'reg_downscale_width', None)),
             tile_enabled=runtime.get('tile_enabled', getattr(self.window, 'tile_enabled', None)),
             tile_block_size=runtime.get('tile_block_size', getattr(self.window, 'tile_block_size', None)),
@@ -122,15 +111,42 @@ class BatchManager:
             import_mode=import_mode,
             split_method=split_method,
             split_param=split_param,
-            single_folder_images_with_times=single_folder_images_with_times,
+            single_folder_images_with_times=list(single_folder_images_with_times or ()),
             use_gpu=runtime.get('use_gpu', getattr(self.window, 'use_gpu', True)),
             exposure_match=bool(runtime.get('exposure_match', False)),
             runtime_settings=runtime,
-            registration_parameters=processing_settings.get('registration_parameters', {}),
-        )
-        self.last_error = None
+            registration_parameters=settings.get('registration_parameters', {}),
+        ))
+
+    def _start_worker(self, options: dict) -> None:
+        processing_settings = options['processing_settings']
+        mode = options['import_mode']
+        retry_tasks = options.get('retry_tasks')
+        total_items = (len(retry_tasks) if retry_tasks is not None else
+                       len(options['folder_paths']) if mode == 'multiple_folders' else
+                       0 if mode == 'ome_tiff' else 1)
+        self._worker = _get_batch_worker()(**options)
+        # The worker owns the input plan. Keep just the options needed for the next attempt.
+        processing_settings.pop('frozen_stacks', None)
+        options.update(folder_paths=(), single_folder_images_with_times=None)
+        options.pop('retry_tasks', None)
+        self._batch_options = options
         self._thread = QThread()
         configure_native_worker_stack(self._thread)
+        self._initialise_progress_dialog(total_items)
+        for name in self._LOCKED_CONTROLS:
+            widget = getattr(self.window, name, None)
+            if widget is not None:
+                widget.setEnabled(False)
+        import time as _time
+        self._batch_started_at = _time.monotonic()
+        self._batch_fusion_method = processing_settings.get('fusion_method')
+        self._batch_align_method = (
+            processing_settings.get('alignment')
+            or processing_settings.get('alignment_method')
+        )
+        self._batch_total_items = total_items
+        self.last_error = None
         self._worker.moveToThread(self._thread)
 
         self._worker.progress_updated.connect(self._handle_progress_update)
@@ -182,7 +198,7 @@ class BatchManager:
             total_count = results.get("total", 0)
             failed_folders = results.get("failed", [])
             was_cancelled = results.get("cancelled", False)
-            self.last_results = results
+            self.last_results = {key: value for key, value in results.items() if key != 'retry_tasks'}
             import time as _time
             from utils.feature_telemetry import record_feature_event
             started = getattr(self, "_batch_started_at", None)
@@ -251,7 +267,10 @@ class BatchManager:
             if not was_cancelled and success_count > 0:
                 from utils.sound_notify import play_completion_sound
                 play_completion_sound(bool(getattr(self.window, "render_complete_sound", True)))
-            self._show_message(
+            retry_tasks = [] if was_cancelled or self._batch_options is None else [
+                task for task in results.get('retry_tasks', ()) if task.is_available()
+            ]
+            retry = self._show_message(
                 title=(trans.t('compare_cancelled') if was_cancelled else
                        trans.t('batch_partial_title') if problems else trans.t('batch_done_title')),
                 text=(trans.t('compare_cancelled') if was_cancelled else
@@ -260,9 +279,32 @@ class BatchManager:
                 icon=(QMessageBox.Icon.Warning if problems
                       else QMessageBox.Icon.Information),
                 reveal_path=reveal_path,
+                offer_retry=bool(retry_tasks),
             )
+            if retry and retry_tasks and self._batch_options is not None:
+                options = self._batch_options
+                # In-place output can put this attempt's exports inside a retry source.
+                artifacts = tuple(path for task in results.get('tasks', ()) for path in task['artifacts'])
+                self._pending_retry = dict(
+                    options, retry_tasks=retry_tasks,
+                    previous_artifacts=options.get('previous_artifacts', ()) + artifacts,
+                )
         finally:
+            self._batch_options = None
             self._finishing_batch = False
+            if self._thread is None:
+                self._start_pending_retry()
+
+    def _start_pending_retry(self) -> None:
+        options, self._pending_retry = self._pending_retry, None
+        if self._window_unavailable():
+            return
+        if options is not None:
+            options['retry_tasks'] = [task for task in options['retry_tasks'] if task.is_available()]
+            if options['retry_tasks']:
+                self._start_worker(options)
+                return
+        self._restore_controls()
 
     def _render_owns_controls(self) -> bool:
         """True while a render/compare run owns the fusion controls."""
@@ -292,6 +334,7 @@ class BatchManager:
             hook()
 
     def _handle_error(self, error_msg: str) -> None:
+        self._batch_options = None
         self.last_error = str(error_msg)
         import time as _time
         from utils.feature_telemetry import record_feature_event
@@ -311,12 +354,18 @@ class BatchManager:
         self._close_progress_dialog()
         if self._window_unavailable():
             return
-        self._show_message(
-            title=trans.t("batch_error_title"),
-            text=trans.t("batch_error_title"),
-            info=trans.t("batch_error_info").format(error=error_msg),
-            icon=QMessageBox.Icon.Critical,
-        )
+        self._finishing_batch = True
+        try:
+            self._show_message(
+                title=trans.t("batch_error_title"),
+                text=trans.t("batch_error_title"),
+                info=trans.t("batch_error_info").format(error=error_msg),
+                icon=QMessageBox.Icon.Critical,
+            )
+        finally:
+            self._finishing_batch = False
+            if self._thread is None:
+                self._restore_controls()
 
     def _show_message(
         self,
@@ -326,7 +375,8 @@ class BatchManager:
         info: str,
         icon: QMessageBox.Icon,
         reveal_path: str = "",
-    ) -> None:
+        offer_retry: bool = False,
+    ) -> bool:
         msg_box = QMessageBox(self.window)
         msg_box.setWindowTitle(title)
         msg_box.setText(text)
@@ -340,11 +390,16 @@ class BatchManager:
                 trans.t("action_open_folder"),
                 QMessageBox.ButtonRole.ActionRole,
             )
+        retry_btn = None
+        if offer_retry:
+            msg_box.setStandardButtons(QMessageBox.StandardButton.Ok)
+            retry_btn = msg_box.addButton(trans.t('batch_retry_failed'), QMessageBox.ButtonRole.ActionRole)
         msg_box.exec()
         if open_btn is not None and not self._window_unavailable() and msg_box.clickedButton() is open_btn:
             from utils.file_manager import select_in_file_manager
             select_in_file_manager(
                 reveal_path, parent=self.window, on_finished=lambda _ok: None)
+        return retry_btn is not None and msg_box.clickedButton() is retry_btn
 
     def _cancel_running_batch(self) -> None:
         if self._worker:
@@ -369,10 +424,13 @@ class BatchManager:
             worker.deleteLater()
         if thread is not None:
             thread.deleteLater()
-        self._restore_controls()
+        if not self._finishing_batch:
+            self._start_pending_retry()
 
     def _teardown_worker(self) -> None:
         """Request shutdown without blocking the GUI on native processing."""
+        self._pending_retry = None
+        self._batch_options = None
         self._close_progress_dialog()
         if self._worker:
             self._worker.cancel()
