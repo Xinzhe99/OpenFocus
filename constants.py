@@ -1,5 +1,6 @@
 APP_VERSION = "2.1.3"
 CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
+LANGUAGE_PACK_ORDER = ("en", "zh", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl", "ja")
 
 
 def app_display_version():
