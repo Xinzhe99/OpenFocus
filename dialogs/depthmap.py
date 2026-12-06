@@ -11,7 +11,7 @@ from functools import partial
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, QThread, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QLocale, QPointF, QRectF, QSignalBlocker, QSize, QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from utils.design_tokens import SPACE, palette
 from utils.file_dialogs import FileDialog
@@ -3406,8 +3406,9 @@ class DepthMapDialog(QDialog):
         default_theme = "light" if ui_theme == "light" else "dark"
         dlg = Html3DExportDialog(
             self,
-            source_shape=self._surface_height.shape[:2],
-            has_texture=self._surface_texture is not None,
+            height=self._surface_height,
+            texture=self._surface_texture,
+            extent=self._surface_extent,
             default_render_mode=self.surface.render_mode(),
         )
         theme_idx = dlg.theme_combo.findData(default_theme)
@@ -3494,7 +3495,11 @@ class DepthMapDialog(QDialog):
         outcome, self._export_outcome = self._export_outcome, None
         from utils.feature_telemetry import record_feature_event
         if outcome is not None and outcome[0]:
-            self.status_lbl.setText(trans.t("depth_saved").format(path="\n".join(outcome[1]["files"])))
+            info = outcome[1]
+            message = trans.t("depth_saved").format(path="\n".join(info["files"]))
+            if isinstance(worker, Html3DExportWorker):
+                message += f" · {QLocale().toString(info['html_bytes'])} B"
+            self.status_lbl.setText(message)
             record_feature_event(feature="export", outcome="success", source="gui")
         elif outcome is not None and outcome[1] == "cancelled":
             self.status_lbl.setText(trans.t("depth_cancelled"))

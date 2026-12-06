@@ -1,9 +1,13 @@
 """Options dialog for exporting a single-file interactive HTML5 / WebGL 3D viewer."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 from typing import Optional, Tuple
 
-from PyQt6.QtCore import Qt
+import cv2
+import numpy as np
+from PyQt6.QtCore import QLocale, Qt, QTimer
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,9 +21,12 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core.html_3d_export import HTML_3D_MOTION_MODES, Html3DOptions
+from core.html_3d_export import HTML_3D_MOTION_MODES, Html3DOptions, estimate_html_3d_size
 from core.stereo_3d_export import LightingSettings, RENDER_MODES
 from locales import trans
+
+_ESTIMATE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="openfocus-html3d-size")
+
 
 
 class Html3DExportDialog(QDialog):
@@ -31,14 +38,24 @@ class Html3DExportDialog(QDialog):
         *,
         source_shape: Optional[Tuple[int, int]] = None,
         has_texture: bool = True,
+        height: Optional[np.ndarray] = None,
+        texture: Optional[np.ndarray] = None,
+        extent: Optional[Tuple[int, int]] = None,
         default_render_mode: str = "textured",
         default_title: str = "OpenFocus Interactive 3D Model",
     ):
         super().__init__(parent)
         self.setWindowTitle(trans.t("html_3d_dialog_title"))
         self.setMinimumWidth(450)
-        self._source_shape = source_shape
-        self._has_texture = bool(has_texture)
+        self._height = height
+        self._texture = texture
+        self._extent = extent
+        self._source_shape = height.shape if height is not None else source_shape
+        self._has_texture = texture is not None if height is not None else has_texture
+        self._estimate_future = None
+        self._estimate_deadline = None
+        self._estimate_timer = QTimer(self, interval=30)
+        self._estimate_timer.timeout.connect(self._poll_estimate)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -64,7 +81,7 @@ class Html3DExportDialog(QDialog):
 
         self.lbl_mesh_estimate = QLabel("")
         self.lbl_mesh_estimate.setObjectName("mutedLabel")
-        form.addRow("", self.lbl_mesh_estimate)
+        self.lbl_mesh_estimate.setWordWrap(True)
 
         # Texture max width
         self.tex_width_combo = QComboBox()
@@ -93,6 +110,8 @@ class Html3DExportDialog(QDialog):
         q_row.addWidget(self.quality_slider, 1)
         q_row.addWidget(self.quality_value)
         form.addRow(trans.t("html_anim_quality"), q_row)
+
+        form.addRow("", self.lbl_mesh_estimate)
 
         # Initial render mode
         self.mode_combo = QComboBox()
@@ -140,8 +159,10 @@ class Html3DExportDialog(QDialog):
             self.format_combo.setEnabled(False)
             self.quality_slider.setEnabled(False)
 
-        self.grid_combo.currentIndexChanged.connect(self._update_estimate)
-        self._update_estimate()
+        for combo in (self.grid_combo, self.tex_width_combo, self.format_combo):
+            combo.currentIndexChanged.connect(self._queue_estimate)
+        self.quality_slider.valueChanged.connect(self._queue_estimate)
+        self._queue_estimate()
 
         layout.addLayout(form)
 
@@ -157,7 +178,52 @@ class Html3DExportDialog(QDialog):
         btn_row.addWidget(ok_btn)
         layout.addLayout(btn_row)
 
-    def _update_estimate(self) -> None:
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._queue_estimate()
+
+    def hideEvent(self, event):
+        self._estimate_timer.stop()
+        self._estimate_deadline = None
+        if self._estimate_future is not None and self._estimate_future.cancel():
+            self._estimate_future = None
+        super().hideEvent(event)
+
+    def _queue_estimate(self) -> None:
+        if self._height is None:
+            self._show_grid_dimensions()
+            return
+        if not self.isVisible():
+            return
+        self.lbl_mesh_estimate.setText("…")
+        self._estimate_deadline = monotonic() + 0.15
+        self._estimate_timer.start()
+
+    def _poll_estimate(self) -> None:
+        if self._estimate_future is not None:
+            if not self._estimate_future.done():
+                return
+            future, self._estimate_future = self._estimate_future, None
+            if self._estimate_deadline is None:
+                self._estimate_timer.stop()
+                try:
+                    gw, gh, size = future.result()
+                except (cv2.error, ValueError, OSError, RuntimeError):
+                    self._show_grid_dimensions()
+                else:
+                    tris = (gw - 1) * (gh - 1) * 2
+                    display_size = QLocale().formattedDataSize(size, 1)
+                    self.lbl_mesh_estimate.setText(f"{gw} × {gh} · {tris:,} △ · ≈ {display_size}")
+                return
+
+        if self._estimate_deadline is not None and monotonic() >= self._estimate_deadline:
+            self._estimate_deadline = None
+            self._estimate_future = _ESTIMATE_POOL.submit(
+                estimate_html_3d_size, self._height, self._texture,
+                extent=self._extent, options=self.build_options(),
+            )
+
+    def _show_grid_dimensions(self) -> None:
         preset = int(self.grid_combo.currentData() or 384)
         if self._source_shape and min(self._source_shape) >= 2:
             sh, sw = self._source_shape[:2]
