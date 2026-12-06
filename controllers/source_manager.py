@@ -2138,6 +2138,7 @@ class SourceManager(QObject):
             strike_font.setStrikeOut(True)
         first_changed = -1
         last_changed = -1
+        review_changed = False
         try:
             for row in range(file_list.count()):
                 item = file_list.item(row)
@@ -2183,6 +2184,7 @@ class SourceManager(QObject):
                         changed = True
                     if item.toolTip() != expected_tip:
                         item.setToolTip(expected_tip)
+                        review_changed = True
                         changed = True
                 if changed:
                     if first_changed < 0:
@@ -2199,6 +2201,8 @@ class SourceManager(QObject):
             file_list.blockSignals(blocked)
             if pause_updates:
                 file_list.setUpdatesEnabled(True)
+        if review_changed and self._source_hover is not None:
+            self._source_hover.invalidate()
         self.refresh_review_text()
 
     def _restore_selected_rows(self, selected_rows: set[int]) -> None:
