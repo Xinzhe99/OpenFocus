@@ -8,7 +8,6 @@ import re
 
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
-# Summaries of the shipped CHANGELOG section, not installation boilerplate.
 RELEASE_NOTES = {
     "2.1.3": {
         "en": """- Export input or registered image stacks as video from File → Save Stack.

@@ -21,10 +21,10 @@ from utils.file_modes import apply_destination_mode
 from utils.image_utils import to_display_uint8
 from utils.layered_tiff import protect_sources, source_paths
 
-try:  # Fast Cython/C PackBits encoder (releases GIL); falls back to vectorized NumPy.
+try:
     import imagecodecs as _imagecodecs
     _IMAGECODECS_PACKBITS_ENCODE = getattr(_imagecodecs, "packbits_encode", None)
-except Exception:  # pragma: no cover
+except Exception:
     _IMAGECODECS_PACKBITS_ENCODE = None
 
 PSD_SIGNATURE = b"8BPS"
@@ -84,7 +84,6 @@ def _packbits_encode_numpy(data: bytes | bytearray | memoryview | np.ndarray) ->
 
     diff = np.flatnonzero(arr[1:] != arr[:-1]) + 1
     if diff.size == 0:
-        # Entire scanline is a single repeated byte (common for blank/solid masks).
         val = int(arr[0])
         full, rem = divmod(n, 128)
         out = bytearray()
@@ -139,7 +138,6 @@ def _packbits_encode_numpy(data: bytes | bytearray | memoryview | np.ndarray) ->
             out.append(val)
             lit_start = re
         elif rem > 0:
-            # Leave trailing 1-2 bytes to merge into the next literal run.
             lit_start = re - rem
         else:
             lit_start = re
@@ -195,7 +193,6 @@ def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optio
             if i < n:
                 out.extend(bytes((buf[i],)) * count)
                 i += 1
-        # header == 128 is a PackBits no-op.
     if expected_length is not None:
         return bytes(out[:expected_length])
     return bytes(out)
@@ -322,7 +319,6 @@ def _compute_winner_map(
         idx = np.asarray(source_indices)
         if idx.ndim == 2 and idx.shape == (res_h, res_w):
             winner_map = np.empty((res_h, res_w), dtype=win_dtype)
-            # Strip-convert so we never allocate a full-size int32 temporary.
             for y in range(0, res_h, 512):
                 _check_cancelled(cancelled)
                 sl = slice(y, min(res_h, y + 512))
@@ -352,8 +348,6 @@ def _compute_winner_map(
                         out_strip[finite] = np.floor(vals * (n_frames - 1) + 0.5).astype(win_dtype)
             return winner_map
 
-    # Fallback: estimate pixel ownership at bounded working resolution by closeness to
-    # merged result, broken by sharpness, then upsample nearest-neighbor to full size.
     if frame_loader is None:
         raise ValueError("frame_loader is required when neither depth_index nor source_indices is provided")
     res_bgr, _ = _to_bgr_uint8(result)
@@ -546,13 +540,13 @@ class PsdLayerSpec:
     """One 8-bit RGB/RGBA layer to encode into a PSD v1 document."""
 
     name: str
-    rgb: np.ndarray  # (H, W, 3) uint8
+    rgb: np.ndarray
     offset_x: int = 0
     offset_y: int = 0
     visible: bool = True
     opacity: int = 255
-    alpha: Optional[np.ndarray] = None       # (H, W) uint8 transparency (-1)
-    user_mask: Optional[np.ndarray] = None   # (H, W) uint8 layer mask (-2)
+    alpha: Optional[np.ndarray] = None
+    user_mask: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -643,7 +637,6 @@ def _write_psd_stream(
     total_steps = progress_total if progress_total is not None else (progress_offset + n_layers + 1)
     channels = 4 if comp_alpha is not None else 3
 
-    # 1. File Header (26 bytes)
     stream.write(
         struct.pack(
             ">4sH6sHIIHH",
@@ -657,26 +650,22 @@ def _write_psd_stream(
             PSD_COLOR_MODE_RGB,
         )
     )
-    # 2. Color Mode Data Section (empty for RGB)
     stream.write(struct.pack(">I", 0))
-    # 3. Image Resources Section (optional ICC profile)
     resources = _build_image_resources(icc_profile or b"")
     stream.write(struct.pack(">I", len(resources)))
     if resources:
         stream.write(resources)
 
-    # 4. Layer and Mask Information Section (streamed with seek-back length patching)
     layer_mask_len_pos = stream.tell()
-    stream.write(b"\x00" * len_size)  # placeholder for layer_and_mask_len
+    stream.write(b"\x00" * len_size)
     layer_mask_start = stream.tell()
 
     layer_info_len_pos = stream.tell()
-    stream.write(b"\x00" * len_size)  # placeholder for layer_info_len
+    stream.write(b"\x00" * len_size)
     layer_info_start = stream.tell()
 
     stream.write(struct.pack(">h", n_layers))
 
-    # Write all Layer Records upfront with placeholder channel byte lengths.
     channel_len_positions: list[list[int]] = []
     for meta in layer_metas:
         _check_cancelled(cancelled)
@@ -687,7 +676,7 @@ def _write_psd_stream(
         for ch_id in meta.channel_ids:
             stream.write(struct.pack(">h", ch_id))
             ch_positions.append(stream.tell())
-            stream.write(b"\x00" * len_size)  # placeholder for channel byte length
+            stream.write(b"\x00" * len_size)
         channel_len_positions.append(ch_positions)
 
         opacity = max(0, min(255, int(meta.opacity)))
@@ -700,14 +689,13 @@ def _write_psd_stream(
             extra.extend(struct.pack(">IiiiiBBH", 20, top, left, bottom, right, 0, 0, 0))
         else:
             extra.extend(struct.pack(">I", 0))
-        extra.extend(struct.pack(">I", 0))  # blending ranges length = 0
+        extra.extend(struct.pack(">I", 0))
         extra.extend(_pascal_string_padded(meta.name, multiple=4))
         extra.extend(_unicode_layer_name_block(meta.name))
 
         stream.write(struct.pack(">I", len(extra)))
         stream.write(extra)
 
-    # Stream compressed channel image data ONE layer at a time.
     rle_header = struct.pack(">H", PSD_COMPRESSION_RLE)
     encoded_lengths: list[list[int]] = []
     with ThreadPoolExecutor(max_workers=_MAX_RLE_WORKERS) as executor:
@@ -755,7 +743,6 @@ def _write_psd_stream(
                 "Layered PSD v1 exceeds 4 GiB limit; please save with the .psb extension"
             )
 
-        # Global layer mask info (length = 0)
         stream.write(struct.pack(">I", 0))
         layer_mask_end = stream.tell()
         if (layer_mask_end - layer_mask_start) % 2:
@@ -767,7 +754,6 @@ def _write_psd_stream(
                 "Layered PSD v1 exceeds 4 GiB limit; please save with the .psb extension"
             )
 
-        # Patch layer section lengths and per-channel lengths in-place.
         stream.seek(layer_mask_len_pos)
         stream.write(struct.pack(len_fmt, layer_mask_len))
         stream.seek(layer_info_len_pos)
@@ -777,7 +763,6 @@ def _write_psd_stream(
                 stream.seek(pos)
                 stream.write(struct.pack(len_fmt, ch_len))
 
-        # 5. Image Data Section (flattened preview composite), streamed per plane.
         stream.seek(layer_mask_end)
         _check_cancelled(cancelled)
         _emit_progress(progress, total_steps, total_steps, "composite", "")
@@ -936,7 +921,6 @@ def export_layered_psd(
     protect_sources((destination,), sources_to_protect)
     _check_cancelled(cancelled)
 
-    # Collect lightweight layer descriptors without eagerly materializing all pixels.
     n_sources = 0
     names: list[str] = []
     offsets: list[Tuple[int, int]] = []
@@ -991,7 +975,7 @@ def export_layered_psd(
     uses_fallback_masks = has_mask_stage and depth_index is None and source_indices is None
     mask_steps = n_sources if uses_fallback_masks else (1 if has_mask_stage else 0)
     progress_offset = mask_steps
-    total_steps = mask_steps + total_layers + 1  # [masks] + N source + Merged + composite
+    total_steps = mask_steps + total_layers + 1
 
     winner_map: Optional[np.ndarray] = None
     if has_mask_stage:
@@ -1018,12 +1002,10 @@ def export_layered_psd(
 
     sigma = max(0.0, float(feather_sigma))
 
-    # Build streaming layer descriptors: source layers (bottom) then Merged Result (top).
     streaming_metas: list[_StreamingLayerMeta] = []
     for i in range(n_sources):
         fh, fw, has_src_alpha = shapes[i]
         ox, oy = offsets[i]
-        # Determine exact channel IDs upfront so PSD layer records can be written before streaming.
         has_valid = has_valid_flags[i]
         if mask_mode == "alpha":
             ch_ids = (CHANNEL_ALPHA, CHANNEL_RED, CHANNEL_GREEN, CHANNEL_BLUE)
@@ -1104,7 +1086,6 @@ def export_layered_psd(
             )
         )
 
-    # Top visible layer: Merged Result
     merged_ch_ids = (
         (CHANNEL_ALPHA, CHANNEL_RED, CHANNEL_GREEN, CHANNEL_BLUE)
         if res_alpha is not None

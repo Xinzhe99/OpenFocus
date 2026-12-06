@@ -1292,7 +1292,6 @@ void of_lanczos4_warp_u16_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
             || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
         throw std::invalid_argument("lanczos4 warp: wtab must be a contiguous 1024x64 float32 table");
     }
-    // The kernel reads every array through typed pointers.
     if (!naturally_aligned<uint16_t>(src.data()) || !naturally_aligned<uint16_t>(dst.data())
             || !naturally_aligned<double>(minv.data()) || !naturally_aligned<float>(wtab.data())) {
         throw std::invalid_argument("lanczos4 warp: arrays must be aligned to their element size");
@@ -1525,7 +1524,7 @@ void of_lut_swap_bgr_u16_py(
     openfocus::of_lut_swap_bgr_u16_cpp(sv, dv, lut_ptr, y_start, stop, num_threads);
 }
 
-}  // namespace
+}
 
 bool bayer_ahd_linear_u16_py(
     nb::ndarray<const uint16_t, nb::ndim<2>, nb::device::cpu> raw,
@@ -1585,7 +1584,6 @@ bool bayer_ahd_linear_u16_py(
     return openfocus::bayer_ahd_linear_u16(src, stride, static_cast<int>(height), static_cast<int>(width),
                                     layout, cam, table, flip, dst, num_threads);
 }
-
 
 void of_u16_to_display_u8_py(
     ConstAnyCpuArray src, AnyCpuArray dst, bool bgr_rev, int num_threads

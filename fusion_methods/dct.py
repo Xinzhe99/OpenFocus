@@ -1,5 +1,3 @@
-# Reference:
-# Haghighat M B A, Aghagolzadeh A, Seyedarabi H. Multi-focus image fusion for visual sensor networks in DCT domain[J]. Computers & Electrical Engineering, 2011, 37(5): 789-797.
 import os
 import time
 from typing import List, Sequence, Tuple, Union
@@ -44,7 +42,6 @@ def _collect_images_from_folder(source_folder: str, check_cancel=None) -> Tuple[
 
 def _normalize_image_stack(images: Sequence[np.ndarray], check_cancel=None) -> Tuple[List[np.ndarray], Tuple[int, int]]:
     """统一图像尺寸并返回BGR列表。"""
-    # 获取基准尺寸
     ref_img = images[0]
     target_h, target_w = ref_img.shape[:2]
     if min(target_h, target_w) < 1:
@@ -156,7 +153,6 @@ def dct_focus_stack_fusion(
             raise RegistrationCancelled()
 
     check_cancel()
-    # --- 1. 参数校验与准备 ---
     if kernel_size % 2 == 0:
         kernel_size += 1
     block_size = max(2, int(block_size))
@@ -181,7 +177,6 @@ def dct_focus_stack_fusion(
                 callback(index, total)
                 reported = index
 
-    # The CPU back end can edge-pad a frame below the OpenCL geometry limit.
     if use_gpu and min(images[0].shape[:2]) >= _DCT_OPENCL_MIN_EDGE:
         from core.source_frames import SOURCE_CACHE
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
@@ -205,7 +200,6 @@ def dct_focus_stack_fusion(
         finally:
             SOURCE_CACHE.clear()
 
-    # 归一化并获取尺寸
     normalized_images, (orig_h, orig_w) = _normalize_image_stack(images, check_cancel=check_cancel)
 
     pad_h = ((orig_h + block_size - 1) // block_size) * block_size
@@ -230,9 +224,6 @@ def dct_focus_stack_fusion(
         except (TypeError, ValueError):
             max_workers = 1
 
-    # On large lazy stacks (>= 1 MP), MultiFocusFusion's generic estimator may
-    # cap thread_count=1 even though streaming DCT holds only ~135 MB per
-    # active frame. Scale workers safely within current RAM ceiling headroom.
     has_lazy = any(not isinstance(img, np.ndarray) for img in normalized_images)
     if max_workers == 1 and has_lazy and orig_h * orig_w >= 1024 * 1024 and count >= 2:
         from core import resource_policy
@@ -253,7 +244,6 @@ def dct_focus_stack_fusion(
     if kernels is not None and max_workers > 1:
         _warmup_dct_kernels(kernels, normalized_images, block_size, out_dtype, use_fused_bgr)
 
-    # --- 2. 快速计算方差图 ---
     max_variance_map = np.full((map_h, map_w), -1.0, dtype=np.float32)
     best_index_map = np.zeros((map_h, map_w), dtype=np.int32)
 
@@ -366,7 +356,6 @@ def dct_focus_stack_fusion(
 
     del max_variance_map
 
-    # --- 3. 一致性验证 (中值滤波) ---
     check_cancel()
     if kernel_size <= 1:
         final_index_map = best_index_map
@@ -385,7 +374,6 @@ def dct_focus_stack_fusion(
         final_index_map = filtered_map.astype(np.int32, copy=False)
         del filtered_map
 
-    # --- 4. 快速重建 ---
     fused_image = create_frame((orig_h, orig_w, 3), out_dtype)
     fused_image[...] = 0
 
@@ -438,8 +426,6 @@ def dct_focus_stack_fusion(
     else:
         from core.registration import carry_warp_accelerator
 
-        # Each frame writes strictly disjoint block coordinates in fused_image,
-        # so Numba block copies can execute concurrently with frame decoding.
         def reconstruct_worker(idx):
             check_cancel()
             with without_source_cache_growth():
@@ -505,13 +491,9 @@ def dct_focus_stack_fusion(
     return fused_image
 
 
-# ==========================================
-# 运行入口
-# ==========================================
 if __name__ == "__main__":
     t_start = time.time()
 
-    # 修改这里的路径为你实际的图片文件夹
     TARGET_DIR = os.path.join("images", "stack")
     OUTPUT_FILE = os.path.join(TARGET_DIR, "Fused_Result_Optimized.tif")
 
@@ -522,7 +504,7 @@ if __name__ == "__main__":
         try:
             print(f"开始处理: {TARGET_DIR}")
             result = dct_focus_stack_fusion(
-                source=TARGET_DIR,  # 修正参数名
+                source=TARGET_DIR,
                 output_path=OUTPUT_FILE,
                 block_size=BLOCK_SIZE,
                 kernel_size=KERNEL_SIZE
@@ -532,7 +514,6 @@ if __name__ == "__main__":
             print(f"处理完成，耗时: {elapsed:.4f} 秒")
 
             if result is not None:
-                # 显示结果 (限制最大显示尺寸)
                 h, w = result.shape[:2]
                 max_dim = 800
                 if max(h, w) > max_dim:

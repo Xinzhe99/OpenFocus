@@ -25,9 +25,9 @@ if TYPE_CHECKING:
 GALLERY_CACHE_DIR_KEY = "gallery/cache_dir"
 GALLERY_DOWNLOAD_DIR_KEY = "gallery/download_dir"
 
-DEFAULT_CACHE_MAX_BYTES = 100 * 1024 * 1024  # 100 MiB
+DEFAULT_CACHE_MAX_BYTES = 100 * 1024 * 1024
 DEFAULT_BLUR_MAX_ENTRIES = 32
-DEFAULT_BLUR_MAX_BYTES = 64 * 1024 * 1024    # 64 MiB safety cap
+DEFAULT_BLUR_MAX_BYTES = 64 * 1024 * 1024
 
 _APP_NAME = "OpenFocus"
 _CACHE_SUBDIR = "gallery_cache"
@@ -275,7 +275,7 @@ class GalleryDiskCache:
         """Advance mtime monotonically so rapid accesses keep strict LRU order."""
         now_ns = time.time_ns()
         if now_ns <= self._last_touch_ns:
-            now_ns = self._last_touch_ns + 1_000_000  # +1 ms for coarse filesystems
+            now_ns = self._last_touch_ns + 1_000_000
         self._last_touch_ns = now_ns
         try:
             os.utime(path, ns=(now_ns, now_ns))
@@ -416,7 +416,6 @@ class GalleryDiskCache:
         index = self._ensure_index_locked()
         if self._total_bytes <= self.max_bytes:
             return 0, 0
-        # Oldest mtime first.
         ordered = sorted(
             ((mtime_ns, name, size) for name, (mtime_ns, size) in index.items()),
             key=lambda item: (item[0], item[1]),
@@ -490,7 +489,6 @@ def compute_static_blur_backdrop(
         arr = arr[:, :, :3]
 
     src_h, src_w = arr.shape[:2]
-    # Center-crop to match destination aspect ratio ("cover" fit).
     target_ratio = target_w / float(target_h)
     src_ratio = src_w / float(src_h)
     if src_ratio > target_ratio:
@@ -502,7 +500,6 @@ def compute_static_blur_backdrop(
         y0 = max(0, (src_h - crop_h) // 2)
         cropped = arr[y0:y0 + crop_h, :]
 
-    # Work at bounded proxy resolution for fast, smooth Gaussian blur.
     proxy_edge = 192
     scale = min(1.0, proxy_edge / float(max(target_w, target_h)))
     pw = max(1, int(round(target_w * scale)))

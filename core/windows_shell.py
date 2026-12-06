@@ -105,7 +105,7 @@ def run_drop_target():
         return references[index]
 
     def enter(this, data, keys, point, effect):
-        effect[0] &= 1  # DROPEFFECT_COPY
+        effect[0] &= 1
         return 0
 
     def over(this, keys, point, effect):
@@ -115,7 +115,6 @@ def run_drop_target():
     def drop(this, data, keys, point, effect):
         request = None
         try:
-            # IDataObject::GetData, CF_HDROP, DVASPECT_CONTENT, TYMED_HGLOBAL.
             vtable = ctypes.cast(data, ctypes.POINTER(ctypes.POINTER(ptr))).contents
             get_data = callback(hresult, ptr, ctypes.POINTER(FORMATETC),
                                 ctypes.POINTER(STGMEDIUM))(vtable[3])
@@ -182,10 +181,10 @@ def run_drop_target():
     factory_table = (ptr * len(factory_callbacks))(*(ctypes.cast(fn, ptr).value for fn in factory_callbacks))
     factory = Object(factory_table)
     cookie = wintypes.DWORD()
-    ole.CoInitializeEx(None, 2)  # Apartment-threaded: callbacks run on this thread.
+    ole.CoInitializeEx(None, 2)
     try:
         ole.CoRegisterClassObject(ctypes.byref(GUID.parse(CLSID)), ctypes.byref(factory),
-                                  4, 0, ctypes.byref(cookie))  # LOCAL_SERVER, SINGLEUSE
+                                  4, 0, ctypes.byref(cookie))
         deadline = time.monotonic() + 60
         message = wintypes.MSG()
         while not finished[0] and time.monotonic() < deadline:

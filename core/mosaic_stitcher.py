@@ -22,7 +22,7 @@ import numpy as np
 try:
     from utils.image_utils import imwrite_auto
     _IMWRITE_AUTO = True
-except ImportError:  # 允许在仓库外独立使用
+except ImportError:
     _IMWRITE_AUTO = False
 
 
@@ -51,17 +51,17 @@ class GridSpec:
     order: ShootingOrder = ShootingOrder.BY_ROW
     direction: GridDirection = GridDirection.UNIDIRECTIONAL
     start_corner: StartCorner = StartCorner.TOP_LEFT
-    overlap_pct: float = 20.0          # 相邻重叠占图像宽/高的百分比
+    overlap_pct: float = 20.0
 
 
 @dataclass
 class AlignResult:
     """一次邻接对齐的结果。"""
-    index_pair: Tuple[int, int]        # (prev_k, cur_k) 帧索引
-    offset: Tuple[int, int]            # cur 在画布中的 (x, y)
-    band_px: int                       # 重叠带宽或高(px)
-    ncc: float                         # 带内相关系数
-    orientation: str                   # "H"(右邻)或 "V"(下邻)
+    index_pair: Tuple[int, int]
+    offset: Tuple[int, int]
+    band_px: int
+    ncc: float
+    orientation: str
 
 
 def _imread_unicode(path: str):
@@ -100,8 +100,6 @@ class MosaicStitcher:
         except TypeError:
             self.progress_cb(frac, 100)
 
-    # ---------- 公共入口 ----------
-
     def run(self, output_path: Optional[str] = None,
             progress_cb: Optional[Callable[[int, int, str], None]] = None
             ) -> Tuple[np.ndarray, List[Tuple[int, int]]]:
@@ -119,8 +117,6 @@ class MosaicStitcher:
         if output_path:
             self._save(output_path, out)
         return out, [(int(p[0]), int(p[1])) for p in placements]
-
-    # ---------- 网格顺序与邻接 ----------
 
     def shoot_order(self) -> List[int]:
         """按网格声明返回拍摄/融合访问顺序(帧索引序列)。"""
@@ -143,7 +139,7 @@ class MosaicStitcher:
                         else list(reversed(col_range)))
                 for c in cols:
                     seq.append(r * g.cols + c)
-        else:  # BY_COLUMN
+        else:
             for ci, c in enumerate(col_range):
                 rows = (row_range if (g.direction == GridDirection.UNIDIRECTIONAL
                                       or ci % 2 == 0)
@@ -168,8 +164,6 @@ class MosaicStitcher:
                     edges.append((k, k + self.grid.cols, "V"))
         return edges
 
-    # ---------- 阶段 1:解码 ----------
-
     def _load_stage(self, stage, total):
         self._progress(stage, total, "decoding frames")
         imgs = []
@@ -177,17 +171,15 @@ class MosaicStitcher:
             im = _imread_unicode(p)
             if im is None:
                 raise ValueError(f"cannot decode: {p}")
-            if im.ndim == 2:                       # 灰度输入提升 3 通道
+            if im.ndim == 2:
                 im = cv2.cvtColor(im, cv2.COLOR_GRAY2RGB)
             elif im.ndim == 3 and im.shape[2] == 4:
                 im = cv2.cvtColor(im, cv2.COLOR_BGRA2RGB)
             else:
                 im = cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
-            imgs.append(im.astype(np.float32))     # 原生标度(u8/u16)
+            imgs.append(im.astype(np.float32))
         self._progress(stage, total, f"decoded {len(imgs)} frames")
         return imgs
-
-    # ---------- 阶段 2/3/4:对齐(H/V 双方向) ----------
 
     def _align_stage(self, imgs, stage, total):
         g = self.grid
@@ -205,14 +197,14 @@ class MosaicStitcher:
             cr, cc = cell_of[cur_k]
             prev_h, prev_w = prev.shape[:2]
             cur_h, cur_w = cur.shape[:2]
-            if cr == pr:                                   # 右邻:垂直条带
+            if cr == pr:
                 bw = max(64, int(cur_w * g.overlap_pct / 100))
                 ncc, dx_rel, dy_rel = self._align_H(prev, cur, bw)
                 x_new = placements[prev_k][0] + dx_rel
                 y_new = placements[prev_k][1] + dy_rel
                 band_px = bw
                 self.orient[cur_k] = "H"
-            else:                                          # 下邻:水平条带
+            else:
                 bh = max(64, int(cur_h * g.overlap_pct / 100))
                 ncc, dx_rel, dy_rel = self._align_V(prev, cur, bh)
                 x_new = placements[prev_k][0] + dx_rel
@@ -245,8 +237,8 @@ class MosaicStitcher:
         gc4 = cv2.resize(gc, (max(1, gc.shape[1] // 4),
                               max(1, gc.shape[0] // 4)))
         ncc, mxl = self._ncc_search(gp4, gc4)
-        dx_rel = prev.shape[1] - bw - mxl[0] * 4       # cur_x − prev_x
-        dy_rel = mxl[1] * 4                            # cur_y − prev_y
+        dx_rel = prev.shape[1] - bw - mxl[0] * 4
+        dy_rel = mxl[1] * 4
         return ncc, dx_rel, dy_rel
 
     def _align_V(self, prev, cur, bh):
@@ -264,8 +256,8 @@ class MosaicStitcher:
         gc4 = cv2.resize(gc, (max(1, gc.shape[1] // 4),
                               max(1, gc.shape[0] // 4)))
         ncc, mxl = self._ncc_search(gp4, gc4)
-        dx_rel = mxl[0] * 4                            # cur_x − prev_x
-        dy_rel = prev.shape[0] - bh - mxl[1] * 4       # cur_y − prev_y
+        dx_rel = mxl[0] * 4
+        dy_rel = prev.shape[0] - bh - mxl[1] * 4
         return ncc, dx_rel, dy_rel
 
     @staticmethod
@@ -273,8 +265,6 @@ class MosaicStitcher:
         r = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
         _, ncc, _, mxl = cv2.minMaxLoc(r)
         return float(ncc), mxl
-
-    # ---------- 阶段 5:光度/色彩对齐(画布矩形交集,天然容错) ----------
 
     def _photometric_stage(self, imgs, offsets, aligns, stage, total):
         """重叠带逐通道最小二乘增益(亮度锚定)。帧尺寸不同时按画布交集裁剪。"""
@@ -299,7 +289,7 @@ class MosaicStitcher:
                 gain = float((av * bv).sum() / max((bv * bv).sum(), 1e-6))
                 g.append(np.clip(gain, 0.5, 2.0))
             m = sum(g) / 3
-            g = [x / m for x in g]                 # 亮度锚定(只校相对色差)
+            g = [x / m for x in g]
             gains.append(tuple(g))
             maxv = 65535.0 if self.bitdepth == 16 else 255.0
             imgs[k] = (imgs[k] * np.array(g)[None, None, :]).clip(0, maxv).astype(np.float32)
@@ -308,12 +298,10 @@ class MosaicStitcher:
                            f"{tuple(round(x, 4) for x in g)}")
         return imgs
 
-    # ---------- 阶段 6/7:接缝 DP(H/V 双向) ----------
-
     def seam_dp_v(self, a, b):
         """下邻(V):逐列 DP;返回每列的接缝行号(长度=带宽)。"""
         ga = a.mean(axis=2); gb = b.mean(axis=2)
-        D = np.abs(ga - gb).T                        # (cols, rows)
+        D = np.abs(ga - gb).T
         C, R = D.shape
         INF = 1e18
         cost = D[0].astype(np.float64).copy()
@@ -339,7 +327,7 @@ class MosaicStitcher:
     def seam_dp_h(self, a, b):
         """右邻(H):逐行 DP;返回每行的接缝列号(长度=带高)。"""
         ga = a.mean(axis=2); gb = b.mean(axis=2)
-        D = np.abs(ga - gb)                          # (rows, band_cols)
+        D = np.abs(ga - gb)
         R, C = D.shape
         INF = 1e18
         cost = D[0].astype(np.float64).copy()
@@ -362,13 +350,11 @@ class MosaicStitcher:
         seam.reverse()
         return np.array(seam)
 
-    # ---------- 阶段 8:窄带多频段融合(H/V 双向) ----------
-
     def blend_band(self, a, b, seam, orientation):
         rows, cols = a.shape[:2]
         half = self.blend_half_width
         mask = np.zeros((rows, cols), dtype=np.float32)
-        if orientation == "V":                     # 逐列行路径
+        if orientation == "V":
             seam = np.clip(seam, 0, rows - 1)
             for c in range(cols):
                 s = int(seam[c])
@@ -377,7 +363,7 @@ class MosaicStitcher:
                 if hi_hi > hi_lo:
                     mask[hi_lo:hi_hi, c] = np.linspace(
                         1, 0, hi_hi - hi_lo, dtype=np.float32)
-        else:                                      # 逐行列路径
+        else:
             seam = np.clip(seam, 0, cols - 1)
             for r in range(rows):
                 s = int(seam[r])
@@ -406,8 +392,6 @@ class MosaicStitcher:
             out = out + (pa - pb) * mh[..., None] + pb
         return np.clip(out[:, :, ::-1], 0, 65535 if self.bitdepth == 16 else 255)
 
-    # ---------- 阶段 9:装配 ----------
-
     def _render_stage(self, imgs, offsets, aligns, stage, total):
         maxv = 65535.0 if self.bitdepth == 16 else 255.0
         canvas_h = max(p[1] + im.shape[0] for p, im in zip(offsets, imgs))
@@ -424,7 +408,7 @@ class MosaicStitcher:
             orient = self.orient[k]
             if band_rows <= 0:
                 continue
-            if orient == "V":                      # 下邻:水平条带
+            if orient == "V":
                 a = imgs[k - 1][prev_h - band_rows:, :]
                 b = imgs[k][:band_rows, :]
                 seam = self.seam_dp_v(a, b)
@@ -440,7 +424,7 @@ class MosaicStitcher:
                 if rem > 0 and w2 > 0:
                     canvas[y2:y2 + rem, x_off:x_off + w2] = \
                         imgs[k][band_rows:band_rows + rem, :w2].astype(np.float32)
-            else:                                  # 右邻:垂直条带
+            else:
                 prev = imgs[k - 1]
                 bw = aligns[k - 1].band_px
                 a = prev[:, prev.shape[1] - bw:]
@@ -478,7 +462,7 @@ class MosaicStitcher:
 def stitch_folder(folder: str, rows: int, cols: int,
                   output_path: str, **grid_kwargs) -> Tuple[np.ndarray, list]:
     """便捷入口:目录内图像(自然排序)按网格拼接。返回 (输出, 落位)。"""
-    from utils.sorting import natural_sort_key  # 复用现有自然排序
+    from utils.sorting import natural_sort_key
     exts = (".tif", ".tiff", ".png", ".jpg", ".jpeg")
     files = [os.path.join(folder, f) for f in os.listdir(folder)
              if f.lower().endswith(exts)]

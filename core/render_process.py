@@ -65,8 +65,6 @@ def _render_source_revision():
     return digest.digest()
 
 
-# Capture the transport and pipeline boundary files when this process loads them.
-# Reading only at dispatch would give an old GUI the revision of the new files.
 _LOADED_SOURCE_REVISION = _render_source_revision() if _windows_source_run() else None
 
 
@@ -104,7 +102,6 @@ def _capture_error_details(exc):
         if error['stack_lines']:
             details['error'] = error
     except Exception:
-        # Optional diagnostics must not replace the original error signal.
         pass
     return details
 
@@ -159,7 +156,7 @@ class _LivePreviewMailbox:
     @classmethod
     def create(cls, context):
         return cls((context.RawArray('B', _LIVE_PREVIEW_EDGE ** 2),
-                    context.RawArray('q', 5),  # width, height, done, total, blending
+                    context.RawArray('q', 5),
                     context.Lock()))
 
     def reset(self):
@@ -244,8 +241,6 @@ class _Relay:
                 self.send(('progress', int(done), int(total)))
 
     def stage(self, stage):
-        # The parent already owns the shared lease. The child's independent
-        # process-local lease does not represent a wait for another GUI job.
         if stage != 'waiting':
             with self.lock:
                 self.last_stage = stage if stage in _RENDER_STAGES else 'unknown'
@@ -335,12 +330,10 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
                 runtime.release_idle_v4_cuda_worker()
             if errors:
                 state = {name: getattr(worker, name) for name in _ERROR_STATE_FIELDS}
-                # Error packets have no receiver acknowledgement.
                 encoder = FrameEncoder(allow_shared_memory=False)
                 metadata = ((worker._render_error_category, 'child_worker', relay.last_stage)
                             if worker._render_error_category is not None else None)
                 message = ('error', errors[-1], encoder.encode(state), metadata)
-                # Keep the metadata triple readable by older source-run parents.
                 if metadata is not None and worker._error_details:
                     message += (worker._error_details,)
                 relay.send(message)
@@ -353,7 +346,6 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
                 payload = encoder.encode({'result': results[-1], 'state': state})
                 paths = encoder.owned_paths
                 if relay.send(('completed', payload, paths, relay.directories)):
-                    # Retain every source, map and preview until the GUI has opened it.
                     while not connection.poll(.05):
                         if cancel_event.is_set():
                             break
@@ -521,8 +513,6 @@ def cancel_prewarm(wait_timeout: float = 0.0) -> None:
 
 def shutdown_persistent_worker(*, background=False):
     """Retire the cached child and cancel any background warmup."""
-    # The GUI can close while a detached child releases its native libraries.
-    # A non-daemon thread still gives the child a bounded cleanup at exit.
     global _PERSISTENT_HANDLE, _PERSISTENT_GENERATION
     with _PERSISTENT_LOCK:
         _PERSISTENT_GENERATION += 1
@@ -543,8 +533,6 @@ def shutdown_persistent_worker(*, background=False):
             if prewarm is not None:
                 owner, finished = prewarm
                 if owner is not caller:
-                    # Warmup owns its child until it exits and cannot publish
-                    # it after the generation changed.
                     finished.wait(1.0)
 
     caller = threading.current_thread()
@@ -601,8 +589,6 @@ def prewarm_persistent_worker(directory=None, *, min_ram_bytes=512 * 1024**2,
         global _PREWARM, _PREWARM_CANCEL
         nonlocal warmed
         try:
-            # Share render/load admission so a user job cannot start a second
-            # child while this one is warming and holding its RAM budget.
             with heavy_job(cancelled, preempt_background=False):
                 with _PERSISTENT_LOCK:
                     if _PERSISTENT_HANDLE is not None and (
@@ -784,7 +770,6 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
                     import core.openfocus_alignment  # noqa: F401
                     import fusion_methods.openfocus_bc  # noqa: F401
                     from fusion_methods._openfocus_gpu import warm_programs
-                    # Build the OpenCL programs here, where no render is waiting.
                     warm_programs()
                     opencl_warmed = True
                 try:
@@ -919,8 +904,6 @@ class RenderProcessWorker(RenderWorker):
     def __init__(self, *args, **kwargs):
         kwargs.setdefault('retain_aligned_pixels', True)
         super().__init__(*args, **kwargs)
-        # The controller sets process-only options before starting the worker.
-        # Only RenderWorker's constructor arguments go to the child.
         self.storage_directory = None
         self.live_preview_requested = False
         self._render_args = args
@@ -1010,8 +993,6 @@ class RenderProcessWorker(RenderWorker):
             'log_level': logger.getEffectiveLevel(),
         })
         if live_preview_mailbox is not None:
-            # Standard multiprocessing handles keep the same spawn signature
-            # so a mismatched Windows child can still reject the revision.
             request = ('live_preview', request, live_preview_mailbox.shared)
         if source_revision is not None:
             request = wrap_source_request(request, source_revision)
@@ -1112,7 +1093,6 @@ class RenderProcessWorker(RenderWorker):
             result, adopted = self._finalize_exchange_result(exchange, source_revision)
             return result
         finally:
-            # A failed decode/start/connection must not leave a child or scratch behind.
             if process is not None and process.pid is not None:
                 if process.is_alive():
                     self._cancel_event.set()
@@ -1127,9 +1107,6 @@ class RenderProcessWorker(RenderWorker):
             child.close()
             if not adopted:
                 exchange.packet = exchange.decoder = None
-            # Tracebacks retained by logging may outlive this worker.  The input
-            # encoder owns borrowed arrays until the child exits, but must not
-            # keep them alive through a retained _run_process frame afterwards.
             if encoder is not None:
                 encoder.close(unlink=True)
             encoder = None
@@ -1189,8 +1166,6 @@ class RenderProcessWorker(RenderWorker):
                 exit_code_raw = process.exitcode if not process.is_alive() else -1
                 self._raise_child_crash(exit_code_raw, exchange)
             category = (exchange.error_metadata or {}).get('error_category')
-            # A retry after memory exhaustion needs fresh native allocators
-            # and device contexts.
             reusable = (idle_confirmed and process.is_alive() and not cancel_event.is_set()
                         and category not in ('resource_limit', 'memory'))
             result, adopted = self._finalize_exchange_result(exchange, source_revision)

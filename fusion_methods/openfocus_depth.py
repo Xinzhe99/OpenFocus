@@ -294,14 +294,8 @@ def _fast_depth_map_half_native(
     return result
 
 
-# Rows advanced per native call in one 64-column strip. Each call takes the
-# GIL for dispatch and a cancel check; 128-row calls (about 8k samples) made
-# that the bottleneck with several workers. A 2048-row call still lasts only
-# a fraction of a millisecond, so cancellation stays prompt.
 _AXIS_BLOCK_ROWS = 2048
 
-# Native recurrence threads wake a persistent pool. Below these per-thread
-# plane sizes synchronization still outweighs the rows/columns they run.
 _AXIS_COLUMN_PIXELS_PER_THREAD = 128 * 1024
 _AXIS_COLUMN_SERIAL_PIXELS = 256 * 1024
 _AXIS_ROW_PIXELS_PER_THREAD = 128 * 1024
@@ -376,8 +370,6 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
         orig_guide = None
     h, w = src.shape
     count = max(1, min(int(count), h))
-    # Pack horizontal strips into contiguous scratch so both recurrence sweeps
-    # stay vectorizable and avoid cache-set thrashing on wide power-of-two rows.
     pack = bool(axis)
     if output is None:
         out = allocate((h, w), np.uint16)
@@ -401,8 +393,6 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
     else:
         tm = (4096 - _weight(main)) >> 1
         tl = (4096 - _weight(low)) >> 1
-    # Both recurrence directions stay ordered inside each independent strip.
-    # Each worker reuses its history plane for all its assigned columns.
     def columns(left, right, workspace):
         first, packed_src, packed_guide, packed_out = workspace
         first = np.asarray(first)
@@ -453,8 +443,6 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
     history_dtype = np.uint16 if guide is None else np.uint32
     packed_planes = (3 if guide is not None else 1) if pack else 0
     strip_bytes = h * strip_shape[1] * ((2 if guide is None else 4) + 2 * packed_planes)
-    # The row planner admits this bounded workspace independently of the
-    # transient-frame cap, which may already be full of long-lived planes.
     scratch = np.empty if allocate is create_frame else allocate
     run_bands(w, 64, columns,
               scratch_bytes=strip_bytes + count * strip_shape[1] * 8 + strip_shape[1] * 32,
@@ -485,8 +473,6 @@ def _mapped_cast(image, dtype, cancel, allocate):
 def _filter(src, radius, cancel, guide=None, low=None, *, allocate=None, overwrite=False):
     low = radius if low is None else low
     allocate = create_frame if allocate is None else allocate
-    # Code planes contain only final 16-bit values. Q12 state and guided
-    # forward history remain uint32 inside _axis/axis_block.
     result = _mapped_cast(src, np.uint16, cancel, allocate)
     if radius == 0:
         return result
@@ -532,8 +518,6 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
         def cancel():
             _check_cancel(cancelled)
 
-        # Activity workers inherit scratch alone. Lend the accelerator without
-        # lending the owning job's native threads or its row executor.
         with without_source_cache_growth():
             token = _deferred_ecc_gpu.set(warp)
             try:
@@ -597,8 +581,6 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
                 def measure_detail(start, stop, workspace):
                     cancel()
                     pooled, columns = workspace
-                    # Reflect only at image boundaries. Interior bands include
-                    # the two pooled rows needed on each side by the 5x5 mean.
                     first = max(0, start - 2)
                     last = min(height, stop + 2)
                     pooled = pooled[:last - first]
@@ -621,7 +603,6 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
         fine_radius = np.float32(extent * fine_parameter / np.float32(100))
         coarse_radius = np.float32(extent * coarse_parameter / np.float32(100))
         fine = _filter(gray, fine_radius, cancel)
-        # The pointwise difference can replace the fine filter's result.
         diff = fine
         if gpu is not None and not gpu.failed:
             from fusion_methods._openfocus_gpu import GpuError, log_fallback
@@ -761,7 +742,6 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                 best = activity
                 depth = create_frame(activity.shape, np.uint16)
                 extent = np.float32(max(depth.shape))
-                # Activity votes are used only to build the smoothing guide.
                 scale = np.float32(extent * smooth / np.float32(100))
                 if scale != 0:
                     votes = create_frame(activity.shape, np.uint16)
@@ -824,8 +804,6 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
         produced.close()
     cancel()
     if preserve_detail:
-        # Only replace low-frequency choices when the full-size signal has a
-        # clear, strong winner; smoothing each score rejects isolated noise.
         def detail_confidence(start, stop):
             cancel()
             detail_confidence_rows(best, detail_best, detail_second, start, stop)
@@ -843,7 +821,6 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
         positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
         span = max(hi - lo, 1)
         guide_lut = (65535.0 * np.sqrt(np.clip((positions - lo) / span, 0, 1))).astype(np.float32)
-        # Reuse the confidence plane for the pointwise guide transform.
         def make_guide(start, stop):
             cancel()
             guide_rows(best, guide_lut, start, stop)

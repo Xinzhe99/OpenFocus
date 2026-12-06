@@ -94,8 +94,6 @@ def make_frame(name, image, source_path='', preview_size=1400, *, mask=None,
     if min(image.shape[:2]) < 1:
         raise ValueError('Mosaic images cannot be empty')
     with frame_region(image) as pixels:
-        # thumbnail_bgr composites RGBA before resizing; resize first to keep
-        # transparent, high-resolution inputs bounded as well.
         if pixels.ndim == 3 and pixels.shape[2] == 4:
             height, width = pixels.shape[:2]
             scale = min(1.0, preview_size / max(height, width))
@@ -202,8 +200,6 @@ def _pair_match(first, second, first_features, second_features, cameras=None):
                and pair[0].distance < 0.75 * pair[1].distance]
     if len(forward) < 12:
         return None
-    # Only forward candidates need a reciprocal query. Searching every
-    # descriptor again was the dominant cost on the real microscope sample.
     candidates = sorted({match.trainIdx for match in forward})
     reverse = matcher.knnMatch(descriptors_a[candidates], descriptors_b, k=2)
     reciprocal = {candidates[pair[0].queryIdx]: pair[0].trainIdx for pair in reverse
@@ -240,13 +236,9 @@ def _pair_match(first, second, first_features, second_features, cameras=None):
     if selected.sum() < 12 or selected.mean() < 0.3:
         return None
     source, target = source[selected], target[selected]
-    # Require support across both axes: a few points along an edge cannot
-    # determine magnification reliably outside that edge.
     for points, frame in ((source, second), (target, first)):
         if np.any(np.ptp(points, axis=0) < max(8.0, min(frame.image.shape[:2]) * 0.02)):
             return None
-    # Keep the graph small even for large, highly textured stacks. Spatial
-    # ordering avoids retaining only the strongest features in one patch.
     if len(source) > 512:
         order = np.lexsort((source[:, 0], source[:, 1]))
         keep = order[np.linspace(0, len(order) - 1, 512, dtype=int)]
@@ -282,8 +274,6 @@ def observations_from_control_points(control_points, frame_count):
 
 
 def measure_camera_control_points(cameras, points, should_cancel=None):
-    # Measure each pair in camera A's ideal pixel plane. Keep original row
-    # order for the CP table; no synthetic image-overlap percentage is added.
     measured = []
     for point in points:
         _cancel(should_cancel)
@@ -348,7 +338,6 @@ def _fit_camera_points(cameras, points, optimize_fov, should_cancel):
             if matrix is not None and np.isfinite(matrix).all():
                 homographies.append((i, j, matrix))
         local_cameras = tuple(cameras[node] for node in nodes)
-        # A partial seed graph may preserve valid current manual camera seeds.
         reached = {0}
         for _ in nodes:
             for i, j, _matrix in homographies:
@@ -392,8 +381,6 @@ def _overlapping_camera_pairs(cameras, should_cancel):
     directions, radii = [], []
     for camera in cameras:
         cx, cy = camera.center
-        # Radial inversion is monotonic on the lens branch that covers the
-        # image, so the farthest corner bounds every source ray's angle.
         x = camera.width - 1 if camera.lens.shift_x <= 0 else 0
         y = camera.height - 1 if camera.lens.shift_y <= 0 else 0
         ux, uy, valid = undistort_points(x, y, camera, cancel=should_cancel)
@@ -405,7 +392,6 @@ def _overlapping_camera_pairs(cameras, should_cancel):
     pairs = []
     for i, (direction, radius) in enumerate(zip(directions, radii)):
         _cancel(should_cancel)
-        # Only the larger cap searches each pair, within its doubled angular radius.
         for j in tree.query_ball_point(direction, 2 * math.sin(radius) + 1e-10):
             if (radii[j], j) >= (radius, i):
                 continue
@@ -505,7 +491,6 @@ def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
                     match = _pair_match(frames[i], frames[j], first, second,
                         (cameras[i], cameras[j]) if cameras else None)
                     if match is not None and calibrated:
-                        # Reject matches implausibly far from the calibrated placement.
                         delta = (_project(original[i], match.target)
                                  - _project(original[j], match.source))
                         close = np.linalg.norm(delta, axis=1) <= tolerance
@@ -532,8 +517,6 @@ def auto_align(frames, transforms=None, should_cancel=None, progress=None, *,
                     qa = measure_control_points(original, points, should_cancel=should_cancel)
                     connected = all(qa.connected)
                 if not connected:
-                    # Keep the initial matches and descriptors, and visit each
-                    # remaining pair once when placement alone cannot connect the graph.
                     remaining = all_pair_count - pair_count
                     require_memory(remaining * 512 * 512)
                     total += remaining
@@ -591,8 +574,6 @@ def canvas_bounds(frames, transforms):
     if right <= left or bottom <= top:
         raise ValueError('Mosaic canvas is empty')
     return left, top, right, bottom
-
-
 
 
 @dataclass(frozen=True)
@@ -805,8 +786,6 @@ def _masked_sample(source, mask, mx, my, valid, cancel):
     """Bilinear premultiplied sampling, bounded by the output tile size."""
     sh, sw = source.shape[:2]
     maximum = float(np.iinfo(source.dtype).max)
-    # Match OpenCV's 1/32-pixel interpolation grid without promoting a native
-    # source crop to float; minified tiles may cover an entire large source.
     fx = np.rint(np.where(valid, mx, 0) * 32) / 32
     fy = np.rint(np.where(valid, my, 0) * 32) / 32
     bx, by = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
@@ -1081,7 +1060,6 @@ def _hdr_low_groups(lows, groups, times, spec, response, directory, cancel,
                           exposure_times=tuple(times[i] for i in group) if times else ())
             values, coverage = merge_hdr_tile(images, hdr, alpha=alpha, response=response,
                                                should_cancel=cancel)
-            # Reuse the first bracket's mappings for the retained merged sample.
             images[0][:] = values
             alpha[0][:] = coverage
             del values, coverage
@@ -1169,7 +1147,6 @@ def plan_mosaic(frames, transforms, *, spec=RenderSpec(), alignment=None,
         if progress is not None:
             progress(1, 4)
         if model.spec.mode != 'off' or model.spec.linear or model.spec.vignette_coefficients:
-            # Release uncorrected low pixels before building their corrected replacements.
             lows = ()
             lows = _low_sources(frames, matrices, projection, boxes, origin, size, spec, icc,
                                 dtype, directory, model, should_cancel)
@@ -1240,8 +1217,6 @@ def _tile_sources(plan, candidates, x0, y0, x1, y1, cancel):
                 scale=spec.seam.precision, x=origin[0]+x0, y=origin[1]+y0,
                 width=shape[1], height=shape[0],
                 band=0 if spec.blend.mode == 'hard' else spec.seam.band)
-            # A coarse cell can miss a thin valid footprint or an excluded owner.
-            # Give uncovered label cells their actual available source, not black.
             xs = np.clip((np.arange(x0, x1) // spec.seam.precision), 0, plan.labels.shape[1]-1)
             ys = np.clip((np.arange(y0, y1) // spec.seam.precision), 0, plan.labels.shape[0]-1)
             weight = np.where(plan.labels[ys[:, None], xs[None, :]] == 0, 1.0, weight).astype(np.float32)

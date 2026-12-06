@@ -35,8 +35,6 @@ _BORDER_TRIM = 4
 _SHIFT_OFFSETS = (-2, 0, 2)
 _MAX_WORKERS = 8
 
-# Similarity / boundary thresholds tuned across macro focus stacks (JPEG, RAW,
-# TIFF, PNG) and same-background multi-subject sessions.
 _HARD_SPLIT_THRESHOLD = 0.68
 _ADAPTIVE_CEILING = 0.80
 _MIN_ADAPTIVE_DROP = 0.14
@@ -53,10 +51,10 @@ _GLITCH_NEIGHBOR_SIMILARITY = 0.82
 class FrameDescriptor:
     """Compact low-frequency visual signature for one frame."""
 
-    spatial_lab: np.ndarray  # (56, 56, 3) float32 blurred CIE Lab
-    histogram: np.ndarray    # (48,) float32 L1-normalized marginal Lab histogram
-    aspect_ratio: float      # oriented width / height
-    source: str = "disk"     # diagnostic tag: memory|preview|exif|reduced|raw_thumb|tiff_thumb|fallback
+    spatial_lab: np.ndarray
+    histogram: np.ndarray
+    aspect_ratio: float
+    source: str = "disk"
 
 
 def _apply_exif_orientation(img: np.ndarray, orientation: int) -> np.ndarray:
@@ -134,7 +132,7 @@ def _read_jpeg_header_info(path: str) -> tuple[Optional[bytes], int, Optional[tu
         if pos + 1 >= limit:
             break
         marker = head[pos + 1]
-        if marker in (0xDA, 0xD9):  # SOS / EOI
+        if marker in (0xDA, 0xD9):
             break
         if marker == 0x01 or (0xD0 <= marker <= 0xD7):
             pos += 2
@@ -196,7 +194,6 @@ def _extract_jpeg_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
     if thumb_bytes is not None:
         thumb = cv2.imdecode(np.frombuffer(thumb_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if thumb is not None and min(thumb.shape[:2]) >= 48:
-            # Guard against mismatched or letterboxed thumbnails only if aspect is wildly off.
             usable = True
             if sof_size is not None:
                 th_h, th_w = thumb.shape[:2]
@@ -228,7 +225,6 @@ def _extract_raw_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
             raw.open_file(os.fspath(path))
             orientation = 1
             flip = int(getattr(getattr(raw, 'sizes', None), 'flip', 0) or 0)
-            # LibRaw flip codes: 3=180, 5=90 CCW (EXIF 8), 6=90 CW (EXIF 6)
             if flip == 3:
                 orientation = 3
             elif flip == 5:
@@ -250,7 +246,6 @@ def _extract_raw_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
                     if arr.ndim == 3 and arr.shape[2] >= 3:
                         bgr = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR)
                         return _apply_exif_orientation(bgr, orientation), "raw_thumb"
-            # Rare RAW without embedded thumbnail: fall back to fast half-size 8-bit develop.
             raw.unpack()
             rgb = raw.postprocess(
                 use_camera_wb=True,
@@ -272,7 +267,6 @@ def _extract_tiff_thumbnail(path: str, page_index: Optional[int] = None) -> tupl
             full_pages = [i for i, p in enumerate(tif.pages) if not getattr(p, 'is_reduced', False)]
             reduced_pages = [p for p in tif.pages if getattr(p, 'is_reduced', False)]
             if len(full_pages) == 1 and reduced_pages and (page_index is None or page_index == full_pages[0]):
-                # Pick the smallest usable reduced sub-IFD (>= 48 px) for maximum speed.
                 candidates = sorted(
                     reduced_pages,
                     key=lambda p: max(int(getattr(p, 'imagewidth', 0)), int(getattr(p, 'imagelength', 0))),
@@ -337,7 +331,6 @@ def _extract_general_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
 
 def extract_fast_thumbnail(path: str, frame_obj=None) -> tuple[Optional[np.ndarray], str]:
     """Load a small uint8 BGR representation of one frame without full decoding."""
-    # 1. Reuse already-in-memory pixel arrays or already-decoded SourceFrame previews.
     if frame_obj is not None:
         from core.source_frames import SourceFrame, display_image, preview_ready
         if isinstance(frame_obj, np.ndarray):
@@ -540,8 +533,6 @@ def pair_similarity(first: Optional[FrameDescriptor], second: Optional[FrameDesc
     b_center = c2[2:-2, 2:-2, :]
     b_center_norm = float(np.linalg.norm(b_center - b_center.mean(axis=(0, 1), keepdims=True)))
     if a_norm > 200.0 and b_center_norm > 200.0:
-        # Structure gate prevents a uniform studio background from masking a
-        # real subject silhouette/color switch in the center of the frame.
         sim = min(sim, 0.55 * best_structure + 0.45 * sim)
 
     ar_ratio = abs(math.log((first.aspect_ratio + 1e-6) / (second.aspect_ratio + 1e-6)))
@@ -585,8 +576,6 @@ def detect_split_boundaries(
     mad = float(np.median(np.abs(upper - q75))) if upper.size else 0.0
     mad = max(mad, 0.015)
 
-    # Optional timestamp corroboration: only enabled when valid non-identical
-    # timestamps exist across the sequence.
     time_gaps: list[Optional[float]] = [None] * (count - 1)
     med_dt: Optional[float] = None
     if timestamps is not None and len(timestamps) == count:
@@ -603,8 +592,6 @@ def detect_split_boundaries(
 
     raw_cuts: list[int] = []
     for i, sim in enumerate(sims):
-        # Never split purely because one frame was unreadable; keep it with its
-        # neighbor unless the next readable pair actually changed scene.
         if descriptors[i] is None or descriptors[i + 1] is None:
             continue
 
@@ -634,9 +621,6 @@ def detect_split_boundaries(
     if not raw_cuts:
         return [], sims
 
-    # Single-frame flash-misfire / glitch guard: if two adjacent cuts isolate a
-    # single frame `k` whose left and right neighbors `k-1` and `k+1` are
-    # visually very similar, drop both cuts so the stack stays intact.
     cut_set = set(raw_cuts)
     filtered_cuts = sorted(cut_set)
     idx = 0

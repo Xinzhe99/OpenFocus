@@ -30,8 +30,6 @@ import zipfile
 from typing import Callable, Optional
 
 PORTABLE_MARKER = "OpenFocus.portable"
-# Present only in the independent CUDA/ROCm/XPU preview builds. They carry a
-# different torch runtime, so the stable-channel updater must not replace them.
 GPU_VARIANT_MARKER = "OpenFocus.gpu-variant"
 
 _SAFE_TAG_RE = re.compile(r"[^A-Za-z0-9._-]")
@@ -90,8 +88,6 @@ def mac_app_bundle() -> Optional[str]:
     """Path of the running .app bundle on macOS, None elsewhere/unbundled."""
     if sys.platform != "darwin":
         return None
-    # Match a real path component ending in .app - a plain substring search
-    # would happily cut through directories merely named ".app..."
     parts = os.path.abspath(sys.executable).split(os.sep)
     for i, part in enumerate(parts):
         if part.endswith(".app"):
@@ -124,7 +120,6 @@ def _update_work_dir() -> str:
     root = tempfile.gettempdir()
     if sys.platform != "linux":
         return root
-    # This cache and its READY markers must not be writable by other /tmp users.
     directory = os.path.join(root, f"OpenFocus-updates-{os.getuid()}")
     try:
         os.mkdir(directory, 0o700)
@@ -142,8 +137,6 @@ def staging_root_for(tag: str) -> str:
 
 
 def _has_executable(candidate: str) -> bool:
-    # 非 Windows 也要接受 OpenFocus.exe：Windows onedir 的 zip 在任何系统上
-    # 解开都只有这个入口（Linux CI 的端到端用例就是这种场景）。
     names = ([APP_NAME + ".exe"] if sys.platform == "win32"
              else [APP_NAME, APP_NAME + ".exe"])
     return any(os.path.isfile(os.path.join(candidate, n)) for n in names)
@@ -220,7 +213,6 @@ def _valid_macos_bundle(bundle: str) -> bool:
         return False
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
         return False
-
 
 
 def verify_update_candidate(candidate_root: str, platform: str, *, patch: bool = False) -> bool:
@@ -334,7 +326,6 @@ def extract_zip(zip_path: str, dest_root: str,
             if on_progress is not None:
                 on_progress(i + 1, len(entries))
         check_cancel()
-
 
 
 def extract_linux_tar(tar_path: str, dest_root: str,
@@ -513,7 +504,6 @@ def discard_staging(tag: str) -> None:
         try:
             shutil.rmtree(root)
         except PermissionError:
-            # Unlink permission on POSIX belongs to the enclosing directory.
             _make_directory_writable(root)
             for parent, directories, _ in os.walk(root):
                 for directory in directories:
@@ -807,7 +797,7 @@ exit 0
 
 
 def launch_detached_windows(script_path: str) -> subprocess.Popen:
-    flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    flags = 0x08000000 | 0x00000200
     return subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                              "-File", script_path], close_fds=True,
                             creationflags=flags, cwd=os.path.dirname(script_path))
@@ -846,7 +836,7 @@ def handoff_update(installed_root: str, candidate_root: str, tag: str, *,
         try:
             return os.path.normcase(os.path.commonpath((path, parent))) == os.path.normcase(parent)
         except ValueError:
-            return False  # Separate Windows drives.
+            return False
 
     if (not is_within(candidate, root) or is_within(app, root) or is_within(root, app)
             or (package_path and is_within(os.path.realpath(package_path), app))):

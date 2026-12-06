@@ -323,7 +323,6 @@ def _events_and_error(text):
         match = _EVENT_LINE.match(line)
         if match:
             timestamp, name, payload = match.groups()
-            # Sign-in evidence is handled only by its dedicated anonymous queue.
             if name == 'account_sign_in.failed':
                 continue
             if name.endswith('.failed'):
@@ -381,7 +380,6 @@ def _events_and_error(text):
 
 
 def _normalize_message(message):
-    # Used only as fingerprint input, never emitted as report text.
     message = message.lower()
     message = re.sub(r'\b[0-9a-f]{8}-[0-9a-f-]{27,}\b', ' ', message)
     message = re.sub(r'(?:[a-z]:)?[\\/][^\s\'\"]+', ' ', message)
@@ -392,7 +390,6 @@ def _normalize_message(message):
 
 
 def _fingerprint(kind, platform, frames, message):
-    # Both slash conventions may occur regardless of the reporting host.
     top = frames[-3:][::-1]
     frame_text = '|'.join('{}:{}:{}'.format(re.split(r'[/\\]', filename)[-1], line, func) for filename, line, func in top)
     return hashlib.sha256(f'{kind}|{platform}|{frame_text}|{_normalize_message(message)}'.encode('utf-8', 'replace')).hexdigest()
@@ -534,7 +531,6 @@ def snapshot_failure(record, facts):
         parameters.setdefault('admission', admission)
     if child:
         child_frames = [(f['file'], f['line'], f['function']) for f in error.get('stack', ())]
-        # The child signature uses its own code, including the exit code when no stack survived.
         category = ':'.join(str(child[k]) for k in ('error_origin', 'error_category', 'exit_code') if k in child)
         fingerprint_kind = f"{error['kind']}:{category}"
         signature = _fingerprint(fingerprint_kind, platform, child_frames or frames, '' if child_frames else message)
@@ -579,7 +575,6 @@ def build_report_bundle(*, log_text=None, crash_text=None, facts=None, exc=None,
     if crash_text is None:
         crash_text = _read_crash()
     if app_version is not None:
-        # Only the version and channel in metadata describe the previous run.
         facts = {}
         if build_channel in ('release', 'development'):
             facts['frozen'] = build_channel == 'release'

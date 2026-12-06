@@ -15,7 +15,6 @@ _MAX_PLAN_BYTES = 256 * 1024 ** 2
 
 def workspace_bytes(layers, height, width):
     """Bound the builder scratch space reserved by desktop memory admission."""
-    # TensorRT 10.4 needs 1,003,487,232 bytes for its 29x512x512 attention tactic.
     return min(1536 << 20, max(256 << 20, layers * height * width * 160))
 
 
@@ -30,8 +29,6 @@ def _driver_version():
 
 
 def _signing_key():
-    # The key belongs to the local user, outside the cache path supplied on stdin.
-    # A downloaded/copied engine and even an accompanying manifest cannot authorize it.
     if os.name == 'nt':
         parent = Path(os.environ['LOCALAPPDATA']) / 'OpenFocus' / 'runtime-keys'
     else:
@@ -88,8 +85,6 @@ class PlanCache:
             os.replace(name, self.path)
         finally:
             Path(name).unlink(missing_ok=True)
-        # Every image geometry creates a different specialization. Retain only
-        # a bounded number on disk, including across app restarts.
         plans = sorted(self.path.parent.glob('of-*.plan'), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in plans[16:]:
             old.unlink(missing_ok=True)
@@ -177,7 +172,7 @@ class TensorRT:
             import tensorrt as trt
         except ModuleNotFoundError:
             import tensorrt_bindings as trt
-        import onnx  # Required for shape specialization, including in a frozen release.
+        import onnx
 
         self.trt = trt
         self.torch = torch
@@ -192,7 +187,6 @@ class TensorRT:
 
         self.logger = BuildLogger()
         self.runtime = trt.Runtime(self.logger)
-        # Importing a binding is insufficient on a driver/GPU unsupported by its builder.
         builder = trt.Builder(self.logger)
         if not builder or not self.runtime:
             raise RuntimeError('TensorRT builder/runtime unavailable')
@@ -253,8 +247,6 @@ class TensorRT:
         if engine is not None:
             return self._bind(engine, shape)
         plan = self._build(graph, shape, reference is not None, workspace)
-        # Run the reference before allocating TensorRT's execution context. Keep
-        # only the reproducible input and expected logits across the two engines.
         if reference is not None:
             with self.torch.inference_mode():
                 generator = self.torch.Generator(device='cuda:0').manual_seed(217)
@@ -269,7 +261,7 @@ class TensorRT:
             with self.torch.inference_mode():
                 actual = session(x)
                 error = actual.sub_(expected).abs_().max().item()
-            if not error <= 1e-3:  # NaN and infinity fail the same parity check.
+            if not error <= 1e-3:
                 raise ValueError(f'TensorRT logits differ from the verified PyTorch model '
                                  f'at {shape}: max absolute error {error:.6g}, limit 0.001')
         if cache is not None:
@@ -303,7 +295,7 @@ class TensorRT:
 class _Session:
     def __init__(self, backend, engine, context, src, dst):
         self.backend = backend
-        self.engine = engine  # Must outlive the native execution context.
+        self.engine = engine
         self.context = context
         self.src = src
         self.dst = dst

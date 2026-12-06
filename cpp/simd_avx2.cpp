@@ -61,7 +61,6 @@ CpuFeatures detect_cpu_features() {
     info1[3] = static_cast<int>(edx);
 #endif
     const uint32_t ecx1 = static_cast<uint32_t>(info1[2]);
-    // Bit 27 = OSXSAVE, Bit 28 = AVX
     if ((ecx1 & (1u << 27)) == 0 || (ecx1 & (1u << 28)) == 0) {
         return {};
     }
@@ -73,7 +72,6 @@ CpuFeatures detect_cpu_features() {
     __asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
     xcr0 = (static_cast<uint64_t>(xhi) << 32) | xlo;
 #endif
-    // XMM (bit 1) + YMM (bit 2) state enabled by OS
     if ((xcr0 & 0x6ull) != 0x6ull) {
         return {};
     }
@@ -86,7 +84,6 @@ CpuFeatures detect_cpu_features() {
     __cpuid_count(7, 0, eax, ebx, ecx, edx);
     ebx7 = ebx;
 #endif
-    // Leaf 7 EBX bit 5 = AVX2, Leaf 1 ECX bit 12 = FMA3
     const bool has_avx2 = (ebx7 & (1u << 5)) != 0;
     const bool has_fma = has_avx2 && ((ecx1 & (1u << 12)) != 0);
     return {has_avx2, has_fma};
@@ -116,7 +113,7 @@ inline uint16_t encode_weight_scalar(float strength, bool is_border, float w_sca
 }
 #endif
 
-}  // namespace
+}
 
 bool use_avx2() {
     return !g_force_scalar.load(std::memory_order_relaxed) && cpu_features().avx2;
@@ -169,7 +166,6 @@ inline __m256 pyr_lo_avx2(
     int64_t b, __m256 vw0, __m256 vw1, __m256 vw2, __m256 vw3, __m256 vw4, __m256 vzero
 ) {
     if constexpr (Mode == 0) {
-        // Even row: w4 == 0.0f
         __m256 lo = _mm256_add_ps(
             _mm256_add_ps(
                 _mm256_mul_ps(_mm256_loadu_ps(hr0 + b), vw0),
@@ -178,7 +174,6 @@ inline __m256 pyr_lo_avx2(
         lo = _mm256_add_ps(lo, _mm256_mul_ps(_mm256_loadu_ps(hr3 + b), vw3));
         return _mm256_add_ps(lo, vzero);
     } else if constexpr (Mode == 1) {
-        // Odd row: w0 == 0.0f
         __m256 lo = _mm256_add_ps(
             _mm256_add_ps(vzero, _mm256_mul_ps(_mm256_loadu_ps(hr1 + b), vw1)),
             _mm256_mul_ps(_mm256_loadu_ps(hr2 + b), vw2));
@@ -318,7 +313,7 @@ void pyr_reconstruct_row_mode_avx2(
     }
 }
 
-}  // namespace
+}
 
 void pyr_reconstruct_row_f32_avx2(
     const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
@@ -500,7 +495,7 @@ void pyr_reconstruct_output_pair_impl_avx2(
     }
 }
 
-}  // namespace
+}
 
 void pyr_reconstruct_output_row_avx2(
     const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
@@ -782,7 +777,7 @@ void pyr_detail_unfiltered_merge_impl_avx2(
     }
 }
 
-}  // namespace
+}
 
 void pyr_detail_weight_3c_f32_avx2(
     const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
@@ -1191,7 +1186,7 @@ void pyr_level0_unfiltered_merge_impl_avx2(
     }
 }
 
-}  // namespace
+}
 
 void pyr_level0_weights_3c_f32_from_raw_avx2(
     const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
@@ -1299,7 +1294,6 @@ void depth_axis_iir_y_unguided_avx2(
     const __m256i v_3 = _mm256_set1_epi32(3);
     const __m256i v_1 = _mm256_set1_epi32(1);
 
-    // Fast register-resident path for full 32-column strips (1 cache line = 64 bytes/row).
     if (cols == 32 && cnt <= 65536) {
         __m256i s0 = _mm256_setzero_si256();
         __m256i s1 = _mm256_setzero_si256();
@@ -1362,8 +1356,6 @@ void depth_axis_iir_y_unguided_avx2(
         }
 
         const __m256i v_tpq = _mm256_set1_epi32(static_cast<int32_t>(t_plus_q));
-        // Note fv0..fv3 may exceed 65535 prior to packus only if st > 1048571 (impossible for u16 src),
-        // reload from last row of `first` to match uint16 truncation identically.
         const uint16_t* last_fr = first.data() + (h - 1) * 32;
         a0 = _mm256_mullo_epi32(_mm256_slli_epi32(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(last_fr))), 4), v_tpq);
         a1 = _mm256_mullo_epi32(_mm256_slli_epi32(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(last_fr + 8))), 4), v_tpq);
@@ -1510,7 +1502,6 @@ void depth_axis_iir_y_guided_avx2(
     const __m256i v_1 = _mm256_set1_epi32(1);
     const int64_t vec_cols = cols & ~int64_t{7};
 
-    // Forward y = 0
     {
         const uint16_t* sr0 = src + left;
         const uint16_t* gr0 = guide + left;
@@ -1579,7 +1570,6 @@ void depth_axis_iir_y_guided_avx2(
         acc[c] = last_fr[c] << 4u;
     }
 
-    // Backward y = h - 1
     {
         const int64_t yt = h - 1;
         const uint16_t* sr = src + yt * src_sy + left;
@@ -1819,11 +1809,6 @@ uint64_t sum_u16_row_avx2(const uint16_t* p, int64_t n) {
 }
 
 bool sum_u16_normalized_row_avx2(const uint16_t* p, int64_t n, double* out) {
-    // Each term float(v) * (255 / 65535) is a float32 that is zero or at least
-    // 2^-9, hence a multiple of 2^-32. A sum below 2^21 therefore has fewer
-    // than 2^53 such units: every partial sum is exact in double, in any
-    // order, and equals the element-by-element sum. A larger result may have
-    // rounded, so the caller repeats that row in scalar order.
     constexpr float scale = 255.0f / 65535.0f;
     constexpr double exact_limit = 2097152.0;
     const __m256 v_scale = _mm256_set1_ps(scale);
@@ -1962,8 +1947,6 @@ void exposure_gain_f32_row_avx2(
     int64_t i = 0;
     for (; i + 8 <= elems; i += 8) {
         __m256 v = _mm256_mul_ps(_mm256_loadu_ps(sr + i), v_gain);
-        // MINPS and MAXPS return their second operand for ties and NaNs.
-        // Put the sample second to match std::clamp for NaNs and signed zero.
         v = _mm256_min_ps(v_limit, _mm256_max_ps(v_zero, v));
         _mm256_storeu_ps(dr + i, v);
     }
@@ -1997,8 +1980,6 @@ void down2_row_u16_to_i32_avx2(
 
 namespace {
 
-// r + g + b of eight packed uint8 pixels (24 bytes) as eight uint32 lanes.
-// Both 16-byte loads stay inside the 24 bytes.
 inline __m256i rgb_sum_u8x8(const uint8_t* p) {
     const __m256i src = _mm256_inserti128_si256(
         _mm256_castsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))),
@@ -2010,12 +1991,9 @@ inline __m256i rgb_sum_u8x8(const uint8_t* p) {
     return _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
 }
 
-// r + g + b of eight packed uint16 pixels (24 samples) as eight uint32 lanes.
-// Lane 0 of each load covers samples 0..7 / 8..15, lane 1 samples 8..15 / 16..23.
 inline __m256i rgb_sum_u16x8(const uint16_t* p) {
     const __m256i lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     const __m256i hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 8));
-    // One uint32 lane per pixel: red in the low half, green in the high half.
     const __m256i rg = _mm256_or_si256(
         _mm256_shuffle_epi8(lo, _mm256_setr_epi8(
             0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14, 15, -1, -1, -1, -1,
@@ -2035,7 +2013,7 @@ inline __m256i rgb_sum_u16x8(const uint16_t* p) {
     return _mm256_add_epi32(red_green, blue);
 }
 
-}  // namespace
+}
 
 void gray_rgb_u8_row_avx2(
     const uint8_t* sr, uint16_t* dst16, int32_t* dst32, int64_t width,
@@ -2228,7 +2206,7 @@ int select_a_no_bg_row_impl(
     }
     return state;
 }
-}  // namespace
+}
 
 void merge_recip_packed_row_avx2(
     const uint16_t* drow, const void* irow, bool src_u8,
@@ -2520,7 +2498,6 @@ void pyr_level0_merge_span_impl_avx2(
             x += 8;
             continue;
         }
-        // Exactly one winning pixel in [x, x + 8).
         const int64_t px = x + (ctz32_nonzero(win_bits) >> 1);
         br[px] = wr[px];
         if (win_row != nullptr) {
@@ -2575,7 +2552,7 @@ void pyr_level0_merge_span_impl_avx2(
     }
 }
 
-}  // namespace
+}
 
 void pyr_level0_merge_3c_span_avx2(
     const uint16_t* wr, uint16_t* br, uint16_t* win_row,
@@ -2758,7 +2735,6 @@ void pyr_up_horiz_3c_row_avx2(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
     float e0, float e1, float e2, float e3
 ) {
-    // Keep last pair scalar to guarantee 4-float loads/stores stay strictly inside row bounds.
     const int64_t safe_stop = (pair_stop > ix_start) ? (pair_stop - 2) : ix_start;
     const __m256 vw_a = _mm256_set_m128(_mm_set1_ps(e3), _mm_set1_ps(e0));
     const __m256 vw_b = _mm256_set_m128(_mm_set1_ps(e2), _mm_set1_ps(e1));
@@ -2779,7 +2755,6 @@ void pyr_up_horiz_3c_row_avx2(
             const __m256 p1 = _mm256_set_m128(c, b);
             const __m256 p2 = _mm256_set_m128(d, c);
             const __m256 p3 = _mm256_set_m128(e, d);
-            // The scalar odd sum starts with +0 and the even sum ends with +0.
             const __m256 first = _mm256_mul_ps(p0, vw_a);
             __m256 v = _mm256_add_ps(
                 _mm256_add_ps(_mm256_blend_ps(first, _mm256_add_ps(zero, first), 0xF0),
@@ -2939,9 +2914,6 @@ constexpr uint32_t kAlignDownW0 = 12u;
 constexpr uint32_t kAlignDownW1 = 64u;
 constexpr uint32_t kAlignDownW2 = 37u;
 constexpr uint32_t kAlignDownW3 = 2u;
-// Exact unsigned division magic constants verified over full input ranges:
-// sum / 3 == (sum * 0xAAAAAAABu) >> 33 for 0..196605
-// (v + 57) / 115 == ((v + 57) * 0x0239E0D6u) >> 32 for 0..7536582
 constexpr uint32_t kDiv3Magic = 0xAAAAAAABu;
 constexpr uint32_t kDiv115Magic = 0x0239E0D6u;
 constexpr float kAlignClampEdge = 1.0010000467300415f;
@@ -2967,12 +2939,6 @@ inline void store_u32x8_as_u16(__m256i v, uint16_t* dst) {
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm256_castsi256_si128(p));
 }
 
-// Bilinear blend of two horizontally adjacent packed RGB pixels on two rows.
-// p0 and p1 address the left pixel; eight samples are read from each row, so
-// the left pixel must be at most the third from the row end. Lane c of the
-// result is output channel c. With gx + fx == 256 the horizontal step is one
-// signed multiply-add of the (left, right) sample pair, and the vertical step
-// top * gy + bot * fy equals (top << 8) + (bot - top) * fy modulo 2^32.
 template <bool BgrRev>
 inline __m128i bilinear_rgb_pair(const uint16_t* p0, const uint16_t* p1, uint32_t fx, uint32_t fy) {
     const __m128i shuf = BgrRev
@@ -3005,8 +2971,6 @@ inline __m128i bilinear_rgb_pair(const uint8_t* p0, const uint8_t* p1, uint32_t 
                       _mm_mullo_epi32(_mm_sub_epi32(bot, top), _mm_set1_epi32(static_cast<int32_t>(fy)))), 16);
 }
 
-// Stores the three channel lanes of `value`. `spill` allows one extra sample
-// to be written past the pixel when a later store overwrites it.
 inline void store_rgb_lanes(__m128i value, uint16_t* dp, bool spill) {
     const __m128i packed = _mm_packus_epi32(value, value);
     if (spill) {
@@ -3031,8 +2995,6 @@ inline void store_rgb_lanes(__m128i value, uint8_t* dp, bool spill) {
     }
 }
 
-// One output pixel of a packed warp row; `len_x` is the source row length in
-// pixels and `spill` as in store_rgb_lanes.
 template <typename T, int Channels, bool BgrRev>
 inline void warp_pixel(
     const T* r0, const T* r1, T* dp, int32_t ix, int32_t jx, uint32_t fxx, uint32_t fyy,
@@ -3066,7 +3028,6 @@ inline void warp_pixel(
     }
 }
 
-// `more_after` tells whether the row continues past this chunk.
 template <typename T, int Channels, bool BgrRev>
 inline void warp_chunk_8(
     const T* img, int64_t img_s0, int64_t src_y0,
@@ -3088,16 +3049,6 @@ inline void warp_chunk_8(
     }
 }
 
-// ---- Dense warp chunks
-// When the eight outputs of a chunk take their left taps from consecutive
-// source columns ix0 .. ix0 + 7 and their right taps from ix0 + 1 .. ix0 + 8,
-// all on the same two rows, the taps are read as whole spans instead of pixel
-// by pixel. Every output sample keeps the scalar arithmetic: per row
-// a * (256 - fx) + b * fx, then (top * (256 - fy) + bot * fy) >> 16, exact in
-// 32 bits. `fx` and `fy` hold the eight outputs' fractions in 32-bit lanes.
-// Loads stay inside columns ix0 .. ix0 + 8 and exactly eight pixels are stored.
-
-// (256 - f) in the low and f in the high 16 bits of each lane, for madd.
 inline __m256i dense_weights(__m256i frac) {
     return _mm256_or_si256(_mm256_sub_epi32(_mm256_set1_epi32(256), frac), _mm256_slli_epi32(frac, 16));
 }
@@ -3111,8 +3062,6 @@ inline int32_t lane0_epi32(__m256i v) {
     return _mm_cvtsi128_si32(_mm256_castsi256_si128(v));
 }
 
-// True when output k of the chunk reads columns ix[0] + k and ix[0] + k + 1 of
-// one pair of rows for every k.
 inline bool dense_chunk(__m256i ix, __m256i jx, __m256i iy, __m256i jy) {
     const __m256i first = _mm256_setzero_si256();
     const __m256i steps = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
@@ -3125,7 +3074,6 @@ inline bool dense_chunk(__m256i ix, __m256i jx, __m256i iy, __m256i jy) {
     return _mm256_movemask_epi8(_mm256_and_si256(columns, rows)) == -1;
 }
 
-// The same test for a translation row, whose two rows are fixed.
 inline bool dense_columns(const int32_t* ix, const int32_t* jx, const uint8_t* inv_x) {
     uint64_t invalid = 0;
     std::memcpy(&invalid, inv_x, sizeof(invalid));
@@ -3140,7 +3088,6 @@ inline bool dense_columns(const int32_t* ix, const int32_t* jx, const uint8_t* i
     return _mm256_movemask_epi8(same) == -1;
 }
 
-// Horizontal sums of one gray row for eight outputs.
 inline __m256i dense_gray_row(const uint16_t* s, __m256i w) {
     const __m128i bias = _mm_set1_epi16(static_cast<int16_t>(0x8000));
     const __m128i a = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s)), bias);
@@ -3172,8 +3119,6 @@ inline void dense_gray8(const T* s0, const T* s1, T* dp, __m256i fx, __m256i fy)
     dense_store_gray(dense_vertical(dense_gray_row(s0, w), dense_gray_row(s1, w), fy), dp);
 }
 
-// Eight packed RGB pixels hold 24 output samples, taken in three groups of
-// eight. Group g covers samples 8g .. 8g + 7; this maps each to its pixel.
 template <int G>
 inline __m256i dense_rgb_pixels() {
     if constexpr (G == 0) {
@@ -3185,11 +3130,6 @@ inline __m256i dense_rgb_pixels() {
     }
 }
 
-// Horizontal sums of one row for group G, in source channel order: sample j
-// pairs with sample j + 3 of the same channel one column right. Lane 0 reads
-// s + 8G for samples 8G .. 8G + 3, lane 1 reads s + 8G + 3 for 8G + 4 ..
-// 8G + 7, so group 2 ends at sample 26, the last channel of column ix0 + 8.
-// The 0x8000 bias makes the sample pairs signed for madd; 1 << 23 removes it.
 template <int G>
 inline __m256i dense_rgb_row(const uint16_t* s, __m256i w) {
     const __m256i shuf = _mm256_setr_epi8(
@@ -3203,9 +3143,6 @@ inline __m256i dense_rgb_row(const uint16_t* s, __m256i w) {
     return _mm256_add_epi32(_mm256_madd_epi16(pairs, w), _mm256_set1_epi32(1 << 23));
 }
 
-// The same for 8-bit samples, in output channel order: one 16-byte span holds
-// every tap of the group, so the shuffle also reverses the channels. Spans
-// start at 0, 8 (6 reversed) and 11 and end by sample 26.
 template <int G, bool BgrRev>
 inline __m256i dense_rgb_row(const uint8_t* s, __m256i w) {
     constexpr int start = (G == 0) ? 0 : ((G == 1) ? (BgrRev ? 6 : 8) : 11);
@@ -3236,8 +3173,6 @@ inline __m256i dense_rgb_row(const uint8_t* s, __m256i w) {
     return _mm256_madd_epi16(_mm256_shuffle_epi8(span, shuf), w);
 }
 
-// Stores 24 samples given in source channel order, reversing each pixel's
-// channels when BgrRev.
 template <bool BgrRev>
 inline void dense_store_rgb(__m256i g0, __m256i g1, __m256i g2, uint16_t* dp) {
     const __m256i low = _mm256_permute4x64_epi64(_mm256_packus_epi32(g0, g1), 0xD8);
@@ -3265,18 +3200,13 @@ inline void dense_store_rgb(__m256i g0, __m256i g1, __m256i g2, uint16_t* dp) {
     }
 }
 
-// Stores 24 samples already in output channel order.
 inline void dense_store_rgb(__m256i g0, __m256i g1, __m256i g2, uint8_t* dp) {
-    // Words [0-3, 8-11 | 4-7, 12-15] and [16-19, 16-19 | 20-23, 20-23], then
-    // bytes whose dwords are reordered to 0-3, 4-7, ..., 20-23.
     const __m256i bytes = _mm256_packus_epi16(_mm256_packus_epi32(g0, g1), _mm256_packus_epi32(g2, g2));
     const __m256i ordered = _mm256_permutevar8x32_epi32(bytes, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dp), _mm256_castsi256_si128(ordered));
     _mm_storel_epi64(reinterpret_cast<__m128i*>(dp + 16), _mm256_extracti128_si256(ordered, 1));
 }
 
-// Eight packed RGB outputs. With RowFy, `fy` is one value for the whole row;
-// otherwise each pixel's fraction is spread to its samples like `fx`.
 template <int G, typename T, bool BgrRev, bool RowFy>
 inline __m256i dense_rgb_group(const T* s0, const T* s1, __m256i w, __m256i fy) {
     const __m256i pixels = dense_rgb_pixels<G>();
@@ -3302,7 +3232,7 @@ inline void dense_rgb8(const T* s0, const T* s1, T* dp, __m256i fx, __m256i fy) 
     }
 }
 
-}  // namespace
+}
 
 namespace {
 
@@ -3340,7 +3270,7 @@ void warp_translation_rgb_row(
     }
 }
 
-}  // namespace
+}
 
 void align_warp_translation_rgb_row_avx2(
     const void* row0, const void* row1, bool is_u8, void* out_row, int64_t rw,
@@ -3405,7 +3335,7 @@ void warp_translation_gray_row(
     }
 }
 
-}  // namespace
+}
 
 void align_warp_translation_gray_row_avx2(
     const void* row0, const void* row1, bool is_u8, void* out_row, int64_t rw,
@@ -3561,7 +3491,6 @@ void align_gray16_rgb_row_avx2(
             const __m256i raw = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
             const __m128i lo = _mm256_castsi256_si128(raw);
             const __m128i hi = _mm256_extracti128_si256(raw, 1);
-            // Deinterleave 4 RGBA u16 pixels in lower 128 bits via 64-bit chunks
             const __m128i rg = _mm_castps_si128(_mm_shuffle_ps(
                 _mm_castsi128_ps(lo), _mm_castsi128_ps(hi), 0x88));
             const __m128i ba = _mm_castps_si128(_mm_shuffle_ps(
@@ -3711,10 +3640,6 @@ void align_fast_downsize_u16_row_avx2(
 
 namespace {
 
-// One output row of the similarity warp for one sample type, channel count and
-// channel order. The coordinates follow the scalar sequence eight columns at a
-// time; chunks whose taps are consecutive columns of one pair of rows take the
-// dense path, the others the per-pixel one.
 template <typename T, int Channels, bool BgrRev>
 void warp_alignment_row(
     const T* img, int64_t img_s0, int64_t img_w, T* out_row,
@@ -3756,8 +3681,6 @@ void warp_alignment_row(
 
     alignas(32) int32_t ix_buf[8], jx_buf[8], iy_buf[8], jy_buf[8];
     alignas(32) uint32_t fx_buf[8], fy_buf[8];
-    // Region warps map coordinates in the logical source, but packed loads
-    // must also fit inside the pixels present in the supplied row.
     const int32_t readable_w = static_cast<int32_t>(std::min(img_w, src_w));
 
     int64_t ox = 0;
@@ -3855,7 +3778,7 @@ void warp_alignment_row(
     }
 }
 
-}  // namespace
+}
 
 void align_warp_alignment_row_avx2(
     const void* img_data, int64_t img_s0, int64_t img_w, bool is_u8,
@@ -4087,8 +4010,6 @@ inline void score_block_packed_avx2(
     out_cnt = acc_cnt;
 }
 
-// The sample grid flattened row by row and padded to whole vectors, so every
-// candidate transform is scored without a per-row scalar remainder.
 struct FlatScoreGrid {
     std::vector<float> xs;
     std::vector<float> ys;
@@ -4104,8 +4025,6 @@ inline FlatScoreGrid make_flat_score_grid(
     (void)bb;
     FlatScoreGrid grid;
     const int64_t count = nxx * nyy;
-    // Bilinear taps are read as adjacent pairs through int32 offsets, and
-    // per-lane sums stay in 32 bits.
     const float u_clamp = static_cast<float>(static_cast<int32_t>(w)) - kAlignClampEdge;
     grid.usable = w >= 2 && h >= 1 && b_sy >= w && count >= 1 && count <= 131072
         && h * b_sy < (int64_t{1} << 30)
@@ -4135,9 +4054,6 @@ inline int32_t load_u16_pair(const uint16_t* p) {
     return v;
 }
 
-// Same sums as score_block_packed_avx2. With gx + fx == 256 the horizontal
-// blend a0 * gx + a1 * fx is one signed multiply-add of the biased sample pair,
-// and top * gy + bot * fy equals (top << 8) + (bot - top) * fy modulo 2^32.
 inline void score_block_flat_avx2(
     const FlatScoreGrid& grid,
     const uint16_t* bb, int64_t b_sy, int64_t h, int64_t w,
@@ -4212,8 +4128,6 @@ inline void score_block_flat_avx2(
         const __m256i uidx = _mm256_cvttps_epi32(uc);
         const __m256i vfx = _mm256_cvttps_epi32(
             _mm256_mul_ps(_mm256_sub_ps(uc, _mm256_cvtepi32_ps(uidx)), v_256));
-        // Valid samples already lie in [0, w - 2]; the clamp keeps the paired
-        // load of a rejected lane inside its row.
         const __m256i vix = _mm256_min_epi32(_mm256_max_epi32(uidx, vi_zero), vi_wm2);
 
         __m256 vc = _mm256_blendv_ps(v, v_vc, _mm256_cmp_ps(v, v_hm1, _CMP_GE_OQ));
@@ -4275,7 +4189,7 @@ inline void score_block_flat_avx2(
     out_cnt = samples;
 }
 
-}  // namespace
+}
 
 void align_score_chunk_packed_avx2(
     const uint16_t* rb, int64_t ref_sy,
@@ -4287,9 +4201,6 @@ void align_score_chunk_packed_avx2(
     int64_t* ssum, int64_t* ssq, int64_t* cnt
 ) {
     const FlatScoreGrid grid = make_flat_score_grid(rb, ref_sy, bb, b_sy, h, w, xs, nxx, ys, nyy);
-    // The flat grid copies xs, ys and the reference samples once. A sum stored
-    // over one of them changes what the next candidates must read, so from
-    // there on they use the kernel that reads those inputs in place.
     bool use_flat = grid.usable;
     const uint16_t* const ref_low = ref_sy < 0 ? rb + (nyy - 1) * ref_sy : rb;
     const uint64_t ref_bytes =
@@ -4439,22 +4350,19 @@ constexpr std::array<uint32_t, 101> kActivityRecipU32 = make_activity_recip_u32(
 inline __m256i normalized_diff_8_avx2(__m256i v_val, __m256i v_mean) {
     const __m256i vmax = _mm256_max_epu32(v_val, v_mean);
     const __m256i v100 = _mm256_mullo_epi32(vmax, _mm256_set1_epi32(100));
-    // v100 / 65535 for v100 <= 6553500.
     const __m256i denom = _mm256_srli_epi32(
         _mm256_add_epi32(_mm256_add_epi32(v100, _mm256_set1_epi32(1)), _mm256_srli_epi32(v100, 16)), 16);
     const __m256 vd = _mm256_cvtepi32_ps(_mm256_add_epi32(denom, _mm256_set1_epi32(10)));
     const __m256i vdiff = _mm256_abs_epi32(_mm256_sub_epi32(v_val, v_mean));
     const __m256 vn = _mm256_cvtepi32_ps(_mm256_mullo_epi32(vdiff, _mm256_set1_epi32(110)));
     const __m256 q = _mm256_floor_ps(_mm256_div_ps(vn, vd));
-    // q * vd is an integer below 2^24, so the product and the compare are exact.
     const __m256i over = _mm256_castps_si256(_mm256_cmp_ps(_mm256_mul_ps(q, vd), vn, _CMP_GT_OQ));
     const __m256i res = _mm256_add_epi32(_mm256_cvttps_epi32(q), over);
     return _mm256_min_epu32(res, _mm256_set1_epi32(65535));
 }
 
-}  // namespace
+}
 
-// Only callers that checked FMA support may enter these two functions.
 #if !defined(_MSC_VER)
 __attribute__((target("fma")))
 #endif
@@ -4977,7 +4885,6 @@ inline void ecc_prepare_level_row_impl(
                     }
                 }
             } else {
-                // Sample even rx lanes (0 and 2) when stride2 is active.
                 __m128d j_even[P];
                 for (int r = 0; r < P; ++r) {
                     j_even[r] = _mm_shuffle_pd(
@@ -5108,7 +5015,7 @@ inline __m256d ecc_bilinear_4_avx2(
         _mm256_mul_pd(bot, fy));
 }
 
-}  // namespace
+}
 
 void ecc_prepare_level_row_avx2(
     const float* rm1, const float* r0, const float* rp1,
@@ -5600,11 +5507,9 @@ int select_a_with_bg_row_impl(
     return state;
 }
 
-// Memory channels 0, 1 and 2 of eight packed RGB pixels (24 samples at p) as
-// eight int32 lanes each. Both 32-byte loads stay inside the 24 samples.
 inline void deinterleave_rgb8(const uint16_t* p, __m256i& c0, __m256i& c1, __m256i& c2) {
-    const __m256i lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));      // 0..15
-    const __m256i hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 8));  // 8..23
+    const __m256i lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    const __m256i hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 8));
     c0 = _mm256_or_si256(
         _mm256_shuffle_epi8(lo, _mm256_setr_epi8(
             0, 1, -1, -1, 6, 7, -1, -1, 12, 13, -1, -1, -1, -1, -1, -1,
@@ -5629,7 +5534,6 @@ inline void deinterleave_rgb8(const uint16_t* p, __m256i& c0, __m256i& c1, __m25
 }
 
 inline void deinterleave_rgb8(const uint8_t* p, __m256i& c0, __m256i& c1, __m256i& c2) {
-    // Lane 0 holds bytes 0..15 (pixels 0..3), lane 1 bytes 8..23 (pixels 4..7).
     const __m256i src = _mm256_inserti128_si256(
         _mm256_castsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))),
         _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 8)), 1);
@@ -5644,8 +5548,6 @@ inline void deinterleave_rgb8(const uint8_t* p, __m256i& c0, __m256i& c1, __m256
         6, -1, -1, -1, 9, -1, -1, -1, 12, -1, -1, -1, 15, -1, -1, -1));
 }
 
-// Reverses the channels of eight packed RGB pixels whose 24 uint16 samples are
-// held in s0, s8 and s16: output sample 3k + c is source sample 3k + 2 - c.
 inline void reverse_rgb_u16x24(__m128i s0, __m128i s8, __m128i s16, __m128i out[3]) {
     out[0] = _mm_or_si128(
         _mm_shuffle_epi8(s0, _mm_setr_epi8(4, 5, 2, 3, 0, 1, 10, 11, 8, 9, 6, 7, -1, -1, 14, 15)),
@@ -5660,8 +5562,6 @@ inline void reverse_rgb_u16x24(__m128i s0, __m128i s8, __m128i s16, __m128i out[
         _mm_shuffle_epi8(s16, _mm_setr_epi8(0, 1, -1, -1, 8, 9, 6, 7, 4, 5, 14, 15, 12, 13, 10, 11)));
 }
 
-// The 24 output samples of eight pixels: the source samples scaled to 16 bits
-// (by 1 for uint16, by 256 for uint8), in output channel order.
 template <bool Rev>
 inline void a_output_samples(const uint16_t* p, __m128i out[3]) {
     const __m128i s0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
@@ -5678,7 +5578,6 @@ inline void a_output_samples(const uint16_t* p, __m128i out[3]) {
 
 template <bool Rev>
 inline void a_output_samples(const uint8_t* p, __m128i out[3]) {
-    // Byte b becomes the 16-bit sample b << 8. Windows start at bytes 0, 4 and 8.
     const __m128i w0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
     const __m128i w4 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 4));
     const __m128i w8 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 8));
@@ -5693,7 +5592,6 @@ inline void a_output_samples(const uint8_t* p, __m128i out[3]) {
     }
 }
 
-// Sixteen-bit masks for the 24 samples of the eight pixels selected in `pixels`.
 inline void a_sample_masks(__m256i pixels, __m128i masks[3]) {
     const __m256i g0 = _mm256_permutevar8x32_epi32(pixels, _mm256_setr_epi32(0, 0, 0, 1, 1, 1, 2, 2));
     const __m256i g1 = _mm256_permutevar8x32_epi32(pixels, _mm256_setr_epi32(2, 3, 3, 3, 4, 4, 4, 5));
@@ -5703,8 +5601,6 @@ inline void a_sample_masks(__m256i pixels, __m128i masks[3]) {
     masks[2] = _mm_packs_epi32(_mm256_castsi256_si128(g2), _mm256_extracti128_si256(g2, 1));
 }
 
-// Background statistics of eight pixels, five floats each (three weighted sums,
-// the weight total and the packed response statistics), as one vector per field.
 struct ABackground8 {
     __m256 sum[3];
     __m256 total;
@@ -5718,7 +5614,6 @@ inline __m256 a_bg_pair(const float* bg, int k, int field) {
 
 inline ABackground8 a_bg_load(const float* bg) {
     ABackground8 v;
-    // Fields 0..3 of pixels k and k + 4, then a 4x4 transpose in each lane.
     const __m256 a0 = a_bg_pair(bg, 0, 0), a1 = a_bg_pair(bg, 1, 0);
     const __m256 a2 = a_bg_pair(bg, 2, 0), a3 = a_bg_pair(bg, 3, 0);
     const __m256 t0 = _mm256_unpacklo_ps(a0, a1), t1 = _mm256_unpackhi_ps(a0, a1);
@@ -5727,7 +5622,6 @@ inline ABackground8 a_bg_load(const float* bg) {
     v.sum[1] = _mm256_shuffle_ps(t0, t2, 0xEE);
     v.sum[2] = _mm256_shuffle_ps(t1, t3, 0x44);
     v.total = _mm256_shuffle_ps(t1, t3, 0xEE);
-    // Field 4 is the last element of the fields 1..4 of each pixel.
     const __m256 b0 = a_bg_pair(bg, 0, 1), b1 = a_bg_pair(bg, 1, 1);
     const __m256 b2 = a_bg_pair(bg, 2, 1), b3 = a_bg_pair(bg, 3, 1);
     v.stat = _mm256_castps_si256(
@@ -5759,11 +5653,6 @@ inline __m256i select_epi32(__m256i if_false, __m256i if_true, __m256i mask) {
     return _mm256_blendv_epi8(if_false, if_true, mask);
 }
 
-// Eight columns at a time of select_a_with_bg_row_impl. Each lane runs the
-// per-pixel sequence above with the same float operations in the same order;
-// the row state is that sequence reduced over the eight pixels (any collected
-// pixel makes it background, otherwise a live pixel below the response maximum
-// turns saturated into sharp).
 template <typename SrcT, bool Rev, bool First>
 int select_a_with_bg_lanes8(
     int32_t* b_row, const int32_t* response, int64_t width,
@@ -5788,7 +5677,6 @@ int select_a_with_bg_lanes8(
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(response + x)), v_max);
         const __m256i live = First ? v_ones : _mm256_xor_si256(_mm256_cmpeq_epi32(prev, v_max), v_ones);
         const __m256i take = First ? v_ones : _mm256_cmpgt_epi32(sc, prev);
-        // A pixel at the response maximum is above the blend limit, so it never collects.
         const __m256i collect = _mm256_and_si256(_mm256_cmpgt_epi32(v_limit, prev), _mm256_cmpgt_epi32(v_limit, sc));
         if (_mm256_movemask_epi8(collect) != 0) {
             state = kBg;
@@ -5801,8 +5689,6 @@ int select_a_with_bg_lanes8(
         if (_mm256_movemask_epi8(_mm256_or_si256(collect, take)) == 0) {
             continue;
         }
-        // irow points at the first sample of the row's channel order; a reversed
-        // row starts two samples before it in memory.
         const SrcT* sp = irow + 3 * x - (Rev ? 2 : 0);
         __m256i written = take;
         if (_mm256_movemask_epi8(collect) != 0) {
@@ -5839,7 +5725,6 @@ int select_a_with_bg_lanes8(
                     _mm256_max_epu32(second, code), _mm256_srai_epi32(prev, 4), take);
                 const __m256i stat = _mm256_or_si256(
                     _mm256_slli_epi32(second_new, 12), _mm256_min_epu32(minimum, code));
-                // A zero response clears the minimum and skips the sums and the copy.
                 const __m256i cleared = _mm256_and_si256(collect, is_zero);
                 const __m256i update = _mm256_andnot_si256(is_zero, collect);
                 v.stat = select_epi32(select_epi32(v.stat, stat, update), _mm256_slli_epi32(second, 12), cleared);
@@ -5881,11 +5766,6 @@ inline bool spans_overlap(const void* a, uint64_t a_bytes, const void* b, uint64
     return left <= right ? right - left < a_bytes : left - right < b_bytes;
 }
 
-// The leading columns of select_a_with_bg_row_impl, eight at a time, when the
-// rows are packed RGB (the source in memory or reversed channel order, 16-bit
-// output in memory order), the samples scale to 16 bits, the statistics are the
-// fifth field of each background record, and no two rows share bytes. Returns
-// the number of columns done, zero when the rows do not qualify.
 int64_t select_a_with_bg_columns8(
     int32_t* b_row, const int32_t* response, int64_t width,
     const void* irow, bool src_u8, uint16_t* orow,
@@ -5903,7 +5783,6 @@ int64_t select_a_with_bg_columns8(
     const void* src = static_cast<const char*>(irow) - (rev ? 2 * item : 0);
     const void* rows[5] = {b_row, orow, bg_row, response, src};
     const uint64_t bytes[5] = {4 * n, 6 * n, 20 * n, 4 * n, 3 * item * n};
-    // The first three rows are written; the response and the source only read.
     for (int i = 0; i < 3; ++i) {
         for (int j = i + 1; j < 5; ++j) {
             if (spans_overlap(rows[i], bytes[i], rows[j], bytes[j])) {
@@ -5931,7 +5810,7 @@ int64_t select_a_with_bg_columns8(
     return done;
 }
 
-}  // namespace
+}
 
 void sum_u16_normalized_rgb_row_avx2(const uint16_t* p, int64_t width, double* sums) {
     constexpr float scale = 255.0f / 65535.0f;
@@ -5984,8 +5863,6 @@ void depth_axis_iir_x_unguided_avx2(
     const int64_t w_vec = w & ~int64_t{7};
 
     int64_t y = start;
-    // Dual-accumulator 16-row path: overlaps two independent vpmulld recurrence chains
-    // and transposes 8x8 blocks in registers without allocating or writing tl_src.
     for (; y + 16 <= stop; y += 16) {
         const uint16_t* r_ptr[16];
         uint16_t* o_ptr[16];
@@ -6325,7 +6202,6 @@ void depth_axis_iir_x_guided_avx2(
         uint32_t* fp = tl_first.data();
         uint16_t* op = tl_out.data();
 
-        // Forward x = 0
         __m256i v_prev = _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(sp)));
         {
             const __m256i s = _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(gp)));
@@ -6354,7 +6230,6 @@ void depth_axis_iir_x_guided_avx2(
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(fp + x * 8), _mm256_srli_epi32(_mm256_add_epi32(v_acc, v_4), 4));
         }
 
-        // Backward x = w - 1
         {
             const int64_t xt = w - 1;
             const __m256i f = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(fp + xt * 8));
@@ -6463,8 +6338,6 @@ void burt_laplacian_row_i32_avx2(
         const __m256i inputs = _mm256_or_si256(
             _mm256_or_si256(_mm256_or_si256(l0, l1), _mm256_or_si256(rt0, rt1)),
             _mm256_or_si256(g0, g1));
-        // Production codes are nonnegative 16-bit values. For wider native
-        // inputs, take the absolute difference before narrowing to int32.
         if (!_mm256_testz_si256(inputs, v_wide)) {
             break;
         }
@@ -6533,7 +6406,6 @@ int select_a_with_bg_packed_row_avx2(
         if (done == width) {
             return state;
         }
-        // The columns left over, all of them when the rows do not qualify.
         b_row += done;
         response += done;
         width -= done;
@@ -6562,7 +6434,6 @@ int select_a_with_bg_packed_row_avx2(
         is1, is2, os1, os2, bg_row, st_row, scale, first, state);
 }
 
-
 namespace {
 
 inline void lanczos_transpose8(__m256& r0, __m256& r1, __m256& r2, __m256& r3,
@@ -6585,9 +6456,6 @@ inline __m256 lanczos_u16x8(const uint16_t* p) {
     return _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
 }
 
-// Eight packed 3-channel pixels (24 values) to one float vector per channel. Each
-// channel's values sit at distinct positions mod 8 across the three loads, so two
-// blends collect them and one permute puts them in pixel order.
 inline void lanczos_load_c3x8(const uint16_t* p, __m256& c0, __m256& c1, __m256& c2) {
     const __m256 v0 = lanczos_u16x8(p), v1 = lanczos_u16x8(p + 8), v2 = lanczos_u16x8(p + 16);
     c0 = _mm256_permutevar8x32_ps(_mm256_blend_ps(_mm256_blend_ps(v0, v1, 0x92), v2, 0x24),
@@ -6598,8 +6466,6 @@ inline void lanczos_load_c3x8(const uint16_t* p, __m256& c0, __m256& c1, __m256&
                                   _mm256_setr_epi32(2, 5, 0, 3, 6, 1, 4, 7));
 }
 
-// Row sums of one channel (lanes = rows). p[r] holds row r's eight products; after the
-// transpose, adding vectors 0..7 in order sums every row left to right.
 inline __m256 lanczos_row_sums(__m256* p) {
     lanczos_transpose8(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
     __m256 a = _mm256_add_ps(p[0], p[1]);
@@ -6607,8 +6473,6 @@ inline __m256 lanczos_row_sums(__m256* p) {
     return a;
 }
 
-// The total `0 + row 0 + row 1 + ... + row 7` for up to eight pixels (lanes = pixels),
-// rounded to nearest even and saturated to uint16, as a cast from float in OpenCV.
 inline __m256i lanczos_finish8(__m256* q) {
     lanczos_transpose8(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
     __m256 sum = _mm256_add_ps(_mm256_setzero_ps(), q[0]);
@@ -6617,7 +6481,7 @@ inline __m256i lanczos_finish8(__m256* q) {
     return _mm256_min_epi32(_mm256_max_epi32(v, _mm256_setzero_si256()), _mm256_set1_epi32(65535));
 }
 
-}  // namespace
+}
 
 void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
@@ -6659,14 +6523,11 @@ void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int
     }
 }
 
-
 namespace {
 
-constexpr int kStripBands = 4;      // distinct source row bands per block
-constexpr int kStripColumns = 256;  // source columns per band
+constexpr int kStripBands = 4;
+constexpr int kStripColumns = 256;
 
-// One channel's 8x8 transpose of source values: rows sy..sy+7 of eight source columns
-// become eight column vectors (lanes = rows).
 inline void lanczos_strip_group(const uint16_t* s, int64_t sstep, float* c0, float* c1, float* c2) {
     __m256 a[8], b[8], c[8];
     for (int r = 0; r < 8; ++r) lanczos_load_c3x8(s + r * sstep, a[r], b[r], c[r]);
@@ -6680,9 +6541,6 @@ inline void lanczos_strip_group(const uint16_t* s, int64_t sstep, float* c0, flo
     }
 }
 
-// Row sums of one channel (lanes = rows) from eight consecutive column vectors:
-// ((col0 * w0 + col1 * w1) + col2 * w2) + ... + col7 * w7, each operation rounded.
-// Lane r is row r's left-to-right sum, as lanczos_row_sums gives after its transpose.
 inline __m256 lanczos_strip_row_sums(const float* col, const float* wt) {
     __m256 a = _mm256_add_ps(_mm256_mul_ps(_mm256_load_ps(col), _mm256_loadu_ps(wt)),
                              _mm256_mul_ps(_mm256_load_ps(col + 8), _mm256_loadu_ps(wt + 8)));
@@ -6692,12 +6550,10 @@ inline __m256 lanczos_strip_row_sums(const float* col, const float* wt) {
     return a;
 }
 
-}  // namespace
+}
 
 void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw, int16_t* xy,
                                    uint16_t* phase) {
-    // Four columns at a time, with the scalar loop's operations in its order: every
-    // step is one IEEE double operation, and rounding is to nearest even, as nearbyint.
     const double x0 = m[0] * x + m[1] * y + m[2];
     const double y0 = m[3] * x + m[4] * y + m[5];
     const double w0 = m[6] * x + m[7] * y + m[8];
@@ -6712,14 +6568,12 @@ void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw
         __m256d w = _mm256_add_pd(vw0, _mm256_mul_pd(m6, c));
         const __m256d nonzero = _mm256_cmp_pd(w, zero, _CMP_NEQ_UQ);
         w = _mm256_and_pd(_mm256_div_pd(tab, w), nonzero);
-        // std::max(INT_MIN, std::min(INT_MAX, v)) for finite v.
         __m256d fx = _mm256_mul_pd(_mm256_add_pd(vx0, _mm256_mul_pd(m0, c)), w);
         __m256d fy = _mm256_mul_pd(_mm256_add_pd(vy0, _mm256_mul_pd(m3, c)), w);
         fx = _mm256_max_pd(lo, _mm256_min_pd(hi, fx));
         fy = _mm256_max_pd(lo, _mm256_min_pd(hi, fy));
         const __m128i ix = _mm256_cvtpd_epi32(_mm256_round_pd(fx, _MM_FROUND_CUR_DIRECTION));
         const __m128i iy = _mm256_cvtpd_epi32(_mm256_round_pd(fy, _MM_FROUND_CUR_DIRECTION));
-        // Interleaved (x, y) pairs, saturated to int16.
         const __m128i sx = _mm_srai_epi32(ix, 5), sy = _mm_srai_epi32(iy, 5);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(xy + 2 * x1),
                          _mm_packs_epi32(_mm_unpacklo_epi32(sx, sy), _mm_unpackhi_epi32(sx, sy)));
@@ -6741,7 +6595,6 @@ void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw
 bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                  const uint16_t* phase, const float* wtab_t, const int* idx, int n,
                                  uint16_t* out) {
-    // Source row band (sy) of each band, and the columns its pixels read.
     int band_sy[kStripBands], band_lo[kStripBands], band_hi[kStripBands], bands = 0;
     alignas(32) static thread_local int8_t pixel_band[1024];
     for (int i = 0; i < n; ++i) {
@@ -6762,14 +6615,11 @@ bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16
     for (int b = 0; b < bands; ++b) {
         if (band_hi[b] - band_lo[b] > kStripColumns) return false;
     }
-    // strip[band][channel][column][row]
     alignas(32) static thread_local float strip[kStripBands][3][kStripColumns * 8];
     for (int b = 0; b < bands; ++b) {
-        const int lo = band_lo[b], width = band_hi[b] - band_lo[b];  // width >= 8
+        const int lo = band_lo[b], width = band_hi[b] - band_lo[b];
         const uint16_t* row0 = src + static_cast<int64_t>(band_sy[b]) * sstep;
         for (int g = 0; g < width; g += 8) {
-            // The last group ends at the band's last column, overlapping the one before:
-            // no read past a column some pixel uses.
             const int c = std::min(g, width - 8);
             lanczos_strip_group(row0 + static_cast<int64_t>(lo + c) * 3, sstep,
                                 strip[b][0] + c * 8, strip[b][1] + c * 8, strip[b][2] + c * 8);
@@ -6887,5 +6737,5 @@ bool lanczos4_strips_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const
 
 #endif
 
-}  // namespace simd
-}  // namespace openfocus
+}
+}

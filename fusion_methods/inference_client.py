@@ -95,8 +95,6 @@ class Worker:
             require_memory(size, probe_memory())
             name = 'Local\\OpenFocus-' + uuid.uuid4().hex
             region = mmap.mmap(-1, size, tagname=name, access=mmap.ACCESS_WRITE)
-            # NumPy holds the mapping as its base through all output views.
-            # Windows releases the pagefile section when its final view closes.
             mapped = np.ndarray(shape, dtype, buffer=region)
             storage = {mapping_key: name}
         else:
@@ -120,7 +118,6 @@ class Worker:
         except WorkerError:
             raise
         except BaseException:
-            # The worker may still be accessing the mapping on cancellation.
             self.close(force=True)
             raise
 
@@ -186,8 +183,6 @@ class Worker:
             return
         self._closed = True
         process = self.process
-        # The I/O thread closes stdin on this sentinel. An idle worker exits
-        # normally, allowing its native engine to release GPU resources.
         self.requests.put(None)
         try:
             if not force:
@@ -200,8 +195,6 @@ class Worker:
                 process.kill()
             process.wait(timeout=_SHUTDOWN_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired):
-            # Win32 termination can outlast the wait while GPU I/O unwinds.
-            # Keep the process owned until it exits without discarding results.
             _LOG.warning('Accelerator worker %s is still terminating', process.pid, exc_info=True)
             threading.Thread(target=process.wait, daemon=True, name='neural-worker-reaper').start()
         finally:

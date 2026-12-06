@@ -67,15 +67,6 @@ def _validate_sensor_sources_for_gui(paths, should_cancel):
             raise ValueError(trans.t('sensor_source_orientation').format(path=path)) from exc
 
 
-# A quick preview must be *obviously* quicker, not marginally so. The old
-# absolute cap of 1200 px did almost nothing at the sizes people actually use:
-# a 1344 px stack shrank by 11%, and the extra downscale plus the forced
-# re-registration of the small frames made the "quick" path slower than the
-# full render (measured 7.7 s vs 6.1 s on a 1344x1021 stack with ECC). Scaling
-# by a fraction fixes the class of problem instead of one resolution: half the
-# linear size is a quarter of the pixels, so the transform-heavy methods really
-# do finish faster. The floor keeps the draft legible and avoids a preview that
-# is slower because of per-tile / per-batch overhead.
 PREVIEW_SCALE = 0.5
 PREVIEW_MIN_SIDE = 320
 
@@ -144,7 +135,6 @@ def _image_write_failure_text(exc):
     return str(exc)
 
 
-
 def _processing_space(images, registration_steps=0):
     """Estimate new mappings while the input stack remains alive."""
     if not images or (registration_steps and len(images) < 2):
@@ -165,14 +155,11 @@ def _check_processing_space(images, registration_steps=0):
         require_disk_space(size)
 
 
-
-
-
 class StackLoadWorker(QThread):
     """后台加载图像栈，避免大栈解码时冻结界面"""
 
-    finished_load = pyqtSignal(bool, str, object, object)  # ok, message, images, filenames
-    progress = pyqtSignal(int, int)  # completed files, total files
+    finished_load = pyqtSignal(bool, str, object, object)
+    progress = pyqtSignal(int, int)
     preparing = pyqtSignal()
 
     def __init__(self, loader, folder=None, video=None, filepaths=None, scale=1.0,
@@ -297,7 +284,6 @@ class StackLoadWorker(QThread):
                     if ok:
                         self.source_icc_profiles = tuple(getattr(self.loader, 'source_icc_profiles', ()))
                     log_action("stack_load.decoded", **frame_details(imgs))
-                    # Only a successful image load publishes a fresh failure count.
                     image_load = bool(self.folder) or not self.video
                     failed_count = getattr(self.loader, 'failed_count', 0) if image_load and ok else 0
                     if (not ok or failed_count) and not self.duplicates_only:
@@ -337,8 +323,6 @@ class StackLoadWorker(QThread):
             if self.is_cancelled:
                 operation.cancel()
             if self.is_cancelled or not ok:
-                # A preparation error can occur after the decoder replaced
-                # loader metadata. Roll that result back as well.
                 owned_images = (loaded_images if loaded_images is not None else
                                 imgs if ok else self._previous_loader_state['images'])
                 self.restore_loader_state(owned_images)
@@ -348,8 +332,6 @@ class StackLoadWorker(QThread):
                 self.prepared_options = None
                 self._previous_loader_state.clear()
             self.finished_load.emit(ok, msg, imgs, names)
-
-
 
 
 class RenderContextWorker(QThread):
@@ -429,8 +411,6 @@ class ROIFramePreviewWorker(QThread):
             self.frame = None
 
 
-
-
 def _ordered_openfocus_registration(alignment, algorithm, sort_mode):
     return (algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
             and 'openfocus' in alignment_steps(alignment)
@@ -440,7 +420,6 @@ def _ordered_openfocus_registration(alignment, algorithm, sort_mode):
 def _registration_process(registration, images, reverse, **kwargs):
     if not reverse:
         return registration.process(images, **kwargs)
-    # Report positions in the input stack even when estimation ran in reverse.
     try:
         return registration.process(images, **kwargs)
     except RejectedAlignmentFrame as error:
@@ -451,7 +430,7 @@ def _registration_process(registration, images, reverse, **kwargs):
 class ROIAlignmentWorker(QThread):
     """Align the selected stack for ROI selection on a background thread."""
 
-    finished_signal = pyqtSignal(object, float)  # deferred aligned images, alignment_time
+    finished_signal = pyqtSignal(object, float)
     error_signal = pyqtSignal(str)
 
     def __init__(self, raw_images, reg_downscale_width=None, thread_count: int = DEFAULT_THREAD_COUNT,
@@ -541,8 +520,8 @@ class ROIAlignmentWorker(QThread):
 class AlignedPreviewWorker(QThread):
     """Compute fast proxy-resolution alignment for live source-panel preview."""
 
-    finished_signal = pyqtSignal(object, object)  # cache_key, aligned proxy frames
-    error_signal = pyqtSignal(object, str)        # cache_key, error message
+    finished_signal = pyqtSignal(object, object)
+    error_signal = pyqtSignal(object, str)
 
     def __init__(self, frames, *, alignment="ecc", registration_parameters=None,
                  alignment_roi=None, max_edge: int = 640,
@@ -603,7 +582,6 @@ class AlignedPreviewWorker(QThread):
             return proxies
 
         ph, pw = proxies[0].shape[:2]
-        # Ensure uniform proxy dimensions across frames
         proxies = [
             (p if p.shape[:2] == (ph, pw)
              else cv2.resize(p, (pw, ph), interpolation=cv2.INTER_AREA))
@@ -623,7 +601,6 @@ class AlignedPreviewWorker(QThread):
                 proxy_roi = (prx, pry, prw, prh)
 
         params = dict(self.registration_parameters)
-        # Keep preview responsive and avoid abrupt aborts unless bounds reject a frame
         registration = ImageRegistration(
             method=self.alignment,
             parameters=params,
@@ -647,8 +624,8 @@ class RenderWorker(QThread):
     """后台执行图像配准和融合的线程（从 main.py 抽离）"""
 
     finished_signal = pyqtSignal(object, object, bool, float, float, str)
-    progress_signal = pyqtSignal(int, int)  # done, total (tiled fusion)
-    stage_signal = pyqtSignal(str)  # waiting | prepare | align | fuse | finalize | publish
+    progress_signal = pyqtSignal(int, int)
+    stage_signal = pyqtSignal(str)
     cpu_fallback_signal = pyqtSignal(tuple)
     error_signal = pyqtSignal(str)
 
@@ -848,8 +825,6 @@ class RenderWorker(QThread):
         mandatory = mandatory_staging_bytes(
             self.raw_images, alignment_steps=steps,
             exposure_match=self.exposure_match, deferred=bool(self._defer_warps))
-        # What ScopedCache will admit against the bound directory: its plan
-        # plus the pipeline's mandatory staging. RAM-only renders plan nothing.
         planned, source_paths = planned_cache_bytes(self.raw_images)
         self._bind_job_scratch(planned + mandatory if planned else 0, source_paths)
         with render_scope(self.raw_images, mandatory_bytes=mandatory,
@@ -873,13 +848,10 @@ class RenderWorker(QThread):
             return
         if self.is_cancelled:
             raise RegistrationCancelled()
-        # An explicit folder stays binding. Automatic placement binds early
-        # only when the full estimate fits, so stages can still select later.
         required = 0 if state.explicit_directory is not None else goal
         try:
             directory = select_scratch(required, source_paths)
         except (ScratchSpaceError, OSError):
-            # Later stages select for their own allocations, as before.
             logger.warning('could not choose a scratch volume for the whole render', exc_info=True)
             return
         log_action('render.scratch', directory=directory, goal_bytes=int(goal),
@@ -930,7 +902,6 @@ class RenderWorker(QThread):
                        and get_fusion(self.algorithm).streaming_sources)
     
         retained_alignment = None
-        # 1. 配准阶段
         if need_registration and can_reuse_aligned_images:
             defect_repair = self.aligned_defect_repair
             if lazy_fusion or self._defer_warps:
@@ -1049,9 +1020,6 @@ class RenderWorker(QThread):
             if need_registration:
                 if self.is_cancelled:
                     raise RegistrationCancelled()
-                # Disk cache lookup happens here, on the worker thread:
-                # the GUI used to decode every cached PNG synchronously
-                # before starting a render.
                 with profile.stage('alignment_cache_lookup'):
                     cached = (self._load_cached_alignment()
                               if self.alignment_report is None and not self.preview else None)
@@ -1088,13 +1056,11 @@ class RenderWorker(QThread):
     
         if self.is_cancelled:
             raise RegistrationCancelled()
-        # 2. ROI裁剪阶段
         with deferred_alignment_timer() as roi_align_timer:
             cropped_images, base_full_image, roi_rect_int = self._apply_roi_cropping(processed_images)
         alignment_time += roi_align_timer.elapsed
         preparation_time = max(0.0, time.monotonic() - started - alignment_time)
     
-        # 3. 融合阶段
         fusion_result = None
         if self.need_fusion:
             if self.is_cancelled:
@@ -1116,7 +1082,6 @@ class RenderWorker(QThread):
             previous_preparation = self.prepared_cache
             if (isinstance(previous_preparation, NativePreparedCache)
                     and aligned_depth and not self.alignment_reused):
-                # The cache describes the earlier alignment, not new warps.
                 previous_preparation = self.prepared_cache = None
             observer = nullcontext()
             if render_depth and aligned_depth:
@@ -1151,7 +1116,6 @@ class RenderWorker(QThread):
                 else:
                     self.rendered_depth['valid_mask'] = mask
             elif validity is not None and isinstance(self.prepared_cache, NativePreparedCache):
-                # No proven validity to reuse alongside this aligned stack.
                 self.prepared_cache = None
             if self.rendered_depth is not None:
                 self.rendered_depth.update(method=self.algorithm, roi_rect=roi_rect_int)
@@ -1163,16 +1127,12 @@ class RenderWorker(QThread):
                 x, y, width, height = roi_rect_int
                 fusion_result = store_frame(fusion_result[y:y + height, x:x + width])
     
-            # ROI粘贴阶段
             if self.roi_mode == "paste" and base_full_image is not None and fusion_result is not None and roi_rect_int is not None:
                 fusion_result = self._apply_roi_pasting(fusion_result, base_full_image, roi_rect_int)
     
         else:
             self.stage_signal.emit('finalize')
     
-        # Finalize the render and persist fresh alignment for later reuse.
-        # Deferred warps may have been applied during fusion; cache writing is
-        # not another alignment stage.
         if self.is_cancelled:
             raise RegistrationCancelled()
         if self.alignment_computed and not self._ecc_recovery_applied:
@@ -1382,8 +1342,6 @@ class RenderWorker(QThread):
         except RegistrationCancelled:
             raise
         except Exception:
-            # A cache write failure must never turn a finished fusion into a
-            # failed one.
             logger.exception("could not write the alignment cache")
 
     def _run_registration(self, images, should_cancel=None):
@@ -1466,7 +1424,6 @@ class RenderWorker(QThread):
         from utils.validators import intersect_roi
         region = intersect_roi(rx, ry, rw, rh, w, h)
         if region is None:
-            # The render manager refuses such a selection before starting.
             raise ValueError(f"ROI ({rx}, {ry}, {rw}x{rh}) does not intersect the image {w}x{h}")
         return region
 
@@ -1632,7 +1589,6 @@ class RenderWorker(QThread):
         """将融合结果粘贴回基准图像"""
         rx, ry, rw, rh = roi_rect_int
 
-        # 确保融合结果尺寸匹配（分块融合时可能尺寸不完全一致）
         fr_h, fr_w = fusion_result.shape[:2]
         copy_h = min(fr_h, rh)
         copy_w = min(fr_w, rw)
@@ -1658,9 +1614,9 @@ class BatchImportWorker(QThread):
     dialog's slot.
     """
 
-    folder_loaded = pyqtSignal(str, object)   # folder path, first image or None
-    folders_loaded = pyqtSignal(object)       # [(folder, first image or None)]
-    stack_loaded = pyqtSignal(str, object, str)  # folder, entries, message
+    folder_loaded = pyqtSignal(str, object)
+    folders_loaded = pyqtSignal(object)
+    stack_loaded = pyqtSignal(str, object, str)
 
     def __init__(self, mode: str, folder_paths=None, folder_path=None,
                  scale_factor: float = 1.0, sort_by: str = 'filename',
@@ -1706,7 +1662,7 @@ class BatchImportWorker(QThread):
                     operation.fail(error, **self._load_failure_details)
             except RegistrationCancelled:
                 operation.cancel()
-            except Exception as exc:  # noqa: BLE001 - surfaced by the dialog
+            except Exception as exc:
                 operation.fail()
                 if self.mode == 'stack':
                     self.stack_loaded.emit(self.folder_path or "", [], str(exc))
@@ -1740,9 +1696,6 @@ class BatchImportWorker(QThread):
                     width, height = header.size
                 require_memory(width * height * 16 + os.path.getsize(path))
             except (OSError, ValueError):
-                # Match the existing serial loader for formats whose
-                # dimensions cannot be inspected without decoding (RAW,
-                # for example). Only one source is decoded at a time.
                 pass
             try:
                 first = decode_image(path)
@@ -1849,8 +1802,8 @@ class BatchImportWorker(QThread):
 class AdaptiveSplitWorker(QThread):
     """Analyze a single folder's frames off the GUI thread to detect stack boundaries."""
 
-    progress = pyqtSignal(int, int)            # done, total
-    split_ready = pyqtSignal(object, object)   # stacks, descriptors
+    progress = pyqtSignal(int, int)
+    split_ready = pyqtSignal(object, object)
     failed = pyqtSignal(str)
 
     def __init__(self, entries, *, descriptors=None, thread_count: int = 0, parent=None):
@@ -1883,7 +1836,7 @@ class AdaptiveSplitWorker(QThread):
                 self.split_ready.emit(stacks, descriptors)
             except InterruptedError:
                 operation.cancel()
-            except Exception as exc:  # noqa: BLE001 - surfaced by dialog
+            except Exception as exc:
                 operation.fail()
                 if not self.is_cancelled:
                     self.failed.emit(str(exc))
@@ -1909,9 +1862,9 @@ class _BatchRetryTask:
 class BatchWorker(QThread):
     """批处理工作线程"""
 
-    progress_updated = pyqtSignal(int, int, str)  # 当前进度, 总数, 消息
-    finished = pyqtSignal(dict)  # 处理结果
-    error = pyqtSignal(str)  # 错误信息
+    progress_updated = pyqtSignal(int, int, str)
+    finished = pyqtSignal(dict)
+    error = pyqtSignal(str)
 
     def __init__(self, folder_paths, output_type, output_path, processing_settings, reg_downscale_width=None,
                  tile_enabled=None, tile_block_size=None, tile_overlap=None, tile_threshold=None, thread_count: int = 4,
@@ -1954,7 +1907,6 @@ class BatchWorker(QThread):
         self.split_method = split_method
         self.split_param = split_param
         self.single_folder_images_with_times = single_folder_images_with_times or []
-        # The fusion registry determines which methods can use the GPU preference.
         self.use_gpu = bool(use_gpu)
         self.runtime_settings = dict(self.processing_settings.get('runtime_settings') or {})
         self.runtime_settings.update(runtime_settings or {})
@@ -2193,7 +2145,6 @@ class BatchWorker(QThread):
                                 if split:
                                     output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
                                     if output_format == 'dng':
-                                        # load_linear_raw_stack scans camera metadata, EXIF, and px_size_um directly.
                                         self._source_icc_profile = b''
                                     else:
                                         from core.image_loader import common_icc_profile, _consistent_px_size_um
@@ -2262,8 +2213,6 @@ class BatchWorker(QThread):
             tif, group, scale, lambda: self.is_cancelled)
         physical_x = group.series.physical_sizes.get('Y' if transposed else 'X')
         micrometres = physical_x.as_micrometres() if physical_x else None
-        # The shared scale-bar configuration divides the detected spacing by
-        # the requested scale. Account for rounding to the actual output size.
         self.image_loader.px_size_um = micrometres * scale / x_scale if micrometres else None
         output_dir = self._get_output_path_for_single_folder(os.path.dirname(group.series.source))
         self._process_single_stack(entries, output_dir, name, index, ome_group=group,
@@ -2370,7 +2319,6 @@ class BatchWorker(QThread):
         if any(item in raw for item in watermark.TARGETS):
             cfg = watermark.safe_config(raw.get(target))
             return cfg.to_dict() if cfg is not None else None
-        # Older callers stored one shared style plus a scope list.
         targets = raw.get('targets') or ()
         if target not in targets:
             return None
@@ -2532,8 +2480,6 @@ class BatchWorker(QThread):
                     fusion_method = None
         
                 result = None
-                # The align-only mode exports these frames too; assigning the list
-                # inside the fusion branch left it None and wrote no files at all.
                 aligned_for_export = list(aligned_images)
                 if fusion_method and single_ome_plane:
                     save_aligned = bool(self.processing_settings.get('save_aligned', False))
@@ -2977,7 +2923,7 @@ class BatchWorker(QThread):
 
 class GifSaverWorker(QThread):
     """后台保存GIF的线程"""
-    finished_signal = pyqtSignal(bool, str)  # success, message
+    finished_signal = pyqtSignal(bool, str)
 
     def __init__(self, images, file_path, duration_sec, label_manager, target_type, scale_cfg=None,
                  linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None,
@@ -3094,8 +3040,8 @@ class GifSaverWorker(QThread):
 class VideoSaverWorker(QThread):
     """Background worker that streams an image stack to a video file."""
 
-    progress_signal = pyqtSignal(int, int)  # done, total
-    finished_signal = pyqtSignal(bool, str, object)  # success, message_or_path, VideoExportResult | None
+    progress_signal = pyqtSignal(int, int)
+    finished_signal = pyqtSignal(bool, str, object)
 
     def __init__(
         self,

@@ -28,8 +28,6 @@ from locales import trans
 
 INPUT_EXTENSIONS = image_loader.RAW_FORMATS | {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.tif', '.tiff', '.bmp', '.webp', '.heic', '.heif'}
 OUTPUT_EXTENSIONS = {'DNG': '.dng', 'JPEG': '.jpg', 'PNG': '.png', 'TIFF': '.tif', 'BMP': '.bmp', 'WebP': '.webp'}
-# Ordinary formats first: dict order is not a UI default, and DNG is a
-# RAW-only conversion target rather than the expected everyday output.
 DEFAULT_OUTPUT_FORMAT = 'PNG'
 OUTPUT_FORMAT_ORDER = ('PNG', 'JPEG', 'TIFF', 'BMP', 'WebP', 'DNG')
 _FORMAT_ALIASES = {'.jpeg': '.jpg', '.jpe': '.jpg', '.jfif': '.jpg', '.tiff': '.tif'}
@@ -143,10 +141,8 @@ def _unchanged(source, ext, max_edge, scale, cancelled):
                         return False
             return found_page
     with Image.open(source) as header:
-        # A mislabeled JPEG input may actually be a PNG and needs conversion.
         if Image.registered_extensions().get(ext) != header.format:
             return False
-        # Swapping axes for EXIF rotation preserves this comparison.
         return _target_size(*header.size, max_edge, scale) == header.size
 
 
@@ -157,8 +153,6 @@ def _resize_pixels(pixels, max_edge, scale):
         return pixels
     if pixels.ndim != 3 or pixels.shape[2] != 4 or not image_loader._has_transparency(pixels):
         return cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
-    # Filter straight-alpha color in premultiplied space. A transparent
-    # pixel's hidden color must not bleed into an adjacent opaque pixel.
     weighted = pixels.astype(np.float32)
     weighted[..., :3] *= weighted[..., 3:4]
     reduced = cv2.resize(weighted, size, interpolation=cv2.INTER_AREA)
@@ -168,8 +162,6 @@ def _resize_pixels(pixels, max_edge, scale):
     np.rint(reduced, out=reduced)
     np.clip(reduced, 0, np.iinfo(pixels.dtype).max, out=reduced)
     return reduced.astype(pixels.dtype)
-
-
 
 
 def _iter_tiff_ifds(tif):
@@ -226,8 +218,6 @@ def estimate_job(path, page=0, ext=None):
         if ext == '.dng':
             existing_dng, is_cfa = _probe_raw_dng_header(path)
             if existing_dng:
-                # Original DNGs are copied in 1 MiB chunks. Sensor dimensions
-                # must not reserve demosaic buffers for that validated copy.
                 return 64 * 1024**2, compressed + 1024**2
         with image_loader.rawpy.RawPy() as raw:
             raw.open_file(os.fspath(path))
@@ -244,13 +234,9 @@ def estimate_job(path, page=0, ext=None):
         if ext == '.dng':
             pixels = width * height
             if is_cfa:
-                # Converting header-verified CFA RAWs keeps one uint16 sensor
-                # plane rather than expanding a full RGB demosaic buffer.
                 strip = width * min(height, 128) * 2
                 ram = pixels * 4 + compressed + strip + 96 * 1024**2
                 return ram, pixels * 2 + 4 * 1024**2
-            # Unknown or non-CFA RAW layouts (e.g. sRAW CR2, Foveon, opaque
-            # containers) reserve 3-channel LinearRaw capacity conservatively.
             return pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2
     elif Path(path).suffix.lower() in ('.tif', '.tiff'):
         with tifffile.TiffFile(path) as tif:
@@ -262,9 +248,6 @@ def estimate_job(path, page=0, ext=None):
         width, height = image_loader.source_dimensions(path, page)
         compressed = os.path.getsize(path)
     if image_loader.is_raw_source(path) and ext == '.jpg':
-        # LibRaw unpack/demosaic and the 16-bit RGB/BGR buffers coexist.
-        # Keep substantial headroom over the measured RAW-to-JPEG peak;
-        # other outputs retain the larger generic encoding allowance.
         return width * height * 32 + compressed * 2, width * height * 16 + 64 * 1024 * 1024
     return _image_requirements(width, height, compressed)
 
@@ -418,8 +401,6 @@ def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_setting
             if isinstance(raw_settings, RawDevelopSettings)
             else load_raw_develop_settings()
         )
-        # Admission already opens this native path, including Unicode names.
-        # open_buffer(file) otherwise reads the entire RAW into a Python bytes.
         with open_raw_with_dng_fallback(path, cfg, rawpy_module=image_loader.rawpy) as (raw, _opened):
             sizes = getattr(raw, 'sizes', None)
             width = int(getattr(sizes, 'width', 0) or 0)
@@ -494,7 +475,6 @@ def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_setting
     return image
 
 
-
 def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None, *, raw_settings=None):
     if pixels.dtype == np.uint16 and ext not in ('.jpg', '.png', '.tif'):
         pixels = to_display_uint8(pixels)
@@ -529,7 +509,6 @@ def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None, *, r
             pass
     safe = export_exif(exif) if exif else None
     if safe and is_raw:
-        # LibRaw develops into the selected output color space rather than camera JPEG ColorSpace.
         exif_ifd = safe.get_ifd(0x8769)
         if raw_output_color == 'srgb':
             exif_ifd.pop(40961, None)
@@ -1020,8 +999,6 @@ def _embedded_raw_jpegs(path, should_cancel=None):
     try:
         with tifffile.TiffFile(path) as tif:
             candidates = list(_raw_preview_pages(tif, should_cancel))
-            # Prefer a preview large enough for the workspace, then the largest
-            # smaller thumbnail. Do not select a tiny IFD ahead of a real preview.
             candidates.sort(key=lambda p: (max(p.imagewidth, p.imagelength) < 768,
                                           p.imagewidth * p.imagelength if max(p.imagewidth, p.imagelength) >= 768
                                           else -p.imagewidth * p.imagelength))
@@ -1030,9 +1007,6 @@ def _embedded_raw_jpegs(path, should_cancel=None):
                 ranges = []
                 offsets = _tiff_tag_integers(page.tags.get(513))
                 lengths = _tiff_tag_integers(page.tags.get(514))
-                # Parallel vectors describe one pair per index. A mismatched
-                # count is ambiguous: never truncate to the short vector or
-                # broadcast one value across several ranges.
                 if offsets is not None and lengths is not None and len(offsets) == len(lengths):
                     ranges.extend(zip(offsets, lengths))
                 if (page.photometric.name in ('RGB', 'YCBCR')
@@ -1066,8 +1040,6 @@ def thumbnail_rgb(path, size=(96, 72)):
         if image.format == 'JPEG':
             components = len(image.getbands())
             progressive = bool(image.info.get('progressive') or image.info.get('progression'))
-            # draft scales output pixels, but progressive libjpeg still retains
-            # every original 8x8 block's signed 16-bit DCT coefficients.
             if progressive:
                 blocks = ((original_width + 7) // 8) * ((original_height + 7) // 8)
                 scratch = blocks * 64 * components * 2

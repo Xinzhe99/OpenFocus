@@ -40,10 +40,9 @@ class PlatformFileHandler:
             local = QUrl(path).toLocalFile()
             if local:
                 return local
-            return '/' + unquote(path[7:]).lstrip('/')   # malformed URI fallback
+            return '/' + unquote(path[7:]).lstrip('/')
 
         if path.startswith('///'):
-            # Extra leading slashes in front of an absolute POSIX path
             return '/' + unquote(path).lstrip('/')
 
         return path

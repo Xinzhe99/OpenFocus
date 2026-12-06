@@ -111,8 +111,6 @@ class AlignmentWorker(_CancellableWorker):
                 return
             try:
                 with heavy_job(self._should_cancel), scratch_directory():
-                    # Returned descriptors outlive this QThread's native object.
-                    # cancel() sets the event even before the thread starts.
                     images, self.defect_repair = align_frames(
                         self.images, self.alignment, self.shared, self._cancelled.is_set,
                         reverse_registration=self.reverse_registration, return_report=True)
@@ -270,8 +268,6 @@ class DisplayWorker(_CancellableWorker):
         import cv2
         from core.resource_policy import require_memory
         try:
-            # Already-rendered pixels need only one display working set at a
-            # time. They must stay interactive while fusion owns admission.
             while not self._should_cancel():
                 if _DISPLAY_TURN.acquire(timeout=.05):
                     break
@@ -321,7 +317,6 @@ class DisplayWorker(_CancellableWorker):
         except Exception as exc:
             if not self._should_cancel():
                 self.failed.emit(str(exc) or type(exc).__name__)
-
 
 
 class PreviewWorker(_CancellableWorker):
@@ -396,7 +391,7 @@ class PreviewWorker(_CancellableWorker):
         halo, grid = resolve_runner(spec.roi)(parameters, width, height)
         base_frame = self.shared.get('method_options', {}).get(method, self.shared).get('base_frame', 'none')
         if base_frame in ("first", "last"):
-            halo += 4 * 32  # Low-pass base correction follows fusion.
+            halo += 4 * 32
         if self.shared.get('sharpen_output', False) and self.sharpen_strength:
             halo += 4
 
@@ -447,16 +442,12 @@ class PreviewWorker(_CancellableWorker):
                         and ctx_bytes * len(self.images) <= _ROI_CROP_CACHE_MAX_BYTES
                     )
                     if streaming and not can_cache_ctx:
-                        # Oversized partial ROI for a streaming method: pass lazy crops
-                        # directly instead of materializing the whole ROI stack at once.
                         cropped = [
                             crop_frame(frame, x0, y0, cw, ch, should_cancel=self._should_cancel)
                             for frame in self.images
                         ]
                         inputs = cropped
                     else:
-                        # Extract the union ROI box across all selected ROI methods once so
-                        # switching/running multiple methods never re-demosaics full RAWs.
                         union_box = context
                         if len(self.methods) > 1:
                             boxes = [context]
@@ -513,7 +504,6 @@ class PreviewWorker(_CancellableWorker):
         color = self.shared.get('fusion_color')
         if color is not None:
             inputs = color.apply(inputs)
-        # Fusion owns normalization under its processing lease.
         fusion = MultiFocusFusion(**constructor)
         from core.fusion_diagnostics import log_effective_fusion
         log_effective_fusion(fusion, inputs, origin='comparison',

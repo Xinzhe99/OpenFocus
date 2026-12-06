@@ -95,8 +95,6 @@ class LiveFusionPreview:
         try:
             step = 65535 // (total - 1)
             positions = _sample(depth)
-            # Reveal the fixed depth shade with the same two-layer coverage
-            # used by the merge. Completed pixels retain their focus detail.
             coverage = positions.astype(np.int32)
             np.subtract((index + 1) * step, coverage, out=coverage)
             np.clip(coverage, 0, step, out=coverage)

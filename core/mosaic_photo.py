@@ -148,7 +148,6 @@ def _transfer(values, inverse: bool, preserve_alpha: bool) -> np.ndarray:
     color = result[..., :3] if preserve_alpha and result.ndim and result.shape[-1] == 4 else result
     if not np.all(np.isfinite(color)):
         raise ValueError("Transfer colors must be finite")
-    # Extend the linear branch below zero; do not clip HDR blend results.
     if inverse:
         mask = color <= 0.0031308
         color[mask] *= 12.92
@@ -297,7 +296,6 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
         ca = ca * np.asarray(ga)[..., None]
         cb = cb * np.asarray(gb)[..., None]
         if spec.mode == "exposure":
-            # Rec.709 luminance, with the project BGR channel order.
             luminance = np.array([0.0722, 0.7152, 0.2126])
             target = (np.log(cb @ luminance) - np.log(ca @ luminance))[:, None]
         else:
@@ -348,8 +346,6 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
             if regularizer is not None:
                 system = sparse.vstack((system, regularizer), format="csr")
                 rhs = np.concatenate((rhs, np.zeros(matrix.shape[1])))
-            # Chunked residual correction bounds cancellation latency without
-            # using SciPy private APIs. Each step solves the same weighted system.
             solution = np.zeros(matrix.shape[1])
             remaining_iterations = spec.solver_iterations
             while remaining_iterations:
@@ -404,7 +400,6 @@ def apply_photometric_tile(colors, index: int, uv_x, uv_y, model: PhotometricMod
     for k, basis in enumerate((1.0, x, y, x * x, x * y, y * y)):
         log_gain += np.asarray(basis)[..., None] * c[:, k]
     manual = _manual_gain(model.spec, index, x, y)
-    # Clip before exp to avoid overflow for underconstrained field extrapolation.
     log_gain += np.log(np.asarray(manual))[..., None]
     gain = np.exp(np.clip(log_gain, math.log(0.5), math.log(2.0)))
     result[..., :3] *= gain
@@ -413,8 +408,6 @@ def apply_photometric_tile(colors, index: int, uv_x, uv_y, model: PhotometricMod
 
 class UnsupportedICCConversionError(ValueError):
     """Requested profile conversion cannot preserve the supplied tile layout."""
-
-
 
 
 @dataclass(frozen=True)

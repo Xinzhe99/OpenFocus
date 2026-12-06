@@ -460,7 +460,6 @@ class StreamFocusNet(nn.Module):
         self.pre_multiscale = pre_multiscale
         self.use_std = use_std
 
-        # Encoder: 1x -> 1/2 -> 1/4
         self.enc1 = nn.Sequential(
             nn.Conv2d(2, c0, 3, padding=1),
             nn.GELU(),
@@ -498,7 +497,6 @@ class StreamFocusNet(nn.Module):
             ]
         )
 
-        # Decoder: 1/4 -> 1/2 -> 1x (smooth bilinear + skip, zero grid artifacts)
         self.up2_proj = nn.Conv2d(c2, c1, 1)
         self.dec2 = nn.Sequential(
             nn.Conv2d(c1, c1, 3, padding=1, groups=c1),
@@ -769,7 +767,6 @@ class StreamFocusNet(nn.Module):
         if device.type == 'cuda':
             try:
                 free_b, total_bytes = torch.cuda.mem_get_info(device)
-                # Count cached-but-unused blocks inside PyTorch's allocator across tiles.
                 reclaimable = max(0, torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device))
                 free_bytes = free_b + reclaimable
             except Exception:
@@ -806,7 +803,6 @@ class StreamFocusNet(nn.Module):
 
         idx_values = torch.arange(N, device=device, dtype=torch.float32) if want_focus else None
 
-        # Path 1: hard mode -> strictly O(1)-VRAM winner selection.
         if mode == 'hard':
             best = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
             winner = torch.zeros((H, W), device=device, dtype=torch.int64)
@@ -837,7 +833,6 @@ class StreamFocusNet(nn.Module):
             focus_out = winner.float().cpu() if want_focus else None
             return fused.cpu(), focus_out
 
-        # Path 2: soft mode without smoothing (sigma == 0) -> strictly O(1)-VRAM online softmax.
         if not use_soft_sigma:
             peak = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
             mass = torch.zeros((H, W), device=device, dtype=torch.float32)
@@ -868,7 +863,6 @@ class StreamFocusNet(nn.Module):
             focus_out = (focus_acc / mass).cpu() if focus_acc is not None else None
             return fused, focus_out
 
-        # Path 3a: soft mode with sigma > 0 and GPU logits fit -> 2-pass decode + in-place softmax/blur/blend.
         if keep_logits_gpu:
             logits_gpu = torch.empty((1, N, H, W), device=device, dtype=torch.float32)
             for idx, s in enumerate(range(0, N, chunk_size)):
@@ -904,7 +898,6 @@ class StreamFocusNet(nn.Module):
                 del pix
             return fused.cpu(), (focus_acc.cpu() if focus_acc is not None else None)
 
-        # Path 3b: strict O(1)-VRAM soft mode with Gaussian smoothing for arbitrary N.
         peak = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
         mass = torch.zeros((H, W), device=device, dtype=torch.float32)
         lo_gpu = hi_gpu = None

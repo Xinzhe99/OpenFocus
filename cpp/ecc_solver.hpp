@@ -46,4 +46,4 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
     int num_threads
 );
 
-}  // namespace openfocus
+}

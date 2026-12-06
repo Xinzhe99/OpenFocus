@@ -83,7 +83,6 @@ def composite_transparent_for_display(image: np.ndarray, *, origin=(0, 0), scale
         background = rows[band, None] ^ cols
         background *= 48
         background += 160
-        # Every color channel shares the same weighted checker and bias.
         background *= 255 - coverage
         background += 127
         values = np.empty_like(background)
@@ -113,8 +112,6 @@ def cv2_to_pixmap(
             qimage = _qimage_for_display_pixels(converted) if converted is not cv2_img else None
             cv2_img = converted
             if qimage is not None:
-                # Checkerboard the converted alpha in bounded bands and keep
-                # the Qt-owned RGB32 allocation for the final pixmap.
                 if cv2_img.shape[2] == 4:
                     for top in range(0, len(cv2_img), 128):
                         band = cv2_img[top:top + 128]
@@ -156,23 +153,17 @@ def get_imwrite_params(extension: str) -> list:
     """
     ext = extension.lower()
     if ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
-        # JPG: 100 quality (highest, default is ~95)
         return [cv2.IMWRITE_JPEG_QUALITY, 100]
     if ext in (".webp",):
-        # WebP: quality > 100 means lossless
         return [cv2.IMWRITE_WEBP_QUALITY, 101]
     elif ext in (".png",):
-        # PNG: 0 compression (no compression, default is 3)
         return [cv2.IMWRITE_PNG_COMPRESSION, 0]
     elif ext in (".tif", ".tiff"):
-        # TIFF: compression flag 1 = no compression
         return [cv2.IMWRITE_TIFF_COMPRESSION, 1]
     elif ext in (".jp2",):
-        # JPEG 2000: 1000 = lossless compression ratio in OpenCV (Pillow uses irreversible=False)
         flag = getattr(cv2, "IMWRITE_JPEG2000_COMPRESSION_X1000", None)
         return [flag, 1000] if flag is not None else []
     elif ext in (".bmp",):
-        # BMP: always lossless, no quality parameters
         return []
     return []
 
@@ -246,7 +237,6 @@ def to_display_uint8(img: np.ndarray) -> np.ndarray:
     """
     if img.dtype == np.uint16:
         if img.ndim in (2, 3) and img.size >= 262144 and img.flags.aligned:
-            # Prefer native C++ SSE2/multi-threaded conversion to avoid Numba JIT stall.
             from core._native import load_native as _get_native
             native_mod = _get_native()
             if native_mod is not None and hasattr(native_mod, "of_u16_to_display_u8"):
@@ -287,8 +277,6 @@ def to_display_uint8(img: np.ndarray) -> np.ndarray:
                 if kernels.run_image_bands(height, 128, fn, src, dst, workers=workers) is not None:
                     return out
                 del dst, out
-        # convertScaleAbs turns a 1-D array into a column (N,1); reshape keeps
-        # the caller's shape for every rank.
         return cv2.convertScaleAbs(img, alpha=1.0 / 257.0).reshape(img.shape)
     if img.dtype.kind == "f":
         if not img.ndim:
@@ -398,8 +386,6 @@ def _write_jp2(
 
         work = image
         if work.dtype == np.uint16 and work.ndim == 3:
-            # OpenCV handles 16-bit 3-channel JP2 for >=32px images when available;
-            # Pillow handles 8-bit RGB/RGBA/L and 16-bit L for all dimensions.
             if min(work.shape[:2]) >= 32:
                 try:
                     ok, encoded = cv2.imencode(".jp2", work, params or [])
@@ -437,7 +423,6 @@ def _write_jp2(
             pil_img.close()
         return
 
-    # OpenCV OpenJPEG fallback when Pillow was built without OpenJPEG
     try:
         work = image
         if work.dtype not in (np.uint8, np.uint16):
@@ -473,8 +458,6 @@ def imwrite_float_tiff(path: str, image: np.ndarray, metadata: dict, *, should_c
         return False
 
 
-# Raw EXIF of the loaded source stack; set by the loaders, embedded into
-# lossless exports automatically. Empty bytes = no metadata to embed.
 SOURCE_EXIF = b""
 _PNG_EXIF_LIMIT = 16 * 1024 * 1024
 
@@ -498,8 +481,6 @@ class SourceExifTooLarge(OSError):
         super().__init__(self.message)
 
     def __str__(self):
-        # OSError's default __str__ treats ``filename`` as a system-error
-        # attribute and would print "[Errno None] None: ...".
         return self.message
 
 
@@ -634,18 +615,15 @@ def read_image_exif(image):
     return exif
 
 
-# IFD0 tags worth carrying into an export. Everything else in a source IFD0
-# describes the *source* pixels (size, strips, compression, RAW sub-IFDs)
-# and would corrupt or misdescribe the fused image.
 _EXPORT_IFD0_TAGS = {
-    270,    # ImageDescription
-    271,    # Make
-    272,    # Model
-    282, 283, 296,  # X/YResolution, ResolutionUnit
-    305,    # Software
-    306,    # DateTime
-    315,    # Artist
-    33432,  # Copyright
+    270,
+    271,
+    272,
+    282, 283, 296,
+    305,
+    306,
+    315,
+    33432,
 }
 _EXIF_IFD = 0x8769
 _GPS_IFD = 0x8825
@@ -677,7 +655,7 @@ def _register_exif_tag_types() -> None:
     from PIL import TiffTags
     group = TiffTags.TAGS_V2_GROUPS[_EXIF_IFD]
     for tag, (name, typ) in _EXIF_TAG_TYPES.items():
-        if tag not in group:  # never override Pillow's own definitions
+        if tag not in group:
             group[tag] = TiffTags.TagInfo(tag, name, typ, 1 if typ != 7 else 0)
 
 
@@ -686,7 +664,7 @@ def _blank(value) -> bool:
     if isinstance(value, str):
         return not value.strip("\x00 ")
     if isinstance(value, numbers.Real):
-        return value != value  # 0/0 rationals load as NaN
+        return value != value
     return False
 
 
@@ -699,7 +677,7 @@ def _sanitize_exif(src):
     for tag in _EXPORT_IFD0_TAGS:
         if tag in src and not _blank(src[tag]):
             out[tag] = src[tag]
-    out[274] = 1  # Orientation
+    out[274] = 1
     exif_ifd = {k: v for k, v in src.get_ifd(_EXIF_IFD).items()
                 if k not in _EXPORT_EXIF_DROP and k != 0xA005
                 and not _blank(v)}
@@ -707,9 +685,9 @@ def _sanitize_exif(src):
         out[_EXIF_IFD] = exif_ifd
     gps_ifd = {k: v for k, v in src.get_ifd(_GPS_IFD).items()
                if not _blank(v)}
-    if 2 in gps_ifd and 4 in gps_ifd:  # cameras without a fix write stubs
+    if 2 in gps_ifd and 4 in gps_ifd:
         out[_GPS_IFD] = gps_ifd
-    return out if len(out) > 1 else None  # nothing beyond Orientation
+    return out if len(out) > 1 else None
 
 
 def export_exif(exif_bytes: bytes):
@@ -734,7 +712,7 @@ def _png_insert_exif(png: bytes, tiff_exif: bytes) -> bytes:
     """Insert an eXIf chunk right after IHDR; the pixel data is untouched."""
     import struct
     import zlib
-    ihdr_end = 8 + 8 + 13 + 4  # signature + IHDR length/type + data + CRC
+    ihdr_end = 8 + 8 + 13 + 4
     if png[12:16] != b"IHDR":
         raise ValueError("not a PNG produced by cv2")
     chunk = (struct.pack(">I", len(tiff_exif)) + b"eXIf" + tiff_exif
@@ -797,10 +775,6 @@ def _write_opencv_jpeg(handle, image, params, exif, profile, should_cancel):
     pixels = image.shape[0] * image.shape[1]
     samples = image.shape[2] if image.ndim == 3 else 1
     exif_bytes = len(exif.tobytes()) if exif is not None else 0
-    # Eight-bit JPEG has at most 64 coefficients/block, bounded Huffman/amplitude
-    # codes, and byte stuffing. 32 bytes/pixel plus 1 MiB covers the coded stream.
-    # Reserve three such buffers for vector capacity growth / the NumPy return,
-    # alongside input conversion/contiguity, coefficients and codec bookkeeping.
     encoded_bound = pixels * 32 + 1024 ** 2
     scratch = encoded_bound * 3 + pixels * (samples * 2 + 8) + 256 * 1024
     scratch += image.nbytes + exif_bytes * 3 + len(profile) * 3
@@ -947,7 +921,7 @@ def _tiff_header(shape, dtype, exif, icc_profile, rows_per_strip, *, bigtiff=Fal
     integers(257, (height,), 4)
     integers(258, (dtype.itemsize * 8,) * samples)
     if dtype == np.float32:
-        integers(339, (3,) * samples)  # SampleFormat: IEEE floating point, including NaN
+        integers(339, (3,) * samples)
     integers(259, (compression,))
     integers(262, (2 if samples > 1 else 1,))
     integers(277, (samples,))
@@ -1074,7 +1048,6 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
                         if not window[0].done():
                             wait((window[0],), timeout=0.05)
                             continue
-                        # Release the encoded bytes before admitting the next strip.
                         write_strip(window.popleft().result())
                         if (start := next(starts, None)) is not None:
                             window.append(pool.submit(encode_strip, start))
@@ -1094,8 +1067,6 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
                         code = cv2.COLOR_BGRA2RGBA if samples == 4 else cv2.COLOR_BGR2RGB
                         strip = cv2.cvtColor(strip, code)
                 strip = np.ascontiguousarray(strip, dtype=strip.dtype.newbyteorder('<'))
-                # A contiguous grayscale or reversed RGB strip can still borrow
-                # the mmap owned by frame_region. Write and release it in the lease.
                 with memoryview(strip).cast('B') as pixels:
                     write_strip(pixels)
     _check_write_cancelled(should_cancel)
@@ -1144,8 +1115,6 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_me
         header, _ = _tiff_header(shape, eff_dtype, exif, profile if len(shape) == 3 else b'', rows,
                                  compression=compression,
                                  predictor=2 if compression != 1 else 1, options=options)
-        # Subsequent IFDs omit the file header. Four extra bytes bound the
-        # difference in auxiliary alignment at their eventual absolute offsets.
         position = (position + 1) // 2 * 2
         position += len(header) if index == 0 else len(header) - 8 + 4
         raw_bytes = prod(shape) * eff_dtype.itemsize
@@ -1185,8 +1154,6 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
             previous = None
             iterator, page_index = iter(pages), 0
             while True:
-                # Source/decode errors must remain visible to the controller;
-                # they are distinct from a failed codec or destination write.
                 reading_page = True
                 try:
                     pixels = next(iterator)
@@ -1290,7 +1257,7 @@ def _write_streamed_png(handle, image, params, exif, profile, should_cancel):
                 if samples > 1:
                     strip = cv2.cvtColor(strip, cv2.COLOR_BGRA2RGBA if samples == 4 else cv2.COLOR_BGR2RGB)
                 strip = np.ascontiguousarray(strip, dtype=strip.dtype.newbyteorder('>'))
-                target[:, 0] = 0  # PNG's standard None filter
+                target[:, 0] = 0
                 target[:, 1:] = strip.view(np.uint8).reshape(len(strip), row_bytes)
             encoded = compressor.compress(memoryview(target).cast('B'))
             if encoded:
@@ -1309,7 +1276,7 @@ def _encode_mapped_jpeg(image, handle, settings):
     makes readonly frombuffer images mutable by copying their complete core.
     The JPEG handler only reads the mapped L/RGBX core through ImageFile._save.
     """
-    from PIL import Image, JpegImagePlugin  # registers the standard JPEG handler
+    from PIL import Image, JpegImagePlugin
     writer = Image.SAVE.get(JpegImagePlugin.JpegImageFile.format)
     if writer is None:
         raise RuntimeError('Pillow does not provide a registered JPEG encoder')
@@ -1331,8 +1298,6 @@ def _write_streamed_jpeg(handle, image, params, exif, profile, should_cancel):
     subsampling = 2
     sampling_flag = getattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR', None)
     if sampling_flag in options and not (progressive or optimize):
-        # Baseline libjpeg can encode these sampling factors scanline by
-        # scanline. All other OpenCV options still take their admitted path.
         sampling = options.pop(sampling_flag)
         subsampling = {cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444: 0,
                        cv2.IMWRITE_JPEG_SAMPLING_FACTOR_422: 1,
@@ -1348,14 +1313,11 @@ def _write_streamed_jpeg(handle, image, params, exif, profile, should_cancel):
     scratch = max(128 * 1024, image.shape[1] * 256) + rows * image.shape[1] * 12
     scratch += len(exif_bytes) * 2 + len(profile) * 4
     if progressive or optimize:
-        # libjpeg retains DCT coefficients and Pillow requests a whole-image
-        # compressed-output buffer for these modes. Admit both before staging.
         scratch += image.shape[0] * image.shape[1] * 8
     require_memory(scratch)
     with scratch_directory():
         directory = select_scratch(size)
         require_disk_space(size, directory)
-        # RGB frombuffer copies the full image. L and RGBX map the file instead.
         with tempfile.TemporaryFile(dir=directory) as raw:
             for start in range(0, image.shape[0], rows):
                 _check_write_cancelled(should_cancel)
@@ -1428,8 +1390,6 @@ def _try_fast_png_encode(handle, image, params, meta, profile, should_cancel) ->
         return False
     from core.frame_storage import frame_region, is_mapped_frame
     from core.resource_policy import probe_memory, ram_budget
-    # libspng grows its output buffer geometrically. Its capacity and the
-    # imagecodecs bytes result can coexist, along with the codec's filter rows.
     height, width = image.shape[:2]
     samples = image.shape[2] if image.ndim == 3 else 1
     row_bytes = width * samples
@@ -1437,9 +1397,9 @@ def _try_fast_png_encode(handle, image, params, meta, profile, should_cancel) ->
     encoded_bound = scanline_bytes + scanline_bytes // 64 + 64 * 1024
     scratch = 3 * encoded_bound + 3 * row_bytes + 16 * 1024 ** 2
     if samples > 1:
-        scratch += image.nbytes  # BGR(A) to RGB(A) conversion
+        scratch += image.nbytes
     if is_mapped_frame(image):
-        scratch += image.nbytes  # Pages faulted in by the full-frame lease
+        scratch += image.nbytes
     if ram_budget(probe_memory()) < scratch:
         return False
     _check_write_cancelled(should_cancel)
@@ -1601,8 +1561,6 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
     if ext in ('.tif', '.tiff') and (bounded or stream_tiff or meta is not None or profile or image.dtype == np.float32 or float32_output):
         options = params
         if not options:
-            # Retain OpenCV's ordinary LZW default and the existing uncompressed
-            # metadata/explicit-stream default. Explicit parameters always win.
             uncompressed = meta is not None or profile or stream_tiff or image.dtype == np.float32 or float32_output
             options = get_imwrite_params('.tif') if uncompressed else [cv2.IMWRITE_TIFF_COMPRESSION, 5]
         return _write_streamed_tiff(path, image, should_cancel, meta, profile, options,
@@ -1629,8 +1587,6 @@ def imwrite_auto(path: str, image: Optional[np.ndarray] = None, params: Optional
                 webp_written = True
             else:
                 if bounded:
-                    # BMP/WebP and other legacy codecs still use whole-image
-                    # buffers. Admit that path explicitly rather than calling it bounded.
                     from core.resource_policy import require_memory
                     require_memory(image.nbytes * 4)
                 if image.dtype == np.uint16 and ext not in ('.png', '.tif', '.tiff'):
@@ -1700,10 +1656,6 @@ def normalize_fuse_input(images):
     assumes, so their own `/ 255.0` preprocessing stays correct; keeping the
     values float rather than rounding to uint8 is what preserves the depth.
     """
-    # Per-frame, not frame-0-only: one 16-bit TIFF dropped into a folder of
-    # 8-bit JPEGs used to stay in the 0-65535 domain while every back-end
-    # assumed 0-255, saturating the whole result to white (and the reverse
-    # order crushed the 8-bit frame to black).
     is_16 = any(f.dtype == np.uint16 for f in images)
     if not is_16:
         return images, False
@@ -1785,8 +1737,6 @@ def quantize_fuse_output(result, is_16bit: bool):
                     fn = kernels.quantize_f64_to_u16_3d if is_16bit else kernels.quantize_f64_to_u8_3d
             if kernels.run_image_bands(height, 128, fn, src, dst, workers=workers) is not None:
                 return output
-    # Buffered external loops cap every arithmetic temporary independently of
-    # image dimensions while retaining source/output coordinates for any stride.
     with np.nditer([pixels, output], flags=['external_loop', 'buffered', 'zerosize_ok'],
                    op_flags=[['readonly'], ['writeonly']], buffersize=128 * 1024) as chunks:
         for source, destination in chunks:
@@ -1799,9 +1749,6 @@ def quantize_fuse_output(result, is_16bit: bool):
     return output[()] if pixels.ndim == 0 else output
 
 
-# ---------------------------------------------------------------------------
-# Exposure matching (pipeline-level, before fusion)
-# ---------------------------------------------------------------------------
 def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False, match_rgb=False):
     """Mean of the color samples or B/G/R means, with bounded strip scratch.
 
@@ -1819,8 +1766,6 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False, match_r
         return float('nan')
     channels = frame.shape[2] if frame.ndim == 3 else 1
     normalized = frame.dtype == np.uint16 and normalize_uint16
-    # Keep OpenCV's reduction order for float inputs and normalized grayscale.
-    # OpenCV builds can reduce single-channel float32 stripes differently.
     per_channel = match_rgb and channels >= 3
     if (not per_channel and frame.ndim in (2, 3) and frame.dtype in (np.uint8, np.uint16)
             and (not normalized or channels >= 3)):
@@ -1850,7 +1795,6 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False, match_r
             elif channels == 3 and frame.flags.c_contiguous:
                 flat = frame.reshape(height, frame.shape[1] * 3)
             elif channels == 3 and frame[..., ::-1].flags.c_contiguous:
-                # Sum across BGR and RGB channels is invariant under reversal.
                 flat = frame[..., ::-1].reshape(height, frame.shape[1] * 3)
             else:
                 flat = None
@@ -1892,7 +1836,6 @@ def _exposure_mean(frame, should_cancel=None, *, normalize_uint16=False, match_r
         if native_rgb_sums is not None:
             sums = native_rgb_sums(strip)
         elif integer_rgb:
-            # OpenCV sums packed integer channels directly. Ignore alpha.
             sums = cv2.sumElems(strip if channels <= 4 else strip[..., :3])
         else:
             if strip.ndim == 3 and channels > 3:
@@ -1921,7 +1864,6 @@ def _exposure_gain_for_means(mean, target):
     if isinstance(mean, tuple) and isinstance(target, tuple):
         gains = tuple(ratio(value, goal) for value, goal in zip(mean, target))
         return gains[0] if gains[0] == gains[1] == gains[2] else gains
-    # Grayscale has a single mean, including in a mixed color stack.
     if isinstance(mean, tuple):
         mean = sum(mean) / 3
     if isinstance(target, tuple):
@@ -1954,15 +1896,11 @@ def apply_exposure_gain(frame, gain, *, copy=True):
         return frame
     dtype = frame.dtype
     if isinstance(gain, tuple):
-        # Tuple gains are only produced for color frames. Operate in the same
-        # float32 domain and with the same clipping as the scalar path.
         out = frame.astype(np.float32, copy=copy)
         color = out[:, :, :3]
         gains = np.asarray(gain, dtype=np.float32)
         if (color.size >= 4096 and color.flags.c_contiguous and color.flags.writeable
                 and gains.shape == (3,) and np.isfinite(gains).all()):
-            # A packed BGR strip can use OpenCV's vectorized scalar multiply.
-            # Round the gains to float32 first, as in the broadcast path.
             cv2.multiply(color, (*map(float, gains), 0.0), dst=color)
         else:
             color *= gains

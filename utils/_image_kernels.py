@@ -64,9 +64,6 @@ def _rint_f64(typing_context, value):
     return signature, codegen
 
 
-# ---------------------------------------------------------------------------
-# Exposure mean reductions
-# ---------------------------------------------------------------------------
 @_njit(nogil=True, fastmath=False)
 def sum_u16_2d_u64(arr, start, stop):
     total = np.uint64(0)
@@ -225,9 +222,6 @@ def sum_u16_3ch_norm_f64(arr, start, stop):
     return total
 
 
-# ---------------------------------------------------------------------------
-# Exposure gain kernels
-# ---------------------------------------------------------------------------
 @_njit(nogil=True, fastmath=False)
 def apply_lut_2d_rows(src, lut, dst, start, stop):
     width = src.shape[1]
@@ -327,9 +321,6 @@ def scale_clip_f32_bgra_rows(src, gain, limit, dst, start, stop):
             drow[x, 3] = srow[x, 3]
 
 
-# ---------------------------------------------------------------------------
-# Output quantization kernels (cache=False because of @intrinsic _rint_*)
-# ---------------------------------------------------------------------------
 @_njit(nogil=True, fastmath=False, cache=False)
 def quantize_f32_to_u16_2d(src, dst, start, stop):
     zero = np.float32(0.0)
@@ -478,9 +469,6 @@ def quantize_f64_to_u8_3d(src, dst, start, stop):
                     drow[x, c] = np.uint8(_rint_f64(v))
 
 
-# ---------------------------------------------------------------------------
-# Display conversion kernels (exact match for cv2.convertScaleAbs(1/257))
-# ---------------------------------------------------------------------------
 @_njit(nogil=True, fastmath=False)
 def u16_to_display_u8_2d(src, dst, start, stop):
     width = src.shape[1]
@@ -515,9 +503,6 @@ def u16_to_display_u8_3d(src, dst, start, stop):
                 drow[x, c] = np.uint8((np.uint32(srow[x, c]) + np.uint32(128)) // np.uint32(257))
 
 
-# ---------------------------------------------------------------------------
-# Worker sizing & cancellable band runner
-# ---------------------------------------------------------------------------
 def worker_count(elements: int, height: int, band: int = _BAND_ROWS,
                  max_workers: int = 4, min_elements: int = _MIN_PARALLEL_ELEMENTS) -> int:
     """Choose worker count while respecting active serial/row execution scopes."""
@@ -525,8 +510,6 @@ def worker_count(elements: int, height: int, band: int = _BAND_ROWS,
     if bands <= 1 or elements < min_elements:
         return 1
     exec_mod = sys.modules.get('fusion_methods._openfocus_execution')
-    # Another thread may still be importing the module on first use. Its
-    # context variable then does not exist yet, and no job can be active.
     current = getattr(exec_mod, '_current', None)
     if current is not None:
         job = current.get()

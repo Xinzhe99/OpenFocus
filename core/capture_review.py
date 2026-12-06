@@ -26,7 +26,6 @@ _MAX_FINDINGS = 24
 _DECODE_BATCH = 6
 _REVIEW_EDGE = 256
 
-# File name, absolute path, byte size and modification time in nanoseconds.
 CaptureFile = tuple[str, str, int, int]
 
 
@@ -76,8 +75,6 @@ class CaptureReport:
 class _GroupRequest:
     key: str
     name: str
-    # Keep placeholders for newer files still being written, so pair checks do
-    # not compare across an unstable intermediate frame.
     files: tuple[CaptureFile | None, ...]
 
 
@@ -107,15 +104,11 @@ def _read_sample(file: CaptureFile, cancelled) -> _Sample | None:
         before = os.stat(path)
         if (before.st_size, before.st_mtime_ns) != (size, mtime):
             return None
-        # Review one file as one capture. The source preview decoder also
-        # handles EXIF orientation, reduced JPEG decoding, and embedded RAW.
         frames = scan_source(path, page_index=-1, should_cancel=cancelled)
         if not frames or not frames[0].preview_is_available:
             return None
         frame = frames[0]
         preview = frame.preview
-        # Load this short-lived preview without inserting it into the shared
-        # display cache used by the rest of the desktop.
         pixels = np.fromfile(preview.path, dtype=preview.dtype).reshape(preview.shape)
         pixels = to_display_uint8(_small(pixels, _REVIEW_EDGE))
         after = os.stat(path)
@@ -124,7 +117,6 @@ def _read_sample(file: CaptureFile, cancelled) -> _Sample | None:
     except InterruptedError:
         raise
     except Exception:
-        # Preview errors are advisory. The normal renderer owns decode errors.
         logger.debug('Could not review captured frame %s', path, exc_info=True)
     return None
 
@@ -218,8 +210,6 @@ class _FrameChecks:
         return sample.features
 
     def _similarity_motion(self, previous: _Sample, current: _Sample) -> bool | None:
-        # Require geometrically consistent, spatially spread matches. A focus
-        # change, a blank image or an unrelated scene may yield no estimate.
         h, w = previous.pixels.shape[:2]
         src_points, src_vectors = self._features(previous)
         dst_points, dst_vectors = self._features(current)
@@ -248,8 +238,6 @@ class _FrameChecks:
                 or abs(math.hypot(a, b) - 1) >= 0.1)
 
     def _large_translation(self, previous: _Sample, current: _Sample) -> bool:
-        # Sparse specimens may lack enough ORB features for a transform. Confirm
-        # a strong phase peak against the overlapping images before flagging it.
         first = _gray(previous.pixels)
         second = _gray(current.pixels)
         h, w = first.shape
@@ -351,8 +339,6 @@ class CaptureMonitor(QObject):
             self._worker.wait(timeout_ms)
 
     def update(self, groups: list[CaptureGroup], now: float, settle: float):
-        # Active stacks take precedence over previously submitted stacks. Within
-        # either category, show the most recently modified groups first.
         selected = nlargest(_MAX_GROUPS, groups, key=lambda group: (
             not group.submitted, max(file[3] for file in group.files)))
         observations = {}
@@ -363,7 +349,6 @@ class CaptureMonitor(QObject):
             prior = self._observed.get(group.key, {})
             first_seen = observations[group.key] = {file: prior.get(file, now) for file in group.files}
             if len(group.files) > _MAX_FRAMES:
-                # Prefer new arrivals even when a copy preserves old file dates.
                 latest = set(nlargest(_MAX_FRAMES, group.files, key=lambda file: (first_seen[file], file[3])))
                 files = [file for file in group.files if file in latest]
             else:

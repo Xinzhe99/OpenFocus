@@ -148,7 +148,6 @@ class BoundedPreviewWorker(QThread):
                     self._render(*available)
                     return
             except ResourceLimitError:
-                # Try again after the current heavy job frees its memory.
                 available = None
             finally:
                 _release_preview_turn()
@@ -295,7 +294,6 @@ class _PixelProgress(QProgressDialog):
         self.hide()
 
     def reject(self):
-        # The caller owns its transaction until the worker completes.
         if self._cancellable and not self._cancelling and not self._finished:
             self.canceled.emit()
 

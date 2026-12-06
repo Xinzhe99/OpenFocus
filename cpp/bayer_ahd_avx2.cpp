@@ -20,13 +20,13 @@ inline __m256i load8_i16(const int16_t* p) {
 }
 
 inline void store8_u16(uint16_t* p, __m256i v) {
-    const __m256i packed = _mm256_packus_epi32(v, v);  // values are already 0..65535
+    const __m256i packed = _mm256_packus_epi32(v, v);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(p),
                      _mm256_castsi256_si128(_mm256_permute4x64_epi64(packed, 0x08)));
 }
 
 inline void store8_i16(int16_t* p, __m256i v) {
-    const __m256i packed = _mm256_packs_epi32(v, v);  // values already fit int16
+    const __m256i packed = _mm256_packs_epi32(v, v);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(p),
                      _mm256_castsi256_si128(_mm256_permute4x64_epi64(packed, 0x08)));
 }
@@ -35,16 +35,14 @@ inline __m256i clip16(__m256i v) {
     return _mm256_min_epi32(_mm256_max_epi32(v, _mm256_setzero_si256()), _mm256_set1_epi32(65535));
 }
 
-// a <= b as unsigned 32-bit lanes.
 inline __m256i less_equal_u32(__m256i a, __m256i b) {
     return _mm256_cmpeq_epi32(_mm256_max_epu32(a, b), b);
 }
 
-}  // namespace
+}
 
 int color_row_avx2(const ColorRow& row, int x, int x_end) {
     const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-    // Lanes at green sites; the pattern repeats every two columns, so it is fixed per row.
     const __m256i green = _mm256_cmpeq_epi32(
         _mm256_and_si256(_mm256_add_epi32(lane, _mm256_set1_epi32(x)), _mm256_set1_epi32(1)),
         _mm256_set1_epi32(row.green_parity & 1));
@@ -64,7 +62,6 @@ int color_row_avx2(const ColorRow& row, int x, int x_end) {
     for (; x + 8 <= x_end; x += 8) {
         const __m256i c1 = load8_u16(row.centre + x);
         const __m256i g1 = load8_u16(row.green_centre + x);
-        // Green sites: the row colour from left/right, the other from above/below.
         const __m256i along = clip16(_mm256_add_epi32(c1, _mm256_srai_epi32(
             _mm256_sub_epi32(_mm256_add_epi32(load8_u16(row.centre + x - 1), load8_u16(row.centre + x + 1)),
                              _mm256_add_epi32(load8_u16(row.green_centre + x - 1),
@@ -73,7 +70,6 @@ int color_row_avx2(const ColorRow& row, int x, int x_end) {
             _mm256_sub_epi32(_mm256_add_epi32(load8_u16(row.above + x), load8_u16(row.below + x)),
                              _mm256_add_epi32(load8_u16(row.green_above + x),
                                               load8_u16(row.green_below + x))), 1)));
-        // Other sites: the missing colour from the four diagonals.
         const __m256i diag_sum = _mm256_add_epi32(
             _mm256_add_epi32(load8_u16(row.above + x - 1), load8_u16(row.above + x + 1)),
             _mm256_add_epi32(load8_u16(row.below + x - 1), load8_u16(row.below + x + 1)));
@@ -82,8 +78,8 @@ int color_row_avx2(const ColorRow& row, int x, int x_end) {
             _mm256_add_epi32(load8_u16(row.green_below + x - 1), load8_u16(row.green_below + x + 1)));
         const __m256i diagonal = clip16(_mm256_add_epi32(g1, _mm256_srai_epi32(
             _mm256_add_epi32(_mm256_sub_epi32(diag_sum, diag_green), one), 2)));
-        const __m256i own = _mm256_blendv_epi8(c1, along, green);         // the row colour
-        const __m256i other = _mm256_blendv_epi8(diagonal, across, green);  // the other one
+        const __m256i own = _mm256_blendv_epi8(c1, along, green);
+        const __m256i other = _mm256_blendv_epi8(diagonal, across, green);
         const __m256i r = row.row_color == 0 ? own : other;
         const __m256i b = row.row_color == 0 ? other : own;
         store8_u16(row.red + x, r);
@@ -126,7 +122,6 @@ int homogeneity_row_avx2(const HomogeneityRow& row, int x, int x_end) {
                 ldiff[d][i] = _mm256_abs_epi32(_mm256_sub_epi32(lc, load8_i16(nl[i])));
                 const __m256i da = _mm256_sub_epi32(ac, load8_i16(na[i]));
                 const __m256i db = _mm256_sub_epi32(bc, load8_i16(nb[i]));
-                // Low 32 bits of each square, summed modulo 2^32.
                 abdiff[d][i] = _mm256_add_epi32(_mm256_mullo_epi32(da, da), _mm256_mullo_epi32(db, db));
             }
         }
@@ -166,7 +161,7 @@ int combine_row_avx2(const CombineRow& row, int x, int x_end) {
                 s = _mm_add_epi8(s, _mm_loadu_si128(reinterpret_cast<const __m128i*>(h)));
                 s = _mm_add_epi8(s, _mm_loadu_si128(reinterpret_cast<const __m128i*>(h + 1)));
             }
-            score[d] = s;  // at most 36, so signed byte compares are exact
+            score[d] = s;
         }
         const __m256i vertical = _mm256_cvtepi8_epi16(_mm_cmpgt_epi8(score[1], score[0]));
         const __m256i tie = _mm256_cvtepi8_epi16(_mm_cmpeq_epi8(score[1], score[0]));
@@ -189,8 +184,8 @@ int combine_row_avx2(const CombineRow& row, int x, int x_end) {
     return x;
 }
 
-}  // namespace bayer_ahd_rows
-}  // namespace openfocus
+}
+}
 
 #else
 
@@ -201,7 +196,7 @@ int color_row_avx2(const ColorRow&, int x, int) { return x; }
 int homogeneity_row_avx2(const HomogeneityRow&, int x, int) { return x; }
 int combine_row_avx2(const CombineRow&, int x, int) { return x; }
 
-}  // namespace bayer_ahd_rows
-}  // namespace openfocus
+}
+}
 
 #endif

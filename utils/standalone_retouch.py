@@ -49,7 +49,6 @@ def _neutralize_tiff_orientation(data):
 def _read_single_image(path, expected_size=None, *, cancelled=None):
     if cancelled is not None and cancelled():
         return None
-    # Reject multi-page inputs instead of silently selecting the first page.
     with Image.open(path) as image:
         if getattr(image, "n_frames", 1) != 1:
             raise ValueError(f"{path}: multiple pages")

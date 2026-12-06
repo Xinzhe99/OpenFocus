@@ -116,7 +116,6 @@ def _fit_channel(values: np.ndarray, times: np.ndarray, smoothness: float, shoul
     if not np.any(high - low > 1e-6):
         raise ValueError("response calibration is rank deficient: no matched exposure variation")
 
-    # Unknowns are 256 response knots followed by one log irradiance per sample.
     rows, cols, data, rhs = [], [], [], []
     row = 0
     for exposure in range(values.shape[0]):
@@ -148,8 +147,6 @@ def _fit_channel(values: np.ndarray, times: np.ndarray, smoothness: float, shoul
     rhs.append(0.0)
     matrix = sparse.coo_matrix((data, (rows, cols)), shape=(row + 1, 256 + values.shape[1])).tocsr()
 
-    # lsmr has no callback; checking both operator products also cancels inside
-    # the sparse iterative solve rather than only between color channels.
     def multiply(vector):
         _cancel(should_cancel)
         return matrix @ vector
@@ -273,8 +270,6 @@ def _fusion(images, alpha, spec: HDRSpec, should_cancel: Cancel):
     for image, coverage in zip(images, alpha):
         _cancel(should_cancel)
         gray = image @ _LUMA.astype(np.float32)
-        # Opacity-normalized neighbor averages exclude missing colors without
-        # changing contrast merely because a whole tile is partly opaque.
         neighbor_sum = cv2.filter2D(gray * coverage, -1, cross, borderType=cv2.BORDER_REFLECT_101)
         neighbor_coverage = cv2.filter2D(coverage, -1, cross, borderType=cv2.BORDER_REFLECT_101)
         neighbor_mean = np.divide(neighbor_sum, neighbor_coverage, out=gray.copy(), where=neighbor_coverage > 0)
@@ -289,7 +284,6 @@ def _fusion(images, alpha, spec: HDRSpec, should_cancel: Cancel):
             if spec.exposure_weight:
                 distance = (image.astype(np.float64) - spec.exposure_target) / spec.exposure_sigma
                 log_quality -= spec.exposure_weight * np.sum(distance * distance, axis=2) / 2.0
-        # Mertens' small positive floor also defines constant/achromatic regions.
         weights = np.exp(np.logaddexp(log_quality, np.log(1e-12))) * coverage
         base_weights.append(weights)
         base_total += weights
@@ -342,17 +336,12 @@ def _debevec(images, alpha, spec: HDRSpec, response: ResponseModel, should_cance
         weights += weight
         endpoint_sum += coverage[..., None] * log_exposure
         endpoint_weight += coverage
-    # Explicit endpoint policy: where all covered measurements are clipped,
-    # use the opacity-weighted mean endpoint log-exposure/time estimate. This is
-    # deterministic and bounded by those estimates, not recovered highlight data.
     log_radiance = np.divide(endpoint_sum, endpoint_weight[..., None], out=np.zeros_like(endpoint_sum), where=endpoint_weight[..., None] > 0)
     np.divide(weighted, weights, out=log_radiance, where=weights > 0)
     _cancel(should_cancel)
     log_luminance = logsumexp(log_radiance + np.log(_LUMA), axis=2)
     log_key = np.log(spec.tone_key)
     scaled_luminance = log_luminance + log_key
-    # Ld = (key*L) * (1 + key*L/white**2) / (1 + key*L).
-    # Working in logs avoids overflow without any tile-dependent normalization.
     log_scale = log_key + np.logaddexp(0.0, scaled_luminance - 2.0 * np.log(spec.tone_white)) - np.logaddexp(0.0, scaled_luminance)
     linear = np.exp(np.minimum(log_radiance + log_scale[..., None], 0.0))
     encoded = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)

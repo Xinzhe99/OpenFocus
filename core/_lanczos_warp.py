@@ -21,7 +21,7 @@ from utils.logging_setup import get_logger
 
 _log = get_logger(__name__)
 _lock = threading.Lock()
-_state = {}  # 'table': float32 (1024, 64); 'ok': bool after the self-check
+_state = {}
 _FLAGS = (cv2.INTER_LANCZOS4, cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP)
 
 
@@ -70,8 +70,6 @@ def _finite_coordinates(M, width, height):
     """Bound the block coordinate arithmetic over the output rectangle."""
     a, b, c, d, e, f, p, q, r = map(float, M)
     x, y = width - 1, height - 1
-    # Absolute term sums bound all partial sums, including the within-block
-    # x increment. The factor of two leaves room for floating-point rounding.
     numerator_bound = 2.0 * max(abs(a) * x + abs(b) * y + abs(c),
                                 abs(d) * x + abs(e) * y + abs(f))
     denominator_variation = 2.0 * (abs(p) * x + abs(q) * y)
@@ -79,12 +77,9 @@ def _finite_coordinates(M, width, height):
     if not isfinite(numerator_bound) or not isfinite(denominator_bound):
         return False
     if denominator_bound == 0.0:
-        return True  # OpenCV uses a scale of zero at W == 0.
+        return True
 
-    # Integer pixel indices and rounded sums preserve multiples of the smallest
-    # coefficient ULP, so even cancellation cannot produce a smaller nonzero W.
     min_w = min(ulp(coefficient) for coefficient in (p, q, r) if coefficient)
-    # A dominant constant also bounds W away from zero when a varying term is tiny.
     min_w = max(min_w, 0.5 * abs(r) - denominator_variation)
     scale = 32.0 / min_w
     return isfinite(scale) and isfinite(numerator_bound * scale)
@@ -108,7 +103,7 @@ def _probes():
     rng = np.random.default_rng(20261129)
     yield rng.integers(0, 65536, (61, 67, 3), dtype=np.uint16), \
         np.array(((33 / 32, 0.0, 0.0), (0.0, 33 / 32, 0.0), (0.0, 0.0, 1.0))), \
-        (60, 56), cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP  # every phase, both axes
+        (60, 56), cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP
     img = rng.integers(0, 65536, (97, 83, 3), dtype=np.uint16)
     for M in (np.array(((1.002, -.004, 5.37), (.003, .998, -3.81), (1e-5, -2e-5, 1))),
               np.array(((.94, .08, -7.4), (-.06, 1.05, 6.7), (4e-4, -3e-4, 1))),
@@ -145,7 +140,6 @@ def self_check():
 def _eligible(src, dsize, flags, destination):
     if flags not in _FLAGS or not isinstance(src, np.ndarray) or src.dtype != np.uint16:
         return False
-    # Packed pixels and rows at least one full row apart, as the kernel requires.
     if (src.ndim != 3 or src.shape[2] != 3 or not src.flags.aligned
             or src.strides[2] != 2 or src.strides[1] != 6
             or src.strides[0] < 6 * src.shape[1]):
@@ -154,8 +148,6 @@ def _eligible(src, dsize, flags, destination):
     if not (0 < w < 32767 and 0 < h < 32767 and 0 < src.shape[0] < 32767 and 0 < src.shape[1] < 32767):
         return False
     if destination is not None:
-        # The binding checks packed strides and overlap of the full byte spans,
-        # including padding between source rows.
         if (not isinstance(destination, np.ndarray) or destination.dtype != np.uint16
                 or destination.shape != (h, w, 3) or not destination.flags.aligned
                 or not destination.flags.c_contiguous or destination.strides != (6 * w, 6, 2)

@@ -23,16 +23,14 @@ class ParameterSpec:
     odd: bool = False
     hint_key: str | None = None
     choice_labels: tuple = ()
-    whole_level_editor: bool = False  # Desktop presentation; decimals describes the accepted value.
+    whole_level_editor: bool = False
 
 
 @dataclass(frozen=True)
 class DepthSpec:
     runner: str
     parameters: tuple = ()
-    # Fusion can publish its positions through focus_callback(positions, scale).
     render_attached: bool = False
-    # The depth runner accepts sized source descriptors and resolves pixels itself.
     streaming_sources: bool = False
 
 
@@ -59,36 +57,21 @@ class FusionAlgorithm:
     default_base_correct: bool = False
     tile_runner: str | None = None
     depth_planner: str | None = None
-    # Repo-relative checkpoint a neural back-end loads when the caller does not
-    # pass model_path. Keeps V3 and the older StackMFF models independent.
     weights: str | None = None
-    # The stack's focus order determines positional depth semantics;
-    # reverse/dir-order controls must not reorder the frames.
     order_sensitive: bool = False
-    # Technical category exposed by the CLI and control channel.
     category: str = 'spatial'
-    # Match backend source resizing in tiled preparation and base correction.
     resize_interpolation: str = 'linear'
-    # Global response/depth/pyramid methods preserve their full-image context
-    # by default. A nondefault caller threshold can still request spatial tiles.
     external_tiling_default: bool = True
-    # Running-depth accumulation must keep one domain across source frames.
     external_tiling_supported: bool = True
-    # The runner consumes sized source descriptors without retaining decoded stacks.
     streaming_sources: bool = False
     experimental: bool = True
     legacy: bool = False
     family: str = 'other'
     opencl: bool = False
-    # The tile decider can select smaller spatial tiles under memory pressure.
     tile_on_memory_pressure: bool = False
-    # Frame end used as default brightness/exposure reference ('first' or 'last').
     base_frame_side: str = 'last'
-    # Whether live parameter preview supports streaming updates for this method.
     supports_live_preview: bool = False
-    # Whether user-configured manual spatial tiling controls apply to this method.
     manual_tiling_supported: bool = True
-    # Whether user-configured tile pixel thresholds apply (False for memory-driven auto tiling).
     tile_threshold_configurable: bool = True
 
 
@@ -497,7 +480,6 @@ _ECC_CONVERGENCE_PARAMS = (
 _FUSION_CLASS = 'core.multi_focus_fusion:MultiFocusFusion.'
 
 FUSION_DEFAULT = 'openfocus_b'
-# The desktop selector offers this stack operation alongside registration methods.
 CROP_ONLY_ALIGNMENT = 'center_crop'
 
 

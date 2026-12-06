@@ -236,10 +236,6 @@ class RenderQueueManager(QObject):
         if is_pipeline_busy is not None:
             self._is_pipeline_busy = is_pipeline_busy
 
-    # ------------------------------------------------------------------
-    # Public queue operations
-    # ------------------------------------------------------------------
-
     def restore_pending(self, items: list[RenderQueueItem]) -> None:
         self.restoring = False
         if items:
@@ -322,8 +318,6 @@ class RenderQueueManager(QObject):
         if new_pos == target_pos:
             return False
 
-        # Reorder only within the slots occupied by queued items so running and
-        # finished items never jump out of order.
         queued_items = [self._items[i] for i in queued_positions]
         moved = queued_items.pop(target_pos)
         queued_items.insert(new_pos, moved)
@@ -397,10 +391,6 @@ class RenderQueueManager(QObject):
             self.pending_changed.emit()
             self.queue_changed.emit()
         return len(cancelled)
-
-    # ------------------------------------------------------------------
-    # Pipeline callbacks
-    # ------------------------------------------------------------------
 
     def notify_job_progress(
         self, job_id: str, percent: int, stage_text: str = ""
@@ -479,10 +469,6 @@ class RenderQueueManager(QObject):
         """Kick off queued jobs once an external manual render completes."""
         self._drain_next()
 
-    # ------------------------------------------------------------------
-    # Internal FIFO scheduler
-    # ------------------------------------------------------------------
-
     def _find(self, job_id: str) -> Optional[RenderQueueItem]:
         for item in self._items:
             if item.job_id == job_id:
@@ -525,7 +511,6 @@ class RenderQueueManager(QObject):
                 if item is None:
                     break
                 if self._runner is None:
-                    # Without a runner attached (e.g. UI preview), keep items queued.
                     break
                 if item.source_issue:
                     self.pause()
@@ -551,7 +536,6 @@ class RenderQueueManager(QObject):
                     continue
 
                 if outcome in ("busy", "loading"):
-                    # Pipeline became busy right before launch: keep job queued.
                     if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:
                         item.status = STATUS_QUEUED
                         item.started_at = None
@@ -560,15 +544,12 @@ class RenderQueueManager(QObject):
                         self.queue_changed.emit()
                     break
                 if outcome in (None, True, "started", "preflight"):
-                    # Async runner is active, OR sync runner already called
-                    # notify_job_completed/failed/cancelled during _runner(item).
                     if self._active_job_id is not None:
                         break
                     continue
                 if outcome == "cancelled":
                     self.notify_job_cancelled(item.job_id)
                     continue
-                # Any other string/False return represents an immediate start failure.
                 if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:
                     reason = str(outcome) if outcome is not False else "Render failed to start"
                     self.notify_job_failed(item.job_id, reason)

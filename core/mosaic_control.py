@@ -94,10 +94,10 @@ class MosaicControlPoint:
 class MosaicPairQa:
     frame_a: int
     frame_b: int
-    count: int                       # Enabled CP count, including outliers.
-    median: float                    # Enabled CP residuals; NaN when count == 0.
+    count: int
+    median: float
     p95: float
-    inlier_indices: tuple[int, ...]   # Indices in the original supplied CP order.
+    inlier_indices: tuple[int, ...]
     weak: bool
     reasons: tuple[str, ...]
     overlap_fraction: float | None
@@ -105,13 +105,13 @@ class MosaicPairQa:
 
 @dataclass(frozen=True, slots=True)
 class MosaicQa:
-    residuals: tuple[float, ...]      # All supplied CPs, including disabled CPs.
-    pairs: tuple[MosaicPairQa, ...]   # Sorted by canonical (frame_a, frame_b).
-    connected: tuple[bool, ...]      # Reachable from the requested anchor.
+    residuals: tuple[float, ...]
+    pairs: tuple[MosaicPairQa, ...]
+    connected: tuple[bool, ...]
     disconnected_indices: tuple[int, ...]
     component_anchors: tuple[int, ...]
     inlier_indices: tuple[int, ...]
-    cp_count: int                     # Total enabled CPs.
+    cp_count: int
     residual_median: float
     residual_p95: float
 
@@ -211,7 +211,6 @@ def _has_area(points):
         return False
     centered = points - np.mean(points, axis=0)
     singular = np.linalg.svd(centered, compute_uv=False)
-    # The absolute floor is relative to source-coordinate precision, not image size.
     floor = np.finfo(np.float64).eps * max(1.0, float(np.max(np.abs(points)))) * 64
     return bool(singular[0] > floor and singular[1] > max(floor, singular[0] * 1e-4))
 
@@ -255,7 +254,6 @@ def _seed_pair(pair, should_cancel):
     if count <= 32:
         candidates = combinations(range(count), 2)
     else:
-        # Local generator leaves NumPy/OpenCV global random state untouched.
         candidates = np.random.default_rng(0).integers(0, count, size=(512, 2))
     best = None
     floor = np.finfo(np.float64).eps * max(1.0, float(np.max(np.abs(zb)))) * 64
@@ -276,7 +274,6 @@ def _seed_pair(pair, should_cancel):
     if best is None:
         raise ValueError("Supported control points do not yield a finite similarity seed")
     _, coefficient, offset, squared = best
-    # Refining the consensus improves graph propagation before the global solve.
     keep = squared <= max(4.0, float(np.median(squared)) * 6.25)
     w = pair.weights[keep]
     w = w / np.max(w)
@@ -401,7 +398,6 @@ def _overlap(first, second, size_a, size_b):
         return _project(matrix, corners)
 
     a, b = polygon(first, size_a), polygon(second, size_b)
-    # Removing the common canvas translation protects float32 OpenCV geometry.
     origin = a[0].copy()
     a, b = np.asarray(a - origin, np.float32), np.asarray(b - origin, np.float32)
     denominator = min(abs(cv2.contourArea(a)), abs(cv2.contourArea(b)))
@@ -430,7 +426,6 @@ def _qa(matrices, points, pairs, sizes, components, anchor, should_cancel):
         if len(inliers) < 4:
             reasons.append("insufficient_inliers")
         else:
-            # Reversed CP records must use the same canonical source frames.
             keep = np.asarray([i in inliers for i in pair.enabled], dtype=bool)
             if not (_has_area(pair.points_a[keep]) and _has_area(pair.points_b[keep])):
                 reasons.append("degenerate_inliers")

@@ -50,8 +50,6 @@ class _DeferredResponse:
         self.started = 0.0
 
 
-
-
 def _string(args, key, required=True, default=None, choices=None):
     value = args.get(key, default)
     if value is None:
@@ -176,8 +174,6 @@ def _render_state(window):
     if busy or last_state == "running":
         state = "rendering"
     elif last_state in ("done", "cancelled", "discarded", "error"):
-        # A cancelled or stack-changed render is terminal but not a success;
-        # a newer fusion_result must not turn it into "done".
         state = last_state
     elif error:
         state = "error"
@@ -251,7 +247,6 @@ class ControlServer(QObject):
         self.socket_name = socket_name or f"{SOCKET_PREFIX}-{os.getpid()}"
         if os.name == 'posix' and not socket_name:
             temp_dir = QDir.tempPath()
-            # Leave room for the private staging path on this platform.
             stage_path = os.path.join(temp_dir, '.of-12345678', 's')
             self.socket_name = os.path.join(temp_dir, self.socket_name)
             if max(len(os.fsencode(stage_path)),
@@ -260,8 +255,6 @@ class ControlServer(QObject):
         self._buffers = {}
         self._pending_replies = {}
         self._dialogs = {}
-        # Generation counters let --wait bind to one request instead of any
-        # stack that happens to have frames.
         self._load_id = 0
         self._load_baseline = 0
         self._load_error = None
@@ -326,14 +319,12 @@ class ControlServer(QObject):
                 os.link(staged, path)
                 self._unix_endpoint = (path, info.st_dev, info.st_ino)
             else:
-                # Only publish directly where other users cannot replace the
-                # socket between bind() and setting its permissions.
                 parent_info = os.stat(parent)
                 if parent_info.st_uid != os.geteuid() or parent_info.st_mode & 0o022:
                     raise PermissionError(
                         f"Direct bind requires a user-owned socket directory "
                         f"with no group or other write permission: {parent}")
-                listener.bind(path)  # Fails atomically if the name is occupied.
+                listener.bind(path)
                 info = os.lstat(path)
                 if not stat.S_ISSOCK(info.st_mode):
                     raise RuntimeError(f"Socket path changed during bind: {path}")
@@ -342,7 +333,7 @@ class ControlServer(QObject):
                 listener.listen(50)
             if not self._server.listen(listener.fileno()):
                 raise RuntimeError(self._server.errorString())
-            listener.detach()  # QLocalServer owns the descriptor after adoption.
+            listener.detach()
         except (OSError, ValueError, RuntimeError) as error:
             self._cleanup_unix_endpoint()
             if listener is not None:
@@ -393,7 +384,6 @@ class ControlServer(QObject):
             target=watch, name="control-watchdog", daemon=True)
         self._watchdog_thread.start()
 
-    # ------------------------------------------------------ generation tracking
     def _install_tracking(self):
         """Expose loads and renders started outside the control commands.
 
@@ -419,7 +409,7 @@ class ControlServer(QObject):
     def _remove_tracking(self):
         try:
             manager = getattr(self.window, "source_manager", None)
-        except RuntimeError:  # the window was already destroyed
+        except RuntimeError:
             manager = None
         if (self._tracked_load_bound is not None
                 and getattr(manager, "_start_load_worker", None)
@@ -437,7 +427,6 @@ class ControlServer(QObject):
     def _tracked_start_load(self, *args, **kwargs):
         manager = self.window.source_manager
         if getattr(manager, "_load_worker", None) is not None or manager._render_blocks_load():
-            # A refused GUI request leaves the current load generation in place.
             return self._original_start_load(*args, **kwargs)
         load_id = self._begin_load()
         kwargs["on_finished"] = lambda error: self._finish_load(load_id, error)
@@ -464,7 +453,7 @@ class ControlServer(QObject):
 
     def _finish_load(self, load_id, error=None) -> None:
         if load_id != self._load_id:
-            return  # a newer request owns the state
+            return
         self._load_finished = True
         text = str(error or "").strip()
         if text:
@@ -474,7 +463,6 @@ class ControlServer(QObject):
 
     def _load_info(self) -> dict:
         manager = self.window.source_manager
-        # Frames can be applied one event-loop turn before the loader is released.
         active = getattr(manager, "_load_worker", None) is not None
         finished = self._load_finished and not active
         return {
@@ -485,7 +473,6 @@ class ControlServer(QObject):
             "baseline_count": self._load_baseline,
         }
 
-    # ------------------------------------------------------------- sockets
     def _accept(self):
         while self._server.hasPendingConnections():
             connection = self._server.nextPendingConnection()
@@ -527,9 +514,7 @@ class ControlServer(QObject):
             ctypes.set_last_error(0)
             if not get_client(wintypes.HANDLE(handle), client_name,
                               len(client_name)):
-                # A local client is reported as ERROR_PIPE_LOCAL rather than
-                # a computer name; that answer is itself proof of locality.
-                if ctypes.get_last_error() == 229:  # ERROR_PIPE_LOCAL
+                if ctypes.get_last_error() == 229:
                     return True
                 _log.warning("control: cannot verify pipe client locality (error %s)",
                              ctypes.get_last_error())
@@ -539,7 +524,7 @@ class ControlServer(QObject):
                              ctypes.get_last_error())
                 return False
             return client_name.value.lstrip("\\").casefold() == local_name.value.casefold()
-        except Exception:  # noqa: BLE001 - fail closed when locality is unknown
+        except Exception:
             _log.exception("control: client locality check failed")
             return False
 
@@ -558,7 +543,6 @@ class ControlServer(QObject):
             return
         while b'\n' in buffer or connection.bytesAvailable():
             if b'\n' not in buffer:
-                # Never copy an unbounded Qt read buffer into Python.
                 chunk = bytes(connection.read(min(65536, MAX_LINE + 1 - len(buffer))))
                 if not chunk:
                     break
@@ -628,12 +612,12 @@ class ControlServer(QObject):
         """
         try:
             return encode(response)
-        except Exception:  # noqa: BLE001 - report serialization and size errors
+        except Exception:
             try:
                 return encode(error_response(
                     str(response.get("id", "0")),
                     ControlError("internal", "Response is too large or cannot be encoded")))
-            except Exception:  # noqa: BLE001 - even the request id may be too large
+            except Exception:
                 return None
 
     def _reject_request(self, connection, message):
@@ -645,7 +629,7 @@ class ControlServer(QObject):
             connection.write(encode(error_response(
                 "0", ControlError("bad_request", message))))
             connection.flush()
-        except Exception:  # noqa: BLE001 - closing anyway
+        except Exception:
             connection.abort()
             return
         connection.disconnectFromServer()
@@ -677,7 +661,6 @@ class ControlServer(QObject):
             uninstall_non_native_color_dialogs()
             self._dialogs_patched = False
 
-    # ------------------------------------------------------------ dispatch
     def handle_line(self, line, token=None):
         request_id = "0"
         started = time.perf_counter()
@@ -721,12 +704,11 @@ class ControlServer(QObject):
         except (ValueError, TypeError) as error:
             return error_response(request_id, ControlError(
                 "invalid_argument", str(error).strip("'") or type(error).__name__))
-        except Exception as error:  # noqa: BLE001 - reported to the client
+        except Exception as error:
             _log.exception("control command failed")
             return error_response(request_id, ControlError(
                 "internal", f"{type(error).__name__}: {error}"))
 
-    # ----------------------------------------------------------- app/stack
     def _cmd_ping(self, args):
         return {"pong": True, "version": app_display_version(), "schema": SCHEMA}
 
@@ -824,8 +806,6 @@ class ControlServer(QObject):
     def _cmd_app_quit(self, args):
         force = _boolean(args, "force", default=False)
         if force:
-            # Automation teardown: skip unexported/unsaved/in-flight prompts.
-            # The agent explicitly asked to discard them.
             self.window._force_quit = True
         QTimer.singleShot(100, self.window.close)
         return {"quitting": True, "force": force}
@@ -900,10 +880,6 @@ class ControlServer(QObject):
                 raise ControlError("not_found", f"No frame row at index {index}")
             items.append(item)
         for item in items:
-            # Drive the same handler the checkbox uses: it pushes undo, marks
-            # the project dirty, bumps source_revision and drops the cached
-            # alignment/ROI. Block the list signal so the state change is
-            # handled exactly once, whichever path called us.
             blocked = window.file_list.blockSignals(True)
             try:
                 item.setCheckState(Qt.CheckState.Checked if include
@@ -913,7 +889,6 @@ class ControlServer(QObject):
             manager.on_item_changed(item)
         return _stack_info(window)
 
-    # -------------------------------------------------- method/align/options
     def _cmd_method_set(self, args):
         method = _string(args, "id")
         self._validate_method_selection(method, args, fusion=True)
@@ -1053,7 +1028,6 @@ class ControlServer(QObject):
         window.persist_settings()
         return {"name": name, "value": value}
 
-    # ------------------------------------------------------------- render
     def _cmd_render_start(self, args):
         manager = self.window.render_manager
         worker = getattr(manager, "worker", None)
@@ -1086,8 +1060,6 @@ class ControlServer(QObject):
             roi_choice = {"mode": roi_mode,
                           "base_index": _integer(args, "roi_base_index",
                                                  default=0, minimum=0)}
-        # interactive=False: a decision that would open a modal box comes back
-        # as a status, so the socket is answered before anything blocks.
         before = self._render_id
         try:
             status = manager.start_render(interactive=False, confirmed=confirm,
@@ -1112,14 +1084,11 @@ class ControlServer(QObject):
         storage = getattr(manager, "last_storage_assessment", None)
         if status == "started":
             if self._render_id == before:
-                # A monkeypatched/test renderer bypassed the generation
-                # wrapper; keep the id accurate for --wait all the same.
                 self._render_id += 1
             reply = {"started": True, "render_id": self._render_id,
                      "method": method, "alignment": alignment,
                      "preview": preview}
             if storage is not None:
-                # Also after confirm=true: a pre-confirming client still sees it.
                 reply["storage"] = storage
             return reply
         if status == "confirm_storage":
@@ -1207,13 +1176,11 @@ class ControlServer(QObject):
         row = self.window.output_list.currentRow()
         result["output"] = next((record for record in outputs["records"]
                                  if record["index"] == row), None)
-        # The last profiled render's report, also for a failed or cancelled one.
         report = getattr(self.window.render_manager, "performance_report", None)
         if report:
             result["performance"] = report
         return result
 
-    # ------------------------------------------------------------- outputs
     def _cmd_output_list(self, args):
         window = self.window
         manager = window.output_manager
@@ -1270,8 +1237,6 @@ class ControlServer(QObject):
         target = window.export_manager.normalize_export_path(path)
         labels = window.label_manager.snapshot()
         if getattr(original, "kind", None) == "aligned":
-            # An aligned-stack output is a folder of frames, not one image;
-            # handing it to the image writer produced a single broken file.
             destination = os.path.dirname(target) or None
             written = manager._export_aligned_record(
                 record, destination=destination, labels_snapshot=labels)
@@ -1308,10 +1273,6 @@ class ControlServer(QObject):
                 "The output is an unexported retouch/compare result",
                 "Export it first, or retry with force=true to discard it.")
         manager._remove_row(index)
-        # Mirror delete_selected_output_images: the canvas and
-        # window.fusion_result must follow the list instead of keeping the
-        # deleted pixels. Keep the row the user had selected (shifted by the
-        # removal) instead of always jumping to the deleted index.
         if window.output_list.count():
             current = window.output_list.currentRow()
             new_index = current - 1 if current > index else current
@@ -1323,7 +1284,6 @@ class ControlServer(QObject):
             manager._sync_output_selection_after_removal(0)
         return {"deleted": True, "index": index}
 
-    # ------------------------------------------------------------- project
     def _cmd_project_save(self, args):
         from utils.project_file import save_project
         window = self.window
@@ -1335,8 +1295,6 @@ class ControlServer(QObject):
         ok, error = save_project(window, path)
         if not ok:
             raise ControlError("invalid_argument", error or "Project was not saved")
-        # Mirror save_project_dialog: track the file and clear the dirty
-        # flag, otherwise a later GUI save-overwrite hits the wrong target.
         window.project_path = path
         window._clear_project_dirty()
         return {"saved": True, "path": path}
@@ -1347,7 +1305,6 @@ class ControlServer(QObject):
         force = _boolean(args, "force", default=False)
         window = self.window
         if getattr(window, "_project_dirty", False) and not force:
-            # The GUI path asks before discarding; an agent must opt in.
             raise ControlError(
                 "confirm_required", "The open project has unsaved changes",
                 "Save it with project.save, or retry with force=true to "
@@ -1369,12 +1326,11 @@ class ControlServer(QObject):
 
         try:
             apply_project(window, state, on_loaded=loaded, on_error=_log.warning)
-        except Exception as error:  # noqa: BLE001 - reported to the client
+        except Exception as error:
             raise ControlError("invalid_argument", str(error)) from error
         return {"loading": True, "path": path, "load_id": self._load_id,
                 "discarded_unsaved": bool(force)}
 
-    # ------------------------------------------------------------- dialogs
     @staticmethod
     def _dialog_busy(dialog):
         importing_stack = (getattr(dialog, "_import_busy", False)
@@ -1458,8 +1414,6 @@ class ControlServer(QObject):
     def _cmd_dialog_open(self, args):
         name = _string(args, "name")
         window = self.window
-        # Reuse a managed instance before building a new dialog: constructing
-        # first leaked images and signal handlers on every repeated open.
         existing = self._dialogs.get(name)
         if existing is not None and not sip.isdeleted(existing):
             if existing.isVisible():
@@ -1603,14 +1557,9 @@ class ControlServer(QObject):
         if not hasattr(dialog, "accept"):
             raise ControlError("unsupported",
                                f"{type(dialog).__name__} has no accept()")
-        # Raw accept() skips per-dialog commit handlers (retouch would drop
-        # unapplied strokes, settings would drop pending edits), so route
-        # through the dialog's own commit action whenever one exists.
         apply_button = getattr(dialog, "btn_apply", None)
         if isinstance(apply_button, QPushButton) and apply_button.isEnabled():
             apply_button.click()
-        # Batch's Start action validates before accepting; raw accept() would
-        # launch an unvalidated job.
         ok_button = getattr(dialog, "btn_start", None)
         if not isinstance(ok_button, QPushButton):
             ok_button = getattr(dialog, "btn_ok", None)
@@ -1630,11 +1579,9 @@ class ControlServer(QObject):
             dialog.accept()
         try:
             still_open = dialog.isVisible()
-        except RuntimeError:  # a delete-on-close dialog was destroyed
+        except RuntimeError:
             still_open = False
         if still_open:
-            # Watermark applies synchronously, then waits for its preview
-            # workers to stop before emitting finished.
             if getattr(dialog, "_close_result", None) == QDialog.DialogCode.Accepted:
                 return {"accepted": True, "title": title}
             if self._dialog_busy(dialog):
@@ -1713,8 +1660,6 @@ class ControlServer(QObject):
         try:
             mode = dialog.fileMode()
         except RuntimeError:
-            # C++-owned wrappers (native/offscreen platforms) can refuse
-            # member access; the path itself tells us which picker this is.
             mode = (QFileDialog.FileMode.Directory if os.path.isdir(path)
                     else QFileDialog.FileMode.ExistingFile)
         if mode == QFileDialog.FileMode.Directory:
@@ -1746,7 +1691,6 @@ class ControlServer(QObject):
                 "mode": str(mode.name),
                 "selected": selected}
 
-    # --------------------------------------------------------------- batch
     def _cmd_batch_state(self, args):
         manager = getattr(self.window, "batch_manager", None)
         busy = bool(manager is not None and getattr(manager, "_worker", None) is not None
@@ -1763,7 +1707,6 @@ class ControlServer(QObject):
             return {"cancelling": True}
         return {"cancelling": False}
 
-    # ------------------------------------------------------------ ui layer
     def _roots(self):
         from ui.control_surface import window_roots
         return window_roots(self.window)
@@ -1783,8 +1726,6 @@ class ControlServer(QObject):
             raise ControlError("not_found", f"Unknown action: {key}")
         if not action.isEnabled():
             raise ControlError("busy", f"Action is disabled: {key}")
-        # Let the response reach the socket before a modal exec() starts; a
-        # 0 ms timer runs before the buffered write is flushed.
         def fire():
             if sip.isdeleted(self.window) or getattr(self.window, '_shutting_down', False):
                 return
@@ -1912,8 +1853,6 @@ class ControlServer(QObject):
                 with control_picker_context():
                     action.trigger()
 
-        # Delete / Save As open modal dialogs inside trigger(); the reply must
-        # reach the client before that nested event loop starts.
         QTimer.singleShot(100, fire)
         return {"scheduled": True, "triggered": selected.text(),
                 "index": menu.actions().index(selected)}

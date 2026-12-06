@@ -1,6 +1,3 @@
-# Reference:
-# 付宏语, 巩岩, 汪路涵, 等. 多聚焦显微图像融合算法[J]. Laser & Optoelectronics Progress, 2024, 61(6): 0618022-0618022-9.
-
 
 import concurrent.futures
 import math
@@ -85,10 +82,6 @@ def _dispatch_strips(executor, workers, start, stop, fn, check_cancel, min_rows=
         raise
 
 
-# -----------------------------------------------------------------------------
-# 全局辅助与核心算法实现
-# -----------------------------------------------------------------------------
-
 def _fast_guided_filter_impl(I, p, r, eps, s=4):
     """
     Python 实现的快速导向滤波 (He et al. 2015)。
@@ -158,7 +151,7 @@ _GFG_TEMPLATE = np.array([[1, 2, 1], [2, 4, 2], [1, 2, 1]], dtype=np.float32) / 
 _SHIFT_KERNELS = [np.zeros((3, 3), np.float32) for _ in range(4)]
 for _k, (_r, _c) in zip(_SHIFT_KERNELS, ((1, 2), (1, 0), (2, 1), (0, 1))):
     _k[_r, _c] = 1.0
-GFG_THRESHOLD = 0.005  # 论文 T0
+GFG_THRESHOLD = 0.005
 
 
 def gfg_gradient(gray):
@@ -363,8 +356,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
     exact_div4 = h_sub >= 1 and w_sub >= 1 and (h % 4 == 0) and (w % 4 == 0)
     odd_or_one_ksize = (kernel_size <= 1 or kernel_size % 2 == 1)
 
-    # Row-strip parallelism keeps peak RAM bounded (~1-2 live frames) on large images
-    # while saturating all CPU cores.
     row_parallel = kernels is not None and pixels >= _ROW_PARALLEL_PIXELS and max_workers > 1
     row_workers = max_workers if row_parallel else 1
     frame_workers = 1 if (row_parallel or pixels >= 4_000_000) else min(max_workers, 8)
@@ -445,7 +436,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
         raw = _resolve_raw(index)
         return _extract_channel_from_raw(raw, ch)
 
-    # Dominant channel selection from frame 0 without retaining a full float32 BGR copy.
     first_raw = _resolve_raw(0)
     if first_raw.ndim == 2:
         channel_idx = 0
@@ -465,9 +455,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
 
     strip_pool = ThreadPoolExecutor(max_workers=row_workers) if row_parallel else None
     try:
-        # ---------------------------------------------------------------------
-        # 3. Optional frame focus score pre-filter
-        # ---------------------------------------------------------------------
         kx = np.array([[-3, -10, -3], [0, 0, 0], [3, 10, 3]], dtype=np.float32)
         ky = kx.T.copy()
         focus_vals = np.zeros(num_imgs, dtype=np.float32)
@@ -510,9 +497,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
         if max_focus == 0:
             max_focus = 1.0
 
-        # ---------------------------------------------------------------------
-        # 4. Focus maps + streaming GfgDecision (Pass 2)
-        # ---------------------------------------------------------------------
         scale = float(min_frame_focus)
         g_msz = int(kernel_size)
         g_gsz = 5
@@ -530,7 +514,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
         )
 
         if use_fused_pass2:
-            # Fused Pass 2: zero full-frame IA/mean_a/mean_b/afm/gx/gy allocations!
             gray_buf = np.empty((h, w), dtype=np.float32)
             I_sub = np.empty((h_sub, w_sub), dtype=np.float32)
             p_sub = np.empty((h_sub, w_sub), dtype=np.float32)
@@ -596,7 +579,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
             idm_map = idx_buf
             del decision
         elif row_parallel and hooks_unpatched and odd_or_one_ksize:
-            # Non-div4 large frame: row-parallel IA + Sobel decision, 1 frame live at a time.
             gray_buf = np.empty((h, w), dtype=np.float32)
             ia_buf = np.empty((h, w), dtype=np.float32)
             val_buf = create_frame((h, w), np.float32)
@@ -684,9 +666,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
             check_cancel()
             return idm_map
 
-        # ---------------------------------------------------------------------
-        # 5. Decision refinement & weighted fusion (Pass 3)
-        # ---------------------------------------------------------------------
         sum_fdms = create_frame((h, w), np.float32)
         imfu_result = create_frame((h, w, 3), np.float32)
         sum_fdms[...] = 0
@@ -902,9 +881,6 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                     if progress_callback is not None:
                         progress_callback(num_imgs + stop, total_steps)
 
-        # ---------------------------------------------------------------------
-        # 6. Normalization & output
-        # ---------------------------------------------------------------------
         out = create_frame((h, w, 3), out_dtype)
 
         if kernels is not None:

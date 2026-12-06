@@ -16,7 +16,7 @@ from core.source_frames import ProcessedFrame, RetainedFrame, _crop_pixels
 
 
 _TILE_EDGE = 256
-_Bounds = tuple[int, int, int, int]  # Left, top, right, bottom, half-open.
+_Bounds = tuple[int, int, int, int]
 _Point = tuple[float, float]
 _Plane = tuple[float, float, float]
 
@@ -133,7 +133,6 @@ def _project_bounds(forward, point, end, rx, ry, width, height):
     top = max(0., min(point[1], end[1]) - ry)
     bottom = min(1., max(point[1], end[1]) + ry)
     corners = forward @ ((left, right, right, left), (top, top, bottom, bottom), (1., 1., 1., 1.))
-    # A pole through this box can project the brush in both directions.
     if corners[2].min() <= 0 <= corners[2].max():
         return 0, 0, width, height
     with np.errstate(over='ignore', invalid='ignore'):
@@ -173,7 +172,6 @@ def _brush_strip(source, point, end, rx, ry):
 
 def _segments(index, strokes, projection, width, height, should_cancel):
     for erase, rx, ry, points in strokes:
-        # A single point is a dab. Every other point extends the same stroke.
         point = points[0]
         for n in range(max(1, len(points) - 1)):
             _check_cancel(should_cancel)
@@ -194,7 +192,6 @@ def _intersect(a, b):
 
 def _tile_split(segments, axis, low, high):
     middle = (low + high) // 2
-    # Prefer a nearby gap so a small brush that crosses the midpoint stays whole.
     if not any(job.bounds[axis] < middle < job.bounds[axis + 2] for job in segments):
         return middle
     margin = (high - low) // 4
@@ -229,7 +226,6 @@ def _may_touch(segment, box):
     if segment.strip is None:
         return True
     lower, upper, denominator = segment.strip
-    # At a sign change the strip inequalities cannot cull this box safely.
     if _plane_extreme(denominator, box, -1) < -1e-12:
         sign = 1
     elif _plane_extreme(denominator, box, 1) < -1e-12:
@@ -289,8 +285,6 @@ def _stroke_pixels(segment, x, y):
     px, py = segment.point
     dx, dy = segment.end[0] - px, segment.end[1] - py
     rx, ry = segment.radius_x, segment.radius_y
-    # Work in ellipse units up to an overall scale. Using the smaller radius
-    # as that scale avoids overflowing the projection for a small brush.
     radius = min(rx, ry)
     sx, sy = radius / rx, radius / ry
     ux, uy = dx * sx, dy * sy
@@ -342,8 +336,6 @@ def _pixel_regions(x, y, excluded, left, top, budget):
     x0, x1 = int(x.min()), int(x.max()) + 1
     y0, y1 = int(y.min()), int(y.max()) + 1
     width, height = x1 - x0, y1 - y0
-    # Split scattered combinations only when keeping their rectangles would
-    # inflate the combined mask area for this tile.
     if width * height > max(budget, 8 * x.size):
         first = x < (x0 + x1) // 2 if width >= height else y < (y0 + y1) // 2
         yield from _pixel_regions(x[first], y[first], excluded, left, top, budget)
@@ -368,7 +360,6 @@ def _tile_regions(box, segments, projections, should_cancel):
     if not groups:
         return
     budget = max(_TILE_EDGE, 2 * labels.size // groups)
-    # The empty group can acquire an exclusion if a brush covers it entirely.
     occupied = np.flatnonzero(labels) if history[0] is None else np.arange(labels.size)
     order = np.argsort(labels.ravel()[occupied], kind='stable')
     ordered = occupied[order]

@@ -14,8 +14,6 @@ from utils.output_sharpen import validate_sharpen_strength
 
 VERSION = 2
 
-# The recipe deliberately excludes transient CLI controls (progress, resume,
-# summaries and per-folder override files).
 _FIELDS = (
     "native_raw", "native_batch_format",
     "method", "align", "base_frame", "exposure_match", "sort", "dust_map",
@@ -201,9 +199,6 @@ def validate_recipe(recipe, recipe_path):
         else:
             argv.extend((flag, str(value)))
     if "frame_order" not in options:
-        # Recipes written before --frame-order existed recorded filename
-        # order implicitly.  Keep that order instead of inheriting the new
-        # CLI default, which could reorder the stack a saved setting uses.
         argv.extend(("--frame-order", "name"))
     mask = options.get("defect_mask_path")
     fingerprint = options.get("defect_mask_sha256")
@@ -451,8 +446,6 @@ def capture_project_recipe(path, project_path, argv):
                                    else "last") if base else "none",
                   "--sort", "desc" if settings.get("stack_reverse_order", False) else "asc",
                   "--exposure-match" if exposure else "--no-exposure-match",
-                  # The desktop app loads folders in filename order; a recipe
-                  # captured from a project must reproduce that order.
                   "--frame-order", "name"]
     for key in ("auto_defect_repair", "exposure_match_rgb"):
         if settings.get(key, False):

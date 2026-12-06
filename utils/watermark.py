@@ -49,8 +49,6 @@ MAX_TEXT_CHARS = 80
 MIN_FONT_PX = 6
 MAX_CELLS = 8000
 MAX_STAMP_BYTES = 64 * 1024 * 1024
-# Above this size the copy used for compositing goes through the disk-backed
-# frame store instead of a second resident array.
 MAX_IN_MEMORY_BURN_BYTES = 128 * 1024 * 1024
 _STAMP_CACHE_SIZE = 4
 
@@ -146,8 +144,6 @@ def _text(value) -> str:
     if len(value) > MAX_TEXT_CHARS:
         raise WatermarkError("text_too_long", f"{len(value)} > {MAX_TEXT_CHARS}")
     for char in value:
-        # Newlines/tabs and other C0/C1 controls cannot be drawn as one tiled
-        # line.  Format characters (ZWJ etc.) are legal Unicode and stay.
         if unicodedata.category(char) in ("Cc", "Zl", "Zp"):
             raise WatermarkError("text_control", repr(char))
     if not value.strip():
@@ -227,7 +223,6 @@ def _resolve_context_filename(window, target: str, record, frame_index: int) -> 
         if window is not None:
             return _resolve_context_filename(window, "input", None, frame_index)
         return ""
-    # Output target: prefer the record's first source frame, then window stack frame 0.
     if record is not None:
         aligned_names = getattr(record, "aligned_names", None) or ()
         if aligned_names and aligned_names[0]:
@@ -291,7 +286,6 @@ def resolve_frame_exif_bytes(window, target: str = "output", record=None, frame_
             return bytes(getattr(loader, "source_exif", b"") or b"")
         return b""
 
-    # Source / input stack frame
     if window is not None:
         exifs = getattr(window, "image_source_exifs", None) or ()
         if 0 <= frame_index < len(exifs):
@@ -555,8 +549,6 @@ def _plan_cached(config: WatermarkConfig, width: int, height: int) -> Layout:
     if rot_w > longest or rot_h > longest:
         raise WatermarkError("text_too_long_for_image",
                              f"{rot_w}x{rot_h} > {longest:.0f}")
-    # Reject before allocating the two unrotated masks and their rotated
-    # copies.  Both masks plus Pil's transient images are covered generously.
     estimated_bytes = 4 * (raw_w * raw_h + rot_w * rot_h)
     if estimated_bytes > MAX_STAMP_BYTES:
         raise WatermarkError("text_too_long_for_image",
@@ -591,7 +583,6 @@ def _plan_cached(config: WatermarkConfig, width: int, height: int) -> Layout:
     cx, cy = width / 2.0, height / 2.0
     cells = []
     for row in range(-n_rows, n_rows + 1):
-        # Half a column in *grid units*: `along` is multiplied by col_pitch.
         stagger = (row & 1) * 0.5
         for col in range(-n_cols, n_cols + 1):
             along = (col + stagger)
@@ -672,8 +663,6 @@ def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray,
         maximum = float(np.iinfo(base.dtype).max)
     ink = maximum if config.color == "white" else 0.0
     edge = 0.0 if config.color == "white" else maximum
-    # Most of the rotated stamp rectangle has zero coverage. Gather the
-    # touched pixels before converting them and share the weights across channels.
     work = base[touched].astype(np.float32, copy=False)
     color = work[:, None] if base.ndim == 2 else work[:, :3]
     ring_a = ring_a[touched, None]
@@ -754,9 +743,6 @@ def burn(image: np.ndarray, config, *, canvas_size: Optional[Sequence[int]] = No
             check_cancel()
         center_x = (cell_x - origin_x) * scale
         center_y = (cell_y - origin_y) * scale
-        # Half-up rather than banker's rounding: rounding must commute with
-        # an integer origin shift, or a 1-pixel region can sample a different
-        # mask column than the full canvas at a fractional stamp boundary.
         left = int(math.floor(center_x - stamp_w / 2.0 + 0.5))
         top = int(math.floor(center_y - stamp_h / 2.0 + 0.5))
         if left >= width or top >= height or left + stamp_w <= 0 or top + stamp_h <= 0:
@@ -785,10 +771,6 @@ def burn(image: np.ndarray, config, *, canvas_size: Optional[Sequence[int]] = No
     return image if result is None else result
 
 
-# ---------------------------------------------------------------------------
-# Scope, per-record snapshots and persistence helpers
-# ---------------------------------------------------------------------------
-
 _ATTRS = {
     "text": ("watermark_text", ""),
     "font_family": ("watermark_font_family", DEFAULT_FONT_FAMILY),
@@ -810,7 +792,6 @@ _TARGET_CONFIG_ATTRS = {
     "registered": "watermark_registered_config",
     "output": "watermark_output_config",
 }
-# Public aliases for persistence layers that mirror the window attributes.
 ATTRS = _ATTRS
 SCOPE_ATTRS = _SCOPE_ATTRS
 TARGET_CONFIG_ATTRS = _TARGET_CONFIG_ATTRS
@@ -835,8 +816,6 @@ def target_config(window, target: str) -> Optional[WatermarkConfig]:
     raw = getattr(window, attr, _MISSING)
     if raw is not _MISSING:
         return safe_config(raw)
-    # Compatibility for partial hosts (tests/older sessions): a flat draft
-    # plus the scope flag behaves like one shared configuration.
     if not bool(getattr(window, _SCOPE_ATTRS[target][0],
                          _SCOPE_ATTRS[target][1])):
         return None
@@ -888,10 +867,6 @@ def _rotate_stack_lineage(window) -> int:
         high = 0
     if isinstance(current, int) and not isinstance(current, bool):
         high = max(high, current)
-    # Reuse the load counter the source manager already keeps, but re-freeze
-    # it here: that counter also advances for append/failed loads and must
-    # never be mistaken for a stack replacement.  The high-water mark keeps
-    # this identity unique even when undo restores an older stack's value.
     generation = getattr(getattr(window, "source_manager", None),
                          "_load_generation", None)
     if not isinstance(generation, int) or isinstance(generation, bool):
@@ -928,8 +903,6 @@ def record_belongs_to_current_stack(window, record) -> bool:
     if (isinstance(lineage, int) and not isinstance(lineage, bool) and lineage > 0
             and isinstance(window_lineage, int) and not isinstance(window_lineage, bool)
             and window_lineage > 0):
-        # Published outputs carry the load lineage they were created under;
-        # content revisions no longer decide whether they are still ours.
         return lineage == window_lineage
     raw = list(getattr(window, "raw_images", ()) or ())
     raw_ids = {id(frame) for frame in raw}
@@ -1060,9 +1033,6 @@ def capture_state(window) -> dict:
         state[f"target_{target}"] = cfg.to_dict() if cfg else None
     state["targets"] = list(active_targets(window))
     state["stack_lineage"] = stack_lineage(window)
-    # Frame identities (not pixels) tell a restore whether the snapshot still
-    # describes the loaded stack: undoing a watermark edit after another stack
-    # was loaded must not re-home this window's outputs to the old stack.
     state["stack_frames"] = tuple(id(frame) for frame in
                                   (getattr(window, "raw_images", ()) or ()))
     state["outputs"] = record_configs(window)
@@ -1086,7 +1056,6 @@ def restore_state(window, state) -> None:
         for target in TARGETS:
             setattr(window, _SCOPE_ATTRS[target][0], target in targets)
         if not restored_targets:
-            # Legacy snapshot: one shared style, split by the scope list.
             cfg = draft_config(window)
             for target in TARGETS:
                 setattr(window, _TARGET_CONFIG_ATTRS[target],
@@ -1097,10 +1066,6 @@ def restore_state(window, state) -> None:
                            (getattr(window, "raw_images", ()) or ()))
     if (isinstance(lineage, int) and not isinstance(lineage, bool) and lineage > 0
             and isinstance(snap_frames, tuple) and snap_frames == current_frames):
-        # The snapshot describes the stack that is loaded right now (undo/redo
-        # of a stack state, or a same-stack edit); its outputs are current
-        # again.  A watermark undo that crosses a stack replacement leaves the
-        # loaded stack's identity alone.
         setattr(window, STACK_LINEAGE_ATTR, lineage)
     saved_outputs = state.get("outputs")
     if not isinstance(saved_outputs, dict):
@@ -1115,8 +1080,6 @@ def restore_state(window, state) -> None:
 
 def reset_for_new_stack(window) -> None:
     """A newly loaded stack must not inherit the previous stack's watermark."""
-    # The replaced (or cleared) stack becomes history: any result published
-    # from it must stay isolated, even when the new stack has the same paths.
     _rotate_stack_lineage(window)
     for target in TARGETS:
         setattr(window, _TARGET_CONFIG_ATTRS[target], None)
@@ -1149,8 +1112,6 @@ def remove_target(window, where: str, selected_record=None) -> int:
                 changed += 1
         return changed
     if where == "output" and selected_record is None:
-        # No concrete result is displayed/selected: the only thing that can be
-        # removed is the stack default for future results.
         set_target_config(window, "output", None)
     if where == "registered":
         for record in _iter_records(window):

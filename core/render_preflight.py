@@ -92,7 +92,6 @@ def _estimate_registration_ram(frames, height, width, alignment, preview, source
     downscale_width = REG_DOWNSCALE_WIDTH if downscale_width is None else int(downscale_width)
     if steps == ('ecc',):
         return _estimate_ecc_ram(frames, downscale_width)
-    # Homography holds one full-resolution source frame and reference gray plane.
     scale = min(1.0, downscale_width / max(1, width))
     scaled_px = max(1, round(height * scale) * round(width * scale))
     worker = source_ram + max(scaled_px * 32, height * width * 2) + 16 * 1024 * 1024
@@ -129,7 +128,6 @@ def estimate_render_memory(frames, algorithm, parameters, *, preview=False, roi=
             requested = prefer_v4_device(requested)
     kind = requested or 'CPU'
     snapshot = policy.probe_resources(kind)
-    # Windows per-process commit limits belong to the child doing the work.
     snapshot = replace(snapshot, process_commit_headroom=None)
     source_ram = max((frame_resolution_bytes(frame, metadata_only=True) for frame in frames
                       if not preview or _preview_geometry(frame)[2]), default=0)
@@ -238,7 +236,6 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
                         break
         if device in VRAM_GATED_KINDS and (
                 not snapshot.vram_known or whole_vram > policy.vram_budget(snapshot)):
-            # Whole-frame backends admit host buffers before logits chooses CPU.
             device = 'CPU'
             if linear_layers:
                 working, _ = attention_inference_bytes(count, height, width, channels, device,
@@ -248,8 +245,6 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
                        device=device if requested else None,
                        vram_required=whole_vram if accelerator in VRAM_GATED_KINDS else 0)
 
-    # Tiled GUI neural renders attempt to stage prepared sources before inference.
-    # The un-staged path still performs its own admission on actual source buffers.
     if linear_layers:
         block = v4_cuda_target_block(block, height, width, device)
     tile_channels = 3 if estimate.algorithm != 'stackmffv2' else channels
@@ -271,7 +266,6 @@ def _estimate_neural(estimate, itemsize, channels, threshold, block, source_byte
     if estimate.algorithm == 'stackmffv2':
         from fusion_methods.stackmff_v2_tiled import tiled_output_bytes
         fixed = tiled_output_bytes(height, width, tile_channels, 1)
-        # V2 rechecks a second admission with full padded depth accumulators.
         while True:
             host, _ = attention_inference_bytes(count, block, block, tile_channels, device)
             if fixed + host <= policy.ram_ceiling(snapshot) or block == minimum:

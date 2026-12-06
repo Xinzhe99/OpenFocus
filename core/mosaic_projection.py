@@ -250,7 +250,6 @@ def undistort_points(x, y, camera: CameraSpec, *, cancel: Cancel = None):
     scale = np.ones_like(target)
     np.divide(radius, target, out=scale, where=target > 0)
     ux, uy = cx + dx * scale, cy + dy * scale
-    # Do not claim success when a numerically pathological polynomial fails inversion.
     error = np.abs(_radial(radius, camera.lens) - target)
     valid &= error <= 1e-10 * np.maximum(1.0, target)
     return _masked_xy(ux, uy, valid)
@@ -446,7 +445,6 @@ class PairObservation:
             values = np.array(getattr(self, name), dtype=np.float64, copy=True, order="C")
             if values.ndim != 2 or values.shape[1] != 2 or not np.isfinite(values).all():
                 raise ValueError("Observation points must be finite Nx2 arrays")
-            # Immutable bytes backing prevents callers from re-enabling writeability.
             snapshot = np.frombuffer(values.tobytes(), dtype=np.float64).reshape(values.shape)
             object.__setattr__(self, name, snapshot)
         if self.points_i.shape != self.points_j.shape or len(self.points_i) < 3:
@@ -584,7 +582,6 @@ def fit_cameras(cameras: Sequence[CameraSpec],
     _poll(cancel)
     if not solved.success or not np.isfinite(solved.x).all():
         raise RuntimeError("Camera fit failed: " + str(solved.message))
-    # Small parameter-space Gram matrix avoids materializing a dense CP Jacobian.
     gram = (solved.jac.T @ solved.jac).toarray()
     eigenvalues = np.linalg.eigvalsh(gram)
     if eigenvalues[-1] <= 0 or eigenvalues[0] <= eigenvalues[-1] * 1e-12:

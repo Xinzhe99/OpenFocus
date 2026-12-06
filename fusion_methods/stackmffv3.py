@@ -25,8 +25,6 @@ from utils.performance_profile import current as _profile
 from fusion_methods import neural_common as common
 
 
-# 网络以 4x4 卷积下采样 4 倍，模型内部把输入 pad 到 64 的倍数；这里用同一
-# 对齐量预处理批内瓦片，让同批张量形状一致。
 PAD_ALIGN = common.ATTENTION_PAD_ALIGN
 
 SOFT_SIGMA = 0.5
@@ -43,8 +41,6 @@ def normalize_mode(mode):
     """Coerce a UI/CLI value to a supported output mode."""
     mode = str(mode or 'soft').strip().lower()
     return mode if mode in VALID_MODES else 'soft'
-
-
 
 
 def _cancel(should_cancel):
@@ -156,7 +152,6 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
             except common.StackMFFKernelUnavailable:
                 kernels = None
         if not used_native_argmax:
-            # NumPy packs strided argmax input. Bound that copy by stack depth.
             row_bytes = len(frames) * width * probs.dtype.itemsize
             scan_rows = max(1, min(height, (8 * 1024 ** 2) // row_bytes))
             for row in range(0, height, scan_rows):
@@ -173,7 +168,6 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
     is_hard = selected_indices is not None
     source_dtypes = ({np.float32} if normalize_stack else {frame.dtype for frame in frames}) if not is_hard else None
 
-    # Resident fast path: partition rows once across all frames for L2 locality.
     row_workers = min(workers, height, max(1, (height * width) // 16384))
     if (row_workers > 1 and kernels is not None and result.flags.c_contiguous
             and height >= 2 and height * width >= 65536
@@ -279,8 +273,6 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
             if all(first == stop for first, stop in remaining):
                 del blend, image, src_view
                 continue
-            # A later band can require a new specialization. Keep completed
-            # bands so the fallback does not accumulate this source twice.
             kernels = None
 
         for first, last in remaining:
@@ -375,7 +367,6 @@ def _stage_gray(frames, should_cancel, *, threads=1):
                 kernels=kernels, scratch=scratch,
             )
             del raw
-    # Match the attention runtime's right and bottom padding without restaging luma.
     if ph or pw:
         mode = 'reflect' if ph < h and pw < w else 'edge'
         for plane in batch[0]:
@@ -433,7 +424,6 @@ def _stackmffv3_batch_impl(tiles_list, model_path, use_gpu, mode='soft',
                                        plan.native_threads, inference_scale)
             del batch_input
             h, w = frames[0].shape[:2]
-            # Color mixing does not need an N-frame color stack.
             grayscale = frames[0].ndim == 2
             with profile.stage('blend_tile'):
                 fused = _blend_tile(probs[0, :, :h, :w], frames, mode, should_cancel,

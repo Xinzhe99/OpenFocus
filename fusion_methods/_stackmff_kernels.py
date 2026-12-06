@@ -16,8 +16,6 @@ def _optional_kernel(function):
     compile_signature = dispatcher.compile
 
     def compile_with_admission(signature):
-        # Lazy overload misses include disk cache loads. Serialize the memory
-        # check with compilation so workers can reuse an overload just built.
         with global_compiler_lock:
             if signature in dispatcher.overloads:
                 return compile_signature(signature)

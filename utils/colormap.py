@@ -14,7 +14,6 @@ from typing import Dict, List, Sequence, Tuple
 import cv2
 import numpy as np
 
-# (id, cv2 attribute, reversed variant id)
 _BUILTIN_CV = (
     ("turbo", "COLORMAP_TURBO"),
     ("parula", "COLORMAP_PARULA"),
@@ -79,10 +78,8 @@ def get_lut(colormap_id: str,
     elif key.startswith("custom:"):
         if not custom_stops:
             raise ValueError(f"{key} requires color stops")
-        return build_lut_from_stops(custom_stops)  # not cached: user-editable
+        return build_lut_from_stops(custom_stops)
     else:
-        # 注意 partition("_r") 的尾部是空串（"_r" 是后缀本身），必须用
-        # endswith 判断反转变体
         rev = key.endswith("_r")
         base = key[:-2] if rev else key
         attr = dict(_BUILTIN_CV).get(base)

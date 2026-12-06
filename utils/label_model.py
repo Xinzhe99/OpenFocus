@@ -97,7 +97,6 @@ class Label:
             cfg.format = cfg.text
         cfg.text = ""
         if "target" not in data:
-            # Legacy projects only stored target_stack (0=input, 1=registered).
             legacy = int(data.get("target_stack", 1) or 0)
             cfg.target = "input" if legacy == 0 else "registered"
         label = cls(cfg, str(data.get("label_id") or ""))
@@ -111,7 +110,6 @@ class LabelSet:
     def __init__(self, labels: Optional[Iterable[Label]] = None) -> None:
         self._labels: List[Label] = list(labels or [])
 
-    # ---------------------------------------------------------------- access
     def __iter__(self):
         return iter(self._labels)
 
@@ -135,7 +133,6 @@ class LabelSet:
     def any_enabled(self, target: str) -> bool:
         return bool(self.for_target(target))
 
-    # --------------------------------------------------------------- mutate
     def add(self, label: Label) -> Label:
         self._labels.append(label)
         return label
@@ -169,7 +166,6 @@ class LabelSet:
     def clear(self) -> None:
         self._labels.clear()
 
-    # ---------------------------------------------------------- persistence
     def to_dict(self) -> List[dict]:
         return [label.to_dict() for label in self._labels]
 

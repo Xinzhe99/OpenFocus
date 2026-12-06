@@ -992,8 +992,6 @@ class GpuGfg:
                            f'({staging >> 20} MiB needed, {host_budget >> 20} MiB available)')
 
         need_t1 = rad_mean > _LOCAL_IA_MAX_RAD
-        # Pass 2 peak: gray(4n) + ia(4n) + [t1(4n)] + val(4n) + sob(4n) + idx(4n) + sub(32*n_sub) + src
-        # Pass 3 peak: idx(4n) + acc(16n) + sub(32*n_sub) + src
         n_mult = 24 if need_t1 else 20
         need = (n_mult * n
                 + 32 * n_sub
@@ -1097,7 +1095,6 @@ class GpuGfg:
             red_groups = max(1, min(256, _cdiv(n, 256)))
             wg4_buf = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, red_groups * 16)
 
-            # Frame 0 upload + dominant channel selection.
             host0, ch0, kind0, rev0 = prepare_upload(0, frames[0], should_cancel)
             in_flight = True
             self.cl.enqueue_copy(self.q, src_bufs[0], async_upload_view(host0), is_blocking=False)
@@ -1158,12 +1155,10 @@ class GpuGfg:
             local_128 = (128, 1)
             r_sub = max(1, _GF_RADIUS // _GF_SUB)
 
-            # Pass 2: Focus map + Sobel-tie-broken streaming decision.
             valid_indices = [
                 idx for idx in range(count)
                 if not (scale > 0.0 and focus_vals[idx] < scale * max_focus)
             ]
-            # Prefetch frames after index 0 (frame 0 is already loaded in host0).
             rest_indices = [idx for idx in valid_indices if idx > 0]
             rest_frames = [frames[idx] for idx in rest_indices]
             rest_slots = min(prefetch_slots, max(0, len(rest_indices) - 1)) if rest_indices else 0
@@ -1311,7 +1306,6 @@ class GpuGfg:
             _release_buffers(val_buf, sob_buf, ia_buf, t1_buf, gray_buf)
             val_buf = sob_buf = ia_buf = t1_buf = gray_buf = None
 
-            # Compute active flags and exact per-frame bounding boxes on GPU.
             wins_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, count * 4))
             ymin_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, count * 4))
             ymax_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, count * 4))
@@ -1342,7 +1336,6 @@ class GpuGfg:
             _release_buffers(wins_buf, ymin_buf, ymax_buf, xmin_buf, xmax_buf)
             wins_buf = ymin_buf = ymax_buf = xmin_buf = xmax_buf = None
 
-            # Pass 3: ROI-restricted guided-filter mask refinement + zero-ab-skip RGB accumulation.
             acc_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 16 * n))
             in_flight = True
             self.cl.enqueue_fill_buffer(self.q, acc_buf, np.float32(0.0), 0, 16 * n)
@@ -1388,7 +1381,6 @@ class GpuGfg:
                 y0_k, y1_k = int(ymin[index]), int(ymax[index])
                 x0_k, x1_k = int(xmin[index]), int(xmax[index])
 
-                # Map active pixel bbox to sub-grid bbox + exact two-pass r_sub support.
                 win_sy0 = max(0, (y0_k * h_sub) // height)
                 win_sy1 = min(h_sub, ((y1_k + 1) * h_sub + height - 1) // height)
                 win_sx0 = max(0, (x0_k * w_sub) // width)
@@ -1490,7 +1482,6 @@ class GpuGfg:
             _release_buffers(sub4_buf, ab_buf, mab_buf)
             sub4_buf = ab_buf = mab_buf = None
 
-            # Zero-weight fallback: only resolve frames referenced by sum_w <= 1e-6 pixels.
             zcnt_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, 4)
             in_flight = True
             self.cl.enqueue_fill_buffer(self.q, zcnt_buf, np.uint32(0), 0, 4)

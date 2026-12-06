@@ -298,8 +298,6 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None):
         if current_orientation not in range(1, 9) or (orientation is not None and current_orientation != orientation):
             raise ValueError('TIFF plane orientations differ within the OME Z group')
         orientation = current_orientation
-        # The raw path allocates one page. A codec can hold the decoded page,
-        # a decoded strip or tile, and both the encoded chunk and its segments.
         layout = _stored_tiff_layout(page)
         if layout is not None:
             require_memory(page.nbytes * 2)
@@ -337,8 +335,6 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None):
 
 
 def _ome_image_description(image, metadata):
-    # Construct the XML attributes with ElementTree so Unicode and quotes in
-    # channel and series names survive the TIFF ImageDescription field.
     root = ElementTree.Element('OME', xmlns='http://www.openmicroscopy.org/Schemas/OME/2016-06')
     series_name = metadata['series_name'] or sanitize_filename_component(metadata['source_file'])
     series = ElementTree.SubElement(root, 'Image', ID='Image:0', Name=series_name)

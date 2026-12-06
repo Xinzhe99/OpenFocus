@@ -23,7 +23,6 @@ def _inputs(input_source, img_resize, should_cancel):
     return frames, shape
 
 
-
 def _depth(frames, shape, img_resize, kernel_size, smoothing, should_cancel,
            depth_override, thread_count, progress_callback=None, *, return_codes=False,
            half_resolution=False, preserve_detail=False, feather=0, use_gpu=True, gpu=None,
@@ -141,7 +140,6 @@ def _merge_codes(accumulator, current, depth, index, count, should_cancel,
     return None
 
 
-
 def _output_codes(codes, frames, should_cancel, *, source_scale=1):
     import sys
     from fusion_methods.openfocus_ab import _check_cancel
@@ -194,15 +192,13 @@ def _output_codes(codes, frames, should_cancel, *, source_scale=1):
     return output
 
 
-
-
 def _active_sources(depth, count, should_cancel, *, tiles=None):
     """Reject whole sources before decoding when no code band uses them."""
     import sys
     import threading
     from fusion_methods.openfocus_ab import _check_cancel
     active = np.zeros(count, dtype=bool)
-    active[0] = True  # The first merge initializes every output sample.
+    active[0] = True
     step = 65535 // (count - 1)
     km = sys.modules.get('fusion_methods._openfocus_kernels')
     hooks_default = (km is None or km.active_source_rows is getattr(km, '_DEFAULT_ACTIVE_SOURCE_ROWS', None))
@@ -347,7 +343,6 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
                 out = resolver(None)
                 if out is not None:
                     return out
-                # Rare fallback if proxy decode fails on disk.
                 import cv2
                 from core.source_frames import resolve_frame, without_source_cache_growth
                 from fusion_methods._openfocus_pixels import frame_gray_codes
@@ -609,7 +604,6 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17,
                             future.cancel()
 
         if resident_flag:
-            # Charge the current decode and any other upload still holding its host buffer.
             fixed_host = per_slot * (2 if getattr(gpu, '_merge_ping_pong', False) else 1)
             fixed_host += getattr(gpu, '_merge_unified_bytes', 0)
             if result is not None:
@@ -709,7 +703,6 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17,
             gpu = None
     if not resident or failure is not None:
         bands, columns = ((side + _MERGE_TILE - 1) // _MERGE_TILE for side in depth.shape)
-        # Limit the auxiliary mask for deep stacks.
         tiles = (np.zeros((bands, columns, count), dtype=bool)
                  if bands * columns * count <= _MAX_MERGE_MASK_BYTES else None)
         active = _active_sources(depth, count, should_cancel, tiles=tiles)
@@ -738,7 +731,6 @@ def _pyramid_levels(height, width):
     levels = [(height, width)]
     while True:
         next_level = ((height + 1) // 2, (width + 1) // 2)
-        # Thin images still need a detail level for focus selection.
         if min(next_level) < 16 and (len(levels) > 1 or next_level == levels[-1]):
             return levels
         levels.append(next_level)

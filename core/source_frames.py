@@ -30,8 +30,6 @@ from utils.logging_setup import get_logger
 logger = get_logger(__name__)
 PREVIEW_EDGE = 768
 PREVIEW_DECODE_BUDGET = 32 * 1024 * 1024
-# Poorly compressed UHD PNGs can occupy another raster's worth of encoded
-# bytes. Leave space for scanlines, resize tables and preview pixels.
 _PREVIEW_WORKING_BYTES = 72 * 1024 * 1024
 _DEFAULT_PIL_THUMBNAIL = Image.Image.thumbnail
 _RAW_CALIBRATION_CACHE_LIMIT = 2048
@@ -203,15 +201,12 @@ def _admit_source_decode(required, should_cancel=None):
             try:
                 require_memory(required, snapshot=probe_memory())
             except ResourceLimitError:
-                # Cache owners are expendable; borrowed images remain valid.
                 SOURCE_CACHE.clear()
                 try:
                     require_memory(required, snapshot=probe_memory())
                 except ResourceLimitError:
                     if not _active_decodes:
                         raise
-                    # Prevent new decodes overtaking the wait, so a stream of
-                    # workers cannot indefinitely hide a real shortage.
                     _decode_draining = True
                     try:
                         while _active_decodes:
@@ -364,9 +359,6 @@ def ensure_preview(frame, should_cancel=None):
                 object.__setattr__(frame, 'preview_is_available', False)
                 return _unavailable_preview(w, h)
             return scan_raw_preview(frame, should_cancel=should_cancel)
-        # The descriptor already owns verified linear calibration. A display
-        # preview needs only the embedded image; asking for calibration again
-        # makes rawpy unpack the full sensor for every preview.
         loaded = scan_source(frame.path, frame.scale, linear=False,
                              page_index=frame.page, should_cancel=should_cancel)[0]
         if loaded.fingerprint != frame.fingerprint:
@@ -379,7 +371,6 @@ def ensure_preview(frame, should_cancel=None):
         object.__setattr__(frame, 'preview_is_available', loaded.preview_is_available)
         object.__setattr__(frame, 'preview_is_display', loaded.preview_is_display)
     return frame.preview.get() if isinstance(frame.preview, PreviewPixels) else frame.preview
-
 
 
 def ensure_display_preview(frame, should_cancel=None):
@@ -414,7 +405,6 @@ def _decode_raw_preview(frame, should_cancel, *, develop):
         raise OSError(f'Source changed since it was opened: {frame.path}')
     import rawpy
     from core.resource_policy import require_memory, raw_sensor_shape, raw_decode_bytes
-    # Admit the native sensor, including masked margins, before imread unpacks.
     if frame.raw_sensor_shape:
         height, width = frame.raw_sensor_shape
     else:
@@ -536,7 +526,7 @@ def _windows_change_time_trusted(path):
         name = ctypes.create_unicode_buffer(26)
         try:
             trusted = bool(
-                kernel32.GetDriveTypeW(root) == 3      # DRIVE_FIXED
+                kernel32.GetDriveTypeW(root) == 3
                 and kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 26)
                 and name.value.strip().upper() == 'NTFS')
         except OSError:
@@ -596,8 +586,6 @@ def _jpeg_header_is_single_scan(image, components):
     stream = getattr(image, 'fp', None)
     if stream is None or not components or image.info.get('progressive') or image.info.get('progression'):
         return False
-    # Pillow opens the header through the first SOS. Walk only those markers,
-    # skipping their payloads and preserving the position for preview decoding.
     position = stream.tell()
     try:
         stream.seek(0)
@@ -628,7 +616,6 @@ def _jpeg_header_is_single_scan(image, components):
 
 
 def _jpeg_full_buffer_bytes(width, height, components):
-    # libjpeg stores 16-bit DCT coefficients, padded to MCUs of up to 32×32.
     return 2 * components * (width + 31) * (height + 31)
 
 
@@ -639,7 +626,7 @@ def _decode_spng_stream(image, should_cancel, *, allow_color_types=(0, 2, 6), ex
     stream = image.fp
     if stream is None:
         return None
-    position = stream.tell()  # Pillow stops at the first IDAT payload.
+    position = stream.tell()
     try:
         stream.seek(0)
         header = stream.read(33)
@@ -663,8 +650,6 @@ def _decode_spng_stream(image, should_cancel, *, allow_color_types=(0, 2, 6), ex
         if data_bytes < 12:
             return None
         encoded_bytes = len(header) + data_bytes
-        # libspng uses two filter rows and a third row for interlaced input,
-        # plus its decoder context, padding and zlib's inflate state/window.
         decode_bytes = encoded_bytes + raster_bytes + 3 * width * channels + 128 * 1024
         working = max(decode_bytes, extra_bytes)
         if working > _PREVIEW_WORKING_BYTES:
@@ -672,9 +657,6 @@ def _decode_spng_stream(image, should_cancel, *, allow_color_types=(0, 2, 6), ex
         require_memory(working)
         _check_preview_cancel(should_cancel)
 
-        # Pillow has already read the metadata. Give SPNG only IHDR and the
-        # pixel stream so it cannot also inflate ancillary headers such as
-        # compressed text and ICC profiles during pixel admission.
         stream.seek(start)
         encoded = bytearray(encoded_bytes)
         encoded[:len(header)] = header
@@ -709,8 +691,6 @@ def _png_preview_extra_bytes(image, target, channels, alpha, orientation):
             resize_scratch = 4 * ((width // target_width) * (height // target_height)
                                   + target_width * channels)
         else:
-            # INTER_AREA uses two tables of 12-byte entries per source
-            # coordinate and two float rows per active output task.
             tasks = min(target_height, max(1, cv2.getNumThreads()))
             resize_scratch = (24 * (width + height) + 4 * (target_height + 1)
                               + 8 * target_width * channels * tasks)
@@ -775,7 +755,7 @@ def _png_scanline_is_opaque(buf, offset, row_bytes, row_idx, bpp, alpha_offsets)
                     opaque = bool(np.all(lane == 255))
                 elif flt in (1, 4):
                     opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
-                else:  # flt == 3
+                else:
                     opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 128))
             else:
                 if flt == 0:
@@ -784,7 +764,7 @@ def _png_scanline_is_opaque(buf, offset, row_bytes, row_idx, bpp, alpha_offsets)
                     opaque = int(lane[0]) == 255 and bool(np.all(lane[1:] == 0))
                 elif flt in (2, 4):
                     opaque = bool(np.all(lane == 0))
-                else:  # flt == 3
+                else:
                     opaque = int(lane[0]) == 128 and bool(np.all(lane[1:] == 0))
             if not opaque:
                 return False
@@ -1065,7 +1045,6 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
     jpeg = getattr(image, 'format', None) == 'JPEG'
     if jpeg and jpeg_single_scan is None:
         jpeg_single_scan = _jpeg_header_is_single_scan(image, components)
-    # Reduced decoding still needs original-size coefficients for multiple scans.
     coefficients = (_jpeg_full_buffer_bytes(width, height, components)
                     if info.get('progressive') or info.get('progression')
                     or (jpeg and not jpeg_single_scan) else 0)
@@ -1122,9 +1101,7 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
             except InterruptedError:
                 raise
             except (ImportError, OSError, RuntimeError, ValueError, ResourceLimitError):
-                pass  # Pillow can use a streaming input with lower peak RAM.
-    # Aspect-correct draft targets let libjpeg choose its largest useful DCT
-    # reduction. Other formats retain native geometry and are checked below.
+                pass
     image.draft('CMYK' if cmyk else 'RGB', target)
     working = image.width * image.height * max(4, len(image.getbands())) * itemsize * 4 + coefficients + row_scratch
     if working > PREVIEW_DECODE_BUDGET:
@@ -1195,8 +1172,6 @@ def _raw_lzw_preview(page, should_cancel=None):
             if len(data) != length:
                 raise ValueError('Truncated embedded TIFF preview')
             yield data
-    # A standalone IFD references only these compressed strips/tiles. Building
-    # its small header avoids an optional LZW encoder or reading the RAW payload.
     header = (b'II*\x00\x08\x00\x00\x00' if page.parent.byteorder == '<'
               else b'MM\x00*\x00\x00\x00\x08')
     ifd = TiffImagePlugin.ImageFileDirectory_v2(ifh=header)
@@ -1213,7 +1188,7 @@ def _raw_lzw_preview(page, should_cancel=None):
         ifd[278] = page.rowsperstrip
     if page.extrasamples:
         ifd[338] = tuple(map(int, page.extrasamples))
-    ifd.tagtype[offsets_tag] = ifd.tagtype[counts_tag] = 4  # TIFF LONG
+    ifd.tagtype[offsets_tag] = ifd.tagtype[counts_tag] = 4
     ifd[offsets_tag] = (0,) * len(page.dataoffsets)
     ifd[counts_tag] = tuple(page.databytecounts)
     # Pillow relocates StripOffsets relative to the end of the serialized IFD,
@@ -1276,15 +1251,12 @@ def _raw_bitmap_preview(path, orientation, should_cancel=None, *, tif=None):
                 continue
             if isinstance(preview, _UnavailablePreview):
                 continue
-            # The TIFF decoder has already applied the IFD orientation.
-            # Normalize that before applying the full sensor's orientation.
             page_orientation = _tiff_orientation(page)
             inverse = {6: 8, 8: 6}.get(page_orientation, page_orientation)
             return _orient(_orient(preview, inverse), orientation)
     except InterruptedError:
         raise
     except (OSError, ValueError, struct.error, tifffile.TiffFileError):
-        # A truncated header can fail inside tifffile's own unpacking.
         pass
     finally:
         if close_tif and tif is not None:
@@ -1588,14 +1560,12 @@ class SourceFrame:
     preview_is_display: bool = False
     native_shape: tuple = ()
     preview_is_available: bool = True
-    # Native single-channel samples; the common decoder still exposes BGR pixels.
     grayscale: bool = False
     raw_sensor_shape: tuple = ()
-    _rgb_tiff_offset: int | None = None  # Bound only on a fusion-local descriptor.
+    _rgb_tiff_offset: int | None = None
     _rgb_tiff_generation: tuple | None = None
     _jpeg_components: int = 0
     _jpeg_single_scan: bool = False
-    # Compressed bytes of a TIFF page the parallel strip decoder reads.
     _tiff_strip_bytes: int = 0
     _raw_kind: str = ""
     _raw_develop_dirty: bool = False
@@ -1649,7 +1619,6 @@ class SourceFrame:
             self._validate_direct_tiff_stream(stream)
 
     def _source_cache_key(self):
-        # Native gray and display BGR layouts retain independent cached buffers.
         return (self.path, self.page, self.fingerprint, self.scale,
                 tuple(tuple(sorted(op.items())) for op in self.transforms),
                 self.linear_metadata, tuple(self.shape),
@@ -1729,8 +1698,6 @@ class SourceFrame:
             scaled_at_decode = False
             if self.linear_metadata is not None:
                 from utils.linear_dng import load_linear_raw
-                # Calibration is checked again because the source can be replaced
-                # on filesystems with coarse timestamps.
                 image, metadata = load_linear_raw(self.path, scale_factor=self.scale)
                 _check_resolution_cancel(should_cancel)
                 from core.image_loader import linear_raw_metadata_matches
@@ -1757,7 +1724,6 @@ class SourceFrame:
                                                                or _active_raw_develop_settings()))
                     scaled_at_decode = 0 < self.scale <= 1
                 elif is_scaled_jpeg(self.path, self.scale):
-                    # Reduced before its EXIF orientation, by this job's resizer.
                     image = decode_image(self.path, scale_factor=self.scale,
                                          preserve_grayscale=self.ndim == 2,
                                          area_resizer=_area_resizer.get())
@@ -1811,7 +1777,6 @@ class SourceFrame:
         return self.full_resolution()[item]
 
     def copy(self):
-        # Explicit array copy is a pixel operation, never a GUI metadata operation.
         return store_frame(self.full_resolution())
 
 
@@ -1829,8 +1794,6 @@ class ProcessedFrame:
     dtype: np.dtype
     should_cancel: object = None
     scratch_bytes: int = 0
-    # False when this frame's own cached result is the only later reader of
-    # its processed source: the source is then looked up but never stored.
     store_source: bool = True
 
     @property
@@ -1851,7 +1814,6 @@ class ProcessedFrame:
 
     @property
     def preview_is_display(self):
-        # Processed previews sample processing pixels, including linear RAW.
         return False
 
     @property
@@ -1907,9 +1869,6 @@ class ProcessedFrame:
             jpeg_warp = _is_mappable_jpeg_warp(self)
             jpeg_exposure = _can_map_exposure(self)
             snapshot = probe_memory() if jpeg_warp or jpeg_exposure else None
-            # When staging one-use pixels, prefer a mapping as soon as the
-            # heap path outgrows the frame budget. Later frames then have the
-            # same bounded workspace even if the desktop's headroom drops.
             mapped = snapshot is not None and (
                 required > ram_ceiling(snapshot)
                 or (getattr(cache, 'read_only', False) and required > frame_ram_budget(snapshot)))
@@ -2506,7 +2465,6 @@ def borrow_frame_region(frame, key, *, should_cancel=None):
 
     image = resolve_frame(frame, should_cancel=should_cancel)
     if isinstance(frame, SourceFrame) and frame._rgb_tiff_offset is not None:
-        # The TIFF mapping belongs to this read alone.
         yield image[key]
     else:
         with frame_region(image, key) as region:
@@ -2528,15 +2486,12 @@ def resolve_region(frame, x, y, width, height, *, channels=None, should_cancel=N
         if not direct.flags.owndata or not direct.flags.c_contiguous:
             direct = _copy_region_pixels(direct, should_cancel)
         return direct
-    # Resolve the frame itself. Resolving a crop descriptor would admit the
-    # frame's whole decode workspace again, even when its pixels are cached.
     with scratch_directory():
         select_frame_scratch((frame,), should_cancel=should_cancel)
         image = resolve_frame(frame, should_cancel=should_cancel)
     crop = region.processor(image)
     if crop.shape != region.shape:
         raise ValueError('Requested region does not fit the frame')
-    # Resolution admitted any decode, so the tile is the only new allocation.
     return _copy_region_pixels(crop, should_cancel)
 
 
@@ -2603,7 +2558,6 @@ class _ExposureGain:
             return image
         allocate = create_frame if mapped else create_transient_frame
         output = allocate(image.shape, image.dtype)
-        # Keep mapped output pages outside the long-lived staged stack's views.
         with (frame_region(output, write=True) if mapped else nullcontext(output)) as destination:
             if self.target is not None and _uses_exposure_table(image.shape, image.dtype):
                 _match_through_table(image, self.gain, destination, should_cancel)
@@ -2615,7 +2569,6 @@ class _ExposureGain:
         return output
 
     def can_preview(self, is_display, linear_metadata):
-        # A developed thumbnail cannot reproduce a gain applied before development.
         return self.gain is not None and (self.gain == 1 or not is_display or linear_metadata is None)
 
     def preview(self, image, is_display, linear_metadata):
@@ -2643,7 +2596,6 @@ def exposure_frames(frames, gains, should_cancel=None, *, normalize=False):
             continue
         strip = min(frame.shape[0], 128) * math.prod(frame.shape[1:])
         if convert:
-            # As normalize_frames: the output and one float32 strip.
             dtype, workspace = np.float32, frame.size * 4 + strip * 4
         else:
             dtype, workspace = frame.dtype, frame.nbytes + strip * (4 + frame.dtype.itemsize)
@@ -2658,7 +2610,6 @@ def _matched_strip(strip, gain):
     """Exposure-matched copy of one strip, in the strip's own dtype."""
     from utils.image_utils import apply_exposure_gain, normalize_fuse_input, quantize_fuse_output
     if strip.dtype == np.uint16:
-        # Match normalized float32 exposure before restoring native codes.
         normalized, _ = normalize_fuse_input([strip])
         adjusted = apply_exposure_gain(normalized[0], gain)
         del normalized
@@ -2666,7 +2617,6 @@ def _matched_strip(strip, gain):
     return apply_exposure_gain(strip, gain)
 
 
-# Integer frames this many times larger than their lookup table use the table.
 _EXPOSURE_TABLE_MIN_RATIO = 4
 
 
@@ -2710,18 +2660,12 @@ def _match_through_table(image, gain, output, should_cancel):
     table = _exposure_table(gain, image.dtype, image.shape)
     if (image.ndim == 3 and image.flags.c_contiguous and output.flags.c_contiguous
             and (table == table[:, :1]).all()):
-        # Without alpha every channel maps alike. The frame is then one plane
-        # of samples behind a single column, which about halves a worker's time.
         table = np.ascontiguousarray(table[:, :1])
         image = image.reshape(image.shape[0], -1)
         output = output.reshape(output.shape[0], -1)
 
-    # A serial frame owner (a large prepared stack) lends its warp threads to
-    # the matcher as well. Each row maps independently, so bands are exact.
     workers = 1 if uses_rows() else _warp_thread_budget()
     if workers > 1:
-        # The guard raises for the frame's own cancellation, so it also stops
-        # the bands under a job, whose check does not return the predicate.
         check = cancellation_check(lambda: _check_resolution_cancel(should_cancel))
         _run_row_bands(image.shape[0], 128, check, table_rows, image, table, output,
                        parallel_pixels=image.shape[0] * image.shape[1], workers=workers)
@@ -2741,9 +2685,6 @@ def _exposure_workspace_bytes(frame):
              * (12 if dtype == np.uint16 else 4 + dtype.itemsize))
     if not _uses_exposure_table(frame.shape, dtype):
         return strip
-    # The mean still reads one strip. Building a table runs the strip path over
-    # a ramp of every code: the ramp, two float32 copies, the quantized codes
-    # and the table itself.
     return max(strip, _exposure_table_entries(frame.shape, dtype) * 16)
 
 
@@ -2755,12 +2696,8 @@ def match_exposure_frames(frames, should_cancel=None, *, reference_index=0, matc
     with frame_region(resolve_frame(reference, should_cancel=should_cancel)) as pixels:
         target = _exposure_mean(pixels, should_cancel, normalize_uint16=True, match_rgb=match_rgb)
 
-    # A matched frame is cached for every later reader in the render, so its
-    # processed (for example aligned) source is needed again only when the GUI
-    # may retain aligned pixels afterwards. Larger stacks are never retained.
     from core.frame_resolution_cache import within_retention_limit
     store_sources = within_retention_limit(frames)
-    # Native u16 restoration peaks at three float32 strips; outputs stay bounded.
     return [process_frame(frame, _ExposureGain(1.0 if frame is reference else None, target, should_cancel),
                           store_source=store_sources,
                           should_cancel=should_cancel,
@@ -2843,8 +2780,6 @@ def frame_resolution_bytes(frame, *, metadata_only=False):
         decode_peak = frame_resolution_bytes(source, metadata_only=metadata_only)
         if not decode_peak:
             return frame.scratch_bytes
-        # The finished source enters processing after decoder scratch is freed.
-        # Its array may be a crop that keeps a larger source buffer alive.
         input_bytes = source.nbytes
         while isinstance(source, ProcessedFrame):
             source = source.source
@@ -2857,8 +2792,6 @@ def frame_resolution_bytes(frame, *, metadata_only=False):
                 and frame.orientation == 1 and frame.linear_metadata is None):
             from core.image_loader import TIFF_STRIP_DECODE_MARGIN_BYTES
 
-            # The parallel strip decoder holds the page, the strips in flight
-            # and the compressed runs being read.
             return 2 * frame.nbytes + frame._tiff_strip_bytes + TIFF_STRIP_DECODE_MARGIN_BYTES
         encoded = frame.fingerprint[0] if metadata_only else os.path.getsize(frame.path)
         if frame.raw_sensor_shape:
@@ -2884,9 +2817,6 @@ def _jpeg_resolution_bytes(frame, encoded):
     height, width = frame.shape[:2]
     coefficients = (0 if frame._jpeg_single_scan else
                     _jpeg_full_buffer_bytes(width, height, frame._jpeg_components))
-    # The OpenCV fallback can copy its decoded Mat into NumPy, and orientation
-    # can allocate a second frame. Neither step overlaps libjpeg's coefficients.
-    # The Pillow fallback checks its larger workspace before decoding.
     return encoded + _jpeg_scanline_workspace_bytes(frame) + max(frame.nbytes + coefficients, 2 * frame.nbytes)
 
 
@@ -2981,7 +2911,6 @@ def resolve_frames_in_order(frames, workers, *, should_cancel=None, thread_count
     inner_threads = max(1, cpu_cap // workers)
 
     def init_worker():
-        # OpenMP limits may be thread-local for the RAW decoder.
         threadpool_limits(limits=inner_threads)
 
     previous_cv_threads = exchange_opencv_threads(0)
@@ -3004,7 +2933,6 @@ def resolve_frames_in_order(frames, workers, *, should_cancel=None, thread_count
                         pending.append((frame, pool.submit(context.run, resolve_with_threads, frame, inner_threads)))
                     if not pending:
                         break
-                    # Surface a later failure without waiting for earlier work.
                     for _, future in pending:
                         if future.done() and future.exception() is not None:
                             future.result()
@@ -3084,8 +3012,6 @@ def materialize_frames(frames, should_cancel=None, *, staging_bytes=0,
             def append(image):
                 check_cancel()
                 if not is_mapped_frame(image):
-                    # The next decode must still fit after this copy becomes resident.
-                    # Iterator sources have no bound for the remaining decode peak.
                     use_ram = prefer_ram and known
                     pending_bytes = min(workers, max(0, total - len(result) - 1)) * decode_peak
                     if use_ram and pending_bytes:
@@ -3208,7 +3134,6 @@ def materialize_for_repeated_access(frames, should_cancel=None, *, thread_count=
         return frames
     lazy = [frames[i] for i in indices]
     from core.frame_storage import ScratchSpaceError, scratch_directory, select_scratch
-    # A crop of an earlier snapshot still answers for that snapshot's file.
     originals = [_original_source(frame) for frame in lazy]
     originals = [original if isinstance(original, SourceFrame) else None for original in originals]
     paths = [original.path for original in originals if original is not None]
@@ -3247,8 +3172,6 @@ def transform_frame(frame, operation, **params):
         shape = (params['height'], params['width']) + frame.shape[2:]
     else:
         shape = frame.shape
-    # Resize metadata changes the pixel domain; its preview retains a bounded
-    # representation of that new domain instead of allocating a full image.
     preview_op = op
     if operation == 'resize':
         factor = min(1.0, PREVIEW_EDGE / max(shape[:2]))
@@ -3280,7 +3203,6 @@ def _opencv_tiff_preview(page):
                                  range=(page.index, page.index + 1))
     if not ok or len(pages) != 1:
         raise ValueError(f'Could not decode TIFF preview page {page.index + 1}')
-    # libtiff has already applied Orientation; do not rotate this path again.
     image = pages[0]
     from core.image_loader import _has_transparency, UnsupportedTransparency
     if _has_transparency(image):
@@ -3332,9 +3254,6 @@ def _validate_tiff_alpha(page, should_cancel=None):
             if np.min(band) != opaque:
                 raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
         return
-    # Missing optional codecs and oversized strips must use the same admitted
-    # native decoder as previews. An unavailable preview cannot prove opacity.
-    # OpenCV decodes a gray page without its alpha, so only tifffile can.
     if int(page.compression) == 5 and samples == 4 and not separate and _prefer_eager_opencv_lzw(page):
         _check_preview_cancel(should_cancel)
         preview = _opencv_tiff_preview(page)
@@ -3350,7 +3269,6 @@ def _validate_tiff_alpha(page, should_cancel=None):
     from core.resource_policy import require_memory
     require_memory(working)
     try:
-        # The budget covers one compressed segment and its decoded pixels.
         for segment, position, _shape in page.segments(maxworkers=1, buffersize=0):
             _check_preview_cancel(should_cancel)
             plane, _, y, x, _ = position
@@ -3393,17 +3311,13 @@ def _tiff_preview(page, should_cancel=None):
     palette = int(page.photometric) == 3
     if (int(getattr(page, 'compression', 1)) == 5 and not (cmyk or palette or channels == 2)
             and _prefer_eager_opencv_lzw(page)):
-        # Ordinary small LZW pages can use OpenCV's bundled libtiff without
-        # requiring imagecodecs. It reduces gray-with-alpha samples to 8 bits.
         return _opencv_tiff_preview(page)
     from core.resource_policy import require_memory
     small_bytes = math.ceil(h / step) * math.ceil(w / step) * channels * np.dtype(page.dtype).itemsize
     if palette:
-        small_bytes *= 4  # Keep the sampled indices alongside their three color channels.
+        small_bytes *= 4
     if page.is_memmappable:
         require_memory(small_bytes * 4)
-        # is_memmappable guarantees asarray maps the existing source rather
-        # than decoding it to a temporary full-page allocation.
         mapped = page.asarray(out='memmap')
         sampled = (mapped[:, ::step, ::step].transpose(1, 2, 0) if separate
                    else mapped[::step, ::step])
@@ -3421,7 +3335,6 @@ def _tiff_preview(page, should_cancel=None):
         nodata = page.nodata if channels == 2 else 0
         small = np.full((math.ceil(h / step), math.ceil(w / step), channels), nodata, dtype=page.dtype)
         try:
-            # The default TIFF read buffer can hold more than the preview budget.
             for segment, position, _shape in page.segments(maxworkers=1, buffersize=0):
                 _check_preview_cancel(should_cancel)
                 if segment is None:
@@ -3447,7 +3360,6 @@ def _tiff_preview(page, should_cancel=None):
         profile = tag.value if tag is not None else b''
         return _orient(cmyk_to_bgr(Image.fromarray(small, 'CMYK'), path, profile), orientation)
     if channels == 2:
-        # Gray with alpha: an opaque page previews as gray.
         if np.any(small[:, :, 1] != np.iinfo(small.dtype).max):
             from core.image_loader import UnsupportedTransparency
             raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
@@ -3546,8 +3458,6 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel,
     if px_size_out is not None and tif.pages:
         from utils.scalebar import _calibration_from_tags, _rational
         try:
-            # Calibration historically comes from physical IFD 0, including
-            # containers whose first exported image is a later IFD.
             tags = tif.pages[0].tags
             desc = tags[270].value if 270 in tags else ''
             if isinstance(desc, bytes):
@@ -3556,7 +3466,7 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel,
             resunit = int(tags[296].value) if 296 in tags else 2
             px_size_out.append(_calibration_from_tags(str(desc or ''), xres, resunit))
         except (OSError, ValueError, TypeError, EOFError):
-            pass  # Use the existing calibration reader for unusual tag layouts.
+            pass
 
     frames = []
     profile_cache = {} if profiles_out is not None else None
@@ -3758,7 +3668,7 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
                                       native_shape=(height, width, 3), raw_sensor_shape=sensor_shape,
                                       preview_is_available=not isinstance(preview, _UnavailablePreview),
                                       _raw_kind=raw_kind))
-            raw_source = True  # handled inside tif_context
+            raw_source = True
     if not raw_source and not tiff_source:
         with Image.open(path) as image:
             from core.image_loader import _JPEG_EXTENSIONS, _pil_source_dtype, validate_pil_header

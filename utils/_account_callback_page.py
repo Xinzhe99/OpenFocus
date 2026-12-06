@@ -129,7 +129,6 @@ footer {
 
 
 def render(outcome, language):
-    # Only fixed copy is rendered. Callback parameters stay in the listener.
     lang = "zh" if language == "zh" else "en"
     copy = _COPY[lang]
     title, message = copy[outcome]
@@ -138,7 +137,6 @@ def render(outcome, language):
     try:
         icon = (Path(__file__).parent.parent / "assets" / "OpenFocus.ico").read_bytes()
     except OSError:
-        # A missing decorative asset should never interrupt the sign-in handoff.
         pass
     else:
         logo = f'<img src="data:image/x-icon;base64,{b64encode(icon).decode("ascii")}" width="36" height="36" alt="">'

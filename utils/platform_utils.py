@@ -121,7 +121,6 @@ def configure_native_worker_stack(worker) -> None:
         worker.setStackSize(max(worker.stackSize(), NATIVE_WORKER_STACK_BYTES))
 
 
-# 导出常用函数
 __all__ = [
     'get_os_type',
     'get_ui_font_families',
@@ -196,7 +195,6 @@ def _windows_physical_cores() -> int:
     func.restype = wintypes.BOOL
     RELATION_PROCESSOR_CORE = 0
     length = wintypes.DWORD(0)
-    # First call sizes the buffer; ERROR_INSUFFICIENT_BUFFER is expected.
     func(RELATION_PROCESSOR_CORE, None, ctypes.byref(length))
     if length.value <= 0:
         return 0
@@ -237,7 +235,6 @@ def _windows_core_records(raw, affinity_mask=0, affinity_group=0):
 
 def _parse_cpu_list(text: str) -> tuple[int, ...]:
     """Parse Linux sysfs cpulist syntax (e.g. '0-3,6,8-9') into CPU IDs."""
-    # Binary sysfs topology attributes can include the kernel's trailing NUL.
     text = text.removesuffix("\0").strip()
     if not text:
         return ()
@@ -291,8 +288,6 @@ def _linux_sysfs_physical_cores(affinity=None, sys_cpu_root: str = "/sys/devices
             cores += 1
             break
 
-    # A sibling list represents the whole core, even if a sibling's own
-    # topology files are unreadable. Use IDs only for CPUs still uncovered.
     id_groups = set()
     for cpu_id in remaining:
         topo = os.path.join(sys_cpu_root, f"cpu{cpu_id}", "topology")
@@ -387,8 +382,6 @@ def _parse_linux_cgroup_paths(controller, membership_text, mount_text):
     key also observes cgroup migration and mount changes on the next probe.
     """
     from pathlib import PurePosixPath
-    # Only "\n" ends a record: cgroup names may hold the other characters
-    # str.splitlines() treats as line boundaries.
     memberships = [line.strip().split(":", 2) for line in membership_text.split("\n")]
     mounts = mount_text.split("\n")
     paths = []
@@ -403,7 +396,6 @@ def _parse_linux_cgroup_paths(controller, membership_text, mount_text):
             continue
         if version == "cgroup" and controller not in right[2].split(","):
             continue
-        # mountinfo encodes whitespace and backslashes as octal escapes.
         def unescape(value):
             for encoded, decoded in (("\\040", " "), ("\\011", "\t"),
                                      ("\\012", "\n"), ("\\134", "\\")):
@@ -422,7 +414,6 @@ def _parse_linux_cgroup_paths(controller, membership_text, mount_text):
             try:
                 relative = location.relative_to(root)
             except ValueError:
-                # A cgroup namespace may expose its mount root as '/'.
                 if location != PurePosixPath("/"):
                     continue
                 relative = PurePosixPath(".")

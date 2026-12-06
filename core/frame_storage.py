@@ -23,11 +23,8 @@ _storage_notice_lock = threading.Lock()
 _storage_notice_path = None
 _storage_fallback_notifier = None
 _scratch = contextvars.ContextVar('openfocus_scratch', default=None)
-# Bound both the write size and the packing buffer for strided frames.
 _WRITE_CHUNK_BYTES = 8 << 20
 
-# Shared across jobs and copied producer contexts. Views keep their allocating
-# ndarray alive, so its finalizer releases the reservation after the last view.
 _ram_lock = threading.Lock()
 _ram_live_bytes = 0
 
@@ -46,7 +43,6 @@ def _try_ram_frame(shape, dtype):
     size = math.prod(shape) * dtype.itemsize
     if size < 0 or dtype.hasobject:
         raise ValueError('Transient frames require nonnegative numeric storage')
-    # Probing and allocating can collect arrays whose finalizers take this lock.
     snapshot = policy.probe_memory()
     cap = policy.frame_ram_budget(snapshot)
     with _ram_lock:
@@ -89,7 +85,7 @@ def _mount_table_signature():
     """
     import ctypes
 
-    class StatFs(ctypes.Structure):  # struct statfs with 64-bit inodes
+    class StatFs(ctypes.Structure):
         _fields_ = [('f_bsize', ctypes.c_uint32), ('f_iosize', ctypes.c_int32),
                     ('f_blocks', ctypes.c_uint64), ('f_bfree', ctypes.c_uint64),
                     ('f_bavail', ctypes.c_uint64), ('f_files', ctypes.c_uint64),
@@ -102,20 +98,20 @@ def _mount_table_signature():
 
     libc = ctypes.CDLL(None, use_errno=True)
     try:
-        getfsstat = libc['getfsstat$INODE64']  # Intel names the 64-bit-inode variant
+        getfsstat = libc['getfsstat$INODE64']
     except AttributeError:
         getfsstat = libc.getfsstat
     getfsstat.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
     getfsstat.restype = ctypes.c_int
     for _attempt in range(3):
-        count = getfsstat(None, 0, 2)  # MNT_NOWAIT
+        count = getfsstat(None, 0, 2)
         if count < 0:
             raise OSError(ctypes.get_errno(), 'getfsstat failed')
         entries = (StatFs * (count + 4))()
         filled = getfsstat(entries, ctypes.sizeof(entries), 2)
         if filled < 0:
             raise OSError(ctypes.get_errno(), 'getfsstat failed')
-        if filled < len(entries):  # otherwise a volume was mounted meanwhile; read again
+        if filled < len(entries):
             return tuple(sorted((entry.f_mntonname, entry.f_mntfromname, tuple(entry.f_fsid))
                                 for entry in entries[:filled]))
     raise OSError(errno.EAGAIN, 'the mount table kept changing')
@@ -135,7 +131,6 @@ def _mounted_volume_fact(key, query):
     try:
         signature = _mount_table_signature()
     except (OSError, AttributeError, TypeError, ValueError):
-        # No getfsstat in this C library: nothing tells when volumes change.
         return query()[0]
     with _volume_facts_lock:
         if _volume_facts.get('signature') != signature:
@@ -143,7 +138,7 @@ def _mounted_volume_fact(key, query):
             _volume_facts['signature'] = signature
         if key in _volume_facts:
             return _volume_facts[key]
-    value, complete = query()  # outside the lock: diskutil can take seconds
+    value, complete = query()
     if complete:
         with _volume_facts_lock:
             if _volume_facts.get('signature') == signature:
@@ -171,7 +166,6 @@ def _local_mounts():
                     device = os.path.realpath('/sys/dev/block/' + fields[2])
                     if not os.path.exists(device):
                         continue
-                    # Partitions inherit the removable flag from their parent.
                     block = device
                     while block.startswith('/sys/') and not os.path.exists(os.path.join(block, 'removable')):
                         parent = os.path.dirname(block)
@@ -252,8 +246,6 @@ def _default_is_local(path):
         import plistlib
 
         def query():
-            # diskutil accepts a device or mount point, not an arbitrary
-            # temporary subdirectory (including APFS Data firmlink paths).
             usage = subprocess.check_output(['/bin/df', '-P', path], timeout=3, text=True)
             device = usage.splitlines()[-1].split()[0]
             info = plistlib.loads(subprocess.check_output(
@@ -261,13 +253,11 @@ def _default_is_local(path):
             return info.get('Internal') is True and info.get('RemovableMedia') is False, True
 
         try:
-            # A symbolic link can be pointed at another volume without any
-            # mount change, so the answer belongs to the folder it reaches.
             try:
                 resolved = os.path.realpath(path)
                 key = ('local', resolved, os.stat(resolved).st_dev)
             except OSError:
-                return query()[0]  # nothing to key an answer by: ask each time
+                return query()[0]
             return _mounted_volume_fact(key, query)
         except (OSError, subprocess.SubprocessError, ValueError, IndexError):
             return False
@@ -349,8 +339,6 @@ def _usable_storage_directory():
         finally:
             os.unlink(probe)
     except OSError as exc:
-        # A full selected disk stays binding: silently switching to another
-        # volume would defeat the user's explicit space and privacy choice.
         if exc.errno in (errno.ENOSPC, getattr(errno, 'EDQUOT', -1)):
             return directory
         fallback = tempfile.gettempdir()
@@ -446,9 +434,6 @@ def _scratch_candidates(explicit, source_paths):
     if explicit is not None:
         return
     mounts = _local_mounts()
-    # Prefer a source's fixed local volume. Scratch goes to an app folder on
-    # that volume (see _volume_scratch_parents), never into the folder that
-    # holds the user's images.
     for source in source_paths:
         source = os.path.normcase(os.path.abspath(source))
         for mount in sorted(mounts, key=len, reverse=True):
@@ -463,7 +448,6 @@ def _scratch_candidates(explicit, source_paths):
     yield from mounts
 
 
-# Folder created at a volume root to hold one directory per scratch job.
 SCRATCH_FOLDER_NAME = 'OpenFocus-scratch'
 
 
@@ -748,8 +732,6 @@ def select_scratch(size, source_paths=(), *, preferred_size=None, working_size=N
     default = state.explicit_directory or tempfile.gettempdir()
 
     best = (default, None)
-    # Optional staging and bounded-workspace estimates guide placement without
-    # rejecting RAM-only work or jobs that fit the known required allocation.
     goals = [size]
     if state.explicit_directory is None:
         goals = sorted({size, *(max(size, hint) for hint in
@@ -814,27 +796,18 @@ def restore_storage_directory(path):
                           else os.path.abspath(os.fsdecode(path)))
 
 
-# Temporary frame files may be reopened by independent mappings in this or
-# another process, so deletion follows a path-keyed owner count instead of each
-# finalizer unlinking independently. A disowned path keeps its pixels after the
-# last mapping closes while still closing maps and releasing scratch references.
 _owner_lock = threading.RLock()
 _frame_owners = {}
 _observed_files = set()
 _disowned_files = set()
 _cleanup_directories = {}
 _temp_observers = []
-# A separate mapping can borrow a scratch pathname without owning its pixels.
-# Track the live mappings themselves before reopening by pathname for upload.
 _owned_mappings = weakref.WeakValueDictionary()
-
 
 
 def _file_key(path):
     """Stable comparison key for a temporary path, including cross-thread."""
     return os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(path))))
-
-
 
 
 def _remove(path):
@@ -899,7 +872,6 @@ def _release_file_owner(key):
         return
     _remove(key)
     if directory is not None:
-        # Only an empty directory is removed; never recursive deletion.
         _remove_dir(directory)
 
 
@@ -1026,7 +998,6 @@ def _frame_file(directory, size, *, prefix='openfocus-frame-'):
     return fd, path
 
 
-
 def create_frame(shape, dtype, *, directory=None):
     """Create an empty temporary mapping owned by its NumPy views."""
     directory = storage_directory() if directory is None else directory
@@ -1072,8 +1043,6 @@ def write_frame(fd, image):
         raise OSError('cannot write object arrays to a file in binary mode')
     if not array.nbytes:
         return
-    # Treat each element as raw bytes so packing preserves byte order and
-    # padding. Contiguous inputs are borrowed directly by the iterator.
     with np.nditer(array.view(np.void), flags=['external_loop', 'buffered'],
                    op_flags=['readonly', 'contig'], order='C',
                    buffersize=max(1, _WRITE_CHUNK_BYTES // array.itemsize)) as blocks:
@@ -1103,9 +1072,6 @@ def store_frame(image, *, prefer_ram=True):
     fd, path = _frame_file(directory, image.nbytes)
     key = _own_file(path)
     try:
-        # Write through the file descriptor before mapping it. Filling a writable
-        # mapping faults every source-stack page into this process even though
-        # the caller only needs one frame/strip at a time afterward.
         with os.fdopen(fd, 'wb', buffering=0) as stream:
             fd = None
             write_frame(stream.fileno(), image)
@@ -1153,7 +1119,6 @@ def frame_region(image, key=Ellipsis, *, write=False, writeback=False):
         return
     borrowed, mapping = _reopen_mapped(region, root, write=write)
     try:
-        # The original scratch mapping stays alive throughout the region lease.
         if _owned_mappings.get(id(root)) is root:
             _owned_mappings[id(mapping)] = mapping
         yield borrowed
@@ -1302,7 +1267,7 @@ def _read_ahead_loop(hints):
         try:
             fd = os.open(path, os.O_RDONLY)
         except OSError:
-            continue  # released meanwhile
+            continue
         try:
             end = offset + length
             for start in range(offset, end, _READ_AHEAD_PIECE):
@@ -1456,16 +1421,11 @@ def open_frame(description, *, owned=False):
     if first < 0 or end > file_size:
         raise ValueError('Frame description exceeds its file')
     span = end - first
-    # Map only the addressed bytes; NumPy handles page alignment for us.
     mapping = np.memmap(path, dtype=np.uint8, mode='r', offset=first, shape=(span,))
     relative = offset - first
-    # Anchor at the first element in the target dtype; as_strided keeps that
-    # dtype and accepts arbitrary byte strides, including negative ones.
     anchor = np.ndarray(shape=(1,), dtype=dtype, buffer=mapping, offset=relative)
     image = np.lib.stride_tricks.as_strided(
         anchor, shape=shape, strides=strides, writeable=False)
-    # The memmap is the base of every view, so its finalizer runs only after
-    # the last slice of the returned array is released.
     if adopt:
         key = _own_file(path, cleanup)
         weakref.finalize(mapping, _release_mapping, mapping._mmap, key)

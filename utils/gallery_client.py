@@ -45,10 +45,6 @@ from utils.tls import classify_network_error, https_handlers
 
 _logger = get_logger(__name__)
 
-# ---------------------------------------------------------------------------
-# Parameterized API constants (single-line updates if server contract tweaks)
-# ---------------------------------------------------------------------------
-
 BASE_URL: str = _account_client.BASE_URL
 API_PREFIX: str = "/api/v1"
 
@@ -108,7 +104,6 @@ CHECKOUT_TIERS: tuple[str, ...] = ("pack_500", "pack_1200", "pack_5000")
 LEADERBOARD_PERIODS: tuple[str, ...] = ("7d", "1m", "6m", "1y", "3y", "5y")
 COMMENT_VOTES: tuple[str, ...] = ("up", "down", "none")
 
-# Canonical snake_case English keys aligned verbatim with openfocus-cloud
 AI_TAG_KEYS: tuple[str, ...] = (
     "insects",
     "arachnids",
@@ -290,10 +285,6 @@ def _merge_presigned_headers(
     return merged
 
 
-# ---------------------------------------------------------------------------
-# Error model & HTTP response envelope
-# ---------------------------------------------------------------------------
-
 class GalleryClientError(Exception):
     """Structured silent-degradation error with a canonical English key."""
 
@@ -339,10 +330,6 @@ class HttpResponse:
     headers: dict[str, str]
     body: bytes
 
-
-# ---------------------------------------------------------------------------
-# Exponential backoff state
-# ---------------------------------------------------------------------------
 
 class ExponentialBackoff:
     """Thread-safe exponential backoff state with injectable monotonic clock."""
@@ -423,10 +410,6 @@ class ExponentialBackoff:
             }
 
 
-# ---------------------------------------------------------------------------
-# Unmetered network detection (cross-platform best-effort, safe fallback True)
-# ---------------------------------------------------------------------------
-
 UNMETERED_CACHE_TTL_SEC: float = 60.0
 
 _unmetered_network_override: Optional[Callable[[], bool]] = None
@@ -498,8 +481,6 @@ def _is_unmetered_windows() -> Optional[bool]:
         hint = hint_cls()
         if func(ctypes.byref(hint)) != 0:
             return None
-        # NL_NETWORK_CONNECTIVITY_COST_HINT:
-        # 0=Unknown, 1=Unrestricted, 2=Fixed (metered), 3=Variable (metered)
         if hint.OverDataLimit or hint.ApproachingDataLimit or hint.Roaming:
             return False
         if hint.ConnectivityCost in (2, 3):
@@ -605,10 +586,6 @@ def is_unmetered_network() -> bool:
         _network_cache_expires_at = time.monotonic() + UNMETERED_CACHE_TTL_SEC
     return result
 
-
-# ---------------------------------------------------------------------------
-# Low-level HTTP helpers (stdlib urllib + OpenFocus TLS)
-# ---------------------------------------------------------------------------
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -735,7 +712,6 @@ def _default_transport(
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme == "http" and parsed.hostname in _LOOPBACK_HOSTS:
-        # Loopback test server: never send through system proxies or load TLS roots.
         opener = urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
     else:
         tls_handlers = handlers_provider() if handlers_provider is not None else https_handlers()
@@ -827,10 +803,6 @@ def _extract_upload_target(
     return url, safe_headers
 
 
-# ---------------------------------------------------------------------------
-# GalleryClient
-# ---------------------------------------------------------------------------
-
 class GalleryClient:
     """Thread-safe OpenFocus Gallery & Community HTTP client (/api/v1/).
 
@@ -872,7 +844,6 @@ class GalleryClient:
         self._network_checker = network_checker or is_unmetered_network
         self._on_session_invalidated = on_session_invalidated
 
-        # Local TTL cache for GET /api/v1/config
         self._config_lock = threading.Lock()
         self._config_cache: Optional[dict[str, Any]] = None
         self._config_expires_at: float = 0.0
@@ -901,8 +872,6 @@ class GalleryClient:
             timeout,
             handlers_provider=self._get_https_handlers,
         )
-
-    # ---- Auth & utility helpers ----
 
     def is_unmetered_network(self) -> bool:
         try:
@@ -1198,8 +1167,6 @@ class GalleryClient:
             )
         return decoded, response
 
-    # ---- Config ----
-
     def clear_config_cache(self) -> None:
         with self._config_lock:
             self._config_cache = None
@@ -1240,7 +1207,6 @@ class GalleryClient:
                     if new_etag:
                         self._config_etag = new_etag
                     return copy.deepcopy(self._config_cache)
-                # The validator no longer identifies a usable cached payload.
                 refetch_needed = True
             else:
                 refetch_needed = False
@@ -1323,8 +1289,6 @@ class GalleryClient:
         if cleaned in REPORT_REASONS:
             return cleaned
         raise GalleryClientError("invalid_request", f"Unknown report reason: {reason}")
-
-    # ---- Account, Profile, Credits & Notifications ----
 
     def get_me(self, *, bypass_backoff: bool = False) -> dict[str, Any]:
         """GET /api/v1/account/me"""
@@ -1509,8 +1473,6 @@ class GalleryClient:
         )
         return data
 
-    # ---- Gallery Feed, Leaderboard & Works ----
-
     def get_feed(
         self,
         *,
@@ -1660,8 +1622,6 @@ class GalleryClient:
         data, _ = self._request_json("DELETE", path, auth_required=True)
         return data
 
-    # ---- Atomic 3-stage upload pipeline ----
-
     def inspect_upload(
         self,
         thumb_webp: bytes,
@@ -1805,7 +1765,6 @@ class GalleryClient:
         meta.setdefault("thumb_bytes", len(thumb_bytes))
         meta.setdefault("full_bytes", len(main_bytes))
 
-        # Stage 1: Inspect (512px thumb + EXIF/meta -> moderation + AI tags + presigned URLs)
         if on_stage is not None:
             on_stage("inspecting")
         inspect_res = self.inspect_upload(thumb_bytes, meta)
@@ -1828,13 +1787,11 @@ class GalleryClient:
                 points_deducted=False,
             )
 
-        # Stage 2: Direct PUT to R2 presigned URLs (NO Bearer token leaked!)
         if on_stage is not None:
             on_stage("uploading")
         self.put_presigned_webp(full_url, main_bytes, headers=full_headers, stage="uploading")
         self.put_presigned_webp(thumb_url, thumb_bytes, headers=thumb_headers, stage="uploading")
 
-        # Stage 3: Confirm (atomically inserts work & deducts points)
         if on_stage is not None:
             on_stage("confirming")
         confirmed = self.confirm_upload(upload_id, idempotency_key=idempotency_key)
@@ -1844,8 +1801,6 @@ class GalleryClient:
         if on_stage is not None:
             on_stage("done")
         return confirmed
-
-    # ---- Interactions: Likes, Downloads, Reports, Comments/Danmaku, Follows ----
 
     def like_work(self, work_id: str) -> dict[str, Any]:
         """POST /api/v1/gallery/works/:work_id/like"""

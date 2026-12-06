@@ -105,8 +105,6 @@ def _mask_decode_bytes(path, encoded=None):
             raise ValueError("Invalid mask dimensions")
     except (OSError, ValueError, SyntaxError) as exc:
         raise ValueError(f"Cannot inspect sensor defect mask: {path}") from exc
-    # OpenCV can decode four 16-bit channels even though validation later
-    # rejects them; allow an additional decoder-sized working buffer.
     return encoded_bytes + width * height * 16
 
 
@@ -118,12 +116,10 @@ def _denoise_band_rows(height: int, width: int) -> int:
 def _cleanup_temporary_bytes(image, sensor_denoise):
     height, width = image.shape[:2]
     tile_pixels = min(height, 256) * min(width, 256)
-    # Nonzero coordinates and validation/selection arrays for a mask tile.
     temporary = tile_pixels * 20
     if sensor_denoise:
         band_rows = _denoise_band_rows(height, width)
         halo_pixels = min(height, band_rows + 2) * width
-        # Pre-allocated float band/blur, mask, and uint16 slice for one row band.
         temporary = max(temporary, halo_pixels * 41)
     return temporary
 
@@ -161,7 +157,6 @@ class DefectRepairReport:
     width: int
     height: int
     count: int
-    # Sparse native indices fit in the result message without a scratch file.
     site_indices: bytes = field(default=b'', repr=False)
     packed_mask: np.ndarray | None = field(default=None, repr=False)
 
@@ -193,7 +188,6 @@ def load_sensor_defect_mask(path, cancel_callback=None, *, encoded=None):
     count = 0
     has_one = False
     has_max = False
-    # Limit validation temporaries and provide cancellation points for large masks.
     for y in range(0, height, 256):
         for x in range(0, width, 256):
             _check_cancel(cancel_callback)
@@ -248,7 +242,6 @@ def _median7_tile(src, rows, cols):
         if cols.start >= 3 and cols.stop - 1 <= max_c:
             return med7[rows, cols]
         if cols.start == 0 and cols.stop == src.shape[1] and src.shape[1] > 6:
-            # Row-band fast path: clamp border columns in place to avoid np.ix_ copy.
             out = med7[rows]
             out[:, :3] = out[:, 3:4]
             out[:, -3:] = out[:, -4:-3]
@@ -273,7 +266,6 @@ def _tile_outlier_flags(tile, rows, cols, channels, color_channels, *, is_uint16
             diff = src_u8[rows, cols].astype(np.int16) - med7.astype(np.int16)
             hot = diff >= 32
             cold = diff <= -32
-            # Preserve exact native 16-bit precision for isolated 1x1 sites.
             above = cv2.dilate(src, _NEIGHBORS).reshape(src.shape)
             below = cv2.erode(src, _NEIGHBORS).reshape(src.shape)
             cv2.subtract(src, above, dst=above)
@@ -346,7 +338,6 @@ def _eval_sites_flags(sites, image, channels, color_channels, use_median7, shoul
                 center_u8 = np.right_shift(center, 8).astype(np.int16)
                 hot = (center_u8 - med7) >= 32
                 cold = (med7 - center_u8) >= 32
-                # Exact 3x3 uint16 check for 1x1 sites.
                 maximum = np.zeros_like(center)
                 minimum = np.full_like(center, 65535)
                 for y, x, valid in _neighbor_sites(rows, cols, height, width):
@@ -413,8 +404,6 @@ def _defect_sample_workers(samples, max_count):
     from core import resource_policy
     from core.source_frames import PreparedFrame, RetainedFrame, SourceFrame, frame_resolution_bytes
 
-    # In-memory arrays / already-mapped frames are fast enough to scan with up
-    # to 4 threads without heavy memory pressure; lazy files obey RAM ceiling.
     lazy = [f for f in samples if not isinstance(f, (np.ndarray, PreparedFrame, RetainedFrame))]
     cpu_cap = min(4, max_count, max(1, os.cpu_count() or 1))
     if not lazy:
@@ -530,7 +519,6 @@ def _verify_isolated_singles(rows, cols, hot_bits, cold_bits, samples, height, w
     frames_to_resolve = list(range(sample_count))
 
     if pre_seed_nbr3 is not None and pre_rest_nbr3 is not None and pre_sites is not None:
-        # Tally precomputed Pass 2 (all sites) and Pass 1 (seeded sites) votes first.
         rest_pos = np.searchsorted(pre_sites, single_sites)
         for flags in pre_rest_nbr3:
             s_flags = flags[rest_pos]
@@ -553,8 +541,6 @@ def _verify_isolated_singles(rows, cols, hot_bits, cold_bits, samples, height, w
             else:
                 missing_seed_mask[f_idx] = True
 
-        # Only resolve a seed frame if any site lacking a precomputed record on
-        # that frame still has an uncertain pass/fail outcome.
         frames_to_resolve = []
         best_so_far = votes.max(axis=1)
         remaining_missing = missing_seed_mask.sum(axis=0)
@@ -681,7 +667,6 @@ def _verify_isolated_components_chunk(comps, samples, height, width, min_votes, 
         return best
 
     if pre_rest_patches is not None and len(pre_rest_patches) == sample_count - seed_frames:
-        # Score Pass 2 frames first using tiny pre-extracted cluster patches.
         frame_indices = list(range(seed_frames))
         for rest_i, (p_dict, p_channels, p_u16) in enumerate(pre_rest_patches):
             remaining_after = (sample_count - 1) - rest_i
@@ -701,7 +686,6 @@ def _verify_isolated_components_chunk(comps, samples, height, width, min_votes, 
                 if best + remaining_after >= min_votes:
                     next_active.append(idx)
             if next_active is None:
-                # Unexpected missing patch: fall back to full sample loop.
                 vote_table = [[0] * len(entry[6]) for entry in prepared]
                 active_ids = list(range(len(prepared)))
                 frame_indices = list(range(sample_count))
@@ -710,7 +694,6 @@ def _verify_isolated_components_chunk(comps, samples, height, width, min_votes, 
             if not active_ids:
                 break
         else:
-            # Drop components already decided without needing seed frames.
             active_ids = [idx for idx in active_ids if max(vote_table[idx]) < min_votes]
     else:
         frame_indices = list(range(sample_count))
@@ -1004,7 +987,6 @@ def _find_dense_defects(samples, height, width, color_channels, min_votes, use_m
     pixels = height * width
     halo = 3 if use_median7 else 1
 
-    # Strict-all-frames fast path (N <= 3 or min_votes == sample_count) fits in 1 byte/px.
     cols = slice(0, width)
     if min_votes == sample_count:
         candidates = np.empty((height, width), dtype=np.uint8)
@@ -1093,8 +1075,6 @@ def _find_dense_defects(samples, height, width, color_channels, min_votes, use_m
 
 def _cluster_bboxes_for_sites(sites, votes, min_votes, height, width):
     """Find exterior-padded bounding boxes of any potential multi-pixel clusters."""
-    # Scan all seeded sites in `sites` so Pass 2 captures every candidate
-    # component's bounding box before final vote pruning.
     site_to_pos = {int(s): idx for idx, s in enumerate(sites)}
     visited = bytearray(sites.size)
     boxes = []
@@ -1254,7 +1234,7 @@ def _outlier_bits(hot, cold, channels, color_channels):
         flags |= np.left_shift(hot[..., channel], 2 * channel, dtype=np.uint8)
         flags |= np.left_shift(cold[..., channel], 2 * channel + 1, dtype=np.uint8)
     if channels == 1 and color_channels == 3:
-        flags *= 0b010101  # Grayscale provides the same evidence for all channels.
+        flags *= 0b010101
     return flags
 
 
@@ -1418,7 +1398,6 @@ def visualize_defect_map(report: DefectRepairReport) -> np.ndarray:
     else:
         image = np.unpackbits(report.packed_mask, count=pixels).reshape(height, width)
         if report.count > _SPARSE_DEFECT_LIMIT:
-            # The high density is already visible at overview scale.
             image *= 255
             return image
         sites = np.flatnonzero(image)
@@ -1461,7 +1440,6 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
         result = np.empty_like(image)
         if image.ndim == 3 and image.shape[2] in (2, 4):
             result[..., -1] = image[..., -1]
-    # Alpha is preserved because sensor correction only writes color channels.
     source = image[..., None] if image.ndim == 2 else image
     output = result[..., None] if image.ndim == 2 else result
     if mask is not None:
@@ -1481,8 +1459,6 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False,
                 neighbors = source[y0:y1, x0:x1, :color_channels][good]
                 output[row, col, :color_channels] = np.rint(np.median(neighbors, axis=0)).astype(image.dtype)
     if sensor_denoise:
-        # Row bands carry a 1-pixel vertical halo and reuse bounded scratch buffers so
-        # GaussianBlur matches the full-frame filter identically within ProcessBudget.
         threshold = np.float32(4.0 if image.dtype == np.uint8 else 1028.0)
         half = np.float32(0.5)
         band_rows = _denoise_band_rows(height, width)

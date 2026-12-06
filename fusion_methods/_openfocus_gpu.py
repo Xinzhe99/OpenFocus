@@ -193,7 +193,6 @@ def _build_cached_program(cl, device, context, source, *, options=None):
                 prg = cl.Program(context, [device], [blob])
                 return prg.build(options=build_opts) if build_opts else prg.build()
         except Exception:
-            # Missing, unreadable, or stale cache entries are rebuilt from source.
             _LOG.debug('Rebuilding OpenCL program from source after cache load miss', exc_info=True)
     prg = cl.Program(context, source)
     program = prg.build(options=build_opts) if build_opts else prg.build()
@@ -376,7 +375,6 @@ def _read_ahead_item(items, index):
             if pixels is not None:
                 read_ahead(pixels)
         except Exception:
-            # Only a hint: a failure must never stop the pass.
             get_logger(__name__).debug("frame read-ahead hint failed", exc_info=True)
 
 
@@ -676,8 +674,6 @@ def _device(cl):
     ranked = sorted(candidates, key=lambda item: _device_rank(item[1], item[0]), reverse=True)
     discrete = [device for index, device in ranked if _device_rank(device, index)[0]]
     if len(discrete) > 1:
-        # Budgeted paths decline a discrete GPU whose free VRAM cannot be read,
-        # so prefer the highest-ranked discrete GPU that has a reading.
         for device in discrete:
             try:
                 if _free_vram(device) is not None:
@@ -691,7 +687,6 @@ def opencl_device_name(device):
     try:
         name = str(device.name or '').strip()
     except Exception:
-        # A missing descriptive field does not invalidate a compatible GPU.
         name = ''
     return f'OpenCL: {name}' if name else 'OpenCL'
 
@@ -836,7 +831,6 @@ def _nvml_free_vram(device):
                         matches.append((int(info.free), total_bytes))
                 else:
                     return matches[0] if len(matches) == 1 else None
-                # A failed query may hide a second identical adapter.
                 _shutdown_nvml_locked()
             except Exception:
                 _shutdown_nvml_locked()
@@ -885,7 +879,6 @@ def _dxgi_free_vram(device):
     identity = _opencl_dxgi_identity(device)
     if identity is not None:
         luid, node_mask = identity
-        # The DXGI budget probe covers node 0 on the matched adapter.
         if node_mask != 1:
             return None
         return next((reading for adap_luid, _, _, reading in adapters if adap_luid == luid), None)
@@ -920,8 +913,6 @@ def _opencl_device_query(device):
         handle = device.int_ptr
         if not handle:
             return None
-        # cl_khr_icd puts the dispatch table at the front of a device ID.
-        # clGetDeviceInfo is the fourth member of cl_icd_dispatch.
         table = ctypes.cast(handle, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
         convention = ctypes.WINFUNCTYPE if sys.platform == 'win32' else ctypes.CFUNCTYPE
         get_info = convention(ctypes.c_int32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_size_t,
@@ -948,7 +939,6 @@ def _opencl_dxgi_identity(device):
     import ctypes
 
     valid = ctypes.c_uint32()
-    # CL_DEVICE_LUID_VALID_KHR, CL_DEVICE_LUID_KHR, CL_DEVICE_NODE_MASK_KHR.
     if not query(0x106C, valid) or not valid.value:
         return None
     luid = (ctypes.c_uint32 * 2)()
@@ -980,7 +970,6 @@ def _opencl_pci_address(device):
 
     if khr:
         address = (ctypes.c_uint32 * 4)()
-        # CL_DEVICE_PCI_BUS_INFO_KHR
         if query(0x410F, address):
             domain, bus, slot, function = address
             if bus <= 0xff and slot <= 0x1f and function <= 7:
@@ -991,7 +980,6 @@ def _opencl_pci_address(device):
                         ('bus', ctypes.c_uint8), ('slot', ctypes.c_uint8), ('function', ctypes.c_uint8)]
 
         topology = AmdTopology()
-        # CL_DEVICE_TOPOLOGY_AMD and CL_DEVICE_TOPOLOGY_TYPE_PCIE_AMD
         if (query(0x4037, topology)
                 and topology.type == 1 and topology.slot <= 0x1f and topology.function <= 7):
             return None, topology.bus, topology.slot, topology.function
@@ -1126,7 +1114,6 @@ class Merge:
             device = _device(cl)
             if device is None:
                 raise GpuError('No available OpenCL GPU')
-            # Account for host staging and device allocations.
             row = int(width) * (8 + 5 * int(channels))
             budget = min(int(memory_budget_bytes()),
                          int(resource_policy.frame_ram_budget(resource_policy.probe_resources())),
@@ -1206,7 +1193,6 @@ class Merge:
             return None
         pixels = height * width
         oh, ow = height // 2, width // 2
-        # Both axis plans retain 8-tap indices, weights, and counts on the device.
         axes_bytes = (height + width + oh + ow) * (8 * (8 + 4) + 8)
         snapshot = resource_policy.probe_resources()
         host_budget = min(int(memory_budget_bytes()),
@@ -1227,10 +1213,8 @@ class Merge:
                                   and frame[..., ::-1].flags.c_contiguous))
                     working = frame.nbytes * (1 if packed else 2)
                 elif type(frame) is SourceFrame:
-                    # Direct RGB TIFFs and decoded SourceFrames resolve to contiguous arrays.
                     working = frame.nbytes
                 else:
-                    # Mapped/processed descriptors may resolve to strided views requiring a copy.
                     working = frame.nbytes * 2
             else:
                 channels = 1 if frame.ndim == 2 else int(frame.shape[2])
@@ -1238,11 +1222,9 @@ class Merge:
                 target_codes = pixels * channels * 4
                 working = max(target_codes + pixels * 4, pixels * 6)
                 if img_resize is not None and frame.dtype.kind != 'f':
-                    # The resize holds int32 codes, a float32 input copy, and float32 output.
                     working = max(working, 2 * source_codes + target_codes,
                                   source_codes + 2 * target_codes)
                 else:
-                    # Float conversion holds two arithmetic row temporaries.
                     resized = img_resize is not None
                     rows = min(128, height if resized else frame.shape[0])
                     row_size = (width if resized else frame.shape[1]) * channels
@@ -1254,10 +1236,8 @@ class Merge:
             source_peak = max(source_peak, resolution + working)
             if raw_native:
                 max_src_bytes = max(max_src_bytes, int(frame.nbytes))
-        # bincount casts the half-resolution uint16 confidence plane to native ints.
         final_staging = max(pixels * 2 + oh * ow * 2, oh * ow * (2 + np.dtype(np.intp).itemsize))
         host_staging = max(source_peak, final_staging + axes_bytes) + 16 * 1024 * 1024
-        # The guided path retains both filter workspaces through expansion.
         vram_need = pixels * (24 if preserve_detail else 17) + max_src_bytes + axes_bytes + 16 * 1024 * 1024
         largest_alloc = max(pixels * 8, max_src_bytes, max(height, width) * 8 * 8)
         if host_staging > host_budget or largest_alloc > int(self.device.max_mem_alloc_size):
@@ -1277,7 +1257,6 @@ class Merge:
         self.acquire(should_cancel)
         try:
             if self.device.host_unified_memory:
-                # Device allocations share the same physical RAM as staging.
                 vram_cap = int(self.device.global_mem_size)
                 host_staging += vram_need
                 if host_staging > host_budget or vram_need > vram_cap:
@@ -1380,7 +1359,6 @@ class Merge:
         required = pixels * (depth_bytes + 4 * channels)
         host = min(int(memory_budget_bytes()),
                    int(resource_policy.ram_ceiling(resource_policy.probe_resources())))
-        # Code conversion can retain int32 source samples beside their uint16 upload.
         host_staging = pixels * max(depth_bytes, 6 * channels) + 16 * 1024 * 1024
         if host_staging > host:
             return False
@@ -1426,8 +1404,6 @@ class Merge:
             self._merge_slot_hosts = [None, None]
             self._merge_slot = 0
             self._merge_ping_pong = ping_pong
-            # Unified memory allocates the upload buffers from host RAM after the merge
-            # sizes its prefetch window, unlike the depth and accumulator buffers below.
             self._merge_unified_bytes = (extra_src * (2 if ping_pong else 1)
                                          if self.device.host_unified_memory else 0)
             self._merge_needs_drain = False
@@ -1651,8 +1627,6 @@ class Merge:
         ab = ib = db = None
         try:
             cl = self.cl
-            # Initial accumulation is deliberately not read from an
-            # uninitialized transient frame.
             acc = (np.zeros(accumulator.shape, dtype=np.uint16) if first else
                    np.ascontiguousarray(accumulator, dtype=np.uint16))
             img = np.ascontiguousarray(image, dtype=np.uint16)
@@ -1666,7 +1640,6 @@ class Merge:
                         np.int32(depth.shape[1]), np.int32(channels),
                         np.int32(step), np.int32(index), np.int32(scale),
                         np.int32(first))
-            # Copy to private staging before committing to the output plane.
             result = np.empty_like(acc)
             cl.enqueue_copy(self.queue, result, ab, is_blocking=True)
         except Exception as exc:
@@ -2044,8 +2017,6 @@ class _Filter:
         count_h = max(1, min(int(radius), w))
         count_v = max(1, min(int(radius), h))
         ta, tb, first = self._bufs_for(h, w, False)
-        # One work-item per column keeps every compute unit busy; each column
-        # runs the same ordered recurrence, so results do not depend on width.
         self._transpose(src_buf, ta, w, h)
         self.kernels['filt'](self.q, (h,), None, ta, tb, first,
                              np.int32(w), np.int32(h), np.int32(count_h),
@@ -2222,14 +2193,10 @@ class _GpuB:
         self._cbuf = {}
 
     def _source_buffer(self, nbytes, slot=0, *, wait_for=None, cancel=None):
-        # Ping-pong frames alternate across slots so the next host upload
-        # never collides with an in-flight kernel reading the prior slot.
         key = f'src_in_{slot}'
         capacity, buf = self._cbuf.get(key, (0, None))
         if buf is None or nbytes > capacity:
             if buf is not None and wait_for:
-                # The old allocation still counts against VRAM while a queued
-                # kernel uses it. Admission budgets one source buffer per slot.
                 for event in wait_for:
                     _wait_event(event, cancel)
             self._cbuf.pop(key, None)
@@ -2239,7 +2206,6 @@ class _GpuB:
             self._cbuf[key] = capacity, buf
         return buf
 
-    # -- per-frame stages -------------------------------------------------
     def _prepare_gray_input(self, frame, cancelled, height, width):
         from fusion_methods._openfocus_pixels import frame_gray_codes
         from core.source_frames import resolve_frame, without_source_cache_growth
@@ -2284,7 +2250,6 @@ class _GpuB:
             return upload, wait_upload
         return self.cl.enqueue_copy(self.q, gray_buf, async_upload_view(host_buf), is_blocking=False), None
 
-    # -- depth_map equivalent ---------------------------------------------
     def depth(self, frames, kernel_size, smoothing, feather, shape, count,
               should_cancel, progress_callback=None, *, prefetch=False, live_preview=None,
               preserve_detail: bool = True):

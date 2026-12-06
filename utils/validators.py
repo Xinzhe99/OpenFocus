@@ -11,8 +11,6 @@ def normalize_kernel_size(value: int) -> int:
     return value
 
 
-
-
 def intersect_roi(x: int, y: int, width: int, height: int,
                   image_width: int, image_height: int):
     """Return the part of a rectangle inside the image as (x, y, w, h).
@@ -144,8 +142,6 @@ def parse_label_range(spec, total=None) -> LabelRange:
 
 class LabelConfig:
     def __init__(self) -> None:
-        # Stable identity: editing a label keeps its id, adding makes a new
-        # one. The two legacy stacks are represented by the target field.
         self.label_id: str = ""
         self.enabled: bool = True
         self.target: str = "registered"
@@ -224,11 +220,8 @@ class LabelAdder:
     def __init__(self) -> None:
         self.config = LabelConfig()
         self.exif_meta = None
-        # Last draw failure, for the dialog to surface instead of guessing.
         self.last_error = ""
         self.last_substituted_font = ""
-        # True when the previous draw produced no pixels because the frame
-        # was outside the configured range (not an error).
         self.last_out_of_range = False
         self.last_bounds = None
 
@@ -272,7 +265,7 @@ class LabelAdder:
                 on_font_substituted=self._note_substitution,
                 on_error=self._note_error, on_bounds=self._note_bounds,
                 validate_only=validate_only)
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             import logging
             logging.getLogger("openfocus").exception(
                 "label draw failed on frame %s", index)
@@ -331,9 +324,6 @@ def _draw_text_on_image(image: np.ndarray, label_text: str, x: int, y: int,
         if on_error is not None:
             on_error("font_unavailable")
         return image
-    # Report a substitution when the requested family is missing entirely OR
-    # cannot draw this text (a Chinese caption in a Latin-only face used to
-    # export as empty boxes with no warning).
     if substituted and on_font_substituted is not None:
         on_font_substituted(f"{requested} → {_actual_family}")
 

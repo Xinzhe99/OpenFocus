@@ -27,4 +27,4 @@ void of_lut_swap_bgr_u16_cpp(
     int num_threads
 );
 
-}  // namespace openfocus
+}

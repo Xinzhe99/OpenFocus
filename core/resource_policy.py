@@ -34,16 +34,11 @@ from utils.platform_utils import cpu_limits
 from core.algorithms import get_fusion
 from core import torch_backend
 
-# Share of currently-available physical memory one stage may plan to allocate.
 BUDGET_RATIO = 0.45
-# Never plan to leave the machine with less than this for the desktop.
 RESERVE_BYTES = 1024 ** 3
-# The proportional reserve (15% of total RAM) is capped so large machines do
-# not set aside ~10 GB for the desktop and starve every stage.
 RESERVE_RATIO = 0.15
 RESERVE_CAP_BYTES = 4 * 1024 ** 3
 
-# GPU reserves: the allocator keeps freed blocks, so free VRAM is what matters.
 VRAM_RESERVE_RATIO = 0.15
 VRAM_RESERVE_BYTES = 512 * 1024 ** 2
 VRAM_BUDGET_RATIO = 0.70
@@ -98,9 +93,7 @@ class ResourceSnapshot:
     device_kind: str = "CPU"
     cpu_limit: float = 0
     physical_cores_known: bool = False
-    # Windows-reported commit headroom; None means unavailable, zero exhausted.
     commit_headroom: Optional[int] = None
-    # The immediate job's per-process limit applies only to this process.
     process_commit_headroom: Optional[int] = None
 
     @property
@@ -124,7 +117,6 @@ class Workload:
     itemsize: int = 1
     block_size: Optional[int] = None
     tile_overlap: int = 0
-    # Newly allocated bytes only: resident inputs belong to the snapshot.
     fixed_bytes: Optional[int] = None
     per_worker_bytes: Optional[int] = None
     fixed_vram_bytes: int = 0
@@ -240,7 +232,6 @@ def _dxgi_local_budget(adapter):
         query_memory = _dxgi_method(adapter3, 14, ctypes.c_int32, ctypes.c_uint32,
                                     ctypes.c_int32, ctypes.POINTER(VideoMemoryInfo))
         info = VideoMemoryInfo()
-        # Node 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL.
         if query_memory(adapter3, 0, 0, ctypes.byref(info)) < 0 or not info.budget:
             return None
         return max(0, info.budget - info.usage), info.budget
@@ -268,7 +259,7 @@ def _dxgi_adapter_budgets(vendor):
         for index in count():
             adapter = ctypes.c_void_p()
             hr = enumerate_adapter(factory, index, ctypes.byref(adapter))
-            if hr == ctypes.c_int32(0x887A0002).value:  # DXGI_ERROR_NOT_FOUND
+            if hr == ctypes.c_int32(0x887A0002).value:
                 break
             if hr < 0 or not adapter.value:
                 raise OSError('EnumAdapters1 failed')
@@ -351,7 +342,6 @@ def _directml_memory() -> tuple:
 def _gpu_memory(kind: str) -> tuple:
     """Return free and total bytes without importing a full ML framework."""
     if kind in ('TENSORRT', 'TORCH_CUDA'):
-        # Native engines run on CUDA ordinal zero independent of host frameworks.
         kind = 'CUDA'
     else:
         reading = torch_backend.device_memory(kind)
@@ -523,8 +513,6 @@ class ResourceLimitError(MemoryError):
         self.admission = admission
 
 
-# One isolated child job owns its process, so every producer thread reads the
-# same envelope from here instead of carrying a per-thread copy.
 _ACTIVE_PROCESS_BUDGET: Optional[ProcessBudget] = None
 
 
@@ -699,7 +687,6 @@ _ADMISSION_BYTE_FIELDS = frozenset((
 
 
 def _memory_rejection_details(required_bytes, snapshot, ceiling):
-    # Diagnostics must never affect the admission decision.
     try:
         details: dict[str, Any] = {'resource_status': 'insufficient' if snapshot.ram_known else 'unknown'}
         values = {'required_bytes': required_bytes}
@@ -861,8 +848,6 @@ def estimate_working_set(workload: Workload) -> tuple:
     frames = max(1, workload.frames)
     frame_float = pixels * channels * np.dtype(np.float32).itemsize
     if workload.algorithm in ('openfocus_b', 'openfocus_c'):
-        # The depth estimator retains several int64 maps, filter intermediates,
-        # and histogram/LUT scratch. C additionally holds pyramid reconstructions.
         scratch = 192 + channels * (64 if workload.algorithm == 'openfocus_c' else 16)
         if workload.block_size:
             tile_pixels = int(workload.block_size) ** 2
@@ -875,7 +860,6 @@ def estimate_working_set(workload: Workload) -> tuple:
         fixed = pixels * (channels + 1) * 4
         per_worker = math.ceil(frames * int(workload.block_size) ** 2 * channels
                                * (max(1, workload.itemsize) + 4) * 5.6)
-        # A completed tile and its weight remain live until ordered reduction.
         per_worker += int(workload.block_size) ** 2 * (channels + 1) * 4
     elif workload.algorithm == "registration":
         fixed = frames * pixels * channels * max(1, workload.itemsize)
@@ -950,7 +934,6 @@ def plan_execution(workload: Workload, snapshot: Optional[ResourceSnapshot] = No
             raise ResourceLimitError("Insufficient or unknown available GPU memory")
         if gpu_worker:
             workers = min(workers, (vram - gpu_fixed) // gpu_worker)
-        # GPU inference has one owner and one stream; no parallel submissions.
         workers = 1
     native = ceiling if workers == 1 else 1
     plan = ExecutionPlan(workers=workers, native_threads=native,
@@ -979,8 +962,6 @@ def neural_tile_bytes(frames, height, width, channels, block, kind,
     from fusion_methods.neural_runtime import native_startup_bytes
     if output_bytes is None:
         output_bytes = height * width * ((channels + 1) * 4 + channels * 4)
-    # Packed crops and their scratch stay on the host. Streamed source crops
-    # reuse that workspace for one frame.
     crops = block * block * channels * (12 if streamed_crops else frames * 8)
     staging = frames * tile_pixels * 4 * (6 if streamed_crops else 2 * channels + 3)
     reduction = tile_pixels * (channels * 4 * 3 + 8)
@@ -1019,7 +1000,6 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
     minimum = min(maximum, ATTENTION_PAD_ALIGN)
     source_bytes = source_cache_bytes + source_resolution_bytes
     if not source_resolution_bytes and directory:
-        # Legacy directories lack descriptor geometry/decoder information.
         source_bytes += height * width * channels * max(4, itemsize) * 2
     ceiling = ram_ceiling(snapshot)
     active = _active_process_budget()
@@ -1039,7 +1019,6 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             break
         dedicated = kind in VRAM_GATED_KINDS
         if dedicated:
-            # Both native NVIDIA engines run on CUDA ordinal zero.
             same_device = kind == requested or (kind in native_cuda and requested in native_cuda)
             device_snapshot = probe_resources(kind) if live and not same_device else snapshot
             expected_kind = requested if same_device else kind
@@ -1056,9 +1035,6 @@ def plan_neural_tiles(frames: int, height: int, width: int, channels: int,
             device_budget = 0
         else:
             continue
-        # Try the exact request first. A smaller tile is sized on the model's
-        # padding grid so it uses the space already paid for by inference.
-        # The working-set estimate increases with the size for each device.
         first = 1 if best is None else best[0] // ATTENTION_PAD_ALIGN + 1
         last = (maximum - 1) // ATTENTION_PAD_ALIGN
         block = maximum
@@ -1161,7 +1137,6 @@ def heavy_job(should_cancel=None, *, preempt_background: bool = True):
         waited += 1
     try:
         if waited:
-            # Another heavy job held the lease; the wait is not processing time.
             log_debug('heavy_job.waited', waited_ms=waited * 50)
         check_cancel()
         yield

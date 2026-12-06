@@ -2,7 +2,6 @@
 from math import ceil
 
 
-# Native compiler startup is resident state, even for a very small image.
 DEPTH_KERNEL_STARTUP_BYTES = 256 * 1024 * 1024
 
 
@@ -37,14 +36,9 @@ def roi_openfocus_b(parameters, width, height):
 
 
 def roi_openfocus_c(parameters, width, height):
-    # Global depth recurrences require the full context. Half-scale gray
-    # sampling uses a two-pixel grid; C does not reconstruct RGB pyramids.
     return max(width, height), 2
 
 
-# Serial OpenFocus passes retain global planes in mappings and use bounded
-# row scratch. A's background accumulators spill to mapped row windows when
-# they exceed 32 MiB. Concurrent producers are admitted separately.
 def openfocus_a_resources(height, width, parameters, frames):
     from core._native import native_available
 
@@ -75,19 +69,14 @@ def openfocus_c_resources(height, width, parameters, frames):
 
 
 def guided_resources(height, width, parameters, frames):
-    # Band-streamed Pass 2 and OpenCL workspace hold bounded accumulators
-    # (~24*N fixed, ~8*N per worker; GPU Peak RSS ~0.8 GiB, CPU ~2.1 GiB at 45 MP).
     return height * width * 24, height * width * 8
 
 
 def gfg_resources(height, width, parameters, frames):
-    # Row-parallel streaming and OpenCL workspace (~16*N fixed, ~8*N per worker;
-    # GPU Peak RSS ~0.8 GiB, CPU ~1.25 GiB at 45 MP).
     return height * width * 16, height * width * 8
 
 
 def dct_resources(height, width, parameters, frames):
-    # Coarse block variance/index maps plus active frame strip and output buffers.
     block = parameters.get('block_size', 8)
     padded = (height + block) * (width + block)
     return padded * 8, padded * 8
@@ -95,8 +84,6 @@ def dct_resources(height, width, parameters, frames):
 
 def _openfocus_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs):
     from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
-    # Global maps are streamed through bounded rows/mappings. Memory pressure
-    # must not silently replace that context with independently fused crops.
     if not frames:
         return False
     h, w = frames[0].shape[:2]
@@ -160,7 +147,6 @@ def dtcwt_resources(height, width, parameters, frames):
 
 
 def dtcwt_needs_tiles(frames, threshold, **kwargs):
-    # Prefer whole transforms to avoid introducing tile-boundary wavelets.
     return _spatial_needs_tiles('dtcwt', frames, threshold, size_trigger=False, **kwargs)
 
 
@@ -182,7 +168,6 @@ def attention_needs_tiles(frames, threshold, *, height=None, width=None, device=
     w = int(width) if width is not None else w0
     if max(h, w) > threshold:
         return True
-    # Streaming CUDA scales VRAM in O(1) with layer count; only host/VRAM budgets bound depth.
     if not (linear_layers and str(device).upper() == 'TORCH_CUDA'):
         if _stack_footprint_exceeds(frames, threshold, height=h, width=w):
             return True

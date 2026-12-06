@@ -451,7 +451,6 @@ def plan_video_timing(eligible_count: int, options: VideoExportOptions) -> Video
     last_hold_frames = int(opts.last_hold * fps + 0.5)
     count = (moving_frames + first_hold_frames + last_hold_frames) * opts.loops
     if opts.target_duration is not None:
-        # Compensate for whole-frame holds while retaining the supported FPS range.
         fps = round(min(FPS_MAX, max(FPS_MIN, count / opts.target_duration)), 3)
     return VideoTiming(fps, count, first_hold_frames, last_hold_frames)
 
@@ -993,7 +992,6 @@ def _probe_opencv_video(container: str, directory: str) -> bool:
         path = os.path.join(folder, f"probe{spec.extension}")
         writer = _OpenCvVideoWriter(path, 32, 32, DEFAULT_FPS, spec)
         try:
-            # Use the export writer and its readback check to verify a real native backend.
             writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
             writer.close()
             return True
@@ -1075,7 +1073,6 @@ def _try_fast_raw_proxy(
     src_h, src_w = int(shape[0]), int(shape[1])
     if out_w > src_w // 2 or out_h > src_h // 2:
         return None
-    # Skip proxy if full pixels are already resident in SOURCE_CACHE.
     if frame.cached_pixels() is not None:
         return None
     from core.raw_proxy import decode_raw_rgb_proxy, unwrap_raw_proxy_source
@@ -1141,7 +1138,6 @@ def _try_fast_reduced_jpeg(
     except OSError:
         frame.validate_source()
         return None
-    # Re-validate after reading bytes to catch mid-read source file replacement (TOCTOU).
     frame.validate_source()
     if raw.size == 0:
         return None
@@ -1177,7 +1173,6 @@ def _fit_to_canvas(
     if h == out_h and w == out_w:
         return np.ascontiguousarray(image)
 
-    # Original mode odd-dimension alignment: +1px replicate border on right/bottom.
     if is_original_mode and 0 <= (out_w - w) <= 1 and 0 <= (out_h - h) <= 1:
         padded = cv2.copyMakeBorder(
             image,
@@ -1189,7 +1184,6 @@ def _fit_to_canvas(
         )
         return np.ascontiguousarray(padded)
 
-    # Check whether aspect ratio matches the locked canvas (within rounding tolerance).
     expected_w_at_h = int(round(w * (out_h / float(h))))
     expected_h_at_w = int(round(h * (out_w / float(w))))
     same_aspect = abs(expected_w_at_h - out_w) <= 2 or abs(expected_h_at_w - out_h) <= 2
@@ -1198,7 +1192,6 @@ def _fit_to_canvas(
         resized = cv2.resize(image, (out_w, out_h), interpolation=interp)
         return np.ascontiguousarray(resized)
 
-    # Heterogeneous Input Stack frame: aspect-fit letterbox onto black canvas.
     scale = min(out_w / float(w), out_h / float(h))
     new_w = max(1, min(out_w, int(round(w * scale))))
     new_h = max(1, min(out_h, int(round(h * scale))))
@@ -1297,7 +1290,6 @@ def _prepare_video_frame(
         if arr.ndim < 2 or arr.size == 0:
             raise ValueError(f"Frame {source_index} has invalid shape {arr.shape}")
 
-        # Transparent RGBA frames are unsupported in desktop video exports.
         if arr.ndim == 3 and arr.shape[2] == 4:
             from locales import trans
 
@@ -1340,9 +1332,6 @@ def _prepare_video_frame(
         if arr.ndim == 3 and arr.shape[2] == 1:
             arr = arr[:, :, 0]
 
-        # Downscale BEFORE uint16/float32 -> uint8 conversion & gray -> BGR
-        # promotion so we avoid allocating full-resolution uint8 temporaries
-        # and quantize ~10x fewer pixels on 24MP -> 1080p exports.
         already_fitted = False
         src_h, src_w = arr.shape[:2]
         if (
@@ -1391,7 +1380,6 @@ def _estimate_frame_working_bytes(
                 max_src_bytes = nbytes
     if max_src_bytes <= 0:
         max_src_bytes = out_bytes
-    # Account for source decode + develop/annotation copy + output uint8 frame.
     multiplier = 2 if (has_annotations or linear_dng_metadata is not None) else 1
     return max(out_bytes * 2, max_src_bytes * multiplier + out_bytes, max_decode_peak + out_bytes)
 
@@ -1427,7 +1415,6 @@ def _plan_pipeline(
     cpu_count = max(1, os.cpu_count() or 1)
     enc_threads = max(1, min(4, cpu_count // 2 if cpu_count >= 2 else 1))
 
-    # Reserve encoder overhead and 2 frames for pipeline staging.
     fixed_reserve = out_frame_bytes * 2 + 8 * 1024 * 1024
     available = max(per_worker_bytes, admitted_budget - fixed_reserve)
     replay_count = sampled_count if options.loops > 1 else (
@@ -1442,14 +1429,11 @@ def _plan_pipeline(
     workers_by_ram = available // per_worker_bytes
     workers_by_cpu = max(1, min(4, cpu_count - 1 if cpu_count > 2 else 1))
 
-    # Bound concurrency on very large frames (>=64 MiB raw) so peak RSS stays tight
-    # while keeping FFmpeg continuously fed.
     large_frame_cap = 3 if per_worker_bytes >= 64 * 1024 * 1024 else 4
     workers = max(1, min(workers_by_cpu, workers_by_ram, large_frame_cap, sampled_count))
     if max_workers_override is not None:
         workers = max(1, min(int(max_workers_override), sampled_count))
 
-    # Bound lookahead window by both worker count and RAM share.
     window_ram_cap = max(1, available // (4 * out_frame_bytes))
     window = max(1, min(workers + 1, 6, window_ram_cap))
     return workers, window, enc_threads, cache_replay
@@ -1556,11 +1540,9 @@ def export_stack_video(
     if not os.path.isdir(dest_dir):
         os.makedirs(dest_dir, exist_ok=True)
 
-    # Inspect the first sampled frame without materializing it when shape is known.
     first_frame = frames[indices[0]]
     dims = infer_source_dimensions((first_frame,))
     if dims is None:
-        # Fallback for frame objects without a shape attribute.
         from core.source_frames import resolve_frame, without_source_cache_growth
 
         with without_source_cache_growth():
@@ -1589,7 +1571,6 @@ def export_stack_video(
     )
     has_annotations = has_any_labels or bool(scale_cfg) or bool(watermark_cfg)
 
-    # Pre-flight memory admission BEFORE decoding any pixels.
     min_frame_work = _estimate_frame_working_bytes(
         (frames[idx] for idx in indices),
         out_w,
@@ -1603,7 +1584,6 @@ def export_stack_video(
     min_required_ram = min_frame_work + out_frame_bytes * 2 + 4 * 1024 * 1024
     admitted_budget = require_memory(min_required_ram)
 
-    # Pre-flight destination disk space check BEFORE writing.
     est_disk_bytes = _estimate_output_disk_bytes(timing, out_w, out_h, opts)
     require_disk_space(est_disk_bytes, directory=dest_dir)
 
@@ -1614,7 +1594,6 @@ def export_stack_video(
 
     _check_cancel()
 
-    # Use the compatible default when it is available for this container.
     ffmpeg_exe = find_ffmpeg_exe() if prefer_ffmpeg else None
     choices = available_video_codecs(spec.id, ffmpeg_exe=ffmpeg_exe)
     codec = auto_video_codec(spec.id, choices) if opts.codec == "auto" else opts.codec

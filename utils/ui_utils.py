@@ -85,7 +85,6 @@ def make_folder_path_editable(dialog) -> None:
                 self.setText(target)
                 self.setToolTip("")
             else:
-                # Keep failed input intact so it can be corrected or copied.
                 self.setToolTip(trans.t("batch_path_invalid"))
 
     path_edit = _DirectoryPathEdit(dialog)
@@ -139,40 +138,28 @@ def resource_path(*relative_parts: str) -> str:
     that are unlikely to exist in subdirectories.
     """
     if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-        # 打包后的路径
         base_path = sys._MEIPASS
     else:
-        # 开发环境的路径
         base_path = os.path.dirname(os.path.abspath(__file__))
         
-        # 项目根目录标识符列表 (按优先级排序，最可靠的在最前面)
-        # OpenFocus.spec 最可靠，main.py 次之，.git 表示仓库根目录
         project_root_markers = [
-            'OpenFocus.spec',    # PyInstaller spec文件，最可靠
-            'main.py',           # 入口文件
-            '.git',              # Git仓库目录（对于git克隆的项目）
-            'README.md',         # 项目说明文件
+            'OpenFocus.spec',
+            'main.py',
+            '.git',
+            'README.md',
         ]
         
-        # 保存原始位置作为后备
         original_base = base_path
         
-        # 回溯查找项目根目录
-        # 先检查当前目录，然后逐级向上查找
         while True:
-            # 检查当前目录是否包含任何项目标识符
             found_marker = False
             for marker in project_root_markers:
                 marker_path = os.path.join(base_path, marker)
                 if os.path.exists(marker_path):
-                    # 额外验证：确保这是一个合理的项目根目录
-                    # 检查是否存在其他项目特征（如常见的子目录）
                     if marker == 'OpenFocus.spec':
-                        # OpenFocus.spec 是最可靠的标记
                         found_marker = True
                         break
                     elif marker == 'main.py':
-                        # 验证是否有常见的项目子目录
                         for subdir in ['utils', 'core', 'ui', 'dialogs']:
                             if os.path.isdir(os.path.join(base_path, subdir)):
                                 found_marker = True
@@ -180,7 +167,6 @@ def resource_path(*relative_parts: str) -> str:
                         if found_marker:
                             break
                     elif marker == '.git':
-                        # 验证是否有其他项目文件
                         for other_file in ['main.py', 'README.md', 'AGENTS.md']:
                             if os.path.exists(os.path.join(base_path, other_file)):
                                 found_marker = True
@@ -188,25 +174,18 @@ def resource_path(*relative_parts: str) -> str:
                         if found_marker:
                             break
                     else:
-                        # 其他标记，使用更宽松的验证
                         found_marker = True
                         break
             
             if found_marker:
-                # 找到项目根目录，退出循环
                 break
             elif os.path.dirname(base_path) != base_path:
-                # 继续向上查找
                 base_path = os.path.dirname(base_path)
             else:
-                # 到达根目录仍未找到，使用原始位置作为后备
                 base_path = original_base
                 break
     
     return os.path.normpath(os.path.join(base_path, *relative_parts))
-
-
-
 
 
 def dialog_theme(parent) -> str:
@@ -275,7 +254,6 @@ def show_message_box(
     if informative_text:
         msg_box.setInformativeText(informative_text)
     msg_box.setIcon(icon)
-    # Imported lazily: ui.styles sits above this module in the package graph
     from ui.styles import CURRENT_MESSAGE_BOX_STYLE
     msg_box.setStyleSheet(CURRENT_MESSAGE_BOX_STYLE)
     msg_box.exec()

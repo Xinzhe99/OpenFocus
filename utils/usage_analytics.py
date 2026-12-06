@@ -131,7 +131,6 @@ class UsageAnalytics(QObject):
                 success = not cancel.is_set() and bool(sender(payload))
             except Exception:
                 success = False
-            # Do not touch Qt after shutdown: the request may outlive its owner.
             with gate:
                 if allowed.is_set():
                     try:

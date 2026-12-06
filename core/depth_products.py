@@ -26,7 +26,6 @@ def _rendered_depth_pixels(depth, shape, origin, *, colorized, should_cancel):
     rows = min(_ROWS, max(1, (1 << 20) // shape[1]))
     if (not colorized and origin == (0, 0) and index.shape == shape
             and depth.valid_rect == (0, 0, shape[1], shape[0]) and depth.valid_mask is None):
-        # A clean full-size map can go straight to the strip TIFF writer.
         for start in range(0, shape[0], rows):
             _cancel(should_cancel)
             with frame_region(index, np.s_[start:start + rows]) as strip:
@@ -149,8 +148,6 @@ def estimate_indices(index, count, valid_mask=None, should_cancel=None):
         if valid_mask is not None:
             valid &= valid_mask[y:y + _ROWS]
         out = result[y:y + _ROWS]
-        # Use float64 for the quantization so frame boundaries are not shifted
-        # by float32 multiplication on deep stacks.
         values = np.clip(positions[valid].astype(np.float64), 0, 1)
         out[valid] = np.floor(values * (count - 1) + 0.5).astype(np.uint16) + 1
     _cancel(should_cancel)
@@ -185,7 +182,6 @@ def render_indices(indices, frames, should_cancel=None):
         numbers = np.flatnonzero(counts[1:]) + 1
         destination = result[y:y + _ROWS]
         if len(numbers) <= 4:
-            # A few masks are cheaper than sorting a nearly uniform block.
             for number in numbers:
                 _cancel(should_cancel)
                 mask = selection == number
@@ -196,8 +192,6 @@ def render_indices(indices, frames, should_cancel=None):
                 destination[mask] = values
             continue
 
-        # NumPy's stable sort groups uint16 indices by radix. Every valid
-        # position is gathered once, without stacking or copying source blocks.
         order = np.argsort(selection, axis=None, kind="stable")
         flat = destination.reshape(selection.size, *destination.shape[2:])
         start = counts[0]
@@ -226,7 +220,6 @@ def _fast_percentile_positive(energy: np.ndarray, peak: float, pct: float) -> fl
     if energy.size <= 262144:
         return float(np.percentile(energy, pct))
 
-    # 8192-bin histogram over [0, peak]: O(N) C++ pass, 32 KB RAM, ~0.012% bin width.
     n_bins = 8192
     upper = float(peak) * (1.0 + 1e-6)
     hist = cv2.calcHist([energy], [0], None, [n_bins], [0.0, upper]).ravel()
@@ -271,9 +264,6 @@ def compute_contrast_map(
     if arr.ndim == 3 and arr.shape[2] == 4:
         arr = arr[..., :3]
 
-    # Convert to single-channel luminance BEFORE float32 promotion so Sobel/Laplacian
-    # run directly on uint8/uint16 via OpenCV SIMD without 3-channel float32 copies.
-    # Constant input scale factors cancel out when normalizing by t_max / l_max.
     if arr.dtype in (np.uint8, np.uint16):
         if arr.ndim == 3 and arr.shape[2] == 3:
             gray = cv2.cvtColor(np.ascontiguousarray(arr), cv2.COLOR_BGR2GRAY)
@@ -305,7 +295,6 @@ def compute_contrast_map(
         else:
             gray = np.ascontiguousarray(arr, dtype=np.float32)
 
-    # Reuse at most two float32 scratch buffers (buf1, buf2) in-place across all stages.
     energy: np.ndarray
     if mode in ("hybrid", "tenengrad"):
         buf1 = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)

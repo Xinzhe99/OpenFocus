@@ -20,7 +20,6 @@ _W_B = np.float32(0.114)
 _INV_255 = np.float32(255.0)
 _U16_SCALE = np.float32(255.0 / 65535.0)
 
-# Bit-exact 256-entry float32 lookup tables eliminate per-pixel FP32 divisions.
 _LUT_U8 = (np.arange(256, dtype=np.float32) / _INV_255).astype(np.float32)
 _LUT_R = (_W_R * _LUT_U8).astype(np.float32)
 _LUT_G = (_W_G * _LUT_U8).astype(np.float32)
@@ -727,7 +726,6 @@ def _level0_select_sparse_rows(src_x, lo_full, has_lo_full, decisions, frame_idx
         if first_qx < 0:
             continue
 
-        # Compute vertical convolution only over the column span needed by winning qx.
         if c < 8:
             x_lo = 0
             x_hi = c
@@ -972,7 +970,6 @@ def _coldfilt_h_q2c_strip(lo, hi_strip, hp_strip, fa0b, fa0a, fa1b, fa1a,
             j8 = xe_c[p - 5]
             j9 = xe_c[p - 7]
 
-            # Load hi_top once and compute both (0, 5) and (1, 4) top components
             e0 = hi_top[i0]; e1 = hi_top[i1]; e2 = hi_top[i2]; e3 = hi_top[i3]; e4 = hi_top[i4]
             e5 = hi_top[i5]; e6 = hi_top[i6]; e7 = hi_top[i7]; e8 = hi_top[i8]; e9 = hi_top[i9]
             o0 = hi_top[j0]; o1 = hi_top[j1]; o2 = hi_top[j2]; o3 = hi_top[j3]; o4 = hi_top[j4]
@@ -983,7 +980,6 @@ def _coldfilt_h_q2c_strip(lo, hi_strip, hp_strip, fa0b, fa0a, fa1b, fa1a,
             ht_b1 = (((((z + e0 * h1b0) + e2 * h1b2) + e4 * h1b4) + e6 * h1b6) + e8 * h1b8) + (((((z + e1 * h1b1) + e3 * h1b3) + e5 * h1b5) + e7 * h1b7) + e9 * h1b9)
             ht_a1 = (((((z + o0 * h1a0) + o2 * h1a2) + o4 * h1a4) + o6 * h1a6) + o8 * h1a8) + (((((z + o1 * h1a1) + o3 * h1a3) + o5 * h1a5) + o7 * h1a7) + o9 * h1a9)
 
-            # Load hi_bot once and compute both (0, 5) and (1, 4) bottom components
             e0 = hi_bot[i0]; e1 = hi_bot[i1]; e2 = hi_bot[i2]; e3 = hi_bot[i3]; e4 = hi_bot[i4]
             e5 = hi_bot[i5]; e6 = hi_bot[i6]; e7 = hi_bot[i7]; e8 = hi_bot[i8]; e9 = hi_bot[i9]
             o0 = hi_bot[j0]; o1 = hi_bot[j1]; o2 = hi_bot[j2]; o3 = hi_bot[j3]; o4 = hi_bot[j4]
@@ -1004,7 +1000,6 @@ def _coldfilt_h_q2c_strip(lo, hi_strip, hp_strip, fa0b, fa0a, fa1b, fa1a,
             hp_strip[yp, qx, 1] = np.complex64(np.float32(a_s - d_s) + 1j * np.float32(b_s + c_s))
             hp_strip[yp, qx, 4] = np.complex64(np.float32(a_s + d_s) + 1j * np.float32(b_s - c_s))
 
-            # Orientations (2, 3): h1(lo)
             lt_b = (((((z + lo_top[i0] * h1b0) + lo_top[i2] * h1b2) + lo_top[i4] * h1b4) + lo_top[i6] * h1b6) + lo_top[i8] * h1b8) + (((((z + lo_top[i1] * h1b1) + lo_top[i3] * h1b3) + lo_top[i5] * h1b5) + lo_top[i7] * h1b7) + lo_top[i9] * h1b9)
             lt_a = (((((z + lo_top[j0] * h1a0) + lo_top[j2] * h1a2) + lo_top[j4] * h1a4) + lo_top[j6] * h1a6) + lo_top[j8] * h1a8) + (((((z + lo_top[j1] * h1a1) + lo_top[j3] * h1a3) + lo_top[j5] * h1a5) + lo_top[j7] * h1a7) + lo_top[j9] * h1a9)
             lb_d = (((((z + lo_bot[i0] * h1b0) + lo_bot[i2] * h1b2) + lo_bot[i4] * h1b4) + lo_bot[i6] * h1b6) + lo_bot[i8] * h1b8) + (((((z + lo_bot[i1] * h1b1) + lo_bot[i3] * h1b3) + lo_bot[i5] * h1b5) + lo_bot[i7] * h1b7) + lo_bot[i9] * h1b9)
@@ -1034,7 +1029,6 @@ def _levelk_select_sparse_rows(lolo, lo_full, has_lo_full, decisions, frame_idx,
         if first_qx < 0:
             continue
 
-        # Exact active column span in [0, c_raw) required by xe_c for first_qx..last_qx.
         if first_qx >= 3 and last_qx < hp_w - 3:
             p_lo = 10 + 4 * first_qx
             p_hi = 10 + 4 * last_qx
@@ -1664,7 +1658,6 @@ class _NativeDtcwtEngine:
         src0 = ws.buf_a[:r, :c]
         lolo_out = ws.buf_b[:r, :c] if nlevels > 1 else None
 
-        # Fused level-0 strip pass keeps lo_strip and hi_strip hot in L2 cache.
         for yp in range(0, hp0_h, strip_pairs):
             n_pairs = min(strip_pairs, hp0_h - yp)
             lo_strip = ws.lo_strip[:2 * n_pairs, :c]

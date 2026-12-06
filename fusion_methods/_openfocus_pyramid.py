@@ -414,7 +414,6 @@ def _detail_weight_rows(horizontal, target, weight, coarse_height, origin, start
                         s = np.float32(s + abs(val))
                     weight[y, x] = 0
             else:
-                # x = 0 border
                 for c in range(3):
                     lo = np.float32(np.float32(_ZERO + np.float32(horizontal[r0, 0, c] * w0))
                                     + np.float32(horizontal[r1, 0, c] * w1))
@@ -424,7 +423,6 @@ def _detail_weight_rows(horizontal, target, weight, coarse_height, origin, start
                     denom = np.float32(lo + _POINT_ONE)
                     target[y, 0, c] = np.float32(np.float32(target[y, 0, c] - lo) / denom)
                 weight[y, 0] = 0
-                # Interior 1 <= x < width - 1: completely branchless 3-channel synthesis
                 for x in range(1, width - 1):
                     lo0 = np.float32(np.float32(_ZERO + np.float32(horizontal[r0, x, 0] * w0))
                                      + np.float32(horizontal[r1, x, 0] * w1))
@@ -452,7 +450,6 @@ def _detail_weight_rows(horizontal, target, weight, coarse_height, origin, start
                     target[y, x, 2] = v2
                     strength = np.float32(np.float32(np.float32(_ZERO + abs(v0)) + abs(v1)) + abs(v2))
                     weight[y, x] = min(65535, int(np.float32(strength * _W_SCALE)))
-                # x = width - 1 border
                 xm = width - 1
                 for c in range(3):
                     lo = np.float32(np.float32(_ZERO + np.float32(horizontal[r0, xm, c] * w0))
@@ -638,8 +635,6 @@ def _rows(length, function, cancel, width=None):
 
 
 def _normalize(source, output, factor, cancel):
-    # Flatten only packed sources. Crops and flipped arrays retain the
-    # strided path without allocating a contiguous copy.
     height, width, channels = source.shape
     if source.flags.c_contiguous:
         pixels = source.reshape(-1)
@@ -1210,8 +1205,6 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
         and hasattr(native, 'of_pyr_down_from_raw')
         and hooks_default
     )
-    # The fused passes are only faster with their AVX2 rows for RGB, and their
-    # generic row handles at most four channels; otherwise keep the band path.
     use_fused_native = (
         use_native_pyr
         and hasattr(native, 'of_pyr_process_level0_raw')
@@ -1246,8 +1239,6 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
             else:
                 level_iir.append((0, 0, 0))
 
-    # Allocate hot per-frame working planes first so they stay in RAM before
-    # the finest detail accumulator reserves remaining transient RAM budget.
     coarsest = create_frame((*levels[-1], channels), np.float32)
     workspace = None
     weights0_plane = None
@@ -1448,7 +1439,6 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                 for level in range(start_level, len(detail_levels)):
                     (height, width), (ch, cw) = detail_levels[level]
                     cancel()
-                    # Coarsest weights depend only on geometry. Keep the first plane.
                     coarse = (coarsest if is_first and level == len(detail_levels) - 1
                               else rolling[(level + 1) % 2][:ch * cw * channels].reshape(ch, cw, channels))
                     _down(fine, coarse, cancel)
@@ -1553,7 +1543,5 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
         progress_callback(total, total)
     cancel()
     if focus_callback is not None:
-        # Each pyramid level makes its own selection. Export the actual
-        # finest-level detail winner, not a claim about the collapsed color.
         focus_callback(winner, len(frames) - 1)
     return output[:, :, 0] if is_gray else output

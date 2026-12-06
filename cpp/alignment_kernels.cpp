@@ -198,9 +198,6 @@ void warp_translation_row_packed(
         const uint8_t* r0 = sb + iy_b * image.stride[0] * item;
         const uint8_t* r1 = sb + jy_b * image.stride[0] * item;
         uint8_t* dst = static_cast<uint8_t*>(out.data) + oy * out.stride[0] * item;
-        // The vector kernel reads a whole pixel before it stores one and
-        // stores past it; an output row that shares bytes with a source row
-        // keeps the per-channel order of the loops below.
         const uint64_t src_bytes = static_cast<uint64_t>(image.shape[1] * 3 * item);
         const uint64_t dst_bytes = static_cast<uint64_t>(rw * 3 * item);
         if (!byte_ranges_overlap(dst, dst_bytes, r0, src_bytes)
@@ -216,7 +213,6 @@ void warp_translation_row_packed(
         const uint8_t* r0 = sb + iy_b * image.stride[0] * item;
         const uint8_t* r1 = sb + jy_b * image.stride[0] * item;
         uint8_t* dst = static_cast<uint8_t*>(out.data) + oy * out.stride[0] * item;
-        // As above: the vector kernel reads nine samples before it stores eight.
         const uint64_t src_bytes = static_cast<uint64_t>(image.shape[1] * item);
         const uint64_t dst_bytes = static_cast<uint64_t>(rw * item);
         if (!byte_ranges_overlap(dst, dst_bytes, r0, src_bytes)
@@ -261,7 +257,7 @@ bool is_warp_packed(const ArrayView& image, const ArrayView& out, int64_t channe
         && (channels == 1 || (image.stride[2] == 1 && out.stride[2] == 1));
 }
 
-}  // namespace
+}
 
 void of_align_swap_rgb_to_bgr_rows_cpp(
     const ArrayView& src, const ArrayView& dst, int64_t y_start, int64_t y_stop
@@ -497,8 +493,6 @@ void of_align_warp_alignment_int_rows_cpp(
     const int64_t h = image.shape[0];
     const int64_t w = image.shape[1];
     const int64_t channels = (image.ndim == 2) ? 1 : image.shape[2];
-    // The vector kernel reads and stores in a different order than the
-    // per-channel loop, so an output that overlaps the image stays scalar.
     const bool use_simd = simd::use_avx2()
         && is_warp_packed(image, out, channels)
         && w >= 8 && w <= 16777216
@@ -638,8 +632,6 @@ std::tuple<float, float, bool> of_align_refine_level_cpp(
     std::vector<float> dys(static_cast<size_t>(total_cand));
 
     const int threads = (total_cand >= 4 && n * n >= 4096) ? 4 : 1;
-    // Residuals are integers below 2^16, so while n * n * 65535^2 stays under
-    // 2^53 the double sums below are exact and integer sums give the same value.
     const bool exact_integer_sums = a_sx == 1 && b_sx == 1 && n >= 8
         && n * n <= (int64_t{1} << 21) && simd::use_avx2();
     parallel_bands(total_cand, 1, threads, [&](int64_t s0, int64_t s1) {
@@ -663,8 +655,6 @@ std::tuple<float, float, bool> of_align_refine_level_cpp(
             }
             double ssum = 0.0, ssq = 0.0;
             if (exact_integer_sums) {
-                // The longest run of valid columns that sample consecutive
-                // sources goes through the vector kernel, eight at a time.
                 int64_t run_lo = 0;
                 while (run_lo < n && inv_x_arr[static_cast<size_t>(run_lo)]) {
                     ++run_lo;
@@ -1198,4 +1188,4 @@ void of_align_warp_translation_region_int_rows_cpp(
     }
 }
 
-}  // namespace openfocus
+}

@@ -27,13 +27,10 @@ def sharpen_output(image, should_cancel=None, *, strength=DEFAULT_SHARPEN_STRENG
 
     require_memory(image.size * 12)
     color = image[..., :3] if image.ndim == 3 and image.shape[2] == 4 else image
-    # Single-shot full-frame unsharp mask benefits from bounded OpenCV threads
-    # when not inside an active tiled fusion pool.
     ctx = scoped_opencv_threads(thread_count or None) if color.size >= 262_144 else nullcontext()
     with ctx:
         blurred = cv2.GaussianBlur(color, (0, 0), 1.0)
         _check_cancel(should_cancel)
-        # The original unsharp-mask amount of 0.5 corresponds to 100%.
         amount = strength / 200
         sharpened = cv2.addWeighted(color, 1.0 + amount, blurred, -amount, 0)
     _check_cancel(should_cancel)

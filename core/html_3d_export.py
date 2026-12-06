@@ -59,7 +59,7 @@ class Html3DOptions:
 
     max_grid_size: int = 384
     max_texture_width: int = 1280
-    image_format: str = "webp"  # "webp" or "jpeg"
+    image_format: str = "webp"
     quality: int = 86
     render_mode: str = "textured"
     relief: float = 0.15
@@ -69,7 +69,7 @@ class Html3DOptions:
     auto_motion: str = "off"
     lighting: LightingSettings = field(default_factory=LightingSettings)
     title: str = "OpenFocus Interactive 3D Model"
-    theme: str = "dark"  # "dark", "light", "auto"
+    theme: str = "dark"
     show_footer: bool = True
     invert_depth: bool = False
     physical_z_range_um: Optional[Tuple[float, float]] = None
@@ -204,10 +204,10 @@ def encode_heightfield_png_data_uri(
 
     quant = np.where(valid_ds, np.rint(z01 * 65534.0) + 1.0, 0.0).astype(np.uint16)
     bgra = np.empty((grid_h, grid_w, 4), dtype=np.uint8)
-    bgra[:, :, 0] = np.where(valid_ds, 255, 0)       # B = valid mask
-    bgra[:, :, 1] = (quant & np.uint16(0xFF)).astype(np.uint8)   # G = low byte
-    bgra[:, :, 2] = (quant >> np.uint16(8)).astype(np.uint8)     # R = high byte
-    bgra[:, :, 3] = 255                              # A = 255 opaque
+    bgra[:, :, 0] = np.where(valid_ds, 255, 0)
+    bgra[:, :, 1] = (quant & np.uint16(0xFF)).astype(np.uint8)
+    bgra[:, :, 2] = (quant >> np.uint16(8)).astype(np.uint8)
+    bgra[:, :, 3] = 255
 
     ok, buf = cv2.imencode(".png", bgra, [int(cv2.IMWRITE_PNG_COMPRESSION), 9])
     if ok and buf is not None and buf.size > 0:
@@ -269,8 +269,6 @@ def _estimate_texture_uri_bytes(texture, opts, should_cancel=None):
         uri, width, height = _encode_texture_uri(texture, opts, should_cancel=should_cancel)
         return len(uri), width, height
 
-    # Sample at the output pixel scale so full-size exports retain fine detail
-    # in the estimate. Spread the samples over the image to cover varying detail.
     sample_w, sample_h = min(384, width), min(384, height)
     sample_opts = replace(opts, max_texture_width=sample_w)
     scale = width / src_w

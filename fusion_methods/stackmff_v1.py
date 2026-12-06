@@ -40,8 +40,6 @@ def _fuse_tile(frames, model_path, use_gpu, should_cancel=None,
             resource_preference=resource_preference, execution_plan=execution_plan)
     else:
         model, device, plan = model_path, tile_plan.device_kind, tile_plan
-    # The backbone pads internally. Keep the original dimensions here so the
-    # second inference scale matches the released benchmark preprocessing.
     threads = max(1, min(8, int(plan.native_threads or 1)))
     planes = common.stage_planes(frames, 1, should_cancel, threads=threads)
     from fusion_methods import neural_runtime
@@ -69,7 +67,6 @@ def _fuse_tile(frames, model_path, use_gpu, should_cancel=None,
     if luma is not None:
         del probs, planes
     else:
-        # The staged planes belong to this tile and inference has finished reading them.
         np.multiply(probs, planes, out=planes)
         del probs
         luma = planes.sum(axis=1)[0]

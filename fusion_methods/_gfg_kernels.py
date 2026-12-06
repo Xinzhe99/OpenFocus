@@ -176,14 +176,12 @@ def gfg_gradient_exact(gray, threshold):
                 )
                 out[y, x] = zero if g < thr else g
         else:
-            # Left border x == 0
             g = _gfg_grad_pixel(
                 gray[ym, 0], gray[ym, 0], gray[ym, 1],
                 gray[y, 0], gray[y, 0], gray[y, 1],
                 gray[yp, 0], gray[yp, 0], gray[yp, 1],
             )
             out[y, 0] = zero if g < thr else g
-            # Interior [1, w - 1): direct indexing for SIMD auto-vectorization
             t1 = np.float32(1.0 / 16.0)
             t2 = np.float32(2.0 / 16.0)
             t4 = np.float32(4.0 / 16.0)
@@ -198,7 +196,6 @@ def gfg_gradient_exact(gray, threshold):
                 g += abs(gray[ym, x] - p)
                 g *= half
                 out[y, x] = zero if g < thr else g
-            # Right border x == w - 1
             wm1 = w - 1
             wm2 = w - 2
             g = _gfg_grad_pixel(
@@ -407,7 +404,6 @@ def gfg_focus_ia_area4_rows(gray, mean_ksize, threshold, I_sub, p_sub, ys0, ys1)
                     head = 0
             ym = _reflect(y - 1, h)
             yp = _reflect(y + 1, h)
-            # x == 0
             g = _gfg_grad_pixel(
                 gray[ym, 0], gray[ym, 0], gray[ym, 1],
                 gray[y, 0], gray[y, 0], gray[y, 1],
@@ -419,7 +415,6 @@ def gfg_focus_ia_area4_rows(gray, mean_ksize, threshold, I_sub, p_sub, ys0, ys1)
                 ia_row[0] = abs(gray[y, 0] - np.float32(csum[0] * inv))
             else:
                 ia_row[0] = zero
-            # Interior x in [1, w - 1)
             for x in range(1, w - 1):
                 p = (gray[ym, x - 1] * t1 + gray[ym, x] * t2) + gray[ym, x + 1] * t1
                 p = ((p + gray[y, x - 1] * t2) + gray[y, x] * t4) + gray[y, x + 1] * t2
@@ -435,7 +430,6 @@ def gfg_focus_ia_area4_rows(gray, mean_ksize, threshold, I_sub, p_sub, ys0, ys1)
                     ia_row[x] = abs(gray[y, x] - np.float32(csum[x] * inv))
                 else:
                     ia_row[x] = zero
-            # x == w - 1
             wm1 = w - 1
             wm2 = w - 2
             g = _gfg_grad_pixel(
@@ -943,7 +937,6 @@ def fgf_upsample4_sobel_decision_rows(mean_a_sub, mean_b_sub, gray,
 
     for y in range(y_start, y_stop):
         _eval_upsample4_row(mean_a_sub, mean_b_sub, gray, hs, ws, _reflect101(y + 1, h), r_next)
-        # x == 0
         xm = _reflect101(-1, w)
         xp = _reflect101(1, w)
         gx = ((r_prev[xp] - r_prev[xm]) + (r_next[xp] - r_next[xm])) + two * (r_curr[xp] - r_curr[xm])
@@ -961,7 +954,6 @@ def fgf_upsample4_sobel_decision_rows(mean_a_sub, mean_b_sub, gray,
                 sob_best[y, 0] = s
                 idx[y, 0] = frame_i
 
-        # Interior x in [1, w - 1)
         if first_valid:
             for x in range(1, w - 1):
                 gx = ((r_prev[x + 1] - r_prev[x - 1]) + (r_next[x + 1] - r_next[x - 1])) + two * (r_curr[x + 1] - r_curr[x - 1])
@@ -981,7 +973,6 @@ def fgf_upsample4_sobel_decision_rows(mean_a_sub, mean_b_sub, gray,
                     sob_best[y, x] = s
                     idx[y, x] = frame_i
 
-        # x == w - 1
         wm1 = w - 1
         xm = _reflect101(wm1 - 1, w)
         xp = _reflect101(wm1 + 1, w)
@@ -1037,7 +1028,6 @@ def gfg_sobel_decision_rows(afm, val, sob_best, idx, frame_i, tie_eps, first_val
                         sob_best[y, x] = s
                         idx[y, x] = frame_i
         else:
-            # x == 0
             xm = _reflect101(-1, w)
             xp = 1
             gx = ((afm[ym, xp] - afm[ym, xm]) + (afm[yp, xp] - afm[yp, xm])) + two * (afm[y, xp] - afm[y, xm])

@@ -13,7 +13,6 @@ import struct
 
 ORF_MAGIC = {b'IIRO', b'IIRS', b'MMOR'}
 RW2_MAGIC = b'IIU\x00'
-# Box ids from the public CR3 format description.
 CR3_PREVIEW_UUID = bytes.fromhex('eaf42b5e1c984b88b9fbb7dc406e4d16')
 CR3_METADATA_UUID = bytes.fromhex('85c0b687820f11e08111f4ce462b6a48')
 
@@ -123,7 +122,6 @@ def orf_jpeg_ranges(stream, size, should_cancel=None):
             valid = _scalar(settings.get(0x0100), mbo)
             start = _scalar(settings.get(0x0101), mbo)
             length = _scalar(settings.get(0x0102), mbo)
-            # Range checks against the file happen when the caller reads it.
             if valid in (None, 1) and start and length:
                 ranges.append((base + start, length))
         thumbnail = _undefined_range(entries.get(0x0100), mbo)
@@ -176,8 +174,6 @@ def cr3_jpeg_ranges(stream, size, should_cancel=None):
             return ranges
         for kind, payload, box_end in _boxes(reader, 0, size):
             if kind == b'uuid' and payload + 16 <= box_end and reader.read(payload, 16) == CR3_PREVIEW_UUID:
-                # An 8-byte field block precedes PRVW in camera files; accept
-                # PRVW directly after the id as well.
                 for gap in (8, 0):
                     found = _child_at(reader, payload + 16 + gap, box_end, b'PRVW')
                     if found is not None:

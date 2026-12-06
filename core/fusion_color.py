@@ -21,8 +21,6 @@ def fusion_working_profile():
         primaries=(.7347, .2653, .1596, .8404, .0366, .0001),
         transferfunction=linear,
     )
-    # The generator writes the current time. Use a stable valid ICC date so
-    # documents, worker processes, and exports agree on the profile bytes.
     return profile[:24] + b'\x07\xd0\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00' + profile[36:]
 
 

@@ -28,7 +28,6 @@ from utils.image_utils import (
     _sanitize_exif,
 )
 
-# TIFF-structured RAW variants (classic + Olympus/Panasonic + BigTIFF).
 RAW_TIFF_MAGICS = frozenset({
     b"II*\x00",
     b"MM\x00*",
@@ -157,7 +156,6 @@ def sanitize_exif_resilient(src: PILImage.Exif) -> bytes:
     """
     _register_exif_tag_types()
     try:
-        # Fill missing Model from DNG UniqueCameraModel when available.
         if 272 not in src and _DNG_UNIQUE_CAMERA_MODEL_TAG in src:
             unique_model = src[_DNG_UNIQUE_CAMERA_MODEL_TAG]
             if isinstance(unique_model, str) and unique_model.strip("\x00 "):
@@ -179,7 +177,6 @@ def sanitize_exif_resilient(src: PILImage.Exif) -> bytes:
         except Exception:
             pass
 
-    # Fast batch build using _get_sub_ifd (handles in-memory dicts cleanly).
     out = PILImage.Exif()
     out.endian = "<"
     out[274] = 1
@@ -212,7 +209,6 @@ def sanitize_exif_resilient(src: PILImage.Exif) -> bytes:
     if encoded:
         return encoded
 
-    # Resilient tag-by-tag fallback: keep every valid export-safe tag.
     out = PILImage.Exif()
     out.endian = "<"
     out[274] = 1
@@ -309,9 +305,9 @@ def extract_jpeg_app1_exif(
             return b""
         scanned += 1
         code = marker_byte[0]
-        if code in (0xD9, 0xDA):  # EOI or SOS (pixel scan begins)
+        if code in (0xD9, 0xDA):
             return b""
-        if 0xD0 <= code <= 0xD7 or code == 0x01:  # standalone markers
+        if 0xD0 <= code <= 0xD7 or code == 0x01:
             continue
         if limit - scanned < 2:
             return b""
@@ -418,15 +414,15 @@ def _scan_classic_ifd0_minimal(stream, endian: str, ifd_offset: int, file_size: 
             raw_val = stream.read(byte_len)
             if len(raw_val) != byte_len:
                 continue
-        if field_type == 2:  # ASCII
+        if field_type == 2:
             text = raw_val.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
             if text:
                 scalars[tag] = text
-        elif field_type == 3 and length == 1:  # SHORT
+        elif field_type == 3 and length == 1:
             scalars[tag] = struct.unpack(endian + "H", raw_val)[0]
-        elif field_type == 4 and length == 1:  # LONG
+        elif field_type == 4 and length == 1:
             scalars[tag] = struct.unpack(endian + "I", raw_val)[0]
-        elif field_type == 5 and length == 1:  # RATIONAL
+        elif field_type == 5 and length == 1:
             num, den = struct.unpack(endian + "II", raw_val)
             if den:
                 scalars[tag] = num / den
@@ -496,8 +492,6 @@ def read_tiff_raw_exif_from_stream(stream, magic: bytes) -> bytes:
         except Exception:
             has_exif_ifd = False
 
-    # Some RAW TIFFs store full exposure and lens EXIF in an embedded JPEG
-    # or use non-standard IFD0 tags that Pillow cannot parse.
     if not loaded_ok or not has_exif_ifd:
         try:
             file_size = _stream_size(stream)
@@ -585,7 +579,6 @@ def read_cr3_exif_from_stream(stream) -> bytes:
     if file_size < 16:
         return b""
 
-    # Verify ISOBMFF ftyp box carries Canon CR3 brand ('crx ').
     is_cr3 = False
     for kind, start, end in _iter_iso_boxes(stream, 0, min(file_size, 4096)):
         if kind == b"ftyp":
@@ -635,7 +628,6 @@ def read_cr3_exif_from_stream(stream) -> bytes:
             ifd0.load(b"Exif\x00\x00" + cmt_blobs[b"CMT1"])
             for tag, val in ifd0.items():
                 combined[tag] = val
-            # If CMT1 itself has nested ExifIFD/GPSIFD pointers, carry them too.
             for sub in (_EXIF_IFD, _GPS_IFD):
                 sub_dict = dict(ifd0.get_ifd(sub))
                 if sub_dict:

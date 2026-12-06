@@ -330,7 +330,6 @@ class ReportClient:
             encoded_metadata = json.dumps(metadata, ensure_ascii=True, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError):
             raise ReportError("Invalid report metadata") from None
-        # Leave room for the installation ID added at delivery time.
         if len(encoded_metadata) + 60 > MAX_METADATA_BYTES:
             raise ReportError("Report metadata is too large")
         state = self._load()

@@ -26,7 +26,7 @@ except ImportError:
     HEIF_AVAILABLE = False
 
 try:
-    import rawpy  # optional: camera RAW via LibRaw
+    import rawpy
     RAWPY_AVAILABLE = True
 except ImportError:
     RAWPY_AVAILABLE = False
@@ -38,9 +38,6 @@ from utils.sorting import natural_sort_key
 
 logger = get_logger(__name__)
 
-# LibRaw recognizes file contents, not extensions. This shared allow-list
-# controls folder, drag-and-drop and CLI discovery; camera and compression
-# support still depends on the installed LibRaw version.
 RAW_FORMATS = {'.3fr', '.arw', '.bay', '.cap', '.cr2', '.cr3', '.crw',
                '.dc2', '.dcr', '.dng', '.erf', '.fff', '.iiq', '.k25',
                '.kc2', '.kdc', '.mdc', '.mef', '.mos', '.mrw', '.nef',
@@ -128,7 +125,6 @@ def admit_image_decode(path, *, user_limit=None):
     require_memory(encoded_bytes, user_limit=user_limit)
     width, height = source_dimensions(path)
     require_memory(width * height * 32 + encoded_bytes, user_limit=user_limit)
-
 
 
 def linear_raw_metadata_matches(first, second):
@@ -274,9 +270,7 @@ def _orient_tiff_pixels(page, image):
     return np.ascontiguousarray(transform(image)) if transform is not None else image
 
 
-# Rows exchanged at once while turning stored RGB samples into BGR in place.
 _TIFF_SWAP_BAND_BYTES = 4 << 20
-# OpenCV enforces these defaults before allocating a decoded image.
 _OPENCV_DECODE_MAX_DIMENSION = 1 << 20
 _OPENCV_DECODE_MAX_PIXELS = 1 << 30
 _OPENCV_DECODE_LIMIT_OVERRIDES = (
@@ -432,8 +426,6 @@ def _decode_strips_parallel(page, maxworkers):
     try:
         return _decode_strip_runs(page, maxworkers)
     except Exception:
-        # Anything unexpected, including a damaged strip, belongs to the
-        # reference decoders, which decide what the caller is told.
         return None
 
 
@@ -488,7 +480,6 @@ def _decode_strip_runs(page, maxworkers):
     stored = dtype.newbyteorder(page.parent.byteorder)
     itemsize = dtype.itemsize
 
-    # A page in the host's byte order decodes straight into its rows.
     direct = stored == dtype
 
     def decode(block, first, last, segments):
@@ -512,8 +503,6 @@ def _decode_strip_runs(page, maxworkers):
                 flat[:count] = decoded[:count]
                 flat = flat[count:]
         if unpredict is not None:
-            # Horizontal differencing is independent per row, so one run of
-            # strips is undone exactly as each strip would be on its own.
             unpredict(block, axis=-2, out=block)
 
     runs = _contiguous_strip_runs(
@@ -540,8 +529,6 @@ def _decode_strip_runs(page, maxworkers):
 
             list(pool.map(decode_run, runs))
         else:
-            # Strips stored in another order keep tifffile's reader, which
-            # returns each segment in file order beside its strip index.
             stored_segments = [None] * strips
             for data, index in handle.read_segments(
                     page.dataoffsets, counts, lock=handle.lock, flat=True):
@@ -576,8 +563,6 @@ def _parallel_strip_page(page, size):
         offset <= 0 or count <= 0 or offset + count > size for offset, count in zip(offsets, counts)))
 
 
-# Slack for the band of decoded rows exchanged at once when stored RGB
-# becomes BGR.
 TIFF_STRIP_DECODE_MARGIN_BYTES = 8 * 1024 ** 2
 
 
@@ -664,7 +649,6 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
             image = gray if preserve_grayscale else cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
             return _orient_tiff_pixels(page, image)
         stored = _stored_tiff_layout(page) if page_index >= 0 else None
-        # Read from the same file handle used to inspect the strip layout.
         image = _read_stored_tiff_page(tif.filehandle, stored) if stored is not None else None
         if image is None and page_index >= 0:
             image = _decode_compressed_tiff_page(tif, page, maxworkers)
@@ -731,7 +715,6 @@ def _apply_png_gray_key(data, gray: np.ndarray) -> np.ndarray:
 def _has_transparency(image: np.ndarray) -> bool:
     from core.source_frames import SourceFrame
     if isinstance(image, SourceFrame):
-        # Metadata checks must never decode alpha pixels on the GUI thread.
         return image.ndim == 3 and image.shape[2] == 4
     if image.ndim != 3 or image.shape[2] != 4:
         return False
@@ -763,8 +746,6 @@ def _raw_half_size(raw, scale_factor: float) -> bool:
     if (raw.raw_type != rawpy.RawType.Flat or raw.num_colors != 3
             or np.shape(raw.raw_pattern) != (2, 2)):
         return False
-    # The block on an odd edge is incomplete and decodes with a colour
-    # missing, which would tint the last row or column.
     return raw.sizes.width % 2 == 0 and raw.sizes.height % 2 == 0
 
 
@@ -827,21 +808,14 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None,
             with profile.stage('raw.postprocess'):
                 rgb = raw.postprocess(**post_kwargs)
         _check_develop_cancel(should_cancel)
-        # Resize while still RGB to avoid a second full-size channel-swapped
-        # copy. INTER_AREA treats each channel independently, so the result
-        # is identical to resizing BGR after conversion.
         if not half_size:
             rgb = _downscale_page(rgb, scale_factor)
         else:
-            # The size a scaled full decode has, so that a frame keeps its
-            # dimensions whichever route decoded it.
             target = max(1, int(width * scale_factor)), max(1, int(height * scale_factor))
             if (rgb.shape[1], rgb.shape[0]) != target:
                 rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
         if select_pixels is not None:
             rgb = select_pixels(rgb)
-        # Swap channels in place on the owned buffer to avoid a second full-size
-        # 16-bit allocation after LibRaw closes.
         if rgb.ndim == 2:
             return cv2.cvtColor(rgb, cv2.COLOR_GRAY2BGR)
         if rgb.ndim == 3 and rgb.shape[2] == 1:
@@ -978,7 +952,6 @@ def decode_image(path: str, *, allow_transparent_png: bool = False,
                 if header.mode == 'CMYK':
                     image = cmyk_to_bgr(header, path, header.info.get('icc_profile', b''))
                     return _apply_orientation_value(_downscale_page(image, jpeg_scale, area_resizer), orientation)
-                # Color-key transparency follows OpenCV's existing PNG semantics.
                 png_fast = (ext == '.png' and header.format == 'PNG'
                             and 'transparency' not in header.info
                             and _within_opencv_decode_limits(*header.size))
@@ -1011,8 +984,6 @@ def decode_image(path: str, *, allow_transparent_png: bool = False,
                     if img is not None and img.ndim == 2 and not preserve_grayscale:
                         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
                 else:
-                    # Use the decoder's explicit extension enum. Older wheels
-                    # without it retain the portable RGB conversion path.
                     colors = getattr(imagecodecs.JPEG8, 'CS', None)
                     bgr = getattr(colors, 'EXT_BGR', None) if jpeg_mode == 'RGB' else None
                     img = imagecodecs.jpeg8_decode(raw_bytes, outcolorspace=bgr if bgr is not None else 'RGB')
@@ -1043,7 +1014,6 @@ def decode_image(path: str, *, allow_transparent_png: bool = False,
         raise UnsupportedTransparency(
             f"Transparent input is unsupported here: {path}. "
             "Matching rectangular PNG transparency is supported in the desktop and CLI workflows; see the manual.")
-    # Preserve unsigned sample precision; unsupported depths never reach a color conversion.
     img = None
     if (unchanged is not None and unchanged.dtype in (np.uint8, np.uint16)
             and ext in ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.bmp', '.webp', '.tif', '.tiff')):
@@ -1058,13 +1028,10 @@ def decode_image(path: str, *, allow_transparent_png: bool = False,
                            | cv2.IMREAD_IGNORE_ORIENTATION)
     if img is None:
         if jpeg_mode in ('L', 'RGB'):
-            # Pillow can hold its own decoded pixels and RGB conversion
-            # alongside a NumPy copy. Admit this separately from libjpeg.
             del unchanged, data, raw_bytes
             from core.resource_policy import require_memory
             width, height = jpeg_size
             require_memory(16 * width * height + 128 * width + 128 * 1024)
-        # OpenCV ships no HEIC/HEIF decoder: fall back to Pillow
         img = _read_via_pil(path)
     if img is not None:
         _validate_depth(path, img.dtype)
@@ -1073,7 +1040,6 @@ def decode_image(path: str, *, allow_transparent_png: bool = False,
     return img
 
 
-# TIFF-structured RAW variants: byte-order mark + magic other than 42 (plus BigTIFF).
 _RAW_TIFF_MAGICS = {
     b"II*\x00", b"MM\x00*", b"IIRO", b"IIRS", b"MMOR", b"IIU\x00",
     b"II+\x00", b"MM\x00+",
@@ -1148,7 +1114,6 @@ def _exif_bytes_from_image(image, *, pre_exif=None) -> bytes:
 
 
 def _tiff_page_exif(tif, page, path):
-    # Read the IFD directly even when Pillow has no decoder for the pixel layout.
     src = PILImage.Exif()
     src.endian = tif.byteorder
     src.bigtiff = tif.is_bigtiff
@@ -1197,8 +1162,6 @@ def _safe_exif_bytes(path, raw):
         cleaned = export_exif(raw)
         data = cleaned.tobytes() if cleaned is not None else b""
     except Exception:
-        # A malformed block is retained for the writer to reject explicitly;
-        # do not turn it into an empty metadata result.
         data = raw
     if len(data) > _EXIF_SNAPSHOT_LIMIT:
         raise SourceExifTooLarge(path, len(data), _EXIF_SNAPSHOT_LIMIT)
@@ -1398,15 +1361,14 @@ def _quarter_turn(image, turns):
     return np.rot90(image, turns)
 
 
-# EXIF Orientation tag values that need a pixel transform (1 = already OK).
 _EXIF_TRANSFORMS = {
-    2: lambda a: a[:, ::-1],                       # mirror horizontal
-    3: lambda a: np.rot90(a, 2),                   # rotate 180
-    4: lambda a: a[::-1, :],                       # mirror vertical
-    5: lambda a: np.rot90(a[:, ::-1], 1),          # transpose
-    6: lambda a: _quarter_turn(a, -1),             # rotate 90 CW
-    7: lambda a: np.rot90(a[::-1, :], 1),          # anti-transpose
-    8: lambda a: _quarter_turn(a, 1),              # rotate 90 CCW
+    2: lambda a: a[:, ::-1],
+    3: lambda a: np.rot90(a, 2),
+    4: lambda a: a[::-1, :],
+    5: lambda a: np.rot90(a[:, ::-1], 1),
+    6: lambda a: _quarter_turn(a, -1),
+    7: lambda a: np.rot90(a[::-1, :], 1),
+    8: lambda a: _quarter_turn(a, 1),
 }
 
 
@@ -1535,9 +1497,6 @@ def _collapse_repeats(paths: list) -> list:
     return out
 
 
-# Parallel decoding covers plain single-frame formats whose decoder releases
-# the GIL, plus single-page TIFF files (multi-page TIFFs, RAW and HEIF stay
-# serial to keep peak container allocations bounded).
 _PARALLEL_DECODE_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp',
                             '.webp'}
 _MAX_DECODE_WORKERS = 8
@@ -1562,7 +1521,6 @@ def _decode_one_source(path: str, scale_factor: float, should_cancel=None,
         if pages is not None:
             return DecodedSource(path, pages)
         if is_raw_source(path) or is_scaled_jpeg(path, scale_factor):
-            # decode_image applies the load scale to these formats itself.
             image = decode_image(path, scale_factor=scale_factor)
             if image is None:
                 return DecodedSource(path, error=ValueError("decode failed"))
@@ -1579,7 +1537,7 @@ def _decode_one_source(path: str, scale_factor: float, should_cancel=None,
         return DecodedSource(path, [_downscale_page(image, scale_factor)])
     except _DecodeCancelled:
         raise
-    except Exception as exc:  # noqa: BLE001 - reported per source
+    except Exception as exc:
         return DecodedSource(path, error=exc)
 
 
@@ -1680,7 +1638,6 @@ def iter_decoded_sources(sources, scale_factor: float = 1.0, *,
         except (TypeError, ValueError):
             requested = 0
         from core import resource_policy as policy
-        # Final resident pixels plus a decode, conversion and resize per worker.
         width = max(s[0] for s in peeked)
         height = max(s[1] for s in peeked)
         channels = max(s[2] for s in peeked)
@@ -1720,7 +1677,6 @@ def iter_decoded_sources(sources, scale_factor: float = 1.0, *,
                                            tiff_workers=1)))
                 index += 1
             if not window:
-                # A serial source: decode it alone, then continue.
                 path = sources[index]
                 yield _decode_one_source(path, scale_factor, should_cancel, allow_transparent_png)
                 index += 1
@@ -1789,8 +1745,6 @@ class ImageStackLoader:
         self.image_paths = []
         self.images = []
         self.thumbnail_size = (600, 400)
-        # Native µm/px auto-detected from TIFF/DNG metadata (None = unknown);
-        # source_manager divides it by the load scale for working pixels.
         self.px_size_um = None
         self.source_icc_profile = b""
         self.source_icc_profiles = ()
@@ -1800,7 +1754,6 @@ class ImageStackLoader:
         self.progress_callback = None
         self.failed_count = 0
         self.last_load_outcome = None
-        # `*_registered*` copies found beside their originals and skipped
         self.skipped_derived_count = 0
 
     def _drop_derived_aligned_copies(self, image_files):
@@ -1834,7 +1787,6 @@ class ImageStackLoader:
         from core.source_frames import scan_source, ensure_display_preview
         from locales import trans
         from utils.logging_setup import log_operation
-        # Camera calibration is inspected while building the source manifest.
         from utils.scalebar import detect_px_size_um
 
         self.last_load_outcome = None
@@ -2157,8 +2109,6 @@ class ImageStackLoader:
         if self.progress_callback is not None:
             self.progress_callback(0, len(sources))
         with log_operation('source_manifest', count=len(sources), preview_threads=workers):
-            # Alpha validation can decode a strip even in a header-only
-            # scan. Keep its work and the completed descriptors bounded.
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending_paths = iter(sources)
                 window = deque()
@@ -2199,7 +2149,6 @@ class ImageStackLoader:
                             paths.extend([path] * len(frames))
                             names.extend(f'{stem}_page_{index + 1:03d}.tif' if len(frames) > 1
                                          else os.path.basename(path) for index, frame in enumerate(frames))
-                            # RAW display can fall back to unpacking the full sensor.
                             if (first_preview_future is None and workers >= 2 and done < len(sources)
                                     and not getattr(images[0], 'raw_sensor_shape', ())):
                                 first_preview_future = pool.submit(
@@ -2291,8 +2240,6 @@ class ImageStackLoader:
         return thumbnails
 
     def _cv_to_pixmap(self, cv_img: np.ndarray, max_size: Optional[Tuple[int, int]] = None):
-        # Imported lazily: the headless PyPI package uses this module for
-        # decoding without PyQt6 installed.
         from utils.image_utils import cv2_to_pixmap
         from core.source_frames import display_image
         cv_img = display_image(cv_img)
@@ -2384,9 +2331,6 @@ class ImageStackLoader:
         images_with_times: List[Tuple[str, np.ndarray, Optional[float]]],
         count_per_stack: int
     ) -> List[List[Tuple[str, np.ndarray, Optional[float]]]]:
-        # The dialog's stepper returns a float even with decimals=0; range()
-        # rejects it with TypeError. Normalise at this boundary rather than
-        # weakening the generic numeric widget.
         try:
             count_per_stack = int(round(float(count_per_stack)))
         except (TypeError, ValueError):

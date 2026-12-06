@@ -712,7 +712,6 @@ class GpuDct:
             if raw.shape[:2] != (orig_h, orig_w):
                 image = _ensure_color_image(np.ascontiguousarray(raw))
                 del raw
-                # Like the CPU path, resize native integer samples before normalization.
                 if image.dtype == np.float64:
                     image = image.astype(np.float32)
                 host_src = np.ascontiguousarray(
@@ -762,7 +761,6 @@ class GpuDct:
 
             use_b8 = (block_size == 8) and bool(getattr(self, '_b8_local', False))
 
-            # Pass 1: pipelined variance + strict '>' argmax per block.
             pass1_iter = _iter_prefetched_indices(
                 range(count), prepare_upload, slots=prefetch_slots,
                 should_cancel=should_cancel,
@@ -839,10 +837,8 @@ class GpuDct:
                 self.q.finish()
                 in_flight = False
 
-            # Pass 2: consistency verification via two median filters on compact block index grid.
             _check_cancel(should_cancel)
             if ksize <= 7:
-                # Run both passes on device, reusing max_var_buf (4 * n_blocks bytes) as scratch.
                 in_flight = True
                 if ksize > 1:
                     self._run(
@@ -888,7 +884,6 @@ class GpuDct:
                 in_flight = False
                 del final_index_map
 
-            # Pass 3: pipelined reconstruction for active source frames only.
             out_buf = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, out_bytes))
             in_flight = True
             self.cl.enqueue_fill_buffer(

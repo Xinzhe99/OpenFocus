@@ -24,8 +24,6 @@ def _normalized_difference(value, mean):
     maximum = max(value, mean)
     denominator = (maximum * 100 * np.int64(0x80008001)) >> 47
     numerator = 110 * abs(value - mean)
-    # The upward error is below 110*65535 / 2**32, smaller than 1/110.
-    # Thus it cannot cross the next integer for any of these denominators.
     return min(65535, (numerator * _ACTIVITY_RECIPROCALS[denominator]) >> 32)
 
 
@@ -218,7 +216,6 @@ def _nb_initialize_activity_rows(activity, depth, votes, reciprocal, start, stop
             v_row = votes[y]
             for x in range(width):
                 d_row[x] = 0
-                # 65535 / 2**32 < 1 / count for every supported stack size.
                 v_row[x] = (np.int64(a_row[x]) * r64) >> 32
     else:
         for y in range(start, stop):
@@ -399,7 +396,6 @@ def detail_rows(gray, output, row_offset):
 
 
 def smooth_detail_rows(detail, output, start, stop, columns=None):
-    # The native kernel keeps its own column sums; ``columns`` is Numba scratch.
     from core._native import load_native
     native = load_native()
     if (native is not None and hasattr(native, 'of_smooth_detail_rows')

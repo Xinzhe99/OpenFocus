@@ -31,8 +31,6 @@ _crash_stream = None
 _crash_path = None
 _owns_faulthandler = False
 _faulthandler_suspend_depth = 0
-# True when we redirected a faulthandler that PYTHONFAULTHANDLER / -X
-# faulthandler had already enabled on stderr; shutdown hands it back.
 _restore_stderr_faulthandler = False
 _atexit_registered = False
 
@@ -174,7 +172,6 @@ def system_facts() -> dict:
         try:
             facts[distribution] = metadata.version(distribution)
         except metadata.PackageNotFoundError:
-            # Frozen builds may omit dist-info while bundling the library.
             loaded_version = getattr(sys.modules.get(module), attribute, None)
             facts[distribution] = (str(loaded_version) if loaded_version is not None
                                    else "version unavailable")
@@ -212,13 +209,12 @@ def _report(kind, exc_info, *, fatal=False):
                     f"\n{datetime.datetime.now().isoformat()} session={session_id()} {header}\n")
                 for block in traceback.format_exception(*exc_info):
                     for line in block.splitlines(keepends=True):
-                        # Multiline exception messages may resemble a crash record.
                         if line.startswith(_NATIVE_HEADERS) or _CRASH_RECORD.fullmatch(line.rstrip('\r\n')):
                             _crash_stream.write(' ')
                         _crash_stream.write(line)
                 _crash_stream.flush()
             except (OSError, ValueError):
-                pass  # File logging remains the other diagnostic sink.
+                pass
 
 
 class _ExceptionHooks:
@@ -245,8 +241,6 @@ class _ExceptionHooks:
 
     def main_exception(self, exc_type, value, tb):
         if self.active and not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
-            # The interpreter invokes this hook after unwinding the top-level
-            # frame. A direct call or GUI callback can report a surviving process.
             fatal = (threading.current_thread() is threading.main_thread()
                      and sys._getframe().f_back is None)
             _report("unhandled exception", (exc_type, value, tb), fatal=fatal)
@@ -327,7 +321,6 @@ def shutdown_exception_hooks() -> None:
         if _owns_faulthandler:
             faulthandler.disable()
             if _restore_stderr_faulthandler:
-                # Return the pre-install state the env flag configured.
                 try:
                     if sys.__stderr__ is not None:
                         faulthandler.enable(sys.__stderr__, all_threads=_faulthandler_all_threads())

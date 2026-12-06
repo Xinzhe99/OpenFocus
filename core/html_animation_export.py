@@ -46,16 +46,16 @@ class HtmlAnimationOptions:
 
     max_width: int = 1280
     quality: int = 85
-    image_format: str = "webp"  # "webp" or "jpeg"
+    image_format: str = "webp"
     fps: float = 10.0
     ping_pong: bool = True
     autoplay: bool = False
     include_fused_frame: bool = False
     title: str = "OpenFocus Interactive Focus Stack"
     show_footer: bool = True
-    theme: str = "auto"  # "auto", "dark", "light"
+    theme: str = "auto"
     language: str = "en"
-    frame_range: tuple[int, int] | None = None  # Zero-based, end exclusive.
+    frame_range: tuple[int, int] | None = None
 
     def normalized(self) -> "HtmlAnimationOptions":
         fmt = str(self.image_format or "webp").strip().lower()
@@ -315,8 +315,6 @@ def _frame_encoding_bytes(frame, opts, develop):
     web_pixels = height * width
     if 0 < opts.max_width < width:
         web_pixels = opts.max_width * max(1, round(height * opts.max_width / width))
-    # Concurrent conversions keep a full-size BGR image, plus the resized
-    # pixels, codec workspace, compressed data and base64 for one frame.
     conversion_bytes = height * width * 8
     codec_bytes = web_pixels * (64 if opts.image_format == "webp" else 32)
     develop_bytes = 0
@@ -544,8 +542,6 @@ def _write_html_animation(handle, frames, labels, fused_image, options, progress
     write = handle.write
     if isinstance(handle, io.StringIO):
         def write(text):
-            # An in-memory document can use four bytes per character and
-            # getvalue() can create another copy of that buffer.
             required = workers * per_frame_bytes + 8 * (handle.tell() + len(text))
             require_memory(required, snapshot)
             handle.write(text)

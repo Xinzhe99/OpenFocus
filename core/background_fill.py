@@ -49,20 +49,9 @@ log = get_logger(__name__)
 
 PRESETS = ("auto", "soft", "sharp")
 MAX_SUBJECT_DEFAULT = 0.90
-# "auto" keeps the soft background unless more than this share of the
-# background is detail some frame recorded in focus (scene, not bokeh).
-# Measured: 0-7% where soft looked best (Panaeolus, Dendrocollybia,
-# Marthamyces), 24% on a pine-needle floor where soft smeared a log the
-# stack had recorded sharply; ground-level scenes are 70%+.
 AUTO_SHARP_SHARE = 0.15
-# Every distance in this module (blur sizes, zone widths, glow-radius bins,
-# margins, kernel sizes) was tuned on 20 MP stacks, 5216 px on the long side.
-# They are written at that size and scaled with the image's long side while
-# a run is in progress (`_px`, `_ksize`, `_area`), so a 12 MP or a 45 MP
-# camera gets the same geometry relative to the frame.  At exactly the
-# reference size every value is used unchanged.
 REFERENCE_LONG_SIDE = 5216
-SCALE_OVERRIDE: Optional[float] = None    # tests: force a scale (1.0 = as tuned)
+SCALE_OVERRIDE: Optional[float] = None
 _SCALE = contextvars.ContextVar("background_fill_scale", default=1.0)
 
 
@@ -108,16 +97,10 @@ def background_working_set_bytes(height: int, width: int, frame_count: int, *,
     pixels = int(height) * int(width)
     stack = _gray_stack_bytes(height, width, frame_count)
     resident = 0 if disk_backed else stack
-    # Focus needs one gray conversion, half-resolution working planes and
-    # either the energy stack or one bounded CPU/GPU reduction band.
     gpu_energy = resident if use_gpu and stack >= _GPU_FOCUS_MIN_BYTES else 0
     focus = resident + max(32 * pixels + gpu_energy, 20 * pixels + decode_bytes)
-    # Half-size subject fitting, then full-size matte and colour operations.
-    # The gray stack is released before the full-resolution colour passes.
     outline = resident + 50 * pixels
     composite = max(100 * pixels, 78 * pixels + decode_bytes)
-    # The serial estimate includes one decode. Reserve each additional
-    # in-flight frame at the largest source's full decode/warp peak.
     extra = max(0, int(prepare_workers) - 1) * decode_bytes
     overhead = min(stack, _CPU_FOCUS_STRIPE_BYTES) + 4096 * frame_count + 1024 * 1024
     return max(focus, outline, composite) + overhead + extra
@@ -128,10 +111,10 @@ class MissingData:
     """Where the result is not backed by a clean observation, uint8 0-255
     at full result resolution."""
 
-    background: np.ndarray          # background no frame saw cleanly
-    hidden: np.ndarray              # subject hidden from the camera
-    out_of_range: np.ndarray        # subject beyond the stack's focus range
-    featureless: np.ndarray         # too smooth/dark to judge sharpness
+    background: np.ndarray
+    hidden: np.ndarray
+    out_of_range: np.ndarray
+    featureless: np.ndarray
 
     def layers(self):
         """(name, map, BGR colour) in drawing order."""
@@ -143,14 +126,14 @@ class MissingData:
 
 @dataclass
 class BackgroundFillResult:
-    image: np.ndarray               # same shape and dtype as the fused input
-    changed: bool                   # False: left as stacked (ground-level scene)
+    image: np.ndarray
+    changed: bool
     background_frame: int
     far_end: int
     subject_fraction: float
     missing: MissingData
-    preset_used: str = "soft"       # "soft", "sharp" or "forced" (what "auto" resolved to)
-    recorded_share: float = 0.0     # share of the background recorded in focus by some frame
+    preset_used: str = "soft"
+    recorded_share: float = 0.0
     stats: dict = field(default_factory=dict)
 
 
@@ -231,7 +214,6 @@ def _median_blur_index(idx: np.ndarray, size: int, *, cancelled=None) -> np.ndar
     return out
 
 
-# ---------------------------------------------------------------------- helpers
 _GPU_FOCUS_MIN_BYTES = 128 << 20
 _CPU_FOCUS_STRIPE_BYTES = 32 << 20
 
@@ -243,8 +225,6 @@ def _reduce_energy_bands(energy, peak, median, indices, check_cancel, progress_c
     for y in range(0, height, rows):
         check_cancel()
         band = slice(y, y + rows)
-        # Argmax and partition both want the frame dimension contiguous. Pack
-        # it once per cache-sized band, before the median changes frame order.
         values = np.ascontiguousarray(energy[:, band].transpose(1, 2, 0))
         winner = values.argmax(axis=-1)
         indices[band] = winner
@@ -324,8 +304,6 @@ def focus_measures(G, sigma=None, *, cancelled=None, use_gpu=True, progress=None
                 progress(0.98)
         del E
     else:
-        # Process overlapping spatial stripes on CPU so peak workspace stays
-        # bounded even for long high-resolution stacks, with zero numerical drift.
         pad = max(2, int(math.ceil(max(float(sigma), 0.0) * 4.0)) + 2)
         row_bytes = max(1, frames * width * G.dtype.itemsize)
         stripe_rows = max(1, min(height, _CPU_FOCUS_STRIPE_BYTES // row_bytes))
@@ -395,7 +373,7 @@ def subject_mask(measures, use, thresh=None, min_island=2e-5):
     keep = np.zeros(n, bool)
     keep[1:] = st[1:, cv2.CC_STAT_AREA] >= min_island * h * w
     sub = keep[lab].astype(np.uint8)
-    sub = _fill_enclosed(sub)            # enclosed gaps belong to the subject
+    sub = _fill_enclosed(sub)
     return sub.astype(bool), used
 
 
@@ -407,7 +385,7 @@ def _fill_enclosed(sub: np.ndarray) -> np.ndarray:
     x, y = st[:, cv2.CC_STAT_LEFT], st[:, cv2.CC_STAT_TOP]
     ww, hh = st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]
     enclosed = ~((x == 0) | (y == 0) | (x + ww == w) | (y + hh == h))
-    enclosed[0] = False                         # label 0: the mask itself
+    enclosed[0] = False
     out = sub.copy()
     out[enclosed[lab]] = 1
     return out
@@ -436,8 +414,6 @@ def guided_filter_color(I, p, r, eps):
             res += np.float32(diag_eps)
         return res
 
-    # Solve into c0/c1/c2 and mp in-place across 64-row bands using the exact
-    # closed-form symmetric 3x3 cofactor inverse in float64 precision.
     a0 = cov(b0, p, m0, mp)
     a1 = cov(b1, p, m1, mp)
     a2 = cov(b2, p, m2, mp)
@@ -560,16 +536,8 @@ def fine_outline(sub_half, G, color=None, band=None, sigma=1.5, sliver=None, bg_
     fine = cv2.morphologyEx(fine, cv2.MORPH_CLOSE,
                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_ksize(5), _ksize(5))))
     d_in = cv2.distanceTransform(sub_half.astype(np.uint8), cv2.DIST_L2, 5)
-    # Candidate pixels to peel off: inside the coarse mask, near its outline,
-    # without fine texture.  Only peel the overshoot band around the outside:
-    # thin slivers (a peg's smooth core, the seam where two pegs cross) and
-    # pieces not connected to the real background stay subject; peeling them
-    # cut dark slits into the pegs.
     peel = (sub_half & (fine == 0) & (d_in <= band)).astype(np.uint8)
     if color is not None:
-        # Smooth subject surface near the edge (a cap's untextured rim zone)
-        # also lacks fine texture; only peel what looks like the background
-        # just outside rather than the subject just inside.
         d_out = cv2.distanceTransform((~sub_half).astype(np.uint8), cv2.DIST_L2, 5)
         sigma_color = _sigma(12)
         bg_col = _outline_local_color(color, (~sub_half) & (d_out > bg_ring[0]) & (d_out < bg_ring[1]),
@@ -577,28 +545,11 @@ def fine_outline(sub_half, G, color=None, band=None, sigma=1.5, sliver=None, bg_
         sub_col = _outline_local_color(color, sub_half & (d_in > band), peel, sigma_color)
         c = cv2.GaussianBlur(color, (0, 0), 1.0)
         bg_like = (np.linalg.norm(c - bg_col, axis=2) < np.linalg.norm(c - sub_col, axis=2))
-        # Right beside an edge the background is darkened by partial
-        # occlusion, which can make it closer in RGB to a dark subject than
-        # to the lighter background further out (the bulge beside the
-        # Panaeolus left stem, y 3590-3750).  Darkening scales brightness and
-        # keeps the hue, so also count a pixel as background when its
-        # chromaticity matches the background's.
         chrom = lambda x: x / np.maximum(x.sum(axis=2, keepdims=True), 1e-4)
         cc, cb, cs_ = chrom(c), chrom(bg_col), chrom(sub_col)
         bg_like |= np.linalg.norm(cc - cb, axis=2) < np.linalg.norm(cc - cs_, axis=2)
-        # Light from a blurred dark stem mixes into the background beside it,
-        # so that strip sits between the two colours and no colour test can
-        # place it (the notch beside the Panaeolus left stem, y 3630-3720).
-        # Its shape can: brightness ramps smoothly from the background into
-        # it and jumps only at the textured edge, while a real smooth subject
-        # surface (a cap rim) ends in a silhouette step.  Also peel what the
-        # outside reaches without crossing a step.
-        # Largest step in any channel: the brown cap and the green blade
-        # behind it are equally bright, so a brightness step test bit the cap.
         gm = np.max(np.hypot(cv2.Sobel(c, cv2.CV_32F, 1, 0, ksize=3),
                              cv2.Sobel(c, cv2.CV_32F, 0, 1, ksize=3)), axis=2) / 8.0
-        # Thicken the steps so a short weak stretch of a silhouette (where
-        # the cap happens to match the background) cannot let the flood in.
         wall = cv2.dilate((gm >= step).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (wall_k, wall_k))) > 0
         passable = (peel > 0) & ~wall
         outside0 = cv2.dilate((~sub_half).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
@@ -616,7 +567,7 @@ def fine_outline(sub_half, G, color=None, band=None, sigma=1.5, sliver=None, bg_
     touches[np.unique(lab[outside & (peel > 0)])] = True
     touches[0] = False
     sub = (sub_half & ~touches[lab]).astype(np.uint8)
-    sub = _fill_enclosed(sub)            # enclosed gaps belong to the subject
+    sub = _fill_enclosed(sub)
     return sub.astype(bool)
 
 
@@ -671,7 +622,7 @@ def protect_missed_subject(sub_half, G, k_far, min_area, near=None, sigma=None, 
     keep = np.zeros(n, bool)
     keep[1:] = st[1:, cv2.CC_STAT_AREA] >= min_area
     missed = keep[lab].astype(np.uint8)
-    missed = cv2.dilate(missed, np.ones((_ksize(5), _ksize(5)), np.uint8))   # join to the subject it touches
+    missed = cv2.dilate(missed, np.ones((_ksize(5), _ksize(5)), np.uint8))
     return sub_half | (missed > 0), t, int(keep[1:].sum()), float(missed.mean() * 100)
 
 
@@ -709,12 +660,12 @@ def edge_frame_map(sub_half, idx_half, inner=None, *, cancelled=None):
     src = np.where(ring, 0, 1).astype(np.uint8)
     _, labels = cv2.distanceTransformWithLabels(src, cv2.DIST_L2, 5,
                                                 labelType=cv2.DIST_LABEL_PIXEL)
-    vals = idx[ring]                       # raster order == label order
+    vals = idx[ring]
     return vals[labels - 1]
 
 
-FIELD_STOP_CORE = 0.08     # x typical background: a field stop's near-black core
-FIELD_STOP_DIM = 0.35      # ... and the dim rim around that core
+FIELD_STOP_CORE = 0.08
+FIELD_STOP_DIM = 0.35
 
 
 def field_stop_mask(lum, ref, rim):
@@ -761,14 +712,11 @@ def fill_halo_zone(bg, dist, sub, width, scale=4):
         usable = ~field_stop_mask(lum_s, ref, max(4.0 * float(np.median(ws)), _px(32.0)))
     else:
         usable = np.ones_like(lum_s, bool)
-    # Not the field stop, nor its blurred rim: the rim is above the darkness
-    # cutoff but still far darker/bluer than the glass, and filled in from
-    # there it drew light lines across the Marthamyces corner.
     if (~usable).any():
         rim = cv2.distanceTransform(usable.astype(np.uint8), cv2.DIST_L2, 5) < max(float(np.median(ws)), _px(8.0))
         usable &= ~rim
         del rim
-    known = ((ds > ws) & usable).astype(np.float32)   # background beyond the zone
+    known = ((ds > ws) & usable).astype(np.float32)
     del ds, ws, lum_s, usable
     r = float(np.median(width)) / scale if width.ndim else float(width) / scale
     est = normconv(bs, known, (r / 2, r, 2 * r, 4 * r, 8 * r, 16 * r))
@@ -784,8 +732,6 @@ def fill_halo_zone(bg, dist, sub, width, scale=4):
     if not far.any():
         np.greater(dist, np.percentile(dist, 75), out=far)
 
-    # Reduce one channel at a time. Its boolean selection is already an owned
-    # one-dimensional buffer, so abs and median can both work in place.
     medians = []
     for c in range(grain.shape[2]):
         samples = grain[..., c][far]
@@ -800,7 +746,7 @@ def fill_halo_zone(bg, dist, sub, width, scale=4):
     for rows in _composite_rows(dist.shape):
         wr = width[rows] if width.ndim else width
         t = np.clip((dist[rows] - 0.6 * wr) / (0.4 * wr), 0, 1).astype(np.float32)
-        keep = (t * t * (3 - 2 * t))[..., None]                       # 0 near edge -> 1 at width
+        keep = (t * t * (3 - 2 * t))[..., None]
         clipped = np.clip(grain[rows], -lim, lim)
         result[rows] = bg[rows] * keep + (est[rows] + clipped) * (1 - keep)
     return result, est
@@ -823,11 +769,11 @@ def edge_width_map(fz, est, sub, dist, lo=None, hi=None):
     inner = (sub & (d_in > _px(3)) & (d_in < _px(15))).astype(np.float32)
     sg = _sigma(8)
     sub_lvl = cv2.GaussianBlur(lf * inner, (0, 0), sg) / np.maximum(cv2.GaussianBlur(inner, (0, 0), sg), 1e-3)
-    band = (dist < _px(12)) & ((~sub) | (d_in < _px(6)))        # straddles the outline
+    band = (dist < _px(12)) & ((~sub) | (d_in < _px(6)))
     slope = cv2.dilate(np.where(band, grad, 0).astype(np.float32), np.ones((_ksize(13), _ksize(13)), np.uint8))
     contrast = np.abs(sub_lvl - le)
     width = np.clip(contrast / np.maximum(slope, 0.05), lo, hi)
-    ring = sub & (d_in <= max(_px(2), 1.0))                    # read the width at the outline
+    ring = sub & (d_in <= max(_px(2), 1.0))
     src = np.where(ring, 0, 1).astype(np.uint8)
     _, labels = cv2.distanceTransformWithLabels(src, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
     vals = width[ring]
@@ -839,7 +785,6 @@ class _DistanceBins:
     """Group selected pixels by distance while retaining raster order within each bin."""
 
     def __init__(self, distance, edges):
-        # A left insertion index i names the interval (edges[i-1], edges[i]].
         self.labels = np.searchsorted(np.asarray(edges, distance.dtype), distance).astype(np.uint8).ravel()
         self.count = len(edges) - 1
 
@@ -848,12 +793,10 @@ class _DistanceBins:
         labels = self.labels[pixels]
         sizes = np.bincount(labels, minlength=self.count + 2)
         pixels = pixels[np.argsort(labels, kind="stable")]
-        # Omit the two groups outside the measured distance range.
         return np.split(pixels, np.cumsum(sizes)[:-1])[1:-1]
 
 
 def _bin_means(image, groups):
-    # NumPy reduces each packed float32 vector in its original pixel order.
     flat = image.ravel()
     minimum = _area(200)
     return np.array([float(flat[group].mean()) if group.size > minimum else np.nan
@@ -881,7 +824,7 @@ def occlusion_width(G, sub_half, k_edge, *, cancelled=None):
         if not (np.isfinite(base) and np.isfinite(prof[0])):
             continue
         dev = np.abs(prof - base)
-        if dev[0] < 0.03 * base:                 # no measurable effect
+        if dev[0] < 0.03 * base:
             continue
         w = edges[1]
         for hi, v in zip(edges[1:-1], dev[:-1]):
@@ -923,10 +866,6 @@ def missing_data_map(sub, dist, k_edge_full, peak_half, peak_t, N, k_far, c_raw,
     if size_cap is not None:
         W = np.minimum(W, size_cap)
     within = np.clip(1.0 - dist / np.maximum(W, 1.0), 0, 1)
-    # How enclosed the background is: the share of the surrounding disc that
-    # is subject.  ~0.5 beside a straight edge, more in a concave corner
-    # (cap meets stem), most in a narrow gap; that is where the background
-    # is hidden from the most directions of the lens aperture.
     sg = max(float(np.median(W[~sub])) if (~sub).any() else _px(32.0), _px(8.0)) / 2
     scale = 4
     sm = cv2.resize(sub.astype(np.float32), (sub.shape[1] // scale, sub.shape[0] // scale), interpolation=cv2.INTER_AREA)
@@ -991,7 +930,6 @@ def blur(x, sigma):
     levels = 0
     cur = x
     shapes = []
-    # Each pyrDown applies ~sigma 1 (at its own scale) and halves the size.
     while sigma / (2 ** levels) > 6 and min(cur.shape[:2]) > 16:
         shapes.append(cur.shape[:2])
         cur = cv2.pyrDown(cur)
@@ -1045,9 +983,6 @@ def protect_visible_detail(sub_half, G, k_bg, fused_half=None, factor=4.0, ratio
             return cv2.GaussianBlur(laplacian, (0, 0), smooth)
         cv2.GaussianBlur(laplacian, (0, 0), smooth, dst=out)
         return out
-    # Measured on the frames, not the stacked result: fusion seams (OpenFocus
-    # A's patchwork) are detail that exists in no frame, and counting them
-    # protected 84% of the Dendrocollybia A image.
     medians = frame_medians
     if medians is None:
         medians = [np.median(g) for g in G]
@@ -1072,26 +1007,12 @@ def protect_visible_detail(sub_half, G, k_bg, fused_half=None, factor=4.0, ratio
     noise = np.percentile(ef, 1)
     keep = (ef > factor * noise) & (ef > ratio * eb)
     if fused_half is not None:
-        # ...and the stacked image must have kept a fair share of it.  Dust
-        # sharp in a single frame that the stack did not keep was protected as blobs of
-        # stacked pixels on the empty Marthamyces glass (grey blotches, and
-        # light lines along the midlines between them).  A share, not a
-        # noise-floor test: a smooth cap's stacked surface is quieter than
-        # any frame (the Psilocybe left cap was replaced again).  Seams in
-        # the stack still do not count, since the frames must agree.
         e_f = energy(fused_half, out=e_buf)
         keep &= e_f > keep_share * ef
     del blurred, laplacian, e_buf
     keep = keep.astype(np.uint8)
     keep = cv2.morphologyEx(keep, cv2.MORPH_CLOSE,
                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_ksize(9), _ksize(9)))) > 0
-    # The energy is blurred (sigma 3) and closed, so around every sharp
-    # subject edge it spreads ~6 half-res px into the background.  Unioned
-    # as is, that ring undid the fine outline: a 10-12 px strip of the
-    # stacked image's darker near-edge background stayed "subject" and read
-    # as a dark halo beside the Panaeolus stem.  Only add pieces
-    # that reach beyond that ring; within it, add just what connects such a
-    # piece to the subject.
     ring = spread + _px(2)
     d_out = cv2.distanceTransform((~sub_half).astype(np.uint8), cv2.DIST_L2, 5)
     far = (keep & (d_out > ring)).astype(np.uint8)
@@ -1101,12 +1022,10 @@ def protect_visible_detail(sub_half, G, k_bg, fused_half=None, factor=4.0, ratio
     bridge = cv2.dilate(far, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach))) > 0
     keep = keep & ((far > 0) | bridge)
     sub = (sub_half | keep).astype(np.uint8)
-    sub = _fill_enclosed(sub)            # enclosed gaps belong to the subject
+    sub = _fill_enclosed(sub)
     return sub.astype(bool), float(keep.mean())
 
 
-# Share of the non-subject area the near foreground must cover before it is
-# left out of the soft-frame choice.
 NEAR_FOREGROUND_CURVE_SHARE = 0.05
 
 
@@ -1142,8 +1061,6 @@ def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.
     eligible = ~sub_half
     medians = frame_medians
     if valid is not None:
-        # The widest Gaussian runs twice (band-pass then energy smoothing).
-        # Require fully valid support so the padding edge contributes no energy.
         radius = 2 * math.ceil(4 * coarse)
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * radius + 1,) * 2)
         valid = cv2.erode(valid.view(np.uint8), kernel).view(bool)
@@ -1182,8 +1099,6 @@ def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.
         return np.zeros(sub_half.shape, bool)
     front = keep[labels]
     del labels
-    # Keep foreground holes and small gaps that directly touch foreground.
-    # Subject and invalid pixels separate gaps from the measured foreground.
     count, labels, stats, _ = cv2.connectedComponentsWithStats(
         (eligible & ~front).astype(np.uint8), connectivity=4)
     cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
@@ -1258,7 +1173,7 @@ def protect_focused_objects(sub_half, G, k_bg, fused_half, ratio=6.0, factor=4.0
     far = (ok & attached)[lab].astype(np.uint8)
     bridge = cv2.dilate(far, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach))) > 0
     sub = (sub_half | (keep & ((far > 0) | bridge))).astype(np.uint8)
-    sub = _fill_enclosed(sub)            # enclosed gaps belong to the subject
+    sub = _fill_enclosed(sub)
     return sub.astype(bool)
 
 
@@ -1271,18 +1186,13 @@ def object_size_cap(sub_half, shape, factor=6.0, floor=None):
     floor = _px(32.0) if floor is None else floor
     H, W = shape
     sub8 = sub_half.astype(np.uint8)
-    d_in = cv2.distanceTransform(sub8, cv2.DIST_L2, 5) * 2          # full-res px
+    d_in = cv2.distanceTransform(sub8, cv2.DIST_L2, 5) * 2
     n, lab = cv2.connectedComponents(sub8, connectivity=8)
     rad = np.zeros(n, np.float32)
     np.maximum.at(rad, lab.ravel(), d_in.ravel())
     _, near = cv2.distanceTransformWithLabels(1 - sub8, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
-    comp_of_subpix = lab[sub8 > 0]                                   # raster order == label order
+    comp_of_subpix = lab[sub8 > 0]
     cap_half = np.maximum(factor * rad[comp_of_subpix[near - 1]], floor).astype(np.float32)
-    # "Nearest object" switches along straight lines between objects; a small
-    # fragment beside a big stem then cut hard-edged polygons into every
-    # zone sized by this cap.  Smooth it, but only ever downward (local
-    # minimum, then blur): letting large objects' caps spread onto nearby
-    # specks brought back the Marthamyces blotches.
     cap_half = cv2.erode(cap_half, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_ksize(49), _ksize(49))))
     cap_half = blur(cap_half, _sigma(12.0))
     return cv2.resize(cap_half, (W, H), interpolation=cv2.INTER_LINEAR)
@@ -1302,8 +1212,6 @@ def lp_background(img, bgmask, sigma, scale=4):
 
 def _range_area(image, mask, size, gains=None, threads=1):
     """Apply the exposure gain and validity weights before area averaging."""
-    # Fractional quarter-scale boxes have non-dyadic weights. OpenCV builds
-    # can round their weighted sums differently, so use OpenCV for those boxes.
     if (isinstance(gains, np.ndarray) and gains.dtype == np.float32 and gains.shape == (3,)
             and image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
             and image.flags.c_contiguous and min(image.shape[:2]) >= 16
@@ -1318,7 +1226,6 @@ def _range_area(image, mask, size, gains=None, threads=1):
             coverage = None if mask is None else np.empty(small.shape[:2], np.float32)
             kernel(image, mask, np.ascontiguousarray(gains), small, coverage, threads)
             return small, coverage
-    # Fractional sizes, other layouts and older builds use the OpenCV path.
     if gains is not None:
         image = _apply_match_gains(image, gains)
     coverage = None
@@ -1426,7 +1333,7 @@ def contour_profile(D, sub_q, zone_q, seg=None, dbin=None):
         return np.zeros_like(D)
     src = np.where(seg_of >= 0, 0, 1).astype(np.uint8)
     dq, labels = cv2.distanceTransformWithLabels(src, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
-    seg_vals = seg_of[seg_of >= 0]                          # raster order == label order
+    seg_vals = seg_of[seg_of >= 0]
     pix_seg = seg_vals[labels - 1]
     sel = zone_q & (~sub_q)
     nb = int(np.ceil(dq[sel].max() / dbin)) + 1 if sel.any() else 1
@@ -1440,24 +1347,19 @@ def contour_profile(D, sub_q, zone_q, seg=None, dbin=None):
         a_, b_ = bounds[j], bounds[j + 1]
         if b_ - a_ >= 4:
             med[int(k_)] = np.median(vals[order[a_:b_]], axis=0)
-    # Profile relative to each stretch's outermost level: a halo is the part
-    # of the deviation that differs from the background just beyond it.
-    # (Fitting a trend line there instead invented halos on honestly curved
-    # gradients; a monotone fit corrected nothing, since halos are shoulders.)
-    # Distances: bins are dbin quarter px = 4*dbin full px.
     by_seg = {}
     for k_ in med:
         sg_, b = divmod(k_, nb)
         by_seg.setdefault(sg_, []).append(b)
     for sg_, bs in by_seg.items():
         bs = sorted(bs)
-        vals_b = np.stack([med[sg_ * nb + b] for b in bs])            # (bins, channels)
+        vals_b = np.stack([med[sg_ * nb + b] for b in bs])
         trend = np.broadcast_to(vals_b[-2:].mean(axis=0), vals_b.shape)
         resid = vals_b - trend
         for j, b in enumerate(bs):
             med[sg_ * nb + b] = resid[j]
     smooth = np.zeros((len(uk), D.shape[2]), np.float32)
-    for j, k_ in enumerate(uk):               # average with the neighbouring stretches of outline
+    for j, k_ in enumerate(uk):
         sg_, b = divmod(int(k_), nb)
         acc, wsum = 0.0, 0.0
         for s2, wt in ((sg_, 2.0), *[(x, 1.0) for x in neighbours.get(sg_, [])]):
@@ -1467,8 +1369,6 @@ def contour_profile(D, sub_q, zone_q, seg=None, dbin=None):
                 wsum += wt
         if wsum:
             smooth[j] = acc / wsum
-    # Interpolate between distance bands (nearest-band lookup left a faint
-    # line parallel to the edge at band boundaries).
     size = int(uk.max()) + 2 if len(uk) else 1
     table = np.zeros((size, D.shape[2]), np.float32)
     have = np.zeros(size, bool)
@@ -1485,9 +1385,6 @@ def contour_profile(D, sub_q, zone_q, seg=None, dbin=None):
     v1 = np.where(have[k1][:, None], table[k1], v0)
     prof = np.zeros_like(D)
     prof[sel] = v0 * (1 - frac) + v1 * frac
-    # Smooth across changes of nearest outline stretch: in a concave corner
-    # (stem meets cap) the nearest stretch flips along the corner's diagonal,
-    # which drew a straight wedge.  Normalized over background pixels only.
     msk = sel.astype(np.float32)
     num = cv2.GaussianBlur(prof * msk[..., None], (0, 0), _sigma(3.0))
     den = cv2.GaussianBlur(msk, (0, 0), _sigma(3.0))
@@ -1511,8 +1408,8 @@ def halo_directions(prof, bg, img_q, sub_q, ring=None):
     if not inner.any():
         return prof
     subc = normconv(img_q.astype(np.float32), inner, tuple(_sigma(v) for v in (3, 9, 27, 81)))
-    u1 = subc - bg                                   # toward the subject colour
-    u2 = -bg                                         # darkening
+    u1 = subc - bg
+    u2 = -bg
     a11 = (u1 * u1).sum(2); a22 = (u2 * u2).sum(2); a12 = (u1 * u2).sum(2)
     b1 = (u1 * prof).sum(2); b2 = (u2 * prof).sum(2)
     det = a11 * a22 - a12 * a12
@@ -1520,7 +1417,6 @@ def halo_directions(prof, bg, img_q, sub_q, ring=None):
     c1 = np.where(ok, (b1 * a22 - b2 * a12) / np.where(ok, det, 1), 0)
     c2 = np.where(ok, (b2 * a11 - b1 * a12) / np.where(ok, det, 1), 0)
     both = (c1 >= 0) & (c2 >= 0)
-    # Otherwise the best single direction with a non-negative weight.
     s1 = np.clip(b1 / np.maximum(a11, 1e-12), 0, None)
     s2 = np.clip(b2 / np.maximum(a22, 1e-12), 0, None)
     r1 = ((prof - s1[..., None] * u1) ** 2).sum(2)
@@ -1548,27 +1444,20 @@ def clean_edges(fz, est, sub, dist, Wmap, lo_q, hi_q, strength, scale=4):
     dq = cv2.resize(dist, (W // scale, H // scale), interpolation=cv2.INTER_NEAREST)
     Wq = cv2.resize(Wmap, (W // scale, H // scale), interpolation=cv2.INTER_LINEAR)
     sub_q = cv2.resize(sub.astype(np.uint8), (W // scale, H // scale), interpolation=cv2.INTER_NEAREST) > 0
-    # Analyse a little beyond the clean distance, so each stretch's
-    # outermost bins are background the halo no longer reaches.
     zone = (dq > 0) & (dq < 1.2 * Wq)
     prof = contour_profile(D, sub_q, zone)
     del D, zone
     prof = halo_directions(prof, lpf, cv2.resize(fz, (W // scale, H // scale), interpolation=cv2.INTER_AREA), sub_q)
     corrected = np.clip(lpf - prof, lo_q, hi_q)
     del prof
-    cap = 0.12 * np.abs(lpf)                       # gentle means gentle, even if something is off
+    cap = 0.12 * np.abs(lpf)
     corrected = np.clip(corrected, lpf - cap, lpf + cap)
     del cap
     t = np.clip(1.0 - dq / np.maximum(1.2 * Wq, 1.0), 0, 1)
     weight = (t * t * (3 - 2 * t)) * strength
     del dq, t
-    # Leave alone whatever borders very dark regions (a microscope's field
-    # stop, a black vignette): they are not part of the specimen, and the
-    # correction there produced dark blotches on the Marthamyces slide.
     lum = cv2.cvtColor(cv2.resize(fz, (W // scale, H // scale), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
     ref = np.median(lum[~sub_q]) if (~sub_q).any() else np.median(lum)
-    # Dark background only: the dark brown of a stem or the lower Panaeolus
-    # cap held the correction to 20-60% right beside the stem.
     dark = ((lum < 0.35 * ref) & ~sub_q).astype(np.uint8)
     if dark.any():
         near_dark = cv2.distanceTransform(1 - dark, cv2.DIST_L2, 5) < np.maximum(1.5 * Wq / scale, _px(8))
@@ -1577,9 +1466,6 @@ def clean_edges(fz, est, sub, dist, Wmap, lo_q, hi_q, strength, scale=4):
         weight = cv2.GaussianBlur(weight.astype(np.float32), (0, 0), _sigma(4))
     shift_q = (corrected - lpf) * weight[..., None] * (~sub_q)[..., None]
     del corrected, lpf, weight, Wq, lum, dark
-    # Extend the correction a little into the subject before enlarging, then
-    # cut it at the full-res outline: cutting at quarter res left a
-    # stair-stepped edge that showed in the blend strip (Panaeolus stem).
     if (~sub_q).any():
         shift_q = normconv(shift_q, ~sub_q, tuple(_sigma(v) for v in (1.0, 2.0, 4.0)))
     del sub_q
@@ -1604,9 +1490,6 @@ def classify_never_sharp(sub, peak_half, peak_t, idx_half, N, fused, dist, *, ca
     sg = _sigma(3)
     local = np.sqrt(np.maximum(cv2.GaussianBlur(g * g, (0, 0), sg) - cv2.GaussianBlur(g, (0, 0), sg) ** 2, 0))
     flat = np.clip((4 * noise - local) / (2 * noise), 0, 1).astype(np.float32)
-    # Hidden data sits where something blocks the view: next to the outline
-    # or next to a depth step inside the subject (one cap in front of the
-    # other).  Smooth, dark shadow there is hidden, not merely featureless.
     depth = _median_blur_index(idx_half, _ksize(5), cancelled=cancelled).astype(np.float32)
     gx = cv2.Sobel(depth, cv2.CV_32F, 1, 0, ksize=3) / 8
     gy = cv2.Sobel(depth, cv2.CV_32F, 0, 1, ksize=3) / 8
@@ -1633,8 +1516,6 @@ def _noise_high_pass(img):
 def _masked_noise_median(high, mask, count):
     samples = np.empty((count, *high.shape[2:]), high.dtype)
     offset = 0
-    # A 2D mask indexing BGR builds coordinate arrays. Bound them to a band
-    # while collecting the same row-major samples for the joint median.
     for rows in _composite_rows(mask.shape):
         selected = high[rows][mask[rows]]
         end = offset + len(selected)
@@ -1746,7 +1627,7 @@ def _spill_radius_results(G, sub_half, k_edge, k_fars, floor=None, map_targets=N
             base = min(float(np.median(diff[tail])) if tail_count > _area(500) else np.inf,
                        np.nanmin(prof))
             far_mean = np.nanmean(prof[6:]) if np.isfinite(prof[6:]).any() else base
-            if prof[0] < 1.5 * far_mean:      # no decline: scene detail, not glow
+            if prof[0] < 1.5 * far_mean:
                 continue
             limit = base + 0.15 * (prof[0] - base)
             radius = edges[1]
@@ -1810,8 +1691,6 @@ def _u16(img: np.ndarray) -> np.ndarray:
     """Any project image -> uint16 BGR (8-bit x257, float 0-255 scaled)."""
     if img.ndim == 3 and img.shape[2] == 3:
         if img.dtype == np.uint16:
-            # Callers treat this as read-only.  Preserve the old contiguous
-            # result for cropped/non-contiguous render-context views.
             return np.ascontiguousarray(img)
         if img.dtype == np.uint8:
             return np.ascontiguousarray(img, dtype=np.uint16) * np.uint16(257)
@@ -1850,8 +1729,6 @@ def _apply_match_gains(image, gains):
     elif image.shape[2] == 4:
         image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
     if image.dtype == np.uint8:
-        # Scale each integer level before multiplying by the gain to retain
-        # the original float32 rounding of (pixel * 257) * gain.
         return cv2.LUT(image, _U8_LEVELS_16F * gains)
     return cv2.multiply(image, tuple(map(float, gains)), dtype=cv2.CV_32F)
 
@@ -1955,8 +1832,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         raise BackgroundFillCancelled()
     decode = max(frame_resolution_bytes(f, metadata_only=True) for f in frames)
     stack_bytes = _gray_stack_bytes(H, W, N)
-    # Budget a full focus energy stack only when its GPU reduction has a
-    # device to try. Otherwise focus analysis takes bounded CPU stripes.
     gpu_focus = use_gpu and stack_bytes >= _GPU_FOCUS_MIN_BYTES
     if gpu_focus:
         from ._background_focus_gpu import device_available
@@ -2022,7 +1897,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         preferred = scratch_bytes + (sum(f.nbytes for f in frames) if clean and decode else 0)
         select_frame_scratch(frames, preferred_size=preferred, should_cancel=cancelled)
     if clean and decode:
-        # Let the preparation pool own concurrency, as in eager source decoding.
         with (without_source_cache_growth(), deferred_ecc_warp_accelerator(use_gpu),
               source_tiff_workers(1 if prepare_workers > 1 else decode_threads)):
             try:
@@ -2045,8 +1919,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     g = np.empty((H, W), np.float32)
     with contextlib.ExitStack() as reads:
         if prepare_workers > 1 and any(frame_resolution_bytes(f, metadata_only=True) for f in frames):
-            # Sources still to decode (Faithful mode, or no room for snapshots):
-            # decode ahead on the planned workers, then reduce in stack order.
             reads.enter_context(without_source_cache_growth())
             reads.enter_context(source_tiff_workers(1))
             loaded = reads.enter_context(contextlib.closing(resolve_frames_in_order(
@@ -2054,8 +1926,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                 resource_preference=resource_preference)))
         else:
             loaded = (load_frame(k) for k in range(N))
-        # Release each image before advancing the resolver so the consumed
-        # frame never occupies an extra slot outside the decode budget.
         for k in range(N):
             if cancelled is not None and cancelled():
                 raise BackgroundFillCancelled()
@@ -2071,7 +1941,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             if k in (near_end, known_far):
                 valid = load_mask(k, f)
                 if valid is not None:
-                    # A half-size cell is valid only when all its source pixels are.
                     np.logical_not(valid, out=g)
                     valid = cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA) == 0
                     if valid_ends is None:
@@ -2095,8 +1964,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
 
     step("finding the subject's outline")
     sub_half = fine_outline(sub_half, G, color_half, cancelled=cancelled)
-    # Skip the strip next to the subject: blurred subject edges there would
-    # count as background detail and skew which end looks like the background.
     away = cv2.distanceTransform((~sub_half).astype(np.uint8), cv2.DIST_L2, 5) > _px(20)
     if away.sum() < _area(64):
         raise BackgroundFillError("no background found: the whole frame looks like subject")
@@ -2105,10 +1972,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         front_half = near_foreground(sub_half, G, near_end, known_far, frame_medians,
                                      valid=valid_ends, cancelled=cancelled)
         del valid_ends
-        # Judge the blurriest frame on the background behind the subject
-        # only, once the near foreground is a real share of what is not
-        # subject: a few small kept patches must not swing the choice where
-        # every frame's background scores about the same.
         if front_half.sum() >= NEAR_FOREGROUND_CURVE_SHARE * max(int((~sub_half).sum()), 1):
             spare = away & ~front_half
             if spare.sum() >= _area(64):
@@ -2119,10 +1982,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         if far_end != known_far:
             log.info("focus metadata puts the far end at frame %d, not %d", known_far, far_end)
         far_end = known_far
-    # Blurriest background: least coarse-scale detail away from the
-    # subject.  Frames within 3% of that look equally blurry; of those take
-    # the one closest in focus to the subject, which carries the least
-    # subject glow.
     tied = np.flatnonzero(curve <= curve.min() * 1.03)
     k_subject = float(np.median(idx[sub_half])) if sub_half.any() else N / 2
     k_soft = int(tied[np.argmin(np.abs(tied - k_subject))])
@@ -2147,9 +2006,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             sub_half, G, k, fused_half, frame_medians=frame_medians, cancelled=cancelled)[0]
 
     protected = protect(k_bg, gray_fused, gray_fused_median)
-    # Share of the background that is detail some frame recorded in focus
-    # and the stack kept: scene rather than bokeh.  Blurring that away with
-    # the soft frame looks worse than the stack; the far frame keeps it.
     free = max(1.0 - float(sub_half.mean()), 1e-6)
     recorded_share = float(protected.mean() - sub_half.mean()) / free
     if preset == "auto" and background_frame is None and recorded_share > AUTO_SHARP_SHARE \
@@ -2181,24 +2037,19 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     step("refining the outline")
     matte = refine_subject(sub_half, fused16, band=_px(6), r=max(1, int(round(_px(4)))))
     sub = matte > 0.5
-    # Precise distances: the fast approximation has polygonal iso-lines,
-    # and every band defined by distance inherited those straight edges.
     dist = cv2.distanceTransform((~sub).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     alpha = np.clip((dist - margin) / feather, 0, 1).astype(np.float32)
     alpha = alpha * alpha * (3 - 2 * alpha)
-    # Never let the background cover soft subject detail the matte still sees.
     alpha = np.minimum(alpha, 1 - np.clip(matte, 0, 1))
     del matte
 
     fz = fused16.astype(np.float32)
-    # Colour-match on background well clear of the subject: right next to it
-    # every frame is darkened by partial occlusion, which biased the gain.
     band = (dist > max(_px(64), 2 * halo_fill)) & (dist < _px(600))
     lum_f = fz.mean(axis=2)
     if (~sub).any():
         ref = float(np.median(lum_f[~sub]))
         small = cv2.resize(lum_f, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
-        stop = field_stop_mask(small, ref, max(_px(8.0), halo_fill))   # not a microscope's field stop
+        stop = field_stop_mask(small, ref, max(_px(8.0), halo_fill))
         band &= ~cv2.resize(stop.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST).astype(bool)
         del small, stop
     del lum_f
@@ -2243,13 +2094,9 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     selected, gains = matching_inputs(k_bg, selected, valid_bg)
     bgf = _apply_match_gains(selected, gains)
     del selected
-    # Rebuild the near-edge zone where no single source recorded a clean view.
     size_cap = object_size_cap(sub_half, (H, W))
     fill_width = np.maximum(np.float32(halo_fill),
                             np.minimum(1.25 * cv2.resize(rmap, (W, H), interpolation=cv2.INTER_LINEAR), size_cap))
-    # The width follows the nearest edge's focus position, which switches
-    # along straight lines (a concave corner's diagonal); smooth it so the
-    # zone boundary cannot jump there and draw a wedge.
     fill_width = blur(fill_width.astype(np.float32), _sigma(48.0))
     del rmap
     bgf, _ratio = match_noise(bgf, fz, dist)
@@ -2263,10 +2110,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     del wmap, soft_a
 
     step("matching the stack's shading")
-    # Very-low-frequency shading (illumination, vignetting, exposure drift)
-    # from the stacked image everywhere, so the background frame contributes
-    # only its blur and grain; otherwise each object's hand-over zone shows
-    # as a patch.
     big = 0.08 * float(np.hypot(H, W))
     bgm = (~sub) & (dist > _px(2))
     vlf = lp_background(fz, bgm, big) - lp_background(bgf, bgm, big)
@@ -2318,8 +2161,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
         np.copyto(alpha, np.float32(0), where=~valid_bg)
     keep_front = None
     if front_half is not None and front_half.any():
-        # The near foreground stays as stacked; feather its edge so the
-        # hand-over to the background frame does not draw a line.
         keep_front = cv2.GaussianBlur(front_half.astype(np.float32), (0, 0), _sigma(3.0))
         keep_front = cv2.resize(keep_front, (W, H), interpolation=cv2.INTER_LINEAR)
         np.subtract(np.float32(1), keep_front, out=keep_front)
@@ -2338,8 +2179,6 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
             opacity = alpha[rows]
             comp = base * (1 - opacity[..., None]) + bgf[rows] * opacity[..., None]
             if shift is not None:
-                # Apply the same foreground feather to the correction and
-                # the background blend, including where the subject feathers.
                 region = ~sub[rows]
                 if valid_bg is not None:
                     region &= valid_bg[rows]
@@ -2357,13 +2196,9 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                     output = out16
                 else:
                     output = _from16f(out16.astype(np.float32), original[rows])
-            # Retain unchanged native values, including fractional floats.
             output[unchanged] = original[rows][unchanged]
             image[rows] = output
     else:
-        # A ground-level scene: nearly everything is scene the stack
-        # recorded, and the few percent left are far-range objects the
-        # background frame would only blur.
         log.info("subject covers %.1f%% of the frame: background left as stacked", subject_fraction * 100)
         image = (fused if composite_onto is None else composite_onto).copy()
     for frame in frames:

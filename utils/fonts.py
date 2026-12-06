@@ -13,9 +13,6 @@ import os
 import sys
 from typing import Dict, List, Optional, Tuple
 
-# Fallbacks used when the requested family cannot be found at all. Order is
-# deliberate: a font with CJK coverage first on Windows so a Chinese caption
-# never degrades into tofu boxes.
 _FALLBACK_CANDIDATES = (
     "C:/Windows/Fonts/msyh.ttc",
     "C:/Windows/Fonts/segoeui.ttf",
@@ -174,7 +171,6 @@ def load_font(size: int, family: str = None,
         if face is not None:
             actual = face.getname()[0]
         if face is None:
-            # Some platforms (macOS, Linux fontconfig) resolve a bare family.
             try:
                 face = ImageFont.truetype(wanted, size)
                 actual = face.getname()[0]
@@ -222,7 +218,6 @@ def covers_text(font, text: str) -> bool:
         signature = _glyph_signature(font, char)
         if signature is None or (sentinel is not None and signature == sentinel):
             return False
-    # A selected face must also handle shaping the full string at this size.
     try:
         font.getbbox(text)
     except OSError:
