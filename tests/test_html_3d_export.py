@@ -252,9 +252,15 @@ def test_html_3d_dialog_and_depthmap_integration(qapp, tmp_path, monkeypatch):
         _wait(qapp, lambda: dialog._visual_ready_revision == dialog._visual_revision)
         assert dialog.btn_export_html_3d.isEnabled()
         assert dialog.btn_save_html_3d.isEnabled()
+        dialog.surface.set_camera_state(-25.0, 118.0, 1.25, (0.12, -0.08))
         dialog.btn_export_html_3d.click()
         _wait(qapp, lambda: dialog._export_worker is None)
         assert out_html.exists() and out_html.stat().st_size > 2000
+        match = re.search(r"const DATA = (\{.*?\});", out_html.read_text(encoding="utf-8"))
+        assert match is not None
+        camera = json.loads(match.group(1))
+        assert (camera["yaw"], camera["pitch"], camera["zoom"]) == (-25.0, 118.0, 1.25)
+        assert camera["pan"] == [0.12, -0.08]
     finally:
         dialog.reject()
         _wait(qapp, lambda: not dm._ORPHAN_WORKERS)

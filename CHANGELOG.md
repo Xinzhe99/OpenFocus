@@ -24,6 +24,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The video exporter can install or select FFmpeg from its options dialog and
   offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
   installed encoder supports them.
+- Set a custom long-edge limit when exporting the input or registered stack
+  as a video. The dialog previews the encoded dimensions.
 - The Windows notification area icon opens a menu for showing or hiding the
   workspace, opening image frames or a folder, and exiting OpenFocus.
 - Open fusion and alignment help beside their workspace selectors.
@@ -52,6 +54,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   difference keeps that camera on LibRaw. DNG files, frames with zero samples,
   other demosaic choices, untested LibRaw versions, machines other than x86-64
   and `OPENFOCUS_NATIVE_AHD=0` also use LibRaw.
+- Rotate the desktop 3D depth surface through every angle. Pan with the middle
+  mouse button or Shift+drag. The dialog remembers the view, detail, and lights.
+  Turntable and interactive HTML exports open with the same orientation.
 
 ### Fixed
 - Batch processing and Watch Folder use the selected exposure reference position
