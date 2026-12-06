@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import math
 
 from PyQt6.QtCore import QEvent, QPointF, QRect, QSignalBlocker, QSize, QTimer, Qt
-from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -315,9 +315,15 @@ class _ResultZoomBar(QWidget):
 
     _SLIDER_MAX = 1000
 
-    def __init__(self, image_label):
+    def __init__(self, image_label, *, panel="result"):
         super().__init__()
         self._image_label = image_label
+        self._zoom_prefix = f"{panel}_zoom"
+        image_label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._actual_pixels_shortcut = QShortcut(QKeySequence("Ctrl+1"), image_label)
+        self._actual_pixels_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self._actual_pixels_shortcut.setAutoRepeat(False)
+        self._actual_pixels_shortcut.activated.connect(self._on_zoom_100)
         self._theme = "light"
         self.setObjectName("panelControlBar")
         layout = QHBoxLayout(self)
@@ -328,32 +334,32 @@ class _ResultZoomBar(QWidget):
         self._zoom_100 = QPushButton("1:1")
         self._zoom_100.setObjectName("zoomBarButton")
         self._zoom_100.setCheckable(True)
-        self._zoom_100.setProperty("controlId", "result_zoom_100")
+        self._zoom_100.setProperty("controlId", f"{self._zoom_prefix}_100")
 
         self._zoom_fit = QPushButton()
         self._zoom_fit.setObjectName("zoomBarButton")
         self._zoom_fit.setCheckable(True)
         self._zoom_fit.setIconSize(QSize(14, 14))
-        self._zoom_fit.setProperty("controlId", "result_zoom_fit")
+        self._zoom_fit.setProperty("controlId", f"{self._zoom_prefix}_fit")
 
         self._zoom_out = QPushButton("−")
         self._zoom_out.setObjectName("zoomBarButton")
-        self._zoom_out.setProperty("controlId", "result_zoom_out")
+        self._zoom_out.setProperty("controlId", f"{self._zoom_prefix}_out")
 
         self._zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self._zoom_slider.setObjectName("resultZoomSlider")
         self._zoom_slider.setRange(0, self._SLIDER_MAX)
         self._zoom_slider.setFixedWidth(136)
-        self._zoom_slider.setProperty("controlId", "result_zoom_slider")
+        self._zoom_slider.setProperty("controlId", f"{self._zoom_prefix}_slider")
 
         self._zoom_in = QPushButton("+")
         self._zoom_in.setObjectName("zoomBarButton")
-        self._zoom_in.setProperty("controlId", "result_zoom_in")
+        self._zoom_in.setProperty("controlId", f"{self._zoom_prefix}_in")
 
         self._zoom_level = QPushButton()
         self._zoom_level.setObjectName("zoomReadoutButton")
         self._zoom_level.setFlat(True)
-        self._zoom_level.setProperty("controlId", "result_zoom_readout")
+        self._zoom_level.setProperty("controlId", f"{self._zoom_prefix}_readout")
 
         layout.addWidget(self._zoom_100)
         layout.addWidget(self._zoom_fit)
@@ -442,6 +448,7 @@ class _ResultZoomBar(QWidget):
             else zoom * 100.0
         )
         self._zoom_100.setEnabled(available)
+        self._actual_pixels_shortcut.setEnabled(available)
         self._zoom_fit.setEnabled(available)
         self._zoom_out.setEnabled(available and zoom > minimum)
         self._zoom_in.setEnabled(available and zoom < maximum)
@@ -461,25 +468,28 @@ class _ResultZoomBar(QWidget):
 
         if available:
             pct_str = f"{actual_pct:.0f}%"
-            description = trans.t('result_zoom_level').format(zoom=pct_str)
+            description = trans.t(f"{self._zoom_prefix}_level").format(zoom=pct_str)
             self._zoom_level.setText(pct_str)
             self._zoom_level.setToolTip(description)
             self._zoom_level.setAccessibleName(description)
         else:
             self._zoom_level.setText("—")
-            self._zoom_level.setToolTip(trans.t('result_zoom_empty'))
-            self._zoom_level.setAccessibleName(trans.t('result_zoom_empty'))
+            description = trans.t(f"{self._zoom_prefix}_empty")
+            self._zoom_level.setToolTip(description)
+            self._zoom_level.setAccessibleName(description)
 
     def _translate_controls(self):
         for button, key in (
             (self._zoom_100, 'result_zoom_100'),
             (self._zoom_fit, 'result_zoom_fit'),
             (self._zoom_out, 'result_zoom_out'),
-            (self._zoom_slider, 'result_zoom_slider'),
+            (self._zoom_slider, f"{self._zoom_prefix}_slider"),
             (self._zoom_in, 'result_zoom_in'),
         ):
             button.setToolTip(trans.t(key))
             button.setAccessibleName(trans.t(key))
+        shortcut = self._actual_pixels_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
+        self._zoom_100.setToolTip(f"{self._zoom_100.toolTip()} · {shortcut}")
         self._update_controls()
 
 
@@ -706,6 +716,8 @@ def create_source_panel() -> SourcePanel:
     layout.addWidget(title_bar)
     layout.addWidget(fusion_mask_editor)
     layout.addWidget(image_label, 1)
+    zoom_bar = _ResultZoomBar(image_label, panel="source")
+    layout.addWidget(zoom_bar)
     layout.addWidget(sharpness_curve)
     layout.addWidget(control_bar)
 
@@ -713,6 +725,7 @@ def create_source_panel() -> SourcePanel:
     register_help_target(clear_align_area_btn, "align_area")
     register_help_target(show_aligned_btn, "align_preview")
     register_help_target(image_label, "source_canvas")
+    register_help_target(zoom_bar, "source_canvas")
     register_help_target(control_bar, "source_canvas")
     register_help_target(sharpness_curve, "sharpness_curve")
 
