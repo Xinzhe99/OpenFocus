@@ -1,7 +1,7 @@
 {
   "skip": "Skip to content",
   "title": "OpenFocus — focus stacking, pixel by pixel",
-  "desc": "OpenFocus aligns a focus stack and fuses it into one all-in-focus image, choosing each pixel from its sharpest source frame: 11 fusion algorithms including experimental neural StackMFF V4, 16-bit end to end with OME-TIFF and ICC color management, depth maps, resumable retouch and a headless CLI.",
+  "desc": "OpenFocus aligns a focus stack and fuses it into one all-in-focus image: 11 fusion algorithms (OpenFocus A/B/C, classical & StackMFF V1–V4), interactive Live Preview, 16-bit end to end with OME-TIFF and ICC color management, 3D depth surfaces, per-frame exclusion masks, source-locked retouch, stack video export, and a headless CLI.",
   "nav": {
     "features": "Features",
     "workflow": "Workflow",
@@ -23,7 +23,7 @@
       "5 alignment modes",
       "16-bit end to end",
       "12 UI languages",
-      "Apache 2.0 application · StackMFF model terms vary by release"
+      "Apache 2.0 open source"
     ],
     "cta_windows": "Download for Windows",
     "cta_macos": "Download for macOS",
@@ -31,7 +31,7 @@
     "cta_github": "View on GitHub",
     "desktop_label": "Stable desktop downloads:",
     "meta": "Windows 10/11 · macOS Apple Silicon · Linux x86-64 desktop & CLI",
-    "shot_alt": "The OpenFocus window: a nine-frame stack, a wipe comparison and a 50 mm scale bar on the fused result."
+    "shot_alt": "The OpenFocus workspace: a 29-frame 2K demo stack (© 悦悦GAKU) with a live A/B wipe comparison."
   },
   "why": {
     "eyebrow": "Why OpenFocus",
@@ -39,71 +39,71 @@
     "sub": "11 fusion algorithms, a registration step that fits your rig, and a workspace that shows you the result at every zoom.",
     "features": [
       {
-        "title": "AI fusion and classical methods",
-        "body": "Seven stable classical methods (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), experimental streaming neural fusion and depth estimation with StackMFF V4, plus legacy StackMFF V1–V3."
+        "title": "Fast fusion & Live Preview",
+        "body": "Tune OpenFocus A/B/C parameters in real time with split comparison before committing a full render, or use Guided Filter, GFG-FGF, DCT, DTCWT, and StackMFF V1–V4."
       },
       {
-        "title": "Alignment that matches the rig",
-        "body": "No alignment, SIFT homography, ECC, homography refined by ECC, or a bounded similarity search for translation, rotation and scale."
+        "title": "Alignment & stack curation",
+        "body": "Five alignment modes (None, SIFT homography, ECC, refined homography, similarity search), range selection, exposure reference picking, and per-frame exclusion masks."
       },
       {
-        "title": "16-bit, end to end",
-        "body": "Load, fuse and export without dropping to 8-bit. Includes OME-TIFF microscopy Z-stacks, calibrated microscope scan stitching, µm/px metadata, monitor ICC preview management and mixed-profile 16-bit fusion."
+        "title": "16-bit, OME-TIFF & ICC color",
+        "body": "Load, fuse, and export in 16-bit end to end: OME-TIFF Z-stacks, calibrated microscope scan stitching, RAW/HEIC, monitor ICC management, and mixed-profile wide-gamut fusion."
       },
       {
-        "title": "Compare, then commit",
-        "body": "Render every method once and inspect them at a shared crop. Adopt the winner, or copy its parameters back to the main window."
+        "title": "Depth map, 3D & measurements",
+        "body": "Eight depth-capable methods, physical Z calibration, line profiles and step heights (CSV), 32-bit float TIFF depth, textured OBJ, stereo, turntable, and interactive 3D HTML export."
       },
       {
-        "title": "Retouch from the source",
-        "body": "Paint detail back from the frame that actually had it: shared zoom and pan, soft and restore brushes, whole-stroke undo, Auto Background, per-frame exclusion masks and resumable retouch projects."
+        "title": "Source-locked retouch",
+        "body": "Paint detail back from real source frames with synchronized zoom and pan, whole-stroke undo, Auto Background cleanup, sharpness/depth overlays, and resumable retouch projects."
       },
       {
-        "title": "Headless when you need it",
-        "body": "The same pipeline as <code>openfocus</code>, supporting batch folders and video files, reusable recipes, darktable integration, <code>--dry-run</code>, <code>--resume</code> and JSON output for scripting."
+        "title": "Batch, Video, CLI & Agent",
+        "body": "Batch stack folders and video files with Render Queue and Watch Folder review, export stack videos (MP4/HEVC/ProRes/GIF), or automate via <code>openfocus</code> CLI and <code>openfocus ctl</code>."
       }
     ]
   },
   "workflow": {
     "eyebrow": "Workflow",
-    "title": "Load. Align. Fuse. Retouch.",
-    "sub": "The stack browser and sharpness curve tell you which frame owns which detail before you render.",
+    "title": "Load. Tune live. Align. Fuse.",
+    "sub": "Inspect focus across frames on the sharpness curve, tune parameters in Live Preview, and compare methods before committing.",
     "bullets": [
       {
-        "b": "Wipe compare",
-        "t": "Drag the divider between a source frame and the result at any zoom."
+        "b": "Live Preview & Wipe",
+        "t": "Tune parameters in real time or drag the A/B divider between any source frame and the result down to 1:1 pixels."
       },
       {
         "b": "Method comparison",
-        "t": "Fuse the full image once per method, then compare the same detail side by side."
+        "t": "Render classical and AI methods once and compare the same detail crop side by side."
       },
       {
-        "b": "Depth map & 3D",
-        "t": "Eight depth-capable methods, colour maps, manual physical Z calibration, calibrated line profiles (CSV), 32-bit float TIFF depth export and textured OBJ export."
+        "b": "Batch, Queue & Watch Folder",
+        "t": "Process multiple folders and videos together, schedule renders, and review Watch Folder arrivals."
       },
       {
-        "b": "Scale bars and labels",
-        "t": "Calibrate scale bars from metadata or enter a value, and add labels to results."
+        "b": "Video, scale bars & overlays",
+        "t": "Export input or registered stacks as MP4/HEVC/ProRes/GIF and add calibrated scale bars, labels, and watermarks."
       }
     ],
-    "img_alt": "Side-by-side comparison of the fusion methods at the same crop."
+    "img_alt": "Side-by-side comparison of the fusion methods at the same detail crop."
   },
   "detail": {
-    "eyebrow": "Retouch",
+    "eyebrow": "Retouch & Masks",
     "title": "Fix the one percent the blend got wrong.",
-    "sub": "The retouch workspace is locked to the frames that produced the result, so every stroke is traceable. Depth maps come from the same stack.",
+    "sub": "The retouch workspace is locked to the contributing source frames, and per-frame exclusion masks keep unwanted regions out before fusion even runs.",
     "bullets": [
       {
         "b": "Source-locked brush",
-        "t": "Pick the frame, paint, and the result updates in place."
+        "t": "Pick the frame, paint with synchronized zoom and pan, and the result updates in place."
       },
       {
-        "b": "Restore and undo",
-        "t": "Soft brush, restore brush, whole-stroke undo, per-frame exclusion masks, resumable retouch projects, and a guard for pixels that will not be exported."
+        "b": "Restore, Auto Background & undo",
+        "t": "Soft and restore brushes, whole-stroke undo, Auto Background replacement, and resumable retouch projects."
       },
       {
-        "b": "Depth and surface",
-        "t": "Eight depth-capable methods, research colour maps, calibrated line profiles, 32-bit float TIFF export and a textured OBJ of the surface."
+        "b": "Exclusion masks",
+        "t": "Paint per-frame exclusion masks directly on the source canvas and manage frame inclusion effortlessly."
       }
     ],
     "img_alt": "The retouch workspace with a source frame beside the fused result."
@@ -202,8 +202,8 @@
   "footer": {
     "tagline": "Every pixel, its sharpest frame.",
     "copyright": "© 2026 OpenFocus Contributors",
-    "app_license": "App license (Apache 2.0)",
-    "model_licenses": "StackMFF license terms",
+    "app_license": "Apache 2.0 License",
+    "model_licenses": "Third-party licenses",
     "changelog": "Changelog",
     "terms": "Terms of Service",
     "cite": "Cite"
@@ -212,5 +212,25 @@
     "title": "That page is out of focus.",
     "body": "The link may have moved. The home page is a good place to refocus.",
     "home": "Back to OpenFocus"
+  },
+  "depth_section": {
+    "eyebrow": "Depth & 3D",
+    "title": "From focus stack to calibrated 3D surface.",
+    "sub": "Estimate depth across eight methods and inspect, measure, or export your subject in 2D and interactive 3D.",
+    "bullets": [
+      {
+        "b": "Calibrated Z & measurements",
+        "t": "Calibrate physical Z steps and measure calibrated line profiles and step heights with CSV export."
+      },
+      {
+        "b": "Interactive 3D & lighting",
+        "t": "Orbit textured, depth-colored, shaded clay, or wireframe surfaces with multi-light studio controls."
+      },
+      {
+        "b": "Research & web exports",
+        "t": "Export 32-bit float TIFF depth maps, textured OBJ meshes, stereo pairs, turntables, and interactive 3D HTML."
+      }
+    ],
+    "img_alt": "OpenFocus 3D depth surface viewer showing the calibrated relief of the demo stack."
   }
 }

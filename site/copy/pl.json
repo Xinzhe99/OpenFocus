@@ -1,7 +1,7 @@
 {
   "skip": "Przejdź do treści",
   "title": "OpenFocus — składanie ostrości, piksel po pikselu",
-  "desc": "OpenFocus wyrównuje zdjęcia z serii i składa je w jeden ostry obraz. Oferuje 11 algorytmów składania, w tym eksperymentalny model neuronowy StackMFF V4, przetwarzanie 16-bitowe z OME-TIFF i zarządzaniem barwą ICC, mapy głębi, wznawialny retusz oraz CLI bez interfejsu graficznego.",
+  "desc": "OpenFocus wyrównuje i łączy stos zdjęć w jeden ostry obraz: 11 algorytmów (OpenFocus A/B/C, klasyczne i StackMFF V1–V4), Live Preview, 16 bitów z OME-TIFF i ICC, powierzchnie 3D, maski wykluczeń, retusz źródłowy, eksport wideo i headless CLI.",
   "nav": {
     "features": "Funkcje",
     "workflow": "Etapy pracy",
@@ -23,7 +23,7 @@
       "5 trybów wyrównywania",
       "16 bitów na każdym etapie",
       "12 języków interfejsu",
-      "Aplikacja na licencji Apache 2.0 · Warunki licencji modeli StackMFF zależą od wydania"
+      "Open source Apache 2.0"
     ],
     "cta_windows": "Pobierz na Windows",
     "cta_macos": "Pobierz na macOS",
@@ -31,7 +31,7 @@
     "cta_github": "Zobacz na GitHubie",
     "desktop_label": "Stabilne wersje aplikacji do pobrania:",
     "meta": "Windows 10/11 · macOS na Apple Silicon · Linux x86-64: aplikacja i CLI",
-    "shot_alt": "Okno OpenFocus z serią dziewięciu ujęć, suwakiem porównania i podziałką 50 mm na obrazie wynikowym."
+    "shot_alt": "Okno OpenFocus: stos demo 2K z 29 klatek (© 悦悦GAKU) z aktywnym porównaniem A/B."
   },
   "why": {
     "eyebrow": "Dlaczego OpenFocus",
@@ -39,74 +39,74 @@
     "sub": "11 algorytmów składania, wyrównywanie dopasowane do stanowiska i podgląd wyniku w dowolnym powiększeniu.",
     "features": [
       {
-        "title": "Składanie z AI i metody klasyczne",
-        "body": "Siedem stabilnych metod klasycznych (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), eksperymentalne strumieniowe składanie neuronowe i szacowanie głębi w StackMFF V4 oraz starsze modele StackMFF V1–V3."
+        "title": "Szybka fuzja i Live Preview",
+        "body": "Reguluj OpenFocus A/B/C w czasie rzeczywistym z podglądem dzielonym przed pełnym renderem lub użyj Guided Filter, GFG-FGF, DCT, DTCWT i StackMFF V1–V4."
       },
       {
-        "title": "Wyrównywanie dopasowane do stanowiska",
-        "body": "Do wyboru są: brak wyrównywania, homografia SIFT, ECC, homografia doprecyzowana metodą ECC lub wyszukiwanie transformacji podobieństwa w ograniczonym zakresie przesunięcia, obrotu i skali."
+        "title": "Wyrównanie i selekcja stosu",
+        "body": "Pięć trybów wyrównania (Brak, homografia SIFT, ECC, dokładna homografia, wyszukiwanie podobieństwa), wybór zakresu, klatka referencyjna i maski wykluczeń."
       },
       {
-        "title": "16 bitów na każdym etapie",
-        "body": "Wczytuj, składaj i eksportuj bez redukcji do 8 bitów. Obsługuje stosy Z OME-TIFF w mikroskopii, kalibrowane zszywanie skanów mikroskopowych, metadane µm/px, zarządzanie barwą ICC monitora i 16-bitową fuzję mieszanych profili."
+        "title": "16 bitów, OME-TIFF i ICC",
+        "body": "Pełne 16 bitów od otwarcia po eksport: stosy Z OME-TIFF, kalibrowane zszywanie, RAW/HEIC, zarządzanie ICC monitora i fuzja mieszanych profili."
       },
       {
-        "title": "Porównaj i wybierz",
-        "body": "Wygeneruj obraz raz każdą metodą i przyjrzyj się temu samemu wycinkowi. Zastosuj najlepszą metodę lub skopiuj jej parametry do okna głównego."
+        "title": "Głębia, 3D i pomiary",
+        "body": "Osiem metod głębi, kalibracja Z, profile i stopnie (CSV), 32-bit float TIFF, teksturowane OBJ, stereo, obrót i interaktywny HTML 3D."
       },
       {
-        "title": "Retusz z ujęcia źródłowego",
-        "body": "Przywracaj szczegóły pędzlem z ostrego ujęcia: zsynchronizowane powiększenie i przesuwanie, miękki pędzel i pędzel przywracający, cofanie całych pociągnięć, Automatyczne tło, maski wykluczenia dla klatek oraz wznawialne projekty retuszu."
+        "title": "Retusz z blokadą źródła",
+        "body": "Maluj detale z rzeczywistych klatek przy zsynchronizowanym powiększeniu, cofaniu pociągnięć, Auto Background, nakładkach ostrości/głębi i wznawialnych projektach."
       },
       {
-        "title": "Praca bez interfejsu graficznego",
-        "body": "Ten sam proces przez <code>openfocus</code>: przetwarzanie wsadowe folderów i wideo, receptury wielokrotnego użytku, integracja z darktable, <code>--dry-run</code>, <code>--resume</code> i wyjście JSON."
+        "title": "Wsadowo, Wideo, CLI i Agent",
+        "body": "Przetwarzaj foldery i wideo z Kolejką i Watch Folderem, eksportuj wideo (MP4/HEVC/ProRes/GIF) lub automatyzuj przez <code>openfocus</code> i <code>openfocus ctl</code>."
       }
     ]
   },
   "workflow": {
-    "eyebrow": "Etapy pracy",
-    "title": "Wczytaj. Wyrównaj. Złóż. Wyretuszuj.",
-    "sub": "Przeglądarka stosu i wykres ostrości pomagają sprawdzić przed złożeniem obrazu, na którym ujęciu widać dany szczegół najostrzej.",
+    "eyebrow": "Przepływ pracy",
+    "title": "Wczytaj. Dopracuj na żywo. Wyrównaj. Połącz.",
+    "sub": "Sprawdź ostrość na krzywej, dostrój parametry w Live Preview i porównaj metody przed zapisem.",
     "bullets": [
       {
-        "b": "Suwak porównania",
-        "t": "Przesuwaj granicę między ujęciem źródłowym a wynikiem przy dowolnym powiększeniu."
+        "b": "Live Preview i suwak A/B",
+        "t": "Reguluj w czasie rzeczywistym lub przesuwaj linię A/B między klatką a wynikiem aż do 1:1."
       },
       {
         "b": "Porównanie metod",
-        "t": "Złóż cały obraz raz każdą metodą, a następnie porównaj ten sam szczegół na zestawionych obok siebie wynikach."
+        "t": "Wyrenderuj metody klasyczne i AI naraz i porównaj ten sam wycinek obok siebie."
       },
       {
-        "b": "Mapa głębi i 3D",
-        "t": "Osiem metod wyznaczania głębi, mapy kolorów, kalibracja fizycznej osi Z, skalibrowane profile liniowe (CSV), eksport 32-bitowego float TIFF i eksport OBJ z teksturą."
+        "b": "Wsadowo, Kolejka i Watch Folder",
+        "t": "Przetwarzaj wiele folderów i wideo razem, planuj rendery i sprawdzaj nowe pliki."
       },
       {
-        "b": "Podziałki i etykiety",
-        "t": "Kalibruj podziałki na podstawie metadanych lub wpisz wartość ręcznie. Dodawaj też etykiety do wyników."
+        "b": "Wideo, podziałki i nakładki",
+        "t": "Eksportuj stosy jako MP4/HEVC/ProRes/GIF z kalibrowanymi podziałkami, etykietami i znakami wodnymi."
       }
     ],
-    "img_alt": "Zestawione obok siebie wyniki różnych metod składania dla tego samego wycinka obrazu."
+    "img_alt": "Porównanie metod fuzji obok siebie na tym samym wycinku."
   },
   "detail": {
-    "eyebrow": "Retusz",
-    "title": "Popraw ten jeden procent, z którym nie poradziło sobie składanie.",
-    "sub": "Obszar roboczy retuszu korzysta wyłącznie z ujęć użytych do uzyskania wyniku, więc każde pociągnięcie można powiązać ze źródłem. Mapy głębi powstają z tego samego stosu.",
+    "eyebrow": "Retusz i Maski",
+    "title": "Popraw ten ostatni jeden procent.",
+    "sub": "Retusz korzysta z rzeczywistych klatek źródłowych, a maski wykluczeń usuwają zakłócenia jeszcze przed fuzją.",
     "bullets": [
       {
-        "b": "Pędzel z wybranym źródłem",
-        "t": "Wybierz ujęcie i maluj pędzlem. Wynik zmienia się od razu."
+        "b": "Pędzel źródłowy",
+        "t": "Wybierz klatkę, maluj ze zsynchronizowanym zbliżeniem i aktualizuj wynik od razu."
       },
       {
-        "b": "Przywracanie i cofanie",
-        "t": "Miękki pędzel, pędzel przywracający, cofanie całych pociągnięć, maski wykluczenia dla klatek, wznawialne projekty retuszu i zabezpieczenie pikseli pomijanych przy eksporcie."
+        "b": "Przywracanie, Auto Background i cofanie",
+        "t": "Pędzel miękki i przywracania, cofanie pociągnięć, Auto Background i wznawialne projekty."
       },
       {
-        "b": "Głębia i powierzchnia",
-        "t": "Osiem metod wyznaczania głębi, mapy kolorów do zastosowań badawczych, skalibrowane profile liniowe, eksport 32-bitowego float TIFF i model powierzchni OBJ z teksturą."
+        "b": "Maski wykluczeń",
+        "t": "Maluj maski dla poszczególnych klatek bezpośrednio na płótnie źródłowym."
       }
     ],
-    "img_alt": "Obszar roboczy retuszu z ujęciem źródłowym obok złożonego obrazu."
+    "img_alt": "Przestrzeń retuszu z klatką źródłową obok połączonego wyniku."
   },
   "bench": {
     "eyebrow": "Test porównawczy",
@@ -202,8 +202,8 @@
   "footer": {
     "tagline": "Każdy piksel z najostrzejszego ujęcia.",
     "copyright": "© 2026 Współtwórcy OpenFocus",
-    "app_license": "Licencja aplikacji (Apache 2.0)",
-    "model_licenses": "Warunki licencji StackMFF",
+    "app_license": "Licencja Apache 2.0",
+    "model_licenses": "Licencje firm trzecich",
     "changelog": "Historia zmian",
     "terms": "Warunki korzystania",
     "cite": "Cytowanie"
@@ -212,5 +212,25 @@
     "title": "Ta strona wypadła z ostrości.",
     "body": "Adres mógł się zmienić. Wróć na stronę główną, żeby odzyskać ostrość.",
     "home": "Wróć do OpenFocus"
+  },
+  "depth_section": {
+    "eyebrow": "Głębia i 3D",
+    "title": "Od stosu ostrości do skalibrowanej powierzchni 3D.",
+    "sub": "Szacuj głębię ośmioma metodami i badaj, mierz lub eksportuj obiekt w 2D i interaktywnym 3D.",
+    "bullets": [
+      {
+        "b": "Kalibrowane Z i pomiary",
+        "t": "Kalibruj fizyczne kroki Z oraz mierz profile linii i wysokości stopni z eksportem CSV."
+      },
+      {
+        "b": "Interaktywne 3D i oświetlenie",
+        "t": "Obracaj powierzchnie teksturowane, kolorowe, gliniane lub siatkowe ze światłami studyjnymi."
+      },
+      {
+        "b": "Eksport naukowy i web",
+        "t": "Eksportuj 32-bit float TIFF, siatki OBJ, pary stereo, obroty i niezależny HTML 3D."
+      }
+    ],
+    "img_alt": "Przeglądarka głębi 3D OpenFocus prezentująca skalibrowaną rzeźbę stosu demo."
   }
 }

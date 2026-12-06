@@ -1,7 +1,7 @@
 {
   "skip": "Saltar al contenido",
   "title": "OpenFocus — apilado de enfoque, píxel a píxel",
-  "desc": "OpenFocus alinea una serie de tomas con distintos enfoques y las fusiona en una sola imagen totalmente enfocada. Incluye 11 algoritmos de fusión (con el modelo neuronal experimental StackMFF V4 y los heredados V1–V3), procesamiento de 16 bits con OME-TIFF y gestión de color ICC, mapas de profundidad, retoque reanudable y una CLI sin interfaz gráfica.",
+  "desc": "OpenFocus alinea y fusiona pilas de enfoque en una imagen totalmente nítida: 11 algoritmos (OpenFocus A/B/C, clásicos y StackMFF V1–V4), vista previa en vivo, 16 bits con OME-TIFF e ICC, superficies 3D, máscaras de exclusión, retoque vinculado al origen, vídeo de pila y CLI sin GUI.",
   "nav": {
     "features": "Funciones",
     "workflow": "Flujo de trabajo",
@@ -23,7 +23,7 @@
       "5 modos de alineación",
       "16 bits de principio a fin",
       "Interfaz en 12 idiomas",
-      "Aplicación con licencia Apache 2.0 · Las condiciones de StackMFF varían según la versión"
+      "Código abierto Apache 2.0"
     ],
     "cta_windows": "Descargar para Windows",
     "cta_macos": "Descargar para macOS",
@@ -31,7 +31,7 @@
     "cta_github": "Ver en GitHub",
     "desktop_label": "Descargas de escritorio estables:",
     "meta": "Windows 10/11 · macOS con Apple Silicon · Escritorio y CLI para Linux x86-64",
-    "shot_alt": "Ventana de OpenFocus con una pila de nueve tomas, una comparación con divisor deslizante y una barra de escala de 50 mm sobre el resultado de la fusión."
+    "shot_alt": "Espacio de trabajo de OpenFocus: pila demo 2K de 29 fotogramas (© 悦悦GAKU) con comparador deslizante A/B."
   },
   "why": {
     "eyebrow": "Por qué OpenFocus",
@@ -39,74 +39,74 @@
     "sub": "11 algoritmos de fusión, una etapa de alineación que se adapta a tu equipo y un espacio de trabajo para ver el resultado a cualquier nivel de zoom.",
     "features": [
       {
-        "title": "Fusión con IA y métodos clásicos",
-        "body": "Siete métodos clásicos estables (OpenFocus A/B/C, Filtro guiado, GFG-FGF, DCT, DTCWT), fusión neuronal en streaming experimental y estimación de profundidad con StackMFF V4, además de los modelos heredados StackMFF V1–V3."
+        "title": "Fusión rápida y Vista previa en vivo",
+        "body": "Ajusta OpenFocus A/B/C en tiempo real con vista dividida antes del render completo, o elige Guided Filter, GFG-FGF, DCT, DTCWT y StackMFF V1–V4."
       },
       {
-        "title": "Alineación adaptada a tu equipo",
-        "body": "Sin alineación, homografía con SIFT, ECC, homografía refinada con ECC o búsqueda acotada de una transformación de semejanza con desplazamiento, rotación y escala."
+        "title": "Alineación y curado de pila",
+        "body": "Cinco modos de alineación (Ninguna, homografía SIFT, ECC, homografía refinada, búsqueda por similitud), selección de rango, referencia de exposición y máscaras de exclusión."
       },
       {
-        "title": "16 bits de principio a fin",
-        "body": "Carga, fusiona y exporta sin bajar a 8 bits. Incluye pilas Z OME-TIFF de microscopía, unión calibrada de escaneos microscópicos, metadatos µm/px, gestión ICC de pantalla y fusión de 16 bits para perfiles mixtos."
+        "title": "16 bits, OME-TIFF e ICC",
+        "body": "Flujo completo de 16 bits: pilas Z OME-TIFF, unión calibrada de microscopio, RAW/HEIC, gestión ICC de monitor y fusión de perfiles mixtos."
       },
       {
-        "title": "Compara antes de elegir",
-        "body": "Genera el resultado de cada método una vez y examínalos todos en el mismo recorte. Aplica el que dé el mejor resultado o copia sus parámetros a la ventana principal."
+        "title": "Mapa de profundidad, 3D y medidas",
+        "body": "Ocho métodos con profundidad, calibración Z física, perfiles y escalones (CSV), TIFF float 32-bit, OBJ texturizado, estéreo, mesa giratoria y HTML 3D."
       },
       {
-        "title": "Retoque desde la toma original",
-        "body": "Recupera detalle pintando desde la toma que lo captó: zoom y desplazamiento sincronizados, pincel suave y de restauración, deshacer trazos completos, Fondo automático, máscaras de exclusión por fotograma y proyectos de retoque reanudables."
+        "title": "Retoque vinculado al origen",
+        "body": "Pinta detalles desde fotogramas reales con zoom sincronizado, deshacer por trazo, Auto Background, mapas de nitidez/profundidad y proyectos reanudables."
       },
       {
-        "title": "Sin interfaz gráfica cuando lo necesites",
-        "body": "El mismo flujo de procesamiento con <code>openfocus</code>, compatible con lotes de carpetas y vídeos, recetas reutilizables, integración con darktable, <code>--dry-run</code>, <code>--resume</code> y salida JSON."
+        "title": "Lotes, Vídeo, CLI y Agente",
+        "body": "Procesa carpetas y vídeos con Cola de render y Carpeta vigilada, exporta vídeos (MP4/HEVC/ProRes/GIF) o automatiza con <code>openfocus</code> y <code>openfocus ctl</code>."
       }
     ]
   },
   "workflow": {
     "eyebrow": "Flujo de trabajo",
-    "title": "Carga. Alinea. Fusiona. Retoca.",
-    "sub": "El explorador de la pila y la curva de nitidez te muestran qué detalles se ven mejor en cada toma antes de generar la imagen.",
+    "title": "Carga. Ajusta en vivo. Alinea. Fusiona.",
+    "sub": "Ubica la nitidez en la curva de enfoque, ajusta en Vista previa en vivo y compara métodos antes de exportar.",
     "bullets": [
       {
-        "b": "Comparación con divisor deslizante",
-        "t": "Arrastra el divisor entre una toma original y el resultado a cualquier nivel de zoom."
+        "b": "Vista previa y comparador deslizante",
+        "t": "Ajusta en tiempo real o arrastra el divisor A/B entre cualquier fotograma y el resultado hasta 1:1."
       },
       {
         "b": "Comparación de métodos",
-        "t": "Fusiona la imagen completa una vez por método y compara el mismo detalle en paralelo."
+        "t": "Ejecuta métodos clásicos e IA una vez y compáralos lado a lado en el mismo recorte."
       },
       {
-        "b": "Mapa de profundidad y 3D",
-        "t": "Ocho métodos que generan mapas de profundidad, mapas de color, calibración manual del eje Z, perfiles lineales calibrados (CSV), exportación TIFF float de 32 bits y OBJ con textura."
+        "b": "Lotes, Cola y Carpeta vigilada",
+        "t": "Procesa múltiples carpetas y vídeos, programa renders y revisa llegadas automáticas."
       },
       {
-        "b": "Barras de escala y etiquetas",
-        "t": "Calibra las barras de escala con los metadatos o introduce un valor, y añade etiquetas a los resultados."
+        "b": "Vídeo, escalas y superposiciones",
+        "t": "Exporta pilas como MP4/HEVC/ProRes/GIF y añade barras de escala, etiquetas y marcas de agua."
       }
     ],
-    "img_alt": "Comparación en paralelo de los métodos de fusión sobre el mismo recorte."
+    "img_alt": "Comparación lado a lado de métodos de fusión sobre el mismo recorte."
   },
   "detail": {
-    "eyebrow": "Retoque",
-    "title": "Corrige ese uno por ciento donde falló la fusión.",
-    "sub": "El espacio de retoque solo usa las tomas con las que se generó el resultado. Así puedes rastrear el origen de cada pincelada. Los mapas de profundidad se generan a partir de la misma pila.",
+    "eyebrow": "Retoque y Máscaras",
+    "title": "Corrige el último uno por ciento.",
+    "sub": "El espacio de retoque usa los fotogramas reales, y las máscaras de exclusión eliminan artefactos antes de fusionar.",
     "bullets": [
       {
-        "b": "Pincel vinculado a la toma",
-        "t": "Elige la toma, pinta y verás cómo se actualiza el resultado en el mismo lugar."
+        "b": "Pincel vinculado al origen",
+        "t": "Elige el fotograma, pinta con zoom sincronizado y actualiza el resultado al instante."
       },
       {
-        "b": "Restaurar y deshacer",
-        "t": "Pincel suave, pincel de restauración, deshacer trazos completos, máscaras de exclusión por fotograma, proyectos de retoque reanudables y protección para píxeles fuera de exportación."
+        "b": "Restaurar, Auto Background y deshacer",
+        "t": "Pincel suave y de restauración, deshacer por trazo, Auto Background y proyectos reanudables."
       },
       {
-        "b": "Profundidad y superficie",
-        "t": "Ocho métodos que generan mapas de profundidad, mapas de color para investigación, perfiles lineales calibrados, exportación TIFF float de 32 bits y OBJ de superficie con textura."
+        "b": "Máscaras de exclusión",
+        "t": "Pinta máscaras por fotograma directamente sobre el lienzo de origen."
       }
     ],
-    "img_alt": "Espacio de retoque con una toma original junto al resultado de la fusión."
+    "img_alt": "Espacio de retoque con un fotograma fuente junto al resultado fusionado."
   },
   "bench": {
     "eyebrow": "Prueba comparativa",
@@ -202,8 +202,8 @@
   "footer": {
     "tagline": "La toma más nítida para cada píxel.",
     "copyright": "© 2026 Colaboradores de OpenFocus",
-    "app_license": "Licencia de la aplicación (Apache 2.0)",
-    "model_licenses": "Licencias de StackMFF",
+    "app_license": "Licencia Apache 2.0",
+    "model_licenses": "Licencias de terceros",
     "changelog": "Registro de cambios",
     "terms": "Condiciones del servicio",
     "cite": "Citar"
@@ -212,5 +212,25 @@
     "title": "Esta página está fuera de foco.",
     "body": "Es posible que el enlace haya cambiado. Vuelve al inicio para recuperar el enfoque.",
     "home": "Volver a OpenFocus"
+  },
+  "depth_section": {
+    "eyebrow": "Profundidad y 3D",
+    "title": "De pila de enfoque a superficie 3D calibrada.",
+    "sub": "Estima profundidad con ocho métodos e inspecciona, mide o exporta tu sujeto en 2D y 3D interactivo.",
+    "bullets": [
+      {
+        "b": "Eje Z calibrado y mediciones",
+        "t": "Calibra pasos físicos Z y mide perfiles de línea y alturas de escalón con exportación CSV."
+      },
+      {
+        "b": "3D interactivo e iluminación",
+        "t": "Orbita superficies texturizadas, coloreadas, arcilla o malla con controles de iluminación."
+      },
+      {
+        "b": "Exportación científica y web",
+        "t": "Exporta TIFF float 32-bit, mallas OBJ, pares estéreo, mesas giratorias y HTML 3D interactivo."
+      }
+    ],
+    "img_alt": "Visor de superficie de profundidad 3D de OpenFocus mostrando el relieve de la pila demo."
   }
 }

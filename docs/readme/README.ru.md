@@ -6,30 +6,30 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>Каждый пиксель — из самого резкого кадра.</strong></p>
+<p align="center"><strong>Для каждого пикселя — самый резкий кадр.</strong></p>
 
 <p align="center">
-  Одиннадцать алгоритмов объединения, пять вариантов совмещения (включая отсутствие совмещения) и рабочее пространство ретуши с привязкой к исходным кадрам для макро-, микроскопической и промышленной съёмки. 16 бит по всей цепочке, headless-CLI и интерфейс на двенадцати языках.
+  Одиннадцать алгоритмов слияния, пять режимов выравнивания, интерактивный Live Preview, 3D-карты глубины и ретушь с привязкой к исходным кадрам — 16 бит от начала до конца, headless CLI и интерфейс на 12 языках.
 </p>
 
 <p align="center">
   <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Release"></a>
   <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Stars"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="Лицензия: Apache 2.0 и условия для моделей"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3fb950" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D7?logo=windows&logoColor=white" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
-  <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64 — настольное приложение и CLI">
+  <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64">
   <a href="https://pypi.org/project/openfocus/"><img src="https://img.shields.io/badge/PyPI-openfocus-3775A9?logo=pypi&logoColor=white" alt="PyPI"></a>
 </p>
 
 <p align="center">
   <a href="#install">Скачать</a> ·
   <a href="../USER_MANUAL_RU.md">Документация</a> ·
-  <a href="../../CHANGELOG.md">История изменений</a> ·
+  <a href="../../CHANGELOG.md">Изменения</a> ·
   <a href="https://doi.org/10.5281/zenodo.23050823">DOI</a>
 </p>
 
@@ -49,21 +49,18 @@
 </p>
 
 <p align="center">
-  <img src="../../assets/ui.png" alt="Интерфейс OpenFocus" width="880">
+  <img src="../../assets/ui.png" alt="Рабочее окно OpenFocus с 2K-стеком из 29 кадров и шторкой сравнения" width="880"><br>
+  <sub>Фотографии демо-стека © 悦悦GAKU · доступны в приложении через <b>File → Load Demo Stack</b>.</sub>
 </p>
 
 ## 📢 Новости
 
 > [!NOTE]
-> **OpenFocus 2.1.3** экспортирует исходные и выровненные стеки в видео. Кадры можно выделять перетаскиванием и переключать группами, а в подписи можно добавлять дату и время из имён файлов. Улучшено выравнивание тёмных RAW и ускорены подготовка и слияние. [Скачать](https://openfocus.top/#download) · [История изменений](../../CHANGELOG.md#213---2026-12-03)
+> **OpenFocus 2.1.3+** добавляет GPU-ускорение OpenFocus A/B/C, интерактивный Live Preview, экспорт 3D-поверхностей и HTML5-глубины, покадровые маски исключения, видеоэкспорт стеков, OME-TIFF и калиброванную сшивку микроскопии, управление цветом ICC, интеграцию с darktable CLI и загрузку 2K-демостека по требованию. [Скачать](https://openfocus.top/#download) · [Журнал изменений](../../CHANGELOG.md)
 
-Предыдущие выпуски — в [истории изменений](../../CHANGELOG.md).
+📸 Если вы публикуете изображения, созданные в OpenFocus, будем признательны за упоминание (необязательно):
 
-📸 Если вы публикуете изображения, созданные в OpenFocus, по возможности добавьте примечание:
-
-> Создано в OpenFocus — https://openfocus.top
-
-Это не обязательно, но мы будем очень признательны.
+> Created with OpenFocus — https://github.com/Xinzhe99/OpenFocus
 
 <a id="features"></a>
 ## Возможности
@@ -72,32 +69,32 @@
 <tr>
 <td width="46%" valign="middle">
 
-### ИИ-объединение
+### Быстрое слияние и Live Preview
 
-StackMFF V4 в потоковом режиме отбирает или смешивает резкие пиксели исходных кадров и оценивает глубину фокуса. В демонстрации показан StackMFF V3.
+Настраивайте радиус, сглаживание и растушёвку OpenFocus A/B/C в реальном времени с разделённым сравнением до полного рендера.
 
-[Методы объединения →](../../docs/FUSION_METHODS.md) · [Бенчмарк →](../../tools/synthetic_benchmark.py)
+[Методы →](../../docs/FUSION_METHODS.md)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/ai.mp4"><picture><source srcset="../../assets/readme/ai.gif" type="image/gif"><img src="../../assets/readme/ai_poster.jpg" alt="StackMFF V3 и Guided Filter на одном стеке" width="100%" /></picture></a>
+<a href="../../assets/readme/live-preview.mp4"><picture><source srcset="../../assets/readme/live-preview.gif" type="image/gif"><img src="../../assets/readme/live-preview_poster.jpg" alt="Live Preview с настройкой параметров OpenFocus B в реальном времени" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Сравнение «Шторка»
+### Шторка сравнения и осмотр 1:1
 
-Сравнивайте исходный кадр и результат объединения с помощью подвижного разделителя.
+Пролистывайте кадры вдоль кривой резкости, перетягивайте разделитель A/B между кадром и результатом и проверяйте пиксели 1:1.
 
 [Руководство →](../USER_MANUAL_RU.md)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/wipe.mp4"><picture><source srcset="../../assets/readme/wipe.gif" type="image/gif"><img src="../../assets/readme/wipe_poster.jpg" alt="Сравнение «Шторка» между исходным кадром и результатом" width="100%" /></picture></a>
+<a href="../../assets/readme/wipe.mp4"><picture><source srcset="../../assets/readme/wipe.gif" type="image/gif"><img src="../../assets/readme/wipe_poster.jpg" alt="Шторка A/B сравнения и просмотр 1:1" width="100%" /></picture></a>
 
 </td>
 </tr>
@@ -106,100 +103,100 @@ StackMFF V4 в потоковом режиме отбирает или смеш�
 
 ### Сравнение методов
 
-Сравнивайте методы рядом и используйте выбранный результат или его настройки.
+Выполните классические и ИИ-методы за один запуск и сравните общий фрагмент бок о бок. Примените лучший результат или его параметры.
+
+[Бенчмарк →](../../tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/method-comparison.mp4"><picture><source srcset="../../assets/readme/method-comparison.gif" type="image/gif"><img src="../../assets/readme/method-comparison_poster.jpg" alt="Восемь методов объединения рядом" width="100%" /></picture></a>
+<a href="../../assets/readme/method-comparison.mp4"><picture><source srcset="../../assets/readme/method-comparison.gif" type="image/gif"><img src="../../assets/readme/method-comparison_poster.jpg" alt="Сравнение методов слияния рядом" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Карта глубины и 3D
+### Карта глубины, 3D и измерения
 
-Создавайте карты глубины с помощью восьми методов с поддержкой глубины, калибруйте физическую ось Z, измеряйте профили линий и перепады высот (CSV), экспортируйте цветные PNG и 32-битные float TIFF карты глубины, а также текстурированные 3D-поверхности OBJ.
+Оценка глубины 8 методами, калибровка оси Z, измерение профилей и ступенек (CSV), экспорт 32-bit float TIFF, текстурированного OBJ, стерео и 3D HTML.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/depth.mp4"><picture><source srcset="../../assets/readme/depth.gif" type="image/gif"><img src="../../assets/readme/depth_poster.jpg" alt="Карта глубины и 3D-поверхность одного стека" width="100%" /></picture></a>
+<a href="../../assets/readme/depth.mp4"><picture><source srcset="../../assets/readme/depth.gif" type="image/gif"><img src="../../assets/readme/depth_poster.jpg" alt="Цветная карта глубины и 3D-просмотр поверхности" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Ретушь с привязкой к источникам
+### Ретушь по исходникам и Auto Background
 
-Переносите детали кистью с исходных кадров на результат, задавайте покадровые маски исключения до слияния и сохраняйте возобновляемые проекты ретуши с историей отмены и повтора. Автофон заменяет неровный фон одним реальным кадром и показывает зоны, где ни один кадр не был резким.
+Переносите детали с исходных кадров при синхронном масштабе, с отменой по штриху, наложением резкости/глубины и возобновляемыми проектами.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/retouch.mp4"><picture><source srcset="../../assets/readme/retouch.gif" type="image/gif"><img src="../../assets/readme/retouch_poster.jpg" alt="Рабочее пространство ретуши с исходным кадром и результатом" width="100%" /></picture></a>
+<a href="../../assets/readme/retouch.mp4"><picture><source srcset="../../assets/readme/retouch.gif" type="image/gif"><img src="../../assets/readme/retouch_poster.jpg" alt="Рабочая область ретуши с двумя холстами и лентой кадров" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Пакетная обработка
+### Маски исключения и отбор кадров
 
-Обрабатывайте сразу несколько папок стеков и видеофайлов (MP4, AVI, MOV, MKV, WMV, FLV, WebM) с возможностью группового слияния и проверкой поступлений в отслеживаемой папке.
+Выделяйте диапазоны, задавайте опорный кадр экспозиции и рисуйте покадровые маски исключения прямо на исходнике до слияния.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/batch.mp4"><picture><source srcset="../../assets/readme/batch.gif" type="image/gif"><img src="../../assets/readme/batch_poster.jpg" alt="Диалог пакетной обработки" width="100%" /></picture></a>
+<a href="../../assets/readme/masks.mp4"><picture><source srcset="../../assets/readme/masks.gif" type="image/gif"><img src="../../assets/readme/masks_poster.jpg" alt="Кисть покадровой маски исключения" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Масштабные линейки для публикаций
+### Пакетная обработка, Очередь и Папка наблюдения
 
-Добавляйте к экспортируемым изображениям масштабные линейки с калибровкой вручную или по метаданным TIFF.
-
-[Руководство →](../USER_MANUAL_RU.md)
+Обрабатывайте папки и видеофайлы вместе с группировкой подстеков, постоянной очередью рендера и проверкой новых поступлений.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/scalebar.mp4"><picture><source srcset="../../assets/readme/scalebar.gif" type="image/gif"><img src="../../assets/readme/scalebar_poster.jpg" alt="Диалог масштабной линейки с живым предпросмотром" width="100%" /></picture></a>
+<a href="../../assets/readme/batch.mp4"><picture><source srcset="../../assets/readme/batch.gif" type="image/gif"><img src="../../assets/readme/batch_poster.jpg" alt="Пакетная обработка папок и видео" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Подписи и аннотации
+### Видео стека, масштабные линейки и наложения
 
-Управляйте подписями и аннотациями с собственными областью действия и стилем.
+Добавляйте калиброванные масштабные линейки, подписи и водяные знаки с предпросмотром или экспортируйте стеки в MP4/HEVC/ProRes/GIF и многостраничный TIFF.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/labels.mp4"><picture><source srcset="../../assets/readme/labels.gif" type="image/gif"><img src="../../assets/readme/labels_poster.jpg" alt="Менеджер подписей с живым предпросмотром" width="100%" /></picture></a>
+<a href="../../assets/readme/overlays.mp4"><picture><source srcset="../../assets/readme/overlays.gif" type="image/gif"><img src="../../assets/readme/overlays_poster.jpg" alt="Масштабная линейка, водяной знак и экспорт видео стека" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Управление агентом
+### Управление для агентов
 
-Управляйте приложением через локальный канал агента, защищённый токеном.
+Автоматизируйте настольное приложение через локальный канал с токеном (<code>openfocus ctl</code>).
 
-[Протокол →](../AGENT_CONTROL_SPEC.md) · [Навык →](../../skills/openfocus-control/SKILL.md)
+[Протокол →](../../docs/AGENT_CONTROL_SPEC.md) · [Skill →](../../skills/openfocus-control/SKILL.md)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/agent.mp4"><picture><source srcset="../../assets/readme/agent.gif" type="image/gif"><img src="../../assets/readme/agent_poster.jpg" alt="Агент управляет живым интерфейсом: загрузка, ИИ-рендер, сравнение, ретушь, «Шторка», глубина, подписи" width="100%" /></picture></a>
+<a href="../../assets/readme/agent.mp4"><picture><source srcset="../../assets/readme/agent.gif" type="image/gif"><img src="../../assets/readme/agent_poster.jpg" alt="Агент управляет GUI через openfocus ctl" width="100%" /></picture></a>
 
 </td>
 </tr>
@@ -207,95 +204,113 @@ StackMFF V4 в потоковом режиме отбирает или смеш�
 
 **Также в комплекте:**
 
-- **Рабочий процесс** — обзор стека, кривая резкости, просмотр 1:1 и лупа, ROI, покадровые маски исключения, выбор эталона экспозиции, проверка поступлений в отслеживаемой папке и повторно используемые настройки.
-- **Микроскопия** — 16-битная обработка, Z-стеки TIFF и OME-TIFF, калиброванная сшивка сканов микроскопа (TIFF/BigTIFF), поканальный баланс экспозиции RGB, автоматическое исправление постоянных дефектов, калибровка масштаба и коррекция пыли.
-- **Форматы и цвет** — управление цветом предпросмотра по ICC-профилю монитора, 16-битное слияние смешанных профилей в широком цветовом пространстве, прозрачные и непрозрачные RGBA PNG, RAW/HEIC, видеофайлы и сохранение ICC.
-- **Headless-CLI** — пакетная обработка папок и видео, интеграция с darktable, рецепты, сортировка по шагам фокуса EXIF, автофон, режимы `--experimental` / `--legacy` и вывод JSON.
-- **Проекты и восстановление** — сеансы `.ofproj`, возобновляемые проекты ретуши, сохранённые маски исключения, отмена/повтор и восстановление после сбоя.
-- **Двенадцать языков интерфейса** — автоматическое определение; новые языки добавляются в `locales/<code>.py`.
-- **Память** — ограниченная по кадрам и плиткам обработка, дисковые буферы и загрузка нейросетей только при выборе.
+- **Микроскопия и сшивка** — 16-битные Z-стеки OME-TIFF, калиброванная сшивка сканов (TIFF/BigTIFF) и автоустранение постоянных дефектов матрицы.
+- **RAW и цвет** — декодирование RAW/HEIC, нативный дебайеринг AHD, профили ICC монитора и 16-битное слияние в широком охвате.
+- **Headless CLI и darktable** — рецепты, сортировка по шагам EXIF, видеовход, интеграция с darktable, `--dry-run`, `--resume` и JSON.
+- **Проекты и восстановление** — сохранение масок, возобновляемая ретушь, отмена/повтор, аварийное восстановление и 12 языков.
 
-OpenFocus A, B и C, Guided Filter, GFG-FGF, DCT и DTCWT — стабильные методы объединения. StackMFF V4 требует включения **Включить экспериментальные функции** в Дополнительных настройках или `--experimental` в CLI; для StackMFF V1/V2/V3 выберите **Включить устаревшие функции** или `--legacy`.
+**Методы и среда выполнения:**
 
-StackMFF V1–V4 работают на встроенном ONNX Runtime. В разделе **Настройки → Компоненты ускорения ИИ** можно установить TensorRT и PyTorch CUDA для совместимых Windows NVIDIA, PyTorch CUDA для Linux NVIDIA и PyTorch MPS для Apple Silicon. При включённом ускорении GPU OpenFocus сначала пробует нативный движок, затем доступный ускоритель ONNX Runtime, затем CPU; используемый движок фиксируется в отчёте диагностики. Подробнее в [поддержке GPU](../GPU_SUPPORT.md).
+- **Слияние и выравнивание** — 7 стабильных классических методов (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), экспериментальный **StackMFF V4** (`--experimental`), устаревшие **StackMFF V1–V3** (`--legacy`) и 5 режимов выравнивания. См. [методы слияния](../../docs/FUSION_METHODS.md).
+- **Ускорение** — OpenCL GPU + нативные CPU-ядра для классики; встроенный ONNX Runtime и опциональные пакеты TensorRT, PyTorch CUDA и MPS для нейросетей с переходом на CPU. См. [поддержку GPU](../../docs/GPU_SUPPORT.md).
+- **Большие стеки** — независимое полное декодирование исходников (превью никогда не подменяют данные), адаптивное разбиение на тайлы и дисковый буфер ограничивают память.
 
 <a id="install"></a>
 ## ⬇️ Установка
 
-На [странице загрузки OpenFocus](https://openfocus.top/#download) доступна последняя стабильная версия настольного приложения для Windows, macOS и Linux x86_64. Распакуйте архив для Linux и запустите `OpenFocus/OpenFocus`. В Linux устанавливайте обновления настольного приложения вручную с этой же страницы.
+Скачайте сборки для Windows x64, macOS Apple Silicon и Linux x86-64 на [сайте OpenFocus](https://openfocus.top/#download) или в [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
 
-По умолчанию настольное приложение получает стабильные обновления. Чтобы получать предварительные выпуски, включите **Получать бета-обновления** в дополнительных настройках или в окне приветствия. Предыдущие версии и предварительные выпуски доступны на странице [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
-
-Инструкции по установке и устранению неполадок приведены в [руководстве](../USER_MANUAL_RU.md).
-
-Для настольного приложения в macOS требуется Apple Silicon. Приложение из DMG устанавливается в `/Applications`, а с помощью команды ниже — в `~/Applications`. В Linux эта команда устанавливает CLI без графического интерфейса.
+Установка из терминала на macOS (Apple Silicon) или Linux (headless CLI):
 
 ```bash
-curl -fsSL https://openfocus.top/install.sh | sh -s -- --dry-run
 curl -fsSL https://openfocus.top/install.sh | sh
 ```
 
-В системе Windows запустите установщик из PowerShell:
+Установка в Windows через PowerShell:
 
 ```powershell
 irm https://openfocus.top/install.ps1 | iex
 ```
 
-Прямая загрузка установщика Windows:
+Скачать только установщик Windows:
 
 ```powershell
 curl.exe -fL https://openfocus.top/download/latest/windows-setup -o OpenFocus-setup.exe
 ```
 
+Подробности первого запуска — в [руководстве пользователя](../USER_MANUAL_RU.md#16-troubleshooting).
+
 ### 🤖 Интеграция с агентами
 
-Настольное приложение автоматически запускает локальный канал для агентов,
-защищённый токеном. Используйте `openfocus ctl` для типизированных команд или
-универсальных действий с интерфейсом работающего окна. Агенты могут загружать
-стеки, рендерить, экспортировать, открывать и заполнять диалоги, отвечать на
-выбор файлов, отправлять события мыши и клавиатуры и делать снимки экрана.
+Приложение автоматически запускает защищённый токеном локальный канал. Используйте `openfocus ctl` (с `PyQt6` при запуске из PyPI).
 
-- Навык: [`skills/openfocus-control/SKILL.md`](../../skills/openfocus-control/SKILL.md)
-- Протокол и справочник команд: [`docs/AGENT_CONTROL_SPEC.md`](../AGENT_CONTROL_SPEC.md)
-- Сквозной раннер: `python tools/agent_gui_smoke.py --launch`
-- Обход всех действий: `python tools/agent_action_sweep.py --launch`
+- Skill: [`skills/openfocus-control/SKILL.md`](../../skills/openfocus-control/SKILL.md)
+- Spec: [`docs/AGENT_CONTROL_SPEC.md`](../../docs/AGENT_CONTROL_SPEC.md)
+- Smoke & sweep: `python tools/agent_gui_smoke.py --launch` · `python tools/agent_action_sweep.py --launch`
 
-### 💻 Использование командной строки
+### 💻 Командная строка
 
-Отдельный пакет CLI можно установить с помощью `pip` в Windows, macOS и Linux. Он обеспечивает тот же процесс обработки без графического интерфейса.
+Установите headless CLI на Windows, macOS или Linux:
 
 ```bash
 pip install openfocus
 openfocus -i ./stack_folder -o ./result/fused.png
 ```
 
-См. [руководство по CLI](../USER_MANUAL_RU.md#14-интерфейс-командной-строки).
+Автоматическая очистка фона с сохранением исходного слияния и карты пропусков:
+
+```bash
+openfocus -i ./stack_folder -o ./result/fused.tif --auto-background auto --save-stacked --missing-data-map
+```
+
+Папки сортируются по шагам фокуса EXIF или по естественному порядку имён (`--frame-order name`). См. [руководство CLI](../USER_MANUAL_RU.md#14-command-line-interface).
 
 <a id="community"></a>
 ## Сообщество и поддержка
 
-Есть вопросы, идеи или отзывы? Отсканируйте QR-код, чтобы присоединиться к нашему сообществу в Discord. Мы отвечаем как можно скорее по пекинскому времени (UTC+8).
+Вопросы или предложения? Присоединяйтесь к Discord или WeChat (отвечаем из Пекина, UTC+8).
 
-<a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="QR-код сообщества OpenFocus в Discord" width="260"></a>
+- **Документация** — [User Manual](../USER_MANUAL_RU.md) · [Changelog](../../CHANGELOG.md) · [Performance](../../docs/PERFORMANCE.md) · [Fusion methods](../../docs/FUSION_METHODS.md) · [Privacy](../../docs/PRIVACY.md)
+- **Цитирование** — [CITATION.cff](../../CITATION.cff) · [Zenodo DOI](https://doi.org/10.5281/zenodo.23050823)
+- **Обратная связь** — [GitHub Issues](https://github.com/Xinzhe99/OpenFocus/issues)
 
-- **Документация** — [руководство пользователя](../USER_MANUAL_RU.md) (двенадцать языков) · [история изменений](../../CHANGELOG.md) · [производительность](../PERFORMANCE.md) · [методы объединения](../FUSION_METHODS.md)
-- **Цитирование** — [CITATION.cff](../../CITATION.cff); каждый выпуск архивируется на Zenodo ([DOI](https://doi.org/10.5281/zenodo.23050823))
-- **Обратная связь** — [issue](https://github.com/Xinzhe99/OpenFocus/issues) для ошибок, идей и работы над алгоритмами
-- **Благодарности** — каждый алгоритм объединения и совмещения сохраняет свою исходную исследовательскую лицензию; StackMFF V3 живёт в [Xinzhe99/StackMFF-V3](https://github.com/Xinzhe99/StackMFF-V3)
+<table>
+  <tr>
+    <th align="center">WeChat group</th>
+    <th align="center">Official account</th>
+    <th align="center">Discord</th>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-group" alt="WeChat group QR" width="260"></td>
+    <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-official-account" alt="WeChat official account QR" width="260"></td>
+    <td align="center" valign="top"><a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="Discord QR" width="260"></a></td>
+  </tr>
+</table>
+
+**Поддержать OpenFocus:** Если проект оказался полезен, угостите нас кофе через Alipay или [PayPal](https://paypal.me/XinZEN0602), указав никнейм в комментарии.
+
+<table>
+  <tr>
+    <th align="center">Alipay · China</th>
+    <th align="center">PayPal · International</th>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/alipay" alt="Alipay QR" width="260"></td>
+    <td align="center" valign="top"><a href="https://paypal.me/XinZEN0602"><img src="https://account.openfocus.top/v1/qr/paypal" alt="PayPal QR" width="260"></a><br><a href="https://paypal.me/XinZEN0602">PayPal</a></td>
+  </tr>
+</table>
 
 <a id="license"></a>
 ## Лицензия
 
-Приложение OpenFocus распространяется по [лицензии Apache, версия 2.0](../../LICENSE). См. [NOTICE](../../NOTICE). Для компонентов StackMFF действуют отдельные условия лицензирования.
+OpenFocus — включая настольное приложение и CLI, **OpenFocus A, B и C**, а также встроенные модели и обёртки **StackMFF** (V1–V4) — распространяется по лицензии [Apache License, Version 2.0](../../LICENSE). См. [NOTICE](../../NOTICE).
 
-Переобученные модели StackMFF V1 и V2, их веса и связанный код обёрток и инференса распространяются по [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives). Для повторного распространения этих компонентов, включая извлечённые из OpenFocus копии, включения в проекты, доступные за пределами вашей организации, и коммерческого использования требуется предварительное письменное разрешение лицензиара.
-
-Включённая оригинальная версия StackMFF V3 v2.0 распространяется по лицензии MIT. Сведения о происхождении и полные условия лицензирования приведены в [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md).
+Прочие включённые алгоритмы слияния и выравнивания (Guided Filter, GFG-FGF, DCT, DTCWT и методы на базе OpenCV) и сторонние библиотеки подчиняются своим собственным лицензиям; подробности см. в [THIRD_PARTY_NOTICES.md](../../docs/THIRD_PARTY_NOTICES.md).
 
 <a id="developing"></a>
 ## Разработка
 
-Запуск из репозитория:
+Запуск из исходников:
 
 ```bash
 conda create -n openfocus python=3.12
@@ -304,11 +319,23 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Упаковка через PyInstaller: [docs/BUILD_COMMANDS.md](../BUILD_COMMANDS.md).
+Установка dev-зависимостей и запуск тестов:
 
-Добавление алгоритма объединения или совмещения: [CONTRIBUTING.md](../../CONTRIBUTING.md).
-[Спецификация расширяемости](../ALGORITHM_EXTENSIBILITY_SPEC.md) определяет общие
-контракты совмещения, параметров, выполнения и сохранения.
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q --timeout=90 --timeout-method=thread
+```
+
+Параллельный запуск, используемый в CI:
+
+```bash
+python tools/parallel_tests.py --timeout=180 --timeout-method=thread
+```
+
+На хосте без дисплея задайте `QT_QPA_PLATFORM=offscreen`. Дескрипторы алгоритмов — в `core/algorithms.py`, общая обработка — в `core`/`utils`, логика UI — в `controllers`.
+
+- PyInstaller: [docs/BUILD_COMMANDS.md](../../docs/BUILD_COMMANDS.md)
+- Contributing: [CONTRIBUTING.md](../../CONTRIBUTING.md) · [Extensibility spec](../../docs/ALGORITHM_EXTENSIBILITY_SPEC.md)
 
 <a id="star-history"></a>
 ## ⭐ История звёзд

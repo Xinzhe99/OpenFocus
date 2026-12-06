@@ -6,30 +6,30 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>Chaque pixel, depuis son image la plus nette.</strong></p>
+<p align="center"><strong>Chaque pixel, son image la plus nette.</strong></p>
 
 <p align="center">
-  Onze algorithmes de fusion, cinq options de recalage (dont aucune) et un espace de retouche lié à la source pour la macro, la microscopie et les piles industrielles. 16 bits de bout en bout, une CLI sans interface et une interface en douze langues.
+  Onze algorithmes de fusion, cinq modes d'alignement, aperçu en direct interactif, surfaces 3D de profondeur et retouche liée aux sources pour la macro, la microscopie et l'industrie — 16 bits de bout en bout, CLI headless et interface en douze langues.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Version"></a>
-  <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Étoiles"></a>
-  <a href="../../docs/THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-Apache--2.0%20%2B%20model%20terms-3fb950" alt="Licence : Apache 2.0 et conditions des modèles"></a>
+  <a href="https://github.com/Xinzhe99/OpenFocus/releases"><img src="https://img.shields.io/github/v/release/Xinzhe99/OpenFocus?label=release&color=2f81f7" alt="Release"></a>
+  <a href="https://github.com/Xinzhe99/OpenFocus/stargazers"><img src="https://img.shields.io/github/stars/Xinzhe99/OpenFocus?color=e3b341" alt="Stars"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3fb950" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D7?logo=windows&logoColor=white" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
-  <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64 pour le bureau et la CLI">
+  <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64">
   <a href="https://pypi.org/project/openfocus/"><img src="https://img.shields.io/badge/PyPI-openfocus-3775A9?logo=pypi&logoColor=white" alt="PyPI"></a>
 </p>
 
 <p align="center">
   <a href="#install">Télécharger</a> ·
   <a href="../USER_MANUAL_FR.md">Documentation</a> ·
-  <a href="../../CHANGELOG.md">Journal des modifications</a> ·
+  <a href="../../CHANGELOG.md">Journal</a> ·
   <a href="https://doi.org/10.5281/zenodo.23050823">DOI</a>
 </p>
 
@@ -49,21 +49,18 @@
 </p>
 
 <p align="center">
-  <img src="../../assets/ui.png" alt="Interface d'OpenFocus" width="880">
+  <img src="../../assets/ui.png" alt="Interface OpenFocus avec pile démo 2K de 29 images et comparaison par volet" width="880"><br>
+  <sub>Photographie de la pile démo © 悦悦GAKU · accessible via <b>File → Load Demo Stack</b>.</sub>
 </p>
 
-## 📢 Actualités
+## 📢 Nouveautés
 
 > [!NOTE]
-> **OpenFocus 2.1.3** exporte les piles sources ou alignées en vidéo, permet de sélectionner des images par glissement et de changer leur état en groupe, et reprend la date et l’heure des noms de fichiers dans les légendes. L’alignement des RAW sombres est plus précis et la préparation et la fusion sont plus rapides. [Télécharger](https://openfocus.top/#download) · [Journal des modifications](../../CHANGELOG.md#213---2026-12-03)
+> **OpenFocus 2.1.3+** apporte la fusion OpenFocus A/B/C accélérée par GPU, l'aperçu en direct interactif, l'export 3D et HTML5 de profondeur, les masques d'exclusion par image, l'export vidéo de pile, l'OME-TIFF et l'assemblage calibré, la gestion ICC d'écran, l'intégration CLI darktable et la pile démo 2K à la demande. [Télécharger](https://openfocus.top/#download) · [Journal](../../CHANGELOG.md)
 
-Les versions précédentes figurent dans le [journal des modifications](../../CHANGELOG.md).
+📸 Si vous publiez des images créées avec OpenFocus, merci (sans obligation) d'ajouter une mention telle que :
 
-📸 Si vous publiez des images créées avec OpenFocus, vous pouvez ajouter une mention telle que :
-
-> Créé avec OpenFocus — https://github.com/Xinzhe99/OpenFocus
-
-Ce n'est pas obligatoire, mais vivement apprécié.
+> Created with OpenFocus — https://github.com/Xinzhe99/OpenFocus
 
 <a id="features"></a>
 ## Fonctionnalités
@@ -72,134 +69,134 @@ Ce n'est pas obligatoire, mais vivement apprécié.
 <tr>
 <td width="46%" valign="middle">
 
-### Fusion IA
+### Fusion rapide & Aperçu en direct
 
-StackMFF V4 sélectionne ou combine en flux les pixels nets d’origine et estime la profondeur de mise au point. La démonstration illustre StackMFF V3.
+Ajustez rayon, lissage et contour d'OpenFocus A/B/C en temps réel avec vue scindée avant le rendu pleine résolution.
 
-[Méthodes de fusion →](../../docs/FUSION_METHODS.md) · [Banc d'essai →](../../tools/synthetic_benchmark.py)
+[Méthodes →](../../docs/FUSION_METHODS.md)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/ai.mp4"><picture><source srcset="../../assets/readme/ai.gif" type="image/gif"><img src="../../assets/readme/ai_poster.jpg" alt="StackMFF V3 face au filtre guidé sur la même pile" width="100%" /></picture></a>
+<a href="../../assets/readme/live-preview.mp4"><picture><source srcset="../../assets/readme/live-preview.gif" type="image/gif"><img src="../../assets/readme/live-preview_poster.jpg" alt="Aperçu en direct ajustant les paramètres OpenFocus B" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Comparaison par balayage
+### Comparateur glissant & inspection 1:1
 
-Faites glisser le séparateur pour comparer une image source au résultat fusionné.
+Parcourez la pile le long de la courbe de netteté, glissez la ligne A/B entre source et résultat et contrôlez les pixels 1:1.
 
 [Manuel →](../USER_MANUAL_FR.md)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/wipe.mp4"><picture><source srcset="../../assets/readme/wipe.gif" type="image/gif"><img src="../../assets/readme/wipe_poster.jpg" alt="Comparaison A/B entre une image source et le résultat fusionné" width="100%" /></picture></a>
+<a href="../../assets/readme/wipe.mp4"><picture><source srcset="../../assets/readme/wipe.gif" type="image/gif"><img src="../../assets/readme/wipe_poster.jpg" alt="Comparaison A/B glissante et inspection 1:1" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Comparaison de méthodes
+### Comparaison des méthodes
 
-Comparez les méthodes côte à côte et réutilisez le résultat ou les paramètres de votre choix.
+Calculez méthodes classiques et IA en une fois et comparez-les côte à côte sur le même recadrage. Adoptez le meilleur résultat ou ses réglages.
+
+[Benchmark →](../../tools/synthetic_benchmark.py)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/method-comparison.mp4"><picture><source srcset="../../assets/readme/method-comparison.gif" type="image/gif"><img src="../../assets/readme/method-comparison_poster.jpg" alt="Comparaison côte à côte de huit méthodes de fusion" width="100%" /></picture></a>
+<a href="../../assets/readme/method-comparison.mp4"><picture><source srcset="../../assets/readme/method-comparison.gif" type="image/gif"><img src="../../assets/readme/method-comparison_poster.jpg" alt="Comparaison côte à côte des méthodes de fusion" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Carte de profondeur et 3D
+### Carte de profondeur, 3D & mesures
 
-Créez des cartes de profondeur avec huit méthodes compatibles, calibrez l’axe Z physique, mesurez des profils linéaires et hauteurs de marche (CSV), exportez des cartes PNG couleur ou TIFF float 32 bits et des surfaces 3D OBJ texturées.
+Estimez la profondeur sur huit méthodes, calibrez l'axe Z physique, mesurez profils et hauteurs (CSV) et exportez en TIFF float 32 bits, OBJ texturé, stéréo ou HTML 3D.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/depth.mp4"><picture><source srcset="../../assets/readme/depth.gif" type="image/gif"><img src="../../assets/readme/depth_poster.jpg" alt="Carte de profondeur et surface 3D de la même pile" width="100%" /></picture></a>
+<a href="../../assets/readme/depth.mp4"><picture><source srcset="../../assets/readme/depth.gif" type="image/gif"><img src="../../assets/readme/depth_poster.jpg" alt="Carte de profondeur et visionneuse 3D" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Retouche liée à la source
+### Retouche liée aux sources & Arrière-plan auto
 
-Peignez des détails depuis les images sources sur le résultat, masquez des zones par image avant la fusion et enregistrez des projets de retouche reprenables avec leur historique annuler/rétablir. L'arrière-plan automatique remplace un arrière-plan empilé irrégulier par une vraie image et indique où aucune image n’était nette.
+Peignez les détails depuis les images sources avec zoom/panoramique synchronisés, annulation par trait, calques de netteté/profondeur, Auto Background et projets reprenables.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/retouch.mp4"><picture><source srcset="../../assets/readme/retouch.gif" type="image/gif"><img src="../../assets/readme/retouch_poster.jpg" alt="Espace de retouche avec image source et résultat" width="100%" /></picture></a>
+<a href="../../assets/readme/retouch.mp4"><picture><source srcset="../../assets/readme/retouch.gif" type="image/gif"><img src="../../assets/readme/retouch_poster.jpg" alt="Espace de retouche double vue et pellicule" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Traitement par lots
+### Masques d'exclusion & sélection de pile
 
-Traitez plusieurs dossiers de piles et fichiers vidéo (MP4, AVI, MOV, MKV, WMV, FLV, WebM) à la fois, avec fusion groupée facultative et vérification des arrivées dans le dossier surveillé.
+Sélectionnez des plages, définissez la référence d'exposition et peignez des masques d'exclusion par image avant la fusion.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/batch.mp4"><picture><source srcset="../../assets/readme/batch.gif" type="image/gif"><img src="../../assets/readme/batch_poster.jpg" alt="Boîte de dialogue de traitement par lots" width="100%" /></picture></a>
+<a href="../../assets/readme/masks.mp4"><picture><source srcset="../../assets/readme/masks.gif" type="image/gif"><img src="../../assets/readme/masks_poster.jpg" alt="Pinceau de masque d'exclusion par image" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Barres d'échelle de publication
+### Traitement par lots, File & Dossier surveillé
 
-Ajoutez des barres d'échelle calibrées à partir des métadonnées TIFF ou saisies manuellement.
-
-[Manuel →](../USER_MANUAL_FR.md)
+Traitez dossiers et vidéos ensemble avec fusion par sous-piles, file de rendu persistante et révision automatique des arrivées.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/scalebar.mp4"><picture><source srcset="../../assets/readme/scalebar.gif" type="image/gif"><img src="../../assets/readme/scalebar_poster.jpg" alt="Boîte de dialogue de barre d'échelle avec aperçu" width="100%" /></picture></a>
+<a href="../../assets/readme/batch.mp4"><picture><source srcset="../../assets/readme/batch.gif" type="image/gif"><img src="../../assets/readme/batch_poster.jpg" alt="Traitement par lots avec dossiers et vidéos" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Légendes et libellés
+### Vidéo de pile, barres d'échelle & habillages
 
-Ajoutez des légendes et libellés avec une portée, une plage d'images et un style définis.
+Ajoutez barres d'échelle calibrées, légendes et filigranes avec aperçu, ou exportez les piles en MP4/HEVC/ProRes/GIF et TIFF multipage.
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/labels.mp4"><picture><source srcset="../../assets/readme/labels.gif" type="image/gif"><img src="../../assets/readme/labels_poster.jpg" alt="Gestionnaire de libellés avec aperçu" width="100%" /></picture></a>
+<a href="../../assets/readme/overlays.mp4"><picture><source srcset="../../assets/readme/overlays.gif" type="image/gif"><img src="../../assets/readme/overlays_poster.jpg" alt="Barres d'échelle, filigrane et export vidéo de pile" width="100%" /></picture></a>
 
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Pilotable par un agent
+### Application pilotable par agent
 
-Un agent peut piloter l'application via un canal local protégé par jeton.
+Automatisez l'application via un canal local protégé par jeton (<code>openfocus ctl</code>) pour charger, rendre et capturer.
 
-[Protocole →](../AGENT_CONTROL_SPEC.md) · [Skill →](../../skills/openfocus-control/SKILL.md)
+[Protocole →](../../docs/AGENT_CONTROL_SPEC.md) · [Skill →](../../skills/openfocus-control/SKILL.md)
 
 </td>
 <td width="54%">
 
-<a href="../../assets/readme/agent.mp4"><picture><source srcset="../../assets/readme/agent.gif" type="image/gif"><img src="../../assets/readme/agent_poster.jpg" alt="Un agent pilote l'interface en direct" width="100%" /></picture></a>
+<a href="../../assets/readme/agent.mp4"><picture><source srcset="../../assets/readme/agent.gif" type="image/gif"><img src="../../assets/readme/agent_poster.jpg" alt="Un agent pilote l'interface graphique via openfocus ctl" width="100%" /></picture></a>
 
 </td>
 </tr>
@@ -207,91 +204,113 @@ Un agent peut piloter l'application via un canal local protégé par jeton.
 
 **Également inclus :**
 
-- **Flux de travail** — navigateur de piles, courbe de netteté, zoom au pixel d’origine et loupe, ROI, masques d’exclusion par image, choix de la référence d’exposition, contrôle du dossier surveillé et réglages réutilisables.
-- **Microscopie** — traitement 16 bits, piles Z TIFF et OME-TIFF, assemblage calibré de balayages microscopiques (TIFF/BigTIFF), équilibrage d’exposition RVB par canal, réparation automatique des défauts persistants, calibration et correction de poussières.
-- **Formats et couleurs** — gestion des couleurs ICC d’affichage, fusion 16 bits en espace large pour profils mixtes, piles PNG RGBA transparentes et opaques, RAW/HEIC, vidéos et conservation des profils ICC.
-- **CLI sans interface** — lots de dossiers et vidéos, intégration CLI darktable, recettes réutilisables, tri EXIF de mise au point, arrière-plan automatique, modes `--experimental` / `--legacy` et sortie JSON.
-- **Projets et récupération** — sessions `.ofproj`, projets de retouche reprenables, masques d’exclusion enregistrés, annuler/rétablir et récupération après plantage.
-- **Douze langues** — détection automatique et ajout par fichier `locales/<code>.py`.
-- **Mémoire** — travail borné par trame/tuile, intermédiaires sur disque et chargement des modèles neuronaux uniquement à la demande.
+- **Microscopie & assemblage** — piles Z OME-TIFF 16 bits, assemblage calibré (TIFF/BigTIFF) et réparation automatique des pixels défectueux persistants.
+- **RAW & gestion des couleurs** — décodage RAW/HEIC, dématriçage AHD natif, gestion ICC d'affichage et fusion 16 bits à profils mixtes.
+- **CLI headless & darktable** — recettes réutilisables, tri EXIF, entrées vidéo, workflow darktable, `--dry-run`, `--resume` et sortie JSON.
+- **Projets & reprise** — masques enregistrés, projets de retouche reprenables, annuler/rétablir, reprise après crash et 12 langues.
 
-OpenFocus A, B et C, le filtre guidé, GFG-FGF, DCT et DTCWT sont les méthodes de fusion stables. StackMFF V4 requiert **Activer les fonctions expérimentales** dans les Paramètres avancés ou `--experimental` en CLI ; StackMFF V1/V2/V3 requièrent **Activer les fonctions héritées** ou `--legacy`.
+**Méthodes & exécution :**
 
-StackMFF V1–V4 s’exécutent avec l’ONNX Runtime fourni. **Paramètres → Composants d’accélération IA** installe TensorRT et PyTorch CUDA sur les systèmes Windows NVIDIA compatibles, PyTorch CUDA sous Linux NVIDIA et PyTorch MPS sur Apple Silicon. Avec l’accélération GPU activée, OpenFocus tente le moteur natif installé, puis un accélérateur ONNX Runtime, puis le CPU ; les diagnostics consignent le moteur utilisé. Voir [support GPU](../GPU_SUPPORT.md).
+- **Fusion & alignement** — 7 méthodes classiques stables (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), **StackMFF V4** expérimental (`--experimental`), **StackMFF V1–V3** hérités (`--legacy`) et 5 modes d'alignement. Voir [méthodes de fusion](../../docs/FUSION_METHODS.md).
+- **Accélération** — GPU OpenCL + CPU natif pour les méthodes classiques ; ONNX Runtime intégré plus packs optionnels TensorRT, PyTorch CUDA et MPS avec repli CPU automatique. Voir [support GPU](../../docs/GPU_SUPPORT.md).
+- **Grandes piles** — décodage complet indépendant des sources (jamais remplacé par les aperçus), tuilage adaptatif et cache disque bornent la mémoire.
 
 <a id="install"></a>
 ## ⬇️ Installation
 
-La [page de téléchargement d’OpenFocus](https://openfocus.top/#download) propose la dernière version stable de l’application de bureau pour Windows, macOS et Linux x86_64. Extrayez l’archive Linux, puis lancez `OpenFocus/OpenFocus`. Sous Linux, installez manuellement les mises à jour de l’application à partir de cette page.
+Téléchargez les versions Windows x64, macOS Apple Silicon et Linux x86-64 sur le [site OpenFocus](https://openfocus.top/#download) ou [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
 
-Les mises à jour de l’application de bureau utilisent le canal stable par défaut. Pour recevoir les versions préliminaires, activez **Recevoir les mises à jour bêta** dans les paramètres avancés ou la boîte de dialogue de bienvenue. Retrouvez les versions précédentes et préliminaires sur [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
-
-Consultez le [manuel](../USER_MANUAL_FR.md) pour l'installation et le dépannage.
-
-Sur Mac avec une puce Apple Silicon, la commande suivante installe l’application dans `~/Applications`. Sous Linux, elle installe la CLI sans interface graphique.
+Installation terminal sur macOS (Apple Silicon) ou Linux (CLI headless) :
 
 ```bash
-curl -fsSL https://openfocus.top/install.sh | sh -s -- --dry-run # facultatif : aperçu
 curl -fsSL https://openfocus.top/install.sh | sh
 ```
 
-Sous Windows, lancez l'installateur depuis PowerShell :
+Installation PowerShell sur Windows :
 
 ```powershell
 irm https://openfocus.top/install.ps1 | iex
 ```
 
-Téléchargement direct du programme d'installation Windows :
+Télécharger uniquement l'installateur Windows :
 
 ```powershell
 curl.exe -fL https://openfocus.top/download/latest/windows-setup -o OpenFocus-setup.exe
 ```
 
-### 🤖 Intégration d'agent
+Voir le [manuel utilisateur](../USER_MANUAL_FR.md#16-troubleshooting) pour le premier lancement.
 
-L'application de bureau démarre automatiquement un canal d'agent local protégé par jeton. Utilisez `openfocus ctl` pour des commandes typées ou des actions d'interface génériques sur la fenêtre en direct. Les agents peuvent charger des piles, rendre, exporter, ouvrir et remplir des boîtes de dialogue, répondre aux sélecteurs de fichiers, envoyer des événements souris et clavier et prendre des captures d'écran.
+### 🤖 Intégration agent
 
-- Skill : [`skills/openfocus-control/SKILL.md`](../../skills/openfocus-control/SKILL.md)
-- Protocole et référence des commandes : [`docs/AGENT_CONTROL_SPEC.md`](../AGENT_CONTROL_SPEC.md)
-- Exécuteur de bout en bout : `python tools/agent_gui_smoke.py --launch`
-- Balayage de toutes les actions : `python tools/agent_action_sweep.py --launch`
+L'application ouvre automatiquement un canal local protégé par jeton. Utilisez `openfocus ctl` (avec `PyQt6` depuis PyPI) pour piloter la fenêtre.
 
-### 💻 Utilisation en ligne de commande
+- Skill: [`skills/openfocus-control/SKILL.md`](../../skills/openfocus-control/SKILL.md)
+- Spec: [`docs/AGENT_CONTROL_SPEC.md`](../../docs/AGENT_CONTROL_SPEC.md)
+- Smoke & sweep: `python tools/agent_gui_smoke.py --launch` · `python tools/agent_action_sweep.py --launch`
 
-Installez séparément la CLI avec `pip` sous Windows, macOS ou Linux. Elle offre le même traitement sans interface graphique.
+### 💻 Ligne de commande
+
+Installez la CLI headless sur Windows, macOS ou Linux :
 
 ```bash
 pip install openfocus
 openfocus -i ./stack_folder -o ./result/fused.png
 ```
 
-Consultez le [manuel de la CLI](../USER_MANUAL_FR.md#14-interface-en-ligne-de-commande).
+Nettoyage automatique d'arrière-plan en conservant la fusion initiale et la carte des zones manquantes :
+
+```bash
+openfocus -i ./stack_folder -o ./result/fused.tif --auto-background auto --save-stacked --missing-data-map
+```
+
+Les dossiers utilisent les pas EXIF lorsqu'ils existent, sinon l'ordre naturel des noms (`--frame-order name`). Voir le [manuel CLI](../USER_MANUAL_FR.md#14-command-line-interface).
 
 <a id="community"></a>
-## Communauté et support
+## Communauté & Support
 
-Des questions, idées ou commentaires ? Scannez le code QR pour rejoindre notre communauté Discord. Nous répondons dès que possible depuis Pékin (UTC+8).
+Questions ou retours ? Rejoignez Discord ou WeChat (réponses depuis Pékin, UTC+8).
 
-<a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="Code QR de la communauté OpenFocus sur Discord" width="260"></a>
+- **Docs** — [User Manual](../USER_MANUAL_FR.md) · [Changelog](../../CHANGELOG.md) · [Performance](../../docs/PERFORMANCE.md) · [Fusion methods](../../docs/FUSION_METHODS.md) · [Privacy](../../docs/PRIVACY.md)
+- **Citation** — [CITATION.cff](../../CITATION.cff) · [Zenodo DOI](https://doi.org/10.5281/zenodo.23050823)
+- **Retours** — [GitHub Issues](https://github.com/Xinzhe99/OpenFocus/issues)
 
-- **Documentation** — [Manuel](../USER_MANUAL_FR.md) (douze langues) · [Journal](../../CHANGELOG.md) · [Performances](../PERFORMANCE.md) · [Méthodes de fusion](../FUSION_METHODS.md)
-- **Citation** — [CITATION.cff](../../CITATION.cff) ; chaque version est archivée sur Zenodo ([DOI](https://doi.org/10.5281/zenodo.23050823))
-- **Retours** — ouvrez un [issue](https://github.com/Xinzhe99/OpenFocus/issues) pour les bogues, les idées et le travail sur les algorithmes
-- **Crédits** — chaque algorithme de fusion et de recalage conserve sa licence de recherche d'origine ; StackMFF V3 se trouve sur [Xinzhe99/StackMFF-V3](https://github.com/Xinzhe99/StackMFF-V3)
+<table>
+  <tr>
+    <th align="center">WeChat group</th>
+    <th align="center">Official account</th>
+    <th align="center">Discord</th>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-group" alt="WeChat group QR" width="260"></td>
+    <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/wechat-official-account" alt="WeChat official account QR" width="260"></td>
+    <td align="center" valign="top"><a href="https://account.openfocus.top/v1/qr/discord"><img src="https://account.openfocus.top/v1/qr/discord" alt="Discord QR" width="260"></a></td>
+  </tr>
+</table>
+
+**Soutenir OpenFocus :** Si OpenFocus vous est utile, offrez-nous un café via Alipay ou [PayPal](https://paypal.me/XinZEN0602) en indiquant votre pseudo.
+
+<table>
+  <tr>
+    <th align="center">Alipay · China</th>
+    <th align="center">PayPal · International</th>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="https://account.openfocus.top/v1/qr/alipay" alt="Alipay QR" width="260"></td>
+    <td align="center" valign="top"><a href="https://paypal.me/XinZEN0602"><img src="https://account.openfocus.top/v1/qr/paypal" alt="PayPal QR" width="260"></a><br><a href="https://paypal.me/XinZEN0602">PayPal</a></td>
+  </tr>
+</table>
 
 <a id="license"></a>
 ## Licence
 
-L’application OpenFocus est publiée sous la [licence Apache, version 2.0](../../LICENSE). Voir [NOTICE](../../NOTICE). Les composants StackMFF ont leurs propres conditions de licence.
+OpenFocus — incluant l'application desktop et CLI, **OpenFocus A, B et C**, ainsi que les modèles et wrappers **StackMFF** (V1–V4) — est distribué sous licence [Apache License, Version 2.0](../../LICENSE). Voir [NOTICE](../../NOTICE).
 
-Les modèles réentraînés StackMFF V1 et V2, leurs poids et le code d’intégration et d’inférence associé sont soumis à la [StackMFF V3 License 1.0](../../docs/THIRD_PARTY_NOTICES.md#stackmff-v3-license-10-retrained-v1v2-derivatives). L’autorisation écrite préalable du concédant est requise pour redistribuer ces composants, y compris les copies extraites d’OpenFocus, les intégrer dans des projets accessibles en dehors de votre organisation ou les utiliser à des fins commerciales.
-
-La version originale de StackMFF V3 v2.0 incluse est sous licence MIT. Voir [THIRD_PARTY_NOTICES](../../docs/THIRD_PARTY_NOTICES.md) pour la provenance et les conditions de licence complètes.
+Les autres algorithmes de fusion et d'alignement inclus (Guided Filter, GFG-FGF, DCT, DTCWT et méthodes OpenCV) ainsi que les bibliothèques tierces restent soumis à leurs licences respectives ; voir [THIRD_PARTY_NOTICES.md](../../docs/THIRD_PARTY_NOTICES.md).
 
 <a id="developing"></a>
 ## Développement
 
-Exécution depuis un clone :
+Lancer depuis les sources :
 
 ```bash
 conda create -n openfocus python=3.12
@@ -300,10 +319,23 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Empaquetage avec PyInstaller : [docs/BUILD_COMMANDS.md](../BUILD_COMMANDS.md).
+Installer les outils de développement et lancer les tests :
 
-Ajouter un algorithme de fusion ou de recalage : [CONTRIBUTING.md](../../CONTRIBUTING.md).
-La [spécification d'extensibilité](../ALGORITHM_EXTENSIBILITY_SPEC.md) définit les contrats partagés de recalage, de paramètres, d'exécution et de persistance.
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q --timeout=90 --timeout-method=thread
+```
+
+Exécution parallèle utilisée en CI :
+
+```bash
+python tools/parallel_tests.py --timeout=180 --timeout-method=thread
+```
+
+En environnement sans écran, définissez `QT_QPA_PLATFORM=offscreen`. Les descripteurs se trouvent dans `core/algorithms.py`, le traitement partagé dans `core`/`utils` et l'orchestration UI dans `controllers`.
+
+- PyInstaller: [docs/BUILD_COMMANDS.md](../../docs/BUILD_COMMANDS.md)
+- Contributing: [CONTRIBUTING.md](../../CONTRIBUTING.md) · [Extensibility spec](../../docs/ALGORITHM_EXTENSIBILITY_SPEC.md)
 
 <a id="star-history"></a>
 ## ⭐ Historique des étoiles

@@ -319,7 +319,7 @@ class Film:
         self.depth = load_gif_frames(SHOTS / "depth.gif", 760, limit=36)
         self.retouch = load_gif_frames(SHOTS / "retouch.gif", 900, limit=36)
         self.batch = load_gif_frames(SHOTS / "batch.gif", 760, limit=30)
-        self.scalebar = load_gif_frames(SHOTS / "scalebar.gif", 760, limit=30)
+        self.scalebar = load_gif_frames(SHOTS / "overlays.gif", 760, limit=30)
         self.wipe = load_gif_frames(SHOTS / "wipe.gif", 1100, limit=40)
 
     def background(self, t):

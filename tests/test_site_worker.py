@@ -41,7 +41,8 @@ def built_site(tmp_path, monkeypatch):
     installer = (original_root / "site" / "install.sh").read_text(encoding="utf-8")
     (site / "install.sh").write_bytes(installer.replace("\n", "\r\n").encode("utf-8"))
     for name in ("OpenFocus.png", "ui.png", "benchmark.png",
-                 "readme/method-comparison_poster.jpg", "readme/retouch_poster.jpg"):
+                 "readme/method-comparison_poster.jpg", "readme/retouch_poster.jpg",
+                 "readme/depth_poster.jpg"):
         target = root / "assets" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(original_root / "assets" / name, target)

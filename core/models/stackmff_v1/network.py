@@ -2,9 +2,9 @@
 """StackMFF (V1) on the StackMFF V3 all-attention backbone.
 
 The retrained wrapper and weights derive from the StackMFF V3 research release
-(StackMFF V3 License 1.0, copyright (c) 2026 Xinzhe Xie). The reused backbone
-in ``core.models.stackmff_v3.network`` is the earlier MIT-licensed snapshot.
-See ``docs/THIRD_PARTY_NOTICES.md`` for provenance and distribution terms.
+and are distributed in OpenFocus under the Apache License, Version 2.0
+(copyright (c) 2026 Xinzhe Xie). See ``LICENSE`` and
+``docs/THIRD_PARTY_NOTICES.md`` for provenance and third-party terms.
 
 StackMFF regresses the fused intensity directly; the original network is a
 3D U-Net over the whole stack.  Here the 3D U-Net is replaced by the StackMFF

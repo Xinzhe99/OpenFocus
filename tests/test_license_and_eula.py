@@ -36,7 +36,7 @@ def test_root_notice_has_required_attribution():
 def test_pyproject_and_readme_reference_apache_2_0_and_notice():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
-    assert project["license"] == "Apache-2.0 AND LicenseRef-StackMFF-V3-1.0"
+    assert project["license"] == "Apache-2.0"
     assert "LICENSE" in project["license-files"]
     assert "NOTICE" in project["license-files"]
     sdist_include = pyproject["tool"]["scikit-build"]["sdist"]["include"]
