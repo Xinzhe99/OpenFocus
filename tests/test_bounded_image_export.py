@@ -524,7 +524,7 @@ def test_desktop_multipage_tiff_keeps_each_page_metadata(qapp, tmp_path, monkeyp
     path = tmp_path / 'stack.tif'
     errors = []
     monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', lambda *a: (str(path), ''))
-    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a: None)
+    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a, **kw: None)
     monkeypatch.setattr(export_manager, 'show_error_box', lambda *a: errors.append(a))
     window.export_manager.save_stack_as_multipage_tiff('input' if target == 'input' else 'registered')
     assert not errors

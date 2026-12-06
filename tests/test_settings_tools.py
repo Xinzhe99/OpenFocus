@@ -691,6 +691,35 @@ def test_ecc_advanced_settings_persist_and_reach_opencv(settings_window, qapp, t
     assert not np.array_equal(calls[0][1], calls[2][1])
 
 
+def test_export_copy_path_setting_is_a_draft_and_persists(settings_window, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    from utils import settings_store
+
+    store = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: store)
+    window = settings_window
+    window.persist_settings = lambda: settings_store.save_window_settings(window)
+    settings_store.load_window_settings(window)
+    dialog = AdvancedSettingsDialog(window)
+    combo = dialog.combo_export_copy_path
+    assert combo.currentData() == 'default'
+    combo.setCurrentIndex(combo.findData('always'))
+    dialog.reject()
+    assert window.export_copy_path == 'default'
+
+    dialog = AdvancedSettingsDialog(window)
+    combo = dialog.combo_export_copy_path
+    combo.setCurrentIndex(combo.findData('never'))
+    dialog._apply()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    reloaded = QSettings(store.fileName(), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: reloaded)
+    restored = SimpleNamespace()
+    settings_store.load_window_settings(restored)
+    assert restored.export_copy_path == 'never'
+
+
 def test_openfocus_advanced_invalid_and_save_failure_roll_back(settings_window):
     from core.algorithms import desktop_registration_parameters
     from dialogs.advanced_settings import AdvancedSettingsDialog

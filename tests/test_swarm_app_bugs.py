@@ -235,10 +235,10 @@ def test_export_and_batch_callbacks_ignore_shutting_down_or_deleted_window(
 
     alerts = []
     notified = []
-    monkeypatch.setattr(export_mod, "show_success_box", lambda *a: alerts.append(("gif_ok", a)))
+    monkeypatch.setattr(export_mod, "_show_saved_box_with_open_folder", lambda *a, **kw: alerts.append(("gif_ok", a)))
     monkeypatch.setattr(export_mod, "show_message_box", lambda *a: alerts.append(("gif_err", a)))
     monkeypatch.setattr(export_mod, "show_error_box", lambda *a: alerts.append(("tiff_err", a)))
-    monkeypatch.setattr(share_mod, "notify_saved_path", lambda *a: notified.append(a))
+    monkeypatch.setattr(share_mod, "notify_saved_path", lambda *a, **kw: notified.append(a))
     monkeypatch.setattr(batch, "_show_message", lambda **kw: alerts.append(("batch", kw)))
 
     window._shutting_down = True
