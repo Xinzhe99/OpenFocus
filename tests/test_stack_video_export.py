@@ -1780,6 +1780,32 @@ def test_opencv_encoder_probe_checks_the_local_writer(tmp_path, monkeypatch):
         sve._probe_opencv_video.cache_clear()
 
 
+def test_reopened_dialog_retries_failed_opencv_readback(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    monkeypatch.setattr(sve, "storage_directory", lambda: str(tmp_path))
+    settings = QSettings(str(tmp_path / "retry.ini"), QSettings.Format.IniFormat)
+    dialog = StackVideoExportDialog(frame_count=2, settings=settings, has_ffmpeg=False)
+    sve._probe_opencv_video.cache_clear()
+    try:
+        with monkeypatch.context() as unavailable:
+            unreadable = SimpleNamespace(isOpened=lambda: False, release=lambda: None)
+            unavailable.setattr(cv2, "VideoCapture", lambda *_args: unreadable)
+            dialog.show()
+            _wait_for_video_encoders(dialog)
+            assert not dialog.export_btn.isEnabled()
+            dialog.close()
+
+        dialog.show()
+        _wait_for_video_encoders(dialog)
+        assert dialog.codec_combo.currentData() == "auto"
+        assert dialog.export_btn.isEnabled()
+    finally:
+        dialog.close()
+        sve._probe_opencv_video.cache_clear()
+
+
 @pytest.mark.parametrize(("seconds", "fps"), [(0.01, 120.0), (20.0, 0.5)])
 def test_target_duration_clamps_to_available_rate(tmp_path, seconds, fps):
     dest = tmp_path / "rate.avi"

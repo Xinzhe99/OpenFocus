@@ -983,27 +983,23 @@ class _OpenCvVideoWriter:
 def _opencv_video_available(container: str) -> bool:
     try:
         return _probe_opencv_video(container, storage_directory())
-    except OSError as exc:
-        logger.debug("OpenCV video capability check could not use temporary storage: %s", exc)
+    except (cv2.error, OSError, RuntimeError) as exc:
+        logger.debug("OpenCV video capability check failed for %s: %s", container, exc)
         return False
 
 
 @lru_cache(maxsize=len(VIDEO_FORMAT_ORDER))
 def _probe_opencv_video(container: str, directory: str) -> bool:
+    """Cache successful readback checks so transient failures can be retried."""
     spec = VIDEO_FORMAT_SPECS[container]
     with tempfile.TemporaryDirectory(prefix="openfocus-video-probe-", dir=directory) as folder:
         path = os.path.join(folder, f"probe{spec.extension}")
-        try:
-            writer = _OpenCvVideoWriter(path, 32, 32, DEFAULT_FPS, spec)
-        except (cv2.error, RuntimeError):
-            return False
+        writer = _OpenCvVideoWriter(path, 32, 32, DEFAULT_FPS, spec)
         try:
             # Use the export writer and its readback check to verify a real native backend.
             writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
             writer.close()
             return True
-        except (cv2.error, OSError, RuntimeError):
-            return False
         finally:
             writer.abort()
 
