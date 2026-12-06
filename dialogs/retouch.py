@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
-from functools import partial
+from functools import lru_cache, partial
 from math import ceil
 from typing import Optional
 import weakref
@@ -26,7 +26,7 @@ from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPainter, QPainterPath, 
                          QPolygonF)
 from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QDialog,
+    QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
     QSlider, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionButton,
@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui.context_help import ContextHelpBeacon, ContextHelpManager, register_help_target
 from ui.styles import tokens
+from utils.colormap import get_lut
 from utils.design_tokens import SPACE, palette
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
@@ -382,8 +383,8 @@ def _release_dialog_buffers(dialog_ref):
                  "_source_display", "_source_clean_display", "_source_masked_display",
                  "_source_valid", "_source_geometry", "_source_display_index", "_source_published",
                  "_before_qimage", "_result_display", "_result_qimage",
-                 "_sharpness_maps", "_depth_overlay_bgr", "_depth_overlay_valid",
-                 "_depth_overlay_qimage", "_depth_overlay_pixmap", "_depth_overlay_bounds"):
+                 "_sharpness_maps", "_depth_overlay_levels", "_depth_overlay_valid",
+                 "_depth_overlay_pixmap", "_depth_overlay_bounds"):
         setattr(dialog, name, None)
     dialog._display_previews = {}
     dialog._display_preview_bytes = 0
@@ -393,20 +394,16 @@ def _release_dialog_buffers(dialog_ref):
     dialog._project_saved_operations = None
 
 
-_DEPTH_LEGEND_PIXMAPS: dict[tuple[int, int], QPixmap] = {}
+_DEPTH_COLORMAP_KEY = "retouch/depth_colormap"
+_DEPTH_OPACITY_KEY = "retouch/depth_opacity_percent"
+_DEPTH_OPACITY_DEFAULT = 45
 
 
-def _depth_legend_pixmap(bar_w: int, bar_h: int) -> QPixmap:
-    """Build and cache the Turbo color-ramp bar once so paintEvent never re-colormaps."""
-    key = (int(bar_w), int(bar_h))
-    cached = _DEPTH_LEGEND_PIXMAPS.get(key)
-    if cached is not None:
-        return cached
-    ramp = np.linspace(0, 255, key[0], dtype=np.uint8)[None, :]
-    bar_bgr = cv2.applyColorMap(np.repeat(ramp, key[1], axis=0), cv2.COLORMAP_TURBO)
-    pix = QPixmap.fromImage(_qimage_from_bgr(bar_bgr, copy=True))
-    _DEPTH_LEGEND_PIXMAPS[key] = pix
-    return pix
+@lru_cache(maxsize=16)
+def _depth_legend_pixmap(bar_w: int, bar_h: int, palette_id: str) -> QPixmap:
+    ramp = np.linspace(0, 255, bar_w, dtype=np.uint8)
+    strip = get_lut(palette_id)[ramp]
+    return QPixmap.fromImage(_qimage_from_bgr(np.repeat(strip[None, ...], bar_h, axis=0)))
 
 
 class _ColorSwatchWidget(QWidget):
@@ -1904,7 +1901,7 @@ class _RetouchCanvas(QWidget):
         painter.drawText(x + 8, text_y, left_text)
         bx = x + 8 + lw + 5
         by = int(y + (box_h - bar_h) / 2)
-        painter.drawPixmap(bx, by, _depth_legend_pixmap(bar_w, bar_h))
+        painter.drawPixmap(bx, by, _depth_legend_pixmap(bar_w, bar_h, self.dlg._depth_overlay_palette))
         painter.setPen(QPen(border, 1.0))
         painter.drawRect(bx, by, bar_w, bar_h)
         painter.setPen(QColor(t["text"]))
@@ -2148,12 +2145,11 @@ class RetouchDialog(QDialog):
         self._sharpness_worker = None
         self._sharpness_started = False
         self._sharpness_request = 0
-        self._depth_overlay_bgr = None
+        self._depth_overlay_levels = None
         self._depth_overlay_valid = None
-        self._depth_overlay_origin = (0, 0)
         self._depth_overlay_bounds = None
-        self._depth_overlay_qimage = None
         self._depth_overlay_pixmap = None
+        self._depth_overlay_palette = "turbo"
         self._depth_map_worker = None
         self._depth_map_started = False
         self._depth_map_request = 0
@@ -2221,6 +2217,8 @@ class RetouchDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.setMinimumSize(900, 600)
         self.resize(1280, 820)
+        self._depth_style_timer = QTimer(self, singleShot=True, interval=35)
+        self._depth_style_timer.timeout.connect(self._render_depth_overlay)
         self._build_ui()
         self._ui_ready = True
         for _attribute, _control in (
@@ -2644,6 +2642,8 @@ class RetouchDialog(QDialog):
         self.lbl_depth_state.setWordWrap(True)
         self.lbl_depth_state.setVisible(False)
         ov_layout.addWidget(self.lbl_depth_state)
+        self.depth_overlay_controls = self._build_depth_overlay_controls()
+        ov_layout.addWidget(self.depth_overlay_controls)
 
         self.btn_auto_bg = ElidingButton(trans.t("retouch_auto_bg") + "…")
         self.btn_auto_bg.setToolTip(trans.t("retouch_auto_bg_hint") + "\n" + no_key)
@@ -2799,7 +2799,7 @@ class RetouchDialog(QDialog):
             self.num_color_tolerance, self.num_brightness, self.chk_auto_brightness,
             self.spin_offset_x, self.spin_offset_y, self.btn_auto_align, self.btn_reset_offset,
             self.rb_clone_area, self.rb_clone_pattern, self.btn_pick_clone,
-            self.chk_sharp, self.chk_depth_map,
+            self.chk_sharp, self.chk_depth_map, self.depth_overlay_controls,
             self.btn_restore_all, self.btn_tones, self.btn_auto_bg, self.chk_missing,
             self.btn_save_missing, self.btn_apply,
         ]
@@ -4495,6 +4495,52 @@ class RetouchDialog(QDialog):
             self._render_source_overlay()
 
     # ----------------------------------------------------- depth/source map
+    def _build_depth_overlay_controls(self) -> QWidget:
+        from utils.settings_store import get_settings
+
+        settings = get_settings()
+        self.depth_colormap = QComboBox()
+        for name in ("turbo", "viridis", "plasma", "inferno", "magma"):
+            self.depth_colormap.addItem(name, name)
+        saved_map = settings.value(_DEPTH_COLORMAP_KEY, "turbo")
+        self.depth_colormap.setCurrentIndex(max(0, self.depth_colormap.findData(saved_map)))
+
+        self.depth_opacity = QSpinBox()
+        self.depth_opacity.setRange(0, 100)
+        self.depth_opacity.setSingleStep(5)
+        self.depth_opacity.setSuffix("%")
+        self.depth_opacity.setKeyboardTracking(False)
+        try:
+            opacity = settings.value(_DEPTH_OPACITY_KEY, _DEPTH_OPACITY_DEFAULT, type=int)
+        except (TypeError, ValueError):
+            opacity = _DEPTH_OPACITY_DEFAULT
+        self.depth_opacity.setValue(opacity)
+
+        controls = QWidget()
+        rows = QGridLayout(controls)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(SPACE["xs"])
+        rows.setColumnStretch(1, 1)
+        for row, (key, widget) in enumerate((("depth_colormap", self.depth_colormap),
+                                             ("watermark_opacity", self.depth_opacity))):
+            label = QLabel(trans.t(key))
+            label.setWordWrap(True)
+            label.setBuddy(widget)
+            rows.addWidget(label, row, 0)
+            rows.addWidget(widget, row, 1)
+        self.depth_colormap.currentIndexChanged.connect(self._depth_style_changed)
+        self.depth_opacity.valueChanged.connect(self._depth_style_changed)
+        controls.hide()
+        return controls
+
+    def _depth_style_changed(self) -> None:
+        from utils.settings_store import get_settings
+
+        settings = get_settings()
+        settings.setValue(_DEPTH_COLORMAP_KEY, self.depth_colormap.currentData())
+        settings.setValue(_DEPTH_OPACITY_KEY, self.depth_opacity.value())
+        self._depth_style_timer.start()
+
     def _toggle_depth_map(self, checked: bool) -> None:
         if checked and self._depth_overlay_pixmap is None:
             overlay = self.doc.overlay_depth_index(max_side=1024)
@@ -4514,6 +4560,7 @@ class RetouchDialog(QDialog):
         label = getattr(self, "lbl_depth_state", None)
         if label is None:
             return
+        self.depth_overlay_controls.setVisible(state == "ready")
         if not state or state == "ready":
             label.setVisible(False)
             label.setText("")
@@ -4545,32 +4592,42 @@ class RetouchDialog(QDialog):
                 idx_small.astype(np.float32) * np.float32(255.0 / float(n - 1)),
                 np.float32(0.0), np.float32(255.0),
             ).astype(np.uint8)
-        color = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
         ox, oy = int(origin[0]), int(origin[1])
         if getattr(self.doc.context, "rendered_depth", None) is not None and self.doc.frames:
             target_w, target_h = self.doc.frames[0].width, self.doc.frames[0].height
         else:
             target_w, target_h = self.doc.width - ox, self.doc.height - oy
-        ch, cw = color.shape[:2]
-        rgba = np.empty((ch, cw, 4), dtype=np.uint8)
-        rgba[..., 0] = color[..., 2]
-        rgba[..., 1] = color[..., 1]
-        rgba[..., 2] = color[..., 0]
-        if valid_small is not None:
-            if valid_small.shape[:2] != (ch, cw):
-                valid_small = cv2.resize(
-                    valid_small.astype(np.uint8), (cw, ch),
-                    interpolation=cv2.INTER_NEAREST) > 0
-            rgba[..., 3] = np.where(valid_small, np.uint8(115), np.uint8(0))
-        else:
-            rgba[..., 3] = np.uint8(115)
-        qimg = QImage(rgba.data, cw, ch, 4 * cw, QImage.Format.Format_RGBA8888).copy()
-        self._depth_overlay_bgr = color
-        self._depth_overlay_origin = (ox, oy)
+        ch, cw = norm.shape
+        if valid_small is not None and valid_small.shape[:2] != (ch, cw):
+            valid_small = cv2.resize(
+                valid_small.astype(np.uint8), (cw, ch), interpolation=cv2.INTER_NEAREST,
+            )
+        self._depth_overlay_levels = norm
+        self._depth_overlay_valid = (None if valid_small is None
+                                     else np.ascontiguousarray(valid_small, dtype=bool))
         self._depth_overlay_bounds = (ox, oy, int(target_w), int(target_h))
-        self._depth_overlay_valid = valid_small
-        self._depth_overlay_qimage = qimg
-        self._depth_overlay_pixmap = QPixmap.fromImage(qimg)
+        self._render_depth_overlay()
+
+    def _render_depth_overlay(self) -> None:
+        levels = self._depth_overlay_levels
+        if levels is None or self._closing:
+            return
+        ch, cw = levels.shape
+        palette_id = self.depth_colormap.currentData()
+        alpha = np.uint8(round(self.depth_opacity.value() * 255 / 100))
+        image = QImage(cw, ch, QImage.Format.Format_RGBA8888)
+        pixels = image.bits()
+        pixels.setsize(image.sizeInBytes())
+        rgba = np.frombuffer(pixels, dtype=np.uint8).reshape(ch, cw, 4)
+        color = cv2.applyColorMap(levels, get_lut(palette_id).reshape(256, 1, 3))
+        cv2.cvtColor(color, cv2.COLOR_BGR2RGBA, dst=rgba)
+        if self._depth_overlay_valid is None:
+            rgba[..., 3] = alpha
+        else:
+            np.multiply(self._depth_overlay_valid, alpha, out=rgba[..., 3])
+        self._depth_overlay_pixmap = QPixmap.fromImage(image)
+        self._depth_overlay_palette = palette_id
+        self.result_canvas.update()
 
     def _start_depth_map_worker(self) -> None:
         self._depth_map_started = True
@@ -4600,7 +4657,6 @@ class RetouchDialog(QDialog):
         self._apply_depth_map_data(idx_map, origin, valid_mask)
         if self.chk_depth_map.isChecked():
             self._set_depth_state("ready")
-            self.result_canvas.update()
             self._update_status()
 
     def _on_depth_map_failed(self, request: int, error: str) -> None:
@@ -4614,7 +4670,7 @@ class RetouchDialog(QDialog):
             return
         if self._depth_map_worker is not None:
             self._depth_map_worker = None
-        if self._depth_overlay_bgr is None:
+        if self._depth_overlay_pixmap is None:
             self._depth_map_started = False
             self._set_depth_state("failed")
         else:
@@ -4667,6 +4723,7 @@ class RetouchDialog(QDialog):
             safe_disconnect(worker.finished, getattr(self, "_sharpness_finished_callback", None))
             worker.requestInterruption()
             self._sharpness_request += 1
+        self._depth_style_timer.stop()
         dworker = self._depth_map_worker
         self._depth_map_worker = None
         if dworker is not None:
