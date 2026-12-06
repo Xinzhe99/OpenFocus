@@ -3201,38 +3201,63 @@ class OpenFocus(QMainWindow):
         action.setEnabled(active_count >= 4)
 
     def show_render_substacks_dialog(self) -> None:
-        """Configure and run single-stack substack rendering."""
-        render = getattr(self, "render_manager", None)
-        if render is not None and (
-            render._render_worker_active()
-            or getattr(render, "_compare_mode", False)
-            or getattr(render, "_substack_mode", False)
-            or getattr(render, "_render_pending", False)
-        ):
-            show_warning_box(self, trans.t("substack_dialog_title"), trans.t("substack_busy"))
-            return
-        images, _filenames, included = self.effective_stack()
-        if len(images) < 4:
+        """Configure substack rendering for the current ordered source stack."""
+        included = self.included_indices()
+        if len(included) < 4:
             show_warning_box(self, trans.t("substack_dialog_title"), trans.t("substack_need_frames"))
             return
         if self.current_fusion_method() == "none":
             show_warning_box(self, trans.t("substack_dialog_title"), trans.t("substack_need_fusion_method"))
             return
         from dialogs.render_substacks import RenderSubstacksDialog
+        from utils.watermark import stack_lineage
+
+        source = self.raw_images
+        revision = getattr(self, "source_revision", 0)
+        lineage = stack_lineage(self)
+        saved_lineage, settings = getattr(self, "_substack_dialog_settings", (None, None))
+
+        def pipeline_busy():
+            return self.render_queue.is_running() or self.render_manager.is_pipeline_busy()
+
         dialog = RenderSubstacksDialog(
             self,
-            frame_count=len(images),
+            frame_count=len(included),
             included_indices=included,
             fusion_method=self.current_fusion_method(),
             alignment_method=self.current_alignment_method(),
             theme=getattr(self, "ui_theme", "light"),
+            settings=settings if lineage == saved_lineage else None,
+            pipeline_busy=pipeline_busy,
         )
         try:
-            if dialog.exec() == QDialog.DialogCode.Accepted:
-                self.render_manager.start_substack_render(
-                    dialog.substack_ranges(),
-                    auto_restack=dialog.auto_restack(),
+            action = dialog.exec()
+            if action not in (QDialog.DialogCode.Accepted, dialog.Enqueue):
+                return
+            if (self.raw_images is not source or getattr(self, "source_revision", 0) != revision
+                    or stack_lineage(self) != lineage
+                    or self.included_indices() != included):
+                self.statusBar().showMessage(trans.t("msg_render_stack_changed"), 8000)
+                return
+            ranges = dialog.substack_ranges()
+            auto_restack = dialog.auto_restack()
+            if action == dialog.Enqueue:
+                job_id = self.enqueue_render_job(
+                    method=self.current_fusion_method(),
+                    align_method=self.current_alignment_method(),
+                    frame_indices=included,
+                    options={"substack_plan": {
+                        "ranges": tuple((span.start, span.end) for span in ranges),
+                        "auto_restack": auto_restack,
+                    }},
+                    label=trans.t("substack_preview_summary").format(
+                        substacks=len(ranges), frames=len(included), overlap=dialog.overlap()),
                 )
+                if job_id is None:
+                    return
+            else:
+                self.render_manager.start_substack_render(ranges, auto_restack=auto_restack)
+            self._substack_dialog_settings = lineage, dialog.plan_settings()
         finally:
             dialog.deleteLater()
 
@@ -5871,6 +5896,12 @@ class OpenFocus(QMainWindow):
                               else self.current_alignment_method())
         crop_only = resolved_align == CROP_ONLY_ALIGNMENT
         resolved_method = 'none' if crop_only else (method if method is not None else self.current_fusion_method())
+        if options and 'substack_plan' in options and resolved_method == 'none':
+            message = trans.t('substack_need_fusion_method')
+            if interactive:
+                show_warning_box(self, trans.t('substack_dialog_title'), message)
+                return None
+            raise ValueError(message)
         lock_reason = desktop_fusion_lock_reason(self, resolved_method)
         if not lock_reason:
             from core.experimental import alignment_is_locked
@@ -5927,6 +5958,11 @@ class OpenFocus(QMainWindow):
                 resolved_options[key] = getattr(self, key, None)
             if options:
                 resolved_options.update(deepcopy(options))
+            if "substack_plan" in resolved_options:
+                from core.substack_utils import read_substack_plan
+
+                resolved_options["substack_plan"] = read_substack_plan(
+                    resolved_options["substack_plan"], len(resolved_indices))
             if resolved_options.get('defect_mask_path'):
                 resolved_options['defect_mask_path'] = os.path.abspath(resolved_options['defect_mask_path'])
             if self.fusion_masks:

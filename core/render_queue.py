@@ -135,6 +135,7 @@ class RenderQueueItem:
     checking_source: bool = False
     session_only: bool = False
     incompatible_record: dict | None = None
+    result_output_ids: list[str] = field(default_factory=list)
 
     def snapshot_copy(self) -> "RenderQueueItem":
         """Normalize mutable fields so later UI edits cannot mutate this job."""
@@ -420,6 +421,8 @@ class RenderQueueManager(QObject):
             item.elapsed_seconds = max(0.0, now - item.started_at)
         item.result_name = str(result_name or "")
         item.result_output_id = str(result_output_id or "")
+        if item.result_output_id and (not item.result_output_ids or item.result_output_ids[-1] != item.result_output_id):
+            item.result_output_ids.append(item.result_output_id)
         item.error_message = ""
         if self._active_job_id == job_id:
             self._active_job_id = None

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from PyQt6.QtCore import QSignalBlocker, Qt
+from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -43,6 +43,8 @@ from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_si
 class RenderSubstacksDialog(QDialog):
     """Configure how an active source stack is split into overlapping substacks."""
 
+    Enqueue = 2
+
     def __init__(
         self,
         parent=None,
@@ -52,6 +54,8 @@ class RenderSubstacksDialog(QDialog):
         fusion_method: str | None = None,
         alignment_method: str | None = None,
         theme: str | None = None,
+        settings: dict | None = None,
+        pipeline_busy=None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("renderSubstacksDialog")
@@ -81,11 +85,25 @@ class RenderSubstacksDialog(QDialog):
         )
         self._theme = theme or getattr(parent, "ui_theme", None) or ui_styles.CURRENT_THEME
         self._ranges: list[SubstackRange] = []
+        self._pipeline_busy = pipeline_busy
 
         self._build_ui()
+        if settings is not None:
+            with (QSignalBlocker(self.radio_chunk_size), QSignalBlocker(self.spin_chunk_size),
+                  QSignalBlocker(self.spin_count), QSignalBlocker(self.spin_overlap)):
+                self.radio_count.setChecked(settings["mode"] == "count")
+                self.spin_chunk_size.setValue(settings["chunk_size"])
+                self.spin_count.setValue(settings["substack_count"])
+                self.spin_overlap.setMaximum(self._current_max_overlap())
+                self.spin_overlap.setValue(settings["overlap"])
+            self._sync_spin_enabled()
+            self.chk_auto_restack.setChecked(settings["auto_restack"])
         self.retranslate()
         self.apply_theme(self._theme)
-        self._update_preview()
+        if pipeline_busy is not None:
+            timer = QTimer(self, interval=100)
+            timer.timeout.connect(self._sync_actions)
+            timer.start()
         self.resize(500, 490)
 
     def _build_ui(self) -> None:
@@ -184,18 +202,28 @@ class RenderSubstacksDialog(QDialog):
         self.btn_cancel = QPushButton()
         self.btn_cancel.setObjectName("secondaryButton")
         self.btn_cancel.clicked.connect(self.reject)
+        self.btn_enqueue = QPushButton()
+        self.btn_enqueue.setObjectName("secondaryButton")
+        self.btn_enqueue.setProperty("controlId", "substack_btn_enqueue")
+        self.btn_enqueue.clicked.connect(lambda: self.done(self.Enqueue))
         self.btn_render = QPushButton()
         self.btn_render.setObjectName("primaryButton")
         self.btn_render.setProperty("controlId", "substack_btn_render")
         self.btn_render.setDefault(True)
-        self.btn_render.clicked.connect(self.accept)
+        self.btn_render.clicked.connect(self._render_now)
         btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_enqueue)
         btn_row.addWidget(self.btn_render)
         root.addLayout(btn_row)
+        self._busy_hint = QLabel()
+        self._busy_hint.setWordWrap(True)
+        root.insertWidget(root.count() - 1, self._busy_hint)
 
         # Wire live updates
         self.radio_chunk_size.toggled.connect(self._on_mode_changed)
-        self.radio_count.toggled.connect(self._on_mode_changed)
+        self.btn_enqueue.setVisible(self._pipeline_busy is not None)
+        self.btn_enqueue.setAutoDefault(False)
+        self.btn_cancel.setAutoDefault(False)
         self.spin_chunk_size.valueChanged.connect(self._on_split_changed)
         self.spin_count.valueChanged.connect(self._on_split_changed)
         self.spin_overlap.valueChanged.connect(self._update_preview)
@@ -204,6 +232,7 @@ class RenderSubstacksDialog(QDialog):
         register_help_target(self._preview_group, "substacks")
         register_help_target(self.chk_auto_restack, "substacks")
         register_help_target(self.btn_render, "substacks")
+        register_help_target(self.btn_enqueue, "render_queue")
 
     def _method_display(self) -> tuple[str, str]:
         try:
@@ -272,7 +301,21 @@ class RenderSubstacksDialog(QDialog):
                 count=sr.count,
             )
             self.preview_list.addItem(QListWidgetItem(text))
-        self.btn_render.setEnabled(bool(self._ranges))
+        self._sync_actions()
+
+    def _sync_actions(self) -> None:
+        busy = self._pipeline_busy is not None and self._pipeline_busy()
+        can_render = bool(self._ranges) and not busy
+        self.btn_render.setEnabled(can_render)
+        self.btn_render.setDefault(can_render)
+        self.btn_render.setToolTip(trans.t("substack_busy") if busy else "")
+        self.btn_enqueue.setEnabled(bool(self._ranges))
+        self._busy_hint.setVisible(busy)
+
+    def _render_now(self) -> None:
+        self._sync_actions()
+        if self.btn_render.isEnabled():
+            self.accept()
 
     def retranslate(self) -> None:
         fusion_name, align_name = self._method_display()
@@ -294,6 +337,8 @@ class RenderSubstacksDialog(QDialog):
         self.chk_auto_restack.setToolTip(trans.t("substack_auto_restack_hint"))
         self.btn_cancel.setText(trans.t("btn_cancel_generic"))
         self.btn_render.setText(trans.t("substack_btn_render"))
+        self.btn_enqueue.setText(trans.t("btn_enqueue"))
+        self._busy_hint.setText(trans.t("substack_busy"))
         self._update_preview()
 
     def apply_theme(self, theme: str = "light") -> None:
@@ -371,12 +416,14 @@ class RenderSubstacksDialog(QDialog):
     def substack_ranges(self) -> list[SubstackRange]:
         return list(self._ranges)
 
-    def plan(self) -> dict:
+    def plan_settings(self) -> dict:
         return {
             "mode": self.selected_mode(),
             "chunk_size": self.chunk_size(),
             "substack_count": self.substack_count(),
             "overlap": self.overlap(),
             "auto_restack": self.auto_restack(),
-            "ranges": self.substack_ranges(),
         }
+
+    def plan(self) -> dict:
+        return {**self.plan_settings(), "ranges": self.substack_ranges()}

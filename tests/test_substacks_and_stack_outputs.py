@@ -24,6 +24,9 @@ from dialogs.render_substacks import RenderSubstacksDialog
 from locales import trans
 
 
+_RENDER_TIMEOUT = 45.0  # The first CPU render can compile image kernels on a cold cache.
+
+
 # =============================================================================
 # 1. Pure substack partition math & output stacking preparation
 # =============================================================================
@@ -252,7 +255,7 @@ def _make_focus_stack(count: int = 6, height: int = 48, width: int = 64, dtype=n
     return frames
 
 
-def _wait_for_render_idle(qapp, window, timeout: float = 15.0) -> None:
+def _wait_for_render_idle(qapp, window, timeout: float = _RENDER_TIMEOUT) -> None:
     deadline = time.monotonic() + timeout
     rm = window.render_manager
     while time.monotonic() < deadline:
@@ -332,7 +335,7 @@ def test_menu_and_context_menu_enablement(qapp, tmp_path, monkeypatch):
         assert action.isEnabled() is False
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_sequential_substack_execution_keeps_outputs_and_reuses_alignment(qapp, tmp_path, monkeypatch):
@@ -382,7 +385,7 @@ def test_sequential_substack_execution_keeps_outputs_and_reuses_alignment(qapp, 
         assert window.alignment_request_key == full_key
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_substack_auto_restack_and_output_context_menu_stacking(qapp, tmp_path, monkeypatch):
@@ -468,7 +471,7 @@ def test_substack_auto_restack_and_output_context_menu_stacking(qapp, tmp_path, 
         )
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_stack_selected_outputs_handles_differing_shapes_safely(qapp, tmp_path, monkeypatch):
@@ -512,7 +515,7 @@ def test_stack_selected_outputs_handles_differing_shapes_safely(qapp, tmp_path, 
         assert comp.source_output_names == ("Method B Output", "Method C Output")
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_substack_cancellation_mid_run_preserves_completed_outputs(qapp, tmp_path, monkeypatch):
@@ -557,7 +560,7 @@ def test_substack_cancellation_mid_run_preserves_completed_outputs(qapp, tmp_pat
         assert window.btn_render.isEnabled() is True
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_substacks_and_restack_preserve_16bit_precision(qapp, tmp_path, monkeypatch):
@@ -590,4 +593,261 @@ def test_substacks_and_restack_preserve_16bit_precision(qapp, tmp_path, monkeypa
             assert rec.image.dtype == np.uint16
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
+
+
+def _load_substack_files(window, folder, count):
+    import cv2
+    from tests.test_control_channel import wait_until
+
+    folder.mkdir()
+    paths = [folder / f"{i:02d}.png" for i in range(count)]
+    for path, pixels in zip(paths, _make_focus_stack(count, height=64, width=72)):
+        assert cv2.imwrite(str(path), pixels)
+    window.source_manager._start_load_worker(filepaths=list(map(str, paths)), scale=1.0)
+    assert wait_until(lambda: window.source_manager._load_worker is None and len(window.raw_images) == count)
+    return paths
+
+
+def _use_substack_dialog(window, interact):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication
+
+    errors = []
+
+    def interact_with_modal():
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, RenderSubstacksDialog)
+            interact(dialog)
+        except Exception as exc:
+            errors.append(exc)
+            if dialog is not None:
+                dialog.reject()
+
+    QTimer.singleShot(0, interact_with_modal)
+    window.ui_objs['action_render_substacks'].trigger()
+    if errors:
+        raise errors[0]
+
+
+def _select_count_plan(dialog, *, final=False):
+    dialog.spin_chunk_size.setValue(6)
+    dialog.radio_count.click()
+    dialog.spin_count.setValue(3)
+    dialog.spin_overlap.setValue(0)
+    dialog.chk_auto_restack.setChecked(final)
+
+
+def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(qapp, tmp_path, monkeypatch):
+    from core.render_queue import STATUS_COMPLETED, STATUS_QUEUED
+    from core.source_frames import resolve_frame
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        paths = _load_substack_files(window, tmp_path / 'original', 8)
+        _set_combo_by_data(window.combo_fusion, 'openfocus_b')
+        _set_combo_by_data(window.combo_align, 'none')
+        window.source_manager._set_frame_participation({1, 6}, included=False)
+        queue = window.render_queue
+        queue.pause()
+        render = window.render_manager
+        assert render.start_render(interactive=False, confirmed=True) == 'started'
+
+        def enqueue_while_rendering(dialog):
+            assert render.worker.isRunning()
+            assert not dialog.btn_render.isEnabled()
+            assert dialog.btn_render.toolTip() == trans.t('substack_busy')
+            assert dialog.btn_enqueue.isEnabled()
+            _select_count_plan(dialog, final=True)
+            dialog.btn_enqueue.click()
+
+        _use_substack_dialog(window, enqueue_while_rendering)
+        job, = queue.pending_items()
+        assert job.status == STATUS_QUEUED and job.source_reference is not None
+        assert job.frame_indices == (0, 2, 3, 4, 5, 7)
+        assert job.options['substack_plan'] == {'ranges': ((0, 2), (2, 4), (4, 6)), 'auto_restack': True}
+        with pytest.raises(ValueError, match='Invalid queued substack range'):
+            window.enqueue_render_job(options={'substack_plan': {
+                'ranges': ((0, 2), (3, 6)), 'auto_restack': False}})
+        assert queue.pending_items() == [job]
+        _wait_for_render_idle(qapp, window)
+        window.source_manager._set_frame_participation({4, 5}, included=False)
+
+        def check_restored(dialog):
+            assert dialog.btn_render.isEnabled()
+            assert dialog.plan_settings() == {
+                'mode': 'count', 'chunk_size': 4, 'substack_count': 2, 'overlap': 0, 'auto_restack': True,
+            }
+            assert [span.frame_indices for span in dialog.substack_ranges()] == [(0, 2), (3, 7)]
+            dialog.spin_overlap.setValue(1)
+            dialog.btn_cancel.click()
+
+        _use_substack_dialog(window, check_restored)
+        _use_substack_dialog(window, check_restored)
+
+        def invalidate_before_enqueue(dialog):
+            window.source_manager._set_frame_participation({5}, included=True)
+            dialog.btn_enqueue.click()
+
+        _use_substack_dialog(window, invalidate_before_enqueue)
+        assert queue.pending_items() == [job]
+        assert window.statusBar().currentMessage() == trans.t('msg_render_stack_changed')
+        new_paths = _load_substack_files(window, tmp_path / 'replacement', 4)
+        previous_outputs = window.output_list.count()
+
+        def check_defaults(dialog):
+            assert dialog.selected_mode() == 'chunk_size'
+            assert not dialog.auto_restack()
+            assert dialog.btn_render.isEnabled() and dialog.btn_render.isDefault()
+            dialog.btn_render.click()
+
+        _use_substack_dialog(window, check_defaults)
+        _wait_for_render_idle(qapp, window)
+        assert window.output_list.count() == previous_outputs + 3
+        assert window.output_manager.record_for_row(0).source_paths == tuple(map(str, new_paths[-2:]))
+        assert queue.pending_items() == [job]
+        _set_combo_by_data(window.combo_fusion, 'openfocus_a')
+        queue.resume()
+        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
+        _wait_for_render_idle(qapp, window)
+        records = {record.output_id: record for row in range(window.output_list.count())
+                   if (record := window.output_manager.record_for_row(row)) is not None}
+        first, second, third, composite = [records[oid] for oid in job.result_output_ids]
+        for record, rows in zip((first, second, third), ((0, 2), (3, 4), (5, 7))):
+            assert record.source_paths == tuple(str(paths[row]) for row in rows)
+            assert record.context.algorithm == 'openfocus_b'
+            assert record.context.source_revision == -1
+            pixels = resolve_frame(record.image)
+            assert pixels.shape == (64, 72, 3) and np.ptp(pixels) > 0
+        assert composite.source_output_ids == tuple(job.result_output_ids[:3])
+        assert composite.context.algorithm == 'openfocus_b'
+        assert np.ptp(resolve_frame(composite.image)) > 0
+        assert window.image_source_paths == list(map(str, new_paths))
+        assert job.result_output_id == composite.output_id and window._view_queue_result(job.job_id)
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
+
+
+def test_queued_substack_restarts_paused_and_rechecks_source_on_resume(qapp, tmp_path, monkeypatch):
+    import os
+    from core.render_queue import STATUS_COMPLETED, STATUS_QUEUED
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        paths = _load_substack_files(window, tmp_path / 'sources', 6)
+        _set_combo_by_data(window.combo_fusion, 'openfocus_b')
+        _set_combo_by_data(window.combo_align, 'none')
+        window.render_queue.pause()
+
+        def enqueue(dialog):
+            _select_count_plan(dialog)
+            dialog.btn_enqueue.click()
+
+        _use_substack_dialog(window, enqueue)
+        queued, = window.render_queue.pending_items()
+        assert wait_until(lambda: not window._render_queue_store.flush())
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        queue = window.render_queue
+        assert wait_until(lambda: not queue.restoring)
+        job, = queue.pending_items()
+        assert job.job_id == queued.job_id and job.options == queued.options
+        assert queue.is_paused() and not window.raw_images
+        assert job.source_issue is None
+
+        original = paths[-1].stat()
+        os.utime(paths[-1], ns=(original.st_atime_ns, original.st_mtime_ns + 2_000_000_000))
+        dialog = window.show_render_queue_dialog()
+        dialog.btn_pause_resume.click()
+        assert wait_until(lambda: job.source_issue is not None)
+        assert job.source_issue == ('changed', str(paths[-1]))
+        assert job.status == STATUS_QUEUED and queue.is_paused() and window.output_list.count() == 0
+
+        window._render_queue_store.reconfirm(job.job_id)
+        assert wait_until(lambda: job.source_issue is None)
+        dialog.btn_pause_resume.click()
+        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
+        _wait_for_render_idle(qapp, window)
+        assert len(job.result_output_ids) == window.output_list.count() == 3
+        assert job.result_output_id == job.result_output_ids[-1]
+        assert window.output_manager.record_for_row(0).source_paths == tuple(map(str, paths[-2:]))
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
+
+
+@pytest.mark.parametrize('stop', ['cancel', 'fail'])
+def test_substack_plan_stops_after_first_output_and_releases_queue(qapp, tmp_path, monkeypatch, stop):
+    from core.render_queue import STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        paths = _load_substack_files(window, tmp_path / 'sources', 6)
+        _set_combo_by_data(window.combo_fusion, 'openfocus_b')
+        _set_combo_by_data(window.combo_align, 'none')
+        queue = window.render_queue
+        queue.pause()
+        job_id = window.enqueue_render_job(options={'substack_plan': {
+            'ranges': ((0, 2), (2, 4), (4, 6)), 'auto_restack': True}})
+        next_id = window.enqueue_render_job(frame_indices=(0, 1))
+        job = queue.get_job(job_id)
+        schedule = window.render_manager._queue_next_substack
+
+        def stop_after_first():
+            if stop == 'cancel':
+                queue.cancel_job(job_id)
+            else:
+                paths[2].unlink(missing_ok=True)
+                schedule()
+
+        monkeypatch.setattr(window.render_manager, '_queue_next_substack', stop_after_first)
+        queue.resume()
+        assert wait_until(lambda: queue.get_job(next_id).status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
+        _wait_for_render_idle(qapp, window)
+        assert job.status == (STATUS_CANCELLED if stop == 'cancel' else STATUS_FAILED)
+        assert len(job.result_output_ids) == 1
+        assert window.output_list.count() == 2
+        assert window.output_manager.record_for_row(1).output_id == job.result_output_ids[0]
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
+
+
+def test_queued_substacks_reuse_exact_workspace_registration(qapp, tmp_path, monkeypatch):
+    import cv2
+    from core.render_queue import STATUS_COMPLETED
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+
+    folder = tmp_path / 'registered-sources'
+    folder.mkdir()
+    image = np.random.default_rng(42).integers(0, 256, size=(112, 128, 3), dtype=np.uint8)
+    paths = [str(folder / f'{row}.png') for row in range(4)]
+    for row, path in enumerate(paths):
+        assert cv2.imwrite(path, np.roll(image, row, axis=1))
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        window.source_manager._start_load_worker(filepaths=paths, scale=1.0)
+        assert wait_until(lambda: window.source_manager._load_worker is None and len(window.raw_images) == 4)
+        _set_combo_by_data(window.combo_fusion, 'openfocus_b')
+        _set_combo_by_data(window.combo_align, 'ecc')
+        render = window.render_manager
+        assert render.start_render(interactive=False, confirmed=True) == 'started'
+        _wait_for_render_idle(qapp, window)
+        assert render.last_state == 'done' and len(window.aligned_images) == 4
+        aligned = window.aligned_images
+        job_id = window.enqueue_render_job(options={'substack_plan': {
+            'ranges': ((0, 2), (2, 4)), 'auto_restack': False}})
+        job = window.render_queue.get_job(job_id)
+        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
+        _wait_for_render_idle(qapp, window)
+        assert len(job.result_output_ids) == 2
+        assert render.last_result['alignment_reuse'] == 'session'
+        assert window.aligned_images is aligned
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
