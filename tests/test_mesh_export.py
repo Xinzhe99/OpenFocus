@@ -1,10 +1,11 @@
-"""Depth map -> textured OBJ export (utils/mesh_export.py)."""
+"""Depth map to textured OBJ and binary STL export."""
 import os
+import struct
 
 import numpy as np
 import pytest
 
-from utils.mesh_export import export_obj
+from utils.mesh_export import export_obj, export_stl
 
 
 def test_obj_export_writes_consistent_mesh(tmp_path):
@@ -190,3 +191,31 @@ def test_directory_swapped_during_backup_is_restored(tmp_path, monkeypatch):
     assert (files[1] / 'sentinel').read_bytes() == b'keep'
     assert all(p.read_bytes() == b'old' for i, p in enumerate(files) if i != 1)
     assert not list(tmp_path.glob('.openfocus-mesh-*'))
+
+
+@pytest.mark.parametrize('pixel_size, xy_scale, z_scale, unit', [
+    (None, 1, 3, b'image_pixel'),
+    (2.5, 2.5, 1, b'um'),
+])
+def test_binary_stl_bounds_hole_and_normals(tmp_path, pixel_size, xy_scale, z_scale, unit):
+    height = (3 * np.arange(3)[:, None] + 2 * np.arange(4)).astype(np.float32)
+    height[0, 3] = np.nan
+    target = tmp_path / '模型.stl'
+    export_stl(target, np.empty((9, 13), np.float32), height_field=height,
+               relief=0.25, pixel_size_um=pixel_size)
+    assert list(tmp_path.iterdir()) == [target]
+    content = target.read_bytes()
+    header, count = struct.unpack_from('<80sI', content)
+    assert header.rstrip(b'\0') == b'OpenFocus; 1 unit = ' + unit
+    assert count == 10 and len(content) == 84 + 50 * count
+    records = list(struct.iter_unpack('<12fH', content[84:]))
+    vertices = np.asarray([r[3:12] for r in records]).reshape(count, 3, 3)
+    normals = np.asarray([r[:3] for r in records])
+    np.testing.assert_allclose(vertices.min(axis=(0, 1)), [-6 * xy_scale, -4 * xy_scale, 0])
+    np.testing.assert_allclose(vertices.max(axis=(0, 1)), [6 * xy_scale, 4 * xy_scale, 12 * z_scale])
+    assert not np.any((vertices[:, :, 0].max(axis=1) > 2 * xy_scale)
+                      & (vertices[:, :, 1].max(axis=1) > 0))
+    winding = np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0])
+    assert np.all(winding[:, 2] > 0)
+    np.testing.assert_allclose(normals, winding / np.linalg.norm(winding, axis=1, keepdims=True))
+    assert all(record[-1] == 0 for record in records)
