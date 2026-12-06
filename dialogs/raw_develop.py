@@ -1,4 +1,4 @@
-"""Interactive RAW Develop Parameters dialog with live half-size preview.
+"""Interactive RAW Develop Parameters dialog with live RAW preview.
 
 Allows tuning White Balance, Highlight Recovery, Demosaic Algorithm,
 Exposure EV, Auto-Bright, Output Color Space, and optional External DNG
@@ -48,6 +48,7 @@ from core.raw_develop import (
     has_cached_raw_develop_preview,
     load_raw_develop_settings,
     render_raw_develop_preview,
+    render_raw_develop_region,
     save_raw_develop_settings,
     validate_dng_converter_path,
 )
@@ -62,6 +63,8 @@ logger = get_logger(__name__)
 # Keep detached workers alive until finished so closing the dialog mid-decode
 # never destroys a running QThread.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
+_ACTUAL_PATCH_EDGE = 320
+_PAN_RANGE = 1000
 
 
 def _orphan_preview_worker(worker: Optional[QThread]) -> None:
@@ -81,9 +84,10 @@ def _orphan_preview_worker(worker: Optional[QThread]) -> None:
 
 
 class _RawPreviewWorker(QThread):
-    """Background half-size RAW preview worker."""
+    """Render the latest requested preview away from the Qt event loop."""
 
-    previewReady = pyqtSignal(int, object, float)
+    previewReady = pyqtSignal(int, object, float, object)
+    fullDecodeStarted = pyqtSignal(int)
     previewFailed = pyqtSignal(int, str)
 
     def __init__(
@@ -92,6 +96,9 @@ class _RawPreviewWorker(QThread):
         sample_path: str,
         settings: RawDevelopSettings,
         max_side: int = 720,
+        *,
+        position=None,
+        linear_frame=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -99,17 +106,32 @@ class _RawPreviewWorker(QThread):
         self.sample_path = sample_path
         self.settings = settings.normalized()
         self.max_side = int(max_side)
+        self.position = position
+        self.linear_frame = linear_frame
 
     def run(self) -> None:
         started = time.perf_counter()
         try:
-            bgr = render_raw_develop_preview(
-                self.sample_path, self.settings, max_side=self.max_side
-            )
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            self.previewReady.emit(self.generation, bgr, elapsed_ms)
+            region = None
+            if self.position is None:
+                bgr = render_raw_develop_preview(
+                    self.sample_path, self.settings, max_side=self.max_side,
+                    should_cancel=self.isInterruptionRequested,
+                )
+            else:
+                bgr, origin, full_size = render_raw_develop_region(
+                    self.sample_path, self.settings, size=(_ACTUAL_PATCH_EDGE, _ACTUAL_PATCH_EDGE),
+                    position=self.position, linear_frame=self.linear_frame,
+                    should_cancel=self.isInterruptionRequested,
+                    on_full_decode=lambda: self.fullDecodeStarted.emit(self.generation),
+                )
+                region = origin, full_size
+            if not self.isInterruptionRequested():
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                self.previewReady.emit(self.generation, bgr, elapsed_ms, region)
         except Exception as exc:  # noqa: BLE001 - surfaced in preview status label
-            self.previewFailed.emit(self.generation, str(exc))
+            if not self.isInterruptionRequested():
+                self.previewFailed.emit(self.generation, str(exc))
 
 
 def _bgr_to_qpixmap(bgr: np.ndarray) -> QPixmap:
@@ -191,7 +213,7 @@ class RawDevelopDialog(QDialog):
 
         self._preview_generation = 0
         self._preview_worker: Optional[_RawPreviewWorker] = None
-        self._pending_preview: Optional[tuple[int, str, RawDevelopSettings]] = None
+        self._pending_preview = None
         self._current_pixmap: Optional[QPixmap] = None
         self._last_elapsed_ms: Optional[float] = None
         self._last_preview_shape: Optional[tuple[int, int]] = None
@@ -213,10 +235,11 @@ class RawDevelopDialog(QDialog):
         self._apply_settings_to_controls(loaded)
         self.apply_theme(self._theme)
         self._refresh_sample_selector()
+        self._sync_preview_mode()
         self._update_summary_bar()
         self._update_dng_status()
 
-        if self._sample_path:
+        if self.chk_actual_pixels.isEnabled():
             self.schedule_preview(immediate=True)
         else:
             self._show_empty_preview()
@@ -267,6 +290,41 @@ class RawDevelopDialog(QDialog):
         preview_lay.addLayout(preview_header)
         self._preview_layout = preview_lay
         self._preview_header = preview_header
+        mode_row = QHBoxLayout()
+        self.chk_actual_pixels = QCheckBox(trans.t("raw_develop_actual_pixels"), preview_card)
+        self.chk_actual_pixels.setProperty("controlId", "chk_raw_actual_pixels")
+        self.chk_actual_pixels.toggled.connect(self._on_preview_mode_changed)
+        mode_row.addWidget(self.chk_actual_pixels)
+        mode_row.addStretch(1)
+        self.btn_cancel_preview = QPushButton(trans.t("cancel"), preview_card)
+        self.btn_cancel_preview.setProperty("controlId", "btn_raw_cancel_preview")
+        self.btn_cancel_preview.setEnabled(False)
+        self.btn_cancel_preview.clicked.connect(self._cancel_actual_preview)
+        mode_row.addWidget(self.btn_cancel_preview)
+        preview_lay.addLayout(mode_row)
+
+        self.actual_controls = QWidget(preview_card)
+        actual_layout = QVBoxLayout(self.actual_controls)
+        actual_layout.setContentsMargins(0, 0, 0, 0)
+        pan_row = QHBoxLayout()
+        self.slider_actual_x = QSlider(Qt.Orientation.Horizontal, self.actual_controls)
+        self.slider_actual_y = QSlider(Qt.Orientation.Horizontal, self.actual_controls)
+        for slider, axis in ((self.slider_actual_x, "x"), (self.slider_actual_y, "y")):
+            label = QLabel(trans.t(f"raw_develop_actual_{axis}"), self.actual_controls)
+            label.setBuddy(slider)
+            slider.setAccessibleName(label.text())
+            slider.setRange(0, _PAN_RANGE)
+            slider.setValue(_PAN_RANGE // 2)
+            slider.setTracking(False)
+            slider.valueChanged.connect(self._schedule_actual_preview)
+            pan_row.addWidget(label)
+            pan_row.addWidget(slider, 1)
+        actual_layout.addLayout(pan_row)
+        self.lbl_actual_info = QLabel(self.actual_controls)
+        self.lbl_actual_info.setObjectName("mutedLabel")
+        self.lbl_actual_info.setWordWrap(True)
+        actual_layout.addWidget(self.lbl_actual_info)
+        preview_lay.addWidget(self.actual_controls)
 
         self.preview_stage = QFrame(preview_card)
         self.preview_stage.setObjectName("rawPreviewStage")
@@ -300,6 +358,10 @@ class RawDevelopDialog(QDialog):
         footer_row.addWidget(self.lbl_preview_status)
 
         preview_lay.addLayout(footer_row)
+        self.lbl_jpeg_bypass = QLabel(trans.t("raw_develop_jpeg_bypass"), preview_card)
+        self.lbl_jpeg_bypass.setObjectName("mutedLabel")
+        self.lbl_jpeg_bypass.setWordWrap(True)
+        preview_lay.addWidget(self.lbl_jpeg_bypass)
 
         # --- Right Pane: Grouped Controls in Scroll Area ---
         scroll = QScrollArea(self.splitter)
@@ -483,6 +545,7 @@ class RawDevelopDialog(QDialog):
         self.edit_dng_path.setPlaceholderText(trans.t("raw_develop_dng_placeholder"))
         self.edit_dng_path.setToolTip(dng_hint)
         self.edit_dng_path.textChanged.connect(self._update_dng_status)
+        self.edit_dng_path.textChanged.connect(self._schedule_actual_preview)
         form.addRow(trans.t("raw_develop_dng_path"), self.edit_dng_path)
 
         btn_row = QWidget(card)
@@ -733,19 +796,54 @@ QLabel#rawStatusBadge[state="idle"] {{
         if cleaned and os.path.isfile(cleaned):
             if cleaned not in self._raw_paths:
                 self._raw_paths.insert(0, cleaned)
-            self._sample_path = cleaned
-            self._refresh_sample_selector()
+        else:
+            cleaned = ""
+        if cleaned != self._sample_path:
+            for slider in (self.slider_actual_x, self.slider_actual_y):
+                with QSignalBlocker(slider):
+                    slider.setValue(_PAN_RANGE // 2)
+        self._sample_path = cleaned
+        self._refresh_sample_selector()
+        self._sync_preview_mode()
+        if self.chk_actual_pixels.isEnabled():
             self.schedule_preview(immediate=True)
         else:
-            self._sample_path = ""
-            self._refresh_sample_selector()
+            self._invalidate_preview()
             self._show_empty_preview()
 
     def _on_sample_changed(self, _index: int) -> None:
-        data = str(self.combo_sample.currentData() or "")
-        if data and os.path.isfile(data):
-            self._sample_path = data
-            self.schedule_preview(immediate=True)
+        self.set_sample_path(str(self.combo_sample.currentData() or ""))
+
+    def _sync_preview_mode(self) -> None:
+        self.chk_actual_pixels.setEnabled(bool(self._sample_path and is_raw_source(self._sample_path)))
+        self.lbl_jpeg_bypass.show()
+        actual = self._actual_pixels_selected()
+        self.actual_controls.setVisible(actual)
+        self.btn_cancel_preview.setVisible(actual)
+
+    def _actual_pixels_selected(self) -> bool:
+        return self.chk_actual_pixels.isEnabled() and self.chk_actual_pixels.isChecked()
+
+    def _on_preview_mode_changed(self, _checked: bool) -> None:
+        self._sync_preview_mode()
+        self._clear_preview_pixels()
+        self.schedule_preview(immediate=True)
+
+    def _schedule_actual_preview(self) -> None:
+        if self._actual_pixels_selected():
+            self.schedule_preview()
+
+    def _linear_sample_frame(self):
+        from core.source_frames import ProcessedFrame, SourceFrame
+
+        sample = os.path.normcase(os.path.abspath(self._sample_path))
+        for frame in getattr(self._window, "raw_images", ()) or ():
+            while isinstance(frame, ProcessedFrame):
+                frame = frame.source
+            if (isinstance(frame, SourceFrame) and frame.linear_metadata is not None
+                    and os.path.normcase(os.path.abspath(frame.path)) == sample):
+                return frame
+        return None
 
     def _browse_sample_raw(self) -> None:
         patterns = " ".join(f"*{ext}" for ext in sorted(RAW_FORMATS))
@@ -775,21 +873,24 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     def schedule_preview(self, *, immediate: bool = False) -> None:
         """Schedule a latest-wins async preview render for the active RAW sample."""
-        if self._closing or not self._sample_path:
+        if self._closing or not self.chk_actual_pixels.isEnabled():
             return
-        self._preview_generation += 1
+        self._invalidate_preview()
         cfg = self.current_settings()
-        self._pending_preview = (
-            self._preview_generation,
-            self._sample_path,
-            cfg,
-        )
+        actual = self._actual_pixels_selected()
+        position = frame = None
+        if actual:
+            position = (self.slider_actual_x.value() / _PAN_RANGE, self.slider_actual_y.value() / _PAN_RANGE)
+            frame = self._linear_sample_frame()
+            self._clear_preview_pixels()
+            self.lbl_actual_info.clear()
+            self.btn_cancel_preview.setEnabled(True)
+        self._pending_preview = self._preview_generation, self._sample_path, cfg, position, frame
         self._set_status_badge(trans.t("raw_develop_preview_rendering"), "active")
-        self._preview_timer.stop()
         if immediate:
             self._dispatch_preview()
-        elif has_cached_raw_develop_preview(
-            self._sample_path, cfg, max_side=self._preview_max_side
+        elif not actual and has_cached_raw_develop_preview(
+            self._sample_path, cfg, max_side=self._preview_max_side,
         ):
             self._preview_timer.start(16)
         else:
@@ -798,23 +899,29 @@ QLabel#rawStatusBadge[state="idle"] {{
     def _dispatch_preview(self) -> None:
         if self._closing or self._pending_preview is None:
             return
-        if self._preview_worker is not None and self._preview_worker.isRunning():
-            # Latest-wins: keep only the newest pending request until current decode finishes.
+        if self._preview_worker is not None:
             return
-        gen, sample_path, cfg = self._pending_preview
+        gen, sample_path, cfg, position, frame = self._pending_preview
         self._pending_preview = None
         worker = _RawPreviewWorker(
-            gen, sample_path, cfg, max_side=self._preview_max_side, parent=self
+            gen, sample_path, cfg, max_side=self._preview_max_side, position=position,
+            linear_frame=frame, parent=self,
         )
+        worker.fullDecodeStarted.connect(self._on_full_decode_started)
         worker.previewReady.connect(self._on_preview_ready)
         worker.previewFailed.connect(self._on_preview_failed)
-        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        worker.finished.connect(self._on_worker_finished)
         self._preview_worker = worker
         worker.start()
 
-    def _on_preview_ready(self, generation: int, bgr: np.ndarray, elapsed_ms: float) -> None:
+    def _on_full_decode_started(self, generation: int) -> None:
+        if not self._closing and generation == self._preview_generation:
+            self.lbl_actual_info.setText(trans.t("raw_develop_actual_full_decode"))
+
+    def _on_preview_ready(self, generation: int, bgr: np.ndarray, elapsed_ms: float, region) -> None:
         if self._closing or generation != self._preview_generation:
             return
+        self.btn_cancel_preview.setEnabled(False)
         pixmap = _bgr_to_qpixmap(bgr)
         if pixmap.isNull():
             self._set_status_badge(trans.t("raw_develop_preview_failed"), "error")
@@ -822,6 +929,12 @@ QLabel#rawStatusBadge[state="idle"] {{
         self._current_pixmap = pixmap
         self._last_preview_shape = (int(bgr.shape[1]), int(bgr.shape[0]))
         self._last_elapsed_ms = float(elapsed_ms)
+        if region is not None:
+            (x, y), (width, height) = region
+            w, h = self._last_preview_shape
+            self.lbl_actual_info.setText(trans.t("raw_develop_actual_bounds").format(
+                w=w, h=h, x=x, y=y, width=width, height=height,
+            ))
         self._render_scaled_pixmap()
         self._set_status_badge(trans.t("raw_develop_preview_ready"), "active")
         self._update_summary_bar()
@@ -829,31 +942,57 @@ QLabel#rawStatusBadge[state="idle"] {{
     def _on_preview_failed(self, generation: int, error: str) -> None:
         if self._closing or generation != self._preview_generation:
             return
-        self._current_pixmap = None
-        self.lbl_preview.setPixmap(QPixmap())
+        self.btn_cancel_preview.setEnabled(False)
+        self.lbl_actual_info.clear()
+        self._clear_preview_pixels()
         self.lbl_preview.setText(
             trans.t("raw_develop_preview_error").format(error=error)
         )
         self._set_status_badge(trans.t("raw_develop_preview_failed"), "error")
 
-    def _on_worker_finished(self, worker: _RawPreviewWorker) -> None:
+    def _on_worker_finished(self) -> None:
+        worker = self.sender()
         if worker is self._preview_worker:
             self._preview_worker = None
         worker.deleteLater()
-        if not self._closing and self._pending_preview is not None:
+        if not self._preview_timer.isActive() and self._pending_preview is not None:
             self._dispatch_preview()
 
-    def _show_empty_preview(self) -> None:
+    def _invalidate_preview(self) -> None:
+        self._preview_generation += 1
+        self._preview_timer.stop()
+        self._pending_preview = None
+        if self._preview_worker is not None:
+            self._preview_worker.requestInterruption()
+
+    def _cancel_actual_preview(self) -> None:
+        self._invalidate_preview()
+        self._clear_preview_pixels()
+        self.lbl_actual_info.clear()
+        self.btn_cancel_preview.setEnabled(False)
+        self._set_status_badge(trans.t("raw_develop_actual_cancelled"), "idle")
+
+    def _clear_preview_pixels(self) -> None:
         self._current_pixmap = None
         self._last_preview_shape = None
         self._last_elapsed_ms = None
-        self.lbl_preview.setPixmap(QPixmap())
-        self.lbl_preview.setText(trans.t("raw_develop_empty_preview"))
-        self._set_status_badge(trans.t("raw_develop_no_sample"), "idle")
+        self.lbl_preview.clear()
         self._update_summary_bar()
+
+    def _show_empty_preview(self) -> None:
+        self._clear_preview_pixels()
+        jpeg = self._sample_path.lower().endswith((".jpg", ".jpeg", ".jpe"))
+        key = "raw_develop_jpeg_bypass" if jpeg else "raw_develop_empty_preview"
+        self.lbl_preview.setText(trans.t(key))
+        self._set_status_badge(trans.t("raw_develop_no_sample"), "idle")
+        self.lbl_jpeg_bypass.setVisible(not jpeg)
 
     def _render_scaled_pixmap(self) -> None:
         if self._current_pixmap is None or self._current_pixmap.isNull():
+            return
+        if self._actual_pixels_selected():
+            self._current_pixmap.setDevicePixelRatio(self.lbl_preview.devicePixelRatioF())
+            self.lbl_preview.setPixmap(self._current_pixmap)
             return
         target = self.lbl_preview.contentsRect().size()
         if target.width() <= 4 or target.height() <= 4:
@@ -1094,21 +1233,12 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     def _stop_preview_worker(self) -> None:
         self._closing = True
-        self._preview_timer.stop()
-        self._pending_preview = None
+        self._invalidate_preview()
         worker = self._preview_worker
         self._preview_worker = None
         if worker is not None:
-            try:
-                worker.previewReady.disconnect(self._on_preview_ready)
-                worker.previewFailed.disconnect(self._on_preview_failed)
-            except Exception:
-                pass
-            if worker.isRunning():
-                if not worker.wait(300):
-                    _orphan_preview_worker(worker)
-                    return
-            worker.deleteLater()
+            worker.finished.disconnect(self._on_worker_finished)
+            _orphan_preview_worker(worker)
 
     def done(self, result: int) -> None:
         self._stop_preview_worker()

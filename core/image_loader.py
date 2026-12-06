@@ -768,8 +768,12 @@ def _raw_half_size(raw, scale_factor: float) -> bool:
     return raw.sizes.width % 2 == 0 and raw.sizes.height % 2 == 0
 
 
-def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optional[np.ndarray]:
+def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None,
+              should_cancel=None, select_pixels=None) -> Optional[np.ndarray]:
     """Camera RAW -> 16-bit BGR using active or explicit ``RawDevelopSettings``.
+
+    ``select_pixels`` may extract an owned patch from the oriented decode
+    before channel conversion. Full-frame callers use the owned decode in place.
 
     By default, auto-brightening is off so LibRaw's per-image auto exposure
     does not brighten defocused frames in a focus stack differently.
@@ -779,6 +783,7 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
         return None
     from core.raw_develop import (
         RawDevelopSettings,
+        _check_develop_cancel,
         build_rawpy_postprocess_kwargs,
         load_raw_develop_settings,
         open_raw_with_dng_fallback,
@@ -794,7 +799,9 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
     try:
         # Opening a pathname lets LibRaw read directly; rawpy.imread(file)
         # first copies the entire encoded RAW into a Python bytes object.
-        with open_raw_with_dng_fallback(path, cfg, rawpy_module=rawpy) as (raw, opened_path):
+        with open_raw_with_dng_fallback(
+            path, cfg, rawpy_module=rawpy, should_cancel=should_cancel,
+        ) as (raw, opened_path):
             sizes = raw.sizes
             sensor_height, sensor_width = raw_sensor_shape(sizes)
             width, height = sizes.width, sizes.height
@@ -808,8 +815,10 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
             output_scale = scale_factor if 0 < scale_factor < 1 else 1
             output = max(1, int(width * output_scale)) * max(1, int(height * output_scale)) * 6
             require_memory(raw_decode_bytes(sensor_width, sensor_height, output, os.path.getsize(opened_path)))
+            _check_develop_cancel(should_cancel)
             with profile.stage('raw.unpack'):
                 raw.unpack()
+            _check_develop_cancel(should_cancel)
             half_size = _raw_half_size(raw, scale_factor)
             cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None
             post_kwargs = build_rawpy_postprocess_kwargs(
@@ -817,6 +826,7 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
             )
             with profile.stage('raw.postprocess'):
                 rgb = raw.postprocess(**post_kwargs)
+        _check_develop_cancel(should_cancel)
         # Resize while still RGB to avoid a second full-size channel-swapped
         # copy. INTER_AREA treats each channel independently, so the result
         # is identical to resizing BGR after conversion.
@@ -828,6 +838,8 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
             target = max(1, int(width * scale_factor)), max(1, int(height * scale_factor))
             if (rgb.shape[1], rgb.shape[0]) != target:
                 rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
+        if select_pixels is not None:
+            rgb = select_pixels(rgb)
         # Swap channels in place on the owned buffer to avoid a second full-size
         # 16-bit allocation after LibRaw closes.
         if rgb.ndim == 2:
@@ -840,14 +852,20 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None) -> Optiona
             _exchange_red_blue(rgb)
             return rgb
         return rgb_to_bgr(rgb)
-    except ResourceLimitError:
+    except (InterruptedError, ResourceLimitError):
         raise
     except Exception as exc:
         from utils.linear_dng import develop_linear, is_dng_file, load_linear_raw
         if is_dng_file(path):
             try:
-                linear_bgr, meta = load_linear_raw(path, scale_factor=scale_factor, develop_settings=cfg)
-                return develop_linear(linear_bgr, meta, develop_settings=cfg)
+                linear_bgr, meta = load_linear_raw(
+                    path, scale_factor=scale_factor, develop_settings=cfg, should_cancel=should_cancel,
+                )
+                if select_pixels is not None:
+                    linear_bgr = select_pixels(linear_bgr)
+                return develop_linear(linear_bgr, meta, develop_settings=cfg, should_cancel=should_cancel)
+            except (InterruptedError, ResourceLimitError):
+                raise
             except Exception as dng_exc:
                 if isinstance(exc, (rawpy.LibRawFileUnsupportedError, rawpy.LibRawDataError)):
                     logger.warning('Unsupported compressed or unreadable DNG %s: %s', path, exc)

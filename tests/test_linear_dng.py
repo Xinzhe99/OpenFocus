@@ -37,6 +37,61 @@ def test_linear_raw_decode_preserves_unbalanced_color_and_scales(tmp_path, camer
     assert (metadata.camera_make, metadata.camera_model) == ('Example', 'Example Camera')
     assert len(admissions) == 1 and admissions[0][0] * admissions[0][1] >= 128 * 128
 
+
+@pytest.mark.parametrize('orientation', [1, 6, 8])
+def test_raw_develop_patch_matches_full_oriented_linear_develop(tmp_path, camera_metadata, orientation):
+    from core.raw_develop import RawDevelopSettings, render_raw_develop_region
+    from core.source_frames import scan_source
+
+    y, x = np.indices((405, 517))
+    source = np.stack((x * 17, y * 42, 8000 + x * 12 + y * 39), axis=2).astype(np.uint16)
+    path = tmp_path / 'odd.dng'
+    linear_dng.write_linear_dng(path, source, camera_metadata)
+    if orientation != 1:
+        with tifffile.TiffFile(path, mode='r+') as tif:
+            tif.pages[0].tags[274].overwrite(orientation)
+    frame = scan_source(path, scale=0.5, linear=True, header_only=True)[0]
+    settings = RawDevelopSettings(wb_mode='custom', wb_temp_shift=0.31, exposure_ev=0.42)
+    linear, profile = linear_dng.load_linear_raw(path, develop_settings=settings)
+    turns = {1: 0, 6: -1, 8: 1}[orientation]
+    np.testing.assert_array_equal(linear, np.rot90(source, turns))
+    full = linear_dng.develop_linear(linear, profile, develop_settings=settings)
+
+    fallbacks = []
+    patch, origin, shape = render_raw_develop_region(
+        path, settings, size=(320, 273), position=(1, 0.5), linear_frame=frame,
+        on_full_decode=lambda: fallbacks.append(True),
+    )
+    h, w = full.shape[:2]
+    left, top = w - 320, round((h - 273) / 2)
+    assert origin == (left, top)
+    assert shape == (w, h)
+    assert bool(fallbacks) == (orientation != 1)
+    assert patch.flags.owndata
+    np.testing.assert_array_equal(patch, full[top:top + 273, left:])
+
+
+def test_raw_develop_patch_matches_full_linear_dng_fallback(tmp_path, monkeypatch, camera_metadata):
+    from core import raw_develop
+    from core.image_loader import decode_image
+
+    source = np.arange(71 * 89 * 3, dtype=np.uint16).reshape(71, 89, 3)
+    path = tmp_path / 'fallback.dng'
+    linear_dng.write_linear_dng(path, source, camera_metadata)
+
+    def reject_raw(*_args, **_kwargs):
+        raise rawpy.LibRawFileUnsupportedError('unsupported fixture')
+
+    monkeypatch.setattr(raw_develop, 'open_raw_with_dng_fallback', reject_raw)
+    settings = raw_develop.RawDevelopSettings(exposure_ev=0.6)
+    full = decode_image(str(path), raw_develop_settings=settings)
+    patch, origin, full_size = raw_develop.render_raw_develop_region(
+        path, settings, size=(29, 27), position=(1, 1),
+    )
+    assert origin == (60, 44) and full_size == (89, 71)
+    np.testing.assert_array_equal(patch, full[44:, 60:])
+
+
 @pytest.mark.parametrize('flip, expected', [(0, (21, 22)), (6, (22, 21))])
 def test_scaled_bayer_admits_before_unpack_and_preserves_oriented_size(
         tmp_path, monkeypatch, camera_metadata, flip, expected):

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 import math
 import os
@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 import cv2
@@ -567,6 +568,7 @@ def convert_raw_via_external_dng(
     *,
     output_dir: Optional[str] = None,
     timeout: float = 120.0,
+    should_cancel=None,
 ) -> str:
     """Invoke the configured external DNG Converter CLI to produce a readable DNG."""
     source = os.path.abspath(os.fspath(input_path))
@@ -580,22 +582,48 @@ def convert_raw_via_external_dng(
 
     cmd = build_dng_converter_command(converter_path, source, target_dir, output_name)
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    proc = subprocess.run(
-        cmd,
-        shell=False,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        creationflags=creationflags,
-    )
-    if proc.returncode != 0 or not os.path.isfile(output_path):
-        stderr = (proc.stderr or proc.stdout or "").strip()
+    if should_cancel is None:
+        proc = subprocess.run(
+            cmd, shell=False, capture_output=True, text=True, timeout=timeout,
+            check=False, creationflags=creationflags,
+        )
+        returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+    else:
+        _check_develop_cancel(should_cancel)
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(
+            cmd, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, creationflags=creationflags,
+        ) as proc:
+            try:
+                while True:
+                    _check_develop_cancel(should_cancel)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    try:
+                        stdout, stderr = proc.communicate(timeout=min(0.1, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.communicate()
+                raise
+            returncode = proc.returncode
+    if returncode != 0 or not os.path.isfile(output_path):
+        stderr = (stderr or stdout or "").strip()
         raise RuntimeError(
-            f"External DNG Converter failed (exit {proc.returncode})"
+            f"External DNG Converter failed (exit {returncode})"
             + (f": {stderr}" if stderr else "")
         )
     return output_path
+
+
+def _check_develop_cancel(should_cancel) -> None:
+    if should_cancel is not None and should_cancel():
+        raise InterruptedError("RAW development cancelled")
 
 
 def _resolve_converter_for_fallback(settings: Optional[RawDevelopSettings]) -> str:
@@ -612,6 +640,7 @@ def open_raw_with_dng_fallback(
     settings: Optional[RawDevelopSettings] = None,
     *,
     rawpy_module=None,
+    should_cancel=None,
 ) -> Iterator[tuple[Any, str]]:
     """Open a RAW file with LibRaw, falling back to an external DNG Converter if configured.
 
@@ -622,6 +651,7 @@ def open_raw_with_dng_fallback(
     if rawpy_mod is None:
         raise ImportError("Camera RAW support is unavailable (rawpy/LibRaw).")
 
+    _check_develop_cancel(should_cancel)
     source_path = os.fspath(path)
     with ExitStack() as stack:
         raw = stack.enter_context(rawpy_mod.RawPy())
@@ -629,6 +659,7 @@ def open_raw_with_dng_fallback(
         try:
             raw.open_file(source_path)
         except Exception as first_exc:
+            _check_develop_cancel(should_cancel)
             converter = _resolve_converter_for_fallback(settings)
             if not converter or not os.path.isfile(source_path):
                 raise
@@ -644,15 +675,19 @@ def open_raw_with_dng_fallback(
             )
             try:
                 converted = convert_raw_via_external_dng(
-                    source_path, converter, output_dir=temp_dir
+                    source_path, converter, output_dir=temp_dir, should_cancel=should_cancel,
                 )
+            except InterruptedError:
+                raise
             except Exception as fallback_exc:
                 raise RuntimeError(
                     f"LibRaw failed ({first_exc}) and external DNG fallback failed ({fallback_exc})"
                 ) from fallback_exc
+            _check_develop_cancel(should_cancel)
             raw = stack.enter_context(rawpy_mod.RawPy())
             raw.open_file(converted)
             opened_path = converted
+        _check_develop_cancel(should_cancel)
         yield raw, opened_path
 
 
@@ -1009,10 +1044,13 @@ def _try_extract_rawpy_linear_preview_entry(
     path: str,
     cfg: RawDevelopSettings,
     max_edge: int,
+    *,
+    should_cancel=None,
 ) -> Optional[_LinearPreviewEntry]:
     """Decode a half-size camera-linear preview buffer via rawpy for instant re-rendering."""
-    with open_raw_with_dng_fallback(path, cfg) as (raw, _opened):
+    with open_raw_with_dng_fallback(path, cfg, should_cancel=should_cancel) as (raw, _opened):
         raw.unpack()
+        _check_develop_cancel(should_cancel)
         xyz_raw = getattr(raw, "rgb_xyz_matrix", None)
         if xyz_raw is None:
             return None
@@ -1047,8 +1085,10 @@ def _try_extract_rawpy_linear_preview_entry(
         try:
             rgb = raw.postprocess(**kwargs)
         except Exception:
+            _check_develop_cancel(should_cancel)
             kwargs["half_size"] = False
             rgb = raw.postprocess(**kwargs)
+    _check_develop_cancel(should_cancel)
 
     if rgb is None or rgb.ndim != 3 or rgb.shape[2] != 3:
         return None
@@ -1148,6 +1188,7 @@ def render_raw_develop_preview(
     settings: Optional[RawDevelopSettings] = None,
     *,
     max_side: int = 720,
+    should_cancel=None,
 ) -> np.ndarray:
     """Fast half-size RAW preview renderer returning contiguous 8-bit BGR pixels.
 
@@ -1156,6 +1197,7 @@ def render_raw_develop_preview(
     WB Temp/Tint, Exposure EV, Auto-Bright, and Output Color Space changes run
     as an instant in-memory 3x3 + gamma pass without re-opening the RAW file.
     """
+    _check_develop_cancel(should_cancel)
     max_edge = max(64, int(max_side))
     cfg = settings.normalized() if isinstance(settings, RawDevelopSettings) else RawDevelopSettings()
     key = _preview_cache_key(path, cfg, max_edge)
@@ -1166,14 +1208,16 @@ def render_raw_develop_preview(
             return _render_from_linear_entry(cached, cfg)
 
     entry = _try_extract_linear_dng_preview_entry(path, max_edge)
+    _check_develop_cancel(should_cancel)
     if entry is None:
-        entry = _try_extract_rawpy_linear_preview_entry(path, cfg, max_edge)
+        entry = _try_extract_rawpy_linear_preview_entry(path, cfg, max_edge, should_cancel=should_cancel)
     if entry is not None:
         _store_raw_preview_entry(key, entry)
         return _render_from_linear_entry(entry, cfg)
 
-    with open_raw_with_dng_fallback(path, cfg) as (raw, _opened):
+    with open_raw_with_dng_fallback(path, cfg, should_cancel=should_cancel) as (raw, _opened):
         raw.unpack()
+        _check_develop_cancel(should_cancel)
         cam_wb = getattr(raw, "camera_whitebalance", None)
         kwargs = build_rawpy_postprocess_kwargs(
             cfg, bps=8, half_size=True, camera_wb=cam_wb
@@ -1181,9 +1225,11 @@ def render_raw_develop_preview(
         try:
             rgb = raw.postprocess(**kwargs)
         except Exception:
+            _check_develop_cancel(should_cancel)
             # Some exotic non-CFA RAWs reject half_size; retry full resolution.
             kwargs["half_size"] = False
             rgb = raw.postprocess(**kwargs)
+    _check_develop_cancel(should_cancel)
 
     if rgb.dtype != np.uint8:
         if rgb.dtype == np.uint16:
@@ -1193,6 +1239,78 @@ def render_raw_develop_preview(
 
     rgb = _resize_rgb_to_max_edge(rgb, max_edge)
     return np.ascontiguousarray(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+
+
+def render_raw_develop_region(path, settings, *, size, position, linear_frame=None,
+                              should_cancel=None, on_full_decode=None):
+    """Return one owned 16-bit BGR patch, its oriented origin and the full image size.
+
+    LibRaw exposes a full-frame postprocess. Preserve its demosaic, global
+    adjustments and orientation, and discard the full decode after copying the
+    patch. A directly readable LinearRaw source needs only the selected pixels.
+    """
+    from core.image_loader import _read_raw, linear_raw_metadata_matches
+    from core.resource_policy import require_memory
+
+    def bounds(shape):
+        height, width = shape[:2]
+        patch_width, patch_height = min(size[0], width), min(size[1], height)
+        left = round((width - patch_width) * position[0])
+        top = round((height - patch_height) * position[1])
+        return left, top, patch_width, patch_height
+
+    origin = full_size = None
+
+    def copy_patch(pixels):
+        nonlocal origin, full_size
+        _check_develop_cancel(should_cancel)
+        x, y, w, h = bounds(pixels.shape)
+        origin = x, y
+        full_size = pixels.shape[1], pixels.shape[0]
+        crop = pixels[y:y + h, x:x + w]
+        require_memory(crop.nbytes)
+        return crop.copy(order='C')
+
+    _check_develop_cancel(should_cancel)
+    stamp = _preview_file_stamp(path)
+    if linear_frame is not None:
+        from core.source_frames import (
+            _is_uncompressed_contiguous_linear_dng, _read_direct_linear_dng_region,
+        )
+        from utils.linear_dng import develop_linear, load_linear_raw
+
+        source = linear_frame
+        source.validate_source()
+        if source._raw_kind == 'linear_direct' and (source.scale != 1 or source.transforms):
+            source = replace(source, shape=source.native_shape, scale=1, transforms=())
+        if _is_uncompressed_contiguous_linear_dng(source):
+            x, y, w, h = bounds(source.shape)
+            patch = _read_direct_linear_dng_region(source, x, y, w, h, should_cancel=should_cancel)
+            if patch is not None:
+                patch = develop_linear(patch, source.linear_metadata, develop_settings=settings,
+                                       should_cancel=should_cancel)
+                return patch, (x, y), (source.shape[1], source.shape[0])
+
+    if on_full_decode is not None:
+        on_full_decode()
+    if linear_frame is None:
+        patch = _read_raw(path, settings=settings, should_cancel=should_cancel, select_pixels=copy_patch)
+        if patch is None:
+            raise ValueError("No full-resolution RAW decoder could read this source")
+    else:
+        full, metadata = load_linear_raw(
+            path, develop_settings=settings, should_cancel=should_cancel, use_implicit_default=True,
+        )
+        if not linear_raw_metadata_matches(metadata, linear_frame.linear_metadata):
+            raise ValueError(f"Camera calibration changed: {path}")
+        patch = copy_patch(full)
+        del full
+        patch = develop_linear(patch, metadata, develop_settings=settings, should_cancel=should_cancel)
+
+    _check_develop_cancel(should_cancel)
+    if _preview_file_stamp(path) != stamp:
+        raise OSError(f"RAW source changed while developing: {path}")
+    return patch, origin, full_size
 
 
 _BRADFORD_M = np.asarray(

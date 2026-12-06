@@ -434,7 +434,9 @@ def _extract_direct_linear_info(tif, root_page, raw_page):
         and raw_page.samplesperpixel == 3
         and float(black) == 0.0
         and float(white) == 65535.0
-        and len(dataoffsets) == 1
+        # TIFF's contiguous layout covers both one strip and adjacent strips.
+        and not raw_page.is_stk and not raw_page.is_lsm
+        and sum(raw_page.databytecounts) == w * h * 6
         and getattr(raw_page, 'axes', '') == 'YXS'
         and np.dtype(np.uint16).newbyteorder(tif.byteorder).isnative
     )
@@ -697,8 +699,11 @@ def _apply_lut_as_bgr(rgb, lut):
     ) is not None
 
 
-def _load_linear_dng_direct(path, scale_factor, before_decode):
+def _load_linear_dng_direct(path, scale_factor, before_decode, should_cancel):
     """Read a LinearRaw DNG directly via tifffile when eligible; return None to fallback."""
+    from core.raw_develop import _check_develop_cancel
+
+    _check_develop_cancel(should_cancel)
     try:
         with open(path, 'rb') as stream:
             if stream.read(4) not in _TIFF_SIGNATURES:
@@ -728,6 +733,7 @@ def _load_linear_dng_direct(path, scale_factor, before_decode):
             raw_decode_bytes(direct_info.width, direct_info.height, target_bytes, encoded_bytes, linear_direct=True),
             raw_bytes + target_bytes,
         ))
+        _check_develop_cancel(should_cancel)
         raw_page = next((p for p in (list(tif.pages) + [c for tp in tif.pages for c in (tp.pages or ())])
                          if int(p.offset) == direct_info.page_offset), None)
         if raw_page is None:
@@ -736,6 +742,7 @@ def _load_linear_dng_direct(path, scale_factor, before_decode):
             arr = raw_page.asarray()
         except (ImportError, OSError, ValueError, RuntimeError, tifffile.TiffFileError, struct.error):
             return dng_metadata, None, True
+    _check_develop_cancel(should_cancel)
     if arr.dtype != np.uint16:
         arr = np.ascontiguousarray(arr, dtype=np.uint16)
     elif not arr.dtype.isnative or not arr.flags.c_contiguous or not arr.flags.writeable:
@@ -781,19 +788,23 @@ def _load_linear_dng_direct(path, scale_factor, before_decode):
     return dng_metadata, arr, True
 
 
-def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_settings=None):
+def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_settings=None,
+                    should_cancel=None, use_implicit_default=False):
     """Decode an oriented RAW into black-corrected, camera-linear BGR."""
     if not math.isfinite(scale_factor) or not 0 < scale_factor <= 1:
         raise ValueError("scale_factor must be in (0, 1]")
     # Inspect TIFF headers before LibRaw unpacks pixels. DNG color profiles
     # must never fall through to LibRaw's simplified camera matrix.
-    dng_metadata, direct_bgr, is_dng = _load_linear_dng_direct(path, scale_factor, before_decode)
+    dng_metadata, direct_bgr, is_dng = _load_linear_dng_direct(
+        path, scale_factor, before_decode, should_cancel,
+    )
     if direct_bgr is not None:
         return direct_bgr, dng_metadata
     if not is_dng and os.path.splitext(os.fspath(path))[1].lower() == '.dng':
         raise ValueError("Invalid DNG: DNGVersion tag is missing or unreadable")
     from core.raw_develop import (
         RawDevelopSettings,
+        _check_develop_cancel,
         build_linear_rawpy_postprocess_kwargs,
         load_raw_develop_settings,
         open_raw_with_dng_fallback,
@@ -804,7 +815,9 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         else load_raw_develop_settings()
     )
     try:
-        with open_raw_with_dng_fallback(path, fallback_cfg, rawpy_module=rawpy) as (raw, opened_path):
+        with open_raw_with_dng_fallback(
+            path, fallback_cfg, rawpy_module=rawpy, should_cancel=should_cancel,
+        ) as (raw, opened_path):
             sizes = raw.sizes
             from core.resource_policy import raw_sensor_shape, raw_decode_bytes
             height, width = raw_sensor_shape(sizes)
@@ -814,7 +827,9 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             # RawPy's sensor properties implicitly unpack, so admit that allocation
             # before inspecting the mosaic or choosing a postprocess route.
             require_memory(width * height * 8)
+            _check_develop_cancel(should_cancel)
             raw.unpack()
+            _check_develop_cancel(should_cancel)
             # Bayer half-size decoding combines each sensor block before demosaic.
             # Other mosaics and LinearRaw DNGs keep the full-resolution path, as
             # do odd sizes: the block on an odd edge is incomplete and decodes
@@ -860,17 +875,17 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             white = float(raw.white_level) - black_min
             if not math.isfinite(white) or not 0 < white <= 65535:
                 raise ValueError("Invalid RAW white level")
-            effective_settings = (
-                develop_settings
-                if isinstance(develop_settings, RawDevelopSettings)
-                else (None if fallback_cfg.is_default() else fallback_cfg)
-            )
+            effective_settings = fallback_cfg
+            # Workspace linear loads preserve LibRaw's camera-specific default.
+            if (use_implicit_default or not isinstance(develop_settings, RawDevelopSettings)) and fallback_cfg.is_default():
+                effective_settings = None
             post_kwargs = build_linear_rawpy_postprocess_kwargs(
                 effective_settings,
                 half_size=half_size,
                 rawpy_module=rawpy,
             )
             from core.raw_native_demosaic import develop_linear_ahd
+            _check_develop_cancel(should_cancel)
             rgb = develop_linear_ahd(
                 raw, opened_path, post_kwargs, lambda: raw.postprocess(**post_kwargs),
                 camera=(metadata.camera_make, metadata.camera_model), is_dng=dng_metadata is not None,
@@ -883,6 +898,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 f"Unsupported compressed or unreadable DNG ({os.fspath(path)}): {exc}"
             ) from exc
         raise
+    _check_develop_cancel(should_cancel)
     if rgb.ndim == 2:
         rgb = cv2.cvtColor(rgb, cv2.COLOR_GRAY2BGR)
         mono_bgr = True
@@ -923,10 +939,12 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 is_bgr = _apply_lut_as_bgr(rgb, lut)
             if not is_bgr:
                 for start in range(0, rgb.shape[0], band_rows):
+                    _check_develop_cancel(should_cancel)
                     stop = min(rgb.shape[0], start + band_rows)
                     rgb[start:stop] = lut[rgb[start:stop]]
         else:
             rgb = lut[rgb]
+    _check_develop_cancel(should_cancel)
     if scale_factor != 1 and (rgb.shape[1], rgb.shape[0]) != (resize_width, resize_height):
         rgb = cv2.resize(rgb, (resize_width, resize_height), interpolation=cv2.INTER_AREA)
     if is_bgr:
