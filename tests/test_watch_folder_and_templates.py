@@ -631,11 +631,11 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     paths = tuple(str(_write_exif_jpeg(watch / f'{i}.jpg')) for i in range(2))
     engine = FolderMonitorEngine()
     dialog = WatchFolderDialog(host, engine=engine)
+    dialog.watch_dir_edit.setText(str(watch))
+    dialog.output_dir_edit.setText(str(tmp_path / 'results'))
     dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('dct'))
     dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('ecc'))
     dialog.format_combo.setCurrentText('PNG')
-    dialog.watch_dir_edit.setText(str(watch))
-    dialog.output_dir_edit.setText(str(tmp_path / 'results'))
     config = dialog.build_config()
     engine.start(config)
     parameters['kernel_size'] = 17
@@ -979,6 +979,133 @@ def test_watch_folder_dialog_themes_and_menu_wiring(qapp, tmp_path):
         qapp.processEvents()
 
 
+def test_watch_methods_restore_by_folder_pair(qapp, tmp_path, monkeypatch):
+    import json
+
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QWidget
+
+    from dialogs import watch_folder
+    from utils.settings_store import MAX_WATCH_FOLDER_PAIRS, WATCH_FOLDER_METHODS_KEY
+
+    settings_path = str(tmp_path / 'watch.ini')
+    store = QSettings(settings_path, QSettings.Format.IniFormat)
+    monkeypatch.setattr(watch_folder, 'get_settings', lambda: store)
+    source, destination = tmp_path / 'source', tmp_path / 'destination'
+    source.mkdir()
+    store.setValue(watch_folder.WATCH_INPUT_DIR_KEY, str(source))
+    store.setValue(watch_folder.WATCH_OUTPUT_DIR_KEY, str(destination))
+    parent = QWidget()
+    parent.experimental_features = True
+    parent.current_fusion_method = lambda: 'dct'
+    parent.current_alignment_method = lambda: 'ecc'
+
+    def selected(dialog):
+        return dialog.fusion_combo.currentData(), dialog.align_combo.currentData()
+
+    dialog = watch_folder.WatchFolderDialog(parent)
+    try:
+        assert selected(dialog) == ('dct', 'ecc')  # Legacy settings contained only paths.
+        dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('none'))
+        dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('openfocus'))
+        assert dialog.start_monitoring()
+    finally:
+        dialog.close()
+
+    store.sync()
+    store = QSettings(settings_path, QSettings.Format.IniFormat)
+    reopened = watch_folder.WatchFolderDialog(parent)
+    try:
+        assert selected(reopened) == ('none', 'openfocus')
+        reopened.output_dir_edit.setText(str(tmp_path / 'other'))
+        assert selected(reopened) == ('dct', 'ecc')
+        reopened.output_dir_edit.setText(str(destination / '..' / destination.name))
+        assert selected(reopened) == ('none', 'openfocus')
+        assert reopened.start_monitoring()
+        assert (reopened.engine.config.fusion_method, reopened.engine.config.alignment_method) == ('none', 'openfocus')
+    finally:
+        reopened.close()
+
+    pair = watch_folder.watch_folder_pair(str(source), str(destination))
+    preferences = json.loads(store.value(WATCH_FOLDER_METHODS_KEY))
+    preferences[pair]['fusion'] = 'removed-fusion-id'
+    store.setValue(WATCH_FOLDER_METHODS_KEY, json.dumps(preferences))
+    fallback = watch_folder.WatchFolderDialog(parent)
+    try:
+        assert selected(fallback) == ('dct', 'openfocus')
+        for index in range(MAX_WATCH_FOLDER_PAIRS):
+            fallback.output_dir_edit.setText(str(tmp_path / f'destination-{index}'))
+            assert fallback.start_monitoring()
+            fallback.stop_monitoring()
+        preferences = json.loads(store.value(WATCH_FOLDER_METHODS_KEY))
+        assert len(preferences) == MAX_WATCH_FOLDER_PAIRS
+        assert pair not in preferences
+    finally:
+        fallback.close()
+        parent.close()
+
+
+def test_watch_pause_finishes_active_job_and_holds_queue(qapp, tmp_path):
+    from threading import Event
+
+    from PyQt6.QtTest import QSignalSpy
+
+    from core.watch_folder import FolderMonitorEngine
+    from dialogs.watch_folder import WatchFolderDialog
+
+    source, destination = tmp_path / 'source', tmp_path / 'destination'
+    for name in ('First', 'Second'):
+        stack = source / name
+        stack.mkdir(parents=True)
+        for index in range(2):
+            _write_exif_jpeg(stack / f'{index}.jpg')
+
+    entered, release = Event(), Event()
+    rendered = []
+
+    def render(candidate, config, should_cancel):
+        rendered.append(candidate.name)
+        if len(rendered) == 1:
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError('First watch job did not receive its release')
+        if should_cancel():
+            raise RuntimeError('Pause cancelled the active watch job')
+        output = Path(config.output_dir) / f'{candidate.name}.jpg'
+        output.write_bytes(Path(candidate.file_paths[0]).read_bytes())
+        return str(output)
+
+    now = [100.0]
+    engine = FolderMonitorEngine(render_fn=render, clock=lambda: now[0])
+    dialog = WatchFolderDialog(engine=engine)
+    completed = QSignalSpy(engine.stack_completed)
+    try:
+        dialog.show()
+        dialog.watch_dir_edit.setText(str(source))
+        dialog.output_dir_edit.setText(str(destination))
+        dialog.btn_start.click()
+        now[0] += engine.config.settle_seconds + 1
+        assert {candidate.name for candidate in engine.scan_once()} == {'First', 'Second'}
+        worker = engine._active_worker
+        assert worker is not None and entered.wait(5)
+        assert dialog.btn_pause.toolTip() == trans.t('watch_folder_pause_hint')
+        dialog.btn_pause.click()
+        assert dialog.btn_pause.text() == trans.t('watch_folder_btn_resume')
+        release.set()
+        assert worker.wait(5000)
+        qapp.processEvents()
+        assert [result[0] for result in completed] == rendered
+        assert len(rendered) == 1
+
+        dialog.btn_pause.click()
+        assert len(completed) == 2 or completed.wait(5000)
+        assert {result[0] for result in completed} == {'First', 'Second'}
+    finally:
+        release.set()
+        engine.shutdown()
+        dialog.close()
+
+
 def test_new_i18n_keys_exist_in_all_12_languages():
     required_keys = (
         "output_template_label",
@@ -990,6 +1117,7 @@ def test_new_i18n_keys_exist_in_all_12_languages():
         "watch_folder_title",
         "watch_folder_btn_start",
         "watch_folder_btn_pause",
+        "watch_folder_pause_hint",
         "watch_folder_btn_stop",
         "watch_folder_btn_open_output",
     )
