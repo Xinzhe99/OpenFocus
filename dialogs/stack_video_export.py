@@ -1,9 +1,10 @@
 """Options dialog for exporting an image stack as a video file."""
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Optional
 
-from PyQt6.QtCore import QLocale, QSignalBlocker, Qt
+from PyQt6.QtCore import QLocale, QSignalBlocker, Qt, QTimer
 from PyQt6.QtWidgets import (
     QAbstractScrollArea,
     QCheckBox,
@@ -38,6 +39,7 @@ from core.stack_video_export import (
     VIDEO_HOLD_MAX,
     VIDEO_LOOPS_MAX,
     VIDEO_STRIDE_MAX,
+    VideoEncoderCapabilities,
     VideoExportOptions,
     compute_output_dimensions,
     format_label_key,
@@ -56,6 +58,8 @@ SETTINGS_VIDEO_RESOLUTION_KEY = "export/video_resolution"
 SETTINGS_VIDEO_PLAYBACK_KEY = "export/video_playback_mode"
 
 _CUSTOM_MAX_EDGE = 8192
+
+_ENCODER_PROBE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video-encoder-probe")
 
 _QUALITY_KEYS = {
     "high": "video_quality_high",
@@ -139,7 +143,11 @@ class StackVideoExportDialog(QDialog):
         self._checked_source_size = (self._source_size if checked_frame_count is None
                                      else _source_dimensions(checked_source_size))
         self._settings = settings
-        self._load_backend(has_ffmpeg)
+        self._prefer_ffmpeg = has_ffmpeg is not False
+        self._capabilities: VideoEncoderCapabilities | None = None
+        self._backend_probe: Future[VideoEncoderCapabilities] | None = None
+        self._backend_timer = QTimer(self, interval=30)
+        self._backend_timer.timeout.connect(self._finish_backend_probe)
 
         self.setWindowTitle(trans.t("video_export_dialog_title"))
         self.setMinimumWidth(460)
@@ -174,7 +182,6 @@ class StackVideoExportDialog(QDialog):
         self.fallback_notice_label = QLabel(self.summary_card)
         self.fallback_notice_label.setObjectName("mutedLabel")
         self.fallback_notice_label.setWordWrap(True)
-        self.fallback_notice_label.setText(trans.t("video_export_opencv_quality_note"))
         backend_row = QHBoxLayout()
         backend_row.addWidget(self.fallback_notice_label, 1)
         self.ffmpeg_settings_button = QPushButton(trans.t("video_export_ffmpeg_settings"), self.summary_card)
@@ -256,11 +263,14 @@ class StackVideoExportDialog(QDialog):
         for container in VIDEO_FORMAT_ORDER:
             self.format_combo.addItem(self._format_label(container), container)
         self.format_combo.setToolTip(trans.t("video_export_format_hint"))
+        self.format_combo.setAccessibleName(trans.t("video_export_format_label"))
+        form.addRow(trans.t("video_export_format_label"), self.format_combo)
         self.codec_combo = QComboBox(self)
+        self.codec_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.codec_combo.setToolTip(trans.t("video_export_codec_hint"))
-        self._add_paired_row(
-            form, "video_export_format_label", self.format_combo, "video_export_codec_label", self.codec_combo,
-        )
+        codec_label = trans.t("video_export_codec_label")
+        self.codec_combo.setAccessibleName(codec_label)
+        form.addRow(codec_label, self.codec_combo)
 
         # Quality
         self.quality_combo = QComboBox(self)
@@ -467,8 +477,8 @@ class StackVideoExportDialog(QDialog):
         quality_mode = str(settings.value(SETTINGS_VIDEO_QUALITY_MODE_KEY, "preset"))
         self._select_combo_data(self.quality_mode_combo, quality_mode, "preset")
         self.custom_quality_button.setChecked(self.quality_mode_combo.currentData() != "preset")
-        codec = str(settings.value(SETTINGS_VIDEO_CODEC_KEY, "auto"))
-        self._populate_codecs(codec)
+        self._preferred_codec = str(settings.value(SETTINGS_VIDEO_CODEC_KEY, "auto"))
+        self._populate_codecs(self._preferred_codec)
         self._update_quality_controls(update_summary=False)
 
     def save_preferences(self) -> None:
@@ -488,57 +498,122 @@ class StackVideoExportDialog(QDialog):
             settings.setValue(key, checkbox.isChecked())
         settings.sync()
 
-    def accept(self) -> None:
-        if not self._eligible_count():
-            return
-        self.save_preferences()
-        super().accept()
+    def done(self, result: int) -> None:
+        if result == QDialog.DialogCode.Accepted:
+            if not self._eligible_count() or not self._codec_selected():
+                return
+            self.save_preferences()
+        self._stop_backend_probe()
+        super().done(result)
 
-    def _load_backend(self, has_ffmpeg: bool | None = None) -> None:
-        ffmpeg_exe = stack_video_export.find_ffmpeg_exe() if has_ffmpeg is not False else None
-        self._codec_choices = {
-            container: stack_video_export.available_video_codecs(container, ffmpeg_exe=ffmpeg_exe)
-            for container in VIDEO_FORMAT_ORDER
-        }
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._backend_probe is None:
+            self._start_backend_probe()
+
+    def _stop_backend_probe(self) -> None:
+        self._backend_timer.stop()
+        if self._backend_probe is not None:
+            self._backend_probe.cancel()
+            self._backend_probe = None
+
+    def _start_backend_probe(self) -> None:
+        self._stop_backend_probe()
+        if self._codec_selected():
+            self._preferred_codec = str(self.codec_combo.currentData())
+        self._capabilities = None
+        self._refresh_codecs()
+        self._backend_probe = _ENCODER_PROBE_POOL.submit(
+            stack_video_export.probe_video_encoder_capabilities, prefer_ffmpeg=self._prefer_ffmpeg,
+        )
+        self._backend_timer.start()
+
+    def _finish_backend_probe(self) -> None:
+        # Only the current future is polled. Dropped futures never call the dialog.
+        probe = self._backend_probe
+        if probe is not None and probe.done():
+            self._stop_backend_probe()
+            self._capabilities = probe.result()
+            self._refresh_codecs()
+
+    def _auto_ffmpeg_codec(self, container: str) -> str | None:
+        if self._capabilities is None:
+            return None
+        return stack_video_export.auto_video_codec(container, self._capabilities.ffmpeg_codecs(container))
 
     def _format_label(self, container: str) -> str:
-        codec = stack_video_export.auto_video_codec(container, self._codec_choices[container])
+        codec = self._auto_ffmpeg_codec(container)
         if codec == "vp8":
             return trans.t("video_fmt_webm_vp8")
+        if codec is None and (self._capabilities is None or container not in self._capabilities.opencv_containers):
+            return container.upper()
         return trans.t(format_label_key(container, has_ffmpeg=codec is not None))
 
     def _configure_ffmpeg(self) -> None:
         from dialogs.video_ffmpeg import choose_video_ffmpeg
 
         if choose_video_ffmpeg(self):
-            self._load_backend()
-            self._refresh_codecs()
+            self._prefer_ffmpeg = True
+            self._start_backend_probe()
 
     def _populate_codecs(self, preferred: str) -> None:
         container = str(self.format_combo.currentData() or "mp4")
-        choices = self._codec_choices[container] or ("auto",)
+        capabilities = self._capabilities
+        available = capabilities.ffmpeg_codecs(container) if capabilities is not None else ()
+        if capabilities is not None and (
+            self._auto_ffmpeg_codec(container) is not None or container in capabilities.opencv_containers
+        ):
+            available = ("auto", *available)
         with QSignalBlocker(self.codec_combo):
             self.codec_combo.clear()
-            for codec in choices:
-                self.codec_combo.addItem(trans.t(_CODEC_KEYS[codec]), codec)
-            self._select_combo_data(self.codec_combo, preferred, "auto")
-        self.codec_combo.setEnabled(len(choices) > 1)
+            for codec in ("auto", *stack_video_export.compatible_video_codecs(container)):
+                label = trans.t(_CODEC_KEYS[codec])
+                reason = ""
+                if capabilities is not None and codec not in available:
+                    if codec == "auto":
+                        reason = trans.t("video_export_auto_unavailable")
+                    elif not capabilities.has_ffmpeg:
+                        reason = trans.t("video_export_codec_ffmpeg_missing")
+                    else:
+                        reason = trans.t("video_export_codec_encoder_missing")
+                self.codec_combo.addItem(f"{label} — {reason}" if reason else label, codec)
+                index = self.codec_combo.count() - 1
+                item = self.codec_combo.model().item(index)
+                item.setEnabled(codec in available)
+                item.setSelectable(codec in available)
+                if reason:
+                    item.setToolTip(reason)
+            if preferred in available:
+                self.codec_combo.setCurrentIndex(self.codec_combo.findData(preferred))
+            else:
+                self.codec_combo.setCurrentIndex(0 if "auto" in available else -1)
+
+    def _codec_selected(self) -> bool:
+        index = self.codec_combo.currentIndex()
+        return self._capabilities is not None and index >= 0 and self.codec_combo.model().item(index).isEnabled()
 
     def _refresh_codecs(self) -> None:
-        self._populate_codecs(str(self.codec_combo.currentData() or "auto"))
+        self._populate_codecs(str(self.codec_combo.currentData() or self._preferred_codec))
         self._update_quality_controls()
 
     def _update_quality_controls(self, *, update_summary: bool = True) -> None:
         container = str(self.format_combo.currentData() or "mp4")
-        codec = str(self.codec_combo.currentData() or "auto")
-        limit = stack_video_export.video_codec_crf_limit(container, codec)
-        active_codec = (stack_video_export.auto_video_codec(container, self._codec_choices[container])
-                        if codec == "auto" else codec)
+        codec = self.codec_combo.currentData() if self._codec_selected() else None
+        active_codec = self._auto_ffmpeg_codec(container) if codec == "auto" else codec
+        limit = stack_video_export.video_codec_crf_limit(container, active_codec) if active_codec is not None else None
         for index, fmt in enumerate(VIDEO_FORMAT_ORDER):
-            label = self._format_label(fmt) if fmt != container or codec == "auto" else fmt.upper()
+            label = self._format_label(fmt) if fmt != container or codec in ("auto", None) else fmt.upper()
             if self.format_combo.itemText(index) != label:
                 self.format_combo.setItemText(index, label)
-        self.fallback_notice_label.setVisible(active_codec is None)
+        notice = ""
+        if self._capabilities is None:
+            notice = trans.t("video_export_checking_encoders")
+        elif codec is None:
+            notice = self.codec_combo.currentData(Qt.ItemDataRole.ToolTipRole) or trans.t("video_export_auto_unavailable")
+        elif active_codec is None:
+            notice = trans.t("video_export_opencv_quality_note")
+        self.fallback_notice_label.setText(notice)
+        self.fallback_notice_label.setVisible(bool(notice))
         custom_supported = active_codec is not None and limit is not None
         self.custom_quality_button.setEnabled(custom_supported)
         mode = self.quality_mode_combo.currentData() if custom_supported else "preset"
@@ -559,7 +634,9 @@ class StackVideoExportDialog(QDialog):
 
         preset_supported = active_codec is not None and active_codec not in ("h264_lossless", "prores")
         self.quality_combo.setEnabled(preset_supported and mode == "preset")
-        if active_codec is None:
+        if codec is None:
+            hint = "video_export_custom_unavailable"
+        elif active_codec is None:
             hint = "video_export_opencv_quality_note"
         elif not preset_supported:
             hint = "video_export_codec_fixed_quality"
@@ -636,7 +713,7 @@ class StackVideoExportDialog(QDialog):
             stack_summary += trans.t("video_export_summary_stride").format(stride=opts.stride)
         self.stack_summary_label.setText(stack_summary)
 
-        self.export_btn.setEnabled(count > 0)
+        self.export_btn.setEnabled(count > 0 and self._codec_selected())
         if not count:
             message = "video_export_all_unchecked" if self._frame_count else "video_export_no_frames"
             self.output_summary_label.setText(trans.t(message))
