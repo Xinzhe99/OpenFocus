@@ -224,8 +224,6 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 del first
 
         pixels = rows * cols
-        # Use row-strip parallelism for large frames so peak RAM stays bounded
-        # (~1-2 live frames) while saturating all CPU cores.
         row_parallel = kernels is not None and pixels >= _ROW_PARALLEL_PIXELS and max_workers > 1
         frame_workers = 1 if (row_parallel or pixels >= 4_000_000) else min(max_workers, 8)
         row_workers = max_workers if row_parallel else 1
@@ -516,7 +514,6 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                     seg_y1 = min(base_y1, seg_y0 + band_h)
                     seg_h = seg_y1 - seg_y0
 
-                    # Exact Stage-1 & input row spans for base GF on [seg_y0:seg_y1].
                     sb_y0, sb_y1 = _reflect101_span(seg_y0, seg_y1, DEFAULT_R1, rows)
                     ab_y0 = max(ay0_b, sb_y0)
                     ab_y1 = min(ay1_b, sb_y1)
@@ -525,7 +522,6 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                     else:
                         g1_y0, g1_y1 = seg_y0, seg_y1
 
-                    # Exact Stage-1 & input row spans for detail GF on [db_y0:db_y1].
                     db_y0 = max(seg_y0, dy0)
                     db_y1 = min(seg_y1, dy1)
                     has_detail = db_y0 < db_y1

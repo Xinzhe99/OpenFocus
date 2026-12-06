@@ -26,8 +26,6 @@ class LinearDNGMetadata:
     as_shot_neutral: tuple
     camera_make: str = "OpenFocus"
     camera_model: str = "Linear RAW"
-    # Exact TIFF tag values are immutable and can be written without changing
-    # the profile's rational values or floating-point lookup tables.
     profile_tags: tuple = ()
 
 
@@ -222,7 +220,6 @@ def _tiff_camera_identity(path):
 
 
 def _camera_identity(path, raw=None):
-    # rawpy does not expose make/model; inspect only container metadata.
     try:
         identity = _tiff_camera_identity(path)
         if identity and all(isinstance(v, str) and v.strip() and v.isascii()
@@ -434,7 +431,6 @@ def _extract_direct_linear_info(tif, root_page, raw_page):
         and raw_page.samplesperpixel == 3
         and float(black) == 0.0
         and float(white) == 65535.0
-        # TIFF's contiguous layout covers both one strip and adjacent strips.
         and not raw_page.is_stk and not raw_page.is_lsm
         and sum(raw_page.databytecounts) == w * h * 6
         and getattr(raw_page, 'axes', '') == 'YXS'
@@ -626,8 +622,6 @@ def _read_linear_dng_header_from_tif(tif):
         raise ValueError("LinearRaw DNG is missing camera identity")
     unique_val = unique_tag.value if unique_tag is not None and unique_tag.value else model_val
     if 50708 not in tags and raw_page.samplesperpixel != 1:
-        # Preserve explicit UniqueCameraModel requirement when missing on standard LinearRaw
-        # only if neither root nor raw page had Model/UniqueCameraModel; otherwise normalize.
         pass
     simple = (set(code for code, _, _, _ in profile) <= {50707, 50708, 50721, 50728, 50778}
               and (50707 not in tags or tuple(tags[50707].value) == (1, 1, 0, 0))
@@ -664,7 +658,6 @@ def is_dng_file(path):
         with tifffile.TiffFile(path) as tif:
             return bool(tif.is_dng)
     except (OSError, ValueError, struct.error, tifffile.TiffFileError):
-        # A truncated header can fail inside the TIFF parser's own unpacking.
         return False
 
 
@@ -793,8 +786,6 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     """Decode an oriented RAW into black-corrected, camera-linear BGR."""
     if not math.isfinite(scale_factor) or not 0 < scale_factor <= 1:
         raise ValueError("scale_factor must be in (0, 1]")
-    # Inspect TIFF headers before LibRaw unpacks pixels. DNG color profiles
-    # must never fall through to LibRaw's simplified camera matrix.
     dng_metadata, direct_bgr, is_dng = _load_linear_dng_direct(
         path, scale_factor, before_decode, should_cancel,
     )
@@ -830,10 +821,6 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             _check_develop_cancel(should_cancel)
             raw.unpack()
             _check_develop_cancel(should_cancel)
-            # Bayer half-size decoding combines each sensor block before demosaic.
-            # Other mosaics and LinearRaw DNGs keep the full-resolution path, as
-            # do odd sizes: the block on an odd edge is incomplete and decodes
-            # with a colour missing, which would tint the last row or column.
             is_cfa = raw.raw_type == rawpy.RawType.Flat
             pattern = raw.raw_pattern if is_cfa else None
             half_size = (scale_factor <= 0.5 and pattern is not None
@@ -876,7 +863,6 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             if not math.isfinite(white) or not 0 < white <= 65535:
                 raise ValueError("Invalid RAW white level")
             effective_settings = fallback_cfg
-            # Workspace linear loads preserve LibRaw's camera-specific default.
             if (use_implicit_default or not isinstance(develop_settings, RawDevelopSettings)) and fallback_cfg.is_default():
                 effective_settings = None
             post_kwargs = build_linear_rawpy_postprocess_kwargs(
@@ -924,17 +910,11 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     if not (rgb.flags.c_contiguous and rgb.flags.writeable):
         post_scratch = max(post_scratch, rgb.nbytes + resize_bytes + 65536 * 10)
     require_memory(post_scratch)
-    # LibRaw has subtracted the channel black levels, but no_auto_scale leaves
-    # the remaining sensor range unscaled. Apply the LUT in bounded row bands
-    # in place to avoid allocating a second full-size 16-bit frame.
     is_bgr = mono_bgr
     if white != 65535:
         lut = np.minimum(np.rint(np.arange(65536, dtype=np.float64) *
                                  (65535.0 / white)), 65535).astype(np.uint16)
         if rgb.flags.writeable:
-            # One compiled pass also stores the samples as BGR. The area
-            # resize below treats every channel alike, so the swap may come
-            # first.
             if not is_bgr and rgb.flags.c_contiguous:
                 is_bgr = _apply_lut_as_bgr(rgb, lut)
             if not is_bgr:
@@ -949,7 +929,6 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         rgb = cv2.resize(rgb, (resize_width, resize_height), interpolation=cv2.INTER_AREA)
     if is_bgr:
         return rgb, metadata
-    # Swap RGB to BGR in place on the owned buffer using bounded 4 MiB bands.
     if rgb.flags.c_contiguous and rgb.flags.writeable:
         from core.image_loader import _exchange_red_blue
         _exchange_red_blue(rgb)
@@ -1015,15 +994,11 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None,
 
     strips = range(0, height, _DEVELOP_STRIP_ROWS)
     strip_bytes = min(_DEVELOP_STRIP_ROWS, height) * linear_bgr.shape[1] * 80
-    # Admit the serial working set first; add workers only while the returned
-    # budget covers their strips, so a tight budget develops serially instead
-    # of failing.
     budget = require_memory(linear_bgr.nbytes + strip_bytes)
     workers = min(max(1, workers), 8, len(strips),
                   max(1, (budget - linear_bgr.nbytes) // strip_bytes))
     if len(strips) < 4 or (height * linear_bgr.shape[1]) <= 8192:
         workers = 1
-    # Process bounded strips to avoid several full-frame floating point buffers.
     result = np.empty_like(linear_bgr)
 
     def develop_strip(start):
@@ -1032,9 +1007,6 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None,
         rgb *= scale
         rgb = cv2.transform(rgb, conversion_f32)
         np.maximum(rgb, 0, out=rgb)
-        # sRGB transfer, evaluated in place: the same float32 operations as
-        # np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
-        # without its full-strip temporaries.
         low = rgb <= 0.0031308
         linear_part = 12.92 * rgb[low]
         np.power(rgb, 1.0 / 2.4, out=rgb)
@@ -1051,13 +1023,10 @@ def develop_linear(linear_bgr, metadata, *, develop_settings=None,
             check_cancel()
             develop_strip(start)
     else:
-        # Each worker writes its own strips using identical float32 arithmetic.
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=workers,
                                 thread_name_prefix='openfocus-develop') as pool:
-            # Join each bounded batch before checking the caller's cancellation
-            # again. Some callbacks must run on the owning thread.
             for first in range(0, len(strips), workers):
                 check_cancel()
                 for _ in pool.map(develop_strip, strips[first:first + workers]):
@@ -1109,7 +1078,6 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
     matrix, neutral = _validate_metadata(metadata)
     matrix_values = _rationals(matrix.flat, signed=True)
     neutral_values = _rationals(neutral)
-    # Do not write values that round to zero in the DNG representation.
     if any(neutral_values[i] == 0 for i in range(0, 6, 2)):
         raise ValueError("As-shot neutral cannot be represented in DNG")
     resolution = None
@@ -1120,8 +1088,6 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
             raise ValueError("Invalid physical pixel size") from exc
         if not math.isfinite(px_size_um) or not 1e-4 <= px_size_um <= 1e3:
             raise ValueError("Physical pixel size is outside the DNG calibration range")
-        # TIFF stores pixels per resolution unit. Centimetres keep the DNG
-        # readable while matching scalebar's explicit-unit detection.
         pixels_per_cm = 1e4 / px_size_um
         resolution = (pixels_per_cm, pixels_per_cm)
     tags = [
@@ -1293,8 +1259,6 @@ def _conversion_display_preview(raw, source, should_cancel):
     """Reuse the bounded display reader; never unpack a second sensor."""
     from core.source_frames import _raw_preview, _UnavailablePreview, _small, PREVIEW_EDGE
     try:
-        # CFA samples retain their orientation tag. LinearRaw export is already
-        # oriented by LibRaw, so its display must use the same pixel domain.
         orientation = (1 if raw.raw_type == rawpy.RawType.Flat else
                        (1, 2, 4, 3, 5, 8, 6, 7)[raw.sizes.flip])
         preview = _raw_preview(raw, orientation, source, should_cancel)
@@ -1315,11 +1279,10 @@ def _conversion_display_preview(raw, source, should_cancel):
 
 
 def _write_display_ifd(writer, rgb, *, orientation=1):
-    # Uncompressed RGB needs no optional codec and remains bounded to 768px.
     writer.write(rgb, photometric='rgb', planarconfig='contig', subfiletype=1,
                  metadata=None, description=None, software='OpenFocus',
                  extratags=[(274, 'H', 1, orientation, False),
-                            (50970, 'I', 1, 2, False)])  # PreviewColorSpace: sRGB
+                            (50970, 'I', 1, 2, False)])
 
 
 def convert_raw_to_dng(path, source, *, should_cancel=None):
@@ -1354,8 +1317,6 @@ def convert_raw_to_dng(path, source, *, should_cancel=None):
             except (OSError, ValueError, tifffile.TiffFileError):
                 existing_dng = False
             if existing_dng:
-                # Preserve profiles, opcodes, linearization and private camera
-                # metadata that LibRaw's Python API cannot round-trip.
                 with rawpy.RawPy() as raw:
                     raw.open_file(os.fspath(source))
                     if raw.sizes.raw_width <= 0 or raw.sizes.raw_height <= 0:
@@ -1396,8 +1357,6 @@ def convert_raw_to_dng(path, source, *, should_cancel=None):
                     def strips():
                         for start in range(0, pixels.shape[0], rows):
                             check_cancel()
-                            # tobytes packs strided visible rows directly, even
-                            # when LibRaw's optical border adds row padding.
                             yield pixels[start:start + rows].astype('<u2', copy=False).tobytes()
 
                     with tifffile.TiffWriter(path, byteorder='<', bigtiff=False) as writer:

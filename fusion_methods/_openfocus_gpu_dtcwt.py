@@ -1484,13 +1484,10 @@ def _estimate_vram_bytes(specs: list[_LevelSpec], count: int, src_bytes: int, ou
     lolo_b_bytes = max(1, lolo_b_elems * 4)
     active_bytes = count * len(specs) * np.dtype(np.uint32).itemsize
 
-    # Pass 1 live: src + 3*quad (plane/lolo_a, lo, hi) + lolo_b + 2*dec + active
     pass1_bytes = (
         src_bytes + 3 * quad_bytes + lolo_b_bytes + 2 * dec_bytes
         + active_bytes + 16 * 1024 * 1024
     )
-    # Pass 2 live: src + 3*quad + lolo_b + dec + 3*lp + K*per_ch
-    # Inverse live (after freeing src, dec, w_tmp, w_buf): out + 3*quad + lolo_b + lp + K*per_ch
     pass2_inv_fixed = (
         max(src_bytes + dec_bytes + 3 * lp_n * 4, out_bytes + lp_n * 4)
         + 3 * quad_bytes + lolo_b_bytes + 16 * 1024 * 1024
@@ -1688,7 +1685,6 @@ class GpuDtcwt:
         if nlevels == 1:
             return last_ev
 
-        # Reuse plane_buf as lolo_a since plane_buf is no longer read after colfilter_v_pair.
         self._run(self.k['dtcwt_colfilter_h5'], (c0, r0),
                   lo, plane_buf, np.int32(r0), np.int32(c0), np.int32(1))
         cur_lolo = plane_buf
@@ -1704,7 +1700,6 @@ class GpuDtcwt:
                       cur_lolo, lo, hi,
                       np.int32(sk.in_h), np.int32(sk.in_w),
                       np.int32(sk.pad_h), np.int32(sk.pr))
-            # Safe to write mag into cur_lolo since coldfilt_v_pair finished reading it.
             self._run(self.k['dtcwt_levelk_h_mag'], (sk.hp_w, sk.hp_h),
                       lo, hi, cur_lolo,
                       np.int32(sk.hp_h), np.int32(sk.hp_w),
@@ -1810,7 +1805,6 @@ class GpuDtcwt:
 
             off_y = (r2 - sk.exp_r) >> 1
             off_x = (c2 - sk.exp_c) >> 1
-            # Final level-1 output has size (r0, c0) which always requires z_a (full quad_bytes).
             if lvl == 2:
                 dst = z_a
             else:
@@ -1821,7 +1815,6 @@ class GpuDtcwt:
                       np.int32(off_y), np.int32(off_x))
             z = dst
 
-        # Final level 0 synthesis using near_sym_a
         s0 = specs[0]
         hp0 = fused_hp[0]
         rq, cq = s0.in_h, s0.in_w
@@ -2014,7 +2007,6 @@ class GpuDtcwt:
                     2, src_bytes,
                 )
 
-            # Pass 1: pipelined luminance activity + strict '>' argmax
             pass1_iter = _iter_prefetched_indices(
                 range(count), prepare_upload, slots=prefetch_slots,
                 should_cancel=should_cancel,
@@ -2054,7 +2046,6 @@ class GpuDtcwt:
                     scratch['plane'], specs, best_act, best_idx,
                     index, 1 if index == 0 else 0, scratch,
                 )
-                # src_buf is free as soon as extract_luma completes!
                 slot_ev = extract_ev
                 if ping_pong and slot_ev is not None and hasattr(slot_ev, 'wait'):
                     if hasattr(self.q, 'flush'):
@@ -2079,7 +2070,6 @@ class GpuDtcwt:
                     slot_hosts[slot] = None
                 self.q.finish()
 
-            # Consistency 3x3 nearest-mode filter on decision maps (reusing best_act buffers)
             decisions = best_act
             best_act = []
             active_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, active_bytes)

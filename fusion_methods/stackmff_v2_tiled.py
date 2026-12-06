@@ -111,8 +111,6 @@ class _Source:
             return crop[(rows - top)[:, None], cols[None, :] - left]
 
 
-
-
 def tiled_output_bytes(height, width, channels, result_count):
     """Bound the full-canvas maps and strip workspace used by V2."""
     padded_h = height + (-height) % common.ATTENTION_PAD_ALIGN
@@ -122,8 +120,6 @@ def tiled_output_bytes(height, width, channels, result_count):
     depth_bytes = pixels * 12 + strip_pixels * 12
     if not result_count:
         return depth_bytes
-    # Depth is released before sampling. Gathering and exposure adjustment
-    # need at most two float32 strips in addition to the selection mask.
     output_bytes = pixels * 8 + height * width * channels * 4 * result_count
     return max(depth_bytes, output_bytes + strip_pixels * max(17, 1 + channels * 8))
 
@@ -184,7 +180,6 @@ def _stage_tile_planes(source, region, should_cancel):
         if frame.shape[:2] != (height, width):
             raise ValueError('All frames must have the same dimensions')
         frame = common.working_frame(frame, source.mixed_16 or frame.dtype == np.uint16)
-        # Keep the packed conversion grid for OpenCV's edge rounding.
         common.write_luma_plane(np.ascontiguousarray(frame), planes[0, index])
         del frame
     common.cancel(should_cancel)
@@ -351,8 +346,6 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
                                                 io_workers * worker_bytes, _MAX_V2_CHUNK_BYTES)
 
     expected = create_frame((h, w), np.float32)
-    # Edge tiles can overlap even at zero requested overlap. Only a grid
-    # that divides the padded canvas exactly writes every pixel once.
     weight = None
     if overlap or h % block or w % block:
         weight = create_frame((h, w), np.float32)

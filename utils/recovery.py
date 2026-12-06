@@ -16,9 +16,6 @@ from utils import app_paths
 RECOVERY_DIR_NAME = "recovery"
 SESSION_FILE = "session.ofproj"
 LOCK_FILE = "session.lock"
-# Left behind when the app quits to install an update: the relaunched build
-# reads it and silently restores the session instead of showing the crash
-# prompt (an update restart is a clean exit, so the lock is gone).
 PENDING_RESTORE_FILE = "restore_pending.txt"
 
 
@@ -124,8 +121,6 @@ def mark_pending_restore(window) -> bool:
     """
     try:
         if not write_snapshot(window):
-            # A snapshot that did not reach disk must not be promised as a
-            # restore target: the relaunched build would reopen stale state.
             return False
         if not getattr(window, "raw_images", None):
             clear_pending_restore()

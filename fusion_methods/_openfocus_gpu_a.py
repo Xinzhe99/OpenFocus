@@ -332,8 +332,6 @@ __kernel void a_out_f32(__global const ushort* src, __global float* dst,
 def _source_staging_bytes(frame, shape, img_resize, native_upload):
     from core.source_frames import SourceFrame, frame_has_mapped_pixels, frame_resolution_bytes
 
-    # Resolution accounts for decode and deferred processors (including ECC).
-    # Mapped input may also fault in pages while it is being read.
     resolution = frame_resolution_bytes(frame)
     if frame_has_mapped_pixels(frame):
         resolution = max(resolution, frame.nbytes)
@@ -341,18 +339,15 @@ def _source_staging_bytes(frame, shape, img_resize, native_upload):
         is_packed = ((isinstance(frame, np.ndarray) and frame.flags.c_contiguous)
                      or (type(frame) is SourceFrame and frame._rgb_tiff_offset is None))
         packed = 0 if is_packed else frame.nbytes
-        return resolution + packed + frame.nbytes  # packing and native upload staging
+        return resolution + packed + frame.nbytes
 
     source_strip = min(frame.shape[0], 128) * math.prod(frame.shape[1:])
     samples = math.prod(shape)
-    # Upload can hold int32 codes, packed uint16 codes and native staging.
     upload = samples * 8
     conversion = frame.size * 4
     if img_resize is not None:
         output_strip = min(shape[0], 128) * math.prod(shape[1:])
         source_strip = max(source_strip, output_strip)
-        # Area resize can hold both integer code planes and the float32
-        # OpenCV input/output; keep room for conversion strips as well.
         conversion = 8 * (frame.size + samples)
     return resolution + max(upload, conversion + source_strip * 16)
 
@@ -464,8 +459,6 @@ class GpuA:
         native_upload = img_resize is None
 
         snapshot = resource_policy.probe_memory()
-        # This serial stage can spend the reserve-protected headroom, including
-        # the child job's hard limit. Managed frame residency has its own cap.
         host_budget = resource_policy.ram_ceiling(snapshot)
         samples = n * channels
         out_dtype = np.dtype(np.uint8 if is_u8 else np.float32)
@@ -476,23 +469,19 @@ class GpuA:
             _check_cancel(should_cancel)
             use_native = native_upload and frame.dtype in (np.uint8, np.uint16)
             source_peak = max(source_peak, _source_staging_bytes(frame, shape, img_resize, use_native))
-        # Upload and readback never overlap. Readback holds the host output
-        # and at most one transfer buffer, with driver overhead separate.
         staging = max(source_peak, out_bytes + readback_bytes) + 16 * 1024 * 1024
         if staging > host_budget:
             raise GpuError(f'OpenFocus A GPU staging exceeds the host memory budget '
                            f'({staging >> 20} MiB needed, {host_budget >> 20} MiB available)')
 
-        # Keep the first reduced gray plane for selection. Deeper levels use
-        # two alternating gray buffers and one packed coarse Laplacian buffer.
         gray_sizes = [h * w * 4 for h, w in pyr_shapes[1:4]]
         lap_bytes = sum(h * w * 4 for h, w in pyr_shapes[1:-1])
         src_bytes = samples * (1 if native_upload and is_u8 else 2)
         need = (sum(gray_sizes) + lap_bytes
-                + n * 4 * 3          # best, weight, statistics
-                + n * channels * 2   # output codes
-                + n * channels * 4   # accumulated sums
-                + max(src_bytes, readback_bytes)  # upload and readback are disjoint
+                + n * 4 * 3
+                + n * channels * 2
+                + n * channels * 4
+                + max(src_bytes, readback_bytes)
                 + 16 * 1024 * 1024)
         limit = int(self.device.global_mem_size) // 2
         unified_memory = self.device.host_unified_memory

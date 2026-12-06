@@ -36,7 +36,7 @@ class _WindowsShellApi:
         self._release_com = False
         # The GUI thread normally already is an STA; S_FALSE still counts as
         # a successful initialization and must be balanced by CoUninitialize.
-        result = self._ole32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED
+        result = self._ole32.CoInitializeEx(None, 0x2)
         self._release_com = result in (0, 1)
 
     def il_create(self, path: str):

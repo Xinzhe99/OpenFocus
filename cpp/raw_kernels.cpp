@@ -89,7 +89,7 @@ inline bool is_packed_row(const ArrayView& v) {
     return v.stride[2] == 1 && v.stride[1] == 3;
 }
 
-}  // namespace
+}
 
 void of_develop_linear_u16_cpp(
     const ArrayView& src,
@@ -261,4 +261,4 @@ void of_lut_swap_bgr_u16_cpp(
     );
 }
 
-}  // namespace openfocus
+}

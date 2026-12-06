@@ -112,8 +112,7 @@ def _hardware(target) -> tuple[str, str]:
             return '', 'libc'
     try:
         if target == 'win32':
-            # Load the display driver's copy even in a frozen application.
-            driver = ctypes.WinDLL('nvcuda.dll', winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+            driver = ctypes.WinDLL('nvcuda.dll', winmode=0x800)
         else:
             driver = ctypes.CDLL('libcuda.so.1')
         device = ctypes.c_int()
@@ -132,8 +131,6 @@ def _hardware(target) -> tuple[str, str]:
         if target == 'win32':
             supported = capability in {(7, 5), (8, 0), (8, 6), (8, 9), (9, 0)}
         else:
-            # PyTorch 2.6 cu124 builds for sm_50, sm_60, sm_70, sm_75,
-            # sm_80, sm_86 and sm_90. CUDA cubins support newer minors.
             supported = 5 <= major.value <= 8 or capability == (9, 0)
         if not supported:
             return gpu, 'architecture'
@@ -210,7 +207,6 @@ def _check(cancelled):
 
 @contextmanager
 def _install_lock(root):
-    # OS-owned locks are released even if an installer crashes.
     with (root / 'install.lock').open('a+b') as lock:
         try:
             if _platform() == 'win32':
@@ -240,10 +236,9 @@ def _remove_retired(root, keep, target):
                 try:
                     binary = (path / _UNIX_PYTHON).open('rb')
                 except FileNotFoundError:
-                    pass  # An interrupted extraction never produced the executable.
+                    pass
                 else:
                     with binary:
-                        # The worker holds a shared lock for its whole lifetime.
                         fcntl.flock(binary.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                         shutil.rmtree(path, ignore_errors=True)
                     continue
@@ -287,7 +282,6 @@ def _opener():
 
 
 def _network_failure(exc):
-    # Exception messages can contain signed URLs and proxy configuration.
     if isinstance(exc, HTTPError):
         exc.close()
         return f'HTTP {exc.code}'
@@ -406,7 +400,6 @@ def _download(artifact, urls, transfer):
         else:
             url = no_range.popleft()
             transfer.rewind()
-        # A failed EOF check after the last byte still requires a fresh response.
         if transfer.count == size:
             transfer.rewind()
         offset = transfer.count
@@ -422,7 +415,6 @@ def _download(artifact, urls, transfer):
                     _log.info('Runtime download redirected from %s to %s', host, final_host)
                     host = final_host
                 if offset and source.status == 200:
-                    # Keep the existing prefix while other hosts can still resume it.
                     if url not in no_range:
                         no_range.append(url)
                     raise _InvalidTransfer('server ignored the byte range')
@@ -462,7 +454,6 @@ def _download(artifact, urls, transfer):
             failure = 'SHA-256 mismatch'
             transfer.rewind()
             if offset:
-                # The corrupt bytes may be from an earlier host; try this one on its own.
                 pending.appendleft(url)
         _check(transfer.cancelled)
         if pending or no_range:
@@ -564,14 +555,11 @@ def _extract_python(archive, runtime, required, cancelled, report):
             pass
     if written != required:
         raise ValueError('Standalone Python archive does not match the pinned unpack size.')
-    # Create links last so an archive member cannot write through one. The
-    # standalone builds only need relative links to other files in the prefix.
     for name, dest, target in links:
         _check(cancelled)
         if dest.parent.resolve() != dest.parent:
             raise ValueError(f'Invalid standalone Python link parent: {name!r}')
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Check both lexical traversal and the final physical resolution.
         if dest == prefix:
             raise ValueError(f'Invalid standalone Python symlink: {name!r}')
         level = len(dest.parent.relative_to(prefix).parts)
@@ -626,7 +614,6 @@ def _extract_zip(archive, runtime, target, cancelled, report, max_bytes):
             dest = base.joinpath(*parts)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if target == 'linux' and dest == site / 'nvidia/__init__.py' and item.file_size == 0:
-                # The pinned NVIDIA wheels each ship the same empty namespace file.
                 if dest.is_file() and not dest.is_symlink() and dest.stat().st_size == 0:
                     continue
             with source.open(item) as inp, dest.open('xb') as out:
@@ -654,8 +641,6 @@ def _probe(runtime, target, backends, cancelled):
 
     temp_parent = storage_directory()
     os.makedirs(temp_parent, exist_ok=True)
-    # EOF makes the worker exit immediately after its startup probe. Use files
-    # so diagnostics from a native library can never fill a pipe and hang it.
     with (tempfile.TemporaryFile(dir=temp_parent) as stdout,
           tempfile.TemporaryFile(dir=temp_parent) as stderr):
         with spawn(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as process:
@@ -750,7 +735,6 @@ def install_pack(*, progress=None, cancelled=None, artifact_dir: Path | None = N
                     _extract_zip(archive, runtime, target, cancelled, unpack_progress, status.required_free_bytes)
                 archive.unlink()
             if target == 'win32':
-                # Preserve the desktop's app-local C++ runtime for portable PCs.
                 if getattr(sys, 'frozen', False):
                     for pattern in ('msvcp140*.dll', 'vcruntime140*.dll'):
                         for library in _CORE.parent.glob(pattern):

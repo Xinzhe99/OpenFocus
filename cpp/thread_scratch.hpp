@@ -52,4 +52,4 @@ Scratch& thread_scratch() {
 #endif
 }
 
-}  // namespace openfocus
+}

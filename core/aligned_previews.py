@@ -85,14 +85,9 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
     kind, operation = _operation(frame)
     if kind is None:
         return None
-    # Preserve available detail until the final geometric sampling (especially
-    # a tight ROI). Point operations and snapshots can use the final size.
     geometry = kind in ('alignment', 'perspective', 'crop')
     source = _registered_preview(frame.source, should_cancel, captured_only,
                                  PREVIEW_EDGE if geometry else edge, source_capture)
-    # Normalization only changes the numeric range for fusion. Keep native
-    # preview codes so display conversion (including linear RAW) uses its
-    # original range. Exposure replay scales either representation equally.
     if source is None or kind in ('snapshot', 'normalize'):
         return source
     image, is_display = source
@@ -107,8 +102,6 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
     elif kind == 'perspective':
         matrix = np.asarray(operation.matrix, dtype=np.float64).reshape(3, 3)
         if out_shape == (h, w) and image.shape[:2] == frame.source.shape[:2]:
-            # At native sampling density, use the same kernel and forward map
-            # as the render (including its crop translation).
             from core.registration import interpolation_flag
             flag = interpolation_flag(getattr(operation, 'interpolation', 'lanczos'))
             return cv2.warpPerspective(image, matrix, (w, h), flags=flag), is_display

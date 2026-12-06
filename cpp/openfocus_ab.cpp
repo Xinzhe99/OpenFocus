@@ -408,7 +408,6 @@ int select_a_no_bg_packed_row(
     return state;
 }
 
-// Samples of one row are adjacent in memory (packed channels, unit steps).
 inline bool rows_are_packed(const ArrayView& v) {
     if (v.ndim == 2) {
         return v.stride[1] == 1;
@@ -449,14 +448,11 @@ void copy_scaled_rows_typed(const ArrayView& dst, const ArrayView& src,
             continue;
         }
         for (int64_t i = 0; i < elems; ++i) {
-            // Only the low bits survive the store, so 32-bit wraparound is exact.
             dr[i] = static_cast<DstT>(static_cast<uint32_t>(sr[i]) * scale);
         }
     }
 }
 
-// dst[y, ...] = src[y, ...] * scale for packed integer rows of equal shape.
-// Returns false when the layout needs the generic accessors.
 bool copy_scaled_rows(const ArrayView& dst, const ArrayView& src,
                       int64_t start, int64_t stop, int64_t scale) {
     if (src.is_float || dst.is_float || src.ndim != dst.ndim
@@ -471,7 +467,6 @@ bool copy_scaled_rows(const ArrayView& dst, const ArrayView& src,
     if (start >= stop || elems <= 0) {
         return true;
     }
-    // Overlapping planes keep the element-by-element order of the generic path.
     const auto low_address = [start, stop](const ArrayView& v) {
         const int64_t y = v.stride[0] < 0 ? stop - 1 : start;
         return static_cast<const uint8_t*>(v.data) + y * v.stride[0] * v.itemsize;
@@ -496,7 +491,7 @@ bool copy_scaled_rows(const ArrayView& dst, const ArrayView& src,
     return true;
 }
 
-}  // namespace
+}
 
 void of_gray_rows_cpp(const ArrayView& image, const ArrayView& output,
                       int64_t start, int64_t stop, int64_t scale, bool depth_color) {
@@ -658,7 +653,6 @@ void of_down2_rows_cpp(const ArrayView& image, const ArrayView& output,
                     const int32_t* ib = static_cast<const int32_t*>(image.data);
                     const int32_t* r0 = ib + top * image.stride[0];
                     const int32_t* r1 = ib + bottom * image.stride[0];
-                    // Keep the sum and scaled product wide for int32 inputs.
                     for (int64_t x = 0; x < full_w; ++x) {
                         const int64_t left = 2 * x;
                         const int64_t tot = static_cast<int64_t>(r0[left]) + r0[left + 1]
@@ -1388,7 +1382,6 @@ void of_depth_axis_iir_cpp(
                 for (int64_t c = 0; c < cols; ++c) {
                     acc[c] = static_cast<uint32_t>((static_cast<uint64_t>(acc[c]) << 4u) / static_cast<uint64_t>(cnt));
                 }
-                // Forward y = 0
                 {
                     const uint16_t* sr0 = src + left;
                     const uint16_t* gr0 = guide + left;
@@ -1421,7 +1414,6 @@ void of_depth_axis_iir_cpp(
                 for (int64_t c = 0; c < cols; ++c) {
                     acc[c] = last_fr[c] << 4u;
                 }
-                // Backward y = h - 1
                 {
                     const int64_t yt = h - 1;
                     const uint16_t* sr = src + yt * src_sy + left;
@@ -1459,7 +1451,6 @@ void of_depth_axis_iir_cpp(
         return;
     }
 
-    // Horizontal (axis == 1): each row is independent -> keep row history in L1/L2 per-thread buffer, zero full-plane transpose.
     const int64_t row_band = 16;
     const int threads = (!overlap_blocks_avx2 && h * w >= 131072) ? num_threads : 1;
     openfocus::parallel_bands(h, row_band, threads, [&](int64_t start, int64_t stop) {
@@ -2091,7 +2082,7 @@ void resample_rows_u16_with_plan(
     }
 }
 
-}  // namespace
+}
 
 void of_resample_rows_u16_cpp(
     const uint16_t* src, int64_t s_sy, int64_t sw,
@@ -2126,7 +2117,6 @@ void of_merge_rows_cpp(
 ) {
     const int64_t width = accumulator.shape[1];
     if (first) {
-        // Packed integer rows copy as typed rows; other layouts use the loops below.
         if (copy_scaled_rows(accumulator, image, start, stop, scale)) {
             return;
         }
@@ -2409,7 +2399,7 @@ inline int depth_axis_threads(int64_t pixels, int axis, int limit) {
     return std::max(1, std::min(limit, static_cast<int>(wanted)));
 }
 
-}  // namespace
+}
 
 void of_a_process_frame_cpp(
     const ArrayView& image,
@@ -2436,7 +2426,6 @@ void of_a_process_frame_cpp(
     const int64_t w0 = half_gray.shape[1];
     const int threads = (height * width >= 262144) ? std::max(1, num_threads) : 1;
 
-    // Step 1: Fused image -> half_gray in L2-sized strips without allocating a full-res (H, W) gray buffer.
     {
         const int h0_threads = (h0 * w0 >= 65536) ? threads : 1;
         parallel_bands(h0, 64, h0_threads, [&](int64_t start, int64_t stop) {
@@ -2469,7 +2458,6 @@ void of_a_process_frame_cpp(
         });
     }
 
-    // Step 2: Coarse Burt pyramid levels 1 .. levels - 1 using ping-pong scratch.
     if (levels > 1) {
         const int64_t h1 = (h0 + 1) / 2;
         const int64_t w1 = (w0 + 1) / 2;
@@ -2519,7 +2507,6 @@ void of_a_process_frame_cpp(
         }
     }
 
-    // Step 3: Select rows across band slots with inline L1 gray conversion.
     ArrayView null_gray{};
     null_gray.data = nullptr;
     null_gray.shape[0] = height;
@@ -2738,8 +2725,6 @@ void of_b_activity_and_select_cpp(
     const int iir_x_threads = depth_axis_threads(pixels, 1, threads);
     const int iir_y_threads = depth_axis_threads(pixels, 0, threads);
 
-    // Fine filter: half_gray -> work_buf (skipped only when radius == 0, i.e. q_fine == 0;
-    // when 0 < radius < 1, r_fine == 0 and of_depth_axis_iir_cpp clamps count to 1).
     if (q_fine > 0) {
         of_depth_axis_iir_cpp(half_gray, hg_sy, nullptr, 0, work_buf, wb_sy, hh, hw,
                               q_fine, t_fine, 0, 0, r_fine, 1, iir_x_threads);
@@ -2753,12 +2738,10 @@ void of_b_activity_and_select_cpp(
         });
     }
 
-    // Pointwise activity difference: (half_gray, work_buf) -> work_buf
     parallel_bands(hh, 128, row_threads, [&](int64_t s, int64_t e) {
         of_activity_rows_cpp(half_gray, hg_sy, work_buf, wb_sy, work_buf, wb_sy, hw, s, e);
     });
 
-    // Coarse filter in-place on work_buf
     if (q_coarse > 0) {
         of_depth_axis_iir_cpp(work_buf, wb_sy, nullptr, 0, work_buf, wb_sy, hh, hw,
                               q_coarse, t_coarse, 0, 0, r_coarse, 1, iir_x_threads);
@@ -2766,7 +2749,6 @@ void of_b_activity_and_select_cpp(
                               q_coarse, t_coarse, 0, 0, r_coarse, 0, iir_y_threads);
     }
 
-    // Initialize (frame 0) or select (frame > 0)
     if (first) {
         parallel_bands(hh, 128, row_threads, [&](int64_t s, int64_t e) {
             if (work_buf != best) {
@@ -3041,4 +3023,4 @@ void of_b_merge_frame_parallel_cpp(
     });
 }
 
-}  // namespace openfocus
+}

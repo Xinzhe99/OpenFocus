@@ -245,8 +245,6 @@ def fuse_scan(scan, *, should_cancel=None, progress=None, use_gpu=True):
     origin_x = min(view.x_um for view in scan.views)
     origin_y = min(view.y_um for view in scan.views)
     pixel_x, pixel_y = scan.pixel_size_um
-    # Budget thumbnail and Qt pixels together. A large scan should not keep one
-    # megapixel of display pixels for every view regardless of viewport size.
     preview_size = min(1024, max(1, math.isqrt((16 << 20) // usable_count)))
     preview_pixels = preview_size**2
     require_memory(usable_count * preview_pixels * 7 + preview_pixels * 16)
@@ -316,8 +314,6 @@ def write_microscope_tiff(path, plan, calibration, *, should_cancel=None, progre
                              ensure_ascii=True, allow_nan=False)
 
     def tiles():
-        # Each tile is consumed by the uncompressed single-writer iterator before
-        # this buffer is reused. TIFF pads the right and bottom edge tiles.
         buffer = np.empty((tile, tile, channels), dtype=plan.dtype)
         blank = None
         for _, _, w, h, colors, opacity in _render_tiles(plan, tile, should_cancel, progress):
@@ -336,8 +332,6 @@ def write_microscope_tiff(path, plan, calibration, *, should_cancel=None, progre
     descriptor, temporary = tempfile.mkstemp(prefix='.openfocus-mosaic-', suffix='.tif', dir=directory)
     os.close(descriptor)
     try:
-        # Halos make each block large enough for vectorized kernels, while
-        # scheduling a full OpenCV pool on every pyramid level adds overhead.
         with scoped_opencv_threads(2):
             tifffile.imwrite(temporary, tiles(), shape=(height, width, channels), dtype=plan.dtype,
                              tile=(tile, tile), photometric='rgb', planarconfig='contig',

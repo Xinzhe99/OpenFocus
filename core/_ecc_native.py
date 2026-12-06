@@ -1173,7 +1173,6 @@ def find_transform_ecc_homography_pyramids(
             return None, None
         return float(final_cc), np.array(W_f32, copy=True)
 
-    # Coarse-to-fine IC refinement (Numba fallback)
     n_levels = len(tpl_pyr)
     for lvl in range(n_levels - 1, -1, -1):
         tl, sl = tpl_pyr[lvl], src_pyr[lvl]

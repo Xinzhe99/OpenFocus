@@ -32,7 +32,6 @@ KIND_MPS = "MPS"
 KIND_CPU = "CPU"
 KIND_UNAVAILABLE = "N/A"
 
-# MPS shares physical memory with the CPU, so it has no separate VRAM pool.
 DEVICE_MEMORY_KINDS = (KIND_CUDA, KIND_ROCM, KIND_XPU)
 ACCELERATOR_KINDS = DEVICE_MEMORY_KINDS + (KIND_MPS,)
 
@@ -53,7 +52,6 @@ _DEVICE_TYPES = {
     KIND_CPU: "cpu",
 }
 
-# Serializes the one expensive import and the one detection result.
 _LOCK = threading.RLock()
 _KIND = None
 _XPU_AVAILABLE = None
@@ -157,8 +155,6 @@ def _run_xpu_probe():
 def _xpu_probe_command():
     if getattr(sys, "frozen", False):
         return [sys.executable, "--_openfocus-xpu-probe"]
-    # Match the running process, not python -c's extra working-directory entry.
-    # An empty path denotes the parent's current directory at launch time.
     paths = [os.path.abspath(path) for path in sys.path if isinstance(path, str)]
     return [sys.executable, "-c",
             f"import sys; sys.path[:] = {paths!r}; "
@@ -369,8 +365,6 @@ def device_memory(kind, torch_module=None):
                 return None
             mem_get_info = getattr(xpu, "mem_get_info", None)
             if mem_get_info is None:
-                # Total from device properties is not free memory; using it
-                # as a budget would admit allocations the device cannot hold.
                 return None
             free, total = mem_get_info()
         else:

@@ -39,9 +39,7 @@ from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
-# The identity load_linear_raw reports when no make or model can be read.
 UNIDENTIFIED_CAMERAS = frozenset({("OpenFocus", "Linear RAW")})
-# LibRaw versions whose linear AHD develop the kernel reproduces.
 TESTED_LIBRAW_VERSIONS = frozenset({(0, 22)})
 # rawpy's arm64 LibRaw fuses the CIELab multiply-adds; the kernel keeps them separate, as
 # LibRaw's x86-64 builds do.
@@ -116,8 +114,6 @@ def _find_libraw_openmp():
         logger.debug("rawpy's OpenMP runtime not found", exc_info=True)
     return None
 
-
-# --- LibRaw C API (rawpy's bundled library) -------------------------------------------
 
 _capi_lock = threading.Lock()
 _capi_loaded = False
@@ -208,8 +204,6 @@ def libraw_probe(path, rawpy_module) -> Optional[tuple[np.ndarray, np.ndarray]]:
     return (cam, pattern) if np.isfinite(cam).all() else None
 
 
-# --- CIELab cube-root table -----------------------------------------------------------
-
 _table_lock = threading.Lock()
 _table: Optional[np.ndarray] = None
 _table_loaded = False
@@ -260,8 +254,6 @@ def cube_root_table() -> Optional[np.ndarray]:
         return _table
 
 
-# --- Gates ----------------------------------------------------------------------------
-
 def _same_setting(value, expected) -> bool:
     if isinstance(expected, (list, tuple)):
         return isinstance(value, (list, tuple)) and list(value) == list(expected)
@@ -308,12 +300,8 @@ def _native_kernel():
     return getattr(native, "bayer_ahd_linear_u16", None) if native is not None else None
 
 
-# --- First-frame check per camera -----------------------------------------------------
-
 _verdict_lock = threading.Lock()
 _verdicts: dict[tuple, bool] = {}
-# Cameras that produced a frame with zero samples: their frames are scanned (about 2 ms)
-# before the kernel runs, so a frame LibRaw must repair is not developed twice.
 _zero_prone: set[tuple] = set()
 
 
@@ -333,8 +321,6 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     native output while LibRaw develops: ``admit_check(extra_bytes)`` must admit LibRaw's
     develop plus that much more, raising ``ResourceLimitError`` when it cannot.
     """
-    # Unidentified cameras share one placeholder name, so a verdict could not be trusted
-    # across them.
     make, model = (str(part).strip() for part in camera)
     if not make or not model or (make, model) in UNIDENTIFIED_CAMERAS:
         return libraw_develop()
@@ -354,8 +340,6 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     if verdict is None:
         from core.resource_policy import ResourceLimitError
 
-        # Checking holds the native output through LibRaw's develop; without room for
-        # both, stay on LibRaw.
         try:
             admit_check(int(np.prod(shape)) * 2)
         except ResourceLimitError:
@@ -376,7 +360,6 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     reference = libraw_develop()
     same = reference.shape == out.shape and reference.dtype == out.dtype and np.array_equal(reference, out)
     with _verdict_lock:
-        # A mismatch wins over a match recorded by a concurrent first frame.
         if same:
             _verdicts.setdefault(key, True)
         else:

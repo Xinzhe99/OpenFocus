@@ -12,8 +12,6 @@ if hasattr(errno, "ENODATA"):
 
 
 def _apply_permissions(path, reference, mode):
-    # chmod restores the effective mask on an inherited ACL. Copy the ACL
-    # itself where available, since overwrite targets can have different entries.
     if hasattr(os, "getxattr"):
         try:
             acl = os.getxattr(reference, _ACCESS_ACL)
@@ -38,7 +36,6 @@ def apply_default_mode(path, destination):
         return
     directory = os.path.dirname(os.path.abspath(destination))
     probe = os.path.join(directory, f".openfocus-mode-{uuid.uuid4().hex}")
-    # Keep the probe empty. The staged data is private until publication.
     fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         _apply_permissions(path, fd, os.fstat(fd).st_mode)
@@ -69,7 +66,6 @@ def apply_default_directory_mode(path, *, limit=0o777):
     probe = os.path.join(parent, f".openfocus-mode-{uuid.uuid4().hex}")
     os.mkdir(probe)
     try:
-        # Both directories inherit the same ACL. Restore its effective mask.
         os.chmod(path, os.stat(probe).st_mode & (limit | stat.S_ISGID))
     finally:
         os.rmdir(probe)

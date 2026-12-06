@@ -28,7 +28,6 @@ def _score_attention(q, k, v, mask=None):
     """Float32 attention for a bounded block with the complete key axis."""
     if q.is_cuda:
         if q.ndim == 3:
-            # CUDA's fused kernel takes [batch, heads, tokens, channels].
             result = F.scaled_dot_product_attention(q[:, None], k[:, None], v[:, None])
             return result[:, 0]
         if mask.ndim == 4:
@@ -97,13 +96,13 @@ class IntraLayerWindowAttention(nn.Module):
         self.rel_pos_bias_table = nn.Parameter(torch.zeros((2 * window - 1) ** 2, num_heads))
         nn.init.trunc_normal_(self.rel_pos_bias_table, std=.02)
         coords = torch.stack(torch.meshgrid(torch.arange(window), torch.arange(window), indexing='ij'))
-        coords = coords.flatten(1)                                   # 2, T
-        rel = coords[:, :, None] - coords[:, None, :]                # 2, T, T
-        rel = rel.permute(1, 2, 0).contiguous()                      # T, T, 2
+        coords = coords.flatten(1)
+        rel = coords[:, :, None] - coords[:, None, :]
+        rel = rel.permute(1, 2, 0).contiguous()
         rel[:, :, 0] += window - 1
         rel[:, :, 1] += window - 1
         rel[:, :, 0] *= 2 * window - 1
-        self.register_buffer('rel_index', rel.sum(-1), persistent=False)  # T, T
+        self.register_buffer('rel_index', rel.sum(-1), persistent=False)
 
         self.norm2 = nn.LayerNorm(dim)
         self.mlp = Mlp(dim, mlp_ratio)
@@ -122,7 +121,7 @@ class IntraLayerWindowAttention(nn.Module):
 
     @staticmethod
     def _shift_mask(mw):
-        am = mw.unsqueeze(1) - mw.unsqueeze(2)                      # nW, T, T
+        am = mw.unsqueeze(1) - mw.unsqueeze(2)
         am = am.masked_fill(am != 0, -100.0).masked_fill(am == 0, 0.0)
         return am
 
@@ -141,7 +140,6 @@ class IntraLayerWindowAttention(nn.Module):
                 mask = bias
             else:
                 mask = bias.unsqueeze(0) + self._shift_mask(regions[window_slice]).unsqueeze(1)
-            # Keep window and head axes distinct to broadcast the mask directly.
             for layer in range(0, layers, layer_block):
                 layer_slice = slice(layer, layer + layer_block)
                 q, k, v = qkv[:, layer_slice, window_slice].unbind(0)
@@ -153,29 +151,27 @@ class IntraLayerWindowAttention(nn.Module):
         M, h, w, C = x.shape
         ws, T, heads, d = self.ws, self.ws * self.ws, self.heads, self.head_dim
         nW = (h // ws) * (w // ws)
-        # Shift only when the feature map is larger than one window.
         s = self.shift if min(h, w) > ws else 0
 
         shortcut = x
         x = self.norm1(x)
         if s > 0:
             x = torch.roll(x, shifts=(-s, -s), dims=(1, 2))
-        xw = window_partition(x, ws)                                 # M*nW, T, C
+        xw = window_partition(x, ws)
 
         qkv = self.qkv(xw).reshape(M, nW, T, 3, heads, d)
         bias = self.rel_pos_bias_table[self.rel_index.reshape(-1)].reshape(T, T, heads)
-        bias = bias.permute(2, 0, 1)                                 # heads, T, T
+        bias = bias.permute(2, 0, 1)
         regions = self._shift_regions(h, w, s, x.device) if s > 0 else None
         if self.bounded_workspace and M * nW * heads * T * T > attention_workspace.SCORE_ELEMENTS:
             del x, xw
             o = self._bounded_windows(qkv.permute(3, 0, 1, 4, 2, 5), bias, regions)
             del qkv
         else:
-            # Select the projections before permuting their heads in the export.
             q, k, v = (qkv.select(3, i).permute(0, 1, 3, 2, 4).reshape(M, nW * heads, T, d)
                        for i in range(3))
             if regions is not None:
-                full = bias.unsqueeze(0) + self._shift_mask(regions).unsqueeze(1)  # nW, heads, T, T
+                full = bias.unsqueeze(0) + self._shift_mask(regions).unsqueeze(1)
             else:
                 full = bias.unsqueeze(0).expand(nW, -1, -1, -1)
             full = full.reshape(1, nW * heads, T, T).to(q.dtype)
@@ -224,8 +220,6 @@ class InterLayerAttention(nn.Module):
         output = qkv.new_empty((sites, layers, heads, dim))
         for start in range(0, sites, site_block):
             site_slice = slice(start, start + site_block)
-            # Pack projections once per site block. Every query sees the same
-            # keys and values in the original focal-layer order.
             q, k, v = (part.reshape(-1, layers, dim) for part in qkv[:, site_slice].unbind(0))
             for layer in range(0, layers, query_block):
                 query_slice = slice(layer, layer + query_block)
@@ -247,7 +241,7 @@ class InterLayerAttention(nn.Module):
             hp, wp = h, w
 
         M = B * hp * wp
-        t = xs.permute(0, 2, 3, 1, 4).reshape(M, N, C)              # M groups of N tokens
+        t = xs.permute(0, 2, 3, 1, 4).reshape(M, N, C)
 
         qkv = self.qkv(self.norm1(t)).reshape(M, N, 3, self.heads, self.head_dim)
         if self.bounded_workspace and M * self.heads * N * N > attention_workspace.SCORE_ELEMENTS:
@@ -255,12 +249,12 @@ class InterLayerAttention(nn.Module):
             del qkv
         else:
             q, k, v = (qkv.select(2, i).permute(0, 2, 1, 3) for i in range(3))
-            o = F.scaled_dot_product_attention(q, k, v)              # M, heads, N, d
+            o = F.scaled_dot_product_attention(q, k, v)
             o = o.transpose(1, 2).reshape(M, N, C)
         t = t + self.proj(o)
         t = t + self.mlp(self.norm2(t))
 
-        y = t.reshape(B, hp, wp, N, C).permute(0, 3, 1, 2, 4)        # B, N, hp, wp, C
+        y = t.reshape(B, hp, wp, N, C).permute(0, 3, 1, 2, 4)
         if self.pool > 1:
             delta = (y - xs).permute(0, 1, 4, 2, 3).reshape(B * N, C, hp, wp)
             delta = F.interpolate(delta, size=(h, w), mode='bilinear', align_corners=False)
@@ -298,7 +292,7 @@ class AttentionRound(nn.Module):
         self.inter_a = InterLayerAttention(dim, heads, mlp_ratio, pool=inter_pool)
         self.inter_b = InterLayerAttention(dim, heads, mlp_ratio, pool=inter_pool)
 
-    def forward(self, x):                                            # [B, N, h, w, C]
+    def forward(self, x):
         B, N, h, w, C = x.shape
         x = self.intra_a(x.reshape(B * N, h, w, C)).reshape(B, N, h, w, C)
         x = self.inter_a(x)
@@ -315,7 +309,7 @@ class PatchMerging(nn.Module):
         self.norm = nn.LayerNorm(4 * dim_in)
         self.reduction = nn.Linear(4 * dim_in, dim_out, bias=False)
 
-    def forward(self, x):                                            # [B, N, h, w, C]
+    def forward(self, x):
         B, N, h, w, C = x.shape
         x = x.reshape(B * N, h, w, C)
         x = torch.cat([x[:, 0::2, 0::2], x[:, 1::2, 0::2],
@@ -334,11 +328,11 @@ class PixelShuffleUp(nn.Module):
         self.norm = nn.LayerNorm(dim_in)
         self.proj = nn.Linear(dim_in, dim_out * r * r)
 
-    def forward(self, x):                                            # [B, N, h, w, C_in]
+    def forward(self, x):
         B, N, h, w, _ = x.shape
-        x = self.proj(self.norm(x))                                  # B, N, h, w, dim_out*r*r
+        x = self.proj(self.norm(x))
         x = x.reshape(B * N, h, w, -1).permute(0, 3, 1, 2)
-        x = F.pixel_shuffle(x, self.r)                               # B*N, dim_out, r*h, r*w
+        x = F.pixel_shuffle(x, self.r)
         x = x.permute(0, 2, 3, 1).reshape(B, N, h * self.r, w * self.r, self.dim_out)
         return x
 
@@ -352,11 +346,11 @@ class Head(nn.Module):
         self.norm = nn.LayerNorm(dim)
         self.proj = nn.Linear(dim, r * r)
 
-    def forward(self, x):                                            # [B, N, h, w, C]
+    def forward(self, x):
         B, N, h, w, _ = x.shape
-        x = self.proj(self.norm(x))                                  # B, N, h, w, r*r
+        x = self.proj(self.norm(x))
         x = x.reshape(B * N, h, w, -1).permute(0, 3, 1, 2)
-        x = F.pixel_shuffle(x, self.r)                               # B*N, 1, r*h, r*w
+        x = F.pixel_shuffle(x, self.r)
         return x.reshape(B, N, h * self.r, w * self.r)
 
 
@@ -374,10 +368,10 @@ class FineHead(nn.Module):
         self.img = nn.Sequential(nn.Conv2d(1, cf, 3, padding=1), nn.GELU(), nn.Conv2d(cf, cf, 3, padding=1), nn.GELU())
         self.fuse = nn.Sequential(nn.Conv2d(2 * cf, 2 * cf, 3, padding=1), nn.GELU(), nn.Conv2d(2 * cf, 1, 1))
 
-    def forward(self, x, img):                                       # x [B, N, h, w, C], img [B*N, 1, r*h, r*w]
+    def forward(self, x, img):
         B, N, h, w, _ = x.shape
         x = self.proj(self.norm(x)).reshape(B * N, h, w, -1).permute(0, 3, 1, 2)
-        x = F.pixel_shuffle(x, self.r)                               # B*N, cf, r*h, r*w
+        x = F.pixel_shuffle(x, self.r)
         z = self.fuse(torch.cat([x, self.img(img)], 1))
         return z.reshape(B, N, h * self.r, w * self.r)
 
@@ -417,9 +411,6 @@ class StackMFFV3(nn.Module):
     def __init__(self, C1=32, C2=64, rounds=(1, 2, 1), window=8, mlp_ratio=2.0,
                  inter_pool=1, heads=(2, 4), intra='attn', layer_pos=False, regression=False):
         super().__init__()
-        # Ablation switches: intra='conv' replaces window attention by a conv block; layer_pos adds a learned
-        # embedding of the layer index after the stem (breaks permutation equivariance); regression=True makes
-        # inference round the soft-argmax index (V2-style) instead of taking the argmax class.
         self.regression = regression
         self.layer_pos = nn.Parameter(torch.zeros(64, C1)) if layer_pos else None
         assert len(rounds) == 3
@@ -449,7 +440,7 @@ class StackMFFV3(nn.Module):
             xp = F.pad(xp, (0, pw, 0, ph), mode=mode)
         Hp, Wp = H + ph, W + pw
 
-        t = self.stem(xp).permute(0, 2, 3, 1)                        # B*N, h, w, C1
+        t = self.stem(xp).permute(0, 2, 3, 1)
         t = self.stem_norm(t).reshape(B, N, Hp // 4, Wp // 4, self.C1)
         if self.layer_pos is not None:
             t = t + self.layer_pos[:N].view(1, N, 1, 1, self.C1)
@@ -462,12 +453,12 @@ class StackMFFV3(nn.Module):
         t = skip + self.up(t)
         for blk in self.stage3:
             t = blk(t)
-        logits = self.head(t)                                        # B, N, Hp, Wp
+        logits = self.head(t)
         return logits[..., :H, :W]
 
     def _fuse_from_logits(self, x, logits, mode):
-        probs = torch.softmax(logits.float(), dim=1)                 # B, N, H, W
-        focus = probs.argmax(dim=1)                                  # B, H, W (long)
+        probs = torch.softmax(logits.float(), dim=1)
+        focus = probs.argmax(dim=1)
         if getattr(self, 'regression', False):
             n_idx = torch.arange(probs.shape[1], device=probs.device, dtype=probs.dtype).view(1, -1, 1, 1)
             focus = (probs * n_idx).sum(1).round().long().clamp_(0, probs.shape[1] - 1)
@@ -494,7 +485,7 @@ class StackMFFV3(nn.Module):
         scales = tuple(float(s) for s in getattr(self, 'ms_scales', (1.0,)))
         if not scales or len(set(scales)) != len(scales) or any(not (0 < s < float('inf')) for s in scales):
             raise ValueError('inference scales must be nonempty, distinct, positive and finite')
-        if scales != (1.0,):   # also honor a single non-unit inference scale
+        if scales != (1.0,):
             H, W = x.shape[-2:]
             acc = P if 1.0 in scales else torch.zeros_like(P)
             for s_ in scales:
@@ -536,9 +527,6 @@ class StackMFFLoop(nn.Module):
     def __init__(self, C1=48, C2=96, heads=(3, 6), window=8, mlp_ratio=2.0, inter_pool=2, kmax=4,
                  share_fine=False, intra='attn', layer_pos=False, regression=False, single_scale=False, fine_head=False):
         super().__init__()
-        # ablation switches: intra='conv' (conv block instead of window attention), layer_pos (learned embedding
-        # of the layer index; breaks equivariance), regression (inference rounds the soft-argmax index),
-        # single_scale (no 1/8 loop: the 1/4 unit is applied K times instead)
         self.C1, self.C2, self.window, self.kmax = C1, C2, window, kmax
         self.regression, self.single_scale = regression, single_scale
         self.layer_pos = nn.Parameter(torch.zeros(64, C1)) if layer_pos else None

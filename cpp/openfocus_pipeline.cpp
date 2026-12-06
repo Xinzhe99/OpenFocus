@@ -164,7 +164,7 @@ void table_rows_typed(
     }
 }
 
-}  // namespace
+}
 
 void of_table_rows_cpp(
     const ArrayView& image,
@@ -267,8 +267,6 @@ void of_fill_linear_axis_cpp(
 
 namespace {
 
-// `fast_row(pixels, elems, &sum)` may sum a packed row with SIMD; it returns
-// false to request the element-by-element loop.
 template <typename SampleT, typename Convert, typename FastRow>
 double exposure_mean(const ArrayView& image, int num_threads, Convert convert, FastRow fast_row) {
     const int64_t height = image.shape[0];
@@ -334,7 +332,7 @@ double exposure_mean(const ArrayView& image, int num_threads, Convert convert, F
     return static_cast<double>(total) / static_cast<double>(count);
 }
 
-}  // namespace
+}
 
 double of_exposure_mean_cpp(
     const ArrayView& image,
@@ -351,7 +349,6 @@ double of_exposure_mean_cpp(
     }
     if (normalize_uint16) {
         return exposure_mean<uint16_t>(image, num_threads, [](uint16_t value) {
-            // Match float32 fusion input normalization before summing in double.
             constexpr float scale = 255.0f / 65535.0f;
             const float normalized = static_cast<float>(value) * scale;
             return static_cast<double>(normalized);
@@ -373,8 +370,6 @@ void of_exposure_u16_rgb_sums_cpp(const ArrayView& image, double* sums) {
     const int64_t pixel_stride = image.stride[1];
     const int64_t channel_stride = image.stride[2];
     const bool reverse = channel_stride == -1;
-    // Below 2^21 the scaled codes add exactly in double, in any order.
-    // Each channel has at most 255 * width per row.
     const bool packed_avx = pixel_stride == 3 && (channel_stride == 1 || reverse)
         && width >= 8 && width <= (1 << 21) / 255 && simd::use_avx2();
     constexpr float scale = 255.0f / 65535.0f;
@@ -424,8 +419,6 @@ void of_apply_exposure_gain_cpp(
     int threads = 1;
     if (num_threads > 1 && rows > 128 && rows * row_elems >= 65536 && packed
             && (output.stride[0] >= row_elems || output.stride[0] <= -row_elems)) {
-        // Parallel bands may write their own source samples in place, or
-        // write separate storage. Shifted aliases must keep serial row order.
         const bool in_place = image.data == output.data && image.itemsize == output.itemsize
             && image.stride[0] == output.stride[0];
         if (in_place) {
@@ -1047,8 +1040,6 @@ void of_u16_to_display_u8_cpp(
                              && dst.stride[2] == 1 && dst.stride[1] == channels));
     const int64_t row_elems = width * channels;
 
-    // Exact identity for all v in [0, 65535]: (v + 128) / 257 == ((v + 128) * 65281) >> 24
-    // because 257 * 65281 = 16777217 = 2^24 + 1.
     parallel_bands(height, 128, threads, [&](int64_t start, int64_t stop) {
         for (int64_t y = start; y < stop; ++y) {
             if (packed && !bgr_rev) {
@@ -1063,8 +1054,6 @@ void of_u16_to_display_u8_cpp(
                     __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sr + i));
                     __m128i lo = _mm_add_epi32(_mm_unpacklo_epi16(x, v_zero), v_128);
                     __m128i hi = _mm_add_epi32(_mm_unpackhi_epi16(x, v_zero), v_128);
-                    // Unsigned 32-bit multiply via mullo/mul_epu32 (all values < 65664).
-                    // Use SSE2-only _mm_mul_epu32 on even/odd lanes for maximum portability.
                     __m128i lo_e = _mm_srli_epi64(_mm_mul_epu32(lo, v_mul), 24);
                     __m128i lo_o = _mm_srli_epi64(_mm_mul_epu32(_mm_srli_si128(lo, 4), v_mul), 24);
                     __m128i lo_q = _mm_or_si128(
@@ -1187,4 +1176,4 @@ void of_bgr_to_rgb_cpp(
     });
 }
 
-}  // namespace openfocus
+}

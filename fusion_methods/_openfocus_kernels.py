@@ -65,7 +65,6 @@ A_BLEND_LIMIT = 65536
 A_SATURATED, A_SHARP, A_BACKGROUND = range(3)
 
 _BURT_MAX_HALF_WIDTH = 65536
-# Small renders seldom recover the extra time to compile the cached-row kernel.
 _BURT_CACHE_MIN_PIXELS = 512 * 512
 
 
@@ -300,7 +299,6 @@ def _burt_laplacian_row(gray, reduced, output, y):
     wy0 = 1 if y % 2 == 0 else 3
     wy1 = 4 - wy0
 
-    # Interpolate vertically first; each interior pair shares columns.
     g_row = gray[y]
     r0 = reduced[y0]
     r1 = reduced[y1]
@@ -338,7 +336,6 @@ def _burt_accumulate_row(laplacians, offset, height, width, response, level, y):
     row_b = offset + max(0, min(y0 + 1, height - 1)) * width
     left = np.int64(laplacians[row_a]) * (den - fy) + np.int64(laplacians[row_b]) * fy
     if level == 1:
-        # The two-pixel spans use complementary horizontal weights.
         response[0] += (left + 2) >> 2
         for x in range(1, width):
             right = (np.int64(laplacians[row_a + x]) * (den - fy)
@@ -356,8 +353,6 @@ def _burt_accumulate_row(laplacians, offset, height, width, response, level, y):
     for x in range(end):
         response[x] += value
 
-    # Each span starts at horizontal weight 1/den, then advances by 2/den.
-    # Hoist clamping and both vertical interpolations out of the pixel loop.
     rounding = 1 << (2 * shift - 1)
     for column in range(1, width):
         right = (np.int64(laplacians[row_a + column]) * (den - fy)
@@ -900,7 +895,6 @@ def burt_cache_bytes(gray, levels):
     if (gray.dtype != np.uint16 or levels < 6 or half_width > _BURT_MAX_HALF_WIDTH
             or gray.size < _BURT_CACHE_MIN_PIXELS):
         return 0
-    # Six mixed rows, eight cached coarse rows, and two doubling buffers.
     return 4 * (16 * half_width + 10)
 
 
@@ -1004,7 +998,6 @@ def _select_rows_scalar(image, gray, half_gray, laplacians, levels, response, be
             previous = 0 if first else np.int64(best[y, x])
             if previous == A_MAX_RESPONSE:
                 continue
-            # Every contribution is nonnegative, so clamp only the final sum.
             score = min(np.int64(response[x]), A_MAX_RESPONSE)
             take = first or score > previous
             collect = has_bg and previous < A_BLEND_LIMIT and score < A_BLEND_LIMIT
@@ -1023,15 +1016,13 @@ def _select_rows_scalar(image, gray, half_gray, laplacians, levels, response, be
                     weight = np.float32(1.0 if score else 0.0)
                     background[local_y, x, weight_column] = weight
                 else:
-                    # Low responses fit 12 bits in code units. Keep the
-                    # minimum and runner-up in one slot beside the sums.
                     packed = np.int64(statistics[local_y, x, stat_column])
                     minimum = packed & 4095
                     second = packed >> 12
                     if score == 0:
                         if minimum:
                             statistics[local_y, x, stat_column] = second << 12
-                        continue  # Zero cannot win and adds no weight.
+                        continue
                     if take:
                         second = previous >> 4
                         ratio = np.float32(previous) / np.float32(score)
@@ -1482,15 +1473,7 @@ _DEFAULT_OUTPUT_U16_TO_F32_ROWS = output_u16_to_f32_rows
 _DEFAULT_OUTPUT_U16_TO_U8_ROWS = output_u16_to_u8_rows
 
 
-# External Numba callers (e.g. _openfocus_depth_rows) import _nb_merge_rows into
-# their own module globals, so resolve it via __getattr__ to return a compiled dispatcher.
-_EXPORTED_LAZY_FUNCS = {"_nb_merge_rows"}
-for _lazy_name in _EXPORTED_LAZY_FUNCS:
-    globals().pop(_lazy_name, None)
-
-
-def __getattr__(name):
-    if name in _EXPORTED_LAZY_FUNCS:
-        _ensure_numba()
-        return globals()[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def get_nb_merge_rows():
+    """Return the compiled Numba dispatcher for _nb_merge_rows."""
+    _ensure_numba()
+    return _nb_merge_rows

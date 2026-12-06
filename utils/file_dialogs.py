@@ -161,7 +161,7 @@ def _windows_folder_paths(parent, caption, directory, multiple):
         if obj.value:
             call(obj, 2, wintypes.ULONG, ())
 
-    initialized = ole.CoInitializeEx(None, 2)  # Shell dialogs require an STA.
+    initialized = ole.CoInitializeEx(None, 2)
     check(initialized, "CoInitializeEx")
     dialog = ptr()
     try:
@@ -174,10 +174,9 @@ def _windows_folder_paths(parent, caption, directory, multiple):
         flags = wintypes.DWORD()
         check(call(dialog, 10, hresult, (ctypes.POINTER(wintypes.DWORD),),
                    ctypes.byref(flags)), "GetOptions")
-        # FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST.
         flags.value |= 0x20 | 0x40 | 0x800
         if multiple:
-            flags.value |= 0x200  # FOS_ALLOWMULTISELECT
+            flags.value |= 0x200
         check(call(dialog, 9, hresult, (wintypes.DWORD,), flags), "SetOptions")
         if caption:
             check(call(dialog, 17, hresult, (wintypes.LPCWSTR,), caption), "SetTitle")
@@ -192,7 +191,7 @@ def _windows_folder_paths(parent, caption, directory, multiple):
                 release(folder)
         owner = int(parent.winId()) if parent is not None else 0
         result = call(dialog, 3, hresult, (wintypes.HWND,), owner)
-        if result & 0xffffffff == 0x800704C7:  # HRESULT_FROM_WIN32(ERROR_CANCELLED)
+        if result & 0xffffffff == 0x800704C7:
             return []
         check(result, "IFileOpenDialog.Show")
         items = ptr()
@@ -409,7 +408,6 @@ class _NativeFolderDialog:
         return list(self._files)
 
 
-
 def _use_native_file_dialog():
     return not _control_picker.get()
 
@@ -452,8 +450,6 @@ def _pick_native_file(parent, caption, directory, file_filter, selected_filter,
     from PyQt6.QtCore import QEventLoop
 
     directory = os.fspath(directory) if directory is not None else ""
-    # Save pickers keep their filters: their suffix completion reads the
-    # extension from the selected filter text.
     folded = (_case_insensitive_filters(file_filter)
               if accept == FileDialog.AcceptMode.AcceptOpen
               and _native_filters_need_case_folding() else {})
@@ -530,8 +526,6 @@ class FileDialog(QFileDialog):
         if edit is not None:
             edit.setText(self.directory().absolutePath())
             edit.setToolTip("")
-        # A directory selected before navigation must not survive as the next
-        # pick (in particular after double clicking into a child directory).
         if self.fileMode() == self.FileMode.Directory:
             filename = self.findChild(QLineEdit, "fileNameEdit")
             if filename is not None:

@@ -94,10 +94,6 @@ def publish_unique(path, writer, *, start=2, should_cancel=None, preserve_writer
                 exc_info=True)
 
 
-# Suffixes this app appends when it writes an aligned copy of a frame. A
-# source folder that once received them (older builds wrote `_registered`
-# files beside the originals) must not feed them back into the next stack:
-# 9 frames silently became 36, and every later batch fused duplicates.
 _ALIGNED_SUFFIX = re.compile(r'^(?P<stem>.+?)(?:_registered)+(?:_(?P<n>\d+))?$',
                              re.IGNORECASE)
 

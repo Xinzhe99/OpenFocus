@@ -162,8 +162,6 @@ def _create_observer(app):
                     callback()
 
         def poll_profiles(self):
-            # Profile assignment can change without any public QScreen signal.
-            # Check each displayed screen once here, outside the paint path.
             screens = {window.screen() for window in self.windows if window.isVisible()}
             for screen in screens - {None}:
                 profile = _read_screen_profile(screen)

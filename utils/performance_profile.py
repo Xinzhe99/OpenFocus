@@ -52,7 +52,6 @@ class _NullProfile:
         return _NULL_CONTEXT
 
     def __getattr__(self, name):
-        # Every recording method is a no-op on the null profile.
         return _ignore
 
 
@@ -265,7 +264,6 @@ class PerformanceProfile:
         self.errors = 0
         self.started = clock()
 
-    # ---- stages -----------------------------------------------------------
     def stage(self, name, *, resources=False):
         if threading.get_ident() != self._owner:
             return _ConcurrentStage(self, name)
@@ -308,7 +306,6 @@ class PerformanceProfile:
                             'height': int(y1 - y0), 'width': int(x1 - x0),
                             'frames': int(frames), 'stages': {}})
 
-    # ---- metadata ---------------------------------------------------------
     def set(self, section, **values):
         with self._lock:
             self._sections.setdefault(section, {}).update(values)
@@ -345,13 +342,10 @@ class PerformanceProfile:
                  pad_alignment=align or None,
                  clipped_area_ratio=round(clipped / area, 4),
                  padded_inference_area_ratio=round(padded / area, 4) if align else None,
-                 # Tiles cover the whole output, so the redundant share is the
-                 # clipped ratio minus one.
                  redundancy=round(clipped / area - 1, 4),
                  **{key: (int(value) if value is not None else None)
                     for key, value in blocks.items()})
 
-    # ---- neural sessions --------------------------------------------------
     def session_lookup(self, key, hit):
         """Account one session-cache lookup; key is a path-free description."""
         with self._lock:
@@ -401,7 +395,6 @@ class PerformanceProfile:
             if entry is not None:
                 entry['runs'] += 1
 
-    # ---- resolution cache -------------------------------------------------
     def cache_event(self, kind, event, nbytes=0, elapsed_ns=0):
         with self._lock:
             entry = self._cache.setdefault(kind, {'lookups': 0, 'hits': 0, 'misses': 0,
@@ -424,7 +417,6 @@ class PerformanceProfile:
             if degraded:
                 self._cache_degraded += 1
 
-    # ---- report -----------------------------------------------------------
     def report(self, outcome):
         """Deterministic JSON-ready report of everything recorded so far."""
         wall = self._clock() - self.started
@@ -537,7 +529,6 @@ def _stage_tree(stages):
             visit(path)
 
     visit(None)
-    # A partial report can hold a child whose parent never finished.
     ordered.extend(sorted(set(stages) - set(ordered)))
     return ordered
 

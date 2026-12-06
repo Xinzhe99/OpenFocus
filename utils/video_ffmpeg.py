@@ -39,7 +39,6 @@ class FFmpegWheel:
         return f'https://files.pythonhosted.org/packages/{self.pypi_path}/{filename}'
 
 
-# PyPI wheel hashes and executable hashes from imageio-ffmpeg's tagged source manifest.
 _WHEELS = {
     ('win32', 'x86_64'): FFmpegWheel(
         'win_amd64', 'd9/07/73b19acba7237928a8199c5526d9370b842bf51db457c4cbe835d7d2b9cd',

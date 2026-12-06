@@ -32,13 +32,11 @@ _logger = logging.getLogger("openfocus")
 _logger.addHandler(logging.NullHandler())
 _lock = threading.RLock()
 _handler = None
-# Propagation the logger had before setup_logging turned it off; restored on shutdown.
 _propagate_before_setup = None
 _directory = None
 _session_marker = None
 _session_started = False
 _session_had_error = False
-# Explicit CLI and control-channel overrides survive repeated logging setup.
 _runtime_level = None
 _context = ContextVar("openfocus_operation", default=None)
 _SESSION_FILE = re.compile(
@@ -100,9 +98,9 @@ def _process_alive(pid):
         kernel.OpenProcess.restype = wintypes.HANDLE
         kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
         kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        handle = kernel.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        handle = kernel.OpenProcess(0x1000, False, pid)
         if not handle:
-            return ctypes.get_last_error() != 87  # INVALID_PARAMETER: PID absent
+            return ctypes.get_last_error() != 87
         try:
             code = wintypes.DWORD()
             return not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259
@@ -135,7 +133,7 @@ def _prune_old_logs(directory):
                     if not active[pid]:
                         os.unlink(entry.path)
                 except OSError:
-                    continue  # Retention cannot prevent the application starting.
+                    continue
     except OSError:
         pass
 
@@ -170,8 +168,6 @@ def set_log_level(level) -> int:
         _runtime_level = None if level is None else _resolve_level(level)
         applied = _resolve_level()
         if applied != previous:
-            # Record the change while the more detailed of the two levels is
-            # in force, at a level that it lets through.
             detailed = min(applied, previous)
             _logger.setLevel(detailed)
             _event("log_level.changed", {"level": logging.getLevelName(applied),
@@ -196,7 +192,7 @@ def setup_logging(log_dir=None, level=None) -> Path:
             return directory
         runtime_level = _runtime_level
         shutdown_logging()
-        _runtime_level = runtime_level  # Moving the log keeps the chosen detail.
+        _runtime_level = runtime_level
         _directory = directory
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -435,7 +431,7 @@ def log_operation(name: str, *, cancel_on=(), **details):
                 parent._note_child_failure(
                     operation.exc_info[1] if operation.exc_info is not None else None)
     finally:
-        operation.exc_info = None  # Do not retain image stacks via traceback frames.
+        operation.exc_info = None
         operation._reported_errors.clear()
         operation._parent = None
         _context.reset(token)

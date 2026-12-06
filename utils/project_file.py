@@ -70,8 +70,6 @@ def _require_local_reference(path):
         return
     from ctypes import windll
 
-    # Reject network shares, mapped network drives and device namespaces
-    # before asking the filesystem for metadata on an indirect reference.
     raw = os.fspath(path)
     if not os.path.isabs(raw) and not raw.startswith("\\\\"):
         raw = os.path.abspath(raw)
@@ -119,7 +117,6 @@ def _project_file_chunks(path, *, max_bytes, memory_factor, should_cancel=None, 
 
 
 def _read_project_json(path, *, should_cancel=None, reference=False, object_pairs_hook=None):
-    # Parsed containers and strings can take much more room than their JSON.
     chunks = _project_file_chunks(path, max_bytes=_PROJECT_JSON_LIMIT, memory_factor=32,
                                  should_cancel=should_cancel, reference=reference)
     return json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=object_pairs_hook)
@@ -255,7 +252,6 @@ def apply_template(window, settings):
     state = _collect_state(window)
     state["settings"].update(settings)
     if settings.get("thread_count") is not None:
-        # Applying a template is an explicit choice of processing settings.
         window.thread_count = int(settings["thread_count"])
     _apply_after_load(window, state)
     after = template_from_state(_collect_state(window))
@@ -349,8 +345,6 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
         "sharpen_strength": getattr(window, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
         "defect_mask_path": os.path.abspath(window.defect_mask_path) if getattr(window, "defect_mask_path", "") else "",
         "sensor_denoise": bool(getattr(window, "sensor_denoise", False)),
-        # The top-level flags describe *this* method; the per-method memory
-        # below is what a reopen actually restores.
         "base_frame_correct": bool(brightness("base_correct", method))
         if callable(brightness) else bool(getattr(window, "base_frame_correct", False)),
         "exposure_match": bool(brightness("exposure_match", method))
@@ -366,18 +360,12 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
         "reg_downscale_width": getattr(window, "reg_downscale_width", None),
         "ai_batch_size": getattr(window, "ai_batch_size", 2),
         "current_index": getattr(window, "current_display_index", -1),
-        # Frames the user excluded from processing: without this a reopened
-        # project silently renders a different set than the one on screen.
         "excluded_frames": sorted(
             int(i) for i in (getattr(window, "excluded_frames", set()) or set())),
-        # Scale-bar calibration & style (manual value only; metadata is
-        # re-detected per stack on load)
         "scale_bar_enabled": bool(getattr(window, "scale_bar_enabled", False)),
         "scale_um_per_px_manual": float(getattr(window, "scale_um_per_px_manual", 0.0) or 0.0),
         "scale_bar_position": getattr(window, "scale_bar_position", "bottom-right"),
         "scale_bar_color": getattr(window, "scale_bar_color", "auto"),
-        # Full style and scope: reopening a project must reproduce the bar
-        # the user committed, not fall back to defaults for the rest.
         "scale_bar_target": getattr(window, "scale_bar_target", "all"),
         "scale_bar_font_family": getattr(window, "scale_bar_font_family", ""),
         "scale_bar_font_size": float(getattr(window, "scale_bar_font_size", 0.0) or 0.0),
@@ -411,10 +399,6 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     lm = getattr(window, "label_manager", None)
     if lm is not None and hasattr(lm, "export_state"):
         labels = lm.export_state()
-    # Absolute paths: image_filenames are base names relative to the source
-    # folder, and appended frames may come from several folders. The loader
-    # keeps the real path of every frame; fall back to joining the current
-    # folder (and finally to the bare name) when that record is unavailable.
     folder = getattr(window, "current_folder_path", "") or ""
     recorded = list(getattr(window, "image_source_paths", None) or [])
     names = list(getattr(window, "image_filenames", []))
@@ -435,12 +419,8 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
         if os.path.isfile(cand):
             paths.append(cand)
             continue
-        # 多页 TIFF 的每帧是合成名（X_page_NNN.tif），磁盘上只有容器
-        # X.tif——不映射回容器的话工程永远校验失败，快照也无法恢复
         mapped = _multipage_container_for(name, folder)
         paths.append(mapped if mapped else name)
-    # Decode each container once; a separate ordered frame list preserves
-    # deleted, repeated and reordered TIFF pages without expanding N pages N times.
     source_indices = {}
     sources = []
     frame_order = []
@@ -601,7 +581,6 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
         except FileNotFoundError:
             previous_mode = 0
         if stat.S_ISREG(previous_mode):
-            # Keep new source snapshots within the existing project's access.
             file_mode = 0o600 | (previous_mode & 0o066)
             directory_mode = file_mode | ((file_mode & 0o444) >> 2) | ((file_mode & 0o222) >> 1)
 
@@ -679,8 +658,6 @@ def save_project(window, path: str, *, recovery_document=None,
         retained = (old_owned & referenced) | created
         root = os.path.abspath(str(path) + ".sources")
         state["owned_sidecars"] = sorted(os.path.relpath(source, root) for source in old_owned | created)
-        # 原子写：快照写入中途断电/被杀留下的截断文件会让
-        # validate_project 拒绝它——恰好废掉崩溃恢复存在的意义
         fd, tmp = tempfile.mkstemp(
             suffix=".ofproj.tmp", dir=os.path.dirname(os.path.abspath(path)) or ".")
         try:
@@ -691,8 +668,6 @@ def save_project(window, path: str, *, recovery_document=None,
                     os.fsync(f.fileno())
             if not private:
                 apply_destination_mode(tmp, path)
-                # Match the manifest's individual ACL entries before making
-                # the generation accessible under its directory policy.
                 for sidecar in created:
                     apply_destination_mode(sidecar, tmp)
                 for directory in directories:
@@ -738,8 +713,6 @@ def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=N
         recorded = sources[0]
         if os.path.splitext(recorded)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS:
             app_version = state.get("app_version")
-            # Older saves copied the video import argument and its dirname
-            # verbatim, including an empty folder for a bare filename.
             if (isinstance(app_version, str) and app_version
                     and recorded_folders == [os.path.dirname(recorded)]):
                 source = recorded
@@ -747,8 +720,6 @@ def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=N
                 source = os.path.join(project_dir, str(recorded_folders[0]), os.path.basename(recorded))
             else:
                 source = os.path.join(project_dir, recorded)
-            # A video must use the selected location even if another file
-            # with the same name exists next to the project.
             source = os.path.abspath(source)
             return [source] if _project_source_exists(source, should_cancel) else None
 
@@ -758,7 +729,6 @@ def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=N
         candidates = [recorded] if os.path.isabs(recorded) else []
         if not os.path.isabs(recorded):
             if i < len(recorded_folders) and recorded_folders[i]:
-                # A relative folder is relative to the project, not the CWD.
                 candidates.append(os.path.join(project_dir, str(recorded_folders[i]), name))
             candidates.append(os.path.join(project_dir, recorded))
         hit = next((c for c in candidates if c and _project_source_exists(c, should_cancel)), None)
@@ -907,9 +877,6 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
             return False, f"{len(missing)} source file(s) missing:\n" + "\n".join(missing), {}
         state["resolved_sources"] = resolved
 
-    # Numeric settings reach int()/float() casts inside Qt slots; a
-    # hand-edited .ofproj must not crash the app there. Coerce here so
-    # apply_project only ever sees clean types.
     def _num(key, cast, default):
         try:
             settings[key] = cast(settings.get(key, default))
@@ -928,8 +895,6 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
     _num("thread_count", int, 4)
     _num("tile_block_size", int, TILE_BLOCK_SIZE)
     if settings["tile_block_size"] < TILE_BLOCK_MIN:
-        # Smaller tiles than Advanced Settings allows split a frame into
-        # millions of tiles, and apply_project saves the value for later sessions.
         settings["tile_block_size"] = TILE_BLOCK_SIZE
     _num("tile_overlap", int, TILE_OVERLAP)
     _num("tile_threshold", int, TILE_THRESHOLD)
@@ -999,7 +964,6 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
             declared = {parameter.key for parameter in get_fusion(name).parameters}
             if name in ('openfocus_a', 'openfocus_b'):
                 declared.add('kernel_size')
-            # Historical snapshots emitted unused kernel/smoothing copies.
             if "kernel_size" not in declared:
                 values.pop("kernel_size", None)
             if name not in ("openfocus_a", "openfocus_b", "openfocus_c"):
@@ -1021,7 +985,6 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
                                 ("dtcwt_levels", "dtcwt", "N")):
             if old in settings:
                 canonical.setdefault(owner, {}).setdefault(key, settings[old])
-    # The selected legacy scalar describes only the selected method.
     if method != "none":
         spec = get_fusion(method)
         values = canonical.setdefault(method, {})
@@ -1057,8 +1020,6 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
             values = migrate_openfocus_parameters(name, values)
         resolved = resolve_fusion_parameters(name, values)
         if name == "stackmffv3":
-            # Legacy processing settings omitted the scale. Apply the default
-            # even when the destination already remembers a different scale.
             values.setdefault("inference_scale", resolved["inference_scale"])
         settings["method_parameters"][name] = {key: resolved[key] for key in values}
     for name, values in registrations.items():
@@ -1226,8 +1187,6 @@ def _prepare_project_frames(loader, state, options, *, should_cancel=None):
                                         should_cancel=should_cancel)[0]
                 restored.append(image)
             options.base_images = restored
-    # A descriptor's scale precedes its replayed resize operations. Snapshot
-    # files already contain working pixels, even though their file scale is 1.
     working_scale = getattr(options, "scale_factor", state.get("scale_factor", 1.0))
     reset_scales = [(frames[index].get("snapshot_scale", working_scale) * image.scale)
                     if frames and frames[index].get("snapshot") else
@@ -1238,8 +1197,6 @@ def _prepare_project_frames(loader, state, options, *, should_cancel=None):
     options.reset_scale_factor = reset_scale
     if "source_px_um" in state:
         options.source_px_um = state["source_px_um"]
-    # Mixed origins must still reset to one common pixel scale. Read headers
-    # only; reset retains lazy, untransformed sources rather than their pixels.
     options.reset_images = [
         image if scale == reset_scale else scan_source(
             paths[index], scale=image.scale * reset_scale / scale, linear=state.get("linear_raw", False),
@@ -1323,7 +1280,6 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
             refresh()
 
 
-    # 反转帧序开关（v1.42）：属性 + 复选框同步
     reverse = bool(settings.get("stack_reverse_order", False))
     window.stack_reverse_order = reverse
     chk = getattr(window, "chk_reverse_order", None)
@@ -1335,9 +1291,6 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     if sharpen_chk is not None:
         sharpen_chk.setChecked(window.sharpen_output)
 
-    # Old projects carry only these two scalars, and they describe the method
-    # the project was saved on. They must not be broadcast to other methods,
-    # and a structured value for the current method wins.
     base_correct = window._brightness_by_method.get(
         ("base_correct", method), settings.get("base_frame_correct", False))
     if method:
@@ -1368,10 +1321,6 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
         repair_chk.setChecked(repair)
     window.auto_defect_repair = repair
 
-    # thread_count is still saved for provenance, but it describes the computer
-    # that saved the file. Applying it on open, crash recovery or the
-    # after-update restore overrode this machine's Advanced Settings value, and
-    # persist_settings() then wrote it back. Templates apply it explicitly.
     window.tile_enabled = bool(settings.get("tile_enabled", True))
     window.tile_block_size = int(settings.get("tile_block_size", TILE_BLOCK_SIZE))
     window.tile_overlap = int(settings.get("tile_overlap", TILE_OVERLAP))
@@ -1411,7 +1360,6 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     excluded = settings.get("excluded_frames")
     if excluded is not None:
         window.excluded_frames = _excluded_frame_indices(excluded, frame_count)
-        # Refresh the checkbox column so the list matches the restored set.
         if hasattr(window, "source_manager") and hasattr(
                 window.source_manager, "decorate_source_items"):
             window.source_manager.decorate_source_items()

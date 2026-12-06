@@ -45,8 +45,6 @@ def _collect_images(input_source, *, normalize=True, should_cancel=None) -> List
         if normalize:
             from core.source_frames import materialize_frames
             frames = materialize_frames(frames, should_cancel)
-        # Same 0-255 domain as the directory loader: a uint16 list used to
-        # stay in 0-65535 and saturate on the final np.clip(..., 0, 255).
         if not normalize:
             return frames
         return [store_frame(_prepare_frame(f, None, should_cancel)) if f.dtype == np.uint16
@@ -98,14 +96,9 @@ def _frame_pass_workers(frames, img_resize, algorithm, thread_count, *, activity
     h, w = frames[0].shape[:2]
     if img_resize:
         w, h = map(int, img_resize)
-    # Parallel producers must fit as complete resident planes. The public
-    # estimator admits serial mappings/row scratch and cannot size this window.
     fixed = 4 * 1024 * 1024 + h * w * (12 if activity_only else 16)
     per_worker = h * w * 80
     if img_resize:
-        # Native frame_codes creates full-source int32 codes and a float32
-        # resize input for every source dtype, including uint8. The resized
-        # float32 pixels and int32 result also overlap in lifetime.
         for source in frames:
             sh, sw = source.shape[:2]
             channels = source.shape[2] if len(source.shape) == 3 else 1
@@ -116,8 +109,6 @@ def _frame_pass_workers(frames, img_resize, algorithm, thread_count, *, activity
     if algorithm != 'openfocus_a':
         fixed += source_cache_growth_bytes(frames)
     budget = min(memory_budget_bytes(), policy.frame_ram_budget(policy.probe_memory()))
-    # Serial mapping/strip execution remains the low-RAM path. Parallel
-    # producers are admitted only when their full resident envelopes fit.
     if fixed + 2 * per_worker > budget:
         return 1
     plan = policy.plan_execution(policy.Workload(
@@ -235,9 +226,6 @@ def _window_variance(gray: np.ndarray, radius: int) -> np.ndarray:
     return np.maximum(mean_sq - mean * mean, 0.0)
 
 
-# ------------------------------------------------------------------
-# 帧序检测（排序行为）
-# ------------------------------------------------------------------
 def frame_sharpness_curve(frames, radius: int = 3, max_dim: int = 256):
     """逐帧标量清晰度：降采样 luma 上的窗口方差均值（诊断用）。
 
@@ -275,7 +263,6 @@ def detect_stack_flip(curve, min_frames: int = 5, threshold: float = -0.7,
         return False
     if float(c.max() - c.min()) / med < min_range:
         return False
-    # Spearman 秩相关 = 秩上的 Pearson
     ranks = np.argsort(np.argsort(c)).astype(np.float64)
     idx = np.arange(n, dtype=np.float64)
     idx -= idx.mean()
@@ -286,15 +273,6 @@ def detect_stack_flip(curve, min_frames: int = 5, threshold: float = -0.7,
     rho = float((idx * ranks).sum() / denom)
     return rho <= threshold
 
-
-# ------------------------------------------------------------------
-# 帧序方向（Sort）
-# ------------------------------------------------------------------
-# 全局清晰度曲线与帧序方向无关——11 个真实栈的 Spearman rho 散布在
-# -0.98…+1.00，"单调递减检测"只对 1/11 正确。根本原因：内容是
-# 反转变换协变的（反转后的栈同样是合法焦点栈），任何内容信号都
-# 无法判定方向。因此方向控制是显式的：
-# asc（默认，保持文件序）/ desc（倒序栈由用户翻转）。
 
 def sort_frames_for_openfocus(frames, mode: str = "asc"):
     """按 mode 规范帧序，返回 (排序后帧列表, 是否翻转)。

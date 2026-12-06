@@ -163,7 +163,6 @@ def _list_stack_files(
             continue
         _, ext = os.path.splitext(name)
         if ext.lower() in _TEMP_SUFFIXES:
-            # Active temporary transfer file in directory: hold off stabilization.
             writing = True
             continue
         if ext.lower() not in exts or derived_aligned_source(name):
@@ -497,7 +496,7 @@ class _WatchRenderWorker(QThread):
                 self.product = self._render_fn(*args)
         except (RegistrationCancelled, InterruptedError):
             self.error = "CANCELLED"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.error = "CANCELLED" if self._cancelled else str(exc) or type(exc).__name__
         finally:
             self.elapsed = time.monotonic() - started
@@ -546,9 +545,7 @@ class FolderMonitorEngine(QObject):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_poll_tick)
 
-        # stack_id -> (signature, first_stable_monotonic)
         self._pending_stability: dict[str, tuple[str, float]] = {}
-        # Dedup ledgers
         self._processed_stacks: dict[str, str] = {}
         self._processed_root_files: set[str] = set()
         self._ledger_key: tuple[Optional[str], str] | None = None
@@ -641,7 +638,6 @@ class FolderMonitorEngine(QObject):
                 payload = json.load(fh)
             if not isinstance(payload, dict):
                 return
-            # The first pair to open an existing unscoped ledger adopts it.
             legacy = "folder_pair" not in payload
             if payload.setdefault("folder_pair", self._folder_pair) == self._folder_pair:
                 scope = payload
@@ -749,7 +745,6 @@ class FolderMonitorEngine(QObject):
         self._processed_count = 0
         self._capture.reset(step_pattern)
         self._capture_root_paths = frozenset()
-        # A retiring worker still owns the loaded ledger until its outcome is handled.
         if not self._retiring_workers:
             self._load_session()
 
@@ -762,7 +757,6 @@ class FolderMonitorEngine(QObject):
         self._set_status("watching")
         self.started.emit(watch_dir)
         self.log_message.emit("info", f"Monitoring started: {watch_dir}")
-        # Perform an initial scan immediately to baseline existing entries.
         self.scan_once()
 
     def pause(self) -> None:
@@ -882,7 +876,6 @@ class FolderMonitorEngine(QObject):
             self._set_waiting_frames(0)
             return []
 
-        # 1. Inspect child subdirectories as individual stacks.
         for name in root_names:
             if name.startswith(".") or name.startswith("~"):
                 continue
@@ -933,7 +926,6 @@ class FolderMonitorEngine(QObject):
             self._enqueue_candidate(candidate)
             enqueued.append(candidate)
 
-        # 2. Inspect loose incoming images directly inside watch_dir.
         root_retries = [job for job in self._retry_requests if job.candidate.is_root_batch]
         retained_paths = self._capture_root_paths.union(
             *(self._root_paths(job.candidate) for job in root_retries)
@@ -986,8 +978,6 @@ class FolderMonitorEngine(QObject):
                         signature=sig,
                         is_root_batch=True,
                     )
-                    # Record root files as claimed immediately so the next tick
-                    # does not double-queue the exact same loose files.
                     self._capture_root_paths = self._root_paths(candidate)
                     self._claimed_root_files.update(self._capture_root_paths)
                     self._pending_stability.pop(root_id, None)
@@ -996,14 +986,11 @@ class FolderMonitorEngine(QObject):
         else:
             self._pending_stability.pop(root_id, None)
 
-        # Prune vanished folders from stability map.
         for stale_id in list(self._pending_stability):
             if stale_id not in active_ids:
                 self._pending_stability.pop(stale_id, None)
 
         self._sync_watcher_dirs(subdirs_to_watch)
-        # Capture checks settle per file. Whole-stack rendering above retains
-        # its normal delay, minimum frame count and temporary-file handling.
         self._capture.update(capture_groups, clock, max(0.25, cfg.settle_seconds))
         if self._queue:
             self._drain_queue()

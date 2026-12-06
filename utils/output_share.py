@@ -53,7 +53,6 @@ def jpeg_mime_data(jpeg_bytes: bytes) -> QMimeData:
         raise ValueError(trans.t("msg_share_jpeg_failed"))
     mime = QMimeData()
     mime.setData("image/jpeg", payload)
-    # application/x-qt-image is supplied by Qt alongside the QImage value.
     mime.setImageData(image)
     return mime
 
@@ -137,7 +136,7 @@ def report_export_saved(window, paths, *, reveal_path=None, elapsed_ms=None,
         for path in paths:
             size += os.stat(path).st_size
     except OSError:
-        size = None  # A published file may have been moved before the UI was notified.
+        size = None
 
     locale = QLocale()
     summary = [trans.t('export_saved_files').format(count=locale.toString(len(paths)))]

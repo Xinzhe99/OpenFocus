@@ -105,7 +105,7 @@ def _asset_mapping(path, shape, dtype):
     try:
         os.link(path, link)
     except OSError:
-        return None  # The configured scratch can use a different volume or filesystem.
+        return None
     try:
         register(link)
         image = np.memmap(link, dtype=dtype, mode="r", shape=shape)
@@ -169,7 +169,6 @@ def _freeze_reference_pixels(pixels, cancelled):
 
 
 def _is_project_sidecar(path):
-    # Another project can retire its assets while this project is still open.
     parts = os.path.normpath(os.path.realpath(path)).replace("\\", "/").split("/")
     return any(part.casefold().endswith(PROJECT_SUFFIX + ".sources") for part in parts)
 
@@ -180,7 +179,7 @@ def _reference_path(path, project):
         if os.path.commonpath((path, directory)) == directory:
             return os.path.relpath(path, directory)
     except ValueError:
-        pass  # Separate Windows drives.
+        pass
     return path
 
 
@@ -196,11 +195,9 @@ def _open_reference(path, reference, expected_shape, cancelled):
 
 
 def _reference_pixels(image, cancelled):
-    # Map suitable TIFF pages without decoding or caching the full image.
     mapped, = map_native_rgb_tiffs((image,), cancelled)
     if mapped._rgb_tiff_offset is not None:
         return mapped.full_resolution(should_cancel=cancelled)
-    # Other formats need fresh pixels even when file size and timestamp match.
     with _admit_source_decode(frame_resolution_bytes(image), cancelled):
         return image._decode(None, None, cancelled)
 
@@ -225,7 +222,6 @@ def _reusable_source(original, standalone_path, expected, destination, cancelled
             return path, reference
     except (OSError, ValueError, MemoryError):
         _check_cancel(cancelled)
-        # The frozen pixels are still available for lossless storage.
     return None
 
 
@@ -267,8 +263,6 @@ def _validate_context_provenance(context, frame_count):
 
 def _context_metadata(context):
     linear = context.linear_dng_metadata
-    # Fusion parameters can also contain in-memory mask objects. Persist only
-    # settings that can be represented by the manifest's JSON values.
     parameters = {key: value for key, value in context.parameters.items()
                   if isinstance(key, str) and _json_value(value)}
     return {"algorithm": context.algorithm, "alignment_steps": context.alignment_steps,

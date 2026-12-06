@@ -1,11 +1,3 @@
-# OpenFocus C GPU fusion (opt-in via use_gpu=True on openfocus_c_impl).
-#
-# OpenCL port of fusion_methods._openfocus_pyramid.fuse_pyramid. The kernels
-# keep multiply and add separate and request correctly rounded FP32 division
-# and square root on devices that advertise support.
-# The per-level weight filter reuses the proven filt IIR kernel from
-# _openfocus_gpu via device-side transposes, replicating
-# openfocus_depth._filter's axis order (1 then 0) and per-axis counts.
 from __future__ import annotations
 
 from threading import Lock
@@ -480,7 +472,6 @@ class GpuC:
         )
 
     def _filt(self, src, dst, first, h, w, count, q, t):
-        # One work-item per column: each column runs the same ordered recurrence.
         self.k['filt'](self.q, (w,), None, src, dst, first,
                        np.int32(h), np.int32(w), np.int32(count),
                        np.uint32(q), np.uint32(t))
@@ -499,9 +490,6 @@ class GpuC:
         if config is None:
             return
         count_h, count_v, q, t = config
-        # filt reads src[y,x] before writing that cell, so src==dst is safe.
-        # Reuse the inactive plane as forward history on each sweep so only one
-        # auxiliary ushort buffer is required instead of two.
         self._transpose(weight, scratch, w, h)
         self._filt(scratch, scratch, weight, w, h, count_h, q, t)
         self._transpose(scratch, weight, h, w)
@@ -607,8 +595,6 @@ class GpuC:
                 )) or (type(frame) is SourceFrame and frame._rgb_tiff_offset is None))
                 working = frame.nbytes * (1 if packed else 2)
             else:
-                # Legacy conversion can hold int32 codes and OpenCV's float32
-                # inputs/outputs. The packed upload may also need a driver copy.
                 row_samples = max(min(frame.shape[0], 128) * int(np.prod(frame.shape[1:])),
                                   min(height, 128) * width * channels)
                 conversion = (frame.size * 4 if img_resize is None
@@ -622,9 +608,6 @@ class GpuC:
         if staging > host_budget:
             raise GpuError(f'OpenFocus C GPU staging exceeds the host memory budget '
                            f'(need {staging:,} bytes, limit {host_budget:,} bytes)')
-        # The finest level reads packed source codes directly, 2D pyramid taps
-        # eliminate the full-width horizontal float32 plane, and filter sweeps
-        # ping-pong history with a single auxiliary ushort buffer.
         detail_sizes = [h * w for (h, w), _ in detail_levels]
         coarsest_size = levels[-1][0] * levels[-1][1]
         rolling_sizes = tuple(h * w for h, w in levels[1:3])
@@ -633,8 +616,6 @@ class GpuC:
         keep_winner = focus_callback is not None and bool(detail_levels)
         weight_size = full_size if (use_filter and count > 1) else 0
         upload_bytes = n * in_bytes
-        # Upload and chunked readback do not coexist. Reserve separately for
-        # the context, driver overhead and the bounded live preview sample.
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes,
                                               coarsest_size)),
@@ -790,8 +771,6 @@ class GpuC:
 
                 for level, ((h, w), (ch, cw)) in enumerate(detail_levels):
                     _check_cancel(should_cancel)
-                    # Coarsest weights depended only on geometry, so every
-                    # frame tied. Write the first frame directly to its own plane.
                     coarse = (coarsest if index == 0 and level == len(detail_levels) - 1
                               else rolling[level % 2])
                     w_arg, h_arg, cw_arg, ch_arg, c_arg = map(np.int32, (w, h, cw, ch, channels))

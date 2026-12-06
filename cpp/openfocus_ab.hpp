@@ -9,7 +9,7 @@ struct ArrayView {
     int64_t shape[3]{1, 1, 1};
     int64_t stride[3]{0, 0, 1};
     int ndim = 2;
-    int itemsize = 1;  // 1=u8, 2=u16, 4=i32/f32
+    int itemsize = 1;
     bool is_signed = false;
     bool is_float = false;
 };
@@ -313,4 +313,4 @@ void of_b_merge_frame_parallel_cpp(
     int num_threads
 );
 
-}  // namespace openfocus
+}

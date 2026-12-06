@@ -114,12 +114,12 @@ _COLOR_SPACE_RGB_TO_XYZ: dict[str, tuple[tuple[float, float, float], ...]] = {
 _TIFF_SIGNATURES = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 _EXIF_ORIENTATION_CODES: dict[int, int] = {
     1: 0,
-    2: -1,  # flip horizontal
+    2: -1,
     3: cv2.ROTATE_180,
-    4: -2,  # flip vertical
-    5: -3,  # transpose
+    4: -2,
+    5: -3,
     6: cv2.ROTATE_90_CLOCKWISE,
-    7: -4,  # transverse
+    7: -4,
     8: cv2.ROTATE_90_COUNTERCLOCKWISE,
 }
 
@@ -473,10 +473,6 @@ def build_linear_rawpy_postprocess_kwargs(
     return kwargs
 
 
-# ---------------------------------------------------------------------------
-# Optional External DNG Converter CLI support (zero bundled binaries)
-# ---------------------------------------------------------------------------
-
 def _candidate_dng_converter_paths() -> list[str]:
     candidates: list[str] = []
     if sys.platform == "win32":
@@ -525,7 +521,6 @@ def validate_dng_converter_path(path: str) -> tuple[bool, str]:
     cleaned = str(path or "").strip()
     if not cleaned:
         return False, "empty"
-    # macOS users may pick the .app bundle; resolve the inner binary automatically.
     resolved = cleaned
     if sys.platform == "darwin" and resolved.endswith(".app") and os.path.isdir(resolved):
         inner = os.path.join(resolved, "Contents", "MacOS", "Adobe DNG Converter")
@@ -675,7 +670,6 @@ def open_raw_with_dng_fallback(
             converter = _resolve_converter_for_fallback(settings)
             if not converter or not os.path.isfile(source_path):
                 raise
-            # Release the failed handle before invoking the external converter.
             stack.close()
             logger.info(
                 "Native LibRaw open failed for %s (%s); attempting external DNG fallback.",
@@ -707,11 +701,11 @@ def open_raw_with_dng_fallback(
 class _LinearPreviewEntry:
     """Bounded camera-linear RGB preview buffer + color metadata for instant re-rendering."""
 
-    linear_rgb: np.ndarray  # float32 (H, W, 3) in normalized camera-linear RGB
-    xyz_to_cam: np.ndarray  # float64 (3, 3)
-    camera_wb: np.ndarray   # float64 (3,) normalized so G == 1.0
-    daylight_wb: np.ndarray # float64 (3,) normalized so G == 1.0
-    auto_wb: np.ndarray     # float64 (3,) gray-world normalized so G == 1.0
+    linear_rgb: np.ndarray
+    xyz_to_cam: np.ndarray
+    camera_wb: np.ndarray
+    daylight_wb: np.ndarray
+    auto_wb: np.ndarray
 
     @property
     def nbytes(self) -> int:
@@ -723,7 +717,6 @@ _RAW_PREVIEW_CACHE_LOCK = threading.Lock()
 _RAW_PREVIEW_CACHE_MAX_ENTRIES = 6
 _RAW_PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
-# Bounded single-entry cache for 1:1 full-resolution RAW inspect panning.
 _RAW_REGION_CACHE_LOCK = threading.Lock()
 _RAW_REGION_CACHE_ENTRY: Optional[tuple[tuple[Any, ...], np.ndarray, Any]] = None
 
@@ -914,7 +907,6 @@ def _try_extract_linear_dng_preview_entry(
             root = tif.pages[0]
             tags = root.tags
             pages = [root] + (list(root.pages) if root.pages else [])
-            # Skip complex profile tags (LinearizationTable/HueSatMap/LookTable/opcodes).
             complex_tags = (50712, 50934, 50937, 50938, 50939, 50981, 50982, 51008, 51009, 51022)
             if any(code in directory.tags for directory in pages for code in complex_tags):
                 return None
@@ -1034,7 +1026,6 @@ def _try_extract_linear_dng_preview_entry(
             if raw_page.is_memmappable:
                 mapped = raw_page.asarray(out="memmap")
                 view = mapped[y0:y1, x0:x1]
-                # Downscale in contiguous chunks if cropped or huge to preserve INTER_AREA accuracy cleanly.
                 if (x0, y0, x1, y1) != (0, 0, w, h) or max(ch, cw) <= max_edge:
                     sampled = np.ascontiguousarray(view)
                 else:
@@ -1250,7 +1241,6 @@ def render_raw_develop_preview(
             rgb = raw.postprocess(**kwargs)
         except Exception:
             _check_develop_cancel(should_cancel)
-            # Some exotic non-CFA RAWs reject half_size; retry full resolution.
             kwargs["half_size"] = False
             rgb = raw.postprocess(**kwargs)
     _check_develop_cancel(should_cancel)
@@ -1361,7 +1351,6 @@ def render_raw_develop_region(path, settings, *, size, position, linear_frame=No
                     raise OSError(f"RAW source changed while developing: {path}")
                 return patch, origin, full_size
 
-    # Evict any prior single-entry full frame before allocating a new decode.
     clear_raw_develop_region_cache()
     if on_full_decode is not None:
         on_full_decode()
@@ -1436,7 +1425,6 @@ def _text_tag_bytes(label: str) -> bytes:
 
 def _desc_tag_bytes(label: str) -> bytes:
     raw = label.encode("ascii", "replace") + b"\x00"
-    # v2 'desc' type: signature + reserved + ascii count + ascii + unicode(0,0) + script(0,0,67B)
     return struct.pack(">4sII", b"desc", 0, len(raw)) + raw + b"\x00" * 78
 
 

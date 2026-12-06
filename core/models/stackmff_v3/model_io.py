@@ -10,8 +10,6 @@ import json, os
 import torch
 from core.models.stackmff_v3.network import StackMFFV3, StackMFFLoop
 
-# Final configuration (paper): StackMFFLoop with two attention units at 1/4 resolution (single_scale), linear head,
-# C=48, 3 heads in both active 1/4-resolution units (the unused 1/8 stage has 6), window 8, cross-image attention on 2x2-pooled tokens (inter_pool=2), one pass (k_eval=1).
 FINAL_ARGS = {'arch': 'loop', 'C1': 48, 'C2': 96, 'heads': [3, 6], 'window': 8, 'mlp_ratio': 2.0, 'inter_pool': 2,
               'kmax': 1, 'k_eval': 1, 'share_fine': False, 'intra': 'attn', 'layer_pos': False, 'loss': 'ce',
               'single_scale': True, 'fine_head': False}
@@ -31,7 +29,7 @@ def run_args(run_dir):
     raise FileNotFoundError(f'no args line for {run_dir}')
 
 
-MS_SCALES = tuple(float(v) for v in os.environ.get('MS_SCALES', '1,0.75').split(','))   # default inference: probabilities averaged over the input at full and 0.75 scale
+MS_SCALES = tuple(float(v) for v in os.environ.get('MS_SCALES', '1,0.75').split(','))
 
 
 def build(args):

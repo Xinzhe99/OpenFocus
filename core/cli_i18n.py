@@ -41,8 +41,6 @@ def format_error(args, error, *, source=None) -> str:
         detail = detail.render(language)
     elif (language != "en" and isinstance(error, FileNotFoundError)
           and error.filename in args.input):
-        # The summary safety check stats inputs before normal stack resolution.
-        # Keep the OS error available to the log, summary and progress stream.
         detail = text("missing_input", language, path=error.filename)
     else:
         detail = str(error)
@@ -75,8 +73,6 @@ def selected_language(argv):
     return language
 
 
-# argparse formats these diagnostics before calling error(). Translate the
-# surrounding text and keep the displayed flag names and values as supplied.
 _ARGUMENT_ERRORS = (
     (r"the following arguments are required: (?P<flags>.+)", "required"),
     (r"unrecognized arguments: (?P<flags>.+)", "unknown"),

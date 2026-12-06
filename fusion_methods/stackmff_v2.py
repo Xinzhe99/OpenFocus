@@ -61,7 +61,6 @@ def _expected_positions(logits, should_cancel, *, threads=1):
             common.cancel(should_cancel)
             return out
     weights = np.arange(1, probs.shape[1] + 1, dtype=np.float32)[None, :, None, None]
-    # Non-float32 checkpoints can require NumPy's promoted product dtype.
     if np.result_type(probs, weights) == probs.dtype:
         np.multiply(probs, weights, out=probs)
     else:
@@ -87,8 +86,6 @@ def _whole_depth(frames, model, device, threads, should_cancel):
     return depth[:h, :w], index[:h, :w]
 
 
-
-
 def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=False,
             gains=None, normalize_for_exposure=False, original_frames=None):
     """Read each contributing frame once and only visit its selected row strips."""
@@ -103,8 +100,6 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
     for start in range(0, index.shape[0], _STRIP_ROWS):
         common.cancel(should_cancel)
         values = index[start:start + _STRIP_ROWS].ravel()
-        # A non-finite depth can produce an invalid index. Leave those pixels
-        # at their initial value just as the full mask scan did.
         if values.min() < 0 or values.max() >= count:
             values = values[(values >= 0) & (values < count)]
         for layer in np.flatnonzero(np.bincount(values, minlength=count)):
@@ -131,8 +126,6 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
         is_scalar_gain = not isinstance(gain, tuple)
         if (is_scalar_gain and kernels is not None and out_is_3ch and is_direct_rgb_tiff(frame)
                 and frame.ndim == 3 and frame.shape[2] == 3 and not round_uint8):
-            # Gain in the integer source domain truncates before normalization.
-            # Use the generic path when that order is required.
             if (frame.dtype == np.uint16 and out.dtype == np.float32
                     and (gain == 1.0 or normalize_for_exposure)):
                 if strip_rgb_u16 is None:
@@ -211,7 +204,6 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
                         if gain != 1.0:
                             if normalize_for_exposure:
                                 selected = common.working_frame(selected, True)
-                            # Preserve the channel axis for exposure handling of alpha.
                             selected = apply_exposure_gain(selected[None], gain)[0]
                         if selected.dtype == np.uint16:
                             selected = common.working_frame(selected, True)
@@ -221,7 +213,7 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
                             np.clip(selected, 0, 255, out=selected)
                         out[rows][mask] = selected
                         del selected
-            del pixels  # An ndarray view keeps the decoded source alive.
+            del pixels
         del image
     if out.dtype != np.uint8:
         for start in range(0, out.shape[0], _STRIP_ROWS):

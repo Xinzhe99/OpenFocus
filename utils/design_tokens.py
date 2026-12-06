@@ -14,58 +14,40 @@ from __future__ import annotations
 
 from typing import Dict
 
-# --------------------------------------------------------------------------
-# Colour
-# --------------------------------------------------------------------------
-# Neutral ramp plus one accent. The reference UI (a modern SaaS dashboard)
-# gets its calm look from a wide, low-contrast neutral ramp and a single
-# saturated accent — not from many colours.
-
 _LIGHT: Dict[str, str] = {
-    # surfaces, back to front
     "bg":              "#F5F6F8",
     "surface":         "#FFFFFF",
     "surfaceSunken":   "#F9FAFB",
     "surfaceHover":    "#F3F4F6",
     "surfaceActive":   "#E9EBEF",
-    # borders
     "border":          "#E5E7EB",
     "borderStrong":    "#C9CED6",
     "borderFocus":     "#2563EB",
-    # text
     "text":            "#111827",
     "textMuted":       "#6B7280",
     "textFaint":       "#9CA3AF",
     "textOnAccent":    "#FFFFFF",
-    # accent
     "accent":          "#2563EB",
     "accentHover":     "#1D4ED8",
     "accentPressed":   "#1E40AF",
     "accentSoft":      "#EFF6FF",
     "accentSoftText":  "#1D4ED8",
     "link":            "#0969DA",
-    # semantic
     "success":         "#059669",
     "successSoft":     "#ECFDF5",
     "warning":         "#B45309",
     "warningSoft":     "#FFFBEB",
     "danger":          "#C0392B",
     "dangerSoft":      "#FEF2F2",
-    # controls
     "controlBg":       "#FFFFFF",
-    # 2.3:1 against the control fill. The old #D1D5DB sat at 1.47:1, which is
-    # under the 3:1 WCAG asks of non-text UI; in practice a text input and a
-    # dropdown in the same row had no visible boundary on a busy screenshot.
     "controlBorder":   "#A5ADB8",
     "controlDisabled": "#F3F4F6",
-    # canvas behind images
     "canvas":          "#EDEFF2",
     "canvasText":      "#545C68",
     "wipeCanvas":      "#FFFFFF",
     "retouchCanvas":   "#161616",
     "inspectionCanvas": "#F9FAFB",
     "curveLine":       "#2563EB",
-    # overlay / shadow
     "shadow":          "rgba(17, 24, 39, 0.08)",
     "shadowStrong":    "rgba(17, 24, 39, 0.16)",
     "scrim":           "rgba(17, 24, 39, 0.32)",
@@ -97,8 +79,6 @@ _DARK: Dict[str, str] = {
     "danger":          "#F87171",
     "dangerSoft":      "#2C1618",
     "controlBg":       "#1B2028",
-    # 2.8:1 against the control fill; #333B46 was 1.44:1 and the dropdown
-    # outline was invisible on the dark panel.
     "controlBorder":   "#5C6775",
     "controlDisabled": "#1A1E25",
     "canvas":          "#0B0D10",
@@ -155,11 +135,6 @@ _GRAY: Dict[str, str] = {
 
 PALETTES: Dict[str, Dict[str, str]] = {"light": _LIGHT, "dark": _DARK, "gray": _GRAY}
 
-# --------------------------------------------------------------------------
-# Geometry and type
-# --------------------------------------------------------------------------
-# 4 px grid. Anything not on this scale looks "almost aligned", which reads as
-# sloppiness even when nobody can name the cause.
 SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "2xl": 32, "3xl": 48}
 
 # Qt rejects a border-radius larger than half the box (999px, 50%, 16px on a
@@ -168,8 +143,6 @@ SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "2xl": 32, "3xl": 48}
 # Anything wider than 28px must not use this token.
 RADIUS = {"xs": 4, "sm": 6, "md": 10, "lg": 14, "xl": 20, "pill": 14}
 
-# Qt font sizes are points. These steps map to the reference's hierarchy:
-# caption < body < label < title < metric.
 FONT = {
     "caption": 8,
     "body": 10,
@@ -192,12 +165,9 @@ def ui_font_sizes(body_size):
 
 WEIGHT = {"regular": 400, "medium": 500, "semibold": 600, "bold": 700}
 
-# Icon font shipped with Windows 11/10; the glyphs are the same line style the
-# reference UI uses (no bitmap assets needed).
 ICON_FONT = "Segoe Fluent Icons"
 ICON_FALLBACK = "Segoe MDL2 Assets"
 
-# Glyph map, so call sites never carry magic code points.
 ICONS = {
     "home": "\uE80F",
     "settings": "\uE713",

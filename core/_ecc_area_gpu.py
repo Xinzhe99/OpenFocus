@@ -13,11 +13,6 @@ from core.frame_storage import async_upload_view
 from utils.logging_setup import get_logger
 
 
-# OpenCV 5.0.0 modules/imgproc/src/resize.cpp, computeResizeAreaTab and
-# ResizeArea_Invoker: ordered binary32 products and sums on the MSVC SSE
-# baseline, followed by saturate_cast (nearest even for integer pixels).
-# Whole blocks use resizeAreaFast_Invoker's sum followed by one binary32
-# reciprocal multiplication. ResizeAreaFastVec's special 2x2 stays on CPU.
 _MAX_SCALE = 8
 _TAPS = _MAX_SCALE + 1
 _AXIS = np.dtype([('start', '<i4'), ('count', '<i4'), ('weight', '<f4', _TAPS)])
@@ -122,8 +117,6 @@ BLOCK(block16_bgr_rev, ushort, convert_ushort_sat_rte, 1)
 '''
 
 
-# Windows x64 wheels whose generic CPU paths were audited against the exact
-# OpenCL kernels. Desktop releases resolve 4.11.0 with NumPy 1.x.
 _AUDITED_OPENCV = ('4.11.0', '5.0.0')
 
 
@@ -146,8 +139,6 @@ def _cpu_contract():
 
 
 def _axis_table(source, dest):
-    # Match OpenCV's double reciprocal, 1e-3 edge cutoff and final partial
-    # cell. Store only the final coefficient in binary32, exactly once.
     scale = 1.0 / (dest / source)
     table = np.zeros(dest, _AXIS)
     for d in range(dest):
@@ -216,8 +207,6 @@ class ExactAreaGpu:
         self.close()
         source_h, source_w = image.shape[:2]
         itemsize = image.itemsize
-        # Preserve the source-stripe row bound of the fourfold path. At
-        # larger ratios this reduces transfer staging and device residency.
         rows = min(_TILE_ROWS, height, _TILE_ROWS * 4 * height // source_h)
         source_rows = (rows * block[1] if block else
                        min(source_h, math.ceil(rows * source_h / height) + 2))
@@ -237,8 +226,6 @@ class ExactAreaGpu:
                 self._vram_retry_at = time.monotonic() + 2.0
                 return False
             budget = policy.vram_budget(policy.ResourceSnapshot(free_vram=memory[0], total_vram=memory[1]))
-        # Charge the output and one stripe of host transfer staging. Device
-        # buffers also use the host budget on unified-memory adapters.
         host_bytes = workspace * (2 if unified else 1) + height * width * channels * itemsize
         if (workspace > budget or max(src_bytes, dst_bytes, table_bytes) > self._device.max_mem_alloc_size
                 or host_bytes > frame_budget):
@@ -310,8 +297,6 @@ class ExactAreaGpu:
                 layout = (np.int32(channels), np.int32(w * channels))
                 if block:
                     sx, sy = block
-                    # Even uint16 block sums are below 2**24, so float32
-                    # accumulation on the CPU is exact before the multiply.
                     args = (*layout, np.int32(sx), np.int32(sy), np.float32(1.0 / (sx * sy)))
                 else:
                     args = (*self._buffers[2:], *layout)
@@ -328,7 +313,6 @@ class ExactAreaGpu:
                         last = starts[stop - 1] + counts[stop - 1]
                         stripe_args = (*args, first, np.int32(row))
                     band = source_view[first:last]
-                    # Keep the host buffer export alive through the blocking readback.
                     upload = self._cl.enqueue_copy(self._queue, src, async_upload_view(band), is_blocking=False)
                     kernel(self._queue, (width * channels, stop - row), None, src, dst, *stripe_args)
                     self._cl.enqueue_copy(self._queue, output[row:stop], dst, is_blocking=True)
@@ -341,7 +325,6 @@ class ExactAreaGpu:
                 self.frames_resized += 1
                 return output
             except RegistrationCancelled:
-                # All cancellation checks are at stripe boundaries with no work in flight.
                 raise
             except Exception as exc:
                 drain_failed = False

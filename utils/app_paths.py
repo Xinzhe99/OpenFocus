@@ -23,8 +23,6 @@ def is_portable_mode() -> bool:
         if os.path.isfile(marker):
             data_dir = os.path.join(base, "OpenFocusData")
             os.makedirs(data_dir, exist_ok=True)
-            # Probe an actual write: the marker may be shipped in a read-only
-            # installation, where settings must fall back to the user profile.
             probe = os.path.join(data_dir, ".write_test")
             try:
                 with open(probe, "w") as f:
@@ -67,7 +65,6 @@ def legacy_windows_account_dirs(profile: Path, shared_dir: Path) -> Iterator[Pat
     roaming = _windows_roaming_data_dir()
     if roaming != profile:
         yield roaming
-    # A release can be the first upgraded app to start after a preview was used.
     try:
         previews = sorted((shared_dir.parent / _WINDOWS_PREVIEW_DIR).iterdir(),
                           key=lambda path: path.name.casefold())

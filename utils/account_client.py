@@ -48,7 +48,6 @@ _MACHINE_KEY_DOMAIN = b"OpenFocus/account/windows-machine-key/v1\0"
 _FALLBACK_DEVICE_DOMAIN = b"OpenFocus/account/windows-device-id/v1\0"
 _GUID_PATTERN = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
                            re.IGNORECASE | re.ASCII)
-# Canonical unpadded base64url encoding of the 32 bytes used by historical builds.
 _LEGACY_DEVICE_PATTERN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 _MAX_RESPONSE = 1024 * 1024
 _MAX_ERROR_RESPONSE = 16 * 1024
@@ -71,7 +70,6 @@ _SIGN_IN_CATEGORIES = _ERROR_CODES | {
 }
 _RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{21}[AQgw]")
 _EDGE_REQUEST_ID_PATTERN = re.compile(r"[0-9a-f]{16}-[A-Z]{3}")
-# Each account worker tracks its own stage, including when attempts overlap.
 _sign_in_stage = ContextVar("account_sign_in_stage", default="unknown")
 
 
@@ -223,8 +221,6 @@ def _legacy_device_identity(profile, shared_dir):
             continue
         if identity is None:
             continue
-        # A saved session is the best local evidence that this ID was used.
-        # The session itself stays in its original profile.
         if (directory / _SESSION_FILENAME).is_file():
             return identity
         if fallback is None:
@@ -269,14 +265,11 @@ def _device_identity(store, device_name, fallback_id=None, cancel=None, *, migra
         return loaded
     identity = None
     if migrate_only:
-        # Restore a known profile ID without minting one for a fresh profile.
         identity = _load_device_identity(profile / _DEVICE_FILENAME)
         if identity is None:
             return None
     temporary = None
     try:
-        # The stable lock serializes both threads and processes, including on
-        # filesystems without hard-link support. Never replace an existing ID.
         with _file_lock(path.parent, ".account-device.lock", cancel=cancel, deadline=time.monotonic() + 15):
             loaded = _load_device_identity(path)
             if loaded is not None:
@@ -304,7 +297,6 @@ def _device_identity(store, device_name, fallback_id=None, cancel=None, *, migra
                 os.unlink(temporary)
             except OSError:
                 pass
-
 
 
 def _dpapi(data, decrypt=False):
@@ -385,7 +377,6 @@ class TokenStore:
                 return
             if previous is None:
                 raise AccountError("storage")
-            # An interactive update can succeed while leaving an older item in place.
             try:
                 previous_raw = json.dumps(previous, separators=(",", ":"), allow_nan=False).encode("utf-8")
             except (ValueError, UnicodeError):
@@ -421,7 +412,6 @@ class TokenStore:
         try:
             if self._keychain:
                 result = subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", "OpenFocus Account", "-a", self._keychain_account], capture_output=True, timeout=10)
-                # 44 is security's item-not-found status.
                 if result.returncode not in (0, 44):
                     raise OSError("Keychain delete failed")
             else:
@@ -461,7 +451,6 @@ def _http(method, url, body=None, token=None, timeout=15):
     except urllib.error.HTTPError as exc:
         edge_request_id = exc.headers.get("CF-Ray") if exc.headers else None
         retry = exc.headers.get("Retry-After") if exc.headers else None
-        # Only numeric Retry-After is exposed, never arbitrary server content.
         retry = int(retry) if retry and retry.isascii() and retry.isdigit() and len(retry) <= 8 else None
         category = "http"
         try:
@@ -512,7 +501,6 @@ class _CallbackServer(http.server.ThreadingHTTPServer):
 
 
     def handle_error(self, request, client_address):
-        # The standard handler prints request data and tracebacks to stderr.
         pass
 
 
@@ -671,7 +659,6 @@ class AccountClient:
                     if identity is not None:
                         self.device_id, self.device_name = identity
             except AccountError:
-                # Loading the app remains possible; exchange retries persistence.
                 pass
         self._condition = threading.Condition(threading.RLock())
         self._generation = 0
@@ -702,7 +689,6 @@ class AccountClient:
                 if machine_key is not None:
                     evidence["machine_key"] = machine_key
                     fallback_id = _fallback_device_id(machine_key)
-                # Collect only IDs that predate this exchange's file creation.
                 evidence["legacy_device_ids"] = _legacy_device_ids(
                     self.store.path.parent, self.store._shared_device_dir, cancel)
             self._check_login(generation, cancel)
@@ -836,7 +822,6 @@ class AccountClient:
     def _login_email(self, generation, email, cancel, on_started, timeout, parameters, verifier):
         deadline = time.monotonic() + timeout
         _sign_in_stage.set("email_prepare")
-        # Keep the response even if cancelled while preparing so we can cancel remotely.
         try:
             result = self._login_call(generation, "POST", "/v1/auth/email/prepare",
                                       {"email": email, **parameters}, cancel=cancel,

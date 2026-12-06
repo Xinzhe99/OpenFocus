@@ -158,9 +158,6 @@ def _ordered_frame_map(count, max_workers, worker_fn, consume_fn, progress, shou
             raise
 
 
-# --------------------------------------------------------------------------
-# dct — block variance + double median consistency
-# --------------------------------------------------------------------------
 def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8,
                  thread_count=None):
     from scipy.ndimage import median_filter
@@ -179,8 +176,6 @@ def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8,
     n = len(images)
     max_workers = _worker_count(thread_count, n)
     promote_f32 = any(image.dtype == np.uint16 for image in images)
-    # Up to 16x16, both 8-bit block sums fit exactly in float32. Floating
-    # inputs need OpenCV's original accumulation for near-tied variances.
     kernels = (dct_mod._load_kernels()
                if block_size <= 16 and all(image.dtype == np.uint8 for image in images)
                else None)
@@ -229,17 +224,12 @@ def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8,
     return out
 
 
-# --------------------------------------------------------------------------
-# gfgfgf — GFG (Gaussian-like four-neighbourhood gradient) + FGF AFM
-# --------------------------------------------------------------------------
 def _measure_gfgfgf(images, progress, should_cancel, kernel_size=7,
                     thread_count=None):
     from fusion_methods import gfg_fgf
 
     if kernel_size % 2 == 0:
         kernel_size += 1
-    # Reuse the CPU fusion decision, including its guide channel, fast IA
-    # path and Sobel tie-break. Stop before decision refinement and blending.
     from core.registration import RegistrationCancelled
     try:
         return gfg_fgf.gfgfgf_impl(
@@ -249,9 +239,6 @@ def _measure_gfgfgf(images, progress, should_cancel, kernel_size=7,
         raise DepthMapCancelled() from exc
 
 
-# --------------------------------------------------------------------------
-# dtcwt — per-frame wavelet high-pass energy (its activity level)
-# --------------------------------------------------------------------------
 def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None):
     """DTCWT high-pass energy per frame.
 
@@ -259,8 +246,6 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
     (MultiFocusFusion._fuse_dtcwt defaults to N=4): a map computed at a
     different depth is not "the method's own activity measure".
     """
-    # Reuse the fusion adapter's NumPy compatibility setup, including when
-    # depth is the first wavelet operation in a fresh process.
     from fusion_methods.dtcwt import dtcwt as dtcwt_lib
     if dtcwt_lib is None:  # pragma: no cover - env dependent
         raise RuntimeError("DTCWT depth maps need dtcwt, scipy and six")
@@ -279,7 +264,6 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
         lvl = np.empty((h, w), np.float32)
         for level_yh in coeffs.highpasses:
             _tick(None, idx, n, should_cancel)
-            # The rounded magnitude is part of the existing focus tie behavior.
             magnitude = np.abs(level_yh)
             np.square(magnitude, out=magnitude)
             mag2 = magnitude.sum(axis=2).astype(np.float32, copy=False)
@@ -289,7 +273,6 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
         del lvl
         return acc
 
-    # 流式 argmax：能量栈不物化
     best_val = best_idx = None
 
     def consume_fn(idx, acc):
@@ -307,9 +290,6 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
     return best_idx
 
 
-# --------------------------------------------------------------------------
-# stackmffv3 — the model's own focus indices, tiled within the AI budget
-# --------------------------------------------------------------------------
 def _tile_weight(x0, y0, x1, y1, fw, fh, W, H, overlap):
     """Linear ramp over the overlap band, zero outside — same feathering
     idea as tiled fusion, applied to the index maps. Bands clamp to the
@@ -508,12 +488,6 @@ def _measure_stackmffv3(images, progress, should_cancel,
     return result
 
 
-
-# --------------------------------------------------------------------------
-# public entry
-# --------------------------------------------------------------------------
-
-
 def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=None, *,
                          model_path=None, use_gpu=True, progress_callback=None,
                          should_cancel=None, thread_count=None,
@@ -532,8 +506,6 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
     for key, value in legacy_parameters.items():
         target = {'nlevels': 'N', 'ai_mode': 'mode'}.get(key, key)
         if target not in declared_keys:
-            # ``block_size`` selects the DCT depth grid without being a declared
-            # descriptor parameter; it is forwarded to the DCT runner below.
             if key == 'block_size' and method == 'dct':
                 continue
             raise ValueError(f'Unknown depth parameter: {key}')
@@ -569,8 +541,6 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
                 band_scratch = min(h, 128) * w * 16
                 fixed_mult = {'dct': 8, 'gfgfgf': 16, 'dtcwt': 12}[method]
                 worker_mult = {'dct': 16, 'gfgfgf': 32, 'dtcwt': 96}[method]
-                # Cap outer workers at 4 to balance memory bandwidth and cache reuse
-                # against per-worker scratch footprint (matching dtcwt fusion bounds).
                 plan = plan_execution(
                     Workload(algorithm=method, frames=n, height=h, width=w,
                              channels=channels, itemsize=itemsize,
@@ -580,8 +550,6 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
                     preference=resource_preference, user_threads=thread_count)
                 runner_threads = plan.workers
             else:
-                # The shared CPU model includes normalization, map storage,
-                # method scratch and the final normalized output.
                 plan = plan_execution(
                     Workload(algorithm=method, frames=n, height=h, width=w,
                              channels=channels, itemsize=itemsize,
@@ -589,8 +557,6 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
                     preference=resource_preference, user_threads=thread_count)
                 runner_threads = plan.native_threads
             _tick(None, 0, n, should_cancel)
-            # Streaming depth methods normalize one grayscale frame/tile at a time,
-            # avoiding O(N) full-resolution float32 conversion stacks for 16-bit inputs.
             if not spec.depth.streaming_sources and not spec.neural:
                 if any(image.dtype == np.uint16 for image in images):
                     normalized = []

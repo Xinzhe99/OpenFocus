@@ -65,8 +65,6 @@ def _render_source_revision():
     return digest.digest()
 
 
-# Capture the transport and pipeline boundary files when this process loads them.
-# Reading only at dispatch would give an old GUI the revision of the new files.
 _LOADED_SOURCE_REVISION = _render_source_revision() if _windows_source_run() else None
 
 
@@ -104,7 +102,6 @@ def _capture_error_details(exc):
         if error['stack_lines']:
             details['error'] = error
     except Exception:
-        # Optional diagnostics must not replace the original error signal.
         pass
     return details
 
@@ -159,7 +156,7 @@ class _LivePreviewMailbox:
     @classmethod
     def create(cls, context):
         return cls((context.RawArray('B', _LIVE_PREVIEW_EDGE ** 2),
-                    context.RawArray('q', 5),  # width, height, done, total, blending
+                    context.RawArray('q', 5),
                     context.Lock()))
 
     def reset(self):
@@ -244,8 +241,6 @@ class _Relay:
                 self.send(('progress', int(done), int(total)))
 
     def stage(self, stage):
-        # The parent already owns the shared lease. The child's independent
-        # process-local lease does not represent a wait for another GUI job.
         if stage != 'waiting':
             with self.lock:
                 self.last_stage = stage if stage in _RENDER_STAGES else 'unknown'
@@ -293,7 +288,6 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
     trans.current_lang = language
     worker = None
     inputs = None
-    encoder = None
     results, errors = [], []
     try:
         if _windows_source_run() and multiprocessing.parent_process() is not None:
@@ -335,36 +329,30 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
                 runtime.release_idle_v4_cuda_worker()
             if errors:
                 state = {name: getattr(worker, name) for name in _ERROR_STATE_FIELDS}
-                # Error packets have no receiver acknowledgement.
-                encoder = FrameEncoder(allow_shared_memory=False)
-                metadata = ((worker._render_error_category, 'child_worker', relay.last_stage)
-                            if worker._render_error_category is not None else None)
-                message = ('error', errors[-1], encoder.encode(state), metadata)
-                # Keep the metadata triple readable by older source-run parents.
-                if metadata is not None and worker._error_details:
-                    message += (worker._error_details,)
-                relay.send(message)
+                with FrameEncoder(allow_shared_memory=False) as encoder:
+                    metadata = ((worker._render_error_category, 'child_worker', relay.last_stage)
+                                if worker._render_error_category is not None else None)
+                    message = ('error', errors[-1], encoder.encode(state), metadata)
+                    if metadata is not None and worker._error_details:
+                        message += (worker._error_details,)
+                    relay.send(message)
             elif not results:
                 raise RuntimeError('Render worker produced neither a result nor an error')
             else:
                 relay.stage('publish')
                 state = {name: getattr(worker, name) for name in _SUCCESS_STATE_FIELDS}
-                encoder = FrameEncoder(cancel_event.is_set, on_shared_memory=relay.shared_memory)
-                payload = encoder.encode({'result': results[-1], 'state': state})
-                paths = encoder.owned_paths
-                if relay.send(('completed', payload, paths, relay.directories)):
-                    # Retain every source, map and preview until the GUI has opened it.
-                    while not connection.poll(.05):
-                        if cancel_event.is_set():
-                            break
-                    if not cancel_event.is_set() and connection.recv() == 'accepted':
-                        storage.disown_temp_files(paths)
-                        from core import scratch_registry
-                        scratch_registry.forget([*paths, *relay.directories])
+                with FrameEncoder(cancel_event.is_set, on_shared_memory=relay.shared_memory) as encoder:
+                    payload = encoder.encode({'result': results[-1], 'state': state})
+                    paths = encoder.owned_paths
+                    if relay.send(('completed', payload, paths, relay.directories)):
+                        while not connection.poll(.05):
+                            if cancel_event.is_set():
+                                break
+                        if not cancel_event.is_set() and connection.recv() == 'accepted':
+                            storage.disown_temp_files(paths)
+                            from core import scratch_registry
+                            scratch_registry.forget([*paths, *relay.directories])
     finally:
-        if encoder is not None:
-            encoder.close(unlink=True)
-            encoder = None
         if worker is not None:
             for sig in (worker.progress_signal, worker.stage_signal,
                         worker.cpu_fallback_signal,
@@ -521,8 +509,6 @@ def cancel_prewarm(wait_timeout: float = 0.0) -> None:
 
 def shutdown_persistent_worker(*, background=False):
     """Retire the cached child and cancel any background warmup."""
-    # The GUI can close while a detached child releases its native libraries.
-    # A non-daemon thread still gives the child a bounded cleanup at exit.
     global _PERSISTENT_HANDLE, _PERSISTENT_GENERATION
     with _PERSISTENT_LOCK:
         _PERSISTENT_GENERATION += 1
@@ -543,8 +529,6 @@ def shutdown_persistent_worker(*, background=False):
             if prewarm is not None:
                 owner, finished = prewarm
                 if owner is not caller:
-                    # Warmup owns its child until it exits and cannot publish
-                    # it after the generation changed.
                     finished.wait(1.0)
 
     caller = threading.current_thread()
@@ -601,8 +585,6 @@ def prewarm_persistent_worker(directory=None, *, min_ram_bytes=512 * 1024**2,
         global _PREWARM, _PREWARM_CANCEL
         nonlocal warmed
         try:
-            # Share render/load admission so a user job cannot start a second
-            # child while this one is warming and holding its RAM budget.
             with heavy_job(cancelled, preempt_background=False):
                 with _PERSISTENT_LOCK:
                     if _PERSISTENT_HANDLE is not None and (
@@ -784,7 +766,6 @@ def _persistent_render_child(connection, cancel_event, directory, mailbox_shared
                     import core.openfocus_alignment  # noqa: F401
                     import fusion_methods.openfocus_bc  # noqa: F401
                     from fusion_methods._openfocus_gpu import warm_programs
-                    # Build the OpenCL programs here, where no render is waiting.
                     warm_programs()
                     opencl_warmed = True
                 try:
@@ -919,8 +900,6 @@ class RenderProcessWorker(RenderWorker):
     def __init__(self, *args, **kwargs):
         kwargs.setdefault('retain_aligned_pixels', True)
         super().__init__(*args, **kwargs)
-        # The controller sets process-only options before starting the worker.
-        # Only RenderWorker's constructor arguments go to the child.
         self.storage_directory = None
         self.live_preview_requested = False
         self._render_args = args
@@ -1010,8 +989,6 @@ class RenderProcessWorker(RenderWorker):
             'log_level': logger.getEffectiveLevel(),
         })
         if live_preview_mailbox is not None:
-            # Standard multiprocessing handles keep the same spawn signature
-            # so a mismatched Windows child can still reject the revision.
             request = ('live_preview', request, live_preview_mailbox.shared)
         if source_revision is not None:
             request = wrap_source_request(request, source_revision)
@@ -1080,65 +1057,57 @@ class RenderProcessWorker(RenderWorker):
         process = None
         exchange = _RenderExchange(self)
         adopted = set()
-        encoder = None
-        try:
-            log_action('render_dispatch.ipc_ready')
-            encoder = FrameEncoder(self._check_current)
-            mailbox = None
-            if self.live_preview_requested:
-                mailbox = self._live_preview_mailbox = _LivePreviewMailbox.create(context)
-            request = self._encode_request_payload(encoder, source_revision,
-                                                   live_preview_mailbox=mailbox)
-            log_action('render_dispatch.request_encoded')
-            budget = make_process_budget(storage.ram_snapshot_bytes())
-            scratch = storage.capture_scratch()
-            directory = scratch.explicit_directory if scratch is not None else None
-            process = context.Process(target=_render_child,
-                args=(child, self._cancel_event, request, budget,
-                      directory, trans.current_lang),
-                name='OpenFocus render', daemon=True)
-            self._process = process
-            log_action('render_dispatch.spawn_started')
-            process.start()
-            log_action('render_dispatch.spawn_completed')
-            self.child_pid = process.pid
-            child.close()
-            self._poll_child_exchange(process, parent, self._cancel_event, exchange)
-            process.join()
-            if self.is_cancelled:
-                raise RegistrationCancelled()
-            if process.exitcode != 0 or (exchange.packet is None and exchange.error is None):
-                self._raise_child_crash(process.exitcode, exchange)
-            result, adopted = self._finalize_exchange_result(exchange, source_revision)
-            return result
-        finally:
-            # A failed decode/start/connection must not leave a child or scratch behind.
-            if process is not None and process.pid is not None:
-                if process.is_alive():
-                    self._cancel_event.set()
-                    process.join(_CANCEL_GRACE_SECONDS)
-                if process.is_alive():
-                    process.terminate()
-                    process.join(1)
-                if process.is_alive():
-                    process.kill()
-                    process.join()
-            parent.close()
-            child.close()
-            if not adopted:
-                exchange.packet = exchange.decoder = None
-            # Tracebacks retained by logging may outlive this worker.  The input
-            # encoder owns borrowed arrays until the child exits, but must not
-            # keep them alive through a retained _run_process frame afterwards.
-            if encoder is not None:
-                encoder.close(unlink=True)
-            encoder = None
-            exchange.discard_shared_memory()
-            _cleanup_files(exchange.files - adopted, exchange.directories)
-            if process is not None:
-                process.close()
-            self._process = None
-            self._cancel_event = None
+        with FrameEncoder(self._check_current) as encoder:
+            try:
+                log_action('render_dispatch.ipc_ready')
+                mailbox = None
+                if self.live_preview_requested:
+                    mailbox = self._live_preview_mailbox = _LivePreviewMailbox.create(context)
+                request = self._encode_request_payload(encoder, source_revision,
+                                                       live_preview_mailbox=mailbox)
+                log_action('render_dispatch.request_encoded')
+                budget = make_process_budget(storage.ram_snapshot_bytes())
+                scratch = storage.capture_scratch()
+                directory = scratch.explicit_directory if scratch is not None else None
+                process = context.Process(target=_render_child,
+                    args=(child, self._cancel_event, request, budget,
+                          directory, trans.current_lang),
+                    name='OpenFocus render', daemon=True)
+                self._process = process
+                log_action('render_dispatch.spawn_started')
+                process.start()
+                log_action('render_dispatch.spawn_completed')
+                self.child_pid = process.pid
+                child.close()
+                self._poll_child_exchange(process, parent, self._cancel_event, exchange)
+                process.join()
+                if self.is_cancelled:
+                    raise RegistrationCancelled()
+                if process.exitcode != 0 or (exchange.packet is None and exchange.error is None):
+                    self._raise_child_crash(process.exitcode, exchange)
+                result, adopted = self._finalize_exchange_result(exchange, source_revision)
+                return result
+            finally:
+                if process is not None and process.pid is not None:
+                    if process.is_alive():
+                        self._cancel_event.set()
+                        process.join(_CANCEL_GRACE_SECONDS)
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(1)
+                    if process.is_alive():
+                        process.kill()
+                        process.join()
+                parent.close()
+                child.close()
+                if not adopted:
+                    exchange.packet = exchange.decoder = None
+                exchange.discard_shared_memory()
+                _cleanup_files(exchange.files - adopted, exchange.directories)
+                if process is not None:
+                    process.close()
+                self._process = None
+                self._cancel_event = None
 
     def _run_persistent_process(self, source_revision):
         context = multiprocessing.get_context('spawn')
@@ -1160,58 +1129,52 @@ class RenderProcessWorker(RenderWorker):
         self._process = process
         exchange = _RenderExchange(self)
         adopted = set()
-        encoder = None
         reusable = False
-        try:
-            log_action('render_dispatch.ipc_ready')
-            encoder = FrameEncoder(self._check_current)
-            request = self._encode_request_payload(encoder, source_revision)
-            log_action('render_dispatch.request_encoded')
-            budget = make_process_budget(storage.ram_snapshot_bytes())
-            if process.pid is None:
-                log_action('render_dispatch.spawn_started')
-                process.start()
-                log_action('render_dispatch.spawn_completed')
-            if child is not None:
-                child.close()
-                child = None
-            self.child_pid = process.pid
-            parent.send(('run', request, budget, directory, trans.current_lang, bool(self.live_preview_requested)))
-            idle_confirmed = self._poll_child_exchange(
-                process, parent, cancel_event, exchange, stop_on_idle=True)
-            if not idle_confirmed and not process.is_alive():
-                process.join()
-            if self.is_cancelled:
-                raise RegistrationCancelled()
-            if (not idle_confirmed and process.exitcode not in (0, None)) or (
-                exchange.packet is None and exchange.error is None
-            ):
-                exit_code_raw = process.exitcode if not process.is_alive() else -1
-                self._raise_child_crash(exit_code_raw, exchange)
-            category = (exchange.error_metadata or {}).get('error_category')
-            # A retry after memory exhaustion needs fresh native allocators
-            # and device contexts.
-            reusable = (idle_confirmed and process.is_alive() and not cancel_event.is_set()
-                        and category not in ('resource_limit', 'memory'))
-            result, adopted = self._finalize_exchange_result(exchange, source_revision)
-            return result
-        finally:
-            if child is not None:
-                try:
+        with FrameEncoder(self._check_current) as encoder:
+            try:
+                log_action('render_dispatch.ipc_ready')
+                request = self._encode_request_payload(encoder, source_revision)
+                log_action('render_dispatch.request_encoded')
+                budget = make_process_budget(storage.ram_snapshot_bytes())
+                if process.pid is None:
+                    log_action('render_dispatch.spawn_started')
+                    process.start()
+                    log_action('render_dispatch.spawn_completed')
+                if child is not None:
                     child.close()
-                except OSError:
-                    pass
-            if not adopted:
-                exchange.packet = exchange.decoder = None
-            if reusable:
-                _set_handle_v4_cuda_warm(handle, exchange.idle_v4_cuda_warm)
-                _checkin_persistent_worker(handle)
-            else:
-                handle.close()
-            if encoder is not None:
-                encoder.close(unlink=True)
-            encoder = None
-            exchange.discard_shared_memory()
-            _cleanup_files(exchange.files - adopted, exchange.directories)
-            self._process = None
-            self._cancel_event = None
+                    child = None
+                self.child_pid = process.pid
+                parent.send(('run', request, budget, directory, trans.current_lang, bool(self.live_preview_requested)))
+                idle_confirmed = self._poll_child_exchange(
+                    process, parent, cancel_event, exchange, stop_on_idle=True)
+                if not idle_confirmed and not process.is_alive():
+                    process.join()
+                if self.is_cancelled:
+                    raise RegistrationCancelled()
+                if (not idle_confirmed and process.exitcode not in (0, None)) or (
+                    exchange.packet is None and exchange.error is None
+                ):
+                    exit_code_raw = process.exitcode if not process.is_alive() else -1
+                    self._raise_child_crash(exit_code_raw, exchange)
+                category = (exchange.error_metadata or {}).get('error_category')
+                reusable = (idle_confirmed and process.is_alive() and not cancel_event.is_set()
+                            and category not in ('resource_limit', 'memory'))
+                result, adopted = self._finalize_exchange_result(exchange, source_revision)
+                return result
+            finally:
+                if child is not None:
+                    try:
+                        child.close()
+                    except OSError:
+                        pass
+                if not adopted:
+                    exchange.packet = exchange.decoder = None
+                if reusable:
+                    _set_handle_v4_cuda_warm(handle, exchange.idle_v4_cuda_warm)
+                    _checkin_persistent_worker(handle)
+                else:
+                    handle.close()
+                exchange.discard_shared_memory()
+                _cleanup_files(exchange.files - adopted, exchange.directories)
+                self._process = None
+                self._cancel_event = None

@@ -65,10 +65,8 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
 _MAX_IO_WORKERS = 8
 _MAX_COMPUTE_WORKERS = 8
 _ALIGN_EST_EDGE = 240
-_DEFAULT_MAX_CACHE_BYTES = 155 * 1024 * 1024  # proxy and retained fusion caches
+_DEFAULT_MAX_CACHE_BYTES = 155 * 1024 * 1024
 
-# Optional lightweight Numba C-loop accelerators (nogil=True, dispatched on our own
-# ThreadPoolExecutor so there is zero OpenMP/TBB thread contention with Qt/OpenCV).
 _HAS_NUMBA = False
 try:
     from numba import njit as _numba_njit
@@ -361,7 +359,7 @@ class LivePreviewResult:
     depth_histogram: np.ndarray
     elapsed_ms: float
     method: str
-    proxy_size: tuple[int, int]  # (width, height)
+    proxy_size: tuple[int, int]
     used_cached_alignment: bool
     substack_range: tuple[int, int]
     is_draft: bool = False
@@ -376,9 +374,9 @@ class LivePreviewResult:
 class _NormalizedTransforms:
     """Internal representation of scaled or full-res cached alignment transforms."""
 
-    matrices: tuple[np.ndarray, ...]  # 3x3 float64 forward matrices (src -> dst)
-    src_shape: tuple[int, int]  # (H, W) in the matrix source domain
-    dst_size: tuple[int, int] | None = None  # (W, H) in the matrix destination domain, if pre-cropped
+    matrices: tuple[np.ndarray, ...]
+    src_shape: tuple[int, int]
+    dst_size: tuple[int, int] | None = None
     pre_cropped: bool = False
     exposure_gains: tuple[Any, ...] | None = None
 
@@ -506,7 +504,6 @@ def _apply_proxy_exposure(image: np.ndarray, exposure_proc: Any, *, is_linear: b
 
         sample = image
         if is_linear and image.dtype == np.uint8:
-            # Estimate linear domain mean when the preview is already sRGB uint8.
             sample = np.power(image.astype(np.float32) * np.float32(1.0 / 255.0), 2.2)
         mean = _exposure_mean(sample, None, normalize_uint16=(sample.dtype == np.uint16),
                               match_rgb=isinstance(target, tuple))
@@ -548,8 +545,6 @@ def _load_single_proxy(
         return out
 
     def compact(image: np.ndarray, *, already_resized: bool = False) -> np.ndarray:
-        # Downscale native 16-bit pixels before converting them, avoiding a
-        # full-size uint8 copy in addition to the decoded original.
         if not already_resized:
             image = _resize_to_edge(image, target_edge)
         return _to_bgr_u8(image)
@@ -582,7 +577,6 @@ def _load_single_proxy(
             meta=item.linear_metadata,
         ), item.shape[:2]
 
-    # Native decoding (including a missing preview) runs one frame at a time.
     with decode_lock if decode_lock is not None else nullcontext():
         _check_cancel(cancel_check)
         if isinstance(item, (str, os.PathLike)):
@@ -597,7 +591,6 @@ def _load_single_proxy(
                 ), item.shape[:2]
         with without_source_cache_growth(), source_tiff_workers(1):
             resolved = resolve_frame(item, should_cancel=cancel_check)
-        # If unwrap_processed was False, resolve_frame already applied exposures on ProcessedFrame.
         if unwrap_processed:
             out = finalize_proxy(resolved, is_display=(linear_meta is None), meta=linear_meta)
         else:
@@ -787,12 +780,10 @@ def _normalize_cached_transforms(
             matrices.append(mat)
         return _NormalizedTransforms(tuple(matrices), src_shape, dst_size=None, pre_cropped=False)
 
-    # Sequence of ProcessedFrame objects passed directly as cached_transforms.
     extracted = extract_cached_transforms(cached_transforms)
     if isinstance(extracted, _NormalizedTransforms) and len(extracted.matrices) == count:
         return extracted
 
-    # Plain sequence of 3x3 or 2x3 matrices (or dict with matrices + source_shape).
     src_shape = fallback_src_shape
     raw_list = cached_transforms
     if isinstance(cached_transforms, dict) and "matrices" in cached_transforms:
@@ -867,7 +858,6 @@ def _estimate_adjacent_pair(
     max_shift_px: float,
 ) -> np.ndarray:
     """Estimate 3x3 forward transform mapping ``curr`` onto ``prev`` at estimation scale."""
-    # Step 1: Ultra-fast phase correlation for initial translation estimate.
     try:
         (dx_pc, dy_pc), response = cv2.phaseCorrelate(curr_f32, prev_f32, hann)
         if not (math.isfinite(dx_pc) and math.isfinite(dy_pc)):
@@ -888,8 +878,6 @@ def _estimate_adjacent_pair(
         if not math.isfinite(cc) or cc < 0.45 or not np.all(np.isfinite(mat_inv)):
             raise ValueError("Low ECC correlation")
         lin = mat_inv[:2, :2]
-        # Per-step focus-breathing sanity bounds: modest isotropic scale (<=3.5%),
-        # negligible shear (<=2%), small rotation (<=5 deg), bounded shift.
         singular = np.linalg.svd(lin, compute_uv=False)
         s_max, s_min = float(singular[0]), float(singular[1])
         rot_rad = abs(math.atan2(float(lin[1, 0]), float(lin[0, 0])))
@@ -904,7 +892,6 @@ def _estimate_adjacent_pair(
             raise ValueError("ECC transform outside per-step sanity bounds")
         return np.linalg.inv(mat_inv)
     except Exception:
-        # Clean translation-only fallback from phase correlation.
         return np.array([[1.0, 0.0, dx_pc], [0.0, 1.0, dy_pc], [0.0, 0.0, 1.0]], dtype=np.float64)
 
 
@@ -928,7 +915,6 @@ def _estimate_proxy_alignment(
     max_shift = max(8.0, 0.18 * max(est_w, est_h))
     hann = cv2.createHanningWindow((est_w, est_h), cv2.CV_32F)
 
-    # Prepare downscaled blurred float32 luminance planes for alignment estimation.
     def _prep_est(img: np.ndarray) -> np.ndarray:
         _check_cancel(cancel_check)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -967,17 +953,13 @@ def _estimate_proxy_alignment(
                 progress_cb(completed, pair_total, "align")
 
     _check_cancel(cancel_check)
-    # Chain onto the middle frame to halve cumulative drift across deep stacks.
     ref = n // 2
     to_ref_est: list[np.ndarray] = [np.eye(3, dtype=np.float64) for _ in range(n)]
     for i in range(ref + 1, n):
-        # pair_mats[i - 1] maps frame i -> frame i-1
         to_ref_est[i] = to_ref_est[i - 1] @ pair_mats[i - 1]
     for i in range(ref - 1, -1, -1):
-        # inv(pair_mats[i]) maps frame i -> frame i+1
         to_ref_est[i] = to_ref_est[i + 1] @ np.linalg.inv(pair_mats[i])
 
-    # Scale from estimation coordinates to proxy coordinates.
     return [
         _scale_matrix(m, (est_h, est_w), (h_p, w_p))
         for m in to_ref_est
@@ -1038,7 +1020,6 @@ def _bgr_mean_gray_u8(bgr: np.ndarray) -> np.ndarray:
     acc = bgr[:, :, 0].astype(np.uint16)
     acc += bgr[:, :, 1]
     acc += bgr[:, :, 2]
-    # Exact rounded divide by 3 using fixed-point multiply: ((acc * 21846) + 32768) >> 16
     return ((acc.astype(np.uint32) * np.uint32(21846) + np.uint32(32768)) >> np.uint32(16)).astype(np.uint8)
 
 
@@ -1322,7 +1303,6 @@ def _fast_blur_f32(src: np.ndarray, sigma: float, dst: np.ndarray, tmp: np.ndarr
     if sigma <= 3.0:
         cv2.GaussianBlur(src, (0, 0), sigma, dst=dst, borderType=cv2.BORDER_REFLECT_101)
         return dst
-    # 2-pass box filter with ksize ≈ round(sqrt(6) * sigma) | 1 matches Gaussian variance in O(1) time.
     k = max(3, int(round(sigma * 2.4494897)) | 1)
     cv2.boxFilter(src, -1, (k, k), dst=tmp, borderType=cv2.BORDER_REFLECT_101)
     cv2.boxFilter(tmp, -1, (k, k), dst=dst, borderType=cv2.BORDER_REFLECT_101)
@@ -1397,26 +1377,23 @@ class LivePreviewSession:
             thread_name_prefix="live-preview-fuse",
         )
 
-        # Core proxy buffers (populated below). No persistent float32 grayscale stack —
-        # grayscale is derived on the fly per active method to save ~113 MB on 92 frames.
-        self._proxy_bgr: np.ndarray | None = None  # [N, H, W, 3] uint8
-        self._draft_bgr: np.ndarray | None = None  # [N, ceil(H/2), ceil(W/2), 3] uint8 (lazy / shared with C L1)
-        self._pix_indices: np.ndarray | None = None  # [H*W] int32 cached gather offsets
+        self._proxy_bgr: np.ndarray | None = None
+        self._draft_bgr: np.ndarray | None = None
+        self._pix_indices: np.ndarray | None = None
         self._source_shape: tuple[int, int] = (0, 0)
         self._used_cached_alignment: bool = False
 
-        # Lazy per-method caches with LRU eviction across methods.
         self._method_cache_lru: list[str] = []
-        self._a_burt_levels: list[np.ndarray] | None = None  # list of [N, H_k, W_k] uint8
+        self._a_burt_levels: list[np.ndarray] | None = None
         self._a_bg_mean_cache: OrderedDict[tuple[int, int, bool], np.ndarray] = OrderedDict()
-        self._b_gray_half: np.ndarray | None = None  # [N, H/2, W/2] float32
-        self._b_detail_half: np.ndarray | None = None  # [N, H/2, W/2] uint16
+        self._b_gray_half: np.ndarray | None = None
+        self._b_detail_half: np.ndarray | None = None
         self._b_detail_top2_cache: OrderedDict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = OrderedDict()
         self._b_activity_cache: OrderedDict[tuple[int, int, int], tuple[Any, ...]] = OrderedDict()
         self._b_draft_activity_cache: OrderedDict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = OrderedDict()
         self._b_smooth_cache: OrderedDict[tuple[int, float, int, int], np.ndarray] = OrderedDict()
-        self._c_gauss_levels: list[np.ndarray] | None = None  # [1..L] uint8 [N, H_l, W_l, 3]
-        self._c_weight_levels: list[np.ndarray] | None = None  # [0..L-1] uint8 [N, H_l, W_l]
+        self._c_gauss_levels: list[np.ndarray] | None = None
+        self._c_weight_levels: list[np.ndarray] | None = None
         self._c_level_shapes: list[tuple[int, int]] | None = None
 
         from core.registration import RegistrationCancelled
@@ -1444,10 +1421,6 @@ class LivePreviewSession:
         except BaseException:
             self.close()
             raise
-
-    # ------------------------------------------------------------------
-    # Public properties & lifecycle
-    # ------------------------------------------------------------------
 
     @property
     def frame_count(self) -> int:
@@ -1569,7 +1542,6 @@ class LivePreviewSession:
                 break
             self._evict_method_cache(victim)
             evicted = True
-        # If still over budget and a separate draft buffer isn't needed for incoming C, drop it.
         if (
             self._draft_bgr is not None
             and incoming_method != "openfocus_c"
@@ -1616,7 +1588,6 @@ class LivePreviewSession:
         n, h, w, _ = proxy_bgr.shape
         dh, dw = max(1, (h + 1) // 2), max(1, (w + 1) // 2)
         draft_bytes = n * dh * dw * 3
-        # Evict inactive method caches if adding draft stack would cross the budget.
         active = self._method_cache_lru[-1] if self._method_cache_lru else ""
         if self.approx_memory_bytes + draft_bytes > self._max_cache_bytes:
             for victim in list(self._method_cache_lru):
@@ -1692,10 +1663,6 @@ class LivePreviewSession:
         if self._closed or self._proxy_bgr is None:
             raise RuntimeError("LivePreviewSession has been closed")
 
-    # ------------------------------------------------------------------
-    # Initialization: proxy acquisition + one-time alignment
-    # ------------------------------------------------------------------
-
     def _prepare(
         self,
         *,
@@ -1709,7 +1676,6 @@ class LivePreviewSession:
         n = len(sources)
         _check_cancel(cancel_check)
 
-        # Inspect aligned_frames / sources for reusable transform descriptors first.
         extracted = None
         if cached_transforms is None and aligned_frames is not None and len(aligned_frames) == n:
             extracted = extract_cached_transforms(aligned_frames)
@@ -1752,8 +1718,6 @@ class LivePreviewSession:
         height, width = first.shape[:2]
         max_edge = max(height, width)
         edge = min(self._target_edge, max_edge)
-        # Two color stacks during warping or color + float32 gray during
-        # alignment, plus pixel offsets and the largest retained method cache.
         bytes_per_pixel = 7 * n + 4
         pixels = self._max_cache_bytes // bytes_per_pixel
         scale = min(edge / max_edge, math.sqrt(pixels / (height * width)))
@@ -1769,8 +1733,6 @@ class LivePreviewSession:
             edge -= 1
         require_memory(working_bytes, snapshot=snapshot, user_limit=self._max_cache_bytes)
 
-        # Fill the final-sized proxy stack directly instead of retaining every
-        # decoded proxy and then stacking all of them into a second buffer.
         decode_lock = threading.Lock()
         first_proxy, self._source_shape = _load_single_proxy(
             first_item,
@@ -1808,7 +1770,6 @@ class LivePreviewSession:
                     progress_cb(done, n, "load")
         _check_cancel(cancel_check)
 
-        # 2. One-time proxy alignment (reuse cached transforms or align at proxy resolution).
         normalized_cached = _normalize_cached_transforms(
             cached_transforms if cached_transforms is not None else extracted,
             count=n,
@@ -1971,10 +1932,6 @@ class LivePreviewSession:
                 progress_cb(done, n, "warp")
         return out
 
-    # ------------------------------------------------------------------
-    # Public real-time fusion entry point
-    # ------------------------------------------------------------------
-
     def render(
         self,
         request: LivePreviewRequest | None = None,
@@ -1990,10 +1947,8 @@ class LivePreviewSession:
             _check_cancel(cancel_check)
             n = self.frame_count
             start, end = self._resolve_substack_range(req.substack_range, n)
-            # Only use draft scale when the proxy has enough resolution to downsample cleanly.
             use_draft = bool(req.draft) and min(self.proxy_size) >= 64
 
-            # Fast path for a single-frame substack.
             if start == end:
                 assert self._proxy_bgr is not None
                 if use_draft:
@@ -2150,10 +2105,6 @@ class LivePreviewSession:
             )
         return start, end
 
-    # ------------------------------------------------------------------
-    # OpenFocus A: Burt pyramid energy + low-detail background blend
-    # ------------------------------------------------------------------
-
     def _ensure_a_cache(self, cancel_check: Callable[[], bool] | None) -> list[np.ndarray]:
         if self._a_burt_levels is not None:
             self._touch_method_cache("openfocus_a")
@@ -2162,7 +2113,6 @@ class LivePreviewSession:
         assert proxy_bgr is not None
         n, h, w, _ = proxy_bgr.shape
 
-        # Compute up to 7 Burt levels (sufficient for radius 1..50).
         shapes = [(h, w)]
         for _ in range(6):
             ch, cw = (shapes[-1][0] + 1) // 2, (shapes[-1][1] + 1) // 2
@@ -2183,7 +2133,6 @@ class LivePreviewSession:
                     lh, lw = shapes[lvl]
                     red = _down2_mean_u8(cur)
                     exp = cv2.resize(red, (lw, lh), interpolation=cv2.INTER_LINEAR)
-                    # Absolute Burt Laplacian scaled to uint8 (boosted 2x to keep fine texture detail).
                     diff = cv2.absdiff(cur, exp)
                     levels[lvl][i] = cv2.convertScaleAbs(diff, alpha=2.0)
                     cur = red
@@ -2238,8 +2187,6 @@ class LivePreviewSession:
             m, h, w, _ = bgr_sub.shape
             h1, w1 = (levels[1].shape[1], levels[1].shape[2]) if has_coarse else (h, w)
 
-        # Continuous octave depth driven by radius (1..50), plus mild spatial pooling
-        # so every radius change produces a smooth, responsive preview update.
         max_lvl = len(levels)
         levels_f = min(float(max_lvl), math.log2(max(1.0, float(radius))) + 2.0)
         n_full = int(math.floor(levels_f))
@@ -2247,7 +2194,6 @@ class LivePreviewSession:
         pool_k = max(1, int(round(1.0 + radius * 0.45)) | 1)
 
         if use_draft:
-            # Draft mode operates purely on levels[1..] at 0.5x resolution (4x fewer pixels!).
             def _eval_draft_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
                 c_s, c_e = rng
                 best_val = np.zeros((h1, w1), dtype=np.uint16)
@@ -2305,8 +2251,6 @@ class LivePreviewSession:
                 best_idx = cv2.resize(best_idx, (w, h), interpolation=cv2.INTER_NEAREST)
                 best_val = cv2.resize(best_val, (w, h), interpolation=cv2.INTER_LINEAR)
         else:
-            # All intermediate math stays in uint16 (max sum <= 7*255 = 1785 << 65535)
-            # with preallocated per-chunk buffers to eliminate per-frame heap churn.
             def _eval_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
                 c_s, c_e = rng
                 best_val = np.zeros((h, w), dtype=np.uint16)
@@ -2377,7 +2321,6 @@ class LivePreviewSession:
             workers=self._compute_workers,
         )
 
-        # Low-response background blending using cached bg_mean + fixed-point uint16 blend.
         bg_mean = self._get_a_bg_mean(bgr_sub, start, end, use_draft)
         low_t = 4 if use_draft else 6
         high_t = 22 if use_draft else 28
@@ -2395,10 +2338,6 @@ class LivePreviewSession:
         out_bgr = blended.astype(np.uint8)
         hist = _histogram_from_indices(best_idx, n_total, start, end)
         return np.ascontiguousarray(out_bgr), hist
-
-    # ------------------------------------------------------------------
-    # OpenFocus B: Confidence-guided depth map + feather snap + merge
-    # ------------------------------------------------------------------
 
     def _ensure_b_cache(self, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray]:
         if self._b_gray_half is not None and self._b_detail_half is not None:
@@ -2512,7 +2451,6 @@ class LivePreviewSession:
         m, hh, hw = g_sub.shape
         extent = float(max(hh, hw))
 
-        # Match OpenFocus B's resolution-independent percentage radii (openfocus_depth.py).
         param = float(radius) * 0.075
         fine_r = extent * (param * 0.5) / 100.0
         coarse_r = extent * (param * 2.0) / 100.0
@@ -2573,10 +2511,8 @@ class LivePreviewSession:
                 np.copyto(best_act, ba, where=merge_bool)
                 np.copyto(best_idx, bi, where=merge_bool)
 
-        # Confidence guide matching openfocus_depth.py: |best - mean|, 1%-99% stretch, sqrt.
         mean_act = sum_act * np.float32(1.0 / max(1, m))
         conf = np.abs(best_act - mean_act)
-        # Fast strided percentile estimation (~16x fewer elements, identical 1%-99% bounds).
         conf_sample = conf[::2, ::2] if min(hh, hw) >= 64 else conf
         lo, hi = np.percentile(conf_sample, (1.0, 99.0))
         span = max(float(hi - lo), 1e-6)
@@ -2584,7 +2520,6 @@ class LivePreviewSession:
             np.float32
         )
 
-        # Detail preservation mask matching openfocus_depth._nb_detail_confidence_rows.
         coarse_scaled = best_act * np.float32(65535.0)
         detail_mask = (
             (det_best_f >= 128.0)
@@ -2620,16 +2555,12 @@ class LivePreviewSession:
         else:
             hh, hw = raw_depth.shape
             extent = float(max(hh, hw))
-            # Match openfocus_depth.py: smooth = smoothing * 0.75 * 0.03125
             smooth_pct = float(smoothing) * 0.75 * 0.03125
             scale_r = extent * smooth_pct / 100.0
             low_r = scale_r * 64.0
             sigma_hi = max(0.3, scale_r * 0.65)
             sigma_lo = min(extent * 0.45, max(1.2, low_r * 0.35))
 
-            # Confidence-weighted normalized convolution (2 passes):
-            # High-confidence focus regions keep sharp boundaries; low-confidence regions
-            # smoothly inherit depth from confident neighbors without halos.
             w_conf = np.maximum(guide * guide, np.float32(0.02))
             d = raw_depth.astype(np.float32, copy=True)
             d_hi = np.empty_like(d)
@@ -2752,8 +2683,6 @@ class LivePreviewSession:
         n_total = self.frame_count
         m = end - start + 1
 
-        # In draft mode, reuse warm Stage-1 activity if cached (instant smoothing/feather drag),
-        # otherwise use quarter-res Stage 1 for 50-100 FPS interactive radius dragging.
         if draft and (radius, start, end) not in self._b_activity_cache and min(self._proxy_bgr.shape[1:3]) >= 128:
             raw_q, guide_q = self._b_stage1_activity_draft(radius, start, end, cancel_check=cancel_check)
             _check_cancel(cancel_check)
@@ -2830,10 +2759,6 @@ class LivePreviewSession:
         )
         return out_bgr, hist
 
-    # ------------------------------------------------------------------
-    # OpenFocus C: Weighted normalized detail pyramid (winner-only gather)
-    # ------------------------------------------------------------------
-
     def _ensure_c_cache(
         self, cancel_check: Callable[[], bool] | None
     ) -> tuple[list[tuple[int, int]], list[np.ndarray], list[np.ndarray]]:
@@ -2851,7 +2776,6 @@ class LivePreviewSession:
         level_shapes = _pyramid_levels(h, w)
         num_detail = len(level_shapes) - 1
 
-        # Reuse existing _draft_bgr as Level-1 Gaussian pyramid if dimensions match!
         reuse_draft = (
             self._draft_bgr is not None
             and num_detail >= 1
@@ -2861,16 +2785,14 @@ class LivePreviewSession:
             0 if (idx == 0 and reuse_draft) else n * lh * lw * 3
             for idx, (lh, lw) in enumerate(level_shapes[1:])
         )
-        weight_bytes = sum(n * lh * lw for lh, lw in level_shapes[:-1])  # compact uint8 weights!
+        weight_bytes = sum(n * lh * lw for lh, lw in level_shapes[:-1])
         self._enforce_memory_budget("openfocus_c", gauss_bytes + weight_bytes)
-        # Re-check in case _draft_bgr was untouched or cleared.
         reuse_draft = (
             self._draft_bgr is not None
             and num_detail >= 1
             and self._draft_bgr.shape == (n, level_shapes[1][0], level_shapes[1][1], 3)
         )
 
-        # Level 0 pixels live directly in self._proxy_bgr (zero duplication).
         gauss_levels: list[np.ndarray] = []
         for idx, (lh, lw) in enumerate(level_shapes[1:]):
             if idx == 0 and reuse_draft and self._draft_bgr is not None:
@@ -2881,8 +2803,6 @@ class LivePreviewSession:
             np.empty((n, lh, lw), dtype=np.uint8) for lh, lw in level_shapes[:-1]
         ]
 
-        # Monotonic sqrt compression maps normalized detail energy [0..3] into uint8 [0..255],
-        # preserving fine low-contrast detail while halving pyramid RAM and speeding boxFilter ~2x.
         sqrt_scale = np.float32(255.0 / math.sqrt(3.0))
 
         def _build_chunk(rng: tuple[int, int]) -> None:
@@ -2959,8 +2879,6 @@ class LivePreviewSession:
         m = end - start + 1
         num_detail = len(level_shapes) - 1
 
-        # Match OpenFocus C smoothing formula (_openfocus_pyramid.py):
-        # parameter = max(0, (smoothing - 1) / 5)
         parameter = max(0.0, (float(smoothing) - 1.0) / 5.0)
         start_lvl = 1 if (draft and num_detail >= 2) else 0
 
@@ -2979,7 +2897,6 @@ class LivePreviewSession:
                 best_w = np.zeros((lh, lw), dtype=np.uint8)
                 win = np.zeros((lh, lw), dtype=np.int16)
                 buf1 = np.empty((lh, lw), dtype=np.uint8)
-                # Fast single-pass boxFilter on uint8 weights (2-pass only for very small kernels).
                 buf2 = np.empty((lh, lw), dtype=np.uint8) if ksize <= 7 else None
                 mask_u8 = np.empty((lh, lw), dtype=np.uint8)
                 mask_bool = mask_u8.view(bool)
@@ -3054,7 +2971,6 @@ class LivePreviewSession:
             if lvl == start_lvl:
                 finest_winner = winner
 
-            # Fused parallel row-band gather + bilinear upsample + normalized detail.
             fine_stack = (
                 self._proxy_bgr[start : end + 1]
                 if lvl == 0
@@ -3071,7 +2987,6 @@ class LivePreviewSession:
             )
 
         _check_cancel(cancel_check)
-        # Reconstruct from coarsest Gaussian base upward to start_lvl (L0 full or L1 draft).
         if num_detail == 0:
             current = self._proxy_bgr[start].astype(np.float32) * np.float32(1.0 / 255.0)
             finest_winner = np.zeros(level_shapes[0], dtype=np.int16)

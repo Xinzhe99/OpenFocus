@@ -55,13 +55,13 @@ class Stereo3DExportCancelled(Exception):
 class LightingSettings:
     """Multi-light studio parameters for 3D heightfield shading."""
 
-    key_azimuth: float = 315.0     # degrees [0, 360]
-    key_elevation: float = 50.0    # degrees [5, 90]
-    key_intensity: float = 0.75    # [0.0, 1.5]
-    fill_intensity: float = 0.25   # [0.0, 1.0]
-    ambient: float = 0.35          # [0.0, 1.0]
-    specular: float = 0.16         # [0.0, 1.0]
-    shininess: float = 24.0        # Phong exponent
+    key_azimuth: float = 315.0
+    key_elevation: float = 50.0
+    key_intensity: float = 0.75
+    fill_intensity: float = 0.25
+    ambient: float = 0.35
+    specular: float = 0.16
+    shininess: float = 24.0
 
     def normalized(self) -> "LightingSettings":
         return LightingSettings(
@@ -79,12 +79,12 @@ class LightingSettings:
 class TurntableOptions:
     """Options for 3D turntable rotation video / animated GIF export."""
 
-    output_format: str = "mp4"       # "mp4", "avi", or "gif"
+    output_format: str = "mp4"
     width: int = 800
     height: int = 600
     frame_count: int = 48
     fps: int = 24
-    motion_mode: str = "turntable_360"  # "turntable_360", "rock_25", "orbit_pitch"
+    motion_mode: str = "turntable_360"
     start_yaw: float = -35.0
     base_pitch: float = 45.0
     pitch_amplitude: float = 12.0
@@ -277,15 +277,12 @@ class PreparedHeightfield:
         self._gy_flat = np.ascontiguousarray(gy.ravel(), dtype=np.float32)
         self._z_centered_flat = np.ascontiguousarray((self.z - np.float32(0.5)) * np.float32(2.0)).ravel()
 
-        # Precompute smoothed height gradients once; relief scaling is applied lazily.
         self._gradients: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
-        # Tier-2 cache keyed by relief
         self._relief_key: Optional[float] = None
         self._verts: Optional[np.ndarray] = None
         self._normals: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
-        # Tier-3 caches: albedo & shaded colors
         self._albedo_key: Optional[tuple] = None
         self._albedo: Optional[np.ndarray] = None
         self._shaded_key: Optional[tuple] = None
@@ -551,7 +548,6 @@ def _fill_zbuf_holes(
     nb_h = np.empty_like(zbuf_roi)
     nb_v = np.empty_like(zbuf_roi)
     for _ in range(max_passes):
-        # Separable 3x3 max dilation picks the nearest foreground vertex (highest packed depth).
         np.copyto(nb_h, zbuf_roi)
         np.maximum(nb_h[:, 1:], zbuf_roi[:, :-1], out=nb_h[:, 1:])
         np.maximum(nb_h[:, :-1], zbuf_roi[:, 1:], out=nb_h[:, :-1])
@@ -621,7 +617,6 @@ def render_heightfield(
     verts = geom.vertices(relief)
     target_h, target_w = geom.target_h, geom.target_w
 
-    # Single fused 3x3 rotation matrix multiply: verts @ ry.T @ rx.T == verts @ (rx @ ry).T
     cy, sy = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
     cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
     rot_t = np.array(
@@ -664,7 +659,6 @@ def render_heightfield(
     py = py_all[inside_idx]
     depth = depth_all[inside_idx]
 
-    # Restrict z-buffer allocation & hole fill to the tight projected bounding box.
     x0 = int(px.min())
     x1 = int(px.max()) + 1
     y0 = int(py.min())
@@ -672,7 +666,6 @@ def render_heightfield(
     rw = x1 - x0
     rh = y1 - y0
 
-    # Vectorized 16-bit depth z-buffer: O(N), zero Python loops, exact nearest-vertex retention.
     dmin = float(depth.min())
     dmax = float(depth.max())
     if dmax > dmin:
@@ -705,10 +698,6 @@ def render_heightfield(
     return np.ascontiguousarray(canvas)
 
 
-# ---------------------------------------------------------------------------
-# Stereoscopic synthesis (DIBR): Anaglyph 3D & Side-by-Side Stereo Pair
-# ---------------------------------------------------------------------------
-
 def _warp_eye_stripe(
     img_sub: np.ndarray,
     depth_sub: np.ndarray,
@@ -725,9 +714,6 @@ def _warp_eye_stripe(
     dst_x = np.rint(xs_f32 + shifts).astype(np.int32)
     valid = (dst_x >= 0) & (dst_x < w)
 
-    # Exact float32 depth ordering (depth_sub >= 0.0 -> uint32 bits are strictly monotonic).
-    # Adding 1 ensures every written entry has non-zero high 32 bits; low 32 bits break ties
-    # identically to stable far-to-near mergesort (higher column index wins on exact tie).
     d_bits = depth_sub.view(np.uint32).astype(np.uint64) + np.uint64(1)
     packed = (d_bits << np.uint64(32)) | xs_u64
 
@@ -820,7 +806,6 @@ def synthesize_stereo_views(
     bgr = _normalize_bgr_uint8(image_bgr)
     h, w = bgr.shape[:2]
     d01 = _normalize_depth01(depth_map, (h, w), invert=invert_depth)
-    # Lightly smooth depth map to prevent jagged edge tearing in stereo views
     d_smooth = cv2.GaussianBlur(d01, (0, 0), 0.8) if min(h, w) >= 8 else d01
     d_smooth = np.ascontiguousarray(d_smooth, dtype=np.float32)
 
@@ -847,7 +832,6 @@ def synthesize_stereo_views(
         )
         return left_view, right_view
 
-    # Dispatch left & right eye stripes together on a single shared thread pool.
     workers = min(16, max(2, os.cpu_count() or 4))
     stripes_per_eye = max(2, min(workers // 2, h // 64))
     bounds = np.linspace(0, h, stripes_per_eye + 1, dtype=np.int32)
@@ -898,12 +882,10 @@ def render_anaglyph(
     )
     out = np.empty_like(left_bgr)
     if mode_norm == "red_cyan":
-        # OpenCV BGR: R = Left R, G = Right G, B = Right B
         out[:, :, 2] = left_bgr[:, :, 2]
         out[:, :, 1] = right_bgr[:, :, 1]
         out[:, :, 0] = right_bgr[:, :, 0]
-    else:  # red_green
-        # OpenCV BGR: R = Left R, G = Right G, B = 0
+    else:
         out[:, :, 2] = left_bgr[:, :, 2]
         out[:, :, 1] = right_bgr[:, :, 1]
         out[:, :, 0] = 0
@@ -948,10 +930,6 @@ def render_stereo_pair(
     return np.ascontiguousarray(np.concatenate([first, divider, second], axis=1))
 
 
-# ---------------------------------------------------------------------------
-# 3D Turntable Rotation Video / Animated GIF Export (Parallel Multi-Core)
-# ---------------------------------------------------------------------------
-
 def turntable_camera_angles(frame_index: int, options: TurntableOptions) -> Tuple[float, float]:
     """Compute ``(yaw_deg, pitch_deg)`` for a turntable animation frame."""
     t = float(frame_index) / float(max(1, options.frame_count))
@@ -963,7 +941,7 @@ def turntable_camera_angles(frame_index: int, options: TurntableOptions) -> Tupl
         pitch = options.base_pitch + options.pitch_amplitude * math.sin(2.0 * math.pi * t)
         if abs(options.base_pitch) <= 85.0:
             pitch = max(-85.0, min(85.0, pitch))
-    else:  # turntable_360
+    else:
         yaw = options.start_yaw + 360.0 * t
         pitch = options.base_pitch
     return yaw, pitch
@@ -1092,7 +1070,6 @@ def export_turntable_video(
         gif_path = target if ext == ".gif" else os.path.splitext(target)[0] + ".gif"
         check_destination(gif_path)
 
-    # Precompute geometry, normals, and shaded colors ONCE before fanning out threads.
     prepared = prepare_heightfield(
         height_field,
         mesh_step=opts.mesh_step,
@@ -1111,8 +1088,6 @@ def export_turntable_video(
         )
 
     workers = _default_turntable_workers(opts.frame_count, max_workers=max_workers)
-    # Render scratch includes the z-buffer and its dilation arrays as well as
-    # per-vertex projection data. Limit parallelism before allocating either.
     frame_pixels = opts.width * opts.height
     mesh_vertices = prepared.target_w * prepared.target_h
     bytes_per_worker = 40 * frame_pixels + 64 * mesh_vertices
@@ -1188,8 +1163,6 @@ def export_turntable_video(
         try:
             with os.fdopen(fd, "wb") as stream:
                 def write_gif_frame(idx, frame):
-                    # Each opaque frame covers the canvas and retains its own
-                    # palette. Full frame blocks also preserve duplicate frames.
                     with frame:
                         if idx == 0:
                             header, _ = GifImagePlugin.getheader(frame, info={"loop": 0, "optimize": False})

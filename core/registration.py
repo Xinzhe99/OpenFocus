@@ -70,19 +70,12 @@ def _load_ecc_native():
     return _ecc_native_solver
 
 
-
-# ========== 基于变换矩阵的精确裁切函数 ==========
-
 from contextvars import ContextVar
 
-# Grouped fusion records crop offsets in the reference image's pixel grid.
 grouped_crop_offsets = ContextVar('grouped_crop_offsets', default=None)
 
-# Optional per-frame diagnostics, collected on the calling thread.
 alignment_report = ContextVar('alignment_report', default=None)
 
-# OpenCV's thread setting is process-wide. All temporary exchanges share this
-# lock; the owner budget is local to the source-producing context.
 _warp_threads_lock = threading.RLock()
 _deferred_warp_threads = ContextVar('deferred_warp_threads', default=None)
 _deferred_ecc_gpu = ContextVar('deferred_ecc_gpu', default=None)
@@ -334,8 +327,6 @@ def exchange_opencv_threads(threads):
 def _serial_ecc_native_threads():
     from threadpoolctl import threadpool_limits
 
-    # Zero disables OpenCV parallel regions on every backend. Limit BLAS for
-    # the native solver's small linear systems until all pair workers join.
     previous = exchange_opencv_threads(0)
     try:
         with threadpool_limits(limits=1, user_api='blas'):
@@ -350,7 +341,6 @@ def _serial_ecc_native_threads():
 # currentParallelFramework() and the build summary's "Parallel framework".
 _BOUNDED_PARALLEL_BACKENDS = ('TBB', 'ONETBB', 'OPENMP', 'PTHREADS',
                               'CONCURRENCY', 'MS-CONCURRENCY')
-# The only parallel plugins OpenCV registers itself; each caps its workers.
 _BOUNDED_PARALLEL_PLUGINS = ('TBB', 'ONETBB', 'OPENMP')
 
 
@@ -432,8 +422,6 @@ def _compute_valid_region_from_transforms(H_matrices, img_shape, margin=2):
         (top, bottom, left, right): 公共有效区域的边界
     """
     if grouped_crop_offsets.get() is not None:
-        # Lanczos4 samples a radius of four source pixels. Transform an inset
-        # rectangle, then retain an axis-aligned rectangle inside every warp.
         h, w = img_shape
         if min(h, w) <= 8:
             raise ValueError('Grouped registration requires images larger than 8 pixels in each dimension')
@@ -457,74 +445,53 @@ def _compute_valid_region_from_transforms(H_matrices, img_shape, margin=2):
 
     h, w = img_shape
     
-    # 图像四个角点
     corners = np.array([
         [0, 0, 1],
         [w, 0, 1],
         [w, h, 1],
         [0, h, 1]
-    ], dtype=np.float32).T  # 3x4 矩阵
+    ], dtype=np.float32).T
     
-    # 初始化有效区域为整个图像
     top, bottom, left, right = 0.0, float(h), 0.0, float(w)
     
     for H in H_matrices:
         if H is None:
             continue
         
-        # 变换角点
-        transformed = H @ corners  # 3x4
-        # 齐次坐标转换
+        transformed = H @ corners
         w_coords = transformed[2:3, :]
-        # 防止除以零
         w_coords = np.where(np.abs(w_coords) < 1e-10, 1e-10, w_coords)
-        transformed = transformed[:2, :] / w_coords  # 2x4
+        transformed = transformed[:2, :] / w_coords
         
         x_coords = transformed[0, :]
         y_coords = transformed[1, :]
         
-        # 对于透视变换，我们需要考虑四边形的每条边
-        # 上边：连接左上和右上角，找最大y值（要裁切的区域）
-        # 下边：连接左下和右下角，找最小y值
-        # 左边：连接左上和左下角，找最大x值
-        # 右边：连接右上和右下角，找最小x值
-        
-        # 角点索引: 0=左上, 1=右上, 2=右下, 3=左下
-        # 上边的有效y：max(y_左上, y_右上)
         valid_top_edge = max(y_coords[0], y_coords[1])
-        # 下边的有效y：min(y_左下, y_右下)
         valid_bottom_edge = min(y_coords[2], y_coords[3])
-        # 左边的有效x：max(x_左上, x_左下)
         valid_left_edge = max(x_coords[0], x_coords[3])
-        # 右边的有效x：min(x_右上, x_右下)
         valid_right_edge = min(x_coords[1], x_coords[2])
         
-        # 与画布边界取交集
         valid_left_edge = max(0, valid_left_edge)
         valid_right_edge = min(w, valid_right_edge)
         valid_top_edge = max(0, valid_top_edge)
         valid_bottom_edge = min(h, valid_bottom_edge)
         
-        # 更新公共有效区域（所有图像的交集）
         left = max(left, valid_left_edge)
         right = min(right, valid_right_edge)
         top = max(top, valid_top_edge)
         bottom = min(bottom, valid_bottom_edge)
     
-    # 添加安全边距
     top += margin
     bottom -= margin
     left += margin
     right -= margin
     
-    # 转换为整数，向内取整以确保安全
     top = int(np.ceil(top))
     bottom = int(np.floor(bottom))
     left = int(np.ceil(left))
     right = int(np.floor(right))
     
     return top, bottom, left, right
-
 
 
 _INTERPOLATION_FLAGS = {
@@ -551,9 +518,6 @@ def normalize_alignment_roi(alignment_roi, img_shape):
     from utils.validators import intersect_roi
     h, w = int(img_shape[0]), int(img_shape[1])
     rx, ry, rw, rh = (int(round(float(v))) for v in alignment_roi)
-    # Keep only the part of the selection on the image: clamping the origin
-    # alone kept the width and height, so an area starting left of or above
-    # the image covered pixels outside the selection.
     area = intersect_roi(rx, ry, rw, rh, w, h)
     if area is None or area[2] < 8 or area[3] < 8:
         raise ValueError('alignment_roi must be at least 8x8 pixels within the source image')
@@ -607,7 +571,6 @@ def validate_transform_bounds(
     dx = px - cx
     dy = py - cy
 
-    # Local 2x2 Jacobian of projective map (H0.p / H2.p, H1.p / H2.p) at (cx, cy).
     inv_w = 1.0 / p[2]
     j00 = (m[0, 0] - px * m[2, 0]) * inv_w
     j01 = (m[0, 1] - px * m[2, 1]) * inv_w
@@ -664,9 +627,6 @@ def _registration_gray(image, *, is_rgb=False):
     return cv2.cvtColor(image, cv2.COLOR_RGB2GRAY if is_rgb else cv2.COLOR_BGR2GRAY)
 
 
-# ========== 单应性对齐算法实现（非线性） ==========
-
-
 def _align_homography_impl(input_source, output_path=None, img_filenames=None, downscale_width=1600, thread_count: int = 4, should_cancel=None, failure_policy='continue', *, defer_warps=False, plan_callback=None, dispatch_callback=None, accelerate_warp=True, alignment_roi=None, max_shift_x_ratio=None, max_shift_y_ratio=None, max_rotation_deg=None, max_scale_change=None, auto_crop=True, interpolation='lanczos'):
     """
     商业级图像对齐算法优化版
@@ -677,7 +637,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     4. 可选插值（Lanczos / Bicubic / Bilinear）：兼顾画质与速度
     5. 并行计算优化 (Parallel Processing)：利用多核加速特征提取和图像变换
     """
-    # Directory loading and source policy belong to ImageRegistration.process.
     interpolation_flag(interpolation)
     images = input_source
 
@@ -687,19 +646,15 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
     if num_images < 2:
         return images
 
-    # --- 初始化 ---
     h_orig, w_orig = images[0].shape[:2]
     roi = normalize_alignment_roi(alignment_roi, (h_orig, w_orig))
     roi_center = ((roi[0] + roi[2] / 2.0, roi[1] + roi[3] / 2.0) if roi is not None else None)
-    # 全局累积矩阵 (用于将当前帧直接映射回第0帧)
     H_global = np.eye(3, dtype=np.float32)
     
-    # 收集所有变换矩阵用于精确裁切
-    H_matrices = [np.eye(3, dtype=np.float32)]  # 第一张是基准，单位矩阵
+    H_matrices = [np.eye(3, dtype=np.float32)]
 
     logger.info("Aligning %d images using Sequential Homography (Parallel Optimized)...", num_images)
 
-    # --- 2. 并行特征提取 ---
     logger.debug("  - Step 1/3: Extracting features concurrently...")
 
     from core.frame_resolution_cache import within_retention_limit
@@ -755,7 +710,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         if roi is not None:
             rx, ry, rw, rh = roi
             img = img[ry:ry + rh, rx:rx + rw]
-        # 在线程中创建独立的检测器，确保线程安全
         local_detector = cv2.SIFT_create()
         # Promote float16 before OpenCV resize/cvtColor (CV_16F unsupported).
         if img.dtype == np.float16:
@@ -763,27 +717,18 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         h, w = img.shape[:2]
         scale = downscale_width / float(w) if w > downscale_width else 1.0
         if scale < 1.0:
-            # 使用 INTER_LINEAR 速度更快，对于特征检测通常足够
             img_small = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            # Release full-resolution source pixels before quantization and SIFT.
             del img
         else:
             img_small = img
-        # Determine floating-point domain on the full-channel image before gray
-        # conversion so single-channel colors (e.g. blue 0..3) are not mistaken
-        # for 0..1 inputs.
         float_divisor = None
         if np.issubdtype(img_small.dtype, np.floating):
             maximum = float(np.max(img_small))
             float_divisor = (maximum if maximum > 255.0 else
                              1.0 if maximum <= 1.0 else 255.0)
-        # Convert to gray before byte scaling so uint16/float scaling touches
-        # 1 channel instead of 3.
         gray = _registration_gray(img_small)
         del img_small
         if gray.dtype != np.uint8:
-            # SIFT expects 8-bit input. Scale by dynamic range: uint16 by
-            # 65535, float inputs by the domain detected above.
             if gray.dtype == np.uint16:
                 divisor = 65535.0
             elif float_divisor is not None:
@@ -794,8 +739,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         kps, des = local_detector.detectAndCompute(gray, None)
         return kps, des, scale, identity
 
-    # 使用线程池并行提取特征
-    # OpenCV 的大部分操作释放 GIL，因此多线程可以有效加速
     try:
         max_workers = max(1, int(thread_count))
     except Exception:
@@ -841,8 +784,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                 _check_cancel(should_cancel)
                 if aborted.is_set():
                     return ()
-                # Fall through to the bounded chunked BFMatcher path so large
-                # fallbacks remain cancellable in <= 1536-row slices.
         if n_query <= knn_chunk_rows:
             chunk_matches = _match_chunk(curr_des, 0, train_des)
             _check_cancel(should_cancel)
@@ -857,8 +798,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                 _check_cancel(should_cancel)
             _check_cancel(should_cancel)
             return all_matches
-        # Parallelize bounded query chunks across match_pool so every started
-        # chunk completes quickly and drains inside _clamped_opencv_threads.
         futures = []
         for start in range(0, n_query, knn_chunk_rows):
             if aborted.is_set():
@@ -923,7 +862,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
             if per_worker > 0:
                 feature_workers = max(1, min(feature_workers, int(ceiling // per_worker)))
 
-    # Matching retains its last accepted reference, including failed frames.
     with _clamped_opencv_threads(), _bounded_registration_map(
             get_features_task, images, feature_workers, should_cancel,
             stage='registration.features') as features:
@@ -1013,11 +951,9 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
                 match_pool.shutdown(wait=True, cancel_futures=True)
     del last_kps, last_des, curr_kps, curr_des
 
-    # --- 4. 并行应用变换与裁切 ---
     logger.debug("  - Step 3/3: Warping images concurrently...")
     
     if auto_crop:
-        # 预先计算裁切区域，直接变换到目标区域，避免先变换后裁切的浪费
         top, bottom, left, right = _compute_valid_region_from_transforms(H_matrices, (h_orig, w_orig))
         _record_grouped_crop(top, bottom, left, right)
         do_crop = True
@@ -1039,7 +975,6 @@ def _align_homography_impl(input_source, output_path=None, img_filenames=None, d
         target_w, target_h = w_orig, h_orig
         offset_x, offset_y = 0, 0
 
-    # 构造裁切平移矩阵
     T_crop = np.array([[1, 0, offset_x], [0, 1, offset_y], [0, 0, 1]], dtype=np.float32)
 
     with deferred_ecc_warp_accelerator(accelerate_warp and interpolation == 'lanczos' and
@@ -1133,7 +1068,6 @@ def _plan_jpeg_ecc(source, downscale_width, *, metadata_only=False):
         decoded_height = (raw_height + divisor - 1) // divisor
         if decoded_width >= requested_width and decoded_height >= requested_height:
             break
-    # A reduced output still needs native-size coefficients for multiple scans.
     coefficients = (0 if source._jpeg_single_scan else
                     _jpeg_full_buffer_bytes(raw_width, raw_height, bands))
     encoded = source.fingerprint[0]
@@ -1152,7 +1086,6 @@ def _decode_jpeg_ecc(source, plan, should_cancel):
         if len(encoded) != plan.encoded_bytes:
             raise OSError(f'Source changed since it was opened; reopen the stack: {source.path}')
         _check_cancel(should_cancel)
-        # Bind the fingerprint to the same encoded bytes used for estimation.
         identity = _perspective_source_file(source, should_cancel,
                                             sha256=hashlib.sha256(encoded).hexdigest())
         _check_cancel(should_cancel)
@@ -1194,9 +1127,6 @@ def _perspective_near_lanczos_boundary(inverse, x, y, width, height, sx0, sy0,
 
     x1, y1 = x + width, y + height
     magnitude = np.abs(inverse) @ (x1 - 1, y1 - 1, 1)
-    # Bound both evaluations of the rational coordinates, including matrix
-    # rebasing and OpenCV's block/FMA evaluation order. The sums of absolute
-    # terms also cover cancellation in the numerator or denominator.
     eps = 64 * np.finfo(np.float64).eps
     denom = min_denom - eps * magnitude[2]
     if denom <= 0:
@@ -1210,7 +1140,6 @@ def _perspective_near_lanczos_boundary(inverse, x, y, width, height, sx0, sy0,
 
     if (inverse[2, 0] == inverse[2, 1] == inverse[0, 1] == inverse[1, 0] == 0
             and inverse[0, 0] == inverse[1, 1] == inverse[2, 2]):
-        # Integer destination steps leave a translation's fraction unchanged.
         x, y, x1, y1 = 0, 0, 1, 1
     elif _alignment_kernels.available():
         for start in range(y, y1, 128):
@@ -1220,7 +1149,6 @@ def _perspective_near_lanczos_boundary(inverse, x, y, width, height, sx0, sy0,
                 return True
         return False
 
-    # Optional-Numba fallback needs only row-sized workspaces.
     from core.resource_policy import require_memory
     require_memory(6 * (x1 - x) * np.dtype(np.float64).itemsize)
     xs = np.arange(x, x1, dtype=np.float64)
@@ -1260,8 +1188,6 @@ class PerspectiveWarp:
         )
 
     def _run_cv_warp(self, src, M, dsize, flags, threads, *, destination=None, should_cancel=None):
-        # 16-bit RGB Lanczos4 has a native kernel that returns cv2's exact bytes faster;
-        # it declines (None) for anything else, and cv2 runs as before.
         from core import _lanczos_warp
         warped = _lanczos_warp.warp(src, M, dsize, flags, threads=threads,
                                     destination=destination, should_cancel=should_cancel)
@@ -1292,9 +1218,6 @@ class PerspectiveWarp:
         return warped
 
     def _apply_to_image(self, image, *, should_cancel=None, destination=None):
-        # At an integer sampling location Lanczos returns the source code
-        # exactly for integer pixels. Keep the allocating/native path for
-        # floats, where zero-weight taps can propagate NaNs or affect -0.
         from core import _alignment_kernels as _native_kernels
         from core.openfocus_alignment import _is_bgr_rev, _run_row_bands
         cancel_fn = self.should_cancel if should_cancel is None else should_cancel
@@ -1321,12 +1244,10 @@ class PerspectiveWarp:
                     parallel_pixels=height * width, workers=_warp_thread_budget(),
                 )
                 return out
-            # A resolved warp owns its pixels even without a render cache.
             return crop.copy(order='C')
         matrix = np.asarray(self.matrix, dtype=self.matrix_dtype).reshape(3, 3)
         backend = _deferred_ecc_gpu.get()
         if backend is not None and self.interpolation == 'lanczos' and image.dtype != np.float16:
-            # Direct RGB TIFF frames arrive as a reversed view of contiguous storage.
             bgr_rev = _is_bgr_rev(image)
             warp_src = image[..., ::-1] if bgr_rev else image
             if destination is None:
@@ -1388,7 +1309,6 @@ class PerspectiveWarp:
             with frame_region(image) as pixels:
                 self.source.validate_pixels(pixels, cancel_fn, source=source_frame)
                 output = create_frame(_perspective_output_shape(image.shape, self.dsize), image.dtype)
-                # Close the written view before the root mapping enters the staged stack.
                 with frame_region(output, write=True, writeback=True) as destination:
                     _check_cancel(cancel_fn)
                     warped = self._apply_to_image(pixels, should_cancel=cancel_fn, destination=destination)
@@ -1611,7 +1531,6 @@ def _perspective_output_shape(shape, dsize):
 
 
 def _perspective_cpu_tile_bytes(dsize):
-    # OpenCV uses 32x32 mapping tiles within each stripe.
     width, height = dsize
     stripes = min(height, (width * height + 65535) // 65536)
     return stripes * 16 * 1024
@@ -1624,16 +1543,12 @@ def _perspective_scratch_bytes(frame, warp, shape):
             or not (frame._jpeg_components or frame.raw_sensor_shape)
             or frame.scale != 1.0 or frame.transforms):
         return None
-    # Decoded JPEG and RAW sources resolve to packed C-contiguous BGR arrays.
-    # OpenCV can borrow that input and write one independent output.
     output = math.prod(shape) * frame.dtype.itemsize
     hash_bytes = 128 * 1024
     if warp._is_integer_crop(frame.shape, frame.dtype):
         return output + hash_bytes
     from core._perspective_gpu import _MAX_SIDE, _MAX_WORKSPACE_BYTES, _MIN_PIXELS
 
-    # The exact GPU path packs at most one source band, bounded by its total
-    # device workspace.
     width, height = warp.dsize
     band_bytes = (min(frame.nbytes, _MAX_WORKSPACE_BYTES)
                   if width * height >= _MIN_PIXELS and max(width, height, *frame.shape[:2]) <= _MAX_SIDE
@@ -1831,8 +1746,6 @@ def _bounded_registration_map(function, values, workers, should_cancel=None, *,
             submit_one()
         while pending:
             _check_cancel(should_cancel)
-            # A later failure must stop replenishment even when an earlier
-            # native call is still running.
             for future in pending:
                 if future.done() and future.exception() is not None:
                     future.result()
@@ -1891,17 +1804,11 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
     prepare_bytes = budget.prepare_bytes if budget is not None else 0
     solve_bytes = budget.solve_bytes if budget is not None else 0
     task_bytes = budget.task_bytes if budget is not None else 0
-    # If memory cannot overlap the two kinds of tasks, fill the window before
-    # handing it to the solvers. Alternating decode and solve would serialize
-    # every pair even when concurrent solvers fit easily.
     batch_prepares = prepare_bytes + solve_bytes > task_bytes
     prepare_until = min(window, count) if batch_prepares else count
     scratch = capture_scratch()
 
     def staged(stage, function, *args):
-        # The pool's work item keeps this task alive until after its future
-        # completes. Drop the arguments (prepared frames) before returning so
-        # the retention window is not exceeded while the worker lets go.
         held = list(args)
 
         def run():
@@ -1930,9 +1837,6 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
     with ThreadpoolController().select(user_api='openmp').limit(limits=1):
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers, initializer=init_worker)
         prepared = {}
-        # Preparation hands its result over here and returns None: the pool's
-        # worker keeps a task's return value referenced for a moment after its
-        # future completes, which would let a released frame outlive the window.
         ready = {}
         estimates = {}
         identities = [None] * count
@@ -1957,13 +1861,10 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
                 work_left = task_bytes - solve_bytes * len(estimates)
                 if prepare_bytes:
                     work_left -= prepare_bytes * sum(not future.done() for future in prepared.values())
-                # Pairs go first: they release prepared frames.
                 while (work_left >= solve_bytes and next_estimate < count
                        and (not batch_prepares or next_prepare == prepare_until)
                        and next_estimate in prepared and prepared[next_estimate - 1].done()
                        and prepared[next_estimate].done()):
-                    # A future can fail after the scan above and before this pair
-                    # becomes ready. Propagate its error before accessing pixels.
                     prepared[next_estimate - 1].result()
                     prepared[next_estimate].result()
                     prepared.pop(next_estimate - 1)
@@ -1975,9 +1876,6 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
                     del previous, current
                     work_left -= solve_bytes
                     next_estimate += 1
-                # Count every distinct frame still referenced: a pending estimate
-                # holds both of its frames, and estimates can finish out of
-                # order, so its later frame may already have left ``prepared``.
                 retained = set(prepared)
                 for index in estimates:
                     retained.update((index - 1, index))
@@ -2000,9 +1898,6 @@ def _prepare_and_estimate_pairs(values, prepare, estimate, workers, should_cance
                     next_prepare += 1
                 if next_estimate >= count and not estimates:
                     break
-                # Completed preparation stays available for its adjacent pairs.
-                # Including it in FIRST_COMPLETED would return immediately and
-                # spin while the remaining native decode/estimate is running.
                 waiting = [future for future in (*prepared.values(), *estimates.values())
                            if not future.done()]
                 if waiting:
@@ -2050,7 +1945,6 @@ def _save_registration(images, output_path, filenames, should_cancel):
             if os.path.exists(temporary):
                 os.unlink(temporary)
     _check_cancel(should_cancel)
-
 
 
 def _report_openfocus_transform(transform, reference_index):
@@ -2160,8 +2054,6 @@ def _align_openfocus_impl(input_source, output_path=None, img_filenames=None, *,
 
     cache = current()
     large_stack = not within_retention_limit(images)
-    # Estimation only needs one color frame at a time. Once the stack exceeds
-    # the retention limit, reuse existing mappings and let fusion stage its own.
     cache_reads = cache.reuse_only() if large_stack and isinstance(cache, ScopedCache) else nullcontext()
     source_reads = without_source_cache_growth() if large_stack else nullcontext()
     with scratch_directory():
@@ -2197,8 +2089,6 @@ def _align_openfocus_impl(input_source, output_path=None, img_filenames=None, *,
         return result
 
 
-# ========== ECC对齐算法实现（高精度） ==========
-
 def _ecc_resize_geometry(shape, downscale_width):
     h, w = shape[:2]
     scale = downscale_width / float(w) if w > downscale_width else 1.0
@@ -2206,8 +2096,6 @@ def _ecc_resize_geometry(shape, downscale_width):
 
 
 def _ecc_solve_bytes(pixels):
-    # An unsuccessful native solve can retry with OpenCV, whose homography
-    # solver needs a Jacobian, grids, gradients and masks of this geometry.
     return (30 * 4 + 4) * pixels + 128 * 1024
 
 
@@ -2247,8 +2135,6 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
         channels = frame.shape[2] if frame.ndim == 3 else 1
         itemsize = frame.dtype.itemsize
         decode = frame_resolution_bytes(frame)
-        # Source hashing uses one band, independently of any pack that OpenCV
-        # needs for resize or conversion. A direct TIFF still faults in pixels.
         from core.source_frames import SourceFrame
         decoded = frame.nbytes if decode else 0
         packed = (0 if ((isinstance(frame, np.ndarray)
@@ -2261,9 +2147,6 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
         prepare = max(decode, decoded + _hash_scratch_bytes(frame), 2 * gray + 64 * 1024)
         prepare_cpu = prepare
         if scale < 1.0:
-            # INTER_AREA uses axis tables and a pair of accumulator rows. The
-            # OpenCL path stages bounded _TILE_ROWS stripes rather than full
-            # frames, and gracefully falls back if that headroom is absent.
             resize_scratch = 32 * (sum(frame.shape[:2]) + h + w * channels)
             prepare_cpu = max(prepare, decoded + packed + color + resize_scratch, color + gray)
             if accelerate_ecc and frame.dtype == np.uint8:
@@ -2281,7 +2164,6 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
         prepare_bytes = max(prepare_bytes, prepare)
         prepare_bytes_cpu = max(prepare_bytes_cpu, prepare_cpu)
 
-    # Each prepared float32 plane can retain its lower-resolution pyramid levels.
     gray_bytes = 6 * max_pixels
     solve_bytes = _ecc_solve_bytes(max_pixels)
     snapshot = probe_resources()
@@ -2295,8 +2177,6 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
     ceiling = cpu_capacity(snapshot, preference)
     if thread_count is not None and thread_count > 0:
         ceiling = min(ceiling, int(thread_count))
-    # Reserve a window for all the prepared inputs. With that window full,
-    # either all solvers or at least one preparation must fit on its own.
     workers = max(1, min(ceiling, len(images) - 1,
                          (ram - gray_bytes) // (solve_bytes + gray_bytes),
                          (ram - gray_bytes - prepare_bytes) // gray_bytes))
@@ -2314,10 +2194,7 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
     return _EccStageBudget(workers, task_bytes, prepare_bytes, solve_bytes, jpeg_inputs, accelerate_ecc)
 
 
-
 def _can_relax_ecc_scale(pair_inverse, composed, shape, center):
-    # Up to the widest configurable scale limit. Keep at least a fifth of the
-    # original canvas in common and reject projective poles inside that canvas.
     if validate_transform_bounds(pair_inverse, shape, max_scale_change=1.0, center=center):
         return False
     try:
@@ -2349,7 +2226,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
     优势：亚像素精度，自动处理缩放中心偏移，不依赖特征点
     优化：并行预处理、并行变换、合并裁切操作
     """
-    # Directory loading and source policy belong to ImageRegistration.process.
     interpolation_flag(interpolation)
     images = input_source
     if len(images):
@@ -2364,20 +2240,15 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         from core._ecc_area_gpu import ExactAreaGpu
         area_gpu = ExactAreaGpu(should_cancel=should_cancel)
 
-    # --- 2. 初始化 ---
     h_orig, w_orig = images[0].shape[:2]
     roi = normalize_alignment_roi(alignment_roi, (h_orig, w_orig))
     roi_center = ((roi[0] + roi[2] / 2.0, roi[1] + roi[3] / 2.0) if roi is not None else None)
-    # 全局变换矩阵 (3x3 单位矩阵)
     H_global = np.eye(3, dtype=np.float32)
     
-    # 收集所有变换矩阵用于精确裁切
-    H_matrices = [np.eye(3, dtype=np.float32)]  # 第一张是基准
+    H_matrices = [np.eye(3, dtype=np.float32)]
     
-    # 定义 ECC 变换类型
     warp_mode = cv2.MOTION_HOMOGRAPHY 
     
-    # ECC 终止条件
     criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iterations, epsilon)
     ecc_native = None
     use_pyr_reuse = False
@@ -2397,21 +2268,16 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 pyr_builder = _build_ecc_pyramid
                 pyr_solver = _solve_ecc_pyramids
 
-    # A stack can revisit the same adjacent pair. Cache only small, successful
-    # solve results, keyed by exact prepared pixels in their original order.
     recent_pairs = OrderedDict() if len(images) > 2 else None
     recent_pairs_lock = threading.Lock()
 
     from core.frame_resolution_cache import within_retention_limit
     large_stack = not within_retention_limit(images)
 
-    # 预处理函数：转灰度 + 降采样 + 高斯模糊 + 归一化
     def preprocess(source):
         from core.openfocus_alignment import _can_use_file_digest, _is_bgr_rev
         from core.raw_proxy import decode_raw_luma_proxy
         from core.source_frames import resolve_frame, source_area_resizer, without_source_cache_growth
-        # Resizing during JPEG decode avoids loading and transferring full-size
-        # color pixels. Keep OpenCL area resizing for sources that need it.
         jpeg = None if roi is not None else (
             stage_budget.jpeg_inputs.get(id(source)) if stage_budget is not None
             else _plan_jpeg_ecc(source, downscale_width))
@@ -2423,9 +2289,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             raw_target_w = (downscale_width if roi is None
                             else max(1, int(round(w_orig * downscale_width / float(roi[2])))))
             if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
-                # Keep 16 bits: a dark linear RAW proxy has only a few dozen
-                # 8-bit levels, which leaves ECC too little gradient on smooth
-                # (defocused) areas and makes chained scale estimates drift.
                 raw_proxy = decode_raw_luma_proxy(
                     source, raw_target_w, dtype=np.uint16, should_cancel=should_cancel,
                 )
@@ -2457,8 +2320,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                     else:
                         pixels = raw_proxy
             else:
-                # Replace each intermediate so a deferred full-size decode can be
-                # released as soon as resize or color conversion no longer needs it.
                 use_file_digest = _can_use_file_digest(source)
                 identity = _perspective_source_file(source, should_cancel) if use_file_digest else None
                 cache_scope = without_source_cache_growth() if large_stack else nullcontext()
@@ -2473,13 +2334,10 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 target_height, _, scale = _ecc_resize_geometry(pixels.shape, downscale_width)
                 if scale < 1.0:
                     resized = None
-                    # ExactAreaGpu only beats parallel CPU INTER_AREA on >=16MP 8-bit inputs;
-                    # smaller or 16-bit stacks incur OpenCL compile + queue-lock overhead.
                     if (area_gpu is not None and target_height > 0
                             and target_height / pixels.shape[0] == scale
                             and pixels.dtype == np.uint8
                             and pixels.shape[0] * pixels.shape[1] >= 16_000_000):
-                        # An explicit size preserves OpenCV's scale only at this geometry.
                         resized = area_gpu.resize(pixels, (downscale_width, target_height))
                     if resized is not None:
                         pixels = resized
@@ -2489,13 +2347,10 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                             pixels = pixels[..., ::-1]
                         if pixels.dtype == np.float16:
                             pixels = pixels.astype(np.float32)
-                        # Resize color first to preserve exact integer rounding in the ECC inputs.
                         pixels = cv2.resize(pixels, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                     del resized
                 pixels = _registration_gray(pixels, is_rgb=is_rgb)
         pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
-        # findTransformECC 的数值稳定性依赖归一化的浮点输入：uint8 的
-        # 大幅值梯度会让优化步长过大，常见于小位移场景直接不收敛
         divisor = 65535.0 if pixels.dtype == np.uint16 else 255.0
         gray = np.divide(pixels, divisor, dtype=np.float32)
         del pixels
@@ -2507,8 +2362,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
 
     logger.info("Aligning %d images using ECC (Parallel Optimized)...", len(images))
 
-    # --- 3. 并行预处理 ---
-    # print("  - Step 1/3: Preprocessing images concurrently...")
     try:
         max_workers = max(1, int(thread_count))
     except Exception:
@@ -2516,7 +2369,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
 
     source_identities = []
     def pairs():
-        # Preparation runs on the submitting thread and consumes one slot.
         profile = _profile()
         def prepare(image):
             _check_cancel(should_cancel)
@@ -2573,8 +2425,8 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 rows = 3 if warp_mode == cv2.MOTION_HOMOGRAPHY else 2
                 warp_matrix = np.eye(rows, 3, dtype=np.float32)
                 cc, warp_matrix = cv2.findTransformECC(
-                    tpl_full,  # template
-                    src_full,  # input
+                    tpl_full,
+                    src_full,
                     warp_matrix,
                     warp_mode,
                     criteria,
@@ -2586,7 +2438,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                     raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge')
                 return None, None
 
-            # 尺度还原
             if warp_mode == cv2.MOTION_HOMOGRAPHY:
                 warp_matrix[0, 2] /= scale_factor
                 warp_matrix[1, 2] /= scale_factor
@@ -2614,8 +2465,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         return result
 
     from contextlib import closing, nullcontext
-    # A frame an earlier stage warped lazily resolves through the exact warp
-    # accelerator while ECC downsamples it, on the worker that prepares it.
     lazy_warps = accelerate_ecc and any(
         isinstance(getattr(frame, 'processor', None), PerspectiveWarp) for frame in images)
     with closing(area_gpu) if area_gpu is not None else nullcontext(), \
@@ -2635,7 +2484,7 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 if progress_callback is not None:
                     progress_callback(len(pair_transforms), len(images) - 1)
                     _check_cancel(should_cancel)
-                del pair  # Release the old gray before decoding the next frame.
+                del pair
         else:
             def prepare_frame(image):
                 with deferred_warp_threads(1):
@@ -2716,7 +2565,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             logger.warning("ECC frame %d fell back (%s). Assuming no motion.", idx + 1, bound_reason)
             H_inv = H_matrices[-1]
         else:
-            # The local matrix maps the previous frame to this frame. Compose on the left.
             H_global = local_3x3 @ H_global
             H_inv = np.linalg.inv(H_global)
         H_matrices.append(H_inv)
@@ -2738,11 +2586,7 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             log_action('registration.ecc_recovery', frame_number=idx + 1,
                        scale_limit_relaxed=scale_relaxed, reason=bound_reason, quality=cc)
 
-    # --- 5. 并行应用变换与裁切 ---
-    # print("  - Step 3/3: Warping and saving concurrently...")
-
     if auto_crop:
-        # 计算公共有效区域
         top, bottom, left, right = _compute_valid_region_from_transforms(H_matrices, (h_orig, w_orig))
         _record_grouped_crop(top, bottom, left, right)
         do_crop = True
@@ -2756,7 +2600,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             target_h = bottom - top
             offset_x = -left
             offset_y = -top
-            # print(f"    Optimized: Warping directly to cropped region ({target_w}x{target_h})...")
     else:
         top, bottom, left, right = 0, h_orig, 0, w_orig
         _record_grouped_crop(top, bottom, left, right)
@@ -2764,12 +2607,8 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         target_w, target_h = w_orig, h_orig
         offset_x, offset_y = 0, 0
 
-    # 构造裁切平移矩阵
     T_crop = np.array([[1, 0, offset_x], [0, 1, offset_y], [0, 0, 1]], dtype=np.float32)
 
-    # 尝试导入 cupy。仅当调用方显式要求 GPU 时才使用——以前只要机器上
-    # 装了 CuPy 就静默切到 GPU，`use_gpu=False` / CLI `--cpu` 无法关闭它，
-    # 而且这条路径用双线性插值、CPU 路径用 Lanczos4，两者本来就不等价。
     HAS_CUPY = False
     cp = None
     if use_gpu:
@@ -2781,8 +2620,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
             budget = vram_budget(ResourceSnapshot(free_vram=int(free),
                                                   total_vram=int(total),
                                                   device_kind="CUDA"))
-            # Float64 grids, homogeneous coordinates, channel output and
-            # interpolation workspace coexist in this legacy backend.
             required = (target_h * target_w * 192
                         + max(image.nbytes for image in images))
             if required > budget:
@@ -2831,7 +2668,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         img_gpu = cp.asarray(img)
         y_grid, x_grid = cp.meshgrid(cp.arange(target_h), cp.arange(target_w), indexing='ij')
         coords = cp.stack([x_grid, y_grid, cp.ones_like(x_grid)]).reshape(3, -1)
-        # Preserve the explicitly selected legacy GPU linear interpolation.
         src_coords = cp.asarray(np.linalg.inv(H_final)) @ coords
         divisor = cp.where(cp.abs(src_coords[2]) < 1e-10, 1e-10, src_coords[2])
         src_x = (src_coords[0] / divisor).reshape(target_h, target_w)
@@ -2844,7 +2680,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
         result = channels[0] if len(channels) == 1 else cp.stack(channels, axis=2)
         return cp.asnumpy(result).astype(img.dtype)
 
-    # The explicit legacy GPU backend is serialized; never mix CPU/GPU frames.
     with _bounded_registration_map(warp_task, zip(images, H_matrices), 1,
                                    should_cancel, stage='registration.warp') as results:
         aligned_images = [store_frame(image) for image in results]
@@ -2857,8 +2692,6 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
     return aligned_images
 
 
-# ========== 稳定配准算法实现 ==========
-
 def _stabilisation_impl(input_source, output_path=None, filenames=None):
     """
     Stabilize images from directory path or image list
@@ -2869,8 +2702,7 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
     Returns:
         list of stabilized images (always returns processed images regardless of output_path)
     """
-    # Process input source
-    img_filenames = filenames  # Use passed filenames or detect from input
+    img_filenames = filenames
     if isinstance(input_source, str):
         img_paths = sorted(
             [os.path.join(input_source, file) for file in os.listdir(input_source)
@@ -2882,7 +2714,6 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
         images = []
         for path in img_paths:
             images.append(imread_unicode(path, cv2.IMREAD_COLOR))
-        # Store original filenames with extensions
         img_filenames = [os.path.basename(path) for path in img_paths]
     else:
         images = input_source
@@ -2894,18 +2725,15 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
     prev_gray = img_first if img_first.ndim == 2 else cv2.cvtColor(img_first, cv2.COLOR_BGR2GRAY)
     transforms = np.zeros((n_frames, 3), np.float32)
 
-    # Feature detection parameters
     feature_params = dict(maxCorners=200, qualityLevel=0.01, minDistance=30, blockSize=3)
     lk_params = dict(winSize=(15, 15), maxLevel=2, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, 0.03))
 
-    # Calculate transforms (frame i to frame i+1)
     for i in range(n_frames - 1):
         curr = images[i + 1]
         curr_gray = curr if curr.ndim == 2 else cv2.cvtColor(curr, cv2.COLOR_BGR2GRAY)
 
         prev_pts = cv2.goodFeaturesToTrack(prev_gray, **feature_params)
         if prev_pts is None:
-            # 如果没有找到特征点，使用上一次的变换
             if i > 0:
                 transforms[i] = transforms[i-1]
             continue
@@ -2917,14 +2745,12 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
         curr_pts = curr_pts[idx]
         
         if len(prev_pts) < 4:
-            # 如果匹配点太少，使用上一次的变换
             if i > 0:
                 transforms[i] = transforms[i-1]
             continue
 
         m, _ = cv2.estimateAffinePartial2D(prev_pts, curr_pts)
         if m is None:
-            # 如果估计失败，使用上一次的变换
             if i > 0:
                 transforms[i] = transforms[i-1]
             continue
@@ -2935,10 +2761,8 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
         transforms[i] = [dx, dy, da]
         prev_gray = curr_gray
 
-    # 最后一帧使用与倍数第二帧相同的变换
     transforms[-1] = transforms[-2]
 
-    # Smooth trajectory
     def smooth(trajectory, radius=30):
         smoothed_trajectory = np.copy(trajectory)
         kernel = np.ones(2 * radius + 1) / (2 * radius + 1)
@@ -2951,10 +2775,8 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
     smoothed_trajectory = smooth(trajectory)
     difference = smoothed_trajectory - trajectory
 
-    # Apply transforms
     stabilized_images = []
     for i, frame in enumerate(images):
-        # 每一帧应用对应的 difference 校正量
         dx, dy, da = difference[i]
         
         m = np.array([
@@ -2967,11 +2789,9 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
         frame_stabilized = cv2.warpAffine(frame_stabilized, T, (w, h))
         stabilized_images.append(store_frame(frame_stabilized))
 
-        # Save results if output path is provided
         if output_path:
             if not os.path.exists(output_path):
                 os.makedirs(output_path)
-            # Use original filename if available, otherwise use default naming
             if img_filenames:
                 output_file = os.path.join(output_path, img_filenames[i])
             else:
@@ -2981,8 +2801,6 @@ def _stabilisation_impl(input_source, output_path=None, filenames=None):
 
     return stabilized_images
 
-
-# ========== 统一接口类 ==========
 
 class ImageRegistration:
     """
@@ -3022,8 +2840,6 @@ class ImageRegistration:
         spec_keys = {item.key for item in registration_parameter_specs(method)}
         raw_params = dict(parameters) if parameters is not None else {}
 
-        # Extract optional geometric/resampling overrides even on methods whose
-        # declared parameter schema uses legacy keys (e.g. 'openfocus').
         self.alignment_roi = alignment_roi
         self.max_shift_x_ratio = max_shift_x_ratio
         self.max_shift_y_ratio = max_shift_y_ratio
@@ -3073,8 +2889,6 @@ class ImageRegistration:
         self.downscale_width = int(downscale_width) if downscale_width is not None else 1024
         self.brightness_reference = brightness_reference if brightness_reference in ('first', 'last') else 'first'
         self.use_gpu = bool(use_gpu)
-        # use_gpu explicitly selects the legacy CuPy warp. The application
-        # preference admits only pixel-equivalent OpenCL resize and warp work.
         self.accelerate_ecc = bool(accelerate_ecc)
         self.defer_warps = bool(defer_warps)
         self.ecc_recovery_report = [] if recover_ecc else None
@@ -3147,8 +2961,6 @@ class ImageRegistration:
                         _check_cancel(should_cancel)
                         for source in scan_source(path, header_only=True, page_index=-1,
                                                   should_cancel=should_cancel):
-                            # Match decode_image's directory contract: validate
-                            # alpha before retaining an opaque BGR producer.
                             if source.ndim == 3 and source.shape[2] == 4:
                                 from core.source_frames import resolve_frame
                                 from core.image_loader import _has_transparency, UnsupportedTransparency
@@ -3220,8 +3032,6 @@ class ImageRegistration:
                 from core.resource_policy import registration_working_set
                 from core.source_frames import frame_resolution_bytes
                 if deferred and all(step in ('homography', 'ecc') for step in self.steps):
-                    # Budget SIFT at the requested working width. Deferred
-                    # warps do not materialize full-resolution outputs here.
                     scale = min(1.0, self.downscale_width / float(max(1, width)))
                     scaled_px = max(1, round(height * scale) * round(width * scale))
                     feature_scratch = scaled_px * 32 + 16 * 1024 * 1024
@@ -3231,7 +3041,6 @@ class ImageRegistration:
                         for image in images
                     )
                 else:
-                    # Other aligners and eager warps retain their existing shared budget.
                     fixed, per_worker = registration_working_set(height, width,
                         max(image.size * 16 + frame_resolution_bytes(image) for image in images))
                 plan = plan_execution(Workload(
@@ -3252,8 +3061,6 @@ class ImageRegistration:
                 _check_cancel(should_cancel)
                 spec = get_registration(step)
                 if deferred and step not in ('homography', 'ecc', 'openfocus'):
-                    # Extensions retain their existing array input contract and
-                    # receive only their declared parameters/execution keywords.
                     from core.source_frames import materialize_frames
                     result = materialize_frames(result, should_cancel,
                         thread_count=thread_count, resource_preference=resource_preference)
@@ -3372,7 +3179,6 @@ class ImageRegistration:
                     recovery_report=self.ecc_recovery_report, iterations=iterations,
                     epsilon=epsilon)
         except RejectedAlignmentFrame as error:
-            # Pair estimation may run on a pool thread. Record it in the caller's report.
             _report_alignment(error.frame_index, 'ecc', 'failed', reason=error.reason,
                               reference_index=error.frame_index - 1)
             raise
@@ -3401,8 +3207,6 @@ class ImageRegistration:
         """字符串表示"""
         return f"ImageRegistration(method='{self.method}')"
 
-
-# ========== 便捷函数 ==========
 
 def register_images(input_source: Union[str, List[np.ndarray]],
                     method: str = 'homography',

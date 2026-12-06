@@ -39,8 +39,6 @@ def _cache_access(directory):
                 time.sleep(0.01)
         if os.name == 'nt':
             import msvcrt
-            # An initialized lock can be held by another long-running process.
-            # Retry only during creation so each compiler cache miss can proceed.
             initializing = os.fstat(descriptor).st_size == 0
             attempts = 51 if initializing else 1
             for attempt in range(attempts):

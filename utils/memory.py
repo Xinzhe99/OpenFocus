@@ -10,8 +10,12 @@ Everything here uses the standard library and platform APIs. Unknown readings
 remain zero so admission can refuse work rather than inventing spare RAM.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import sys
+from typing import Any
+
+_ACTIVE_EXECUTION: ContextVar[Any] = ContextVar("openfocus_execution", default=None)
 
 
 class InsufficientMemoryError(MemoryError):
@@ -91,7 +95,6 @@ if sys.platform == "win32":
     _get_process_counters.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS),
                                      wintypes.DWORD)
     _get_process_counters.restype = wintypes.BOOL
-    # The pointer-sized pseudo-handle is valid in every thread of this process.
     _kernel32.GetCurrentProcess.argtypes = ()
     _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     _process_handle = _kernel32.GetCurrentProcess()
@@ -108,7 +111,6 @@ def _windows_memory_status():
 
 def _windows_memory():
     stat = _windows_memory_status()
-    # Public memory readings remain physical; admission also checks commit.
     return int(stat.ullAvailPhys), int(stat.ullTotalPhys)
 
 
@@ -116,7 +118,7 @@ def _windows_job_process_limit():
     """Return the immediate job's process commit limit, if exposed."""
     limits = _JobExtendedLimits()
     if (_query_job(None, 9, ctypes.byref(limits), ctypes.sizeof(limits), None)
-            and limits.basic.flags & 0x100):  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            and limits.basic.flags & 0x100):
         return int(limits.process_memory)
     return None
 
@@ -143,7 +145,6 @@ def _macos_memory():
     libc.host_page_size.restype = ctypes.c_int
     libc.mach_port_deallocate.argtypes = (ctypes.c_uint, ctypes.c_uint)
     libc.mach_port_deallocate.restype = ctypes.c_int
-    # mach_task_self() uses this cached port. Resolve it before acquiring a right.
     task = ctypes.c_uint.in_dll(libc, "mach_task_self_").value
     host = libc.mach_host_self()
     if not host:
@@ -161,15 +162,12 @@ def _macos_memory():
         if stat64 is not None:
             stat64.argtypes = statistics_argtypes
             stat64.restype = ctypes.c_int
-            # HOST_VM_INFO64 (4) takes 40 integer_t words in the current revision.
-            # Earlier revisions still include the free and inactive counts (0 and 2).
             stats64 = (ctypes.c_uint * 40)()
             count64 = ctypes.c_uint(len(stats64))
             if (stat64(host, 4, stats64, ctypes.byref(count64)) == 0
                     and 3 <= count64.value <= len(stats64)):
                 available = (stats64[0] + stats64[2]) * page_size.value
                 return min(total_bytes, available), total_bytes
-        # HOST_VM_INFO (2) reports the same page counts in its 15-word layout.
         libc.host_statistics.argtypes = statistics_argtypes
         libc.host_statistics.restype = ctypes.c_int
         stats = (ctypes.c_uint * 15)()
@@ -202,7 +200,6 @@ def _linux_memory_limit(available, total):
                 usage = int(fh.read().strip())
             available = min(available, max(0, limit - usage))
         except (OSError, ValueError):
-            # A known limit with unknown occupancy cannot prove headroom.
             if limit > 0:
                 available = 0
     return available, total
@@ -216,7 +213,6 @@ def _posix_memory():
             with open("/proc/meminfo", encoding="ascii") as fh:
                 fields = dict(line.split(":", 1) for line in fh if ":" in line)
             total = int(fields["MemTotal"].split()[0]) * 1024
-            # MemFree is conservative on older kernels without MemAvailable.
             avail = int(fields.get("MemAvailable", fields.get("MemFree", "0"))
                         .split()[0]) * 1024
             return _linux_memory_limit(avail, total)
@@ -379,8 +375,6 @@ def configure_opencv_memory() -> None:
     except Exception:
         pass
     try:
-        # Zero explicitly disables OpenCV parallel regions; the backend's
-        # reported worker-pool capacity is not the requested thread limit.
         cv2.setNumThreads(0)
     except Exception:
         pass
@@ -400,11 +394,9 @@ def scoped_opencv_threads(threads: int | None = None):
         yield
         return
 
-    exec_mod = sys.modules.get("fusion_methods._openfocus_execution")
-    if exec_mod is not None and getattr(exec_mod, "_current", None) is not None:
-        if exec_mod._current.get() is not None:
-            yield
-            return
+    if _ACTIVE_EXECUTION.get() is not None:
+        yield
+        return
 
     if threads == 1 or not _active_backend_bounds_threads():
         yield

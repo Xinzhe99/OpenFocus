@@ -155,4 +155,4 @@ void of_align_warp_translation_region_int_rows_cpp(
     bool bgr_rev
 );
 
-}  // namespace openfocus
+}

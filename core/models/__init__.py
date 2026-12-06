@@ -19,7 +19,6 @@ __all__ = [
 
 
 def __getattr__(name):
-    # The desktop also imports the torch-free attention workspace estimator.
     if name in __all__:
         from core.models.stackmff_v3 import model_io
         return getattr(model_io, name)

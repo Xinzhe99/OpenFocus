@@ -16,8 +16,6 @@ def frame_codes(source, img_resize, should_cancel):
     if frame.dtype not in (np.uint8, np.uint16, np.float32, np.float64):
         raise ValueError(f"Unsupported fusion pixel type: {frame.dtype}")
     if img_resize is not None and frame.dtype.kind == 'f':
-        # Interpolate the documented 0-255 samples before quantizing codes.
-        # Quantizing first changes fractional area-resize contributions.
         frame = cv2.resize(np.asarray(frame, dtype=np.float32),
                            tuple(map(int, img_resize)), interpolation=cv2.INTER_AREA)
         _check_cancel(should_cancel)
@@ -31,8 +29,6 @@ def frame_codes(source, img_resize, should_cancel):
         elif frame.dtype == np.uint16:
             code[rows] = frame[rows]
         else:
-            # Float arrays here are the application's documented 0-255 domain,
-            # not decoded float TIFFs (which must be rejected by the loader).
             code[rows] = np.rint(np.clip(frame[rows], 0, 255) * 257.0)
     if img_resize is not None:
         _check_cancel(should_cancel)
@@ -61,7 +57,6 @@ def gray_codes(code, should_cancel, *, u8=False, depth_color=False):
             gray[rows] = pixels[:, :, 0]
         else:
             total = pixels[:, :, :3].sum(axis=2, dtype=np.int32)
-            # Depth evaluates equal-channel color in a 255/256 code range.
             if depth_color:
                 gray[rows] = (total * 85) >> 8
             else:
@@ -84,7 +79,6 @@ def frame_gray_codes(source, img_resize, should_cancel, *, depth_color=False):
         gray = create_frame(frame.shape[:2], np.uint16)
         scale = 256 if frame.dtype == np.uint8 else 1
 
-        # Rows are independent; a row-parallel job shares them among workers.
         def rows(start, stop):
             _check_cancel(should_cancel)
             gray_rows(frame, gray, start, stop, scale, depth_color)
@@ -92,7 +86,6 @@ def frame_gray_codes(source, img_resize, should_cancel, *, depth_color=False):
         return gray
     return gray_codes(frame_codes(frame, img_resize, should_cancel), should_cancel,
                       u8=frame.dtype == np.uint8, depth_color=depth_color)
-
 
 
 def output_codes(code, frames, should_cancel, *, e37=False):

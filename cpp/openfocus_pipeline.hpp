@@ -91,4 +91,4 @@ void of_bgr_to_rgb_cpp(
     int num_threads
 );
 
-}  // namespace openfocus
+}

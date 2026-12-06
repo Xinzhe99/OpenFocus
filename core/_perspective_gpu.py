@@ -21,17 +21,11 @@ _REPAIR_LIMIT = 32
 _REPAIR_BYTES = (_REPAIR_LIMIT + 1) * np.dtype(np.int32).itemsize
 _MAX_SIDE = 32766
 _MAX_WORKSPACE_BYTES = 64 * 1024 ** 2
-# Source rows and columns kept around the samples of one band.
 _HALO = 8
 _queue_lock = Lock()
 _program = None
 _log = get_logger(__name__)
 
-# The coordinates are quantized before interpolation, as in OpenCV's
-# warpPerspective/remap. OpenCV sums an interior sample one source row at a
-# time and rounds each row before adding it. A sample touching the image
-# border is summed flat over its in-image taps. The 8-bit sums are integers
-# and do not depend on the order.
 _BODY = '''
 __kernel void $name(__global const $pixel *src, __global $pixel *dst,
                     __global const $coeff *weights, volatile __global int *repair,
@@ -78,7 +72,6 @@ $rows
 }
 '''
 
-# Kernel name, pixel, accumulator, coefficient type, channels, reversed storage.
 _VARIANTS = tuple(
     (f'warp_{label}_c{channels}{"_rev" if reverse else ""}', pixel, acc, coeff, channels, reverse)
     for label, pixel, acc, coeff in (('u8', 'uchar', 'int', 'short'),
@@ -111,7 +104,6 @@ _SOURCE = ('#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n'
            '#pragma OPENCL FP_CONTRACT OFF\n'
            + ''.join(_kernel_source(*variant) for variant in _VARIANTS))
 
-# Interior, rotated and partly out-of-image transforms proved on each device.
 _CHECK_MATRICES = (
     np.array(((1.002, -.004, 5.37), (.003, .998, -3.81), (1e-5, -2e-5, 1))),
     np.array(((.94, .08, -7.4), (-.06, 1.05, 6.7), (4e-4, -3e-4, 1))),
@@ -120,7 +112,6 @@ _CHECK_MATRICES = (
 
 
 def _phases():
-    # Read the 32 one-dimensional phases from the installed OpenCV build.
     impulse = np.zeros((25, 25), np.float32)
     impulse[12, 12] = 1
     coords = np.empty((32, 8, 2), np.int16)
@@ -131,7 +122,6 @@ def _phases():
 
 
 def _coefficients():
-    # OpenCV resamples 8-bit samples through a 15-bit fixed-point table.
     one = _phases()
     table = np.empty((32, 32, 8, 8), np.int16)
     for y in range(32):
@@ -139,8 +129,6 @@ def _coefficients():
             block = np.clip(np.rint(np.outer(one[y], one[x]) * 32768), -32768, 32767)
             delta = 32768 - int(block.sum())
             if delta:
-                # OpenCV corrects the quantization error using the first
-                # appropriate extremum inside the central 2x2 correction window.
                 center = block[4:6, 4:6]
                 index = (center.argmax() if delta > 0 else center.argmin())
                 center[index // 2, index % 2] += delta
@@ -149,7 +137,6 @@ def _coefficients():
 
 
 def _weights():
-    # OpenCV resamples 16-bit samples through the products of its float phases.
     one = _phases()
     table = np.empty((32, 32, 8, 8), np.float32)
     for y in range(32):
@@ -174,9 +161,6 @@ def _warp_geometry(matrix, x0, y0, width, height, *, inverse_map=False):
     min_w = points[2].min()
     if min_w <= 1e-6 or np.max(np.abs(points[:2] / points[2])) >= _MAX_SIDE:
         return None
-    # Enclose the host's block/FMA evaluation and OpenCL's double division.
-    # The bound includes cancellation in both sums. Rounding can differ only
-    # if a coordinate is within this bound of a half-integral bin boundary.
     magnitude = np.abs(inverse[1]) @ corners[-1]
     eps = 16 * np.finfo(np.float64).eps
     denom = min_w - eps * magnitude[2]
@@ -198,7 +182,6 @@ def _source_window(inverse, rect, src_w, src_h):
     sy = points[1] / points[2]
     left = max(0, int(math.floor(sx.min())) - _HALO)
     top = max(0, int(math.floor(sy.min())) - _HALO)
-    # A rectangle mapped outside the image has no samples and stays empty.
     return (left, top,
             max(left, min(src_w, int(math.ceil(sx.max())) + 1 + _HALO)),
             max(top, min(src_h, int(math.ceil(sy.max())) + 1 + _HALO)))
@@ -216,14 +199,11 @@ def _band_plan(inverse, rect, src_size, channels, itemsize, budget, max_alloc, f
             window = _source_window(inverse, (x0, y0 + start, width, count), src_w, src_h)
             bands.append((start, count, *window))
         areas = [(window[2] - window[0]) * (window[3] - window[1]) for _, _, *window in bands]
-        # A window narrower than the source is copied into a staging band.
         staged = max(area if window[0] > 0 or window[2] < src_w else 0
                      for area, (_, _, *window) in zip(areas, bands))
         src_bytes = max(areas) * channels * itemsize
         rows_bytes = min(rows, height) * width * channels * itemsize
         transfer_bytes = src_bytes + rows_bytes
-        # On unified memory, device buffers and pageable transfers share RAM
-        # with the host copy used for narrow source windows.
         if (shared_budget is not None
                 and fixed_bytes + 2 * transfer_bytes + staged * channels * itemsize > shared_budget):
             continue
@@ -240,9 +220,6 @@ def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, sho
 
     x0, y0, width, _ = rect
     full_w, full_h = dsize
-    # Match WarpPerspectiveInvoker's horizontal blocks in OpenCV 5.0.0.
-    # Rebase each row/block using its exact first-pixel sums. OpenCV then
-    # evaluates the same local x positions with its active SIMD or scalar path.
     block_width = min(1024 // min(16, full_h), full_w)
     blocks = set()
     for offset in coordinates:
@@ -286,7 +263,6 @@ def _self_check(cl, device, program, *, inverse_map=False):
                 sample = rng.integers(0, high, shape, dtype)
                 logical = np.ascontiguousarray(sample[..., ::-1]) if reverse else sample
                 for matrix in _CHECK_MATRICES:
-                    # Inverse-map mode receives these matrices' inverses directly.
                     entry = cv2.invert(matrix)[1] if inverse_map else matrix
                     geometry = _warp_geometry(entry, 0, 0, *dsize, inverse_map=inverse_map)
                     if geometry is None:
@@ -417,8 +393,6 @@ class ExactPerspectiveGpu:
 
     def _workspace(self, context, cl, src_bytes, dst_bytes):
         """Reuse this scope's device buffers while the admitted bands fit."""
-        # OpenCL rejects empty buffers, and no source band is in view for
-        # a region mapped outside the image.
         src_bytes, dst_bytes = max(1, src_bytes), max(1, dst_bytes)
         buffers = self._buffers
         if (self._buffer_context is not context or buffers is None
@@ -478,7 +452,6 @@ class ExactPerspectiveGpu:
         if geometry is None:
             return None
         inverse, tolerance = geometry
-        # A translation exactly on a bin boundary would flag every pixel.
         if (inverse[0, 1] == inverse[1, 0] == inverse[2, 0] == inverse[2, 1] == 0
                 and inverse[0, 0] == inverse[1, 1] == inverse[2, 2]
                 and np.any(np.abs((32 * (inverse[:2, 2] + inverse[0, 0] * np.array((x0, y0)))

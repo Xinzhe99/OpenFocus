@@ -10,8 +10,6 @@ from core.resource_policy import probe_resources, ram_budget
 from utils.file_modes import apply_destination_mode
 from utils.path_identity import same_path
 
-# The tag writer materializes channel data and nested serialized buffers.
-# Keep admission conservative and fixed even when the machine has ample RAM.
 MAX_WORKING_BYTES = 512 * 1024 * 1024
 MAX_FRAMES = 128
 MAX_PROFILE_BYTES = 16 * 1024 * 1024
@@ -70,8 +68,6 @@ def _name(frame, index):
     name = os.path.basename(str(frame.name or '')) or f'Frame {index}'
     if frame.page is not None:
         name += f' ({frame.page + 1})'
-    # The pinned writer counts code points instead of UTF-16 units. Reject
-    # unsupported names rather than producing a corrupt or misleading layer.
     if (len(name) > 255 or '\x00' in name
             or any(ord(ch) > 0xffff or 0xd800 <= ord(ch) <= 0xdfff for ch in name)):
         raise ValueError('A source name cannot be represented in the layer format')
@@ -98,8 +94,6 @@ def _preflight_structure(image, context, icc_profile, cancelled):
         raise ValueError('Unsupported color profile')
     pixels = height * width
     largest = pixels
-    # Account for result in the composite and top layer, and one alpha
-    # channel for every source regardless of whether its mask is empty.
     layer_bytes = pixels * 6 * image.dtype.itemsize
     for index, frame in enumerate(context.frames, 1):
         _cancelled(cancelled)

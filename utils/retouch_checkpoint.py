@@ -25,7 +25,6 @@ PAYLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def _aligned_mask_bytes(doc):
-    # Connected components, zero masks, labels and up to two cached masks.
     pixels = max((frame.image.shape[0] * frame.image.shape[1]
                   for frame in doc.frames
                   if frame.image is not None and frame.aligned), default=0)
@@ -42,8 +41,6 @@ def _require_replay_memory(doc, operations, max_bytes, diagnostic_bytes=0):
     diameter = max((value for value in stroke_diameters
                     if type(value) is int and 1 <= value <= 2048), default=0)
     dab_pixels = min(doc.width, diameter) * min(doc.height, diameter)
-    # Working and history tiles use shared frame storage. Admission here covers
-    # non-frame blending scratch and diagnostic arrays, not the held base.
     scratch = (pixels * 4 + dab_pixels * 48) if count else 0
     require_memory(scratch + _aligned_mask_bytes(doc) + diagnostic_bytes)
 
@@ -56,8 +53,6 @@ def pixel_blocks(array, *, write=False):
         return
     rows = max(1, PIXEL_BLOCK_BYTES // (array.nbytes // len(array)))
     for start in range(0, len(array), rows):
-        # These blocks back transient scratch. Shared mappings make their
-        # writes visible without forcing each block to durable storage.
         with frame_region(array, slice(start, start + rows), write=write) as block:
             yield block
 
@@ -159,7 +154,6 @@ def _save_checkpoint(doc, path, cancelled, *, project_snapshot=False):
     sources.extend(doc.context.source_paths)
     if any(same_path(destination, source) for source in sources):
         raise ValueError('Cannot overwrite a source image')
-    # Reserve for JSON text and its UTF-8 encoding before materializing both.
     from core.resource_policy import require_memory
     record_bytes = (4096 + 96 * doc._point_count + 256 * len(doc._operations)
                     + 384 * len(doc._background_analyses)
@@ -303,7 +297,6 @@ def _read_legacy_checkpoint(stream, metadata_hash=None):
     if size > MAX_FILE_BYTES:
         raise ValueError('Retouch history is too large')
     from core.resource_policy import require_memory
-    # JSON objects and point lists occupy more memory than their encoding.
     require_memory(size * 12)
     data = stream.read(size + 1)
     if len(data) > size:
@@ -523,9 +516,6 @@ def _replay_checkpoint(doc, stream, cancelled=None, metadata_hash=None):
         else:
             replay.history._undo[:] = replay.history._undo[-undo_count:]
         if legacy_states is not None:
-            # Old v1 records charged tiles alone. Keep their exact retained
-            # history, then give the combined budget explicit diagnostic
-            # headroom, within the same hard limit accepted for new records.
             map_bytes = sum(replay._background_map_bytes(fill)
                             for fill in replay._background_fills.values())
             replay.history.max_bytes = min(4 * 1024 * 1024 * 1024, max_bytes + map_bytes)
@@ -561,9 +551,6 @@ def _replay_background(replay, operation, cancelled, expected_status):
     stacked = replay.stacked_image
     if operation.get('from_stacked') and (stacked is None or stacked.shape != replay.working.shape):
         raise ValueError('Stacked image required by checkpoint is missing or has the wrong shape')
-    # Older v1 records analysed the then-current pixels. New operations name
-    # their immutable analysis source explicitly; snapshots never recompute it.
-    # Passing None also keeps older operations independent of live metadata.
     if not operation.get('from_stacked'):
         replay.stacked_image = replay.base if operation.get('from_base') else replay.working
     try:
@@ -608,8 +595,6 @@ def _install_checkpoint(doc, replay):
     doc.history.base = doc.base
     doc._operations = replay._operations
     doc._cursor = replay._cursor
-    # The replayed Auto background steps carry their missing-data maps; maps
-    # from this session's earlier runs no longer describe the loaded image.
     doc._background_fills = replay._background_fills
     doc._background_analyses = replay._background_analyses
     doc._point_count = replay._point_count
@@ -688,8 +673,6 @@ def _admit_archive_directory(stream, cancelled=None):
     from core.resource_policy import require_memory
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
-    # OpenFocus writes archives without comments. Read the end record directly
-    # so a metadata preview does not scan into neighboring pixel members.
     length = min(size, 22)
     stream.seek(size - length)
     end = stream.read(length)
@@ -707,7 +690,6 @@ def _admit_archive_directory(stream, cancelled=None):
         raise ValueError('Unsupported retouch checkpoint archive directory')
     directory_end = size - length + position
     locator = b''
-    # ZipFile checks the locator even when classic fields fit without sentinels.
     if directory_end >= 20:
         stream.seek(directory_end - 20)
         locator = stream.read(20)
@@ -734,8 +716,6 @@ def _admit_archive_directory(stream, cancelled=None):
             or offset < 0 or offset + directory_size != directory_end):
         raise ValueError('Retouch checkpoint archive directory exceeds its limits')
     require_memory(directory_size * 4 + count * 1024 + 131072)
-    # ZipFile walks directory bytes rather than trusting the EOCD count.
-    # Confirm that count with fixed-size reads before its eager allocation.
     position = offset
     for _ in range(count):
         _cancel_checkpoint(cancelled)
@@ -978,8 +958,6 @@ def _load_snapshot(doc, stream, cancelled, *, verified_pixels=False, metadata_ha
             snapshot, payloads = record['snapshot'], record['payloads']
             if not isinstance(snapshot, dict) or not isinstance(payloads, dict):
                 raise ValueError('Invalid retouch snapshot manifest')
-            # These plans contain only geometry and references to small JSON
-            # records. No NumPy payload array exists before all headers pass.
             plan = [('working.npy', doc.base.shape, doc.base.dtype)]
             history_plan = {}
             retained_bytes = 0
@@ -1068,7 +1046,6 @@ def _load_snapshot(doc, stream, cancelled, *, verified_pixels=False, metadata_ha
                 replay._background_fills[state] = BackgroundFillResult(
                     image=None, missing=MissingData(*layers), **metadata)
             from core.frame_storage import frame_region
-            # Compare bounded horizontal bands when rebuilding the dirty tile set.
             for top in range(0, doc.height, TILE):
                 _cancel_checkpoint(cancelled)
                 rows = slice(top, top + TILE)

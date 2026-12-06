@@ -9,26 +9,13 @@
 #include <thread>
 #include <vector>
 
-// Adaptive homogeneity-directed demosaicing (Hirakawa and Parks, "Adaptive
-// homogeneity-directed demosaicing algorithm", IEEE Trans. Image Processing 14(3), 2005),
-// in the integer and single-precision arithmetic LibRaw's linear develop uses, so the two
-// agree sample for sample. Rows stream through small per-stage ring buffers:
-//
-//   mosaic row L  ->  green, per direction, row L-2  ->  red/blue and CIELab row L-3
-//   ->  homogeneity row L-4  ->  output row L-5
-//
-// Each value depends only on the mosaic, so the result does not depend on band or tile
-// boundaries. The stage ranges below are the ones LibRaw's tiles cover in total.
-// This translation unit is built without floating-point contraction.
-
 namespace openfocus {
 namespace {
 
-constexpr int kRing = 8;    // rows kept per stage, a power of two above the deepest lag (7)
-constexpr int kBorder = 5;  // edge band filled from 3x3 neighbour averages
-constexpr int kStage = 16;  // source rows gathered before a transposed write
+constexpr int kRing = 8;
+constexpr int kBorder = 5;
+constexpr int kStage = 16;
 
-// sRGB primaries to XYZ, and the D65 white point.
 constexpr double kXyzFromRgb[3][3] = {
     {0.4124564, 0.3575761, 0.1804375},
     {0.2126729, 0.7151522, 0.0721750},
@@ -59,7 +46,6 @@ struct Job {
     int color_at(int y, int x) const { return color[y & 1][x & 1]; }
 };
 
-// One band's ring buffers: kRing rows per stage, each `width` samples wide.
 struct Rings {
     explicit Rings(int width)
         : w(width),
@@ -80,15 +66,14 @@ struct Rings {
 
     int w;
     std::vector<uint16_t> mosaic;
-    std::vector<uint16_t> green[2];  // direction 0 horizontal, 1 vertical
+    std::vector<uint16_t> green[2];
     std::vector<uint16_t> red[2];
     std::vector<uint16_t> blue[2];
     std::vector<int16_t> lab[2][3];
     std::vector<uint8_t> homo[2];
-    std::vector<uint16_t> staged;    // up to kStage source rows awaiting orientation
+    std::vector<uint16_t> staged;
 };
 
-// Returns whether the row holds a zero sample (LibRaw repairs those for some cameras).
 bool load_mosaic_row(const Job& job, Rings& rings, int y) {
     const uint16_t* src = job.raw + static_cast<int64_t>(y) * job.raw_stride;
     uint16_t* dst = rings.mosaic.data() + rings.slot(y);
@@ -104,7 +89,6 @@ bool load_mosaic_row(const Job& job, Rings& rings, int y) {
     return smallest == 0;
 }
 
-// Green in both directions for row y, columns [2, W-3]. Green sites keep their sample.
 void green_row(const Job& job, Rings& rings, int y) {
     const uint16_t* m2 = rings.mosaic.data() + rings.slot(y - 2);
     const uint16_t* m1 = rings.mosaic.data() + rings.slot(y - 1);
@@ -137,13 +121,11 @@ inline void to_lab(const Job& job, int r, int g, int b, int16_t& lo, int16_t& ao
         acc += job.xyz_cam[i][2] * bf;
         xyz[i] = job.cube_root[clip16(static_cast<int>(acc))];
     }
-    // Every value stays inside int16: L in [0, 6400], |a| < 27600, |b| < 11100.
     lo = static_cast<int16_t>(static_cast<int>(64.0f * (116.0f * xyz[1] - 16.0f)));
     ao = static_cast<int16_t>(static_cast<int>(32000.0f * (xyz[0] - xyz[1])));
     bo = static_cast<int16_t>(static_cast<int>(12800.0f * (xyz[1] - xyz[2])));
 }
 
-// Red, blue and CIELab in both directions for row y, columns [3, W-4].
 void color_row(const Job& job, Rings& rings, int y) {
     const uint16_t* c0 = rings.mosaic.data() + rings.slot(y - 1);
     const uint16_t* c1 = rings.mosaic.data() + rings.slot(y);
@@ -178,12 +160,12 @@ void color_row(const Job& job, Rings& rings, int y) {
             int rgb[3];
             rgb[1] = g1[x];
             if (f == 1) {
-                const int across = job.color_at(y + 1, x);  // colour above and below
-                const int along = 2 - across;               // colour left and right
+                const int across = job.color_at(y + 1, x);
+                const int along = 2 - across;
                 rgb[along] = clip16(c1[x] + ((c1[x - 1] + c1[x + 1] - g1[x - 1] - g1[x + 1]) >> 1));
                 rgb[across] = clip16(c1[x] + ((c0[x] + c2[x] - g0[x] - g2[x]) >> 1));
             } else {
-                const int other = 2 - f;  // the colour on the diagonals
+                const int other = 2 - f;
                 rgb[other] = clip16(
                     g1[x] + ((c0[x - 1] + c0[x + 1] + c2[x - 1] + c2[x + 1]
                               - g0[x - 1] - g0[x + 1] - g2[x - 1] - g2[x + 1] + 1) >> 2));
@@ -196,7 +178,6 @@ void color_row(const Job& job, Rings& rings, int y) {
     }
 }
 
-// Homogeneity counts for row y, columns [4, W-5].
 void homogeneity_row(const Job& job, Rings& rings, int y) {
     const size_t up = rings.slot(y - 1), mid = rings.slot(y), down = rings.slot(y + 1);
     uint8_t* hh = rings.homo[0].data() + mid;
@@ -250,8 +231,6 @@ void homogeneity_row(const Job& job, Rings& rings, int y) {
     }
 }
 
-// Edge pixel: its own sample, and each other colour as the integer mean of the samples
-// of that colour in its 3x3 neighbourhood (left at zero when there are none).
 void border_pixel(const Job& job, Rings& rings, int y, int x, uint16_t* rgb) {
     unsigned sum[3] = {0, 0, 0};
     unsigned count[3] = {0, 0, 0};
@@ -280,13 +259,12 @@ void border_pixel(const Job& job, Rings& rings, int y, int x, uint16_t* rgb) {
     }
 }
 
-// Final RGB of source row y into `rgb` (W pixels).
 void emit_row(const Job& job, Rings& rings, int y, uint16_t* rgb) {
     const int W = job.width;
     const int H = job.height;
     const bool edge_row = y < kBorder || y >= H - kBorder;
     const int inner_lo = edge_row ? W : kBorder;
-    const int inner_hi = edge_row ? W : W - kBorder;  // exclusive
+    const int inner_hi = edge_row ? W : W - kBorder;
     for (int x = 0; x < std::min(inner_lo, W); ++x) {
         border_pixel(job, rings, y, x, rgb + 3 * x);
     }
@@ -344,8 +322,6 @@ void emit_row(const Job& job, Rings& rings, int y, uint16_t* rgb) {
     }
 }
 
-// Writes staged source rows [y0, y0 + n) to the output in LibRaw's orientation: transpose
-// (flip & 4), then mirror rows (flip & 2) and columns (flip & 1) of the source.
 void write_oriented(const Job& job, const uint16_t* staged, int y0, int n) {
     const int W = job.width;
     const int H = job.height;
@@ -370,7 +346,6 @@ void write_oriented(const Job& job, const uint16_t* staged, int y0, int n) {
         }
         return;
     }
-    // Source column x becomes output row x (or W-1-x); the n staged rows land side by side.
     const int first = rows_reversed ? H - y0 - n : y0;
     for (int x = 0; x < W; ++x) {
         uint16_t* dst = job.out + (static_cast<size_t>(cols_reversed ? W - 1 - x : x) * H + first) * 3;
@@ -383,9 +358,6 @@ void write_oriented(const Job& job, const uint16_t* staged, int y0, int n) {
     }
 }
 
-// Output rows [a, b). Earlier stages run over the halo the band reads.
-// Output rows [a, b); earlier stages also run over the halo rows the band reads.
-// Returns whether any mosaic row it loaded holds a zero sample.
 bool run_band(const Job& job, int a, int b) {
     const int H = job.height;
     const size_t row_samples = static_cast<size_t>(job.width) * 3;
@@ -424,7 +396,7 @@ bool run_band(const Job& job, int a, int b) {
     return saw_zero;
 }
 
-}  // namespace
+}
 
 bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, int width,
                           const BayerAhdLayout& layout, const float rgb_cam[3][3],
@@ -440,7 +412,6 @@ bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, i
             job.black[i][j] = layout.black[i][j];
         }
     }
-    // Camera RGB to XYZ relative to D65, accumulated in single precision term by term.
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
             float acc = 0.0f;
@@ -476,7 +447,6 @@ bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, i
             }
         }
     };
-    // Bands whose helper thread could not start run on this thread instead.
     int launched = 1;
     try {
         helpers.reserve(threads - 1);
@@ -484,7 +454,6 @@ bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, i
             helpers.emplace_back(band, launched);
         }
     } catch (...) {
-        // Out of threads or memory for one: the loop below covers the rest.
     }
     band(0);
     for (int t = launched; t < threads; ++t) {
@@ -499,4 +468,4 @@ bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, i
     return std::find(zero.begin(), zero.end(), 1) != zero.end();
 }
 
-}  // namespace openfocus
+}

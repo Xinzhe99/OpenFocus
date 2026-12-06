@@ -11,8 +11,6 @@ _DLL_LOCK = threading.Lock()
 def _spawn_posix(command, kwargs):
     import fcntl
 
-    # Keep a shared lock on the interpreter open in the worker itself so a
-    # concurrent repair cannot discard the generation or its lazy imports.
     with open(command[0], 'rb') as binary:
         fd = binary.fileno()
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)

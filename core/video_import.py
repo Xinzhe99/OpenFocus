@@ -109,8 +109,6 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path,
                 scaled = _downscale_video_frame(frame, scale)
                 needed = scaled.nbytes
                 if written_bytes + needed > verified_bytes:
-                    # Estimate remaining capacity once per quantum instead of
-                    # calling statvfs/GetDiskFreeSpaceEx on every frame.
                     reserve_ahead = max(needed, _SPACE_CHECK_QUANTUM)
                     if frame_index == 0 and total_frames > 1:
                         reserve_ahead = max(reserve_ahead, needed * total_frames)
@@ -181,8 +179,6 @@ def _run_child(target, args, should_cancel, *, on_poll=None):
                 return process.exitcode
         return None
     finally:
-        # Only the child owns the native decoder. Cancellation does not depend
-        # on read(), open(), or release() returning, and the parent owns cleanup.
         if process.pid is not None:
             if process.is_alive():
                 process.kill()
@@ -350,7 +346,6 @@ class VideoDecodeSession:
                 if done:
                     return True, payload
             elif not process.is_alive():
-                # Drain any message written right before process exit.
                 while conn.poll(0):
                     try:
                         msg = conn.recv()
@@ -468,8 +463,6 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
     try:
         for path in (directory, pixels_path, result_path):
             scratch_registry.register(path)
-        # Wait for the child before reading the manifest or mapping pixels. A
-        # blocked decoder cannot leave the supervising thread reading a pipe.
         if session is not None:
             code = session.decode(
                 video_path, scale, pixels_path, result_path,
@@ -498,7 +491,6 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
         for shape, dtype in layouts:
             if should_cancel():
                 return False, 'CANCELLED', []
-            # The scratch writer stores each frame in C order.
             strides = [0] * len(shape)
             frame_size = np.dtype(dtype).itemsize
             for axis in range(len(shape) - 1, -1, -1):
@@ -521,7 +513,7 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
                 result_path.unlink(missing_ok=True)
                 directory.rmdir()
             except FileNotFoundError:
-                pass  # The last mapped frame may have removed the directory.
+                pass
             except OSError:
                 logger.warning('Could not remove video import scratch', exc_info=True)
 

@@ -25,8 +25,8 @@ import numpy as np
 
 from utils.image_utils import imwrite_auto
 
-CACHE_FORMAT_VERSION = 6  # Aligned-reference transforms no longer double-count motion.
-_PERSPECTIVE_ESTIMATOR_VERSION = 2  # Estimates use the requested working width.
+CACHE_FORMAT_VERSION = 6
+_PERSPECTIVE_ESTIMATOR_VERSION = 2
 DEFAULT_CACHE_BYTES = 2 * 1024 ** 3
 _cache_lock = threading.Lock()
 _SIGNATURE_NAME = re.compile(r'[0-9a-f]{32}')
@@ -170,7 +170,7 @@ def _registration_dispatch(manifest):
 
     data = manifest.get('registration_dispatch')
     if not isinstance(data, list):
-        return ()  # Old generations did not record the original device.
+        return ()
     result = []
     for entry in data:
         if not isinstance(entry, dict):
@@ -222,7 +222,6 @@ def load_aligned(folder: str, filenames: List[str], align_options: Tuple[str, ..
             descriptions = meta.get("frames", [])
             if len(descriptions) != len(filenames):
                 return None
-            # Decode plus encoded staging, before allocating a second stack.
             sizes = [int(frame["nbytes"]) for frame in descriptions]
             if not sizes or min(sizes) <= 0:
                 return None
@@ -445,7 +444,7 @@ def save_aligned(folder: str, filenames: List[str], aligned_images: List[np.ndar
         pass
 
 
-PLAN_CACHE_VERSION = 3  # Complete encoded-file SHA-256 replaces sampled file digests.
+PLAN_CACHE_VERSION = 3
 
 
 def _plan_backend(identity):
@@ -474,8 +473,6 @@ def _plan_signature(folder, filenames, sources, identity):
         raise ValueError('Alignment cache source count mismatch')
     descriptions = []
     for name, source in zip(filenames, sources):
-        # Arbitrary processors have no stable persistent identity. Their
-        # decoded digest is sufficient only for an in-memory plan.
         if not isinstance(source, (np.ndarray, SourceFrame)):
             raise ValueError('Processed sources cannot use the disk alignment plan cache')
         path = _source_path(folder, name)
@@ -547,8 +544,6 @@ def load_alignment_plan(folder, filenames, sources, *, identity=None, should_can
             _cache_directory(directory)
             if not _plain_path(path, stat.S_ISREG):
                 return None
-            # A plan contains only small per-source records. Reject a corrupt
-            # manifest before allowing an unbounded JSON allocation.
             if os.stat(path).st_size > max(65536, len(sources) * 32768):
                 return None
             with open(path, encoding='utf-8') as handle:
@@ -614,6 +609,4 @@ def save_alignment_plan(folder, filenames, plan, sources, *, identity=None, shou
                     os.replace(temporary, os.path.join(directory, 'meta.json'))
                 _prune(root, ('plan', signature), max_cache_bytes)
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        # Cache persistence is optional; source validation is repeated by
-        # apply_alignment before any plan can affect pixels.
         pass

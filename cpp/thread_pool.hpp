@@ -50,7 +50,6 @@ public:
         const int helpers = workers - 1;
         ensure_workers_locked(helpers);
 
-        // Bind a type-erased trampoline to avoid std::function heap allocation.
         auto trampoline = [](void* ctx, int slot) {
             (*static_cast<std::remove_reference_t<Fn>*>(ctx))(slot);
         };
@@ -65,7 +64,6 @@ public:
         }
         cv_start_.notify_all();
 
-        // The dispatching caller takes bands too and must bypass nested dispatch.
         g_in_pool_worker = true;
         worker_loop(0);
         g_in_pool_worker = false;
@@ -163,7 +161,7 @@ inline PersistentThreadPool& global_thread_pool() {
     return *pool;
 }
 
-}  // namespace detail
+}
 
 inline void shutdown_thread_pool() {
     detail::global_thread_pool().shutdown();
@@ -303,4 +301,4 @@ inline void parallel_bands_indexed(
     check_cancel();
 }
 
-}  // namespace openfocus
+}

@@ -36,7 +36,6 @@ def render_storage_estimate(frames, *, algorithm, alignment, need_fusion=True,
     materialization = 0
     if not (deferred or (lazy and not steps)):
         materialization = sum(frame.nbytes for frame in frames if not frame_has_mapped_pixels(frame))
-        # An aligned stack may be reused as mapped frames or lazy sources.
         if not steps:
             minimum = materialization
     estimated_extra = materialization - minimum

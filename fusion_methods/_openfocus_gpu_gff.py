@@ -750,10 +750,8 @@ def _reflect_span(lo, hi, rad, n):
     r_lo = max(0, lo - rad)
     r_hi = min(n, hi + rad)
     if lo < rad:
-        # reflect(-1) = 0, reflect(lo - rad) = rad - lo - 1
         r_hi = max(r_hi, min(n, rad - lo))
     if hi > n - rad:
-        # reflect(hi - 1 + rad) = 2*n - 1 - (hi - 1 + rad) = 2*n - hi - rad
         r_lo = min(r_lo, max(0, 2 * n - hi - rad))
     return r_lo, r_hi
 
@@ -1004,13 +1002,11 @@ class GpuGff:
         h4_rows = min(height, band_h + 2 * max(2 * _DEFAULT_R1, rad_avg))
         s1_rows = min(height, band_h + 2 * _DEFAULT_R1)
         band_scratch = (
-            h4_rows * width * 16   # h4_buf (float4)
-            + s1_rows * width * 8  # ab_buf (float2)
-            + s1_rows * width * 8  # h2_buf (float2)
-            + band_h * width * 16  # base_band (float4)
+            h4_rows * width * 16
+            + s1_rows * width * 8
+            + s1_rows * width * 8
+            + band_h * width * 16
         )
-        # Pass 1 peak: idx(4n) + best(4n) + t1(4n) + t2(4n) + src_bytes
-        # Pass 2 peak: idx(4n) + acc_b(16n) + acc_d(16n) + gray(4n) + band_scratch + src_bytes
         pass1_need = 16 * n + src_bytes + 5 * count * 4 + 16 * 1024 * 1024
         pass2_need = 40 * n + band_scratch + max(src_bytes, readback_bytes) + 16 * 1024 * 1024
         need = max(pass1_need, pass2_need)
@@ -1107,7 +1103,6 @@ class GpuGff:
             local_16 = (16, 16)
             local_256 = (256, 1)
 
-            # Pass 1: Fused sum+Laplacian, tiled local-mem separable Gaussian + online argmax.
             prepared_iter = _iter_prefetched(
                 frames, prepare_upload, enabled=prefetch_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
@@ -1175,7 +1170,6 @@ class GpuGff:
             prepared_iter.close()
             prepared_iter = None
 
-            # Compute active flags and exact per-frame bounding boxes on GPU.
             wins_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, count * 4))
             ymin_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, count * 4))
             ymax_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, count * 4))
@@ -1208,7 +1202,6 @@ class GpuGff:
             best_buf = t1_buf = t2_buf = gkern_buf = None
             wins_buf = ymin_buf = ymax_buf = xmin_buf = xmax_buf = None
 
-            # Pass 2: Band-streamed, zero-transpose, ROI-restricted guided-filter accumulation.
             acc_b = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 16 * n))
             acc_d = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 16 * n))
             gray_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n))
@@ -1271,7 +1264,6 @@ class GpuGff:
                 day0, day1, dy0, dy1 = _gf_active_bounds(y0_k, y1_k, _DEFAULT_R2, height)
                 dax0, dax1, dx0, dx1 = _gf_active_bounds(x0_k, x1_k, _DEFAULT_R2, width)
 
-                # Gray buffer only needed across the Stage-1 r=45 input span.
                 gy0, gy1 = _reflect101_span(ay0, ay1, _DEFAULT_R1, height)
                 gx0, gx1 = _reflect101_span(ax0, ax1, _DEFAULT_R1, width)
                 self._run(
@@ -1292,7 +1284,6 @@ class GpuGff:
                     b_y1 = min(by1, b_y0 + band_h)
                     bh = b_y1 - b_y0
 
-                    # 1. Base layer box blur on [b_y0:b_y1, bx0:bx1] -> base_band.
                     if rad_avg > 0:
                         hy0_b, hy1_b = _reflect_span(b_y0, b_y1, rad_avg, height)
                         hh_b = hy1_b - hy0_b
@@ -1326,7 +1317,6 @@ class GpuGff:
                             np.int32(b_y0), np.int32(bx0), np.int32(bh), np.int32(bw),
                         )
 
-                    # 2. Base layer guided filter (r=45, eps=0.3) -> accumulate acc_b.
                     s1_y0, s1_y1 = _reflect101_span(b_y0, b_y1, _DEFAULT_R1, height)
                     ab_y0 = max(ay0, s1_y0)
                     ab_y1 = min(ay1, s1_y1)
@@ -1363,7 +1353,6 @@ class GpuGff:
                             np.int32(_DEFAULT_R1),
                         )
 
-                    # 3. Detail layer guided filter (r=7, eps=1e-5) -> accumulate acc_d.
                     db_y0 = max(b_y0, dy0)
                     db_y1 = min(b_y1, dy1)
                     if db_y0 < db_y1:

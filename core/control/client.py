@@ -18,9 +18,6 @@ from core.control.protocol import (
 
 _QT_APP = None
 
-# Arguments that name a filesystem target. They are resolved on the caller's
-# side: the GUI's working directory is unrelated to the shell that sent the
-# request.
 _PATH_ARG_KEYS = ("path", "folder", "video", "file", "output", "output_dir")
 _PATH_LIST_KEYS = ("files", "folders")
 
@@ -41,8 +38,6 @@ def _resolve_paths(args, cmd=None):
     for key in _PATH_ARG_KEYS:
         if key in resolved:
             if key == "path" and widget_path:
-                # ui.* commands address a widget ("main/btn_render"), not a
-                # file; making it absolute destroyed the path.
                 continue
             resolved[key] = absolute(resolved[key])
     for key in _PATH_LIST_KEYS:
@@ -67,7 +62,7 @@ def request(cmd, args=None, *, timeout=60.0, discovery=None, token=None):
     """Send one command and return its parsed response."""
     try:
         from PyQt6.QtNetwork import QLocalSocket
-    except ImportError as exc:  # headless wheel without the Qt runtime
+    except ImportError as exc:
         raise _no_pyqt_error(exc) from None
 
     discovery = discovery or read_discovery()
@@ -98,8 +93,6 @@ def request(cmd, args=None, *, timeout=60.0, discovery=None, token=None):
                 if not line.strip():
                     continue
                 response = decode(line)
-                # A late reply to an earlier, abandoned request must not be
-                # mistaken for this command's result.
                 if str(response.get("id")) != request_id:
                     continue
                 return response
@@ -171,7 +164,6 @@ def _launch_command(socket_name=None, paths=()):
                 "The pip wheel is headless-only: install the desktop build "
                 "or run from a source checkout.")
         command = [sys.executable, str(entry)]
-    # Control starts automatically with the desktop application.
     if socket_name:
         command.extend(["--control-socket", socket_name])
     command.extend(os.path.abspath(os.path.expanduser(str(path))) for path in paths)
@@ -194,7 +186,7 @@ def launch_gui(socket_name=None, timeout=45.0, paths=(), *, env=None, process_fa
         before = None
     creation = 0
     if sys.platform == "win32":
-        creation = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_GROUP
+        creation = 0x00000008 | 0x00000200
     if override:
         child_env["OPENFOCUS_CONTROL_FILE"] = str(path)
     launch_cwd = (str(Path(sys.executable).resolve().parent)
@@ -219,8 +211,6 @@ def launch_gui(socket_name=None, timeout=45.0, paths=(), *, env=None, process_fa
                 fresh = before is None or path.stat().st_mtime_ns != before
                 if matching and fresh:
                     return payload
-                # A second GUI process forwards paths to the existing instance
-                # and exits without rewriting its discovery file.
                 if matching and process.poll() == 0:
                     if require_ok(request("ping", discovery=payload, timeout=2)).get("pong"):
                         return payload
@@ -254,7 +244,7 @@ class Session:
     def __init__(self, *, discovery=None, timeout=60.0):
         try:
             from PyQt6.QtNetwork import QLocalSocket
-        except ImportError as exc:  # headless wheel without the Qt runtime
+        except ImportError as exc:
             raise _no_pyqt_error(exc) from None
 
         if not isinstance(discovery, dict):
@@ -279,8 +269,6 @@ class Session:
 
         if self.socket.state() == QLocalSocket.LocalSocketState.ConnectedState:
             return
-        # A timed-out request may still be queued on the pipe; start clean so
-        # the next command cannot read the previous reply.
         self.socket.abort()
         self.buffer = b""
         self.socket.connectToServer(self.discovery["socket"])
@@ -320,7 +308,7 @@ class Session:
                     continue
                 response = decode(line)
                 if str(response.get("id")) != request_id:
-                    continue  # reply to an abandoned request
+                    continue
                 return response
             remaining = deadline - time.monotonic()
             if remaining <= 0:

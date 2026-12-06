@@ -16,13 +16,10 @@ import warnings
 ROOT = Path(__file__).resolve().parents[1]
 
 if __name__ == '__main__':
-    # Python -I excludes the script path. Add only this application's root.
     sys.path.append(str(ROOT))
 
 from core.models.attention_workspace import V4_ONNX_SHA256, V4_TORCH_CHUNK_SIZE
 
-# Only exact releases that passed ONNX/forward_logits parity have a Torch adapter.
-# A renamed copy is equivalent. A replacement with the same name is not.
 _SHIPPED_TORCH_EXPORTS = {
     'f7ba388afcefb988f38707b349d5609b4a56770d81c8405d881e50f605b18a19': (
         'stackmff_final.pth', '8a530228077a4dc0476258f55dd6e00d0b00d04861b1177bdbe4767eb449fb7d'),
@@ -33,7 +30,6 @@ _SHIPPED_TORCH_EXPORTS = {
     V4_ONNX_SHA256: (
         'stackmff_v4_flash.pth', 'f113d229985bf5c71be43a8eff7d512fcbd8c1dd3463e29e35d3d1abdc9d244a'),
 }
-# Imported copies of the previous V3 export also passed checkpoint parity.
 _TORCH_EXPORTS = {
     **_SHIPPED_TORCH_EXPORTS,
     '7b92bf31c984eac2b93d6000158b4802b7d62c23140d52e28a47676f58d5c4f7':
@@ -56,13 +52,11 @@ def _load_torch_model(digest, device, *, bounded_workspace=False):
     checkpoint = (ROOT / 'weights' / name).read_bytes()
     if hashlib.sha256(checkpoint).hexdigest() != expected:
         raise ValueError(f'Checkpoint does not match the selected ONNX export: {name}')
-    # Pass the same verified bytes to the same strict loaders as the ONNX exporter.
     source = io.BytesIO(checkpoint)
     if name == 'stackmff_v4_flash.pth':
         ckpt = torch.load(source, map_location='cpu', weights_only=True)
         model = StreamFocusNet(**ckpt['model_args'])
         model.load_state_dict(ckpt['model'])
-        # TensorRT engine validation runs against the FP32 checkpoint.
         mixed_precision = bounded_workspace and str(device).startswith('cuda')
         dtype = torch.float16 if mixed_precision else torch.float32
         model = model.to(device=device, dtype=dtype).eval()
@@ -137,7 +131,6 @@ class InferenceWorker:
     def __init__(self, *, enable_tensorrt=True):
         is_apple = sys.platform == 'darwin' and platform.machine() == 'arm64'
         if is_apple:
-            # The worker inherits this environment variable even under Python -I.
             os.environ['PYTORCH_ENABLE_MPS_FALLBACK'] = '0'
         import numpy
         import torch
@@ -147,8 +140,6 @@ class InferenceWorker:
         if is_apple:
             if not torch.backends.mps.is_available():
                 raise RuntimeError('Apple Silicon MPS is unavailable')
-            # A few operators register CPU fallbacks even with fallback disabled.
-            # Treat their warnings as failures on every request in this process.
             torch.set_warn_always(True)
             warnings.filterwarnings('error', message=r'The operator .*MPS backend.*run on the CPU.*',
                                     category=UserWarning)
@@ -165,7 +156,6 @@ class InferenceWorker:
             self.torch_device = 'cuda:0'
             self.device = torch.cuda.get_device_name(0)
             self.backends = ['TORCH_CUDA']
-        # Device enumeration alone does not prove that kernels execute.
         if torch.ones(1, device=self.torch_device, dtype=torch.float32).add_(1).item() != 2:
             raise RuntimeError('GPU startup operation returned an incorrect result')
         self.trt = None
@@ -181,8 +171,6 @@ class InferenceWorker:
 
     def probe_models(self):
         """Execute the released checkpoints before accepting a Unix pack install."""
-        # 128px exercises shifted attention at both feature scales. Multiple
-        # layers also exercise inter-layer attention with the desktop's padding.
         shape = (1, 3, 128, 128)
         with self.torch.inference_mode():
             x = self.torch.zeros(shape, device=self.torch_device, dtype=self.torch.float32)
@@ -207,8 +195,6 @@ class InferenceWorker:
             self.torch.cuda.empty_cache()
 
     def _select(self, backend, model, shape, cache):
-        # Read through a single handle so replacement cannot mix a digest and graph.
-        # Hash on every selection, including warm hits: users can overwrite imports.
         graph = model.read_bytes()
         digest = hashlib.sha256(graph).hexdigest()
         if backend == 'TENSORRT' and digest not in _TORCH_EXPORTS:
@@ -222,8 +208,6 @@ class InferenceWorker:
         if scale in self.sessions:
             predict = self.sessions.pop(scale)
         else:
-            # Full and reduced scales alternate across tiles. Admission in the host
-            # checks free VRAM before each call, including the second build.
             if len(self.sessions) == 2:
                 del self.sessions[next(iter(self.sessions))]
                 self.torch.cuda.empty_cache()
@@ -311,8 +295,6 @@ class InferenceWorker:
         # The mmap remains open until the synchronous D2H copy has completed.
         shared = self.torch.from_numpy(self.numpy.ndarray(shape, self.numpy.float32, buffer=region))
         if getattr(predict, 'host_io', False):
-            # The client keeps its original input. This private mapping can be
-            # overwritten because the client reads it only after a successful reply.
             x = shared
             y = predict(x, out=shared)
         else:
@@ -331,15 +313,12 @@ class InferenceWorker:
         if y.device != device or y.dtype != self.torch.float32 or tuple(y.shape) != shape:
             raise ValueError(f'Expected float32 logits on {device} with the input shape; '
                              f'got {y.dtype} on {y.device} with shape {tuple(y.shape)}')
-        # The reductions propagate NaN and cover both signs of infinity without
-        # allocating a tensor-sized mask.
         low, high = self.torch.aminmax(y)
         if not (math.isfinite(low.item()) and math.isfinite(high.item())):
             raise ValueError('GPU inference returned non-finite logits')
 
 
 def main():
-    # Preserve the protocol even when a native dependency writes to fd 1.
     with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as output:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
@@ -361,7 +340,7 @@ def main():
             except Exception as exc:
                 result = {'error': str(exc) or type(exc).__name__}
             if 'error' in result:
-                worker.clear()  # After the traceback releases any GPU tensors.
+                worker.clear()
             reply(result)
     return 0
 

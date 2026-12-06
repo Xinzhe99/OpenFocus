@@ -11,16 +11,9 @@ bool use_avx2_fma();
 void set_force_scalar(bool force);
 std::string simd_info();
 
-// Lanczos4 warp: `n` interior 3-channel pixels of one block row, listed by `idx` (column
-// offsets into `out`, positions in `xy`, phases in `phase`). Same bytes as the scalar path.
 void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
                                    uint16_t* out);
-// The same pixels and bytes, computed from source columns gathered once per source row
-// band. `wtab_t` holds each phase's 8x8 weights transposed (column-major). Returns false,
-// writing nothing, when the block's pixels span too many source rows or columns.
-// OpenCV's source positions for one block row: `bw` columns from (x, y) through the
-// inverse matrix `m`, as int16 pixel coordinates in `xy` and 1/32-pixel phases.
 void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw, int16_t* xy,
                                    uint16_t* phase);
 bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
@@ -181,16 +174,11 @@ void quantize_f32_to_u16_row_avx2(
 void quantize_f32_to_u8_row_avx2(
     const float* sr, uint8_t* dr, int64_t elems);
 
-// Exact integer sums of a packed row.
 uint64_t sum_u8_row_avx2(const uint8_t* p, int64_t n);
 uint64_t sum_u16_row_avx2(const uint16_t* p, int64_t n);
 
-// Sum of double(float(v) * (255 / 65535)) over a row. Returns true and writes
-// the sum when it is provably identical to adding the terms one by one;
-// returns false when the row must be summed in scalar order instead.
 bool sum_u16_normalized_row_avx2(const uint16_t* p, int64_t n, double* out);
 
-// Three sums of normalized uint16 samples in a packed RGB row.
 void sum_u16_normalized_rgb_row_avx2(const uint16_t* p, int64_t width, double* sums);
 
 void exposure_gain_u16_row_avx2(
@@ -267,22 +255,16 @@ void pyr_up_horiz_3c_row_avx2(
 void pyr_down_horiz_f32_3c_row_avx2(
     const float* sr, float* h_row, int64_t ix_stop, float d0, float d1);
 
-// One row of a packed three-channel translation warp. row0/row1 are the two
-// source rows of src_w pixels; ix/jx/fx/inv_x are the per-column samples.
 void align_warp_translation_rgb_row_avx2(
     const void* row0, const void* row1, bool is_u8, void* out_row, int64_t rw,
     const int32_t* ix, const int32_t* jx, const uint32_t* fx, const uint8_t* inv_x,
     uint32_t fy, bool bgr_rev, int64_t src_w);
 
-// The same for one-channel rows: out[x] blends row0/row1 at ix[x] and jx[x].
 void align_warp_translation_gray_row_avx2(
     const void* row0, const void* row1, bool is_u8, void* out_row, int64_t rw,
     const int32_t* ix, const int32_t* jx, const uint32_t* fx, const uint8_t* inv_x,
     uint32_t fy);
 
-// Adds the sum and the sum of squares of a_row[k] - bilinear(b)[k] for `count`
-// columns (a multiple of eight, at most 262144) whose sources are consecutive:
-// column k blends b_row[k] and b_row[k + 1] with weights[k] = gx | fx << 16.
 void align_refine_dense_row_avx2(
     const uint16_t* a_row, const uint16_t* b_row0, const uint16_t* b_row1,
     const int32_t* weights, int64_t count, uint32_t fy, int64_t* sum, int64_t* sq);
@@ -395,5 +377,5 @@ void ecc_ic_pass_all_in_row_p8_avx2(
     double u0, double inv_s, double v,
     double& rs_iw, double& rs_iw2, double& rs_tiw, double* raw_g);
 
-}  // namespace simd
-}  // namespace openfocus
+}
+}

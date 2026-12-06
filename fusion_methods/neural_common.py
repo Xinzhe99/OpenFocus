@@ -13,13 +13,10 @@ from utils.sorting import natural_sort_key
 ATTENTION_PAD_ALIGN = 64
 
 
-
 def cancel(should_cancel):
     if should_cancel is not None and should_cancel():
         from core.registration import RegistrationCancelled
         raise RegistrationCancelled()
-
-
 
 
 @contextmanager
@@ -232,13 +229,10 @@ def write_luma_plane_fast(raw, dst_plane, normalize_stack, *, ph=0, pw=0,
     workers = max(1, min(8, int(threads or 1)))
     inv255 = np.float32(255.0)
     use_band_threads = workers > 1 and h * w >= 262144 and h >= 2
-    # Only the first row range may borrow the caller's scratch. Concurrent
-    # ranges must keep their packed pixels until their conversion finishes.
 
     if raw.ndim == 2 or (raw.ndim == 3 and raw.shape[2] == 1):
         gray = raw if raw.ndim == 2 else raw[:, :, 0]
         if normalize_stack and gray.dtype == np.uint16:
-            # Mirror working_frame (float32 * (255/65535)) followed by / float32(255).
             band_rows = min(h, max(1, (256 * 1024) // max(1, w * 4)))
             scale16 = np.float32(255.0 / 65535.0)
 
@@ -423,7 +417,6 @@ def write_luma_plane_fast(raw, dst_plane, normalize_stack, *, ph=0, pw=0,
                 _pad_plane_2d(dst_plane, h, wp, ph, 0, pad_mode)
             return
 
-    # Fallback: preserve exact padding before conversion
     work = working_frame(raw, normalize_stack)
     if ph or pw:
         padding = ((0, ph), (0, pw)) + ((0, 0),) * (work.ndim - 2)
@@ -591,8 +584,6 @@ def plan_rgb_staging(plan, tile_count, tile_bytes, scratch_bytes, byte_cap):
     return (kernels, size) if size > 1 else (None, 1)
 
 
-
-
 _STACKMFF_KERNELS = None
 _STACKMFF_KERNELS_DISABLED = False
 
@@ -744,7 +735,6 @@ def tensor_to_bgr(fused_luma, frames, should_cancel=None, *, threads=1):
                     source = source[:, :, 0]
                 blue, green, red = ((source,) * 3 if source.ndim == 2 else
                                     (source[:, :, 0], source[:, :, 1], source[:, :, 2]))
-                # Keep the reference's float32 arithmetic order.
                 np.multiply(red, np.float32(0.299), out=luma)
                 np.multiply(green, np.float32(0.587), out=work)
                 np.add(luma, work, out=luma)

@@ -23,7 +23,7 @@ from utils.image_utils import srgb_icc_profile, to_display_uint8
 
 _TRANSFORM_CACHE_MAX = 16
 _FAST_BYTES_CACHE_MAX = 32
-_FAST_BYTES_MAX_LEN = 512 * 1024  # Avoid retaining oversized LUT profiles in fast dict
+_FAST_BYTES_MAX_LEN = 512 * 1024
 _TRANSFORM_CACHE: "OrderedDict[tuple[bytes, int], object]" = OrderedDict()
 _FAST_BYTES_CACHE: "OrderedDict[tuple[bytes, int], object]" = OrderedDict()
 _TRANSFORM_LOCK = threading.Lock()
@@ -118,7 +118,6 @@ def get_srgb_transform(
     """
     if not icc_profile:
         return None
-    # O(1) zero-copy identity check against the built-in sRGB profile singleton.
     srgb_ref, srgb_digest = _ensure_srgb_reference()
     if icc_profile is srgb_ref:
         return None
@@ -127,7 +126,6 @@ def get_srgb_transform(
     is_bytes = type(icc_profile) is bytes
     if is_bytes:
         fast_key = (icc_profile, intent_int)
-        # Lock-free read hit on CPython dict (bytes caches ob_shash in C).
         fast_hit = _FAST_BYTES_CACHE.get(fast_key)
         if fast_hit is not None:
             return None if fast_hit is False else fast_hit
@@ -326,7 +324,6 @@ def _display_transform(source, target, use_qt):
             transform = src.transformationToColorSpace(dst)
             return _DISPLAY_IDENTITY if transform.isIdentity() else transform
 
-    # Older Qt, headless use, and profiles outside Qt's supported ICC subset.
     try:
         from imagecodecs import cms_transform
 
@@ -414,8 +411,6 @@ def _apply_cms_display_transform(image, source, target):
     layout = 'bgra' if channels == 4 else 'bgr'
     flags = CMS.FLAGS.COPY_ALPHA if channels == 4 else 0
     output = np.empty(image.shape, np.uint8)
-    # imagecodecs creates a LittleCMS transform per call. Use one call for
-    # contiguous normalized input and bound packing/clipping of other arrays.
     floating = image.dtype.kind == 'f'
     rows = height if image.flags.c_contiguous and not floating else max(
         1, _DISPLAY_BAND_BYTES // (width * channels * image.itemsize))

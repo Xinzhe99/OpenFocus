@@ -26,7 +26,6 @@ from core.registration_errors import RejectedAlignmentFrame
 from utils.image_utils import get_imwrite_params, imwrite_auto, read_image_exif
 
 
-
 @contextmanager
 def _grouped_scratch():
     from core import scratch_registry
@@ -115,7 +114,6 @@ def _inspect_headers(paths, should_cancel, color_inputs=None):
 class _ColorInput:
     dtype: np.dtype
     grayscale: bool
-    # Only RGB shape and depth are needed to choose a color plan.
     shape = (0, 0, 3)
     ndim = 3
 
@@ -145,7 +143,6 @@ def prepare_grouped_colors(paths, should_cancel=None):
         if profile != plan.output_profile or frame.dtype != np.uint16
     }
     return _GroupedColors(headers, transforms, plan.output_profile)
-
 
 
 def _windows(count, group_size, overlap):
@@ -212,12 +209,9 @@ def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
             for completed, (start, end) in enumerate(windows, 1):
                 _check_cancel(should_cancel)
                 group = current[start:end]
-                # Preserve a lone tail exactly, without imposing a fusion rule.
                 if len(group) == 1 and len(current) > 1:
                     next_round.append(group[0])
                 else:
-                    # Decode is sequential; account for the resident group, an
-                    # unscaled decoder buffer, output, and TIFF encoding buffer.
                     dimensions = [headers[path] for path, _, _ in group]
                     max_pixels = max(w * h for w, h, _ in dimensions)
                     encoded = max(size for _, _, size in dimensions)
@@ -290,7 +284,6 @@ def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
                             progress(stage, completed, len(windows))
                         _check_cancel(should_cancel)
                         return result
-                    # Uncompressed TIFF has a small directory in addition to pixels.
                     required = result.nbytes + 65536
                     require_disk_space(required, scratch)
                     output = os.path.join(scratch, f'openfocus-grouped-{stage}-{completed}.tif')

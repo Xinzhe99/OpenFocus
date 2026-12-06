@@ -75,7 +75,7 @@ def _format_number(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if value != value:  # NaN
+        if value != value:
             return ""
         if value.is_integer():
             return str(int(value))
@@ -210,7 +210,6 @@ def format_output_filename(
             return values.get(token, "")
 
         rendered = _TOKEN_PATTERN.sub(_replace, raw_template)
-        # Strip any accidental trailing image extension typed into the template.
         stem, ext = os.path.splitext(rendered)
         if ext.lower() in (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".dng"):
             rendered = stem

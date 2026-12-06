@@ -846,8 +846,6 @@ void solve_level_impl(
         const double n_f = static_cast<double>(acc.cnt);
         double mean_iw = acc.sum_iw / n_f;
         double var_iw = acc.sum_iw2 - acc.sum_iw * mean_iw;
-        // Centering can cancel nearly the entire sum of squares. Keep the
-        // scalar decision when reduction rounding can cross the cutoff.
         if (vector_pass && std::abs(var_iw - min_variance) <= variance_error_scale * acc.sum_iw2) {
             acc = ic_pass_impl<P>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
                                   iter_all_in, false, num_threads);
@@ -1018,7 +1016,7 @@ void solve_level_impl(
     best_rho_out = best_rho;
 }
 
-}  // namespace
+}
 
 IdenticalStatsResult ecc_check_identical_and_stats_cpp(
     const GrayView& tpl,
@@ -1323,4 +1321,4 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
     return {true, final_cc, out_mat};
 }
 
-}  // namespace openfocus
+}

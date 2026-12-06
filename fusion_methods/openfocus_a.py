@@ -115,7 +115,7 @@ def _hard_pyramid_shapes(shape, radius):
         reduced_shape = ((height + 1) // 2, (width + 1) // 2)
         shapes.append(reduced_shape)
         if reduced_shape == (1, 1):
-            break  # Further Laplacians of a single pixel are zero.
+            break
     return shapes
 
 
@@ -168,7 +168,6 @@ def _soft_log_cache(response, frames, img_resize, workers):
     channels = max(frame.shape[2] if len(frame.shape) == 3 else 1 for frame in frames)
     frame_bytes = pixels * channels * 4
     decode_bytes = max(frame_resolution_bytes(frame, metadata_only=True) for frame in frames)
-    # Codes, gray pyramid, and response coexist with the active Burt band.
     response_bytes = frame_bytes + pixels * 16 + response.nbytes + band_pixels * 64 + width * 64
     prepare_bytes = frame_bytes
     if img_resize is not None:
@@ -177,8 +176,6 @@ def _soft_log_cache(response, frames, img_resize, workers):
                            for frame in frames)
         response_bytes = max(response_bytes, 2 * (source_bytes + frame_bytes))
         prepare_bytes = source_bytes + 2 * frame_bytes
-    # The log maximum already exists. The last pass adds a denominator,
-    # the output, and band work while prepared frames are in flight.
     remaining_bytes = max(
         workers * (decode_bytes + response_bytes),
         workers * (decode_bytes + prepare_bytes) + response.nbytes + frame_bytes
@@ -214,8 +211,6 @@ def _ram_background_plane(shape, nbytes, decode_bytes, *, working_bytes=0):
     try:
         if nbytes <= policy.frame_ram_budget(snapshot) - ram_snapshot_bytes():
             return _try_ram_frame(shape, np.float32)
-        # A large accumulator is read and rewritten for every frame. Keep it
-        # resident outside the shared frame pool only within the comfortable share.
         if (limit == _DEFAULT_BACKGROUND_RAM_LIMIT
                 and nbytes + decode_bytes <= policy.ram_budget(snapshot) // 2):
             return np.empty(shape, np.float32)
@@ -225,7 +220,7 @@ def _ram_background_plane(shape, nbytes, decode_bytes, *, working_bytes=0):
 
 
 def _selection_bytes(height, width, channels):
-    return height * width * (2 * channels + 4)  # uint16 output and int32 response
+    return height * width * (2 * channels + 4)
 
 
 def _writeback_selection(*planes):
@@ -233,8 +228,6 @@ def _writeback_selection(*planes):
         return
     from core import resource_policy as policy
 
-    # A child allocation cap cannot tell us whether Windows is short on
-    # reclaimable pages. Use the machine's reserve-protected headroom.
     if policy._detected_ram_ceiling(policy.probe_memory()) < 256 * 1024 * 1024:
         for plane in planes:
             flush_mapped_frame(plane)
@@ -327,8 +320,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                 h1, w1 = shapes[2] if levels > 1 else (1, 1)
                 coarse_size = max(1, 2 * h1 * w1)
                 band_count = (height + band - 1) // band
-                # The native loop resolves one source at a time. Selection,
-                # pyramid and retained C++ row scratch coexist with its decode.
                 row_workers = min(n_threads, band_count) if height * width >= 512 * 512 else 1
                 row_bytes = width * (2 * min(band, height) + 6)
                 if levels >= 6:
@@ -439,7 +430,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
     produced = _ordered_frame_results(len(frames), first_pass_fn, workers, should_cancel)
     try:
         if feather:
-            # pass 1: streaming top-2 (value + index) per pixel
             i1 = i2 = None
             v1 = v2 = None
             for index, response in produced:
@@ -456,13 +446,11 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                         a, b = v1[rows], v2[rows]
                         ia, ib = i1[rows], i2[rows]
                         r = response[rows]
-                        # new top-1: old top-1 becomes top-2
                         take1 = r > a
                         np.copyto(v2[rows], a, where=take1)
                         np.copyto(i2[rows], ia, where=take1)
                         np.copyto(v1[rows], r, where=take1)
                         np.copyto(i1[rows], np.full(r.shape, index, np.int32), where=take1)
-                        # new top-2 only: between old top-2 and response
                         take2 = (~take1) & (r > b)
                         np.copyto(v2[rows], r, where=take2)
                         np.copyto(i2[rows], np.full(r.shape, index, np.int32), where=take2)
@@ -480,7 +468,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
             w2 = np.where(v1 > 0, v2 / np.where(v1 > 0, v1, 1.0), 0.0)
             blend2 = w2 >= float(feather_theta)
 
-            # pass 2: weighted accumulation over top-2 picks
             accumulated = None
             produced = _ordered_frame_results(len(frames), prepare, workers, should_cancel)
             for index, frame in produced:
@@ -519,7 +506,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                           scratch_bytes=min(128, response.shape[0]) * response.shape[1] * 4)
                 return out
 
-            # Pass 1: keep the per-pixel log maximum, and retain logs when admitted.
             log_max = None
             cached_logs = None
             for index, response in produced:
@@ -542,7 +528,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
             _check_cancel(should_cancel)
             produced.close()
 
-            # pass 2: softmax denominator with the stabilized exponent
             denom = np.zeros_like(log_max)
             if cached_logs is None:
                 produced = _ordered_frame_results(len(frames), produce_response, workers, should_cancel)
@@ -566,7 +551,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
             produced.close()
             del responses
 
-            # Pass 3: accumulate source pixels with the normalized weights.
             accumulated = None
             producer = produce if cached_logs is None else prepare
             produced = _ordered_frame_results(len(frames), producer, workers, should_cancel)
@@ -618,8 +602,6 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17,
                         allocate_selection = create_disk_frame
                     output = allocate_selection(frame.shape, np.uint16)
                     best = allocate_selection((height, width), np.int32)
-                    # One region lease covers the interleaved sums, weight,
-                    # and packed response statistics for each live band.
                     background_shape = (height, width, channels + 2)
                     background_bytes = height * width * (channels + 2) * 4
                     background = _ram_background_plane(background_shape, background_bytes, decode_reserve)

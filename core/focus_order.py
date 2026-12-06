@@ -86,7 +86,7 @@ def read_om_system_focus(path: str) -> Optional[FocusPosition]:
         return None
     try:
         with open(path, "rb") as handle:
-            data = handle.read(1024 * 1024)     # maker notes sit near the start
+            data = handle.read(1024 * 1024)
     except (OSError, ValueError):
         return None
     marker = b"OM SYSTEM\0\0\0"
@@ -99,8 +99,6 @@ def read_om_system_focus(path: str) -> Optional[FocusPosition]:
         return None
     endian = "<" if order == b"II" else ">"
     focus_ifd = None
-    # Header: byte order + 0x0004, then the root IFD; offsets are relative
-    # to the maker note's start.
     for tag, _type, count, value in _ifd_entries(data, header + 4, endian):
         if tag == 0x2050 and count == 1:
             focus_ifd = base + struct.unpack(f"{endian}I", value)[0]
@@ -110,7 +108,7 @@ def read_om_system_focus(path: str) -> Optional[FocusPosition]:
     values = {}
     for tag, field_type, count, value in _ifd_entries(data, focus_ifd, endian):
         if tag in (0x0301, 0x0303, 0x0304) and count == 1 and field_type in (3, 8):
-            code = "h" if field_type == 8 else "H"           # SSHORT / SHORT
+            code = "h" if field_type == 8 else "H"
             values[tag] = float(struct.unpack_from(f"{endian}{code}", value)[0])
     if 0x0301 not in values:
         return None
@@ -174,7 +172,6 @@ def _read_with_exiftool(paths: Sequence[str], *, cancelled=None) -> List[FocusPo
         infinity_step = _number(record, "FocusStepInfinity")
         distance = _number(record, "FocusDistance", "FocusDistance2", "SubjectDistance")
         if distance is not None and distance <= 0:
-            # Olympus writes 0 for infinity. Elsewhere 0 can mean unknown.
             distance = math.inf if infinity_step is not None else None
         positions.append(FocusPosition(
             path=path, step=step if step is not None and math.isfinite(step) else None,
@@ -202,7 +199,7 @@ def _steps_descend_toward_far(positions: Sequence[FocusPosition]) -> Optional[bo
     covariance = sum((s - mean_s) * (d - mean_d) for s, d in pairs)
     if covariance == 0:
         return None
-    return covariance < 0          # steps fall as distance grows: larger = nearer
+    return covariance < 0
 
 
 def _order(positions: Sequence[FocusPosition]) -> Tuple[Optional[List[str]], str]:
@@ -230,8 +227,6 @@ def _positions(paths, *, cancelled=None):
     exif = _read_with_exiftool(paths, cancelled=cancelled)
     if len(exif) != len(paths):
         return [], None
-    # ExifTool can supply lens endpoints or distances for direction even
-    # when only the native reader found the focus-step counts.
     merged = [FocusPosition(
         path=p.path,
         step=om.step if om is not None and om.step is not None else p.step,
@@ -263,7 +258,6 @@ def focus_near_end(paths: Sequence[str], *, cancelled=None) -> Optional[int]:
     descending = _steps_descend_toward_far(positions)
     if descending is None:
         return None
-    # Nearness rank of every frame (ties share their mean rank).
     nearness = [p.step if descending else -p.step for p in positions]
     order = sorted(range(count), key=lambda i: nearness[i])
     rank = [0.0] * count
@@ -275,8 +269,6 @@ def focus_near_end(paths: Sequence[str], *, cancelled=None) -> Optional[int]:
         for k in range(start, stop + 1):
             rank[order[k]] = (start + stop) / 2.0
         start = stop + 1
-    # Normalize against sorted ranks with these same ties. Even a stack
-    # with many repeated steps can give a clear, monotonic direction.
     mean = (count - 1) / 2.0
     trend = sum((i - mean) * rank[i] for i in range(count))
     ordered_trend = sum((i - mean) * rank[k] for i, k in enumerate(order))

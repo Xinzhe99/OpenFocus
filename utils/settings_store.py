@@ -30,8 +30,6 @@ MAX_RECENT_PROJECTS = 8
 MAX_RECENT_DIALOG_DIRS = 8
 MAX_WATCH_FOLDER_PAIRS = 8
 
-# First-run theme. Light reads better on a fresh install for most users; a
-# saved preference always wins, so an existing dark-theme user stays dark.
 DEFAULT_THEME = "light"
 
 RECENT_FILES_KEY = "recent/files"
@@ -41,12 +39,8 @@ WINDOW_GEOMETRY_KEY = "ui/window_geometry"
 MAIN_SPLITTER_KEY = "ui/main_splitter"
 RIGHT_SPLITTER_KEY = "ui/right_splitter"
 DRAG_FORMAT_KEY = "export/drag_format"
-# Last explicitly chosen Batch Image Converter target; dict order must not
-# decide it, and a missing/corrupt value falls back to lossless PNG.
 CONVERTER_FORMAT_KEY = "export/converter_format"
 LAST_UPDATE_CHECK_KEY = "updates/last_check_epoch"
-# Release tag whose startup banner the user dismissed: the same
-# version must not nag again, a newer one re-shows the banner.
 UPDATE_BANNER_DISMISSED_KEY = "updates/banner_dismissed_tag"
 LAST_STACK_FOLDER_KEY = "ui/last_stack_folder"
 LAST_STACK_MODE_KEY = "ui/last_stack_mode"
@@ -66,20 +60,13 @@ _MAGNIFIER_KEYS = {
 IMAGE_SAVE_TYPES = frozenset({
     ".png", ".tif", ".tiff", ".jpg", ".jpeg", ".jpe", ".jfif", ".bmp", ".webp", ".dng", ".jp2", ".psd",
 })
-# The "AI runs on the CPU" warning is informational and repeat-per-launch
-# annoying; once the user says "don't show again" it must stay gone.
 AI_CPU_WARNING_DISMISSED_KEY = "rendering/ai_cpu_warning_dismissed"
-# The per-method parameter memories are the authority for what a method
-# renders with; the global exposure_match / base_frame_correct fields only
-# mirror the method that was last touched. Each memory is stored as JSON so
-# a restart no longer reverts the user's per-algorithm choices.
 BRIGHTNESS_BY_METHOD_KEY = "fusion/brightness_by_method"
 METHOD_PARAMETERS_KEY = "fusion/method_parameters"
 METHOD_PARAMETERS_VERSION_KEY = "fusion/method_parameters_version"
 REGISTRATION_PARAMETERS_KEY = "registration/parameters"
 FUSION_METHOD_KEY = "fusion/method"
 ALIGNMENT_METHOD_KEY = "registration/method"
-# Historical keys are read only at this boundary.
 SMOOTHING_BY_METHOD_KEY = "fusion/smoothing_by_method"
 KERNEL_BY_MODE_KEY = "fusion/kernel_by_mode"
 BRIGHTNESS_OPTIONS = ("exposure_match", "base_correct")
@@ -87,69 +74,94 @@ REPORTS_AUTO_SEND_KEY = "reports/auto_send"
 REPORTS_CHOICE_KEY = "reports/auto_send_choice"
 
 
+def _parse_bool(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in ("true", "1", "yes", "on")
 
-# window attribute -> (settings key, default, cast)
+
+def _parse_float(raw: Any) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite float")
+    return value
+
+
+def _parse_sharpen_strength(raw: Any) -> Any:
+    if isinstance(raw, str) and raw.isdecimal():
+        raw = int(raw)
+    return validate_sharpen_strength(raw)
+
+
+_CASTERS: dict[Any, Any] = {
+    "str": str,
+    "float": _parse_float,
+    "int": int,
+    "bool": _parse_bool,
+    "sharpen_strength": _parse_sharpen_strength,
+    float: _parse_float,
+    bool: _parse_bool,
+}
+
+
 _PERSISTED_FIELDS = {
     "thread_count": ("rendering/thread_count", 0, int),
-    "resource_preference": ("rendering/resource_preference", "balanced", "str"),
-    "storage_directory": ("rendering/storage_directory", "", "str"),
-    "tile_enabled": ("rendering/tile_enabled", True, "bool"),
+    "resource_preference": ("rendering/resource_preference", "balanced", str),
+    "storage_directory": ("rendering/storage_directory", "", str),
+    "tile_enabled": ("rendering/tile_enabled", True, bool),
     "tile_block_size": ("rendering/tile_block_size", TILE_BLOCK_SIZE, int),
     "tile_overlap": ("rendering/tile_overlap", TILE_OVERLAP, int),
     "tile_threshold": ("rendering/tile_threshold", TILE_THRESHOLD, int),
     "reg_downscale_width": ("registration/downscale_width", 1024, int),
     "ai_batch_size": ("rendering/ai_batch_size", 2, int),
-    "use_gpu": ("rendering/use_gpu", True, "bool"),
-    "align_cache_enabled": ("rendering/align_cache_enabled", True, "bool"),
-    "output_name_prefix": ("export/name_prefix", "", "str"),
-    "strip_exif_on_export": ("export/strip_exif_on_export", False, "bool"),
-    "export_copy_path": ("export/copy_path", "default", "str"),
-    "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, "bool"),
-    "output_filename_template": ("export/filename_template", "", "str"),
-    "render_complete_sound": ("ui/render_complete_sound", True, "bool"),
-    "restore_last_stack": ("ui/restore_last_stack", False, "bool"),
-    "experimental_features": ("ui/experimental_features", False, "bool"),
-    "legacy_features": ("ui/legacy_features", False, "bool"),
-    "auto_error_reports": (REPORTS_AUTO_SEND_KEY, True, "bool"),
-    "theme_mode": ("ui/theme", DEFAULT_THEME, "str"),
-    "font_size_mode": ("ui/font_size_mode", "medium", "str"),
+    "use_gpu": ("rendering/use_gpu", True, bool),
+    "align_cache_enabled": ("rendering/align_cache_enabled", True, bool),
+    "output_name_prefix": ("export/name_prefix", "", str),
+    "strip_exif_on_export": ("export/strip_exif_on_export", False, bool),
+    "export_copy_path": ("export/copy_path", "default", str),
+    "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, bool),
+    "output_filename_template": ("export/filename_template", "", str),
+    "render_complete_sound": ("ui/render_complete_sound", True, bool),
+    "restore_last_stack": ("ui/restore_last_stack", False, bool),
+    "experimental_features": ("ui/experimental_features", False, bool),
+    "legacy_features": ("ui/legacy_features", False, bool),
+    "auto_error_reports": (REPORTS_AUTO_SEND_KEY, True, bool),
+    "theme_mode": ("ui/theme", DEFAULT_THEME, str),
+    "font_size_mode": ("ui/font_size_mode", "medium", str),
     "custom_font_size": ("ui/custom_font_size", UI_FONT_PRESETS['medium'], int),
-    "scale_bar_enabled": ("export/scale_bar_enabled", False, "bool"),
-    "scale_um_per_px_manual": ("export/scale_um_per_px_manual", 0.0, "float"),
-    "scale_bar_position": ("export/scale_bar_position", "bottom-right", "str"),
-    "scale_bar_target": ("export/scale_bar_target", "all", "str"),
-    "scale_bar_color": ("export/scale_bar_color", "auto", "str"),
-    "scale_bar_font_family": ("export/scale_bar_font_family", "", "str"),
-    "scale_bar_font_size": ("export/scale_bar_font_size", 0.0, "float"),
-    "scale_bar_font_bold": ("export/scale_bar_font_bold", False, "bool"),
-    "scale_bar_text_align": ("export/scale_bar_text_align", "auto", "str"),
-    "scale_bar_custom_x": ("export/scale_bar_custom_x", 0.95, "float"),
-    "scale_bar_custom_y": ("export/scale_bar_custom_y", 0.95, "float"),
-    # Watermark text is intentionally NOT a global preference: the spec keeps
-    # it in explicit projects and local recovery snapshots only.  The style
-    # fields below are harmless defaults for the next explicit edit.
-    "watermark_font_family": ("export/watermark_font_family", "", "str"),
-    "watermark_size_percent": ("export/watermark_size_percent", 3.5, "float"),
-    "watermark_opacity": ("export/watermark_opacity", 0.28, "float"),
-    "watermark_color": ("export/watermark_color", "white", "str"),
-    "watermark_angle": ("export/watermark_angle", -25.0, "float"),
-    "watermark_density": ("export/watermark_density", "standard", "str"),
-    "watermark_copyright_enabled": ("export/watermark_copyright_enabled", False, "bool"),
-    "watermark_copyright_position": ("export/watermark_copyright_position", "prefix", "str"),
-    "watermark_source_enabled": ("export/watermark_source", True, "bool"),
-    "watermark_registered_enabled": ("export/watermark_registered", False, "bool"),
-    "watermark_output_enabled": ("export/watermark_output", True, "bool"),
-    "base_frame_correct": ("fusion/base_frame_correct", False, "bool"),
-    "exposure_match": ("fusion/exposure_match", True, "bool"),
-    "exposure_match_rgb": ("fusion/exposure_match_rgb", False, "bool"),
-    "auto_defect_repair": ("fusion/auto_defect_repair", False, "bool"),
-    "stack_reverse_order": ("fusion/stack_reverse_order", False, "bool"),
-    "sharpen_output": ("fusion/sharpen_output", False, "bool"),
-    "sharpen_strength": ("fusion/sharpen_strength", DEFAULT_SHARPEN_STRENGTH, "sharpen_strength"),
-    "ask_load_scale": ("ui/ask_load_scale", True, "bool"),
-    "load_scale_default": ("ui/load_scale_default", 1.0, "float"),
-    "retouch_undo_strokes": ("retouch/undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES, "int"),
-    "retouch_undo_mib": ("retouch/undo_mib", RETOUCH_UNDO_DEFAULT_MIB, "int"),
+    "scale_bar_enabled": ("export/scale_bar_enabled", False, bool),
+    "scale_um_per_px_manual": ("export/scale_um_per_px_manual", 0.0, float),
+    "scale_bar_position": ("export/scale_bar_position", "bottom-right", str),
+    "scale_bar_target": ("export/scale_bar_target", "all", str),
+    "scale_bar_color": ("export/scale_bar_color", "auto", str),
+    "scale_bar_font_family": ("export/scale_bar_font_family", "", str),
+    "scale_bar_font_size": ("export/scale_bar_font_size", 0.0, float),
+    "scale_bar_font_bold": ("export/scale_bar_font_bold", False, bool),
+    "scale_bar_text_align": ("export/scale_bar_text_align", "auto", str),
+    "scale_bar_custom_x": ("export/scale_bar_custom_x", 0.95, float),
+    "scale_bar_custom_y": ("export/scale_bar_custom_y", 0.95, float),
+    "watermark_font_family": ("export/watermark_font_family", "", str),
+    "watermark_size_percent": ("export/watermark_size_percent", 3.5, float),
+    "watermark_opacity": ("export/watermark_opacity", 0.28, float),
+    "watermark_color": ("export/watermark_color", "white", str),
+    "watermark_angle": ("export/watermark_angle", -25.0, float),
+    "watermark_density": ("export/watermark_density", "standard", str),
+    "watermark_copyright_enabled": ("export/watermark_copyright_enabled", False, bool),
+    "watermark_copyright_position": ("export/watermark_copyright_position", "prefix", str),
+    "watermark_source_enabled": ("export/watermark_source", True, bool),
+    "watermark_registered_enabled": ("export/watermark_registered", False, bool),
+    "watermark_output_enabled": ("export/watermark_output", True, bool),
+    "base_frame_correct": ("fusion/base_frame_correct", False, bool),
+    "exposure_match": ("fusion/exposure_match", True, bool),
+    "exposure_match_rgb": ("fusion/exposure_match_rgb", False, bool),
+    "auto_defect_repair": ("fusion/auto_defect_repair", False, bool),
+    "stack_reverse_order": ("fusion/stack_reverse_order", False, bool),
+    "sharpen_output": ("fusion/sharpen_output", False, bool),
+    "sharpen_strength": ("fusion/sharpen_strength", DEFAULT_SHARPEN_STRENGTH, _parse_sharpen_strength),
+    "ask_load_scale": ("ui/ask_load_scale", True, bool),
+    "load_scale_default": ("ui/load_scale_default", 1.0, float),
+    "retouch_undo_strokes": ("retouch/undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES, int),
+    "retouch_undo_mib": ("retouch/undo_mib", RETOUCH_UNDO_DEFAULT_MIB, int),
 }
 
 
@@ -204,39 +216,17 @@ def reset_settings_singleton() -> None:
     _settings_singleton = None
 
 
-_STR_KINDS = {"str": str, "float": float, "int": int}
-
-
 def _cast(raw: Any, kind: Any, default: Any) -> Any:
+    if raw is None:
+        return default
+    caster = _CASTERS.get(kind, kind)
+    if not callable(caster):
+        return default
     try:
-        if raw is None:
-            return default
-        if kind == "bool":
-            if isinstance(raw, bool):
-                return raw
-            return str(raw).strip().lower() in ("true", "1", "yes", "on")
-        if kind == "sharpen_strength":
-            # QSettings reads numeric INI entries as strings after reopening.
-            if isinstance(raw, str) and raw.isdecimal():
-                raw = int(raw)
-            return validate_sharpen_strength(raw)
-        # 字段表里的 kind 可能是类型也可能是其名字字符串（"str"/"float"）；
-        # 直接 "str"(raw) 会 TypeError 被吞成 default——ui_theme、比例尺
-        # 标定等所有字符串/浮点设置曾因此从未恢复过
-        if isinstance(kind, str):
-            kind = _STR_KINDS[kind]
-        value = kind(raw)
-        return default if kind is float and not math.isfinite(value) else value
-    except (TypeError, ValueError, OverflowError, KeyError):
+        return caster(raw)
+    except (TypeError, ValueError, OverflowError):
         return default
 
-
-# --- Per-method parameter memories -------------------------------------------
-#
-# The three helpers below are the single validation point for those memories:
-# QSettings reads them at startup, project files reuse the same rules, and a
-# hand-edited value must never reach a spin box or a render as-is. Anything
-# malformed is dropped locally; one bad entry must not discard the rest.
 
 def _loads_object(raw: Any) -> dict:
     """JSON object from *raw*, or {} for absent/malformed/non-object input."""
@@ -275,8 +265,6 @@ def brightness_memory_from_json(raw: Any) -> dict:
         if not isinstance(per_method, dict):
             continue
         for method, enabled in per_method.items():
-            # bool(enabled) would turn the string "false" into True, which is
-            # exactly the silent revert this persistence exists to prevent.
             if isinstance(method, str) and method in _brightness_methods() \
                     and isinstance(enabled, bool):
                 memory[(option, method)] = enabled
@@ -359,7 +347,7 @@ def _legacy_parameters(settings):
                              ("fusion/of_blend_smoothing", ("openfocus_a", "openfocus_c"))):
             raw = settings.value(old)
             if settings.contains(old) and not isinstance(raw, bool):
-                value = _cast(raw, "float", None)
+                value = _cast(raw, float, None)
                 smoothing.update({method: value for method in methods})
     for method, key in (("openfocus_a", "blend_smoothing"),
                         ("openfocus_b", "depth_smoothing"),
@@ -420,12 +408,9 @@ def save_parameter_memories(window) -> None:
         settings.remove(key)
 
 
-
 def load_window_settings(window) -> None:
     """Restore persisted preferences onto window attributes (defaults kept)."""
     settings = get_settings()
-    # Privacy: older builds stored the watermark text globally.  Never read
-    # it back, and remove it as soon as the store is opened.
     if settings.contains("export/watermark_text"):
         settings.remove("export/watermark_text")
         settings.sync()
@@ -435,8 +420,6 @@ def load_window_settings(window) -> None:
         else:
             setattr(window, attr, getattr(window, attr, default))
     if window.tile_block_size < TILE_BLOCK_MIN:
-        # Advanced Settings never saves a smaller tile; an older or edited
-        # value would split each frame into millions of tiles on every render.
         window.tile_block_size = _PERSISTED_FIELDS["tile_block_size"][1]
     if window.theme_mode not in PALETTES and window.theme_mode != 'system':
         window.theme_mode = DEFAULT_THEME
@@ -445,10 +428,8 @@ def load_window_settings(window) -> None:
     minimum, maximum = UI_FONT_RANGE
     window.custom_font_size = max(minimum, min(maximum, window.custom_font_size))
     if settings.value(REPORTS_CHOICE_KEY) == "unselected":
-        # Old installations saved their then-current default during ordinary saves.
         window.auto_error_reports = True
 
-    # The selectors are built later; apply only valid explicitly saved IDs.
     for key, attr, lookup in ((FUSION_METHOD_KEY, "_preferred_fusion_method", get_fusion),
                               (ALIGNMENT_METHOD_KEY, "_preferred_alignment_method", get_registration)):
         if settings.contains(key):
@@ -460,17 +441,11 @@ def load_window_settings(window) -> None:
                 continue
             setattr(window, attr, value)
 
-    # Must run after the scalar fields: the smoothing migration reads the
-    # legacy ofb_depth_smoothing value restored just above.
     load_parameter_memories(window)
 
-    # Watermark text/style is free-form persisted data: validate it here so a
-    # corrupt INI value cannot raise on the first preview or silently render a
-    # different mark.  An unusable text disables the feature (empty text).
     from utils import watermark
     mapping = {key: getattr(window, attr, default)
                for key, (attr, default) in watermark.ATTRS.items()}
-    # Validate style with a temporary nonempty value; never persist user text.
     mapping["text"] = "x"
     cfg = watermark.safe_config(mapping)
     window.watermark_text = ""
@@ -534,8 +509,6 @@ def save_window_settings(window) -> None:
         settings.setValue(REPORTS_CHOICE_KEY, "unselected")
     for attr, (key, default, _kind) in _PERSISTED_FIELDS.items():
         settings.setValue(key, getattr(window, attr, default))
-    # Privacy: older builds wrote the watermark text here.  Remove the stale
-    # key; the text belongs to projects/recovery snapshots only.
     if settings.contains("export/watermark_text"):
         settings.remove("export/watermark_text")
     settings.setValue(LANGUAGE_KEY, trans.current_lang)
@@ -619,7 +592,6 @@ def restore_default_settings(window) -> None:
         for name in memories:
             setattr(window, name, {})
         save_window_settings(window)
-        # The caller resets the visible selectors after this transaction.
         settings.remove(FUSION_METHOD_KEY)
         settings.remove(ALIGNMENT_METHOD_KEY)
         settings.sync()
@@ -636,7 +608,6 @@ def restore_default_settings(window) -> None:
             settings.setValue(key, value)
         settings.sync()
         raise
-
 
 
 def bind_magnifier_settings(canvas, panel: str) -> None:
@@ -665,7 +636,7 @@ def get_saved_language():
     try:
         from locales import trans
         return lang if trans.has_language(lang) else None
-    except Exception:  # pragma: no cover - settings must never import-fail
+    except Exception:
         return lang if lang in ('en', 'zh', 'ja', 'es') else None
 
 
@@ -682,7 +653,6 @@ def save_window_layout(window) -> None:
         pass
 
 
-# A window smaller than this is unusable (no menu bar, no canvas).
 _MIN_RESTORABLE_WIDTH = 640
 _MIN_RESTORABLE_HEIGHT = 480
 
@@ -738,8 +708,6 @@ def set_drag_export_format(window, fmt: str) -> None:
     fmt = fmt.lower()
     if fmt == ".tiff":
         fmt = ".tif"
-    # The context menu offers WebP; rejecting it here made that entry a
-    # silent no-op (the drag stayed JPG while the menu looked selectable).
     if fmt not in (".jpg", ".png", ".webp", ".tif"):
         return
     window.drag_export_format = fmt
@@ -748,10 +716,6 @@ def set_drag_export_format(window, fmt: str) -> None:
 
 def get_converter_output_format() -> str:
     """Last explicitly chosen Batch Image Converter format label."""
-    # Imported lazily: the converter module pulls in the image codecs, and
-    # this preference is only read when its dialog opens. Keeping the
-    # accepted labels in one place prevents the saved value and the combo
-    # from drifting apart.
     from core.batch_converter import DEFAULT_OUTPUT_FORMAT, OUTPUT_EXTENSIONS
     value = str(get_settings().value(CONVERTER_FORMAT_KEY, DEFAULT_OUTPUT_FORMAT) or "")
     return value if value in OUTPUT_EXTENSIONS else DEFAULT_OUTPUT_FORMAT
@@ -872,7 +836,6 @@ def image_save_filter(filters: str) -> str:
         return ""
     entries = (filters or "").split(";;")
     label = str(get_settings().value(LAST_IMAGE_SAVE_FILTER_KEY, "") or "")
-    # Exact label first: e.g. Layered TIFF and plain TIFF share ".tif".
     if label in entries and extension in _image_extensions(label):
         return label
     return next((entry for entry in entries if extension in _image_extensions(entry)), "")
@@ -904,16 +867,12 @@ def remember_image_save(path: str, selected_filter: str = "") -> None:
         settings.setValue(LAST_IMAGE_SAVE_DIR_KEY, folder)
         set_last_dialog_dir(folder)
         if selected_filter:
-            # The format is the file actually written: a typed suffix wins
-            # over the filter, which only decides for a bare name.
             offered = _image_extensions(selected_filter)
             extension = os.path.splitext(path)[1].lower() or (offered[0] if offered else "")
             if extension in (".jpeg", ".jpe", ".jfif"):
                 extension = ".jpg"
             if extension in IMAGE_SAVE_TYPES:
                 settings.setValue(LAST_IMAGE_SAVE_TYPE_KEY, extension)
-                # Keep the label only when it offers that format; otherwise
-                # the next dialog picks the first filter that does.
                 settings.setValue(LAST_IMAGE_SAVE_FILTER_KEY,
                                   selected_filter if extension in offered or (
                                       extension == ".jpg" and any(

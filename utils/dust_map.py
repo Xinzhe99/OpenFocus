@@ -24,15 +24,6 @@ import os
 import cv2
 import numpy as np
 
-# Gain-field extraction scale. This is the single most important number in
-# the feature: it must be a little larger than the dust specks themselves.
-# Measured on a synthetic dust disc (contrast −94 DN against a clean area):
-#   sigma 32 -> −86  (removes 9% of the dust)
-#   sigma 12 -> −46  (51%)
-#   sigma  6 -> −2   (98%)
-# The old 32 px default — borrowed from the base-correction low-pass — left
-# almost all of the dust in place. 4 px resolves sensor dust (typically a
-# few pixels wide) while staying above the white shot's own noise.
 DEFAULT_SIGMA = 4.0
 GAIN_MIN, GAIN_MAX = 0.5, 2.0
 

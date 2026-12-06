@@ -60,8 +60,6 @@ void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, in
             const float* w = weights;
             float sum = 0;
             for (int r = 0; r < 8; ++r, w += 8) {
-                // Form each tap row's pointer directly: stepping past the eighth
-                // row could point beyond the end of an exactly sized buffer.
                 const uint16_t* s = s0 + k + r * sstep;
                 sum += s[0] * w[0] + s[cn] * w[1] + s[cn * 2] * w[2] + s[cn * 3] * w[3] +
                        s[cn * 4] * w[4] + s[cn * 5] * w[5] + s[cn * 6] * w[6] + s[cn * 7] * w[7];
@@ -101,7 +99,7 @@ bool packed_pixels(const ArrayView& v, int cn) {
     return v.ndim == 3 && v.shape[2] == cn && v.stride[2] == 1 && v.stride[1] == cn;
 }
 
-}  // namespace
+}
 
 void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
                                    const double* minv, const float* wtab,
@@ -124,11 +122,9 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
     auto* d = static_cast<uint16_t*>(dst.data);
     const int64_t sstep = src.stride[0];
 
-    // OpenCV's block geometry: 16 rows by up to 1024/16 = 64 columns.
     const int bh0 = static_cast<int>(std::min<int64_t>(16, dh));
     const int bw0 = static_cast<int>(std::min<int64_t>(1024 / bh0, dw));
     const bool simd = allow_simd && cn == 3 && simd::use_avx2();
-    // Each phase's weights transposed, so one load gives a tap column's eight row weights.
     std::vector<float> wtab_t;
     if (simd) {
         wtab_t.resize(static_cast<size_t>(kTabSize) * kTabSize * 64);
@@ -168,4 +164,4 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
     }
 }
 
-}  // namespace openfocus
+}

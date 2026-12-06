@@ -28,8 +28,6 @@ def validate_opencv_video(
             raise OSError(f"OpenCV exported {width}×{height} video instead of {size[0]}×{size[1]}")
         del frame
 
-        # Count actual frames. grab() advances the decoder without copying
-        # another image out, and the final grab detects surplus frames.
         for decoded in range(1, frame_count + 1):
             if check_cancel is not None:
                 check_cancel()

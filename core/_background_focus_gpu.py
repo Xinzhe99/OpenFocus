@@ -79,8 +79,6 @@ def _band_pixels(device, frames, index_bytes):
         if memory is None:
             raise GpuError('GPU free memory is unknown')
         limit = resource_policy.vram_budget(replace(ram, free_vram=memory[0], total_vram=memory[1]))
-    # Leave space for the context. Allow a native host transfer buffer as
-    # large as the device workspace and respect the individual allocation cap.
     limit = min(limit - (16 << 20), host_limit // 2, 32 << 20, int(device.global_mem_size) // 4)
     pixels = min(limit // (4 * frames + 8 + index_bytes), int(device.max_mem_alloc_size) // (4 * frames))
     if pixels < 1:
@@ -154,8 +152,6 @@ def reduce_focus(energy, check_cancel):
                 check_cancel()
                 count = min(band, peak.size - start)
                 try:
-                    # One rectangular DMA reads this band directly from each
-                    # contiguous energy plane, without packing a second host stack.
                     cl.enqueue_copy(queue, workspace, energy, buffer_origin=(0, 0), host_origin=(start * 4, 0),
                                     region=(count * 4, frames, 1), host_pitches=(peak.nbytes,))
                     kernel(queue, (count,), None, workspace, *(buf for _, buf in outputs), np.int32(frames), np.int32(count))

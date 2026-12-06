@@ -51,7 +51,6 @@ def _is_bgr_rev(image):
 
 
 def _alignment_pool():
-    # Only the owner of _PARALLEL_BATCH_LOCK creates or submits to the pool.
     global _ALIGNMENT_POOL
     if _ALIGNMENT_POOL is None:
         _ALIGNMENT_POOL = ThreadPoolExecutor(
@@ -83,8 +82,6 @@ def _check_cancel(should_cancel):
 
 
 def _run_parallel_ranges(fn, args, ranges, trailing=()):
-    # Keep a single bounded batch in flight process-wide. A nested or
-    # concurrent caller falls back to its own thread without queueing work.
     if not _PARALLEL_BATCH_LOCK.acquire(blocking=False):
         return False
     futures = []
@@ -200,7 +197,6 @@ def _hash_pixels(image, should_cancel):
                 out[...] = image[start:stop]
             digest.update(memoryview(out).cast('B'))
     else:
-        # Buffer in logical C order, splitting within a row when necessary.
         items = min(image.size, max(1, _HASH_CHUNK_BYTES // image.itemsize))
         with np.nditer(image, flags=['external_loop', 'buffered'],
                        op_flags=['readonly', 'contig'], casting='no', order='C',
@@ -214,8 +210,6 @@ def _hash_pixels(image, should_cancel):
 
 def _pixel_digest(image, should_cancel, *, source=None):
     _check_cancel(should_cancel)
-    # A render's cached copy or direct-mapped RGB TIFF is hashed once per scope.
-    # Arrays, fresh decodes and plans from an earlier render are always hashed.
     from core import frame_resolution_cache
     from core.source_frames import is_direct_rgb_tiff
     if source is not None and is_direct_rgb_tiff(source):
@@ -474,9 +468,6 @@ def _validate_plan_sources(sources, transforms, geometry, should_cancel):
 
 
 def _alignment_geometry(frame):
-    # File-backed source descriptors remain native unsigned integer images.
-    # Arrays/memmaps and processors rooted in arrays use the existing internal
-    # normalized float domain without adding another accepted file format.
     return _geometry(frame, internal_float=not _source_file_identity(frame)[0])
 
 
@@ -510,8 +501,6 @@ def _alignment_gray16(image, should_cancel, *, spillable: bool = False):
     for start in range(0, len(image), rows):
         _check_cancel(should_cancel)
         band = image[start:start + rows]
-        # Recover native code values from normalize_fuse_input's 0..255
-        # floats before taking the same truncated equal-channel mean.
         color = band[:, :, :take] if image.ndim == 3 else band
         scaled = color.astype(np.float64)
         scaled *= 257.
@@ -538,8 +527,6 @@ def translation_resolution_bytes(frame):
 def _decode_bytes(frame):
     if isinstance(frame, np.ndarray):
         return 0
-    # The streaming integration supplies this helper; keep the standalone core
-    # usable with the pre-streaming SourceFrame implementation as well.
     from core import source_frames
     estimate = getattr(source_frames, 'frame_resolution_bytes', None)
     if estimate is not None:
@@ -680,7 +667,6 @@ def _refine_level(a, b, c_dx, c_dy, *, half, step, crop, should_cancel):
     offsets = (np.arange(count) - (count - 1) // 2) * step
     best = None
     best_score = _F32(np.finfo(np.float32).max)
-    # Evaluate dy outermost and dx fastest; ties keep the first candidate.
     for ody in offsets:
         _check_cancel(should_cancel)
         dy = c_dy + ody
@@ -692,7 +678,6 @@ def _refine_level(a, b, c_dx, c_dy, *, half, step, crop, should_cancel):
             difference = reference - sampled.astype(np.int64)
             mean = float(difference.mean())
             mean_sq = float((difference * difference).mean())
-            # _refine_level compares f64 residual std against its f32 incumbent.
             score = float(np.sqrt(max(mean_sq - mean * mean, 0.0)))
             if score < float(best_score):
                 best_score = _F32(score)
@@ -723,12 +708,9 @@ def _estimate_pair(reference, current, should_cancel):
 
 def _warp(image, dx, dy, should_cancel):
     if dx == 0.0 and dy == 0.0:
-        # Returning borrowed pixels is safe for repeatable immutable producers.
         _check_cancel(should_cancel)
         return image
     _check_cancel(should_cancel)
-    # Preserve the row-sampler cancellation probe used by callers that cancel
-    # from inside sampling, before the vectorized/native plane path starts.
     _sample_plane(image, np.zeros(1, np.float32), np.zeros(1, np.float32))
     _check_cancel(should_cancel)
     h, w = image.shape[:2]
@@ -794,7 +776,6 @@ def estimate_translation_plan(sources, *, max_shift_ratio=0.05,
     needed = estimate_translation_bytes(sources)
     shape, _ = _geometry(sources[0])
     h, w = shape[:2]
-    # One sequential owner. Native row batches share its admitted working set.
     resource_policy.plan_execution(resource_policy.Workload(
         algorithm='openfocus_translation', frames=len(sources), height=h, width=w,
         fixed_bytes=needed, per_worker_bytes=0, outer_tasks=1), user_threads=1)
@@ -1078,8 +1059,8 @@ def gpu_params(f8):
     rot_bits = f8[..., 4].view(np.uint32) ^ _FLIP
     rot_flipped = rot_bits.view(np.float32)
     rad = rot_flipped * _PI_F32 / _180_F32
-    s = np.sin(rad).astype(np.float32)              # sinf
-    c = np.cos(rad).astype(np.float32)              # cosf
+    s = np.sin(rad).astype(np.float32)
+    c = np.cos(rad).astype(np.float32)
     magx = f8[..., 5]
     magy = f8[..., 6]
     tx = f8[..., 0]
@@ -1127,7 +1108,6 @@ def enumerate_candidates(cfg8, cnts, steps, M, start=0, stop=None):
         return N, None
     i = np.arange(start, N if stop is None else min(stop, N), dtype=np.int64)
     N = len(i)
-    # Truncated remainder: cnts may go negative.
     def _crem(ii, n):
         q = np.trunc(ii / n).astype(np.int64)
         return ii - q * n
@@ -1146,7 +1126,6 @@ def enumerate_candidates(cfg8, cnts, steps, M, start=0, stop=None):
     out[:, 0] = cfg[0]
     out[:, 1] = cfg[1]
 
-    # dx = 2*(M*(q*step)) + base ; q = ((1-cnt)*0.5f + t)
     q0 = F32(1 - n0) * _HALF_F32 + t0
     d = q0 * step0
     d = d * M
@@ -1159,7 +1138,6 @@ def enumerate_candidates(cfg8, cnts, steps, M, start=0, stop=None):
     d = d + d
     out[:, 3] = d + cfg[3]
 
-    # rot / mag: no x2, no M
     q3 = F32(1 - n3) * _HALF_F32 + t3
     out[:, 4] = q3 * step3 + cfg[4]
 
@@ -1220,7 +1198,6 @@ def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
     fields = gpu_params(cand)
     x_lo, x_hi = np.float32(xs[0]), np.float32(xs[-1])
     y_lo, y_hi = np.float32(ys[0]), np.float32(ys[-1])
-    # u = dx_*P18 + dy_*P0C + tx ; dx_ = x - cx, dy_ = y - cy
     a_u, b_u = fields["P18"], fields["P0C"]
     c_u = (fields["tx"] - fields["cx"] * a_u - fields["cy"] * b_u).astype(np.float32)
     a_v, b_v = fields["P1C"], fields["P08"]
@@ -1237,8 +1214,6 @@ def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
     v_lo, v_hi = _span(a_v, b_v, c_v)
     W = np.float32(img_b.shape[1])
     Hh = np.float32(img_b.shape[0])
-    # the sampler clamps [W-1, W) to W-1.001 before flagging; the strict oob
-    # domain is u >= W or u < 0 (same v)
     alive = ((u_hi >= np.float32(0.0)) & (u_lo < W)
              & (v_hi >= np.float32(0.0)) & (v_lo < Hh))
 
@@ -1308,7 +1283,7 @@ def _decide(ssum, ssq, cnt):
         score = np.sqrt(var_f).astype(np.float32)
     ok = (cnt >= 2) & ~np.isnan(score)
     score = np.where(ok, score, np.float32(np.inf))
-    win = int(np.argmin(score))          # first minimum wins (strict <)
+    win = int(np.argmin(score))
     if not np.isfinite(score[win]):
         return -1, np.float32(np.inf)
     return win, score[win]
@@ -1361,7 +1336,6 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
     div_rot = F32(float(_div_rot(coef_eff, half_dim)) * inv_scale)
     divs = (div_shift, div_shift, div_mag, div_rot)
 
-    # Clamp the full image rectangle to both images.
     x0, y0, x1, y1 = 0, 0, W, H
     x0 = min(max(x0, 0), W); x1 = min(max(x1, 0), W)
     y0 = min(max(y0, 0), H); y1 = min(max(y1, 0), H)
@@ -1387,7 +1361,7 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
             logger.debug("  [%s] lvl rnd%d: cnt=%s N=%s rng=%s",
                          tag, rnd, cnts, N, [f"{float(r):.4g}" for r in rng])
         if N <= 1:
-            f8 = base.copy()                   # early out: out = cfg
+            f8 = base.copy()
             break
         if N > 20_000_000:
             raise AlignmentEstimationError('Alignment candidate domain is too large')
@@ -1401,8 +1375,6 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
         best_score = np.float32(np.inf)
         winner = None
         samples = len(xs) * len(ys)
-        # The native scorer uses float32 coordinates. Gather the reference
-        # pixels using those same rounded coordinates even on very wide levels.
         ref_grid = (np.ascontiguousarray(
             A[ys_f.astype(np.int64)[:, None], xs_f.astype(np.int64)[None, :]], dtype=np.uint16,
         ) if _native_kernels.available() else None)
@@ -1416,8 +1388,6 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
             ty0 = F32(base[1])
             total_workers = _alignment_workers(N * samples, min_items=32_768)
             total_workers = min(total_workers, max(1, N // 256))
-            # Bound each worker to about a million candidate-sample pairs
-            # between checks. A single candidate is the minimum work unit.
             slice_limit = N if should_cancel is None else max(1, 1_048_576 // samples)
             wave = min(N, slice_limit * total_workers)
             best_k = -1
@@ -1482,7 +1452,7 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
         if winner is None:
             raise AlignmentEstimationError('Alignment has no eligible overlapping samples')
         f8 = winner
-        base = f8.copy()                       # next round base = winner
+        base = f8.copy()
         for k in range(4):
             if cnts[k] > 1:
                 rng[k] = min(F32(steps[k]), F32(rng[k] * _HALF_F32))
@@ -1517,7 +1487,6 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
     base = np.array(_IDENTITY_F8 if initial_f8 is None else initial_f8, dtype=np.float32)
     fixed_center = h_pct == 0 and v_pct == 0
     if fixed_center:
-        # Keep the existing map but rotate and scale around the frame center.
         cx = F32((ref_u16.shape[1] - 1) / 2)
         cy = F32((ref_u16.shape[0] - 1) / 2)
         tx, ty = map_coords(gpu_params(base), cx, cy)
@@ -1529,10 +1498,10 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         A = A_pyr[lvl]
         B = B_pyr[lvl]
         base_lvl = base.copy()
-        base_lvl[0] = F32(base[0] * s)   # tx scaled into level px
+        base_lvl[0] = F32(base[0] * s)
         base_lvl[1] = F32(base[1] * s)
-        base_lvl[2] = F32(base[2] * s)   # cx
-        base_lvl[3] = F32(base[3] * s)   # cy
+        base_lvl[2] = F32(base[2] * s)
+        base_lvl[3] = F32(base[3] * s)
         if lvl == n - 1:
             shift_frac = [F32(h_pct) / F32(100.0), F32(v_pct) / F32(100.0)]
         else:
@@ -1541,11 +1510,6 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
                                        float(A_pyr[0].shape[0])) * proxy_factor))
             shift_frac = [F32(0.0) if h_pct == 0 else fine_step,
                           F32(0.0) if v_pct == 0 else fine_step]
-        # Rotation and magnification ranges scale with the level, remaining
-        # tiny at coarse levels (no shift aliasing on
-        # small textures), full user range at lvl0 where rotation is
-        # resolvable. The shift range at fine levels must cover the
-        # displacement induced by the level's rot range (joint valley).
         mag_rng = F32(mag_pct) / F32(100.0) * s
         rot_rng = F32(rot_deg) * s
         rot_cov = float(np.sin(np.radians(float(rot_rng)))) * 0.5
@@ -1554,8 +1518,6 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         rng = [F32(sfx), F32(sfy), mag_rng, rot_rng]
         level_grid = grid_half
         if rot_rng == 0 and mag_rng == 0:
-            # With translation alone, a coarse step above one pixel can skip
-            # the true basin entirely before quarter-pixel refinement starts.
             radius = F32(F32(max(sfx, sfy)) * F32(max(A.shape) // 2) * F32(2))
             level_grid = max(grid_half, math.ceil(float(radius)))
         div_scale = float(_proxy_scale) if (lvl == 0 and float(_proxy_scale) > 1.0) else 1.0
@@ -1566,7 +1528,6 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
                                        _div_scale=div_scale)
         rounds_total += rounds
         base = f8.copy()
-        # carry back to full-res coordinates
         base[0] = F32(f8[0] / s)
         base[1] = F32(f8[1] / s)
         base[2] = F32(f8[2] / s)
@@ -1668,8 +1629,6 @@ class AlignmentTransform:
             return 0, 0, w, h
         fields = gpu_params(self.f8)
         if self.f8[4] == 0:
-            # The inverse map is separable and increasing in each axis. Find
-            # its exact half-open pixel bounds using the warp's float32 math.
             def first_at_least(length, axis, threshold):
                 low, high = 0, length
                 while low < high:
@@ -1689,8 +1648,6 @@ class AlignmentTransform:
             bottom = first_at_least(h, 1, h)
             return ((left, top, right, bottom) if left < right and top < bottom
                     else (0, 0, 0, 0))
-        # An affine image of a rectangle is convex. A centered output
-        # rectangle whose four corners are valid is therefore wholly valid.
         def valid(left, top, right, bottom):
             x = np.array([left, right - 1], np.float32)
             y = np.array([top, bottom - 1], np.float32)
@@ -1840,7 +1797,6 @@ def _alignment_spill_bytes(height, width, count, reference_frame):
     plane = height * width * 2
     if count == 1:
         return plane
-    # A retained anchor overlaps the current pair only on a longer chain.
     pyramids = 3 if count > 3 and reference_frame not in (1, count) else 2
     return plane + pyramids * _alignment_pyramid_bytes(height, width)
 
@@ -1856,8 +1812,6 @@ def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False):
     _check_cancel(should_cancel)
     if tx == cx and ty == cy and rotation == 0 and mx == 1 and my == 1:
         return image
-    # Preserve the pointwise-sampler cancellation hook used by callers that
-    # cancel inside _bilinear_points before the native/row path runs.
     probe = image if image.ndim == 2 else image[:, :, 0]
     _bilinear_points(probe, np.zeros(1, np.float32), np.zeros(1, np.float32))
     _check_cancel(should_cancel)
@@ -1955,7 +1909,6 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
     elif singleton or interpolation != 'lanczos':
         backend = None
     else:
-        # The device evaluates the unshifted map over the requested rectangle.
         accelerated, backend = _warp_alignment_opencl(
             work_src, full_map, x, y, width, height, is_bgr_rev, should_cancel)
         if accelerated is not None:
@@ -1978,8 +1931,6 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
                 flags=flags, borderMode=cv2.BORDER_CONSTANT,
             )
         else:
-            # A row-mode fusion job lends its idle workers to the bands, as it
-            # does for ECC. Elsewhere producers stay one thread per frame.
             _run_row_bands(
                 height, 512, should_cancel, _warp_cv_band, work_src, output, m3, flags,
                 parallel_pixels=0 if threads <= 1 else height * width,
@@ -2408,7 +2359,6 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         align_workers = min(_alignment_workers(est_h * est_w, min_items=1),
                             resource_policy.cpu_capacity(snapshot, resource_policy.PREFERENCE_BALANCED))
         if align_workers > 1:
-            # In-flight preparations also own hashing and gray-conversion scratch.
             scratch_bytes = max(_HASH_CHUNK_BYTES, est_w * 16)
             if not use_raw_proxy and any(np.dtype(frame.dtype).kind == 'f' for frame in sources):
                 scratch_bytes = max(2 * _HASH_CHUNK_BYTES, est_w * 512)
@@ -2478,8 +2428,6 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
 
                     proxy_full = cv2.resize(proxy_full, (proxy_w, proxy_h), interpolation=cv2.INTER_AREA)
                 return _finish_proxy(frame, proxy_full, cancelled)
-            # Rare fallback if an individual frame fails proxy decode: resize
-            # full-res gray16 to match the stack's proxy geometry.
             with without_source_cache_growth():
                 image = resolve_frame(frame, should_cancel=cancelled)
             _check_cancel(cancelled)

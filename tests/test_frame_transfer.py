@@ -48,6 +48,24 @@ def test_empty_structured_array_preserves_dtype(tmp_path, mapped):
         encoder.close()
 
 
+def test_encoder_context_retains_mapping_only_until_receiver_releases_it(tmp_path):
+    from core.frame_transport import FrameDecoder, FrameEncoder
+
+    frame_storage.configure_storage_directory(tmp_path)
+    pixels = np.arange(24, dtype=np.uint16).reshape(4, 6)
+    encoder = FrameEncoder(allow_shared_memory=False)
+    with encoder:
+        encoded = encoder.encode(pixels)
+        path, = encoder.owned_paths
+        assert Path(path).is_file()
+        received = FrameDecoder().decode(encoded)
+
+    np.testing.assert_array_equal(received, pixels)
+    del received
+    gc.collect()
+    assert not Path(path).exists()
+
+
 @pytest.mark.parametrize('layout', ['crop', 'transpose', 'reverse', 'strided'])
 def test_uint16_mapped_views_roundtrip_without_copy(tmp_path, layout):
     frame_storage.configure_storage_directory(tmp_path)

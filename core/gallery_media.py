@@ -168,8 +168,6 @@ def _format_camera(make: str, model: str) -> str:
     if make and model:
         if model.casefold().startswith(make.casefold()):
             return model
-        # Handle verbose make prefixes like "NIKON CORPORATION" + "NIKON Z 8",
-        # without collapsing short abbreviations like "OM Digital Solutions" + "OM-1".
         first_word = make.split()[0]
         if len(first_word) >= 3 and model.casefold().startswith(first_word.casefold() + " "):
             return model
@@ -413,7 +411,6 @@ def render_watermark(
     font_px = max(11, min(36, round(short_edge * 0.024)))
     max_badge_w = max(16, int(w - 2 * margin))
 
-    # Shrink font if a long attribution would overflow the image width.
     font = None
     text_w = text_h = 0
     bbox = (0, 0, 0, 0)
@@ -439,7 +436,6 @@ def render_watermark(
     if badge_w <= 0 or badge_h <= 0:
         return arr.copy()
 
-    # Render only the corner overlay patch for speed.
     overlay = Image.new("RGBA", (badge_w, badge_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     radius = max(3, min(badge_h // 2, round(font_px * 0.35)))
@@ -448,13 +444,12 @@ def render_watermark(
 
     tx = pad_x - bbox[0]
     ty = pad_y - bbox[1]
-    # Subtle drop-shadow for crispness on bright highlights.
     draw.text((tx + shadow_offset, ty + shadow_offset), label, font=font, fill=(0, 0, 0, 175))
     draw.text((tx, ty), label, font=font, fill=(255, 255, 255, 238))
 
     ov = np.asarray(overlay, dtype=np.float32)
-    alpha = ov[:, :, 3:4] / 255.0  # (bh, bw, 1)
-    rgb_val = ov[:, :, 0:1]        # Monochrome: R == G == B
+    alpha = ov[:, :, 3:4] / 255.0
+    rgb_val = ov[:, :, 0:1]
 
     if pos == "top_left":
         x1 = min(max(0, w - badge_w), margin)
@@ -465,7 +460,7 @@ def render_watermark(
     elif pos == "bottom_left":
         x1 = min(max(0, w - badge_w), margin)
         y1 = max(0, h - margin - badge_h)
-    else:  # bottom_right
+    else:
         x1 = max(0, w - margin - badge_w)
         y1 = max(0, h - margin - badge_h)
     x2 = min(w, x1 + badge_w)
@@ -513,7 +508,6 @@ def _to_rgb_uint8(image: np.ndarray, *, source_is_rgb: bool = False) -> np.ndarr
         return cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB)
     if arr.ndim == 3 and arr.shape[2] == 4:
         if source_is_rgb:
-            # Composite over white if semi-transparent, otherwise drop alpha.
             rgb = arr[:, :, :3].astype(np.float32)
             a = arr[:, :, 3:4].astype(np.float32) / 255.0
             return np.clip(np.rint(rgb * a + 255.0 * (1.0 - a)), 0, 255).astype(np.uint8)
@@ -567,14 +561,12 @@ def _encode_bounded_webp_thumb(
     if len(data) <= max_bytes:
         return data, current.shape[1], current.shape[0], q
 
-    # Step down WebP quality cleanly with higher compression effort.
     candidates = [step for step in range(q - 6, 9, -6)] + [8, 5, 2, 1]
     for candidate_q in candidates:
         data = _encode_webp(current, quality=candidate_q, method=6)
         if len(data) <= max_bytes:
             return data, current.shape[1], current.shape[0], candidate_q
 
-    # Reduce the long edge down to a single pixel if necessary.
     while len(data) > max_bytes and max(current.shape[:2]) > 1:
         long_edge = max(current.shape[:2])
         current = _resize_long_edge(current, max(1, int(long_edge * 0.85)))

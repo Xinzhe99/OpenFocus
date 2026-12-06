@@ -94,7 +94,6 @@ def _path(cost, cancel):
         choice = np.argmin(candidates, axis=0)
         current = cost[y] + candidates[choice, columns]
         if not np.isfinite(current).any():
-            # A masked row separates paths; restart on the next valid segment.
             current = cost[y].copy()
             choice.fill(1)
         back[y] = choice.astype(np.int8) - 1
@@ -123,7 +122,6 @@ def _child_side(first, second, sa, sb, common, spec, cancel):
     h, w = common.shape
     ca = ((first.box[0] + first.box[2]) / 2, (first.box[1] + first.box[3]) / 2)
     cb = ((second.box[0] + second.box[2]) / 2, (second.box[1] + second.box[3]) / 2)
-    # Camera/source centers determine orientation, rather than tile aspect alone.
     horizontal = abs(cb[0] - ca[0]) >= abs(cb[1] - ca[1])
     if horizontal:
         path = _path(cost, cancel)

@@ -14,7 +14,6 @@ from core.resource_policy import require_memory
 from fusion_methods._depth_kernel import njit
 from fusion_methods._openfocus_execution import cancellation_check, run_bands
 
-# Import the compiler extensions only after _depth_kernel's memory admission.
 from llvmlite import ir
 from numba import types
 from numba.extending import intrinsic
@@ -22,7 +21,6 @@ from numba.extending import intrinsic
 
 _SUPPORT = np.float32(1.9989999532699585)
 _BAND_ROWS = 128
-# Float32 interpolation weights, excluding the sentinel.
 _LUT = np.frombuffer(np.array([
     1.000000000, 0.997640193, 0.990738153, 0.979559839,
     0.964371324, 0.945438623, 0.923027754, 0.897404790,
@@ -84,7 +82,6 @@ def _lut_weight(argument):
 def _fill_half_axis(source_length, indices, weights, counts):
     radius = np.float32(_SUPPORT / np.float32(0.5))
     for position in range(indices.shape[0]):
-        # Fixed scale 0.5, including odd source lengths.
         center = np.float32(np.float32(2 * position) + np.float32(0.5))
         first = int(np.floor(np.float32(center - radius)))
         last = int(np.ceil(np.float32(center + radius)))
@@ -113,7 +110,6 @@ def _fill_linear_axis(source_length, indices, weights, counts):
     scale = np.float32(np.float32(target_length) / np.float32(source_length))
     offset = np.float32(np.float32(np.float32(0.5) / scale) - np.float32(0.5))
     for position in range(target_length):
-        # Float32 division and addition order matters for odd target dimensions.
         phase = np.float32(np.float32(np.float32(position) / scale) + offset)
         lower = int(np.floor(phase))
         fraction = np.float32(phase - np.float32(lower))
@@ -138,7 +134,6 @@ def _axis_plan(source_length, target_length, linear=False):
     use_native = (native is not None
                   and hasattr(native, 'of_fill_half_axis')
                   and hasattr(native, 'of_fill_linear_axis'))
-    # Construction arrays and immutable byte-backed copies coexist briefly.
     size = target_length * (taps * (8 + 4) + 8)
     require_memory(2 * size + (0 if (use_native or fill.signatures) else DEPTH_KERNEL_STARTUP_BYTES))
     indices = np.zeros((target_length, taps), dtype=np.int64)
@@ -151,7 +146,6 @@ def _axis_plan(source_length, target_length, linear=False):
             native.of_fill_half_axis(int(source_length), indices, weights, counts)
     else:
         fill(source_length, indices, weights, counts)
-    # Byte owners make immutability permanent, including setflags(write=True).
     return _AxisPlan(
         source_length,
         np.frombuffer(indices.tobytes(), dtype=np.int64).reshape(indices.shape),
@@ -218,8 +212,6 @@ def _repeated_columns(indices, weights, counts):
 @njit(nogil=True, fastmath=False)
 def _resample_columns(row, out, indices, weights, counts, first, last):
     """Give columns [first, last) their taps in order along one scratch row."""
-    # Slices restart the column index at zero: the same loop from a nonzero
-    # start compiles to slower code.
     out, indices = out[first:last], indices[first:last]
     weights, counts = weights[first:last], counts[first:last]
     for x in range(out.shape[0]):
@@ -233,9 +225,6 @@ def _resample_columns(row, out, indices, weights, counts, first, last):
 def _resample_rows(source, output, vertical_indices, vertical_weights,
                    vertical_counts, horizontal_indices, horizontal_weights,
                    horizontal_counts, start, stop, scratch, sums):
-    # One vertical tap at a time across a whole scratch row, so the column
-    # loop vectorises. Every pixel still starts at zero and takes its taps in
-    # order, the same FMA sequence as a per-pixel loop.
     for y in range(start, stop):
         row = scratch[y - start]
         for x in range(source.shape[1]):
@@ -245,10 +234,6 @@ def _resample_rows(source, output, vertical_indices, vertical_weights,
             line = source[vertical_indices[y, tap]]
             for x in range(source.shape[1]):
                 row[x] = _fma_f32(weight, np.float32(line[x]), row[x])
-    # Columns that repeat one another take two horizontal taps at a time
-    # across the row, each sweep reading whole source pairs, so that loop
-    # vectorises as well. Their sums start at zero and take the taps in order,
-    # the same FMA sequence the other columns get one pixel at a time.
     width = output.shape[1]
     first, last = _repeated_columns(horizontal_indices, horizontal_weights,
                                     horizontal_counts)
@@ -313,7 +298,6 @@ def _resample(source, axes, should_cancel):
     if not _resample_rows.signatures:
         require_memory(DEPTH_KERNEL_STARTUP_BYTES)
     output = create_transient_frame((height, width), np.uint16)
-    # One row beyond the band holds the horizontal sums of repeated columns.
     scratch_shape = (min(_BAND_ROWS, height) + 1, source.shape[1])
 
     def workspace():

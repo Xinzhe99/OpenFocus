@@ -192,7 +192,6 @@ class DeveloperGrant:
             return False
         expiry = _parse_iso_datetime(self.expires_at)
         if expiry is None:
-            # Treat a malformed expiry timestamp defensively as expired.
             return True
         current = now.astimezone(timezone.utc) if now is not None else _utc_now()
         return current >= expiry
@@ -234,7 +233,7 @@ class DeveloperKeyVerificationResult:
 
     ok: bool
     valid: bool
-    status: str  # "valid" | "invalid" | "revoked" | "expired" | "rate_limited" | "unreachable"
+    status: str
     grant: Optional[DeveloperGrant] = None
     error_code: str = ""
     revoked: bool = False
@@ -478,7 +477,6 @@ def save_developer_grant(
             store.setValue(DEVELOPER_SECRET_KEY, cleaned)
         else:
             store.remove(DEVELOPER_SECRET_KEY)
-    # Disable any persisted feature flag no longer covered by this grant.
     for feat in KNOWN_DEVELOPER_FEATURES:
         if not grant.has_feature(feat):
             store.setValue(_feature_settings_key(feat), False)
@@ -596,5 +594,4 @@ def revalidate_saved_developer_grant(
         save_developer_grant(result.grant, key=saved_key, settings=store)
     elif result.revoked:
         clear_developer_grant(settings=store)
-    # On network_error / unreachable / rate_limited: preserve offline grant.
     return result

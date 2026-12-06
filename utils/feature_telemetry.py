@@ -182,7 +182,6 @@ _ALIGN_ALIASES: dict[str, str] = {
     "other": "other",
 }
 
-# Mirrors core.image_loader.RAW_FORMATS without importing OpenCV/NumPy/rawpy.
 _RAW_EXT_TO_SUBTYPE: dict[str, str] = {
     ".dng": "dng",
     ".cr2": "cr2",
@@ -331,7 +330,6 @@ def normalize_bit_depth(value: Any) -> str:
         if value in (32, 64):
             return "32bit_float"
         return "unknown"
-    # Handle numpy.dtype objects without importing numpy eagerly.
     name = getattr(value, "name", None)
     text = str(name if isinstance(name, str) else value).strip().lower()
     if text in ("8bit", "8", "uint8", "int8", "u1", "|u1", "b"):
@@ -446,7 +444,6 @@ def _strict_int(value: Any) -> int | None:
             return None
         return int(round(value))
     try:
-        # Handle numpy integer scalars without importing numpy.
         if hasattr(value, "item") and callable(value.item):
             scalar = value.item()
             if isinstance(scalar, bool):
@@ -580,7 +577,6 @@ def profile_stack_inputs(
         elif ext in _VIDEO_EXTS:
             categories.add("video")
 
-    # If frame_list had no paths (e.g. numpy arrays alongside separate path list), inspect paths too.
     if not is_video and not categories and path_list:
         for p in path_list:
             ext = _extract_extension(p)
@@ -606,8 +602,6 @@ def profile_stack_inputs(
                 categories.add("video")
 
     if saw_multipage_tiff:
-        # Replace pure TIFF lossless classification with multipage_tiff when all
-        # non-multipage frames weren't a distinct lossless format.
         if categories == {"standard_lossless"}:
             categories = {"multipage_tiff"}
         else:
@@ -841,7 +835,6 @@ def _send(
             },
             method="POST",
         )
-        # Re-check consent/revocation/deadline right before TLS setup and socket open.
         if _env_telemetry_disabled() or (should_send is not None and not should_send()):
             return False
         with _open_with_tls_guard(request, timeout=timeout, should_send=should_send) as response:
@@ -910,7 +903,6 @@ def _split_config_dirs(raw: str) -> list[str]:
         return []
     if os.name != "nt":
         return [d for d in raw.split(":") if d]
-    # On Windows hosts (including cross-platform unit tests), avoid splitting drive letters like D:\foo.
     parts = raw.split(";") if ";" in raw else re.split(r"(?<!^[A-Za-z]):", raw)
     return [d for d in parts if d]
 
@@ -1100,7 +1092,6 @@ def build_batches(
                 current = []
             if _encode_size([event]) <= max_bytes:
                 current = [event]
-            # A single oversized event is silently dropped rather than violating contract.
 
     if current:
         batches.append({"app_version": ver, "platform": plat, "events": current})
@@ -1431,8 +1422,6 @@ class FeatureTelemetry:
                     delay = float(last[1])
                     with self._lock:
                         self._cooldown_until = max(self._cooldown_until, self._clock() + delay)
-                # Silent drop on 503/429/4xx/5xx/network error: do not retry
-                # aggressively or keep hitting an unavailable/rate-limited server.
                 break
         return all_ok
 
@@ -1526,14 +1515,10 @@ class FeatureTelemetry:
                 and bool(self._buffer)
             )
             if can_flush:
-                # Invalidate any prior registered/unstarted flush worker before
-                # minting a fresh generation solely for this bounded shutdown flush.
                 self._generation += 1
                 events, shutdown_gen = self._drain_locked()
             else:
                 self._buffer.clear()
-                # If no prior worker is actively alive (including registered-but-unstarted
-                # workers), unconditionally invalidate immediately so nothing can start later.
                 if active_thread is None or not active_thread.is_alive():
                     self._generation += 1
                     self._flush_thread = None
@@ -1567,7 +1552,6 @@ class FeatureTelemetry:
             except RuntimeError as exc:
                 _logger.debug("feature telemetry shutdown flush skipped (%s)", type(exc).__name__)
             finally:
-                # Immediately prevent any subsequent batch POST once shutdown() returns.
                 cancel_event.set()
                 with self._lock:
                     self._generation += 1

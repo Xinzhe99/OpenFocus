@@ -33,7 +33,6 @@ _PACKAGE_KINDS = {"windows-x64": "windows-zip", "macos-arm64": "macos-zip",
 _INSTALLER_KINDS = {"windows-x64": "windows-setup", "macos-arm64": "macos-dmg"}
 _OFFICIAL_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?")
 REQUEST_TIMEOUT_S = 10
-# The mirror retains 30 stable releases and, when selected, the latest beta.
 _MAX_RELEASE_NOTES = 31
 
 
@@ -66,7 +65,6 @@ class InstallerOffer:
 
 def platform_asset_kinds() -> Tuple[str, str]:
     from utils.release_delta import platform_key
-    # The Windows x64 package also runs under Windows-on-ARM emulation.
     if sys.platform == "win32":
         return "windows-zip", "windows-setup"
     platform = platform_key()
@@ -174,7 +172,6 @@ def _mirror_asset(release: dict, kind: str) -> Optional[dict]:
     if asset.get("name") != name or type(size) is not int or size <= 0:
         return None
     digest = asset.get("digest")
-    # Both the portable package and the installer need a published SHA-256.
     if not isinstance(digest, str) or not SHA256_DIGEST_RE.fullmatch(digest):
         return None
     return {"name": name, "url": f"{RELEASE_DOWNLOAD_URL}/{actual_tag}/{kind}",
@@ -231,16 +228,16 @@ def _md_to_plain(md: str) -> str:
         if in_code:
             out.append("    " + line.strip())
             continue
-        line = re.sub(r"^\s{0,3}#{1,6}\s*", "", line)   # ATX headings
-        line = re.sub(r"`{1,3}([^`]*)`{1,3}", r"\1", line)  # inline code
+        line = re.sub(r"^\s{0,3}#{1,6}\s*", "", line)
+        line = re.sub(r"`{1,3}([^`]*)`{1,3}", r"\1", line)
         line = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1 (\2)", line)
-        line = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)        # bold
-        line = re.sub(r"__([^_]+)__", r"\1", line)            # bold (alt)
-        line = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", line)  # italic
-        line = re.sub(r"^\s*[-*+]\s+", "• ", line)      # bullets
+        line = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+        line = re.sub(r"__([^_]+)__", r"\1", line)
+        line = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", line)
+        line = re.sub(r"^\s*[-*+]\s+", "• ", line)
         line = re.sub(r"^\s*\d+\.\s+", lambda m: m.group().strip(), line)
-        line = re.sub(r"^\s*>\s?", "", line)            # quotes
-        line = line.replace("|", " ")                   # tables
+        line = re.sub(r"^\s*>\s?", "", line)
+        line = line.replace("|", " ")
         line = re.sub(r" {2,}", "  ", line)
         out.append(line)
     text = "\n".join(out).strip()
@@ -296,7 +293,6 @@ def release_note_entries(current_version: str, latest_tag: str, releases,
         tag = item.get("tag_name")
         if not isinstance(tag, str) or not re.fullmatch(r"[vV]?[0-9]+(?:\.[0-9]+)*(?:-beta\.[1-9][0-9]*)?", tag):
             continue
-        # The mirror exposes numeric beta tags to legacy clients in notes too.
         alias = re.fullmatch(r"(v[0-9]+(?:\.[0-9]+)*)\.999999999\.([1-9][0-9]*)", tag)
         if alias:
             actual = f"{alias.group(1)}-beta.{alias.group(2)}"
@@ -316,7 +312,6 @@ def release_note_entries(current_version: str, latest_tag: str, releases,
                                  and text.strip()})
         bundled = bundled_by_version.get(_note_version(tag), {}) if _beta_number(tag) is None else {}
         translations = {**bundled, **translations}
-        # Keep a clean source-body fallback without other language blocks.
         if localized_bodies(body):
             body = translations.get("en", "")
         entry = {"tag_name": tag, "body": body.strip()[:12000],
@@ -523,7 +518,6 @@ def download_to_file(url: str, dest_path: str,
                         break
                     if not offset:
                         raise DownloadIntegrityError("Installer size does not match release metadata")
-            # A rejected or invalid range gets one fresh GET without Range.
             with suppress(FileNotFoundError):
                 os.unlink(metadata_path)
             os.unlink(part_path)
@@ -575,7 +569,7 @@ def verify_file_digest(path: str, digest: str,
     elif bare:
         expected = bare.group(1).lower()
     else:
-        return None  # unknown algorithm (sha384/md5/…): skip, don't fail
+        return None
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:

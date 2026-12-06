@@ -13,8 +13,6 @@ from core import frame_storage as storage
 from core.source_frames import PreviewPixels
 
 
-# Use shared memory for larger arrays, with a cap across one transfer and
-# room for the receiver's copy.
 _SHM_MIN_BYTES = 256 * 1024
 _SHM_MAX_BYTES = 512 * 1024 * 1024
 
@@ -33,7 +31,6 @@ def estimate_request_spill(frames):
         total += size
         if _SHM_MIN_BYTES <= size <= _SHM_MAX_BYTES and not frame.dtype.hasobject:
             shareable += size
-    # RAM or platform shared-memory availability can send every array to disk.
     return total - min(shareable, _SHM_MAX_BYTES), total
 
 
@@ -105,7 +102,6 @@ def _shm_decode(data) -> np.ndarray:
     shm = SharedMemory(name=name)
     try:
         if os.name != 'nt':
-            # Once attached, this transfer has no further readers.
             try:
                 shm.unlink()
             except FileNotFoundError:
@@ -129,7 +125,6 @@ LEGACY_SOURCE_REQUEST_ERROR = f'Unknown render transfer type: {_SOURCE_REQUEST_K
 
 
 def wrap_source_request(payload, revision):
-    # An older worker sees an unknown kind and rejects it before visiting any frames.
     return ('value', 0, _SOURCE_REQUEST_KIND, (revision, payload))
 
 
@@ -169,7 +164,9 @@ class FrameEncoder:
         self._shm_bytes = 0
 
     def close(self, *, unlink=False):
-        """Release any SharedMemory handles created by this encoder."""
+        """Release any SharedMemory handles and borrowed array references held by this encoder."""
+        self._keep.clear()
+        self._memo.clear()
         handles = self._shm_handles
         self._shm_handles = []
         self._shm_bytes = 0
@@ -185,6 +182,13 @@ class FrameEncoder:
                     pass
                 except Exception:
                     pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close(unlink=True)
+        return False
 
     def __del__(self):
         self.close(unlink=True)
@@ -219,7 +223,6 @@ class FrameEncoder:
             description = storage.describe_frame(value)
             if description is None:
                 if value.size == 0:
-                    # An empty heap array needs no transfer buffer.
                     return ('value', index, 'empty', (value.dtype, value.shape))
                 shm_encoded = None
                 if self._allow_shared_memory:

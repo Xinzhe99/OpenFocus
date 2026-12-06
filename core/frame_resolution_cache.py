@@ -34,7 +34,6 @@ from utils.performance_profile import current as _profile
 logger = get_logger(__name__)
 
 RETAINED_FRAME_LIMIT_BYTES = 2 * 1024 ** 3
-# One explicitly prepared native stack may outlive the render on scratch disk.
 NATIVE_PREPARED_FRAME_LIMIT_BYTES = 16 * 1024 ** 3
 
 _active = []
@@ -70,7 +69,6 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
     if not within_retention_limit(frames, limit_bytes):
         return frames
     scope = current()
-    # An unplanned scope stored nothing; do not plan it just to miss.
     if scope is None or not getattr(scope, 'enabled', True):
         return frames
     retained = []
@@ -79,23 +77,17 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
         if isinstance(frame, RetainedFrame):
             retained.append(frame)
             continue
-        # File-backed descriptors can validate their original source on reuse.
         if not isinstance(frame, ProcessedFrame) or not _source_paths([frame]):
             retained.append(frame)
             continue
         try:
             pixels = scope.get(frame, should_cancel=should_cancel)
         except OSError as exc:
-            # The fused result is complete; a source changed since fusion only
-            # forfeits retention. Later access revalidates the lazy descriptor.
             logger.info('aligned frame not retained: %s', exc)
             pixels = None
         if pixels is None or not is_mapped_frame(pixels):
             retained.append(frame)
             continue
-        # The wrapper's provenance keeps the processing chain and the original
-        # descriptor, but never an older retained mapping: that would stay
-        # alive beside this one without being counted against the limit.
         retained.append(RetainedFrame(source=without_retained_pixels(frame), processor=None,
             shape=frame.shape, dtype=frame.dtype, should_cancel=should_cancel,
             scratch_bytes=0, pixels=pixels))
@@ -104,10 +96,6 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
     return retained
 
 
-# Descriptor -> weak reference to the RetainedFrame that holds its pixels.
-# Render contexts drop retained pixels so their history never pins a mapping;
-# a later reader of the same descriptor (Retouch Auto background) can still
-# borrow the pixels while the window keeps that aligned stack alive.
 _published_retained = weakref.WeakKeyDictionary()
 _published_lock = threading.Lock()
 
@@ -150,7 +138,7 @@ def borrow_retained_frame(frame):
     try:
         with _published_lock:
             ref = _published_retained.get(frame)
-    except TypeError:          # arrays and other unhashable or non-weakref frames
+    except TypeError:
         return frame
     retained = None if ref is None else ref()
     if (retained is None or retained.shape != getattr(frame, 'shape', None)
@@ -317,8 +305,6 @@ def mandatory_staging_bytes(frames, *, alignment_steps=0, exposure_match=False, 
         return max(4 * peak, 64 * 1024 ** 2)
     fusion = int(estimate_fusion_space(frames, exposure_match))
     registration = int(estimate_registration_space(frames, int(alignment_steps or 0)))
-    # Phases can overlap (aligned frames stay live while fusion stages), so the
-    # reserve sums the phase envelopes instead of taking a maximum.
     return registration + fusion + max(4 * peak, 64 * 1024 ** 2)
 
 
@@ -390,7 +376,6 @@ class ResolutionCache:
         self.directory = directory
         self.should_cancel = should_cancel
         self._entries = {}
-        # Buffer identity of every stored entry -> its digest once computed.
         self._digests = {}
         self._used = 0
         self._degraded = False
@@ -422,7 +407,7 @@ class ResolutionCache:
         digest = compute()
         if stored:
             with self._lock:
-                if identity in self._digests:      # not closed in the meantime
+                if identity in self._digests:
                     self._digests[identity] = digest
         return digest
 
@@ -460,8 +445,6 @@ class ResolutionCache:
             from core.frame_storage import require_disk_space, storage_directory
             if (os.path.normcase(os.path.abspath(storage_directory()))
                     != os.path.normcase(os.path.abspath(self.directory))):
-                # A nested scope rebound the job to another volume; writing a
-                # mapped file there would contradict the admitted budget.
                 return False
             require_disk_space(size + self.mandatory + self.floor, self.directory)
         return True
@@ -482,17 +465,11 @@ class ResolutionCache:
                 try:
                     admitted = self._admit(size)
                 except OSError as exc:
-                    # Disk space can shrink between planning and the actual
-                    # write. Admission failure is a cache failure, never a
-                    # render failure.
                     self._degraded = True
                     profile.cache_state(degraded=True)
                     logger.info('frame resolution cache degraded: %s', exc)
                     return None
                 if not admitted:
-                    # Derived frames may appear after planning and grow the
-                    # working set; the ceiling and the staging reserve decide
-                    # whether another mapping is safe. Never exceed them.
                     self._degraded = True
                     profile.cache_state(degraded=True)
                     logger.info('frame resolution cache degraded: used=%d need=%d max=%d',
@@ -501,7 +478,7 @@ class ResolutionCache:
                 try:
                     from core import frame_storage
                     stored = frame_storage.store_frame(image, prefer_ram=False)
-                except OSError as exc:  # ScratchSpaceError and disk/permission failures
+                except OSError as exc:
                     self._degraded = True
                     profile.cache_state(degraded=True)
                     logger.info('frame resolution cache degraded: %s', exc)
@@ -509,8 +486,6 @@ class ResolutionCache:
                 try:
                     self._check_cancel(should_cancel)
                 except BaseException:
-                    # The new mapping has not been published; dropping its
-                    # owner lets frame_storage's finalizer reclaim it now.
                     del stored
                     raise
                 self._entries[frame] = stored
@@ -583,9 +558,6 @@ class ScopedCache:
         from core.frame_storage import capture_scratch, require_disk_space
         state = capture_scratch()
         if state is None or state.directory is None:
-            # The job has not selected its scratch volume yet. Never guess a
-            # volume: stay dormant and retry after the pipeline binds one, so
-            # the cache cannot pre-empt or contradict the original selection.
             return None
         directory = state.directory
         with self._lock:
@@ -600,9 +572,6 @@ class ScopedCache:
             try:
                 import shutil
                 floor = _staging_floor(self._frames)
-                # Admission reserves the whole initial set, the caller's staging
-                # estimate and one frame of staging floor. Derived frames may
-                # extend the cache later, but only inside the plan-time ceiling.
                 require_disk_space(need + self._mandatory + floor, directory)
                 usage = shutil.disk_usage(directory)
                 reserve = max(1024 ** 3, min(usage.total // 20, 4 * 1024 ** 3))
@@ -653,7 +622,6 @@ class ScopedCache:
         return None if cache is None else cache.put(frame, image, should_cancel=should_cancel)
 
     def pixel_digest(self, image, compute):
-        # Never plans: hashing must not choose the job's scratch volume.
         cache = self._cache
         return compute() if cache is None else cache.pixel_digest(image, compute)
 
@@ -710,7 +678,6 @@ class ScopedCache:
             return remembered[1]
         digest = compute()
         frame.validate_source()
-        # Never trust a digest read while the file could have been changing.
         if generation is None or _file_generation_at(frame.path) != generation:
             return digest
         with self._lock:

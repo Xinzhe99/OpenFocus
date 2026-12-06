@@ -152,7 +152,6 @@ def _region_statistics(index, mask, calibration, rect, offset, should_cancel):
             continue
         low, high = samples.min(), samples.max()
         if low == high:
-            # Flat patches need one calibration lookup and no variance buffer.
             value = float(calibration.height_offsets(samples[:1])[0])
             batch_min = batch_max = batch_mean = value
             batch_m2 = 0.0

@@ -7,7 +7,7 @@ namespace openfocus {
 // Colour layout of a 2x2 Bayer mosaic, indexed by (row & 1, col & 1) of the visible area.
 struct BayerAhdLayout {
     int color[2][2];         // 0 red, 1 green, 2 blue
-    uint16_t black[2][2];    // black level subtracted at that position
+    uint16_t black[2][2];
 };
 
 // Adaptive homogeneity-directed (AHD) demosaic of a Bayer mosaic into camera-linear RGB.
@@ -31,4 +31,4 @@ bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, i
 // Smallest mosaic the kernel accepts in either dimension.
 constexpr int kBayerAhdMinSize = 16;
 
-}  // namespace openfocus
+}

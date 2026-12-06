@@ -68,7 +68,6 @@ def _identity(path):
     return (info.st_dev, info.st_ino, info.st_mode)
 
 
-
 def _entry(path):
     try:
         info = os.lstat(path)
@@ -138,7 +137,6 @@ def export_stl(path: str, index01: np.ndarray, relief: float = 0.15, invert: boo
 def _write_stl(stream, xs, ys, height, cells, face_count, unit, relief, span, checkpoint):
     stream.write(struct.pack('<80sI', f'OpenFocus; 1 unit = {unit}'.encode('ascii'), face_count))
     record = np.dtype([('normal', '<f4', (3,)), ('vertices', '<f4', (3, 3)), ('attribute', '<u2')])
-    # The two facets of a cell follow OBJ's A-C-B and B-C-D winding.
     row_offsets = np.array([0, 1, 0, 0, 1, 1])
     col_offsets = np.array([0, 0, 1, 1, 0, 1])
     rows_per_chunk = max(1, 8192 // cells.shape[1])
@@ -158,7 +156,6 @@ def _write_stl(stream, xs, ys, height, cells, face_count, unit, relief, span, ch
             z *= relief
             z *= span
         vertices[:, :, 2] = z
-        # Derive normals from the coordinates actually written to the file.
         points = facets['vertices'].astype(np.float64)
         normals = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
         lengths = np.linalg.norm(normals, axis=1, keepdims=True)
@@ -206,7 +203,6 @@ def _export_mesh(path, index01, texture, relief, invert, max_side, max_texture,
     ys = ys[-1] / 2 - ys
     span = max(W - 1, H - 1)
     valid = np.isfinite(hf)
-    # A cell touching missing data creates no triangles across its hole.
     cells = valid[:-1, :-1] & valid[:-1, 1:] & valid[1:, :-1] & valid[1:, 1:]
     face_count = 2 * int(np.count_nonzero(cells))
     if not face_count:

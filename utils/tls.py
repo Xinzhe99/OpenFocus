@@ -70,7 +70,6 @@ def create_ssl_context() -> ssl.SSLContext:
                 return cached
 
     ctx = ssl.create_default_context()
-    # OpenSSL loads hashed CA directories on demand during certificate verification.
     if not _has_explicit_env_ca():
         bundle = ca_bundle_path()
         if bundle:

@@ -27,7 +27,6 @@ from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
 
-# auto_background(): read the focus direction from the source files.
 _FROM_SOURCES = object()
 
 
@@ -45,15 +44,13 @@ def _preview_source(image):
 def _navigation_edge(frames):
     from core.source_frames import PREVIEW_EDGE, SourceFrame as LazySourceFrame
 
-    # The capture can have a different layout from the native frame (e.g. a
-    # three-channel display thumbnail for a grayscale source). Allow for both.
     bytes_per_pixel = 0
     for frame in frames:
         image = frame.image
         source = _preview_source(image)
         capture = source.preview if isinstance(source, LazySourceFrame) else source
         if capture is not None:
-            bytes_per_pixel += max(prod(image.shape[2:]), prod(capture.shape[2:]))  # display uint8
+            bytes_per_pixel += max(prod(image.shape[2:]), prod(capture.shape[2:]))
     return min(PREVIEW_EDGE, isqrt(_NAVIGATION_PREVIEW_BYTES // max(1, bytes_per_pixel)))
 
 
@@ -129,7 +126,6 @@ def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=F
                 image = _display_capture(image, is_display, context.linear_dng_metadata)
                 source = _preview_source(pixels)
                 if isinstance(source, np.ndarray) and np.shares_memory(image, source):
-                    # Even small previews must outlive the frame lease.
                     image = image.copy()
                 strip = _small(image, _STRIP_EDGE)
                 if edge:
@@ -141,7 +137,7 @@ def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=F
             document.source_navigation_previews.append(navigation)
     return document
 
-TILE = 128  # undo granularity (pixels)
+TILE = 128
 DEFAULT_MAX_STROKES = RETOUCH_UNDO_DEFAULT_STROKES
 DEFAULT_MAX_BYTES = RETOUCH_UNDO_DEFAULT_MIB * 1024 * 1024
 
@@ -191,8 +187,6 @@ class _LazyRegionSource:
                 with frame_region(direct) as region:
                     return np.array(region, copy=True)
 
-        # Avoid repeating full-frame resolves on every dab when direct region
-        # reads are unsupported (e.g. SourceFrame / RAW / compressed TIFF / PNG).
         pixels = self._doc.source_pixels(self._index)
         self._resolved = pixels
         return pixels[key]
@@ -203,7 +197,7 @@ def _dtype_max(dtype) -> float:
         return 65535.0
     if dtype == np.uint8:
         return 255.0
-    return 255.0  # float frames in this project are 0-255 scaled
+    return 255.0
 
 
 def _to_dtype(patch: np.ndarray, dst_dtype) -> np.ndarray:
@@ -247,14 +241,12 @@ def adjust_tones(image: np.ndarray, exposure: float, contrast: float, *,
                 else:
                     color += delta
             if saturation and rgb:
-                # Recompute luminance after the tonal adjustments.
                 luminance = (color[..., 0] * 0.114 + color[..., 1] * 0.587
                              + color[..., 2] * 0.299)
                 color -= luminance[..., None]
                 color *= 1 + saturation
                 color += luminance[..., None]
         if temperature and rgb:
-            # OpenCV images use BGR channel order.
             color[..., 0] *= 1 - 0.25 * temperature
             color[..., 2] *= 1 + 0.25 * temperature
     np.clip(color, 0, maximum, out=color)
@@ -492,7 +484,6 @@ def _color_similarity_mask(ref_255: Tuple[float, ...], patch: np.ndarray,
             r = patch[..., 2].astype(np.float32, copy=True)
             g = patch[..., 1].astype(np.float32, copy=True)
             b = patch[..., 0].astype(np.float32, copy=True)
-        # Redmean perceptual distance completely in-place in float32
         rm = np.add(r, ref_r)
         rm *= np.float32(0.5)
         r -= ref_r
@@ -501,7 +492,6 @@ def _color_similarity_mask(ref_255: Tuple[float, ...], patch: np.ndarray,
         g *= g
         b -= ref_b
         b *= b
-        # dist_sq = ((2 + rm/256) * dr^2 + 4 * dg^2 + (2 + (255 - rm)/256) * db^2) / 9
         w_r = np.multiply(rm, np.float32(1.0 / 256.0))
         w_r += np.float32(2.0)
         r *= w_r
@@ -537,7 +527,6 @@ def _color_similarity_mask(ref_255: Tuple[float, ...], patch: np.ndarray,
     dist -= inner
     dist *= inv_span
     np.clip(dist, _F32_ZERO, _F32_ONE, out=dist)
-    # Smoothstep: 1 - t*t*(3 - 2*t), computed purely in float32
     sim = np.multiply(dist, np.float32(-2.0))
     sim += np.float32(3.0)
     sim *= dist
@@ -674,8 +663,6 @@ def apply_dab(
     blend = (coverage.apply(tx0, ty0, tx1, ty1, alpha)
              if coverage is not None else alpha)
 
-    # Tighten to the exact non-zero dirty bounding box so overlapping dabs
-    # skip unchanged crescent pixels in history, source conversion, and blend.
     row_any = blend.any(axis=1)
     nz_y = np.flatnonzero(row_any)
     if nz_y.size == 0:
@@ -713,8 +700,6 @@ def apply_dab(
             src *= np.float32(brightness_gain)
             np.clip(src, _F32_ZERO, dmax, out=src)
     else:
-        # Use the pixels at the beginning of the stroke, so overlapping
-        # dabs cannot compound the adjustment within one stroke.
         original = _stroke_original_patch(target, history, tx0, ty0, tx1, ty1)
         src = original.astype(np.float32)
         src *= np.float32(2.0 ** exposure)
@@ -760,11 +745,10 @@ class TileHistory:
         self._redo: list[dict] = []
         self._current: Optional[dict] = None
         self._current_bytes = 0
-        self._reserved_bytes = 0  # document diagnostics share this hard budget
+        self._reserved_bytes = 0
         self._dirty: set[tuple[int, int]] = set()
         self.evicted = False
 
-    # ------------------------------------------------------------ stroke
     def begin(self) -> None:
         if self._current is not None:
             raise RuntimeError("a stroke is already open")
@@ -801,8 +785,6 @@ class TileHistory:
             self._current = None
             self._current_bytes = 0
             return "empty"
-        # Determine dirty state before publishing history.  Comparing full-image
-        # tiles can take long enough for cancellation to arrive during commit.
         dirty = set(self._dirty)
         for key in self._current:
             if cancelled is not None and cancelled():
@@ -841,7 +823,6 @@ class TileHistory:
         self._current_bytes = 0
         return True
 
-    # ------------------------------------------------------------- undo
     def _prepare_swap(self, target, undo):
         source = self._undo if undo else self._redo
         if not source:
@@ -857,7 +838,7 @@ class TileHistory:
         undo_entries = self._undo[:-1] if undo else self._undo + [back]
         redo_entries = self._redo + [back] if undo else self._redo[:-1]
         evicted = self.evicted
-        retained_bytes = self._total_bytes()  # A swap preserves the size of its tiles.
+        retained_bytes = self._total_bytes()
         while (len(undo_entries) + len(redo_entries) > self.max_strokes
                or retained_bytes + self._reserved_bytes > self.max_bytes):
             if undo_entries:
@@ -921,7 +902,6 @@ class TileHistory:
             self.abort()
             raise
 
-    # ------------------------------------------------------------ state
     @property
     def can_undo(self) -> bool:
         return bool(self._undo)
@@ -937,7 +917,6 @@ class TileHistory:
     def dirty_tiles(self) -> set[tuple[int, int]]:
         return set(self._dirty)
 
-    # ---------------------------------------------------------- helpers
     def _tile_keys(self, x0, y0, x1, y1):
         t = TILE
         for ty in range(y0 // t, (y1 - 1) // t + 1):
@@ -980,8 +959,6 @@ class TileHistory:
                 + sum(self._entry_bytes(e) for e in self._redo))
 
     def _enforce_budget(self) -> None:
-        # The budget covers both directions: undoing a stroke moves its tiles
-        # into the redo stack, and that memory must not be ignored.
         while (len(self._undo) + len(self._redo) > self.max_strokes
                or self._total_bytes() + self._reserved_bytes > self.max_bytes):
             if self._undo:
@@ -991,8 +968,6 @@ class TileHistory:
             else:
                 break
             self.evicted = True
-
-
 
 
 class RetouchDocument:
@@ -1021,8 +996,6 @@ class RetouchDocument:
             raise UnsupportedTransparency("Retouching transparent images is unsupported")
         from core.frame_storage import scratch_directory, storage_directory, store_frame
         if restoring:
-            # A restored workspace is published only after checkpoint loading
-            # installs its working pixels and history. Borrow its owned base until then.
             base = working = base_image
         else:
             with scratch_directory(explicit_directory=storage_directory()):
@@ -1090,18 +1063,9 @@ class RetouchDocument:
         self._point_count = 0
         self._record_overflow = False
         self.last_status = ""
-        # Diagnostic results belong to image states, including successful
-        # analyses that changed no pixels. No-op parameters make those states
-        # replayable without adding an undo entry or changing dirty pixels.
         self._background_fills = {}
         self._background_analyses = {}
-        # Set only while migrating a tile-only JSON v1 checkpoint. Replay
-        # retains its final reachable diagnostics without charging old edits
-        # a budget that their original recording did not include.
         self._checkpoint_background_states = None
-        # The stacked result this image was retouched from, when the session
-        # starts on an already retouched output: Auto background analyses it
-        # instead of a background that may already have been replaced.
         self.stacked_image = None
 
     @property
@@ -1120,7 +1084,6 @@ class RetouchDocument:
                 raise ValueError("Retouch checkpoint initialization cancelled")
             self._provenance = initial
 
-    # ----------------------------------------------------------- basics
     @property
     def width(self) -> int:
         return int(self.working.shape[1])
@@ -1346,8 +1309,6 @@ class RetouchDocument:
                 if message != 'done':
                     progress(0.96 * fraction, message)
 
-            # Aligned pixels the window still retains for this render are the
-            # same samples the descriptors would decode and warp again.
             return replace_background(
                 [borrow_retained_frame(frame.image) for frame in self.frames], stacked, preset=preset,
                 aligned=[frame.aligned for frame in self.frames], clean=clean,
@@ -1365,7 +1326,6 @@ class RetouchDocument:
         paths = tuple(getattr(self.context, "source_paths", ()) or ())
         if len(paths) != len(self.frames) or not all(paths):
             return None
-        # The paths must be these frames, in this order.
         if any(os.path.basename(path) != frame.name for path, frame in zip(paths, self.frames)):
             return None
         from core.focus_order import focus_near_end
@@ -1392,7 +1352,7 @@ class RetouchDocument:
         """
         from core.background_fill import BackgroundFillCancelled
         from core.focus_order import FocusProbeCancelled
-        from core.registration import RegistrationCancelled   # heavy_job's cancel
+        from core.registration import RegistrationCancelled
         if self.stroke_active:
             return "busy"
         if self._cursor >= 100000:
@@ -1473,7 +1433,6 @@ class RetouchDocument:
             if not published:
                 self.history._reserved_bytes = old_reserved
 
-    # ---------------------------------------------------------- choices
     def set_frame(self, index: int) -> bool:
         if self._stroke is not None:
             return False
@@ -1559,7 +1518,6 @@ class RetouchDocument:
         half = w // 2
         ix = int(round(cx))
         iy = int(round(cy))
-        # Clamp extraction window inside both target and active frame domains.
         tx0 = max(frame.offset_x, min(self.width - w, frame.offset_x + sw - w, ix - half))
         ty0 = max(frame.offset_y, min(self.height - w, frame.offset_y + sh - w, iy - half))
         tx0 = max(0, max(frame.offset_x, tx0))
@@ -1594,7 +1552,6 @@ class RetouchDocument:
         self.set_source_offset(dx, dy)
         return dx, dy, float(response)
 
-    # ---------------------------------------------- depth / source index map
     def _quantize_rendered_depth(self, max_side: Optional[int] = None) -> Optional[Tuple[np.ndarray, Tuple[int, int], Optional[np.ndarray]]]:
         depth = getattr(self.context, "rendered_depth", None)
         n = len(self.frames)
@@ -1714,8 +1671,6 @@ class RetouchDocument:
             diff = cv2.GaussianBlur(diff, (5, 5), 0)
             gray = cv2.cvtColor(src_small, cv2.COLOR_BGR2GRAY)
             sharp = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (5, 5), 0)
-            # Primary criterion: pixel agreement with fused result; tiny sharpness
-            # tie-breaker handles identical flat regions cleanly.
             score = diff - np.float32(1e-4) * sharp
             valid_local = np.ones((sub_h, sub_w), dtype=bool)
             if frame.aligned:
@@ -1771,7 +1726,6 @@ class RetouchDocument:
                 if self._source_index_map_valid is None or bool(self._source_index_map_valid[my, mx]):
                     return max(0, min(n - 1, int(self._source_index_map[my, mx])))
 
-        # Fast single-point local patch fallback (11x11 window around cursor).
         base_img = self.stacked_image if (
             self.stacked_image is not None and self.stacked_image.shape[:2] == (self.height, self.width)
         ) else self.base
@@ -1843,7 +1797,6 @@ class RetouchDocument:
                 best_index = i
         return best_index
 
-    # ------------------------------------------------------ source masks
     def mask_for(self, index: int, *, cancelled=None) -> Optional[np.ndarray]:
         frame = self.frames[index]
         if not frame.aligned:
@@ -2017,7 +1970,6 @@ class RetouchDocument:
             "exposure": locked["exposure"] if locked["tool"] == "exposure" else None,
         }
 
-    # ----------------------------------------------------------- strokes
     @property
     def stroke_start_rect(self):
         return self._stroke_start_rect
@@ -2217,7 +2169,6 @@ class RetouchDocument:
             pattern_spec=cache["pattern_spec"],
         )
 
-    # -------------------------------------------------------- history ops
     def _swap_history(self, undo, *, return_rect):
         import copy
         if self._stroke is not None:
@@ -2304,9 +2255,6 @@ class RetouchDocument:
         self._enforce_background_budget()
 
     def _prune_background_fills(self):
-        # Every undo/redo state can need diagnostics, as can the baseline
-        # immediately before the oldest reachable edit. Older full-size maps
-        # cannot be reached and must not accumulate after history eviction.
         if self._checkpoint_background_states is not None:
             for states in (self._background_fills, self._background_analyses):
                 for state in list(states):

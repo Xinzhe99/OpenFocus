@@ -120,7 +120,6 @@ def _private_file(path):
         info = ctypes.create_string_buffer(size.value)
         if not advapi.GetTokenInformation(token, 1, info, size, ctypes.byref(size)):
             raise ctypes.WinError(ctypes.get_last_error())
-        # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first member is PSID.
         sid = ctypes.cast(info, ctypes.POINTER(wintypes.LPVOID)).contents
         if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(sid_string)):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -130,7 +129,7 @@ def _private_file(path):
             raise ctypes.WinError(ctypes.get_last_error())
         attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
         handle = kernel.CreateFileW(str(path), 0x40000000, 0, ctypes.byref(attributes),
-                                    1, 0x80, None)  # GENERIC_WRITE, CREATE_NEW
+                                    1, 0x80, None)
         if handle == ctypes.c_void_p(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
         try:

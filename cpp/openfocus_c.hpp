@@ -158,4 +158,4 @@ void of_pyr_output_parallel_f32_cpp(
     int num_threads
 );
 
-}  // namespace openfocus
+}

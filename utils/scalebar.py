@@ -16,12 +16,11 @@ from typing import Optional
 import cv2
 import numpy as np
 
-BAR_FRACTION = 0.12  # bar spans ~12% of the image width
+BAR_FRACTION = 0.12
 _VALID_POSITIONS = ("bottom-right", "bottom-left", "top-right", "top-left",
                     "custom")
 _VALID_COLORS = ("auto", "white", "black")
 
-# µm per physical unit, for names appearing in ImageJ / OME metadata
 _UM_PER_UNIT = {
     "nm": 1e-3, "nanometer": 1e-3, "nanometers": 1e-3,
     "um": 1.0, "µm": 1.0, "\u00b5m": 1.0,
@@ -57,7 +56,6 @@ def _rational(value) -> Optional[float]:
             return num / den if den else None
         if isinstance(value, (int, float)):
             return float(value)
-        # IFDRational supports float(); num/den cover exotic versions
         try:
             return float(value)
         except (TypeError, ValueError, ZeroDivisionError):
@@ -72,8 +70,6 @@ def _rational(value) -> Optional[float]:
 
 def _calibration_from_tags(desc, xres, resunit) -> Optional[float]:
     """Shared microscopy-calibration rules for TIFF and TIFF-based DNG tags."""
-    # OME-TIFF: PhysicalSizeX="0.65" PhysicalSizeXUnit="µm" — carries its
-    # own absolute scale, so no resolution tag is needed.
     if "PhysicalSizeX=" in desc:
         mv = re.search(r'PhysicalSizeX="([\d.eE+-]+)"', desc)
         mu = re.search(r'PhysicalSizeXUnit="([^"]+)"', desc)
@@ -84,14 +80,13 @@ def _calibration_from_tags(desc, xres, resunit) -> Optional[float]:
                 try:
                     px_um = float(mv.group(1)) * um_per_unit
                 except ValueError:
-                    px_um = 0.0  # 畸形标签（如 "1.2.3"）不阻断加载
+                    px_um = 0.0
                 if 1e-4 <= px_um <= 1e3:
                     return px_um
 
     if not xres or xres <= 0:
         return None
 
-    # ImageJ: resolution is pixels-per-unit; the unit lives in the comment
     if "ImageJ=" in desc:
         m = re.search(r"unit=([^\r\n;]+)", desc)
         unit = m.group(1).strip() if m else ""
@@ -105,7 +100,7 @@ def _calibration_from_tags(desc, xres, resunit) -> Optional[float]:
     # implied default (inch) is how printers describe *paper* — a 72/300 dpi
     # Photoshop or scan TIFF would become "352.78 µm/px" and silently
     # mislabel every exported figure, so inches are not trusted at all.
-    if resunit == 3:  # explicit cm
+    if resunit == 3:
         px_um = 1e4 / xres
         if 1e-4 <= px_um <= 1e3:
             return px_um
@@ -305,8 +300,6 @@ def draw_scale_bar(img: np.ndarray, px_um: float,
     from utils.fonts import load_font_for_text
     gray = img.ndim == 2
     bgr = img.ndim == 3 and img.shape[2] == 3
-    # The caption, bar and outline use neutral colors, so the RGB rasterizer
-    # can blend the three channels in their existing order.
     canvas = img if bgr else cv2.cvtColor(img, cv2.COLOR_GRAY2RGB if gray else cv2.COLOR_BGR2RGB)
     pil = Image.fromarray(canvas)
     draw = ImageDraw.Draw(pil)
@@ -333,8 +326,6 @@ def draw_scale_bar(img: np.ndarray, px_um: float,
         stroke = max(1, round(stroke * scale))
         stroke_w = max(1, round(stroke_w * scale))
         font_size = round(font_size * scale)
-        # A smaller caption is unreadable and some outlines cannot be
-        # rasterized at this size. Native-scale drawing still includes it.
         draw_caption = font_size >= 6
         if draw_caption and font is not None:
             font, _, _ = load_font_for_text(font_size, font_family, label, bold=font_bold)
@@ -348,7 +339,6 @@ def draw_scale_bar(img: np.ndarray, px_um: float,
         bar_y1, bar_y2 = round(bar_y1 - origin[1]), round(bar_y2 - origin[1])
         text_x, text_y = round(text_x - origin[0]), round(text_y - origin[1])
 
-    # Outline pass then fill keeps the bar visible on same-color regions
     draw.rectangle((bar_x1 - stroke, bar_y1 - stroke,
                     bar_x2 + stroke, bar_y2 + stroke), fill=edge_rgb)
     draw.rectangle((bar_x1, bar_y1, bar_x2 - 1, bar_y2 - 1), fill=bar_rgb)
@@ -372,15 +362,8 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
     h, w = img.shape[:2] if canvas_size is None else (canvas_size[1], canvas_size[0])
     thickness = max(2, int(round(h * 0.004)))
     margin = max(10, int(round(min(h, w) * 0.02)))
-    # Very small frames made the "tight frame" fallback below push bar_y1
-    # past bar_y2, which PIL rejects with ValueError and turned every small
-    # export into a failure. Keep the whole motif inside the canvas.
     margin = min(margin, max(1, h // 4), max(1, w // 4))
     available_px = max(0, w - 2 * margin)
-    # The drawn length and the printed physical length must describe the same
-    # distance. A minimum pixel width with the original label (the old
-    # ``max(8, ...)``) silently changed the scale on small frames: a 2 um bar
-    # was drawn 8 px long at 1 um/px and still said "2 µm".
     target_um = w * px_um * BAR_FRACTION
     if available_px > 0:
         target_um = min(target_um, available_px * px_um)
@@ -400,7 +383,6 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
     thickness = min(thickness, max(1, h // 3))
     from utils.fonts import default_annotation_font_size, load_font_for_text
 
-    # Keep space for the bar, gap and caption on small canvases.
     caption_room = h - 2 * margin - thickness
     if font_size and float(font_size) > 0:
         font_size = max(6, min(int(round(float(font_size))),
@@ -436,7 +418,6 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
             _info["too_small"] = True
         return None
 
-    # Horizontal placement
     if position == "custom":
         bar_x1 = int(round(float(custom_x) * (w - bar_px)))
         bar_x2 = bar_x1 + bar_px
@@ -447,8 +428,6 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
         bar_x1 = margin
         bar_x2 = bar_x1 + bar_px
 
-    # Label alignment relative to the bar: "auto" keeps the old behaviour
-    # (flush with the outer end), the others are explicit requests.
     if text_align == "left":
         text_x = bar_x1
     elif text_align == "center":
@@ -457,22 +436,17 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
         text_x = bar_x2 - text_w
     else:
         text_x = (bar_x2 - text_w) if position.endswith("right") else bar_x1
-    # Vertical placement: the label always sits ABOVE the bar, in all four
-    # corners. "Above" is the only arrangement that keeps the two from
-    # touching when the label is wider than the bar or the frame is short.
     if position == "custom":
         bar_y1 = int(round(float(custom_y) * (h - thickness)))
         bar_y2 = bar_y1 + thickness
         text_y = bar_y1 - gap - text_h
         if text_y < 0:
-            text_y = bar_y2 + gap      # no room above -> label below the bar
+            text_y = bar_y2 + gap
     elif position.startswith("bottom"):
         bar_y2 = h - margin
         bar_y1 = bar_y2 - thickness
         text_y = bar_y1 - gap - text_h
         if text_y < 0:
-            # Not enough room above: push the whole motif down as far as it
-            # goes rather than letting the label slide onto the bar.
             shift = -text_y
             text_y = 0
             bar_y1 += shift
@@ -482,7 +456,6 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
         bar_y2 = bar_y1 + thickness
         text_y = bar_y2 + gap
 
-    # Translate the complete motif into the image; never shorten its bar.
     bar_x1 = min(max(bar_x1, stroke), w - bar_px - stroke)
     bar_x2 = bar_x1 + bar_px
     lower = min(text_y - stroke_w, bar_y1 - stroke)
@@ -496,8 +469,6 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
     bar_y1 += shift
     bar_y2 += shift
 
-    # Clamp in the full canvas, then translate into this tile. PIL clips the
-    # motif at the tile edge; it must never migrate to the crop's corner.
     text_x = max(stroke_w, min(int(text_x), w - text_w - stroke_w))
     return (font, label, font_size, left, top, text_h, stroke_w, stroke, margin,
             thickness, bar_px, bar_x1, bar_x2, bar_y1, bar_y2, text_x, text_y)

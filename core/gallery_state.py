@@ -43,11 +43,10 @@ from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
 
-DEFAULT_POLL_INTERVAL_SEC: int = 300  # 5 minutes (low-frequency polling, no WebSocket)
+DEFAULT_POLL_INTERVAL_SEC: int = 300
 MIN_POLL_INTERVAL_SEC: int = 300
 MAX_POLL_INTERVAL_SEC: int = 600
 
-# Lightweight client-side sensitive-word filter (obvious spam/phishing/abuse tokens)
 _DEFAULT_SENSITIVE_PATTERNS: tuple[str, ...] = (
     r"\b(?:https?://|www\.)\S+",
     r"\b(?:free\s+money|click\s+here\s+to\s+win|crypto\s+giveaway)\b",
@@ -55,10 +54,6 @@ _DEFAULT_SENSITIVE_PATTERNS: tuple[str, ...] = (
     r"(?:加微信|加v|vx\s*[:：]?\s*[a-z0-9_-]{5,}|代开发票|赌博|色情|操你妈|傻逼)",
 )
 
-
-# ---------------------------------------------------------------------------
-# Pure Dataclasses (cleanly importable by PR #3/#4/#5 widgets and dialogs)
-# ---------------------------------------------------------------------------
 
 def _as_bool(value: Any, default: bool = False) -> bool:
     return value if isinstance(value, bool) else default
@@ -860,10 +855,6 @@ class GalleryNotification:
         )
 
 
-# ---------------------------------------------------------------------------
-# Lightweight client-side danmaku pre-validator
-# ---------------------------------------------------------------------------
-
 @dataclass(frozen=True)
 class DanmakuValidationResult:
     """Result of client-side danmaku pre-validation."""
@@ -941,7 +932,6 @@ class DanmakuValidator:
         if not isinstance(text, str):
             return DanmakuValidationResult(ok=False, error_code="invalid_request")
 
-        # Collapse newlines/tabs into single spaces so floating bullets stay single-line
         sanitized = re.sub(r"\s+", " ", text).strip()
         if not sanitized:
             return DanmakuValidationResult(ok=False, error_code="invalid_request")
@@ -980,10 +970,6 @@ class DanmakuValidator:
 
         return DanmakuValidationResult(ok=True, sanitized_text=sanitized)
 
-
-# ---------------------------------------------------------------------------
-# Offline built-in fallback showcase works
-# ---------------------------------------------------------------------------
 
 def _bundled_assets_dir() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -1060,10 +1046,6 @@ def build_builtin_fallback_works(assets_dir: Optional[Path] = None) -> list[Gall
     return works
 
 
-# ---------------------------------------------------------------------------
-# Central GalleryStateStore (QObject)
-# ---------------------------------------------------------------------------
-
 class GalleryStateStore(QObject):
     """Central state & low-frequency sync store for OpenFocus Gallery.
 
@@ -1071,17 +1053,15 @@ class GalleryStateStore(QObject):
     Qt signals. Errors degrade silently without showing modal dialogs.
     """
 
-    # Public state signals
-    config_changed = pyqtSignal(object)          # GalleryConfig
-    gallery_enabled_changed = pyqtSignal(bool)   # global circuit breaker
-    profile_changed = pyqtSignal(object)         # Optional[AccountProfile]
-    feed_changed = pyqtSignal(list)              # list[GalleryWork]
-    notifications_changed = pyqtSignal(list, int)  # (list[GalleryNotification], unread_count)
-    honor_cards_pending = pyqtSignal(list)       # list[HonorCard]
+    config_changed = pyqtSignal(object)
+    gallery_enabled_changed = pyqtSignal(bool)
+    profile_changed = pyqtSignal(object)
+    feed_changed = pyqtSignal(list)
+    notifications_changed = pyqtSignal(list, int)
+    honor_cards_pending = pyqtSignal(list)
     fusion_busy_changed = pyqtSignal(bool)
-    sync_error = pyqtSignal(str, str)            # (operation, canonical_error_code)
+    sync_error = pyqtSignal(str, str)
 
-    # Internal thread-marshaling signals
     _config_loaded = pyqtSignal(object)
     _profile_loaded = pyqtSignal(int, object, int)
     _feed_loaded = pyqtSignal(int, object)
@@ -1131,7 +1111,6 @@ class GalleryStateStore(QObject):
         self._inflight_lock = threading.Lock()
         self._inflight_ops: set[tuple[str, Optional[int]]] = set()
 
-        # Connect internal thread-safe slots
         self._config_loaded.connect(self._apply_config)
         self._profile_loaded.connect(self._apply_profile)
         self._feed_loaded.connect(self._apply_feed)
@@ -1139,7 +1118,6 @@ class GalleryStateStore(QObject):
         self._operation_failed.connect(self._handle_operation_failed)
         self.destroyed.connect(self.shutdown)
 
-        # Low-frequency polling timer (no WebSocket)
         self._poll_timer = QTimer(self)
         self._poll_timer.setSingleShot(False)
         if poll_interval_ms is not None:
@@ -1149,8 +1127,6 @@ class GalleryStateStore(QObject):
             interval_ms = clamped_sec * 1000
         self._poll_timer.setInterval(interval_ms)
         self._poll_timer.timeout.connect(self._on_poll_tick)
-
-    # ---- Properties ----
 
     @property
     def client(self) -> GalleryClient:
@@ -1234,8 +1210,6 @@ class GalleryStateStore(QObject):
         except Exception:
             return True
 
-    # ---- Danmaku validation facade ----
-
     def validate_danmaku(
         self,
         text: str,
@@ -1254,8 +1228,6 @@ class GalleryStateStore(QObject):
     def danmaku_cooldown_remaining(self, *, user_id: Optional[str] = None, now: Optional[float] = None) -> float:
         uid = user_id if user_id is not None else (self._profile.user_id if self._profile else None)
         return self._danmaku_validator.cooldown_remaining(user_id=uid, now=now)
-
-    # ---- Compute avoidance & polling controls ----
 
     def set_fusion_busy(self, busy: bool) -> None:
         """Pause all new remote fetches/downloads during active fusion."""
@@ -1318,8 +1290,6 @@ class GalleryStateStore(QObject):
         self.notifications_changed.emit([], 0)
         if had_feed:
             self.feed_changed.emit(self.effective_showcase_works())
-
-    # ---- Background worker orchestration ----
 
     def _submit_pool_task(self, task: Callable[[], None]) -> None:
         if self._closed or self._executor is None:
@@ -1416,7 +1386,6 @@ class GalleryStateStore(QObject):
 
     def refresh_account_after_points_change(self) -> None:
         """Refresh the shared profile after a publish, boost, or voucher changes points."""
-        # An earlier request may have read the balance before the change.
         self._profile_refresh_revision += 1
         if self._fusion_busy:
             self._deferred_poll = True
@@ -1548,8 +1517,6 @@ class GalleryStateStore(QObject):
                 self._safe_emit("_operation_failed", generation, "notifications", "internal_error")
 
         return self._submit("notifications", _work, generation=generation)
-
-    # ---- UI-thread state applicators ----
 
     def _apply_config(self, cfg: GalleryConfig) -> None:
         if self._closed:
@@ -1687,7 +1654,6 @@ class GalleryStateStore(QObject):
     def _handle_operation_failed(self, generation: Optional[int], operation: str, error_code: str) -> None:
         if self._closed or generation is not None and generation != self._account_generation:
             return
-        # Silent degradation: emit diagnostic signal only, never pop dialogs
         self.sync_error.emit(operation, error_code)
 
 

@@ -125,7 +125,7 @@ _BOUNDED_PREVIEW_MAX_BYTES = 24 * 1024 * 1024
 
 
 class SourcePreviewWorker(QThread):
-    ready = pyqtSignal(object, int, object, object)  # request, index, identity, thumbnail
+    ready = pyqtSignal(object, int, object, object)
     failed = pyqtSignal(object, str)
 
     def __init__(self, frames, request, indices=None, *, selected_display=False):
@@ -180,7 +180,7 @@ class SourcePreviewWorker(QThread):
                                     require_memory(_PREVIEW_WORKING_BYTES)
                                     thumb = _make_thumbnail(frame, cancelled)
                                 except ResourceLimitError:
-                                    pass  # Wait for the heavy job when memory is tight.
+                                    pass
                                 else:
                                     if cancelled():
                                         operation.cancel()
@@ -191,8 +191,6 @@ class SourcePreviewWorker(QThread):
                                         continue
                         finally:
                             _release_preview_turn()
-                    # Never hold the preview turn while waiting for a render.
-                    # A selected frame can use its bounded preview meanwhile.
                     if not priority:
                         with _PREVIEW_CONDITION:
                             while _PREVIEW_PRIORITY_WAITERS and not cancelled():
@@ -314,8 +312,6 @@ def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=Fal
     right, bottom = min(w, math.ceil(x + width)), min(h, math.ceil(y + height))
     if right <= left or bottom <= top:
         return None, (left, top, 0, 0)
-    # Floor/ceil adds at most two edge pixels. Keep them at native sampling
-    # instead of resampling a 321-pixel crop to 320 at a fractional 100% anchor.
     out_w = max(1, min(DISPLAY_REGION_MAX_SIDE, math.ceil(size[0]) + 2))
     out_h = max(1, min(DISPLAY_REGION_MAX_SIDE, math.ceil(size[1]) + 2))
     factor = min(1.0, out_w / (right - left), out_h / (bottom - top))
@@ -324,7 +320,6 @@ def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=Fal
     from core.source_frames import borrow_frame_region
     out_w = max(1, round((right - left) * factor))
     out_h = max(1, round((bottom - top) * factor))
-    # Include conversion, owned delivery pixels, annotations and Qt upload.
     working = out_w * out_h * 96 + 1024 * 1024
     key = np.s_[top:bottom, left:right]
     region = (frame_region(image, key) if isinstance(image, np.ndarray)
@@ -332,12 +327,9 @@ def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=Fal
     with region as crop:
         channels = crop.shape[2] if crop.ndim == 3 else 1
         pixel_stride = crop.dtype.itemsize * channels
-        # Resizing acts independently on each channel. Reverse a TIFF's
-        # BGR view back to its packed RGB layout for the resize itself.
         reverse = factor < 1 and channels > 1 and crop.strides[-1] == -crop.dtype.itemsize
         if reverse:
             crop = crop[..., ::-1]
-        # OpenCV packs unsupported layouts before resizing. Admit that input copy too.
         if factor < 1 and (crop.strides[0] <= 0 or crop.strides[1] != pixel_stride
                            or crop.strides[-1] != crop.dtype.itemsize):
             working += crop.nbytes
@@ -356,7 +348,6 @@ def render_source_region(image, rect, size, metadata=None, *, preserve_alpha=Fal
         else:
             tile = crop
         if tile is crop:
-            # The tile must outlive the borrowed mapping independently.
             tile = np.array(crop if preserve_depth else to_display_uint8(crop),
                             copy=True, order='C')
     if not preserve_alpha and tile.ndim == 3 and tile.shape[2] == 4:
@@ -504,9 +495,6 @@ class SourceRegionWorker(QThread):
 
         working = frame_resolution_bytes(self.frame)
         if working:
-            # Leave working headroom for a concurrent render. If the decode
-            # needs more than the comfortable share, retry with exclusive heavy
-            # admission. Both checks use live physical and commit headroom.
             resources = probe_memory()
             require_memory(working, snapshot=resources,
                            user_limit=None if exclusive else ram_budget(resources))
@@ -540,9 +528,6 @@ class SourceRegionWorker(QThread):
                     if self.cancelled:
                         return
 
-                # A memory-deferred request never occupies the display turn
-                # while waiting behind the render. Retake the latest request
-                # only after both admissions, so panning still coalesces.
                 with heavy_job(cancelled) if deferred else nullcontext():
                     while not cancelled():
                         if _SOURCE_DISPLAY.acquire(timeout=.05):

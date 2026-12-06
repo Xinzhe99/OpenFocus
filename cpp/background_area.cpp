@@ -18,7 +18,6 @@ void background_area4(const uint16_t* image, const bool* mask, const float* gain
                 int count = 0;
                 for (int dy = 0; dy < 4; ++dy) {
                     const int64_t offset = (4 * y + dy) * width + 4 * x;
-                    // OpenCV adds each four-pixel row before adding it to the block.
                     float row[3] = {};
                     for (int dx = 0; dx < 4; ++dx) {
                         if (mask && !mask[offset + dx]) {
@@ -46,4 +45,4 @@ void background_area4(const uint16_t* image, const bool* mask, const float* gain
     });
 }
 
-}  // namespace openfocus
+}

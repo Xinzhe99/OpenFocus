@@ -142,11 +142,6 @@ _ORT_ORDER = ('CUDA', 'ROCM', 'DIRECTML', 'OPENVINO', 'COREML')
 _NVIDIA_NATIVE = ('TENSORRT', 'TORCH_CUDA')
 _NATIVE_ORDER = (*_NVIDIA_NATIVE, 'TORCH_MPS')
 _NATIVE_TORCH = ('TORCH_CUDA', 'TORCH_MPS')
-# A refresh publishes one immutable installation snapshot. A live job holds
-# its own reference, so an installer cannot switch its interpreter mid-job.
-# Verified accelerator that logits() will not admit because its free memory
-# cannot be read; AI jobs then run on CPU.
-# Providers whose jobs logits() admits only against known free device memory.
 VRAM_GATED_KINDS = ('DIRECTML', 'CUDA', 'ROCM', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
 UNIFIED_MEMORY_KINDS = ('COREML', 'TORCH_MPS')
 
@@ -257,8 +252,6 @@ def reclaim_reused_v4_cuda_worker():
 def _v4_cuda_has_commit_headroom(snapshot, device_bytes):
     from core.resource_policy import RESERVE_BYTES
 
-    # Windows can charge CUDA allocations against system commit. Keep room for
-    # the next tile's device workspace and host work before retaining a process.
     headroom = snapshot.commit_headroom
     return (headroom is None
             or headroom >= device_bytes + native_startup_bytes('TORCH_CUDA') + RESERVE_BYTES)
@@ -416,7 +409,6 @@ def inference_job(owned=True, *, on_cpu_fallback=None):
                     _park_v4_cuda_worker()
             finally:
                 finish_inference_job()
-                # Release provider allocations before the next job's resource snapshot.
                 _clear_sessions(accelerators_only=True)
 
 
@@ -457,7 +449,6 @@ def cached_device():
     return pack[0][0] if pack and pack[0] else _STATE.device
 
 
-
 def is_accelerator(kind):
     return kind in _ORT_ORDER or kind in _NATIVE_ORDER
 
@@ -485,8 +476,6 @@ def gpu_toggle_state(kind, use_gpu, available):
 
 def _driver_adapter_name(kind, index):
     """Query the driver ordinal configured as the execution provider's device_id."""
-    # OpenVINO's auto-selected GPU and CoreML's compute units are opaque
-    # here. Keep the provider label when we cannot identify its adapter.
     if kind not in ('CUDA', 'ROCM'):
         return ''
     import ctypes
@@ -697,14 +686,9 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
     feature_base = 7 if kind == 'CPU' else 12
     workspace = 0
     if linear_layers:
-        # StreamFocusNet: O(N) summary/refinement without quadratic N^2 attention.
         if kind == 'CPU':
-            # The ONNX CPU provider holds several spatial feature buffers at
-            # once. The largest recorded peak was about 605 bytes per padded
-            # pixel and input layer, excluding the already allocated input.
             return n * pixels * 640 + (4 << 20)
         if kind == 'TORCH_CUDA':
-            # Budget the shared stack buffer and room for host transfer scratch.
             return n * pixels * 8 + (4 << 20)
         if kind == 'TORCH_MPS':
             return (v4_torch_workspace_bytes(n, hp, wp, mixed_precision=False)
@@ -714,8 +698,6 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
                 + attention
                 + n * pixels * 4 * 4 + 4 * 1024 * 1024)
     if kind in _NATIVE_TORCH:
-        # Only the released checkpoints enter these engines, with bounded
-        # attention enabled by the app-supplied worker source.
         attention = released_attention_workspace_bytes(n, hp, wp)
     else:
         attention = pixels // 16 * 3 * 4 * (n * 64 + n * n)
@@ -738,7 +720,6 @@ def estimate_linear_device_bytes(n, h, w, kind):
     if kind == 'TORCH_CUDA':
         return v4_torch_workspace_bytes(n, hp, wp, mixed_precision=True)
     if kind == 'DIRECTML':
-        # Compiled provider buffers, full-stack activations and transfers.
         return hp * wp * n * (1152 + 24) + (64 << 20)
     if kind == 'TENSORRT':
         from core.inference_tensorrt import workspace_bytes
@@ -753,8 +734,6 @@ def _session_key(path, shape, device, threads):
     return (path, stat.st_mtime_ns, stat.st_size, shape, device, adapter, int(threads or 1))
 
 
-# Optional ONNX Runtime operator traces (Chrome trace JSON), CPU sessions only.
-# Accelerated sessions already profile their first run to verify placement.
 OPERATOR_PROFILE_ENV = 'OPENFOCUS_ORT_OPERATOR_PROFILE'
 OPERATOR_PROFILE_DIR_ENV = 'OPENFOCUS_ORT_PROFILE_DIR'
 
@@ -770,7 +749,6 @@ def operator_trace_directory():
     try:
         os.makedirs(directory, exist_ok=True)
     except OSError:
-        # A diagnostic must not fail the render it observes.
         _LOG.warning('ONNX Runtime operator traces disabled: cannot use %s', directory,
                      exc_info=True)
         return None
@@ -846,8 +824,6 @@ def _session(path, shape, device, threads):
         profile.session_lookup(_describe_session(key), cached is not None)
     if cached is not None:
         return cached
-    # Two shapes keep the full and reduced inference scales compiled.
-    # Admission in logits accounts for the retained accelerator session.
     evicted_items = []
     with _LOCK:
         while len(_STATE.sessions) >= 2:
@@ -885,7 +861,6 @@ def _session(path, shape, device, threads):
             trace_directory, 'openfocus-ort-{}-t{}-{}'.format(
                 'x'.join(str(int(v)) for v in shape), options.intra_op_num_threads,
                 uuid.uuid4().hex[:8]))
-    # DirectML needs concrete dimensions for attention MatMul.
     for name, value in zip(('layers', 'height', 'width'), shape):
         options.add_free_dimension_override_by_name(name, int(value))
     if device == 'DIRECTML':
@@ -1023,8 +998,6 @@ def resolve_job_device(use_gpu, *, linear_layers=False, model_path=None):
     if linear_layers:
         device = prefer_v4_device(device, model_path)
     if device == 'CPU' and use_gpu:
-        # A provider declined the bundled probe graph, but a custom graph may
-        # be supported. Try it with real placement verification in logits().
         device = next((k for k in _ORT_ORDER if _PROVIDER[k] in _STATE.available_providers), device)
         if device == 'CPU':
             reason = 'no eligible GPU inference backend'
@@ -1049,8 +1022,6 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
     streamed_cuda = linear_layers and device == 'TORCH_CUDA'
     if device == 'TORCH_MPS' or streamed_cuda:
         from core.resource_policy import probe_memory, ram_ceiling
-        # The staged planes already exist. Admit worker memory in addition
-        # to those planes. A live reading reflects any already started worker.
         required = estimate_inference_bytes(*shape, device, linear_layers=linear_layers)
         if not streamed_cuda:
             required += n * hp * wp * 4
@@ -1086,9 +1057,6 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
     if limit is not None and required > limit:
         return f'GPU memory plan budget {limit} bytes, requires {required}'
     if device == 'TORCH_CUDA' and _worker_covers_cuda_tile(path, shape):
-        # The worker's caching allocator retains its working set. A driver
-        # probe counts that reusable space as unavailable. The worker still
-        # verifies the checkpoint and reports any allocation failure.
         return None
     snapshot = _vram_snapshot(device)
     if reclaim and (_vram_unknown(snapshot) or required > vram_budget(snapshot)) and (_STATE.sessions or _STATE.worker):
@@ -1184,7 +1152,6 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
         if worker is not None:
             break
         if device in VRAM_GATED_KINDS:
-            # Leave physical/commit headroom for importing CUDA libraries.
             from core.resource_policy import require_memory
             with _LOCK:
                 ram_limit = _STATE.job_ram_limit
@@ -1329,7 +1296,6 @@ def logits(planes, path, device, threads, should_cancel=None):
             _mark_cpu_fallback()
             break
         if placed_on_cpu is not None:
-            # Trying another GPU must not retain an extra full stack of logits.
             placed_on_cpu = result = None
         if _STATE.v4_cuda_cancel is not None and _STATE.idle_v4_cuda is not None:
             if linear_layers and device == 'TORCH_CUDA' and _STATE.worker is None:
@@ -1361,7 +1327,6 @@ def logits(planes, path, device, threads, should_cancel=None):
                     result, actual = _run_ort(planes, path, device, threads, should_cancel, profile)
                 if actual == device:
                     break
-                # Keep usable CPU-placed logits in case another GPU cannot run.
                 placed_on_cpu = result
                 reason = 'all graph nodes were placed on CPU'
             except (RegistrationCancelled, FileNotFoundError, PermissionError):
@@ -1392,7 +1357,6 @@ def logits(planes, path, device, threads, should_cancel=None):
             _record_fallback(device, shape, reason)
             _clear_sessions()
             if device in _NATIVE_ORDER and _STATE.worker is not None:
-                # Release native allocations before admission on another engine.
                 finish_inference_job()
     if device not in _STATE.job_devices:
         _STATE.job_devices.append(device)
@@ -1593,7 +1557,6 @@ def _resize_antialias_native(planes, scale, should_cancel, workers, kernels):
     x_taps = kernels.precompute_antialias_taps(width, scale)
     out_h, out_w = len(y_taps[0]), len(x_taps[0])
     out = np.empty((batches, layers, out_h, out_w), dtype=np.float32)
-    # Large planes check cancellation within a layer. Small tiles keep batching.
     row_block = min(out_h, max(1, (1024 * 1024) // width))
     layer_block = min(8, max(1, (1024 * 1024) // (width * row_block)))
 
@@ -1649,7 +1612,6 @@ def _resize_three_quarters_axis(source, dest, should_cancel):
     a, b, c, d = (source[offset::4] for offset in range(4))
     dest[0] = a[0] * 0.7 + b[0] * 0.3
     dest[-1] = c[-1] * 0.3 + d[-1] * 0.7
-    # Bound temporary products and the work between cancellation checks.
     groups = max(1, 262144 // source.shape[1])
     for start in range(0, len(a), groups):
         if start:

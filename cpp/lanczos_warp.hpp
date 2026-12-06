@@ -16,4 +16,4 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
                                    const double* minv, const float* wtab,
                                    int64_t row_start, int64_t row_stop, bool allow_simd);
 
-}  // namespace openfocus
+}

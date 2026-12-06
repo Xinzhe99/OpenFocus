@@ -36,20 +36,17 @@ log = logging.getLogger("openfocus")
 _SUFFIX = ".scratch"
 # Lossless for any POSIX path bytes, including names that are not valid UTF-8.
 _ENCODING = dict(encoding="utf-8", errors="surrogateescape")
-# Only paths with these basenames are ever removed, whatever a registry says.
 _PREFIXES = ("openfocus-frame-", "openfocus-preview-", "openfocus-grouped-",
              "openfocus_video_", "openfocus-")
-# Loose files written by builds without a registry.
 _LEGACY_FRAME_PREFIX = "openfocus-frame-"
 _LEGACY_PREFIXES = (_LEGACY_FRAME_PREFIX, "openfocus-preview-")
-# Seconds an unused frame must be unmodified before a sweep removes it.
 _UNUSED_FRAME_MIN_AGE = 600
 
 _lock = threading.Lock()
-_handle = None          # open, locked registry file of this process
+_handle = None
 _handle_path = None
-_disabled = False       # registry unavailable: scratch still works, unrecorded
-_directory_override = None  # tests
+_disabled = False
+_directory_override = None
 
 
 def registry_directory() -> Path:
@@ -231,7 +228,7 @@ def _live_registry_paths(directory: Path) -> set:
                 return None
             try:
                 if _try_lock(probe):
-                    continue  # stale, not live
+                    continue
             finally:
                 probe.close()
         try:
@@ -276,18 +273,17 @@ def _sweep_stale_registries(directory: Path, live=frozenset()):
         leftover = False
         try:
             if not _try_lock(probe):
-                continue  # owner is alive
+                continue
             lines = probe.read().splitlines()
             directories = {_norm(line) for line in lines
                            if os.path.isabs(line) and
                            Path(line).name.startswith("openfocus_video_")}
-            # Most recent first: folders are recorded before files inside them.
             for line in reversed(lines):
                 target = _safe_target(line, directories)
                 if target is not None and not _owned_by_live(target, live):
                     size = _remove(target)
                     if target.exists():
-                        leftover = True  # e.g. locked by antivirus; retry next time
+                        leftover = True
                     else:
                         removed += 1
                         freed += size
@@ -370,8 +366,6 @@ def _remove_unopened_frame(target: Path, info: os.stat_result) -> int | None:
         try:
             if not os.path.samestat(os.fstat(fd), info):
                 return None
-            # An opener can break the lease. Use an ignored signal instead
-            # of SIGIO, which would terminate the sweep's process by default.
             fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
             fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
             current = target.lstat()
@@ -384,7 +378,7 @@ def _remove_unopened_frame(target: Path, info: os.stat_result) -> int | None:
         finally:
             os.close(fd)
     except OSError:
-        return None  # Busy file, changed path, or filesystem without leases.
+        return None
 
 
 def _sweep_legacy(directories, live, registry=None):
@@ -410,8 +404,6 @@ def _sweep_legacy(directories, live, registry=None):
     linux = sys.platform.startswith("linux")
     old_enough = time.time() - _UNUSED_FRAME_MIN_AGE
     if registry is not None:
-        # A creator records its frame before closing the initial descriptor
-        # and mapping the file. Check registrations made since enumeration began.
         recorded = _live_registry_paths(registry)
         if recorded is None:
             return 0, 0
@@ -426,8 +418,6 @@ def _sweep_legacy(directories, live, registry=None):
         except OSError:
             continue
         if linux and target.name.startswith(_LEGACY_FRAME_PREFIX):
-            # Another data directory can have its own registry. Give its
-            # creator time to finish opening a new frame before testing it.
             if info.st_mtime >= old_enough:
                 continue
             size = _remove_unopened_frame(target, info)

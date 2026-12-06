@@ -43,24 +43,13 @@ _TOKEN_PATTERN = re.compile(
 
 _EXIF_SUB_IFD = 0x8769
 
-# Strip common alphabetic file extensions without touching numeric suffixes
-# such as ".343" (subseconds) or ".34" (dot-separated seconds).
 _EXT_SUFFIX_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}$")
 
-# Fast C-level prefilter: every supported date/time pattern contains at least
-# an 8-digit block (YYYYMMDD), a T-prefixed 6-digit clock (THHMMSS), or a
-# separated XX-XX-XX triplet (YY-MM-DD / HH-MM-SS). Rejecting untimestamped
-# stems in one pass keeps 4,000+ frame stack scans to a few milliseconds.
 _MAYBE_TIMESTAMP_RE = re.compile(r"\d{8}|[Tt]\d{6}|\d{2}[-_.:]\d{2}[-_.:]\d{2}")
 
 _SUBSEC_PART = r"(?:\.(?P<sub_dot>\d{1,6})|_(?P<sub_us>\d{3}|\d{6}))?"
 
-# Full date+time patterns (strictly bounded against hex hashes and numeric IDs).
-# Year captures 1000-2999 and is strictly validated against 1900-2199 so
-# out-of-range full timestamps (e.g. 1899-12-31_12-00-00) taint their span
-# without mistaking zero-padded numeric counters (e.g. 00001234_13-36-34) for dates.
 _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # ISO compact with T: 20261203T133634, 20261203T133634_343487, 20261203T133634.343, 20261203T133634Z
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>[12]\d{3})(?P<M>\d{2})(?P<D>\d{2})"
@@ -69,9 +58,6 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _SUBSEC_PART
         + r"[Zz]?(?![0-9A-Za-z])"
     ),
-    # ISO separated date + separated time:
-    # 2026-12-03_13-36-34, 2026-12-03 13.36.34, 2026-12-03T13-36-34,
-    # 2026_12_03_13_36_34, 2026.12.03_13.36.34 (+ optional .fff/_fff/_ffffff)
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>[12]\d{3})(?P<dsep>[-_.])(?P<M>\d{2})(?P=dsep)(?P<D>\d{2})"
@@ -80,7 +66,6 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _SUBSEC_PART
         + r"[Zz]?(?![0-9A-Za-z])"
     ),
-    # Separated date + compact time: 2026-12-03_133634, 2026-12-03T133634
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>[12]\d{3})(?P<dsep>[-_.])(?P<M>\d{2})(?P=dsep)(?P<D>\d{2})"
@@ -89,7 +74,6 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _SUBSEC_PART
         + r"[Zz]?(?![0-9A-Za-z])"
     ),
-    # Compact date + separated time: 20261203_13-36-34, 20261203T13-36-34
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>[12]\d{3})(?P<M>\d{2})(?P<D>\d{2})"
@@ -98,7 +82,6 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _SUBSEC_PART
         + r"[Zz]?(?![0-9A-Za-z])"
     ),
-    # Camera/phone compact with separator: IMG_20261203_133634, DSC_20261203-133634, 20261203_133634
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>[12]\d{3})(?P<M>\d{2})(?P<D>\d{2})"
@@ -107,7 +90,6 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _SUBSEC_PART
         + r"(?![0-9A-Za-z])"
     ),
-    # Compact 14-digit YYYYMMDDHHMMSS: 20261203133634
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>[12]\d{3})(?P<M>\d{2})(?P<D>\d{2})"
@@ -115,7 +97,6 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _SUBSEC_PART
         + r"(?![0-9A-Za-z])"
     ),
-    # Camera prefix without separator: IMG20261203133634, IMG20261203_133634
     re.compile(
         r"(?<![0-9A-Za-z])(?:IMG|DSC|VID|PXL|MOV)"
         r"(?P<Y>[12]\d{3})(?P<M>\d{2})(?P<D>\d{2})"
@@ -127,13 +108,11 @@ _FULL_TS_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _DATE_ONLY_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Separated date: 2026-12-03, 2026_12_03, 2026.12.03
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>19\d\d|2[01]\d\d)(?P<dsep>[-_.])(?P<M>\d{2})(?P=dsep)(?P<D>\d{2})"
         r"(?![0-9A-Za-z])"
     ),
-    # Compact 8-digit date: 20261203
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<Y>19\d\d|2[01]\d\d)(?P<M>\d{2})(?P<D>\d{2})"
@@ -142,14 +121,12 @@ _DATE_ONLY_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _TIME_ONLY_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # T-prefixed compact time: T133634, T133634_343487, T133634.343Z
     re.compile(
         r"(?<![0-9A-Za-z])[Tt]"
         r"(?P<h>\d{2})(?P<m>\d{2})(?P<s>\d{2})"
         + _SUBSEC_PART
         + r"[Zz]?(?![0-9A-Za-z])"
     ),
-    # Separated time: 13-36-34, 13_36_34, 13.36.34, 13:36:34
     re.compile(
         r"(?<![0-9A-Za-z])"
         r"(?P<h>\d{2})(?P<tsep>[-_.:])(?P<m>\d{2})(?P=tsep)(?P<s>\d{2})"
@@ -243,7 +220,6 @@ def _parse_filename_timestamp_cached(filename_or_path: str) -> tuple[tuple[str, 
             ("datetime", f"{date_s} {time_s}"),
         )
 
-    # Fallback: date-only and/or time-only tokens outside rejected full spans.
     valid_dates: list[tuple[int, int, int, int, int, int, int]] = []
     for pattern in _DATE_ONLY_PATTERNS:
         for match in pattern.finditer(stem):
@@ -396,7 +372,6 @@ def _format_date(raw: Any) -> str:
     text = _clean_text(raw)
     if not text:
         return ""
-    # EXIF uses "YYYY:MM:DD HH:MM:SS" -> format cleanly as "YYYY-MM-DD HH:MM:SS"
     match = re.match(r"^(\d{4}):(\d{2}):(\d{2})(.*)$", text)
     if match:
         return f"{match.group(1)}-{match.group(2)}-{match.group(3)}{match.group(4)}"

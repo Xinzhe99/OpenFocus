@@ -1,6 +1,3 @@
-# Reference:
-# Lewis J J, O’Callaghan R J, Nikolov S G, et al. Pixel-and region-based image fusion with complex wavelets[J]. Information fusion, 2007, 8(2): 119-130.
-
 import os
 import math
 import concurrent.futures
@@ -17,7 +14,6 @@ from fusion_methods.dct import _ensure_color_image
 from core.frame_storage import (create_frame, create_transient_frame,
                                 store_frame, capture_scratch, run_with_scratch)
 
-# NumPy 2.0 compatibility shims
 if not hasattr(np, "asfarray"):
     def _asfarray_compat(arr, dtype=None):
         target_dtype = dtype or np.float64
@@ -37,7 +33,6 @@ if not hasattr(np, "issubsctype"):
         return np.issubdtype(dtype1, dtype2)
     np.issubsctype = _issubsctype_compat
 
-# Optional imports with checks
 try:
     import dtcwt
     from scipy.ndimage import maximum_filter, convolve
@@ -80,8 +75,6 @@ class _MonotonicProgress:
         self._cb(done, total)
 
 
-# Activity transforms are the only parallel layer. Each worker owns its
-# transform and pyramid; channel reconstruction remains serial.
 _DTCWT_MAX_WORKERS = min(8, max(1, (os.cpu_count() or 4) - 1))
 _DTCWT_ACTIVITY_WORKERS = 2
 
@@ -127,12 +120,8 @@ def estimate_working_set(height: int, width: int, nlevels: int,
     pyramid = (sum(rh * rw * 6 * complex64 for rh, rw in shapes)
                + low_h * low_w * float32)
     weights = low_h * low_w * float32
-    # Native CPU path holds 1-channel high/lowpass accumulator by default
-    # (upgrading to 3-channel only when extra budget fits comfortably).
     fixed = (int(new_source_bytes) + 2 * activity
              + 3 * weights + pyramid + (3 + channels) * plane)
-    # A live worker holds two plane-sized transform buffers plus compact
-    # strip/activity scratch without full-stack float32 RGB copies.
     per_worker = 2 * plane + activity
     return int(fixed), int(per_worker)
 
@@ -223,8 +212,6 @@ def _iter_forward(transform, planes, nlevels, workers=None, should_cancel=None,
     yield from _iter_ordered(parallel_fn, planes, workers=workers, should_cancel=should_cancel)
 
 
-
-
 def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
                 should_cancel=None, execution_plan=None,
                 progress_callback=None, device_callback=None):
@@ -250,7 +237,6 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
         else (_MonotonicProgress(progress_callback) if progress_callback is not None else None)
     )
     if execution_plan is not None:
-        # The owner holds the lease; a pool thread must not re-acquire it.
         _check_cancelled(should_cancel)
         images = _load_images(input_source, img_resize, should_cancel)
         return _dtcwt_impl_planned(
@@ -479,14 +465,11 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel,
     )
 
     try:
-        # 1. Streaming luminance activity + max-filter argmax
         best_activity = [create_transient_frame((sp.hp_h, sp.hp_w), np.float32) for sp in plans]
         frame_indices = [create_transient_frame((sp.hp_h, sp.hp_w), np.int32) for sp in plans]
         frame_nonfinite = [False] * n_frames
 
         if use_row_parallel:
-            # Single workspace (~358 MB at 8K) with multi-core row-band parallelism
-            # plus bounded background decode prefetch saturates CPU without blowing RAM.
             ws = engine.make_workspace(h, w, N, for_pass2=True)
             p1_scratches = engine.make_pass1_scratches(h, w, N, row_workers, strip_pairs=16)
             prefetch_slots = _dtcwt_prefetch_slots(images, has_lazy, execution_plan)
@@ -602,7 +585,6 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel,
         del best_activity
         has_nonfinite = any(frame_nonfinite)
 
-        # 2. Exact stack-size-independent 3x3 consistency vote + active pixel scan
         vote = consistent_vote()
         decisions = []
         win_counts = np.zeros((n_frames, N), dtype=np.int32)
@@ -643,7 +625,6 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel,
                         max_level[k] = lvl + 1
                         break
 
-        # 3. Low-pass weights only for frames active in the coarsest decision plane
         coarse_idx = decisions[-1]
         lp_h, lp_w = plans[-1].lolo_r, plans[-1].lolo_c
         lp_size = (lp_w, lp_h)
@@ -672,7 +653,6 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel,
                 np.divide(weight, total_w_arr, out=weight)
         del total_weight, total_w_arr, coarse_idx
 
-        # 4. Sparse Pass 2 channel reconstruction + exact native inverse
         channel_groups = _choose_channel_groups(
             all_gray, plans, execution_plan, has_lazy, use_row_parallel,
         )
@@ -890,15 +870,11 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
     h, w = images[0].shape[:2]
     n_frames = len(images)
 
-    # Respect the caller's concurrency cap instead of the module default: a
-    # tiled render already runs one transform per worker, so the activity
-    # pass must not open its own pool on top of that.
     try:
         cap = max(1, int(thread_count)) if thread_count is not None else _DTCWT_MAX_WORKERS
     except (TypeError, ValueError):
         cap = 1
     if execution_plan is not None:
-        # The owner already admitted this stage; use its decision verbatim.
         cap = max(1, min(cap, int(execution_plan.workers)))
 
     engine = _use_native_cpu(N)
@@ -907,10 +883,6 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         row_workers = 1
         if h * w >= 512 * 512:
             if execution_plan is not None:
-                # MultiFocusFusion passes plan.workers (frame-parallel memory cap)
-                # as thread_count and sets native_threads=1 whenever workers > 1.
-                # Use row-band parallelism on one workspace unless this is a tiled
-                # child plan or an explicit serial (user_threads=1) run.
                 reasons = tuple(getattr(execution_plan, "reasons", ()) or ())
                 is_tiled_child = "tiled child" in reasons
                 plan_workers = int(getattr(execution_plan, "workers", 1) or 1)
@@ -937,7 +909,7 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
 
     from core.source_frames import resolve_frame, without_source_cache_growth
 
-    total_steps = 2 * n_frames + 1  # final inverse transform and packing
+    total_steps = 2 * n_frames + 1
     if progress is not None:
         progress(0, total_steps)
 
@@ -954,9 +926,6 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
 
     transform = dtcwt.Transform2d()
 
-    # 2. Activity per frame and level from the luminance transform. Only the
-    # (real, |coeff| summed over the 6 orientations) activity maps are kept —
-    # never all frames' complex pyramids, so memory stays near one pyramid.
     def _luma(img):
         return 0.299 * img[:, :, 0] + 0.587 * img[:, :, 1] + 0.114 * img[:, :, 2]
 
@@ -990,8 +959,6 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         pyramids.close()
     del best_activity
 
-    # This exact integer vote is independent of stack length. Keep upstream
-    # floating-point transforms and accumulation order for CPU parity.
     from fusion_methods._dtcwt_kernels import consistent_vote
 
     vote = consistent_vote()
@@ -1010,22 +977,9 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         frame_indices[level] = None
     del frame_indices
 
-    # 3. Low-pass weights: soft selection driven by the coarsest decision. A
-    # plain mean over all frames (the previous rule) washed the defocused
-    # frames' low frequencies into every region — veiling glare / low
-    # contrast on deep stacks.
     coarse_idx = decisions[-1]
     lp_weights = None
 
-    # 4. Per channel, stream the frames: forward, keep the selected
-    # coefficients, accumulate the weighted low-pass.
-    #
-    # The three channels stay in order and each one's frames are consumed in
-    # frame order, so every float32 addition happens in the same sequence as
-    # the serial version. Only the independent forward transforms run in a
-    # bounded pool; one channel finishes and is inverted before the next
-    # channel starts, which keeps the inverse workspace out of the forward
-    # working set.
     fused_img = create_frame((h, w, 3), out_dtype)
     for c in range(3):
         fused_high = None
@@ -1036,8 +990,6 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
             _check_cancel()
             with without_source_cache_growth():
                 image = resolve_frame(images[index], should_cancel=should_cancel)
-            # BGR->RGB is a channel permutation. Select the plane before
-            # float conversion so a view cannot pin a full RGB float frame.
             if image.ndim == 2:
                 plane = image
             elif image.ndim == 3 and image.shape[2] in (1, 3, 4):
@@ -1091,7 +1043,6 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
             channel_pyramids.close()
         _check_cancel()
         rec = transform.inverse(dtcwt.Pyramid(lp, tuple(fused_high)))
-        # dtcwt pads odd sizes by duplicating the last row/column
         for start in range(0, h, 128):
             _check_cancel()
             rows = slice(start, min(h, start + 128))

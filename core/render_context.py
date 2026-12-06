@@ -94,8 +94,6 @@ def _sample_source_region(preview, source_shape, x, y, width, height):
     if sx == sy == 1:
         crop = preview[y:y + height, x:x + width]
     else:
-        # Map reduced pixel centres to the exact captured ROI. Rounding out
-        # its edges and stretching the slice shifts small, off-grid regions.
         dx, dy = width * sx / pw, height * sy / ph
         inverse = np.array([[dx, 0., x * sx + (dx - 1.) / 2.],
                             [0., dy, y * sy + (dy - 1.) / 2.]])
@@ -185,8 +183,6 @@ def _alignment_valid_mask(image: np.ndarray, *, should_cancel=None) -> Optional[
     if not _has_black_border(color):
         return None
 
-    # Join all edge-connected regions through one synthetic black border. A
-    # single flood fill needs byte pixels instead of a full int32 label image.
     height, width = color.shape[:2]
     padded = np.empty((height + 2, width + 2), np.uint8)
     padded[0, :] = padded[-1, :] = 255
@@ -227,15 +223,15 @@ class FusionDetails:
     """Parameters and spatial domain of a completed fusion dispatch."""
 
     algorithm: str
-    input_size: Tuple[int, int]  # width, height before model padding or output cropping
+    input_size: Tuple[int, int]
     parameters: tuple
     options: tuple
-    tile_grid: Optional[Tuple[int, int, int]] = None  # planned block, grid overlap, passes
+    tile_grid: Optional[Tuple[int, int, int]] = None
     defect_repair: Optional[DefectRepairReport] = None
     device: Optional[str] = None
     cpu_fallback: bool = False
     fallback_reasons: Tuple[str, ...] = ()
-    tile_request: Optional[Tuple[int, int]] = None  # configured block limit and overlap
+    tile_request: Optional[Tuple[int, int]] = None
 
 
 @dataclass(frozen=True)
@@ -283,7 +279,6 @@ def _exact_fill_bounds(frame, crop):
         if (a != 1 or d != 1 or r != 1 or b != 0 or c != 0 or p != 0 or q != 0
                 or not np.isfinite([tx, ty]).all() or int(tx) != tx or int(ty) != ty):
             return None
-        # Lanczos4 gives exact native codes at integer source coordinates.
         src_h, src_w = frame.source.shape[:2]
         left, top, right, bottom = int(tx), int(ty), int(tx) + src_w, int(ty) + src_h
     elif isinstance(processor, partial):
@@ -363,7 +358,6 @@ class RenderAlignmentMask:
                     left, top, right, bottom = bounds
                     inside = pixels[top:bottom, left:right]
                     color = inside[..., :3] if inside.ndim == 3 else inside
-                    # A nonblack perimeter isolates every interior pixel from the fill.
                     if not _has_black_border(color):
                         self._accumulate_bounds(bounds)
                         return
@@ -416,8 +410,6 @@ def store_rendered_focus(positions, scale, domain_shape, *, crop=None, transpare
     if right <= left or bottom <= top:
         return None
     valid_rect = left - x, top - y, right - left, bottom - top
-    # A full-size float32 mapping owned by the merger can become the output
-    # directly. Cropped maps get independent files so they cannot pin a canvas.
     if (valid_rect == (0, 0, w, h) and crop is None and positions.dtype == np.float32
             and positions.flags.writeable and is_mapped_frame(positions)):
         index = positions
@@ -537,8 +529,6 @@ class RenderContext:
         return None
 
 
-
-
 def _clamp_roi(roi_rect, shape: Tuple[int, int]) -> Optional[Tuple[int, int, int, int]]:
     if roi_rect is None:
         return None
@@ -622,9 +612,6 @@ def build_render_context(
             source = _source_region(image, rx, ry, rw, rh)
             if paste:
                 ox, oy = rx, ry
-        # Every source frame must cover at least the result grid it claims.
-        # DCT trims from the top-left; anything else is a geometry mismatch
-        # and makes the context unsafe rather than guessing.
         sh, sw = source.shape[:2]
         if not paste:
             if sw < result_w or sh < result_h:
@@ -640,18 +627,10 @@ def build_render_context(
             return None
         if source is not image:
             if is_mapped_frame(source):
-                # A crop of a mapped aligned frame is still a view: it pins
-                # the whole mapping and its temporary file for as long as this
-                # output stays in the history.  Store just the crop as its own
-                # mapping so releasing the full frames really frees them.
                 with frame_region(source) as crop:
                     source = store_frame(crop)
             elif isinstance(source, np.ndarray):
-                # In-memory crop: own it so the full aligned frame can be
-                # freed; copy() preserves the dtype (8/16-bit).
                 source = source.copy()
-            # Lazy source-frame crops stay lazy: their preview is bounded and
-            # resolving them here would decode full pixels on this thread.
         if fusion_color is not None:
             source = fusion_color.frame(source, index)
         frames.append(SourceFrame(
@@ -667,12 +646,7 @@ def build_render_context(
         _check_cancel(should_cancel)
 
     paths = tuple(str(path) if path else "" for path in (source_paths or ()))
-    # EXIF is snapshotted by the background load/render worker and passed in.
-    # Never reopen source files to construct provenance.
     frame_exif = tuple(frame_exif or ())
-    # Align the snapshot with the frames actually used; a missing path or an
-    # older caller yields empty metadata rather than borrowing the current
-    # global stack.
     if len(frame_exif) < len(frames):
         frame_exif = frame_exif + (b"",) * (len(frames) - len(frame_exif))
     elif len(frame_exif) > len(frames):

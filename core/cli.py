@@ -53,8 +53,6 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 
-# With --json-progress, stdout belongs to NDJSON: engine and progress prose is
-# redirected to stderr, while events are written to this saved stream.
 _machine_stream = None
 
 
@@ -664,7 +662,6 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
     paths = _filter_stack_paths(paths, getattr(args, "defect_mask_path", None))
     _validate_sensor_sources(paths, args)
 
-    # A single multi-page TIFF is a whole stack: count its pages, not files
     from core.image_loader import count_frames
     total_frames = len(paths) if getattr(args, "native_raw", False) else sum(count_frames(p) for p in paths)
     minimum_frames = 2
@@ -703,8 +700,6 @@ def _load_images_admitted(paths, thread_count, resource_preference,
     if raw_cfg is not None and raw_cfg.output_color != "srgb":
         from core.raw_develop import icc_profile_for_output_color
         raw_profile = icc_profile_for_output_color(raw_cfg.output_color)
-    # Admit known headers without consuming the decoder's streaming iterator.
-    # Unknown formats remain subject to per-frame checks as they are decoded.
     manifest = []
     profiles = []
     eager_profiles = {}
@@ -751,8 +746,6 @@ def _load_images_admitted(paths, thread_count, resource_preference,
         try:
             for item in decoded:
                 if item.error is not None:
-                    # The CLI is strict: one unreadable frame is an error,
-                    # never a silently shorter stack.
                     raise RuntimeError(Message("decode_failed", path=item.path, detail=item.error))
                 images.extend(page if is_mapped_frame(page) else store_frame(page)
                               for page in item.pages)
@@ -840,8 +833,6 @@ def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg
         from core.raw_develop import load_raw_develop_settings
         from utils.image_utils import srgb_icc_profile
         cfg = develop_settings if develop_settings is not None else load_raw_develop_settings()
-        # develop_linear always emits sRGB primaries and transfer curve; embed sRGB ICC
-        # so pixel color space and embedded profile always match.
         icc_profile = srgb_icc_profile()
         params = inspect.signature(develop_linear).parameters
         dev_kwargs = {}
@@ -1027,7 +1018,6 @@ def _fuse_stack_admitted_body(images, args):
                                         cancel_callback=should_cancel)
         images = ([process_frame(image, clean, should_cancel=should_cancel) for image in images]
                   if streaming_sources else [store_frame(clean(image)) for image in images])
-    # Flat-field correction also runs in the raw pixel domain before registration.
     dust_white = getattr(args, "dust_map", None)
     if dust_white:
         from utils.dust_map import compute_flat_field, apply_flat_field, load_flat_field_reference
@@ -1082,8 +1072,6 @@ def _fuse_stack_admitted_body(images, args):
         return None
     color_plan = getattr(args, '_fusion_color_plan', None)
     if color_plan is not None:
-        # Registration may already have reversed the stack. Fusion's own sort
-        # runs later, so keep the profiles paired to today's frame order.
         indices = range(len(images) - 1, -1, -1) if preordered else range(len(images))
         images = [color_plan.frame(image, index) for image, index in zip(images, indices)]
         if not streaming_sources:
@@ -1174,8 +1162,6 @@ def _fuse_stack_admitted_body(images, args):
     fused = quantize_fuse_output(fused, is_16bit)
     from core.transparency import restore_transparent_canvas
     fused = restore_transparent_canvas(fused, transparent)
-    # Background reconstruction and standalone depth runners need the
-    # prepared frames in the same order that fusion used.
     if (not getattr(args, "_grouped", False)
             and (args._rendered_depth is None or getattr(args, "auto_background", None))):
         depth_frames = list(depth_sources)
@@ -1257,8 +1243,6 @@ def _fuse_grouped(paths, args):
                 from utils.dust_map import apply_flat_field
                 image = apply_flat_field(image, gain)
             return image
-    # Reverse the whole source once. Reversing each group independently would
-    # interleave the original order and reverse it again at every later stage.
     if get_fusion(args.method).sort_frames and args.sort == "desc":
         paths = list(reversed(paths))
         group_args.sort = "asc"
@@ -1932,11 +1916,6 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     if args.output:
         print(f"warning: --output is ignored in batch mode (using --output-dir)", file=sys.stderr)
 
-    # Every file the batch will write -- each folder's result, depth map and
-    # background extras (one mask per missing-data class included), plus the
-    # run-wide JSON summary -- planned before the first write.  Folder names
-    # only decide the main path, so one folder's sidecar can land on another
-    # folder's result, and a config can change which sidecars a folder writes.
     planned = []
     folder_plans = []
     for folder in folders:
@@ -1961,13 +1940,9 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
             print_error(args, f"{path} would be written twice ({earlier} and {flag}); "
                         f"rename the folder or choose another --output-dir")
         return EXIT_USAGE
-    # An output may not replace a frame, the dust or defect reference, or the
-    # config in any folder.  Nothing is written (not even the output dir)
-    # until this holds; if the inputs cannot be listed, refuse the run rather
-    # than write without the guarantee.
     try:
         folder_paths, candidates, (input_keys, input_files) = _batch_inputs(args, folders, loader)
-    except Exception as exc:  # noqa: BLE001 - refuse rather than write blind
+    except Exception as exc:
         print_error(args, f"cannot list the batch inputs: {exc}")
         return EXIT_USAGE
     overlap = _first_input_overlap(planned, input_keys, input_files)
@@ -2111,8 +2086,6 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                 else:
                     paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
                     _validate_sensor_sources(paths, folder_args)
-                    # Count frames, not files: a folder holding one multi-page TIFF
-                    # Z-stack is a complete stack (same rule as single-stack mode).
                     from core.image_loader import count_frames
                     frame_count = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
                     if frame_count < 2:
@@ -2137,7 +2110,6 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                         fused = _fuse_stack(images, folder_args)
                         images = None
                 background = stacked = None
-                # Each folder's result carries its own first frame's EXIF.
                 from core.image_loader import _read_exif_bytes
                 source_exif = _read_exif_bytes(paths[0]) if paths else b""
                 watermark_cfg = _resolve_watermark_cfg(folder_args)
@@ -2184,8 +2156,6 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                 print_error(args, exc, source=name)
                 failures.append(name)
             finally:
-                # Each folder's aligned frames were kept for its depth map and
-                # background; release them before the next folder loads.
                 for holder in {id(args): args, id(folder_args): folder_args}.values():
                     holder._depth_frames = None
                     holder._rendered_depth = None
@@ -2348,8 +2318,6 @@ def _run_retouch_command(argv: List[str]) -> int:
         images = []
         for path, fingerprint in zip([args.base, *args.sources], recorded):
             if _recorded_ndim(fingerprint) == 2:
-                # Standalone retouch keeps grayscale as one channel; decode
-                # the same way so shapes and hashes match the checkpoint.
                 from utils.standalone_retouch import _read_single_image
                 images.append(_read_single_image(path))
                 continue
@@ -2590,7 +2558,6 @@ def _run_cli_profiled(args) -> int:
                 log_action('render.performance', **performance_profile.compact(report))
                 print(performance_profile.summary(report), file=sys.stderr)
                 if isinstance(args.profile_performance, str):
-                    # After a long render: a failed write must not cost an earlier report.
                     _replace_text_file(args.profile_performance,
                                        performance_profile.dumps(report) + '\n', ".openfocus_profile_")
             except Exception as exc:
@@ -2673,7 +2640,6 @@ def _run_cli_parsed(args) -> int:
         print_error(args, Message("minimum", flag="--tile-threshold", min=1))
         return EXIT_USAGE
     if args.depth_map:
-        # 提前校验：否则拼写错误要到融合全部跑完后才在 colorize 里炸掉
         try:
             from utils.colormap import get_lut
             get_lut(args.depth_colormap)
@@ -2715,10 +2681,6 @@ def _run_cli_parsed(args) -> int:
             return EXIT_USAGE
 
     if (args.output or args.video_out) and not args.output_dir:
-        # One single-stack run writes the result, its depth map, the background
-        # extras (one mask per missing-data class included), the JSON summary
-        # and the alignment report.  Two of those may not share a path: the
-        # later write would silently replace the earlier one.
         duplicate = _first_duplicate(_run_outputs(args, args.output))
         if duplicate is not None:
             path, flag, earlier = duplicate
@@ -2726,8 +2688,6 @@ def _run_cli_parsed(args) -> int:
                         "choose different paths")
             return EXIT_USAGE
 
-    # Per-folder overrides (--config) are batch-only; load once here so a bad
-    # file is a usage error instead of a mid-run failure.
     args._folder_overrides = {}
     if args.config:
         if not args.output_dir:
@@ -2790,7 +2750,6 @@ def _run_cli_parsed(args) -> int:
     summary_plan = None
 
     def _validate_summary_plan(planned, candidates, keys, identities):
-        # Unlike file_identity, stat must not hide access errors here.
         current_keys, current_identities = _admitted_input_keys(candidates)
         for _flag, path in planned:
             if path:
@@ -2871,9 +2830,6 @@ def _run_cli_parsed(args) -> int:
         if not args.output and not args.video_out:
             print_error(args, Message("missing_output"))
             return EXIT_USAGE
-        # A single output means "one stack". Several folders used to be
-        # silently concatenated into one unrelated stack; batch users must
-        # opt into --output-dir.
         dir_inputs = [p for p in args.input if os.path.isdir(os.path.abspath(p))]
         if len(dir_inputs) > 1:
             print_error(args, Message("multiple_input_folders"))
@@ -2904,7 +2860,6 @@ def _run_cli_parsed(args) -> int:
                 return EXIT_ERROR
 
     if args.native_raw:
-        # Check all batch destinations against all inputs before writing any result.
         from core.image_loader import ImageStackLoader
         from utils.path_identity import same_path
         loader = ImageStackLoader()
@@ -2980,13 +2935,10 @@ def _run_cli_parsed(args) -> int:
         if args.video_out:
             raw_cfg = raw_cfg or RawDevelopSettings()
         is_video_input = any(is_video_file(p) for p in (args.input or ()))
-        # Video inputs are unpacked to a temp dir that is always cleaned up
         with _video_directory(args, storage_directory()) as video_temp, override_raw_develop_settings(raw_cfg):
             _src, paths = _resolve_stack(args, video_temp)
             if is_feature_telemetry_enabled():
                 single_profile = profile_stack_inputs(paths=paths, is_video=is_video_input)
-            # No output may replace one of the frames it is made from (or the
-            # dust/defect inputs); checked before load, fusion and any write.
             overlap = _output_over_inputs(args, args.output, paths)
             if overlap is not None:
                 flag, path = overlap
@@ -3073,8 +3025,6 @@ def _run_cli_parsed(args) -> int:
             frame_count = len(images) if not args.group_size else len(paths)
             background = stacked = None
             if args.auto_background:
-                # The decoded originals are no longer needed: the aligned
-                # frames are what the background is rebuilt from.
                 images = None
                 stacked = fused
                 background = _auto_background(args, fused)
@@ -3192,10 +3142,6 @@ def _run_cli_parsed(args) -> int:
         return EXIT_ERROR
 
 
-
-# ---------------------------------------------------------------------------
-# Agent-facing subcommands: version / describe / gui / ctl
-# ---------------------------------------------------------------------------
 def describe_payload() -> dict:
     """Machine-readable capabilities for agents, with no optional imports."""
     from importlib.util import find_spec
@@ -3262,7 +3208,6 @@ def describe_payload() -> dict:
             "parameters": ["--kernel", "--ai-mode", "--align-shift-limit",
                            "--param", "--align-param"],
             "subcommands": sorted(CLI_SUBCOMMANDS),
-            # Help language is a presentation option. Keep the agent-facing payload stable.
             "options": sorted(option for action in build_parser()._actions
                               if action.help != argparse.SUPPRESS
                               for option in action.option_strings
@@ -3317,7 +3262,7 @@ def _run_gui(argv: List[str]) -> int:
             if exc.hint:
                 print(exc.hint, file=sys.stderr)
             return EXIT_ERROR
-        except Exception as exc:  # noqa: BLE001 - reported to the caller
+        except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ERROR
         print(json.dumps({
@@ -3499,8 +3444,6 @@ def _run_ctl(argv: List[str]) -> int:
 
                 def finished(value):
                     if value.get("render_id") != render_id:
-                        # Superseded by a newer render (possibly from the
-                        # GUI): this request will never publish again.
                         return True
                     if value.get("busy"):
                         return False
@@ -3528,7 +3471,7 @@ def _run_ctl(argv: List[str]) -> int:
                 def loaded(value):
                     load = value.get("load") or {}
                     if load.get("id") != load_id:
-                        return False  # frames from an earlier stack
+                        return False
                     return bool(load.get("finished"))
 
                 frames = wait_for("stack.frames", loaded,
@@ -3548,7 +3491,6 @@ def _run_ctl(argv: List[str]) -> int:
     print(json.dumps(response, ensure_ascii=False,
                      indent=2 if flags["pretty"] else None))
     return EXIT_OK if response.get("ok") else EXIT_ERROR
-
 
 
 def main() -> None:

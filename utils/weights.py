@@ -23,7 +23,7 @@ def weights_path(name: str) -> str:
     if os.path.isfile(candidate):
         return candidate
     try:
-        import weights  # shipped as package data in the pip wheel
+        import weights
         shipped = os.path.join(os.path.dirname(weights.__file__), name)
         if os.path.isfile(shipped):
             return shipped

@@ -85,8 +85,6 @@ def _linear_raw_decode_staging_bytes(
         encoded = max(0, bytecounts[0]) if offsets[0] > 0 else 0
         return decoded_staging + encoded
 
-    # TiffPage.asarray calls segments(..., sort=True), which sorts segments by physical
-    # file offset before checking adjacency and batching up to _TIFF_READ_BUFFERSIZE.
     segments = sorted(
         ((offsets[i], max(0, bytecounts[i])) for i in range(n_segs)),
         key=lambda seg: seg[0],
@@ -122,8 +120,6 @@ def _linear_raw_decode_staging_bytes(
         )
         return max(max_decode, max_handoff)
 
-    # Contiguous read_segments keeps both `data` and `result` slice list alive during yield,
-    # and holds `2 * batch_k + batch_{k+1}` momentarily when reading the next batch.
     max_decode = max((2 * batch_sum + decoded_staging) for batch_sum, _ in batches)
     max_handoff = max(
         ((2 * b0 + b1) for (b0, _), (b1, _) in zip(batches, batches[1:])),
@@ -167,8 +163,6 @@ def _linear_raw_proxy_workspace_bytes(
             full_ifd_bytes + (sampled_bytes if stride > 1 else 0),
         )
 
-    # Read-only memmaps at stride==1 that need byteswap or calibration require a copy
-    # unless the caller disabled mapping upfront; account for it conservatively here too.
     readonly_stride1 = use_memmap and stride == 1
     swap_peak = sampled_bytes * 2 if (needs_byteswap and readonly_stride1) else 0
     if needs_calib:
@@ -294,7 +288,6 @@ def raw_decode_openmp_scope(active_workers: int = 1) -> Iterator[None]:
     workers = max(1, int(active_workers))
     threads = max(1, min(12, cpus // workers))
     if threads < 2:
-        # LibRaw is left unlimited here; native demosaics take one thread per worker.
         from core.raw_native_demosaic import native_decode_threads
 
         with native_decode_threads(1):
@@ -530,7 +523,6 @@ def _luma_lut(
         x = np.clip(x * exp_shift, 0.0, 1.0)
     if gamma_a > 1.0:
         if gamma_b > 0.0:
-            # Standard sRGB / Rec.709 transfer curve (LibRaw gamma=(2.4, 12.92)).
             threshold = 0.04045 / gamma_b
             y = np.where(
                 x <= threshold,
@@ -577,9 +569,6 @@ def _read_linear_raw_tiff_proxy(
             if found is None:
                 return None
             direct_info, raw_page = found
-            # For sRGB mode (linear_metadata is None), rawpy applies the camera
-            # color matrix + WB + gamma. Alignment luma can safely use tifffile
-            # directly, whereas RGB exposure proxies defer to rawpy for exact WB/color.
             if not is_luma and source.linear_metadata is None:
                 return None
 
@@ -657,8 +646,6 @@ def _read_linear_raw_tiff_proxy(
             require_memory(int(sampled.nbytes) + resize_bytes)
             sampled = np.ascontiguousarray(sampled, dtype=np.uint16)
 
-    # Calibrate & clip in uint16 BEFORE area downscale so alternating shadow/black
-    # codes cannot cancel each other during spatial averaging.
     if sampled_is_u16 and needs_calib:
         lut_u16 = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, np.dtype(np.uint16).str)
         rows, cols = int(sampled.shape[0]), int(sampled.shape[1])
@@ -803,7 +790,7 @@ def _bayer_green_full_pair(
     g0_w = g0.astype(np.uint32)
     g1_w = g1.astype(np.uint32)
 
-    if r0 == 0 and c0 == 1:  # RGGB / BGGR: non-green sites are (0,0) and (1,1)
+    if r0 == 0 and c0 == 1:
         g0_left = np.empty_like(g0_w)
         g0_left[:, 1:] = g0_w[:, :-1]
         g0_left[:, 0] = g0_w[:, 0]
@@ -819,7 +806,7 @@ def _bayer_green_full_pair(
         g0_down[:-1, :] = g0_w[1:, :]
         g0_down[-1, :] = g0_w[-1, :]
         out[1::2, 1::2] = ((g1_w + g1_right + g0_w + g0_down + 2) >> 2).astype(lut_g0.dtype)
-    else:  # GRBG / GBRG: non-green sites are (0,1) and (1,0)
+    else:
         g0_right = np.empty_like(g0_w)
         g0_right[:, :-1] = g0_w[:, 1:]
         g0_right[:, -1] = g0_w[:, -1]
@@ -1031,8 +1018,6 @@ def decode_raw_luma_proxy(
                     _check_cancel(should_cancel)
                     return green
 
-            # Non-Bayer (e.g. X-Trans) or odd-dimension / non-square-pixel fallback:
-            # use LibRaw half_size=True with LINEAR demosaic when supported.
             is_cfa_mosaic = raw.raw_type == rawpy.RawType.Flat
             half_ok = (
                 is_cfa_mosaic
@@ -1146,7 +1131,6 @@ def decode_raw_rgb_proxy(
             out_h, out_w = _proxy_target_dims(oriented_h, oriented_w, target_width)
             sensor_h, sensor_w = raw_sensor_shape(sizes)
 
-            # Avoid inspecting raw_type/raw_pattern before raw.unpack() (rawpy auto-unpacks).
             file_bytes = os.path.getsize(opened_path)
             est_out = ((oriented_h + 1) // 2) * ((oriented_w + 1) // 2) * 6
             require_memory(raw_decode_bytes(sensor_w, sensor_h, est_out, file_bytes))
@@ -1353,7 +1337,6 @@ def estimate_raw_full_decode_bytes(frame: Any) -> int:
     if direct_info is not None and source.linear_metadata is not None:
         if direct_info.is_memmappable:
             return raw_decode_bytes(w, h, out_bytes, file_bytes, linear_direct=True)
-        # Compressed LinearRaw materializes the full uncompressed IFD plus output.
         full_ifd_bytes = direct_info.width * direct_info.height * max(1, direct_info.samplesperpixel) * 2
         return full_ifd_bytes + out_bytes + file_bytes
 

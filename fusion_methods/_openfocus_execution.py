@@ -1,15 +1,13 @@
 """One bounded execution layer for an OpenFocus job and its ordered row passes."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import contextmanager
-from contextvars import ContextVar
 from functools import wraps
 from inspect import signature
 from threading import Event
 
 from core.frame_storage import capture_scratch, run_with_scratch, scratch_directory
+from utils.memory import _ACTIVE_EXECUTION as _current
 
-_current = ContextVar('openfocus_execution', default=None)
-# Below this size scheduling competes with the native row kernels themselves.
 _ROW_PARALLEL_PIXELS = 512 * 512
 
 
@@ -31,7 +29,6 @@ def execution_job(function):
             try:
                 return function(*args, **kwargs)
             finally:
-                # Join initializers and workers before restoring native pools.
                 job.close()
                 _current.reset(token)
     return wrapped
@@ -94,8 +91,6 @@ def configure_rows(frames, img_resize, algorithm, thread_count, should_cancel):
     from core import resource_policy as policy
     from core._native import native_available
     from core.source_frames import frame_resolution_bytes
-    # Accumulators, one producer and decoder are job-wide, never multiplied
-    # by spatial workers. Mapped planes remain the serial fallback.
     native = native_available()
     channels = frames[0].shape[2] if len(frames[0].shape) == 3 else 1
     plane_cap = policy.frame_ram_budget(policy.probe_memory())
@@ -229,8 +224,6 @@ class _Execution:
         else:
             parallel = length * width >= _ROW_PARALLEL_PIXELS
         if self.row_mode and tasks > 1 and parallel:
-            # Current free RAM, including all already resident planes, governs
-            # each pass. Admission never happens inside frame release locks.
             workers = min(self.workers, self.plan(tasks, scratch_bytes).workers)
         scratch = capture_scratch()
 
@@ -266,7 +259,6 @@ class _Execution:
             self.stop.set()
             for future in futures:
                 future.cancel()
-            # Never unwind source/workspace owners while native work runs.
             wait(futures)
             raise
 

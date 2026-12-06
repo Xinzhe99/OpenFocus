@@ -532,7 +532,7 @@ void synth_detail_band_impl(
     }
 }
 
-}  // namespace
+}
 
 void of_pyr_down_from_raw_cpp(
     const ArrayView& source,
@@ -1052,11 +1052,11 @@ inline int pyr_threads(int64_t pixels, int num_threads) {
     return static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(num_threads, wanted)));
 }
 
-inline int64_t down_ring_band(int64_t /*out_h*/, int /*threads*/) {
+inline int64_t down_ring_band(int64_t , int ) {
     return kRingDownBand;
 }
 
-inline int64_t up_ring_band(int64_t /*height*/, int /*threads*/) {
+inline int64_t up_ring_band(int64_t , int ) {
     return kRingUpBand;
 }
 
@@ -1208,7 +1208,6 @@ void up_horiz_3c_span(
     const int64_t mid_start = std::max(x_start, ix_start);
     const int64_t mid_stop = std::min(x_stop, pair_stop);
     if (mid_stop > mid_start) {
-        // Align mid_start down and mid_stop up within [ix_start, pair_stop] so pairs stay even.
         const int64_t even_start = ix_start + ((mid_start - ix_start) & ~int64_t{1});
         const int64_t even_stop = std::min(pair_stop, ix_start + (((mid_stop - ix_start) + 1) & ~int64_t{1}));
         if (simd::use_avx2() && (even_stop - even_start) >= 4) {
@@ -1311,9 +1310,9 @@ void synth_scalar_row(
     }
 }
 
-}  // namespace
+}
 
-int64_t of_pyr_worker_scratch_floats(int64_t /*height*/, int64_t width, int64_t channels) {
+int64_t of_pyr_worker_scratch_floats(int64_t , int64_t width, int64_t channels) {
     const int64_t cw = (width + 1) / 2;
     const int64_t need = std::max(int64_t{4} * cw * channels, int64_t{5} * width * channels);
     return ((need + 15) & ~int64_t{15}) + 16;
@@ -1397,7 +1396,6 @@ void of_pyr_process_level0_raw_cpp(
         return;
     }
 
-    // 1. Downsample raw -> coarse0 using 4-row L1/L2 ring cache.
     parallel_down_ring<true>(source, coarse0, scratch_pool, scratch_stride_floats, factor, num_threads);
 
     const int64_t elems = width * channels;
@@ -1413,7 +1411,6 @@ void of_pyr_process_level0_raw_cpp(
     uint16_t* best_base = static_cast<uint16_t*>(best0.data);
     const int64_t best_sy = best0.stride[0];
 
-    // 2A. Unfiltered mode (q == 0): single-pass detail + weight + merge!
     if (q == 0) {
         parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
             RowRingCache ring;
@@ -1464,8 +1461,6 @@ void of_pyr_process_level0_raw_cpp(
         return;
     }
 
-    // 2B. Smoothed mode on Frame 0 (q > 0 && first == true):
-    // Compute detail -> accumulator0 and unfiltered weight -> best0 in ONE pass, then IIR-filter best0 in-place!
     if (first) {
         parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
             RowRingCache ring;
@@ -1484,7 +1479,6 @@ void of_pyr_process_level0_raw_cpp(
                 const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
                 const bool y_border = (height > 2) && (y == 0 || y == height - 1);
 
-                // Pairwise even+odd interior fast path (5 loads for 2 rows instead of 10!)
                 if (!odd && y + 1 < stop && !y_border
                         && !(height > 2 && y + 1 == height - 1)
                         && first_k == 0 && last_k == 5 && use_avx2_3c) {
@@ -1550,11 +1544,9 @@ void of_pyr_process_level0_raw_cpp(
         return;
     }
 
-    // 2C. Smoothed mode on Frames 1..K-1 (q > 0 && first == false):
     uint16_t* w_base = static_cast<uint16_t*>(weight0->data);
     const int64_t w_sy = weight0->stride[0];
 
-    // Step 1: Pairwise Level-0 weights using 5-row L2 ring cache.
     parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
         RowRingCache ring;
         ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
@@ -1621,7 +1613,6 @@ void of_pyr_process_level0_raw_cpp(
         }
     });
 
-    // Step 2: In-place IIR smoothing on weight0.
     of_depth_axis_iir_cpp(
         w_base, w_sy, nullptr, 0, w_base, w_sy,
         height, width, q, t, 0, 0, filter_count, 1,
@@ -1631,14 +1622,12 @@ void of_pyr_process_level0_raw_cpp(
         height, width, q, t, 0, 0, filter_count, 0,
         iir_axis_threads(height * width, 0, num_threads));
 
-    // Step 3: Sparse 64-column-block + 5-row ring Level-0 merge.
     const bool avx2_skip = simd::use_avx2() && width >= 16;
     const int64_t num_blks = (width + 63) / 64;
 
     parallel_bands_indexed(height, kRingUpBand, threads, [&](int slot, int64_t band_start, int64_t band_stop) {
         float* worker_buf = scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats;
 
-        // Fast 3-channel path with 16-row sub-bands & 64-pixel horizontal block masks (up to width 16384).
         if (use_avx2_3c && num_blks <= 256) {
             for (int64_t s0 = band_start; s0 < band_stop; s0 += 16) {
                 const int64_t s1 = std::min(band_stop, s0 + 16);
@@ -1773,7 +1762,6 @@ void of_pyr_process_level0_raw_cpp(
             return;
         }
 
-        // General channel/layout path using lazy 5-row ring cache.
         RowRingCache ring;
         ring.init(worker_buf, elems, 5);
         auto compute_u = [&](int64_t cy, float* dst_row) {
@@ -1853,7 +1841,6 @@ void of_pyr_process_level_f32_cpp(
         return;
     }
 
-    // 1. Downsample fine -> coarse using 4-row L1/L2 ring cache.
     parallel_down_ring<false>(fine, coarse, scratch_pool, scratch_stride_floats, 1.0f, num_threads);
 
     const int64_t elems = width * channels;
@@ -1867,7 +1854,6 @@ void of_pyr_process_level_f32_cpp(
     uint16_t* best_base = static_cast<uint16_t*>(best.data);
     const int64_t best_sy = best.stride[0];
 
-    // 2A. Unfiltered mode (q == 0): single-pass detail + weight + merge without touching fine or weight!
     if (q == 0) {
         parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
             RowRingCache ring;
@@ -1916,8 +1902,6 @@ void of_pyr_process_level_f32_cpp(
         return;
     }
 
-    // 2B. Smoothed mode on Frame 0 (q > 0 && first == true):
-    // Write detail directly to accumulator and unfiltered weight directly to best, then IIR-filter best!
     if (first) {
         parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
             RowRingCache ring;
@@ -1995,7 +1979,6 @@ void of_pyr_process_level_f32_cpp(
         return;
     }
 
-    // 2C. Smoothed mode on Frames 1..K-1 (q > 0 && first == false):
     uint16_t* w_base = static_cast<uint16_t*>(weight->data);
     const int64_t w_sy = weight->stride[0];
 
@@ -2299,4 +2282,4 @@ void of_pyr_output_parallel_f32_cpp(
     });
 }
 
-}  // namespace openfocus
+}

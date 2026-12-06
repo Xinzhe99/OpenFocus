@@ -22,13 +22,12 @@ except ImportError:
 
 from utils.image_utils import read_image_exif
 
-# Standard EXIF tag IDs
 _TAG_EXIF_IFD = 0x8769
-_TAG_EXPOSURE_TIME = 33434          # 0x829A
-_TAG_FNUMBER = 33437                # 0x829D
-_TAG_ISO_SPEED = 34855              # 0x8827 (ISOSpeedRatings / PhotographicSensitivity)
-_TAG_REC_EXPOSURE_INDEX = 34866     # 0x8832 (RecommendedExposureIndex)
-_TAG_EXPOSURE_BIAS = 37380          # 0x9204
+_TAG_EXPOSURE_TIME = 33434
+_TAG_FNUMBER = 33437
+_TAG_ISO_SPEED = 34855
+_TAG_REC_EXPOSURE_INDEX = 34866
+_TAG_EXPOSURE_BIAS = 37380
 
 DEFAULT_EV_STEP = 1.0 / 3.0
 
@@ -101,7 +100,6 @@ def quantize_ev(ev: float, step: float = DEFAULT_EV_STEP) -> float:
     if not math.isfinite(step_val) or step_val <= 0.0:
         step_val = DEFAULT_EV_STEP
     bucket = round(float(ev) / step_val) * step_val
-    # Normalize -0.0 to 0.0 and clamp floating-point representation drift.
     rounded = round(bucket, 2)
     return 0.0 if abs(rounded) < 1e-9 else rounded
 
@@ -161,7 +159,6 @@ def read_exposure_info(path: str) -> ExposureInfo:
     except Exception:
         pass
 
-    # Fallback for RAW/TIFF containers whose EXIF lives in a TIFF header.
     try:
         from core.image_loader import _read_exif_bytes
         raw_bytes = _read_exif_bytes(path)
@@ -244,7 +241,6 @@ def split_by_exposure_with_labels(
     if not ev100_values and not bias_values:
         return [("NoEXIF", items)]
 
-    # Determine whether to bucket by measured EV100 or by ExposureBiasValue.
     ev100_varies = (
         len(ev100_values) > 1
         and (max(ev100_values) - min(ev100_values)) >= max(1e-3, float(ev_step or DEFAULT_EV_STEP) * 0.5)
@@ -270,7 +266,6 @@ def split_by_exposure_with_labels(
     for item, info in zip(items, per_item_info):
         bucket_key: Optional[float]
         if use_measured and info.ev100 is not None and reference_ev100 is not None:
-            # Lower EV100 means brighter exposure (+EV offset relative to reference).
             rel_ev = reference_ev100 - info.ev100
             bucket_key = quantize_ev(rel_ev, ev_step)
         elif info.exposure_bias is not None:
