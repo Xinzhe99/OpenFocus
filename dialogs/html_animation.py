@@ -120,7 +120,6 @@ class HtmlAnimationDialog(QDialog):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
-        # Source stack selection
         self.source_combo = QComboBox()
         if has_registered:
             self.source_combo.addItem(trans.t("menu_registered_stack"), "registered")
@@ -147,7 +146,6 @@ class HtmlAnimationDialog(QDialog):
         range_row.addWidget(self.last_frame, 1)
         form.addRow(f"{first_label} / {last_label}:", range_row)
 
-        # Max width preset
         self.width_combo = QComboBox()
         self.width_combo.addItem("800 px", 800)
         self.width_combo.addItem("1280 px", 1280)
@@ -158,13 +156,11 @@ class HtmlAnimationDialog(QDialog):
         self.width_combo.setCurrentIndex(width_index if width_index >= 0 else 1)
         form.addRow(trans.t("html_anim_max_width"), self.width_combo)
 
-        # Image format
         self.format_combo = QComboBox()
         self.format_combo.addItem("WebP", "webp")
         self.format_combo.addItem("JPEG", "jpeg")
         form.addRow(trans.t("html_anim_format"), self.format_combo)
 
-        # Quality (75-95)
         q_row = QHBoxLayout()
         self.quality_slider = QSlider(Qt.Orientation.Horizontal)
         self.quality_slider.setRange(75, 95)
@@ -179,17 +175,14 @@ class HtmlAnimationDialog(QDialog):
         q_row.addWidget(self.quality_value)
         form.addRow(trans.t("html_anim_quality"), q_row)
 
-        # Default FPS
         self.fps_spin = StepperSpinBox(minimum=1, maximum=60, decimals=0, step=1, value=defaults.fps)
         self.fps_spin.setValue(_read_int(settings, "fps", int(defaults.fps)))
         self.fps_spin.setSuffix(" FPS")
         form.addRow(trans.t("html_anim_fps"), self.fps_spin)
 
-        # Viewer title
         self.title_edit = QLineEdit(default_title or "OpenFocus Interactive Focus Stack")
         form.addRow(trans.t("html_anim_title_label"), self.title_edit)
 
-        # Toggles
         self.ping_pong_chk = QCheckBox(trans.t("html_anim_ping_pong"))
         self.ping_pong_chk.setChecked(True)
         form.addRow("", self.ping_pong_chk)
@@ -213,7 +206,6 @@ class HtmlAnimationDialog(QDialog):
         self.frame_count.setVisible(bool(self._sources))
         self.size_estimate.setVisible(bool(self._sources))
 
-        # Buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         cancel_btn = QPushButton(trans.t("btn_cancel"))

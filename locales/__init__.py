@@ -3,30 +3,43 @@ import importlib
 import logging
 import os
 from importlib.util import find_spec
+from typing import Any
 
 from constants import LANGUAGE_PACK_ORDER
 
 _logger = logging.getLogger("openfocus.locales")
 
+
+class _FallbackQObject:
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+
+class _NoopSignal:
+    def connect(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    def disconnect(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    def emit(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+
+def _fallback_pyqt_signal(*_args: object, **_kwargs: object) -> _NoopSignal:
+    return _NoopSignal()
+
+
+QObject: Any
+pyqtSignal: Any
 try:
-    from PyQt6.QtCore import QObject, pyqtSignal
+    from PyQt6.QtCore import QObject as _QtQObject, pyqtSignal as _qt_pyqtSignal
+
+    QObject = _QtQObject
+    pyqtSignal = _qt_pyqtSignal
 except ImportError:
-    class QObject:  # type: ignore[no-redef]
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-    class _NoopSignal:
-        def connect(self, *_args, **_kwargs):
-            pass
-
-        def disconnect(self, *_args, **_kwargs):
-            pass
-
-        def emit(self, *_args, **_kwargs):
-            pass
-
-    def pyqtSignal(*_args, **_kwargs):  # type: ignore[misc]
-        return _NoopSignal()
+    QObject = _FallbackQObject
+    pyqtSignal = _fallback_pyqt_signal
 
 from .en import EN
 from .batch_ome_i18n import BATCH_OME_TRANSLATIONS
@@ -1247,13 +1260,10 @@ class TranslationManager(QObject):
     def __init__(self):
         super().__init__()
 
-        # Auto-detect from the shipped and source language packs.
-        # The legacy UTC+8 fallback stays for hosts where QLocale reports an
-        # unusable value (some stripped Linux images answer 'C').
         detected = None
         try:
             from PyQt6.QtCore import QLocale
-            name = QLocale.system().name() or ""  # e.g. 'zh_CN', 'pt_BR'
+            name = QLocale.system().name() or ""
             detected = self._match_locale(name)
         except Exception:
             detected = None
@@ -1265,8 +1275,6 @@ class TranslationManager(QObject):
             except Exception:
                 pass
 
-        # Defer non-English packs until requested so startup does not parse
-        # and overlay all 12 translation tables up front.
         self._translations = {"en": _apply_pack_overlays("en", dict(EN))}
         self._unavailable_packs = set()
         self._extra_attempted = False
@@ -1280,7 +1288,6 @@ class TranslationManager(QObject):
 
     @current_lang.setter
     def current_lang(self, lang_code):
-        # Render workers set the language without emitting a UI signal.
         self.has_language(lang_code)
         self._current_lang = lang_code
 
@@ -1294,11 +1301,6 @@ class TranslationManager(QObject):
         self._translations = value
         self._all_loaded = True
 
-    # -- language packs ------------------------------------------------------
-
-    # Ordered so the menu lists languages consistently no matter what the
-    # filesystem returns. 'en'/'zh' live in en.py/zh.py; 'ja'/'es' ship in
-    # _extra.py; everything else is one <code>.py module in this package.
     PACK_ORDER = LANGUAGE_PACK_ORDER
     LANG_NAMES = {
         "en": "English", "zh": "中文", "ja": "日本語", "es": "Español",
@@ -1322,7 +1324,6 @@ class TranslationManager(QObject):
         # the same zh pack, which is Simplified.
         if primary in ("zh", "ja", "ko"):
             return primary
-        # Portuguese: one pack covers both, labelled pt-BR in the source text.
         if primary == "pt":
             return "pt"
         return primary or None
@@ -1333,11 +1334,16 @@ class TranslationManager(QObject):
         self._extra_attempted = True
         try:
             from ._extra import EXTRA_TRANSLATIONS
+            if not isinstance(EXTRA_TRANSLATIONS, dict):
+                raise TypeError('extra language packs must be a dictionary')
+            loaded = {}
             for lang_code, lang_dict in EXTRA_TRANSLATIONS.items():
-                merged = self._translations.setdefault(lang_code, {})
-                merged.update(lang_dict)
-                _apply_pack_overlays(lang_code, merged)
-        except Exception as exc:  # noqa: BLE001 - report, never hide
+                if not isinstance(lang_code, str) or not isinstance(lang_dict, dict) or not lang_dict:
+                    raise ValueError('extra language pack has no non-empty language dictionary')
+                merged = {**self._translations.get(lang_code, {}), **lang_dict}
+                loaded[lang_code] = _apply_pack_overlays(lang_code, merged)
+            self._translations.update(loaded)
+        except (ImportError, OSError, SyntaxError, ValueError, TypeError, KeyError) as exc:
             _logger.warning("extra language pack failed to load: %s", exc)
 
     def _scan_extra_pack_codes(self, warn_on_error: bool = False):
@@ -1377,7 +1383,7 @@ class TranslationManager(QObject):
             if not isinstance(pack, dict) or not pack:
                 raise ValueError('module has no non-empty language dictionary')
             self._translations[code] = _apply_pack_overlays(code, dict(pack))
-        except Exception as exc:  # noqa: BLE001 - report, never hide
+        except (ImportError, OSError, SyntaxError, ValueError, TypeError, KeyError) as exc:
             self._unavailable_packs.add(code)
             _logger.warning("language pack '%s' failed to load: %s", code, exc)
 
@@ -1439,7 +1445,6 @@ class TranslationManager(QObject):
     def get(self, key, default=None):
         val = self._translations.get(self.current_lang, {}).get(key)
         if val is None:
-            # Fallback to english
             val = self._translations.get('en', {}).get(key)
         return val if val is not None else (default if default is not None else key)
 
@@ -1447,5 +1452,4 @@ class TranslationManager(QObject):
         return self.get(key)
 
 
-# Global instance
 trans = TranslationManager()

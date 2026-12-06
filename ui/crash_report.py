@@ -49,8 +49,6 @@ def _tail(path):
 
 
 def _startup_build(log_path, session, pid):
-    # Executable entry points emit the banner immediately after configuring
-    # logging. Checking segment starts avoids banners in multiline messages.
     for index in range(logging_setup.BACKUP_COUNT, -1, -1):
         path = Path(f'{log_path}.{index}') if index else log_path
         try:
@@ -112,8 +110,6 @@ def previous_crash(acknowledged=()):
         legacy_key = hashlib.sha256(path.name.encode('utf-8')).hexdigest()
         if key in acknowledged or (source == 'logs' and legacy_key in acknowledged):
             continue
-        # An occupied PID may have been reused. Conservatively defer the offer
-        # until the PID is free rather than reading a possibly active session.
         if pid not in active:
             active[pid] = logging_setup._process_alive(pid)
         if active[pid]:

@@ -113,7 +113,6 @@ class WatchFolderDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
-        # ---- Header banner -----------------------------------------------
         header = QHBoxLayout()
         header.setSpacing(12)
 
@@ -151,7 +150,6 @@ class WatchFolderDialog(QDialog):
         header.addLayout(badges)
         root.addLayout(header)
 
-        # ---- Main vertical splitter (scrollable config + activity log) ---
         self._main_splitter = QSplitter(Qt.Orientation.Vertical)
         self._main_splitter.setChildrenCollapsible(False)
 
@@ -168,7 +166,6 @@ class WatchFolderDialog(QDialog):
         upper_layout.setContentsMargins(0, 0, 2, 0)
         upper_layout.setSpacing(10)
 
-        # ---- Folders group -----------------------------------------------
         self.dirs_group = QGroupBox(trans.t("watch_folder_dirs_group"))
         dirs_grid = QGridLayout(self.dirs_group)
         dirs_grid.setContentsMargins(12, 12, 12, 12)
@@ -202,7 +199,6 @@ class WatchFolderDialog(QDialog):
 
         upper_layout.addWidget(self.dirs_group)
 
-        # ---- Processing settings group -----------------------------------
         self.settings_group = QGroupBox(trans.t("watch_folder_settings_group"))
         settings_grid = QGridLayout(self.settings_group)
         settings_grid.setContentsMargins(12, 12, 12, 12)
@@ -291,7 +287,6 @@ class WatchFolderDialog(QDialog):
         self._seed_methods_from_parent()
         upper_layout.addWidget(self.settings_group)
 
-        # ---- Controls bar ------------------------------------------------
         controls = QHBoxLayout()
         controls.setSpacing(8)
 
@@ -365,7 +360,6 @@ class WatchFolderDialog(QDialog):
         )
         self._main_splitter.addWidget(self._upper_scroll)
 
-        # ---- Activity Log Table ------------------------------------------
         self.log_group = QGroupBox(trans.t("watch_folder_log_group"))
         self.log_group.setMinimumHeight(200)
         log_layout = QVBoxLayout(self.log_group)

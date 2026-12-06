@@ -25,10 +25,6 @@ from core.algorithms import get_fusion
 OPEN_FRAMES_FILTER_KEY = "ui/open_frames_filter"
 OPEN_VIDEO_FILTER_KEY = "ui/open_video_filter"
 
-# File types offered on their own in the Open Image Frames picker. A folder
-# holding camera JPEGs next to their raw files can then show one kind only:
-# desktop pickers often describe both as just "Image". Raw files get an entry
-# for all raw formats and one per raw format (ORF, CR2, ...).
 _OPEN_FRAMES_TYPE_FILTERS = (
     ("JPEG", (".jpg", ".jpeg", ".jpe", ".jfif")),
     ("TIFF", (".tif", ".tiff", ".tf2", ".tf8", ".btf")),
@@ -151,7 +147,7 @@ class StackReviewWorker(QThread):
             self.results = analyze_frames(self.frames, cancel=lambda: self._cancelled)
         except InterruptedError:
             self._cancelled = True
-        except Exception as exc:  # report failures on the UI thread
+        except Exception as exc:
             self.error = str(exc)
 
 
@@ -260,7 +256,6 @@ class SourceManager(QObject):
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         if box.exec() != QMessageBox.StandardButton.Yes:
             return
-        # A nested event loop in the confirmation can start a new operation.
         if self._reset_busy() or self._stack_baseline is not baseline:
             show_warning_box(window, trans.t("reset_stack_title"), trans.t("reset_stack_busy"))
             return
@@ -379,8 +374,6 @@ class SourceManager(QObject):
                 and entry["reference_index"] not in excluded]
 
     def bind_source_actions(self, view):
-        # Qt maps Ctrl in portable key sequences to Command on macOS. Keep
-        # Ctrl+A for ordinary multi-row selection, independently of inclusion.
         def add_action(keys, callback):
             action = QAction(view)
             action.setShortcut(QKeySequence(keys))
@@ -472,9 +465,6 @@ class SourceManager(QObject):
         if not window_unavailable(self.window):
             self.refresh_review_text()
 
-    # ------------------------------------------------------------------
-    # UI helpers
-    # ------------------------------------------------------------------
     def update_source_images_count(self) -> None:
         count = self.window.file_list.count()
         self._refresh_source_count()
@@ -556,7 +546,6 @@ class SourceManager(QObject):
         def identity(path):
             return file_identity(path) or path_key(path)
 
-        # A container can contribute many rows. Probe each recorded spelling once.
         spellings = set(existing)
         seen = {identity(path) for path in spellings if path}
         unique = []
@@ -665,7 +654,7 @@ class SourceManager(QObject):
                 candidates = drop_companion_jpegs(candidates)
                 mixed = any(not is_raw_source(entry_path) for _, entry_path in candidates)
             except OSError:
-                mixed = False  # The worker reports directory errors without changing the stack.
+                mixed = False
             if mixed:
                 reject_start(trans.t("linear_raw_invalid"))
                 return
@@ -702,7 +691,6 @@ class SourceManager(QObject):
                     and self._stack_baseline is baseline
                     and getattr(window, "linear_dng_metadata", None) is metadata)
 
-        # A discarded generation never reaches the publication point.
         result_error = "CANCELLED"
         import time as _time
         load_started_at = _time.monotonic()
@@ -739,12 +727,7 @@ class SourceManager(QObject):
         )
         self._load_worker._load_applied = False
         self._load_accept_event = accept_event
-        # Remembered so the frames just decoded can be traced back to the files
-        # they came from (project files need that to round-trip).
         self._load_source = (folder, video, filepaths)
-        # Load-identity token: a slow in-flight load whose result arrives
-        # after the user swapped the stack (e.g. via drag-drop) is discarded
-        # instead of silently replacing what they see.
         self._load_generation = getattr(self, "_load_generation", 0) + 1
         generation = self._load_generation
 
@@ -753,8 +736,6 @@ class SourceManager(QObject):
                     and not getattr(worker, "is_cancelled", False)
                     and generation == getattr(self, "_load_generation", -1))
 
-        # Preparing or displaying frames may run a nested Qt event loop. Keep
-        # the loader busy until both its thread and its GUI transaction finish.
         result_handled = thread_finished = False
         missing = object()
 
@@ -771,7 +752,7 @@ class SourceManager(QObject):
             previous_baseline = None
             try:
                 if not load_is_current():
-                    return  # superseded by a newer load request
+                    return
                 skipped_duplicates = (duplicate_sources or 0) + getattr(worker, "duplicate_sources", 0)
                 if getattr(worker, "duplicates_only", False):
                     if not reject_changed_append():
@@ -850,8 +831,6 @@ class SourceManager(QObject):
                 if reject_changed_append():
                     return
                 if crash_restore:
-                    # Cancellation applies to decode and replay, before Qt
-                    # publishes the stack and applies the project settings.
                     self._load_cancel_button.setEnabled(False)
                 from utils import watermark
                 state_fields = ("current_folder_path", "source_px_um", "linear_dng_metadata",
@@ -862,8 +841,6 @@ class SourceManager(QObject):
                                 *(attr for attr, _ in watermark.ATTRS.values()),
                                 *(attr for attr, _ in watermark.SCOPE_ATTRS.values()),
                                 *watermark.TARGET_CONFIG_ATTRS.values(), watermark.STACK_LINEAGE_ATTR)
-                # Rotating the lineage is what isolates the replaced stack's
-                # outputs; a rolled-back load must restore the old one.
                 watermark.stack_lineage(window)
                 previous_window_state = {name: getattr(window, name, missing)
                                          for name in state_fields}
@@ -885,9 +862,6 @@ class SourceManager(QObject):
                 if not append or not window.raw_images:
                     window.linear_dng_metadata = worker.linear_dng_metadata
                 if not append:
-                    # First paint runs inside _apply_load_options. A watermark
-                    # validated for the outgoing stack may fail on the incoming
-                    # canvas and open a modal before the load can finish.
                     watermark.reset_for_new_stack(window)
                     invalidate = getattr(window, "invalidate_annotation_caches", None)
                     if callable(invalidate):
@@ -898,15 +872,12 @@ class SourceManager(QObject):
                     history = getattr(window, "output_list", None)
                     if history is not None:
                         history.setCurrentRow(-1)
-                    # A project load restores its own settings in on_success.
                     persist = getattr(window, "persist_settings", None)
                     if callable(persist):
                         try:
                             persist()
                         except Exception:
                             pass
-                    # Update history metadata without repainting the old result
-                    # the stack replacement just cleared from the result view.
                     refresh = getattr(getattr(window, "output_manager", None),
                                       "refresh_annotation_export_state", None)
                     if callable(refresh):
@@ -920,12 +891,9 @@ class SourceManager(QObject):
                 if on_success is not None:
                     on_success()
                 self._remember_last_stack(folder, video, appended=append_target is not None)
-                # Exports inherit the source metadata from now on
                 from utils.image_utils import set_source_exif
                 set_source_exif(getattr(window.image_loader, "source_exif", b""))
 
-                # Recovery already has a validated snapshot of this exact
-                # session. Avoid probing its sources again on the GUI thread.
                 if not crash_restore:
                     from utils import recovery
                     recovery.write_snapshot(window)
@@ -934,7 +902,7 @@ class SourceManager(QObject):
                     self._show_load_issues_notice(worker, len(images), skipped_drop_items,
                                                   skipped_duplicates)
                 worker._load_applied = load_is_current()
-            except Exception as exc:  # pylint: disable=broad-except
+            except Exception as exc:
                 result_error = str(exc) or "Load failed"
                 if not accepted and previous_window_state is not None:
                     for name, value in previous_window_state.items():
@@ -1103,8 +1071,6 @@ class SourceManager(QObject):
             included = list(self.window.effective_stack()[2])
 
             def start():
-                # Keep the request cancellable until this event-loop turn;
-                # replacing the stack or starting a new load invalidates it.
                 if render._render_after_load is not request:
                     return
                 render._render_after_load = None
@@ -1209,12 +1175,11 @@ class SourceManager(QObject):
         if not appended and (folder or video):
             source = {"kind": "folder" if folder else "video", "path": os.path.abspath(folder or video)}
         else:
-            # Each page of a multipage file records the same source path.
             paths = [path for path, _ in groupby(window.image_source_paths)]
             if not paths or not all(paths) or any(
                     os.path.splitext(path)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS
                     for path in paths):
-                return  # The usual loaders cannot replay a mixed video and image stack.
+                return
             source = {"kind": "frames", "paths": paths}
         get_settings().setValue(LAST_STACK_KEY, {
             **source,
@@ -1336,7 +1301,7 @@ class SourceManager(QObject):
         except OSError:
             if strict:
                 raise
-            return []  # Let the worker report inaccessible folders.
+            return []
 
     def _scan_stack_folder(self, folder, *, inspect_subfolders=False):
         from core.image_loader import ImageStackLoader, drop_companion_jpegs
@@ -1360,8 +1325,6 @@ class SourceManager(QObject):
         from utils.logging_setup import log_action
         log_action("load_stack", folder=folder_path, append=append)
 
-        # 同一文件夹再次导入按"重新加载"处理：追加只会得到帧数翻倍的
-        # 重复栈（恢复会话后再导入、拖同一文件夹两次都触发过）
         current_folder = getattr(window, "current_folder_path", "") or ""
         same_folder = bool(current_folder) and (
             os.path.normcase(os.path.abspath(folder_path))
@@ -1370,7 +1333,6 @@ class SourceManager(QObject):
         if same_folder and getattr(window, "linear_dng_metadata", None) is not None:
             linear_raw = True
         else:
-            # Appending to a stack inherits its import mode regardless of the folder contents.
             if append and getattr(window, 'raw_images', None):
                 paths = ()
             else:
@@ -1387,8 +1349,6 @@ class SourceManager(QObject):
         if scale_factor is None:
             return
 
-        # Decode on a background thread so the window stays responsive on
-        # large stacks; the continuation runs on the UI thread via the signal.
         self._start_load_worker(
             folder=folder_path, scale=scale_factor, append=append, linear_raw=linear_raw,
             on_success=lambda: window.add_recent_file(folder_path) if hasattr(window, "add_recent_file") else None,
@@ -1419,7 +1379,7 @@ class SourceManager(QObject):
         try:
             return self._scan_stack_folder(folder, inspect_subfolders=True)
         except OSError:
-            return None, False  # Let the existing folder loader report inaccessible folders.
+            return None, False
 
     def prompt_and_load_stack(self) -> None:
         from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
@@ -1534,8 +1494,6 @@ class SourceManager(QObject):
             if replay:
                 add_recent_frame_set(self.window, paths, linear_raw=linear_raw)
                 return
-            # The loader can skip invalid sources or RAW companion JPEGs.
-            # Keep the original file order, with each multipage file as one input.
             loaded = set(self.window.image_source_paths)
             add_recent_frame_set(self.window, (path for path in paths if path in loaded), linear_raw=linear_raw)
 
@@ -1577,8 +1535,6 @@ class SourceManager(QObject):
         if not urls:
             return False
 
-        # Accept if single directory, or one-or-more files
-        # We will further validate on drop
         return True
 
     def handle_drop_event(self, event: QDropEvent) -> None:
@@ -1594,7 +1550,6 @@ class SourceManager(QObject):
             event.acceptProposedAction()
             return
 
-        # If a single directory was dropped, ask user how to import
         if len(paths) == 1 and os.path.isdir(paths[0]):
             from dialogs import FolderImportDialog
             dialog = FolderImportDialog(paths[0], self.window)
@@ -1603,20 +1558,17 @@ class SourceManager(QObject):
                     self.load_image_stack(paths[0], append=True)
                     event.acceptProposedAction()
                 else:
-                    # 多组图像栈 - 先弹出下采样设置
                     scale = self._ask_load_scale(folder=paths[0])
                     if scale is None:
                         event.ignore()
                         return
 
-                    # 打开批处理对话框并预加载文件夹
                     self.window.show_batch_processing_dialog(preload_folder_paths=[paths[0]], scale_factor=scale)
                     event.acceptProposedAction()
             else:
                 event.ignore()
             return
 
-        # If multiple directories and/or video files were dropped, open batch dialog
         from core.video_import import is_video_file
         if len(paths) > 1 and all(
             os.path.isdir(p) or (os.path.isfile(p) and is_video_file(p))
@@ -1636,7 +1588,6 @@ class SourceManager(QObject):
             event.acceptProposedAction()
             return
 
-        # Check if a single video file was dropped
         from core.image_loader import ImageStackLoader
         if len(paths) == 1 and os.path.isfile(paths[0]):
             ext = os.path.splitext(paths[0])[1].lower()
@@ -1646,14 +1597,12 @@ class SourceManager(QObject):
                 event.acceptProposedAction()
                 return
 
-        # Otherwise treat dropped items as a list of files
         filepaths = [p for p in paths if os.path.isfile(p)]
         if not filepaths:
             show_warning_box(self.window, trans.t("msg_warning"), trans.t("msg_drop_no_valid_files_text"))
             event.ignore()
             return
 
-        # Filter by supported image extensions (use ImageStackLoader.SUPPORTED_FORMATS)
         from core.ome_tiff import OME_TIFF_SUFFIXES
 
         supported = ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES
@@ -1680,7 +1629,7 @@ class SourceManager(QObject):
                 event.acceptProposedAction()
             else:
                 event.ignore()
-        except Exception as exc:  # pylint: disable=broad-except
+        except Exception as exc:
             show_message_box(
                 self.window,
                 trans.t("msg_load_error"),
@@ -1696,9 +1645,6 @@ class SourceManager(QObject):
         filenames: list[str],
         scale_factor: float,
     ) -> LoadOptions:
-        # Sources retain paths and bounded previews rather than original pixel
-        # arrays. Share those immutable frames across base/working stacks, while
-        # keeping separate lists so delete/reorder cannot mutate both at once.
         source_exifs = list(getattr(self.window.image_loader, "source_exifs", ()) or ())
         if len(source_exifs) != len(full_res_images):
             source_exifs = [b""] * len(full_res_images)
@@ -1777,8 +1723,6 @@ class SourceManager(QObject):
                                          if len(exifs) == len(options.working_images)
                                          else [])
             window.image_filenames = (window.image_filenames or []) + options.filenames
-            # Keep the paths aligned with the names; anything else is better
-            # dropped than left pointing at the wrong frame.
             window.image_source_paths = (
                 previous_paths + paths
                 if paths and len(previous_paths) == previous_count
@@ -1800,8 +1744,6 @@ class SourceManager(QObject):
         else:
             window.base_images = options.base_images
             window.current_scale_factor = options.scale_factor
-            # The loader already decoded at this scale, so base_images is the
-            # sharpest copy available until the source is read again.
             window.base_scale_factor = options.scale_factor
             window.raw_images = options.working_images
             window.image_filenames = options.filenames
@@ -1866,16 +1808,12 @@ class SourceManager(QObject):
             render._abort_compare_run()
             render._hide_progress_bar()
             render.refresh_action_labels()
-        # A cancelled load can still roll its own loader back after this call.
-        # Give the empty workspace a fresh loader so neither that rollback nor
-        # the last decoded stack can keep cleared source frames alive here.
         from core.image_loader import ImageStackLoader
         window.image_loader = ImageStackLoader()
         self._stack_baseline = None
         if hasattr(window, "_wipe_source_cache"):
             window._wipe_source_cache = None
 
-        # Also drops the ROI stack, rect and tool button (see reset_roi_selection)
         window.transform_manager.invalidate_processing_results(clear_output_view=True)
 
         window.raw_images = []
@@ -1903,9 +1841,6 @@ class SourceManager(QObject):
 
         window.label_manager.reset_labels()
 
-        # The sharpness strip belongs to the stack that was just dropped; left
-        # alone it kept drawing the old frame count's bars and highlight under
-        # an empty source list.
         curve = getattr(window, "sharpness_curve", None)
         if curve is not None:
             curve.clear()
@@ -1916,7 +1851,6 @@ class SourceManager(QObject):
         from utils import recovery
         recovery.write_snapshot(window)
 
-        # No source frames left to compare against: exit wipe mode cleanly
         if getattr(window, "wipe_active", False) and hasattr(window, "btn_wipe"):
             window.btn_wipe.setChecked(False)
 
@@ -2046,7 +1980,7 @@ class SourceManager(QObject):
             for filename, thumbnail in zip(filenames, thumbnails):
                 item = QListWidgetItem(QIcon(thumbnail), filename)
                 file_list.addItem(item)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
+        except Exception as exc:
             show_message_box(
                 window,
                 trans.t("msg_update_error_title"),
@@ -2072,9 +2006,6 @@ class SourceManager(QObject):
                 rows = self.window.included_indices()
             self.window.stack_slider.setValue(bisect_left(rows, row))
 
-    # ------------------------------------------------------------------
-    # Context menu & deletions
-    # ------------------------------------------------------------------
     def _selected_source_rows(self) -> set[int]:
         window = self.window
         count = len(window.raw_images)
@@ -2177,8 +2108,6 @@ class SourceManager(QObject):
                 if frame_path:
                     return os.path.normpath(os.fspath(frame_path))
         if has_explicit_entry:
-            # An explicit empty backing path (e.g. in-memory/virtual frame) must
-            # never be synthesized from current_folder_path + display name.
             return ""
         names = getattr(window, "image_filenames", None) or ()
         if row < len(names) and names[row]:
@@ -2406,9 +2335,6 @@ class SourceManager(QObject):
         if sequence is not None and 0 <= index < len(sequence):
             sequence.pop(index)
 
-    # ------------------------------------------------------------------
-    # Per-frame exclusion + drag reordering
-    # ------------------------------------------------------------------
     def decorate_source_items(self) -> None:
         """Give every list row its checkable "included" state and its original
         position tag (UserRole), so a drag-drop can be mapped back to data."""
@@ -2635,14 +2561,10 @@ class SourceManager(QObject):
     def processing_selection_changed(self, *, decorate: bool = True) -> None:
         window = self.window
         window.source_revision = getattr(window, "source_revision", 0) + 1
-        # Prepared fusion inputs belong to the old selection. Dropping the
-        # manager's reference leaves any in-flight reader's snapshots alive.
         clear_prepared = getattr(getattr(window, 'render_manager', None),
                                  'clear_prepared_cache', None)
         if callable(clear_prepared):
             clear_prepared()
-        # The last completed alignment still belongs to its original ordered
-        # selection. Restore it if those same frames are checked again.
         key = getattr(window, 'alignment_request_key', None)
         if key is None:
             window.aligned_images = []
@@ -2664,8 +2586,6 @@ class SourceManager(QObject):
         sync_substack = getattr(window, "_sync_substack_actions", None)
         if callable(sync_substack):
             sync_substack()
-        # Pending previews belong to the previous revision. Refresh scores from
-        # included previews immediately, then schedule anything still missing.
         from controllers.transform_manager import TransformManager
         TransformManager._update_sharpness_curve(window)
         if hasattr(window, '_start_source_previews'):
@@ -2695,7 +2615,7 @@ class SourceManager(QObject):
             item = window.file_list.item(row)
             old = item.data(Qt.ItemDataRole.UserRole)
             if not isinstance(old, int) or not (0 <= old < n):
-                return  # unmappable: leave the data alone
+                return
             new_order.append(old)
         if len(set(new_order)) != n:
             return
@@ -2732,15 +2652,11 @@ class SourceManager(QObject):
         if selected is not None:
             window.exposure_reference_index = new_order.index(selected)
 
-        # The remapped exclusion set survives cache invalidation.
         window.transform_manager.invalidate_processing_results(
             clear_output_view=False, preserve_outputs=True)
         if window.transform_manager.reload_image_stack(initial_index=new_pos):
             for row in range(n):
                 window.file_list.item(row).setSelected(row in selected_rows)
-
-    # === Icon Drag-and-Drop Support Methods ===
-    # These methods handle files dropped on app icon/taskbar/dock
 
     def load_image_stack_from_icon(self, folder_path: str) -> None:
         """Load a folder dropped on the app icon or passed on the command line."""

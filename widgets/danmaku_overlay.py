@@ -63,7 +63,6 @@ DANMAKU_MAX_CHARS: int = 50
 DANMAKU_COOLDOWN_SEC: int = 10
 
 _DENSITY_PARAMS: dict[str, tuple[int, float, float]] = {
-    # density -> (max_lanes, spawn_interval_sec, base_speed_px_per_sec)
     "low": (2, 1.8, 78.0),
     "medium": (4, 1.0, 96.0),
     "high": (7, 0.55, 112.0),
@@ -889,8 +888,6 @@ class DanmakuOverlay(QWidget):
         if auto_retranslate:
             trans.languageChanged.connect(self.retranslate)
 
-    # ------------------------------------------------------------------ state
-
     @property
     def settings(self) -> DanmakuSettings:
         return self._settings
@@ -1110,8 +1107,6 @@ class DanmakuOverlay(QWidget):
             self._recompute_tracks()
         self._request_repaint()
 
-    # --------------------------------------------------------------- geometry
-
     def _font(self) -> QFont:
         font = QFont(self.font())
         font.setPixelSize(self._settings.font_size)
@@ -1297,8 +1292,6 @@ class DanmakuOverlay(QWidget):
         self._sync_timer()
         super().hideEvent(event)
 
-    # -------------------------------------------------------------- animation
-
     def _toast_rect(self) -> QRectF:
         if self._toast_remaining <= 0.0 or not self._toast_text:
             return QRectF()
@@ -1419,7 +1412,6 @@ class DanmakuOverlay(QWidget):
             if item.x + item.width < -12.0:
                 if item.comment_id == self._popover_item_id:
                     self.popover.dismiss()
-                # Re-queue cleanly so ongoing showcase slides stay lively
                 item.paused = False
                 item.hovered = False
                 self._queue.append(item)
@@ -1439,8 +1431,6 @@ class DanmakuOverlay(QWidget):
         self._sync_timer()
         if dirty_change:
             self._request_repaint()
-
-    # ------------------------------------------------------------ interaction
 
     def _expanded_layout(self, item: DanmakuItem) -> tuple[QRectF, float, dict[str, QRectF]]:
         """Compute the hovered/pinned pill rectangle, divider X, and inline button rects."""
@@ -1506,7 +1496,6 @@ class DanmakuOverlay(QWidget):
             return False
 
         was_open = self.popover.isVisible() or self._popover_item_id is not None
-        # Resume any previously pinned bullet before pinning the new one
         self._release_popover_pin()
         item.paused = True
         self._popover_item_id = item.comment_id
@@ -1685,8 +1674,6 @@ class DanmakuOverlay(QWidget):
                 event.accept()
                 return
         super().mousePressEvent(event)
-
-    # --------------------------------------------------------------- painting
 
     def _bullet_pixmap(self, item: DanmakuItem, display_text: str, dpr: float) -> QPixmap:
         """Rasterize an unfocused danmaku pill into a DPR-scaled QPixmap for crisp sub-pixel motion."""

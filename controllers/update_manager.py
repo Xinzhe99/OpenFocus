@@ -46,8 +46,8 @@ LATEST_TAG_KEY = "updates/latest_tag"
 LEGACY_URL_KEY = "updates/latest_zip_url"
 NOTES_CACHE_KEY = "updates/release_notes"
 CHECK_INTERVAL_S = 24 * 3600
-IDLE_DELAY_MS = 6000      # first idle download attempt after startup
-IDLE_RETRY_MS = 30000     # ... and how often to retry while the app is busy
+IDLE_DELAY_MS = 6000
+IDLE_RETRY_MS = 30000
 
 
 class _DownloadThread(QThread):
@@ -144,22 +144,15 @@ class _StageThread(QThread):
 class UpdateManager(QObject):
     """Owns update state; the window renders it."""
 
-    # state, tag, percent
     state_changed = pyqtSignal(str, str, int)
-    # state, tag, page_url, zip_url, setup_url  (state follows updater.check_async)
     check_finished = pyqtSignal(str, str, str, str, str)
     notes_changed = pyqtSignal(str)
-    # title, message — already localized; only for user-initiated actions
     error = pyqtSignal(str, str)
-    # the install directory needs elevation: send the user to the releases page
     manual_download_needed = pyqtSignal()
-    # the swap script is running: the window closes and the new build starts
     restart_requested = pyqtSignal()
     _check_result = pyqtSignal(str, str, str, str, str, str, object, int, object, object)
 
     def __init__(self, window):
-        # Duck-typed hosts (tests bind the update helpers onto a bare widget
-        # or a stub) may not be QObjects; only use a real parent then.
         super().__init__(window if isinstance(window, QObject) else None)
         self._window = window
         self.state = STATE_IDLE
@@ -170,7 +163,6 @@ class UpdateManager(QObject):
         self.zip_digest = ""
         self._offer = None
         self._installer = None
-        # Retain language-neutral data, never text frozen to the fetch language.
         self._note_entries = []
         self._notes_tag = ""
         self._download = None
@@ -207,8 +199,6 @@ class UpdateManager(QObject):
         if detail:
             message += "\n" + detail
         self.error.emit(trans.t("msg_error"), message)
-
-    # ------------------------------------------------------------------ state
 
     def _set_state(self, state: str, tag: str = "", percent: int = 0) -> None:
         self.state = state
@@ -311,7 +301,6 @@ class UpdateManager(QObject):
                     and type(setup_size) is int and setup_size > 0):
                 self._installer = InstallerOffer(tag, setup_url, setup_digest, setup_size)
         except Exception:
-            # Missing/corrupt cached notes must never prevent an offline update.
             pass
 
 
@@ -347,14 +336,10 @@ class UpdateManager(QObject):
                 pass
             return True
         except OSError:
-            # Only a user-initiated action may surface this: popping the
-            # releases page at a background download would be a surprise.
             if fail_loud:
                 self._fail("msg_update_needs_elevation")
                 self.manual_download_needed.emit()
             return False
-
-    # --------------------------------------------------------------- settings
 
     def _load_settings(self) -> None:
         try:
@@ -446,8 +431,6 @@ class UpdateManager(QObject):
         elif self.tag and self.zip_url:
             self._idle_timer.start(IDLE_DELAY_MS)
 
-    # ------------------------------------------------------------ check flow
-
     def start_idle(self) -> None:
         """Restore the selected release and schedule quiet checks."""
         if self_update.gpu_variant():
@@ -465,8 +448,6 @@ class UpdateManager(QObject):
         """Show 'ready' without any network call when a build is already staged."""
         if self.state == STATE_READY:
             return True
-        # Never offer to swap a build in a source run: app_install_dir() is the
-        # project root there, and the apply script would mirror a release over it.
         if not self.can_self_update():
             return False
         try:
@@ -510,13 +491,11 @@ class UpdateManager(QObject):
                 settings, last = None, 0.0
             if time.time() - last < CHECK_INTERVAL_S:
                 return
-            # Stamp the startup attempt before dispatch for the 24-hour throttle.
             if settings is not None:
                 try:
                     settings.setValue(LAST_UPDATE_CHECK_KEY, time.time())
                 except Exception:
                     pass
-            # Quiet checks preserve an existing READY/download presentation.
         else:
             if self.state not in (STATE_READY, STATE_DOWNLOADING, STATE_STAGING,
                                   STATE_CANCELLING):
@@ -614,8 +593,6 @@ class UpdateManager(QObject):
                 self._idle_timer.start(IDLE_DELAY_MS)
         self.check_finished.emit(state, tag, page_url, zip_url, self.setup_url)
 
-    # --------------------------------------------------------- idle download
-
     def _maybe_idle_download(self) -> None:
         """Start (or defer) the background download while the app is quiet."""
         if self.state in (STATE_DOWNLOADING, STATE_STAGING, STATE_CANCELLING):
@@ -638,12 +615,9 @@ class UpdateManager(QObject):
         except Exception:
             busy = False
         if busy or QApplication.activeModalWidget() is not None:
-            # Never compete with a render for disk/CPU; try again later.
             self._idle_timer.start(IDLE_RETRY_MS)
             return
         self.download(self.tag, self.zip_url, manual=False)
-
-    # ------------------------------------------------------------- download
 
     def download(self, tag: str, zip_url: str, manual: bool = True) -> bool:
         """Start (or reuse) the background download for a release."""
@@ -712,7 +686,7 @@ class UpdateManager(QObject):
             lambda ok, detail, generation=self._task_generation, tid=task_id:
                 self._on_download_done(ok, detail, safe_tag, generation, use_delta, tid))
         if self._download is not None and self._download.isRunning():
-            self._download.wait()  # The previous worker already emitted its last signal.
+            self._download.wait()
         self._download = thread
         self._set_state(STATE_DOWNLOADING, offer.tag, 0)
         thread.start()
@@ -737,7 +711,6 @@ class UpdateManager(QObject):
                 self._set_state(STATE_CANCELLED, self.tag, 0)
                 return
             thread.cancel()
-            # A done signal can still be queued after the thread stopped.
             self._set_state(STATE_CANCELLING, self.tag, self.percent)
 
     def _on_download_progress(self, done: int, total: int, task_id=None) -> None:
@@ -787,8 +760,6 @@ class UpdateManager(QObject):
             self._staged_zip = detail
         self._stage_zip(detail, self_update.staging_root_for(safe_tag), safe_tag, use_delta)
 
-    # ---------------------------------------------------------------- stage
-
     def _stage_zip(self, zip_path: str, staging_root: str, safe_tag: str, use_delta=False):
         if getattr(self, "_shutting_down", False):
             return
@@ -831,8 +802,6 @@ class UpdateManager(QObject):
             with suppress(OSError):
                 os.remove(zip_path)
         if not ok:
-            # A truncated extraction must never be mistaken for a good build:
-            # verify_staged_app only sees that the exe exists.
             self_update.discard_staging(safe_tag)
             if use_delta and detail != "cancelled":
                 if self._offer is not None and self._offer is self._task_offer and self._offer.delta is not None:
@@ -845,7 +814,6 @@ class UpdateManager(QObject):
             if self._manual_download and detail != "cancelled":
                 self._fail("msg_update_stage_failed", detail)
             return
-        # Only a complete extraction is marked usable.
         if not self_update.mark_staging_complete(safe_tag):
             self_update.discard_staging(safe_tag)
             self._set_state(STATE_FAILED, self.tag, 0)
@@ -856,8 +824,6 @@ class UpdateManager(QObject):
         self._staged_zip = "" if use_delta else zip_path
         self._set_state(STATE_READY, self.tag, 100)
         self._check_changed_channel()
-
-    # ------------------------------------------------------------ apply/quit
 
     def prepare_restart(self) -> bool:
         """Run every work-protection step before any hand-off.
@@ -922,12 +888,9 @@ class UpdateManager(QObject):
                                        staging_root=staging_root, package_path=zip_path, wait_pid=os.getpid())
         except Exception as exc:
             recovery.clear_pending_restore()
-            # 脚本生成失败（路径安全校验等）曾直接死在 excepthook：
-            # 应用不退出、不交换、用户毫无感知
             self._fail("update_check_failed_title", str(exc))
             return False
 
-        # Duck-typed hosts (tests) and the real window both get the flag.
         try:
             self._window._restart_for_update = True
         except AttributeError:
@@ -935,8 +898,6 @@ class UpdateManager(QObject):
         self._set_state(STATE_READY, tag, 100)
         self.restart_requested.emit()
         return True
-
-    # ------------------------------------------------------------- shutdown
 
     def shutdown(self, wait_ms: int = 1500) -> None:
         """Stop background update work (called from the window close path)."""

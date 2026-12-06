@@ -88,7 +88,6 @@ def run(executable: Path, previous_zip: Path, runtime_name: str) -> None:
         if (install / runtime_name).exists():
             raise RuntimeError("Previous ZIP already contains the current runtime directory")
 
-        # Add conflicting source data so the updater's exclusions are exercised.
         staged = root / "new release"
         shutil.copytree(executable.parent, staged)
         staged_data = staged / "OpenFocusData"
@@ -104,8 +103,6 @@ def run(executable: Path, previous_zip: Path, runtime_name: str) -> None:
         old_marker = b"representative previous portable marker"
         marker.write_bytes(old_marker)
 
-        # Pick a real old runtime file that the new compatibility directory does
-        # not supply, so retaining stale runtime contents is part of the test.
         old_file = next((path for path in old_internal.rglob("*")
                          if path.is_file() and not (staged / "_internal" /
                                                    path.relative_to(old_internal)).exists()), None)
@@ -129,8 +126,6 @@ def run(executable: Path, previous_zip: Path, runtime_name: str) -> None:
         if sentinel.read_bytes() != old_data or marker.read_bytes() != old_marker:
             raise RuntimeError("Overlay changed portable user data or the portable marker")
 
-        # The CLI smoke owns its temporary portable profile and requires a
-        # clean directory. Preserve the overlaid fixtures while it runs.
         saved_data = root / "saved portable data"
         saved_marker = root / "saved portable marker"
         data.rename(saved_data)

@@ -1,4 +1,3 @@
-# dialogs/settings.py
 """Settings and configuration dialogs."""
 
 import os
@@ -194,8 +193,6 @@ class DownsampleDialog(QDialog):
         self.dont_ask_chk = None
         self._show_dont_ask = bool(show_dont_ask)
         self.setMinimumWidth(380)
-        # Frames already decoded at a reduced scale cannot be restored to full
-        # detail, so the slider stops where the images on hand end.
         self._max_scale = min(1.0, max(0.01, float(max_scale)))
         self.max_percent = max(1, min(100, int(round(self._max_scale * 100))))
         self.scale_percent = min(max(1, int(round(initial_scale * 100))), self.max_percent)
@@ -211,7 +208,6 @@ class DownsampleDialog(QDialog):
         self._dimension_request = next(_dimension_requests)
         self._cancel_video_probe = None
 
-        # Styling comes from the generated application stylesheet.
         self._build_layout()
         _dimension_signals.ready.connect(self._dimensions_ready)
         self.finished.connect(self._stop_dimensions)
@@ -230,7 +226,6 @@ class DownsampleDialog(QDialog):
         layout = QVBoxLayout(self)
         register_help_target(self, "adv_startup")
 
-        # 说明文字
         info_label = QLabel(trans.t('action_resize' if self._resize_source else 'ds_label'))
         layout.addWidget(info_label)
         layout.addWidget(QLabel(trans.t('ds_presets')))
@@ -253,21 +248,17 @@ class DownsampleDialog(QDialog):
             self.preset_scale_label.setText(trans.t('ds_preset_scale').format(percent=percent))
 
 
-        # 控件布局
         controls_layout = QHBoxLayout()
 
-        # 减小按钮
         self.decrease_btn = QPushButton("-")
         self.decrease_btn.setFixedSize(30, 30)
         self.decrease_btn.setObjectName("stepButton")
         self.decrease_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.decrease_btn.setAutoRepeat(True)  # 启用长按重复
-        self.decrease_btn.setAutoRepeatDelay(300)  # 长按延迟
-        self.decrease_btn.setAutoRepeatInterval(50)  # 重复间隔
+        self.decrease_btn.setAutoRepeat(True)
+        self.decrease_btn.setAutoRepeatDelay(300)
+        self.decrease_btn.setAutoRepeatInterval(50)
         self.decrease_btn.clicked.connect(lambda: self.slider.setValue(self.slider.value() - 1))
         
-        # The generated stylesheet styles these via objectName="stepButton".
-        # 滑块
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(1, self.max_percent)
         self.slider.setValue(self.scale_percent)
@@ -275,29 +266,23 @@ class DownsampleDialog(QDialog):
         self.slider.setTickInterval(10)
         self.slider.setToolTip(trans.t('ds_hint'))
 
-        # 增大按钮
         self.increase_btn = QPushButton("+")
         self.increase_btn.setFixedSize(30, 30)
         self.increase_btn.setObjectName("stepButton")
         self.increase_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.increase_btn.setAutoRepeat(True)  # 启用长按重复
-        self.increase_btn.setAutoRepeatDelay(300)  # 长按延迟
-        self.increase_btn.setAutoRepeatInterval(50)  # 重复间隔
+        self.increase_btn.setAutoRepeat(True)
+        self.increase_btn.setAutoRepeatDelay(300)
+        self.increase_btn.setAutoRepeatInterval(50)
         self.increase_btn.clicked.connect(lambda: self.slider.setValue(self.slider.value() + 1))
 
-        # 旋转框
         self.spinbox = _DownsamplePercentSpinBox()
         hide_spin_buttons(self.spinbox)
         self.spinbox.setRange(1, self.max_percent)
         self.spinbox.setValue(self.scale_percent)
         self.spinbox.setSuffix("%")
         self.spinbox.setToolTip(trans.t('ds_hint'))
-        # A fixed 60 px was narrower than the widget needs with its suffix and
-        # QSS padding (77 px minimum), so "100%" rendered as "10(". Let it
-        # size itself, with a floor that keeps the layout stable.
         self.spinbox.setMinimumWidth(80)
 
-        # 连接信号
         self.slider.valueChanged.connect(self._slider_changed)
         self.spinbox.valueChanged.connect(self._spinbox_changed)
         self.slider.sliderPressed.connect(self._set_manual)
@@ -314,13 +299,11 @@ class DownsampleDialog(QDialog):
         layout.addWidget(self.resolution_label)
 
 
-        # 导入时可选"不再询问"（设置菜单可重新打开）
         if self._show_dont_ask:
             self.dont_ask_chk = QCheckBox(trans.t('ds_dont_ask'))
             self.dont_ask_chk.setToolTip(trans.t('ds_dont_ask_hint'))
             layout.addWidget(self.dont_ask_chk)
 
-        # 按钮布局
         button_layout = QHBoxLayout()
         button_layout.addStretch()
 
@@ -383,7 +366,6 @@ class DownsampleDialog(QDialog):
             return
         else:
             scale = self._base_scale * (target / longest)
-            # Match the controller's truncation despite floating-point rounding.
             while int(longest * (scale / self._base_scale)) < target:
                 scale = math.nextafter(scale, math.inf)
         self._preset_scale = scale
@@ -437,8 +419,6 @@ class DownsampleDialog(QDialog):
                 self._source_name, Qt.TextElideMode.ElideMiddle, name_width)
             self.resolution_label.setText(template.format(name=name, source='\n' + source, result=result))
             self.resolution_label.setToolTip(full)
-        # Metadata arrives after the dialog is shown. Reserve the wrapped
-        # label's full height so it cannot overlap the controls below it.
         label_width = max(1, self.resolution_label.width())
         self.resolution_label.setMinimumHeight(
             max(self.resolution_label.fontMetrics().lineSpacing() * 2,
@@ -483,7 +463,6 @@ class ThreadSettingsDialog(QDialog):
         layout.addWidget(group)
         register_help_target(self, "adv_resources")
 
-        # Buttons: help and Cancel/OK
         btn_layout = QHBoxLayout()
         help_btn = QPushButton("?")
         help_btn.setToolTip(trans.t("help_btn_app"))
@@ -553,7 +532,6 @@ class AIBatchSettingsDialog(QDialog):
         layout.addWidget(group)
         register_help_target(self, "adv_resources")
 
-        # Buttons: help and Cancel/OK
         btn_layout = QHBoxLayout()
         help_btn = QPushButton("?")
         help_btn.setToolTip(trans.t("help_btn_ai_batch"))

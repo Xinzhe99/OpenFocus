@@ -106,7 +106,6 @@ class Html3DExportDialog(QDialog):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
-        # Mesh detail preset (longest grid side)
         self.grid_combo = QComboBox()
         for preset, key in (
             (256, "html_3d_detail_256"),
@@ -115,14 +114,13 @@ class Html3DExportDialog(QDialog):
             (768, "html_3d_detail_768"),
         ):
             self.grid_combo.addItem(trans.t(key), preset)
-        self.grid_combo.setCurrentIndex(1)  # 384 balanced default
+        self.grid_combo.setCurrentIndex(1)
         form.addRow(trans.t("html_3d_mesh_detail"), self.grid_combo)
 
         self.lbl_mesh_estimate = QLabel("")
         self.lbl_mesh_estimate.setObjectName("mutedLabel")
         self.lbl_mesh_estimate.setWordWrap(True)
 
-        # Texture max width
         self.tex_width_combo = QComboBox()
         self.tex_width_combo.addItem("1024 px", 1024)
         self.tex_width_combo.addItem("1280 px", 1280)
@@ -131,7 +129,6 @@ class Html3DExportDialog(QDialog):
         self.tex_width_combo.setCurrentIndex(1)
         form.addRow(trans.t("html_3d_texture_width"), self.tex_width_combo)
 
-        # Image format + quality
         self.format_combo = QComboBox()
         self.format_combo.addItem("WebP", "webp")
         self.format_combo.addItem("JPEG", "jpeg")
@@ -152,7 +149,6 @@ class Html3DExportDialog(QDialog):
 
         form.addRow("", self.lbl_mesh_estimate)
 
-        # Initial render mode
         self.mode_combo = QComboBox()
         for mode_id, mode_key in (
             ("textured", "depth_3d_mode_textured"),
@@ -167,7 +163,6 @@ class Html3DExportDialog(QDialog):
             self.mode_combo.setCurrentIndex(mode_idx)
         form.addRow(trans.t("depth_3d_render_mode"), self.mode_combo)
 
-        # Auto motion preset
         self.motion_combo = QComboBox()
         for motion_id, motion_key in (
             ("off", "html_3d_motion_off"),
@@ -178,14 +173,12 @@ class Html3DExportDialog(QDialog):
             self.motion_combo.addItem(trans.t(motion_key), motion_id)
         form.addRow(trans.t("depth_3d_motion_mode"), self.motion_combo)
 
-        # Viewer theme
         self.theme_combo = QComboBox()
         self.theme_combo.addItem(trans.t("html_3d_theme_dark"), "dark")
         self.theme_combo.addItem(trans.t("html_3d_theme_light"), "light")
         self.theme_combo.addItem(trans.t("html_3d_theme_auto"), "auto")
         form.addRow(trans.t("html_3d_theme_label"), self.theme_combo)
 
-        # Viewer title
         self.title_edit = QLineEdit(default_title or "OpenFocus Interactive 3D Model")
         form.addRow(trans.t("html_anim_title_label"), self.title_edit)
 

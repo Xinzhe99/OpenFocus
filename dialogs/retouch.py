@@ -71,9 +71,6 @@ def _add_wrapped_option(layout, option):
     label.setText(text)
     label.setToolTip(option.toolTip())
     label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-    # Theme padding gives an empty native control a taller sizeHint than a
-    # text line. Bound it to the first line so its indicator shares the label's
-    # centre even when the translated label wraps onto several lines.
     option.setStyleSheet('QCheckBox, QRadioButton { padding: 0; margin: 0; spacing: 0; }')
     style = option.style()
     radio = isinstance(option, QRadioButton)
@@ -81,7 +78,6 @@ def _add_wrapped_option(layout, option):
                               else QStyle.PixelMetric.PM_IndicatorWidth)
     height = style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorHeight if radio
                                else QStyle.PixelMetric.PM_IndicatorHeight)
-    # The theme's 16px indicator also has a 1px border on each side.
     option.setFixedSize(max(width, 18), max(height, 18, label.fontMetrics().height()))
     row = QWidget()
     row_layout = QHBoxLayout(row)
@@ -104,7 +100,6 @@ _FILMSTRIP_SIZE_STEP = 16
 class _SourceWorker(QThread):
     """Load just the selected source and prepare its display off the GUI thread."""
 
-    # request, index, bounded display published before the full-resolution load
     preview_ready = pyqtSignal(int, int, object)
 
     def __init__(self, frame, index, request, metadata, prepared, develop_threads=1, *,
@@ -117,7 +112,6 @@ class _SourceWorker(QThread):
         self.metadata = metadata
         self.prepared = prepared
         self.develop_threads = develop_threads
-        # Nonzero when the dialog has no bounded display for this frame yet.
         self.navigation_edge = max(0, int(navigation_edge or 0))
         self.proxy_only = bool(proxy_only)
         self.display_edge = max(0, int(display_edge or 0))
@@ -163,8 +157,6 @@ class _SourceWorker(QThread):
                     pixels = ensure_preview(root, should_cancel=cancelled)
                     is_display = root.preview_is_display
                     if not root.preview_is_available or not can_preview(image, is_display=is_display):
-                        # The captured display could not replay the full chain.
-                        # Stay in camera-linear codes through gain and geometry.
                         pixels = _decode_raw_preview(root, cancelled, develop=False)
                         is_display = root.linear_metadata is None
                 finally:
@@ -229,7 +221,6 @@ class _SourceWorker(QThread):
                 try:
                     preview = self._bounded_preview()
                 except Exception:
-                    # The full-resolution load below reports real failures.
                     preview = None
                 if cancelled():
                     return
@@ -749,7 +740,6 @@ class _RetouchIconButton(QPushButton):
                 p.drawLine(QPointF(kb.left() + 3.5, kb.bottom() - 3.4),
                            QPointF(kb.right() - 3.5, kb.bottom() - 3.4))
             elif k == "source":
-                # Paint brush stroke representing source painting
                 p.drawLine(QPointF(r.left() + 2.0, r.bottom() - 2.0),
                            QPointF(r.right() - 2.5, r.top() + 2.5))
                 tip = QPainterPath()
@@ -760,7 +750,6 @@ class _RetouchIconButton(QPushButton):
                 p.setBrush(fg)
                 p.drawPath(tip)
             elif k == "restore":
-                # Eraser parallelogram
                 body = QPolygonF([
                     QPointF(r.left() + 4.5, r.top() + 2.0),
                     QPointF(r.right() - 1.5, r.top() + 2.0),
@@ -779,7 +768,6 @@ class _RetouchIconButton(QPushButton):
                         QPointF(cx + dx * w * 0.47, cy + dy * h * 0.47),
                     )
             elif k == "clone":
-                # Twin overlapping circles representing source + stamped destination
                 p.drawEllipse(QRectF(r.left() + 1.0, r.top() + 1.5, w * 0.54, h * 0.54))
                 p.drawEllipse(QRectF(r.right() - w * 0.54 - 1.0, r.bottom() - h * 0.54 - 1.5,
                                      w * 0.54, h * 0.54))
@@ -1162,8 +1150,6 @@ def _load_project_workspace(path, state, *, cancelled):
     from core.resource_policy import require_memory
 
     document, context, label = load_retouch_project(path, state, cancelled=cancelled)
-    # The initial Before and result views are the only full display buffers
-    # the workspace needs. In particular, avoid camera RAW development on Qt.
     require_memory(document.width * document.height * 6)
     displays = []
     for image in (document.base, document.working):
@@ -1569,7 +1555,6 @@ class _AutoBackgroundDialog(QDialog):
         self.resource_notice_label.hide()
         working.addWidget(self.resource_notice_label)
         self.progress_box.hide()
-        # The dialog keeps the options height while working; stay compact at the top.
         layout.addWidget(self.progress_box, 0, Qt.AlignmentFlag.AlignTop)
         buttons = QHBoxLayout()
         self.run_button = QPushButton(trans.t("retouch_auto_bg_run"))
@@ -1650,7 +1635,6 @@ class _AutoBackgroundDialog(QDialog):
         self.resource_notice_label.show()
 
     def _show_progress(self, fraction, message):
-        # Ignore progress already queued when Cancel or the title-bar close was pressed.
         if not self.cancel_button.isEnabled():
             return
         stage = trans.t(self._STAGES.get(message, "retouch_auto_bg_applying"))
@@ -1735,7 +1719,6 @@ class _RetouchCanvas(QWidget):
         self._hud_timer.setInterval(30)
         self._hud_timer.timeout.connect(self._tick_hud)
 
-    # ------------------------------------------------------------ HUD pill
     def hud_rect(self) -> QRect:
         if not self._hud_text or self._hud_opacity <= 0.0:
             return QRect()
@@ -1751,7 +1734,7 @@ class _RetouchCanvas(QWidget):
         old = self.hud_rect()
         self._hud_text = str(text or "")
         self._hud_opacity = 1.0 if self._hud_text else 0.0
-        self._hud_hold_ticks = 36  # ~1.08s hold before smooth fade
+        self._hud_hold_ticks = 36
         if self._hud_text:
             self._hud_timer.start()
         else:
@@ -1772,7 +1755,6 @@ class _RetouchCanvas(QWidget):
         if not dirty.isEmpty():
             self.update(dirty)
 
-    # ------------------------------------------------------------ coords
     def image_rect(self, width: int, height: int,
                    offset_x: int = 0, offset_y: int = 0) -> QRectF:
         s = self.dlg.view.scale
@@ -1837,7 +1819,6 @@ class _RetouchCanvas(QWidget):
                 rect = cross if rect.isEmpty() else rect.united(cross)
         return rect
 
-    # ------------------------------------------------------------ paint
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         clip_rect = event.rect()
@@ -1845,8 +1826,6 @@ class _RetouchCanvas(QWidget):
         qimage, width, height, ox, oy = self.dlg.canvas_image(self.role)
         if qimage is not None and width > 0 and height > 0:
             rect = self.image_rect(width, height, ox, oy)
-            # Sample only the dirty/visible sub-rectangle of large 45MP–102MP QImages
-            # (with a 2px bilinear margin) so 120Hz partial repaints stay sub-millisecond.
             draw_target = QRectF(clip_rect).adjusted(-2.0, -2.0, 2.0, 2.0).intersected(rect)
             if not draw_target.isEmpty() and rect.width() > 0 and rect.height() > 0:
                 sx = qimage.width() / rect.width()
@@ -1958,14 +1937,12 @@ class _RetouchCanvas(QWidget):
         painter.setBrush(bg)
         painter.setPen(QPen(border, 1.0))
         painter.drawRoundedRect(QRectF(x, y, pill_w, pill_h), pill_h / 2.0, pill_h / 2.0)
-        # Subtle accent indicator dot
         dot_r = 3.5
         dot_cx = x + 13.0
         dot_cy = y + pill_h / 2.0
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(accent)
         painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
-        # Crisp label text
         font = painter.font()
         font.setBold(True)
         painter.setFont(font)
@@ -1989,8 +1966,6 @@ class _RetouchCanvas(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         accent = QColor(tokens()["accent"])
-        # Dual-Circle Clone Cursor: subtle synchronized brush-size source circle
-        # so the user always sees the exact source footprint being cloned.
         ring_halo = QPen(QColor(0, 0, 0, 145), 2.8, Qt.PenStyle.DashLine)
         ring_halo.setCosmetic(True)
         ring_color = QColor(accent)
@@ -2001,7 +1976,6 @@ class _RetouchCanvas(QWidget):
         painter.drawEllipse(center, radius, radius)
         painter.setPen(ring_pen)
         painter.drawEllipse(center, radius, radius)
-        # High-contrast dark halo + bright crisp source-point reticle crosshair.
         for pen in (QPen(QColor(0, 0, 0, 220), 3.0), QPen(accent, 1.5)):
             pen.setCosmetic(True)
             painter.setPen(pen)
@@ -2030,8 +2004,6 @@ class _RetouchCanvas(QWidget):
             return
         frame = self.dlg.doc.active_frame
         ox, oy = (frame.offset_x, frame.offset_y) if self.role == "source" else (0, 0)
-        # The cursor is expressed in result coordinates; `image_to_widget`
-        # expects frame-local coordinates plus the frame offset.
         center = self.image_to_widget(draw_x - ox, draw_y - oy, ox, oy)
         diameter = max(2.0, self.dlg.doc.diameter * self.dlg.view.scale)
         valid = self.dlg.cursor_source_valid()
@@ -2053,7 +2025,6 @@ class _RetouchCanvas(QWidget):
             painter.setPen(inner_pen)
             painter.drawEllipse(center, inner / 2.0, inner / 2.0)
 
-    # ------------------------------------------------------------ mouse
     def mousePressEvent(self, event) -> None:
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         pos = event.position()
@@ -2096,8 +2067,6 @@ class _RetouchCanvas(QWidget):
             self.setCursor(Qt.CursorShape.CrossCursor)
             return
         if event.button() == Qt.MouseButton.LeftButton and self._drawing:
-            # A release can arrive without a preceding move at the same
-            # position; explicitly include it so the last segment is not lost.
             pos = self.widget_to_image(event.position())
             self.dlg.stroke_to(pos.x(), pos.y())
             self._drawing = False
@@ -2108,7 +2077,6 @@ class _RetouchCanvas(QWidget):
         modifiers = event.modifiers()
         if modifiers & (Qt.KeyboardModifier.ControlModifier
                         | Qt.KeyboardModifier.MetaModifier):
-            # Some trackpads supply pixel deltas instead of angle deltas.
             delta = delta or event.pixelDelta().y()
             if delta:
                 self.dlg._bump_diameter(1.25 if delta > 0 else 0.8)
@@ -2153,8 +2121,6 @@ class RetouchDialog(QDialog):
         self._source_published = None
         self._source_loading = False
         self._source_worker = None
-        # Bounded displays this dialog made for frames that arrived without one,
-        # held within the document's navigation budget.
         self._display_previews = {}
         self._display_preview_bytes = 0
         self._display_proxy_cache = OrderedDict()
@@ -2211,8 +2177,6 @@ class RetouchDialog(QDialog):
         self.apply_callback = apply_callback
         self.input_paths = tuple(input_paths)
         self._resumable_project_path = project_path
-        # Retouching an already retouched output: Auto background works from
-        # the stacked result and keeps the brushing on the subject.
         manager = getattr(window_main, "output_manager", None)
         stacked_source = getattr(manager, "stacked_source", None)
         stacked = stacked_source(record) if callable(stacked_source) else None
@@ -2225,7 +2189,6 @@ class RetouchDialog(QDialog):
             if mib != RETOUCH_UNDO_DEFAULT_MIB:
                 available, _, commit, job = memory.admission_memory_bytes()
                 headroom = min(value for value in (available, commit, job) if value is not None)
-                # Leave room for the edit and its rollback tile copies.
                 max_bytes = min(max_bytes, max(1, headroom // 4))
             document = prepare_retouch_document(record.image, record.context,
                                                 undo_limits=(max_strokes, max_bytes))
@@ -2303,7 +2266,6 @@ class RetouchDialog(QDialog):
         self.destroyed.connect(
             lambda _object=None, ref=weakref.ref(self): _release_dialog_buffers(ref))
 
-    # ------------------------------------------------------------- build
     def _build_ui(self) -> None:
         from ui.right_panel import ElidingButton
 
@@ -2319,8 +2281,6 @@ class RetouchDialog(QDialog):
         self.lbl_title.setFont(font)
         self.lbl_title.setSizePolicy(QSizePolicy.Policy.Ignored,
                                      QSizePolicy.Policy.Preferred)
-        # Compact provenance line: the source domain must stay visible even
-        # in focus mode, where the source canvas is hidden.
         self.lbl_source_summary = QLabel("")
         self.lbl_source_summary.setObjectName("mutedLabel")
         self.lbl_source_summary.setSizePolicy(
@@ -2543,7 +2503,6 @@ class RetouchDialog(QDialog):
         side.addWidget(brush_card)
         register_help_target(brush_card, "retouch_brush_params")
 
-        # Tool-specific precision options for the Source Brush (hidden for other tools)
         self.source_options_box = QFrame()
         self.source_options_box.setObjectName("card")
         src_opts = QVBoxLayout(self.source_options_box)
@@ -2617,7 +2576,6 @@ class RetouchDialog(QDialog):
         side.addWidget(self.source_options_box)
         register_help_target(self.source_options_box, "retouch_source_options")
 
-        # Tool-specific options for the Clone Stamp (hidden for other tools)
         self.clone_options_box = QFrame()
         self.clone_options_box.setObjectName("card")
         clone_opts = QVBoxLayout(self.clone_options_box)
@@ -2706,8 +2664,6 @@ class RetouchDialog(QDialog):
         self.btn_apply = ElidingButton(trans.t("retouch_apply"))
         self.btn_apply.setObjectName("primaryButton")
         self.btn_apply.setToolTip(trans.t("retouch_apply_hint") + " (Ctrl+Enter)")
-        # Only the explicit shortcut may apply: an implicit default button
-        # would let a plain Enter publish while the visible button is disabled.
         self.btn_apply.setAutoDefault(False)
         self.btn_apply.setDefault(False)
         self.btn_apply.clicked.connect(self._apply)
@@ -2867,7 +2823,6 @@ class RetouchDialog(QDialog):
                 view.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
             get_settings().setValue(RETOUCH_FILMSTRIP_SIZE_KEY, target)
 
-    # ---------------------------------------------------------- lifecycle
     def _restore_geometry(self) -> None:
         from utils.settings_store import RETOUCH_FILMSTRIP_SIZE_KEY, get_settings
         settings = get_settings()
@@ -2995,7 +2950,6 @@ class RetouchDialog(QDialog):
         self.lbl_title.setText(self.lbl_title.fontMetrics().elidedText(
             self._full_title, Qt.TextElideMode.ElideMiddle, width))
 
-    # -------------------------------------------------------------- frame
     def _select_frame(self, index: int, initial: bool = False) -> None:
         if not initial and (self.doc.stroke_active or
                             (index == self.doc.frame_index and self._source_ready)):
@@ -3018,10 +2972,6 @@ class RetouchDialog(QDialog):
         self._source_ready = False
         self._source_published = None
         self._source_loading = True
-        # Keep the previous frame's pixels (and their geometry) on screen until
-        # the new frame's preview or decode replaces them, so scrubbing does not
-        # blank the canvas. _source_published stays None, so nothing can be
-        # painted from the stale image.
         preview = self._navigation_preview(index)
         if preview is not None:
             self._set_source_display(preview, None)
@@ -3032,7 +2982,6 @@ class RetouchDialog(QDialog):
         self._source_request += 1
         self._update_controls()
         self._update_status()
-        # Let continuous scrubbing settle before starting another native decode.
         if index in self._display_proxy_cache:
             self._source_timer.start(0)
         else:
@@ -3059,7 +3008,6 @@ class RetouchDialog(QDialog):
     def _next_frame(self) -> None:
         self._select_frame(self.doc.frame_index + 1)
 
-    # ------------------------------------------------------------- display
     def _display_image(self, image, metadata=...):
         if metadata is ...:
             metadata = getattr(self.record.context, 'linear_dng_metadata', None)
@@ -3184,8 +3132,6 @@ class RetouchDialog(QDialog):
                 or index != self.doc.frame_index or self._source_ready):
             return
         self._remember_display_preview(index, display)
-        # Approximate pixels for orientation only: _source_published stays None
-        # until the full-resolution frame arrives, so nothing samples them.
         self._set_source_display(display, None)
         self.source_canvas.update()
         self.result_canvas.update()
@@ -3324,7 +3270,6 @@ class RetouchDialog(QDialog):
         x0, y0, x1, y1 = rect
         missing_on = self.doc.background_fill is not None and self.chk_missing.isChecked()
         if self._result_display is self.doc.working and not missing_on:
-            # uint8 fast path: working was updated in place; wrap pointer to bump cacheKey.
             self._result_qimage = _qimage_from_bgr(self._result_display, copy=False)
         else:
             patch = self.doc.working[y0:y1, x0:x1]
@@ -3351,7 +3296,6 @@ class RetouchDialog(QDialog):
             return (self._pure_source_qimage, *self._source_geometry)
         return (self._result_qimage, self.doc.width, self.doc.height, 0, 0)
 
-    # --------------------------------------------------------------- zoom
     def _fit(self) -> None:
         if self._closing or self.doc is None or not is_qobject_alive(self) or self.doc.stroke_active:
             return
@@ -3435,7 +3379,6 @@ class RetouchDialog(QDialog):
         QTimer.singleShot(0, self._elide_title)
         QTimer.singleShot(0, self._fit)
 
-    # -------------------------------------------------------------- cursor
     def set_cursor(self, x: float, y: float) -> None:
         old = [canvas.cursor_rect() for canvas in (self.source_canvas, self.result_canvas)]
         self.cursor_pos = QPointF(x, y)
@@ -3596,7 +3539,6 @@ class RetouchDialog(QDialog):
             return
         self._update_status()
 
-    # -------------------------------------------------------------- brush
     def _set_tool(self, tool: str) -> None:
         if self.doc.stroke_active or not self.doc.set_tool(tool):
             self._sync_tool_buttons()
@@ -3611,7 +3553,6 @@ class RetouchDialog(QDialog):
         self._update_status()
         self.source_canvas.update()
         self.result_canvas.update()
-        # Show only controls that apply to the active tool so the sidebar stays clean.
         self._update_controls()
 
     def _show_shortcuts(self) -> None:
@@ -3869,7 +3810,6 @@ class RetouchDialog(QDialog):
         self._select_frame(idx)
         self._smooth_scroll_frame_list(idx)
         self._flash_f9_frame_highlight(idx)
-        # Never steal canvas focus when jumping via F9.
         if prev_focus in (self.result_canvas, self.source_canvas) and self.focusWidget() is not prev_focus:
             prev_focus.setFocus(Qt.FocusReason.OtherFocusReason)
         self.result_canvas.flash_hud(
@@ -3923,7 +3863,6 @@ class RetouchDialog(QDialog):
         self.num_diameter.setValue(new)
         self._on_brush_changed()
 
-    # ------------------------------------------------------------- strokes
     def _action_blocked(self, *, allow_stroke: bool = False) -> bool:
         """True while a modal child, preview hold, or active stroke blocks edits."""
         return (self.preview_mode is not None
@@ -4022,7 +3961,6 @@ class RetouchDialog(QDialog):
         if not active:
             self._update_controls()
 
-    # ------------------------------------------------------------- history
     def _patch_dirty(self, rect, *, force_full: bool = False) -> None:
         """Refresh only the tiles a history step changed."""
         if (not force_full and isinstance(rect, tuple)
@@ -4046,7 +3984,6 @@ class RetouchDialog(QDialog):
         rect = step(return_rect=True)
         if was_stroke or rect:
             fill_changed = self.chk_missing.isChecked() and self.doc.background_fill is not before_fill
-            # Finalizing a stroke can also roll back pixels outside the history entry.
             self._patch_dirty(rect, force_full=was_stroke or fill_changed)
         if was_stroke:
             self.result_canvas._drawing = False
@@ -4124,8 +4061,6 @@ class RetouchDialog(QDialog):
         selected_path = path
         if not path.lower().endswith(".png"):
             path += ".png"
-        # The tinted preview, plus one exact 8-bit mask per class: the masks
-        # are the record of where no frame backs the result.
         stem = path[:-4]
         layers = list(fill.missing.layers())
         targets = [path, *(f"{stem}-{name}.png" for name, _layer, _c in layers)]
@@ -4433,7 +4368,6 @@ class RetouchDialog(QDialog):
         self.btn_next.setEnabled(
             frame_enabled and self.doc.frame_index < self.doc.frame_count - 1)
 
-    # ------------------------------------------------------------- preview
     def _press_preview(self, mode: str) -> None:
         if self.doc.stroke_active or self.preview_mode is not None:
             return
@@ -4467,7 +4401,6 @@ class RetouchDialog(QDialog):
     def preview_active(self) -> bool:
         return self.preview_mode is not None
 
-    # ---------------------------------------------------------- sharpness
     def _toggle_sharpness(self, checked: bool) -> None:
         if checked and not self._sharpness_started:
             self._start_sharpness_worker()
@@ -4540,9 +4473,6 @@ class RetouchDialog(QDialog):
         if self._sharpness_worker is not None:
             self._sharpness_worker = None
         if not self._sharpness_maps:
-            # A finished worker without maps means the computation failed;
-            # the checkbox used to stay ticked with nothing drawn and no
-            # explanation, and there was no way to retry.
             self._sharpness_started = False
             self._set_sharp_state("failed")
         else:
@@ -4557,7 +4487,6 @@ class RetouchDialog(QDialog):
             self._set_sharp_state("ready")
             self._render_source_overlay()
 
-    # ----------------------------------------------------- depth/source map
     @staticmethod
     def _depth_colormap_label(name: str) -> str:
         table = trans.translations.get(trans.current_lang, {})
@@ -4619,8 +4548,6 @@ class RetouchDialog(QDialog):
         from utils.settings_store import get_settings
 
         get_settings().setValue(_DEPTH_OPACITY_KEY, self.depth_opacity.value())
-        # Opacity is applied directly via QPainter.setOpacity() in paintEvent
-        # without rebuilding or re-uploading the cached colormap QPixmap.
         self.result_canvas.update()
 
     def _depth_style_changed(self) -> None:
@@ -4637,8 +4564,6 @@ class RetouchDialog(QDialog):
         self._set_depth_state(
             "computing" if checked and self._depth_overlay_pixmap is None
             else ("ready" if checked else ""))
-        # Composite cached overlay QPixmap directly in paintEvent — zero full-frame
-        # buffer copy or QImage re-upload on 45MP–102MP canvases.
         self.result_canvas.update()
         self._update_status()
 
@@ -4664,8 +4589,6 @@ class RetouchDialog(QDialog):
         if idx_map is None or self.doc is None:
             return
         ih, iw = idx_map.shape[:2]
-        # Keep the cached overlay compact (<= 1024px) so 45MP–102MP canvases
-        # never allocate hundreds of megabytes or stall colormapping.
         step = max(1, (max(ih, iw) + 1023) // 1024)
         idx_small = idx_map[::step, ::step] if step > 1 else idx_map
         valid_small = (valid_mask[::step, ::step]
@@ -4771,9 +4694,6 @@ class RetouchDialog(QDialog):
         left_canvas = old in (self.source_canvas, self.result_canvas)
         if new is None or (new is not self and not self.isAncestorOf(new)) \
                 or left_canvas:
-            # A held preview/pan must not survive the move into a numeric
-            # field: the modifier release is ignored while typing, so the
-            # canvas would stay frozen on the "before" image.
             self._clear_preview()
             self._held_keys.clear()
             self.space_down = False
@@ -4825,8 +4745,6 @@ class RetouchDialog(QDialog):
         _release_dialog_buffers(weakref.ref(self))
         self.deleteLater()
 
-    # ----------------------------------------------------------- layout/fs
-
     def _toggle_fullscreen(self) -> None:
         if self.doc.stroke_active:
             return
@@ -4841,10 +4759,8 @@ class RetouchDialog(QDialog):
             self._normal_geometry = self.geometry()
             self._was_maximized = self.isMaximized()
             self.showFullScreen()
-        # Fit mode follows the new viewport; a manual zoom keeps its scale.
         QTimer.singleShot(0, self.canvas_resized)
 
-    # ------------------------------------------------------------- apply
     def _can_apply(self) -> bool:
         """Single condition shared by the button and the shortcut.
 
@@ -4887,8 +4803,6 @@ class RetouchDialog(QDialog):
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(trans.t("retouch_close_title"))
         box.setText(trans.t("retouch_close_text"))
-        # A narrow message box clipped the first button's last glyph
-        # ("作为新输出应用") even though the action was fully explained.
         box.setMinimumWidth(620)
         apply_btn = box.addButton(trans.t("retouch_apply_close"),
                                   QMessageBox.ButtonRole.AcceptRole)
@@ -4914,8 +4828,6 @@ class RetouchDialog(QDialog):
                 self._allow_close = True
                 self.close()
 
-        # Closing is also a control command. Return to the event loop so the
-        # same connection can discover and answer the modal confirmation.
         box.finished.connect(confirmed)
         box.setWindowModality(Qt.WindowModality.ApplicationModal)
         box.show()
@@ -4966,7 +4878,6 @@ class RetouchDialog(QDialog):
             self.result_canvas.setCursor(Qt.CursorShape.CrossCursor)
         super().changeEvent(event)
 
-    # ----------------------------------------------------------- keyboard
     def _editing_text(self) -> bool:
         focused = QApplication.focusWidget()
         if isinstance(focused, (QLineEdit, QAbstractSpinBox)):
@@ -5032,8 +4943,6 @@ class RetouchDialog(QDialog):
         if ctrl and key == Qt.Key.Key_Y:
             self._redo()
             return True
-        # Shift+Tab must remain a normal focus-navigation key: the "hold to
-        # see the result before editing" preview is plain Tab on the canvas.
         if key == Qt.Key.Key_Tab and not shift and self._canvas_focused():
             if self.preview_mode is not None or self.doc.stroke_active:
                 return False
@@ -5042,7 +4951,6 @@ class RetouchDialog(QDialog):
                 self._held_keys.add(key)
             return True
         if key == Qt.Key.Key_Alt and self._canvas_focused():
-            # Keep Alt available for Alt+Click clone source picking.
             if self.doc.tool == "clone":
                 return False
             if self.preview_mode is not None or self.doc.stroke_active:
@@ -5057,8 +4965,6 @@ class RetouchDialog(QDialog):
             self.source_canvas.setCursor(Qt.CursorShape.OpenHandCursor)
             self.result_canvas.setCursor(Qt.CursorShape.OpenHandCursor)
             return True
-        # Canvas letters and punctuation stay inside the canvas: typing in a
-        # numeric field must never resize the brush or change frames.
         if not self._canvas_focused():
             return False
         if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
@@ -5138,8 +5044,6 @@ class RetouchDialog(QDialog):
             if self._confirm_box is not None or self._applying:
                 return True
             if event.type() == QEvent.Type.KeyRelease:
-                # Releasing a temporarily held key is cleanup, not editing:
-                # it must run even when a field grabbed focus meanwhile.
                 if (event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Alt, Qt.Key.Key_Space)
                         and self._handle_key(event)):
                     return True
@@ -5160,5 +5064,4 @@ class RetouchDialog(QDialog):
             event.accept()
             return
         super().keyPressEvent(event)
-
 

@@ -861,7 +861,6 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
             cls_proc_vars = set(proc_vars)
             cls_thread_vars = set(thread_vars)
 
-            # 1. Direct class-body attribute annotations/assignments (e.g. `process: QThread`).
             for item in stmt.body:
                 if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                     attr_key = f"self.{item.target.id}"
@@ -879,10 +878,6 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                             if isinstance(tgt, ast.Name):
                                 _apply_binding(f"self.{tgt.id}", kind, cls_proc_vars, cls_thread_vars)
 
-            # 2. Collect `self.<attr>` exit states across methods using sequential flow analysis.
-            # Using method exit states (including early returns) ensures an overwritten temporary
-            # QThread binding inside __init__ does not leak to other methods, while any method
-            # that exits with a QThread field still preserves that thread binding cross-method.
             method_thread_attrs: set[str] = set()
             method_proc_attrs: set[str] = set()
             for item in stmt.body:
@@ -1268,8 +1263,6 @@ def _check_qthread_terminate(rel: str, tree: ast.AST) -> list[Violation]:
                 post_thread = set(b_thread)
 
             if stmt.finalbody:
-                # Inside finally, any fallthrough, uncaught exception, or intercepted return
-                # from try/else/except may be active.
                 fin_in_thread = post_thread | any_ever_thread
                 fin_in_proc = set(post_proc) | any_ever_proc
                 if inner_returns is not None:

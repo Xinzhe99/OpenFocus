@@ -57,7 +57,6 @@ def esc(value: str) -> str:
 
 
 def esc_inline(value: str) -> str:
-    # These tags are used in headings and command examples in the copy packs.
     return esc(value).replace("&lt;br&gt;", "<br>").replace(
         "&lt;code&gt;", "<code>"
     ).replace("&lt;/code&gt;", "</code>")

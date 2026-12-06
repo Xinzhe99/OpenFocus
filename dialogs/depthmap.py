@@ -154,8 +154,6 @@ def _orphan_worker(worker):
             _ORPHAN_WORKERS.discard(worker)
             worker.deleteLater()
 
-    # Connect before observing completion: the thread may finish at any point
-    # during detach. Both paths may fire, so release must be idempotent.
     worker.finished.connect(release)
     worker.cancel()
     if not worker.isRunning():
@@ -248,8 +246,6 @@ class DepthWorker(QThread):
         target_size = (max(2, int(round(w * scale))), max(2, int(round(h * scale))))
 
         def _decode_sensor_proxy(root, regions):
-            # Never read embedded JPEG previews for depth estimation: embedded
-            # thumbs can diverge in sharpness/content from the real image data.
             from core.depth_map import DepthMapCancelled
             from core.image_loader import is_raw_source
             from core.resource_policy import ResourceLimitError, raw_decode_bytes, raw_sensor_shape, require_memory
@@ -562,7 +558,7 @@ class Stereo3DExportWorker(QThread):
         self.path = path
         self.texture = texture
         self.depth_index = depth_index
-        self.kind = kind  # "anaglyph" or "stereo_pair"
+        self.kind = kind
         self.options = dict(options)
         self.source_paths = tuple(source_paths)
 
@@ -712,8 +708,6 @@ class DepthProductExportWorker(QThread):
                 itemsize = (2 if not self.render or any(frame.dtype == np.uint16
                             for frame in self.frames) else 1)
                 full_bytes = full_height * full_width * channels * itemsize
-                # Include the index, ROI output, full canvas and the writer's
-                # contiguous pixels, encoded TIFF and intermediate byte strings.
                 development_bytes = (min(height, 128) * width * 86
                                      if self.render and self.linear_dng_metadata is not None else 0)
                 require_memory(height * width * (2 + channels * itemsize)
@@ -904,8 +898,6 @@ class DepthVisualWorker(QThread):
         require_memory(retained + w * h * 96)
         if self.isInterruptionRequested():
             return None
-        # Downsample nearest samples before smoothing so interactive 2D previews
-        # stay bounded to viewport pixels while exports keep full resolution.
         if (h, w) != (height, width):
             grid = np.ix_(np.arange(h) * height // h, np.arange(w) * width // w)
             work_index = np.asarray(index[grid], dtype=np.float32)
@@ -915,8 +907,6 @@ class DepthVisualWorker(QThread):
         else:
             work_index = index
             work_mask = mask
-        # Scale smoothing radius proportionally to preview resolution so thin
-        # structures visible in full-res smoothing are preserved at preview scale.
         smooth_strength = int(opts['smooth'])
         if smooth_strength > 0 and scale < 1.0:
             smooth_strength = max(1, int(smooth_strength * scale))
@@ -1091,14 +1081,12 @@ class _GradientBar(QLabel):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        # Follow the active theme: a hard-coded near-black strip looked like a
-        # hole in the light dialog.
         from ui.styles import CURRENT_THEME
         from utils.design_tokens import palette
         p.fillRect(self.rect(), QColor(palette(CURRENT_THEME)["surfaceSunken"]))
         if self._lut is None:
             return
-        m = 12  # side margin for labels
+        m = 12
         bar = max(1, self.height() - 18)
         y = 0
         n = max(1, self.width() - 2 * m)
@@ -1252,11 +1240,11 @@ class DepthMapDialog(QDialog):
 
         self.window_main = parent
         self._index01 = None
-        self._map_method = None   # 生成当前预览图的方法（与方法下拉失步时提示）
+        self._map_method = None
         self._map_rendered = False
-        self._map_request = 0     # revision of the request that produced the map
-        self._request = 0         # latest requested revision
-        self._stale = False       # map belongs to older parameters
+        self._map_request = 0
+        self._request = 0
+        self._stale = False
         self._cancelling = False
         self._worker = None
         self._closing = False
@@ -1309,7 +1297,6 @@ class DepthMapDialog(QDialog):
         self._splitter = splitter
         splitter.splitterMoved.connect(lambda _pos, _idx: self._refresh_preview())
 
-        # ---- preview side ----
         pv = QWidget()
         pvlay = QVBoxLayout(pv)
         pvlay.setContentsMargins(0, 0, 0, 0)
@@ -1318,9 +1305,6 @@ class DepthMapDialog(QDialog):
         self.preview_lbl.setMinimumSize(180, 130)
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_lbl.setObjectName("depthPreview")
-        # The 3D surface lives on its own tab: it answers a different question
-        # ("what does this relief look like?") than the colourised map, and it
-        # used to require exporting an OBJ and opening another program.
         from widgets.depth_surface import DepthSurface
         self.tabs = QTabWidget()
         map_page = QWidget()
@@ -1367,7 +1351,6 @@ class DepthMapDialog(QDialog):
         surf_lay.setContentsMargins(0, 4, 0, 0)
         surf_lay.setSpacing(6)
 
-        # Compact 3D toolbar: render mode + direct stereo & video exports + reset view
         toolbar_3d = FlowPanel(h_spacing=6, v_spacing=4)
         mode_wrap = QWidget()
         mode_lay = QHBoxLayout(mode_wrap)
@@ -1429,7 +1412,6 @@ class DepthMapDialog(QDialog):
         self.lbl_surface_state.setWordWrap(True)
         surf_lay.addWidget(self.lbl_surface_state)
 
-        # Relief + Detail + collapsible multi-light toggle row
         geom_row = QHBoxLayout()
         geom_row.setContentsMargins(0, 0, 0, 0)
         geom_row.setSpacing(10)
@@ -1488,7 +1470,6 @@ class DepthMapDialog(QDialog):
         geom_row.addWidget(self.btn_lighting_toggle)
         surf_lay.addLayout(geom_row)
 
-        # Multi-light studio controls (collapsed by default so the 3D canvas leads)
         self.lighting_group = QGroupBox(trans.t("depth_3d_lighting_group"))
         light_grid = QGridLayout(self.lighting_group)
         light_grid.setContentsMargins(8, 6, 8, 6)
@@ -1558,7 +1539,6 @@ class DepthMapDialog(QDialog):
         preview_scroll.setWidget(pv)
         splitter.addWidget(preview_scroll)
 
-        # ---- controls side ----
         self._side_controls = QTabWidget()
         source_page, form = self._settings_form()
         appearance_page, appearance = self._settings_form()
@@ -1634,10 +1614,6 @@ class DepthMapDialog(QDialog):
         self.physical_chk = QCheckBox(trans.t("depth_physical"))
         self.physical_chk.setAccessibleName(trans.t("depth_physical"))
         appearance.addRow(self.physical_chk)
-        # Calibration only affects the calibrated-depth mode above, so its
-        # rows live in their own panel and appear with it. Hiding (rather than
-        # disabling) keeps the side panel short on small windows; every value
-        # and checkbox is left untouched, so toggling back restores the setup.
         self.physical_panel = QWidget()
         phys_form = QFormLayout(self.physical_panel)
         phys_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -1646,8 +1622,6 @@ class DepthMapDialog(QDialog):
         phys_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.z_start = StepperSpinBox(minimum=-1e9, maximum=1e9, decimals=9, step=1)
         self.z_step = StepperSpinBox(minimum=0, maximum=1e9, decimals=9, step=1)
-        # The nine-decimal range has a wide Qt size hint; allow the fields to
-        # shrink with the side panel instead of clipping every control there.
         for spin in (self.z_start, self.z_step):
             spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.z_unit = QComboBox()
@@ -1665,8 +1639,6 @@ class DepthMapDialog(QDialog):
         self.z_mapping.setAccessibleName(trans.t("depth_z_mapping"))
         phys_form.addRow(trans.t("depth_z_start"), self.z_start)
         phys_form.addRow(trans.t("depth_z_step"), self.z_step)
-        # The unit and the +Z/-Z direction sat in one unlabelled row; nothing
-        # told the user which combo was which.
         phys_form.addRow(trans.t("depth_z_unit"), self.z_unit)
         phys_form.addRow(trans.t("depth_z_direction"), self.z_direction)
         phys_form.addRow(self.z_mapping)
@@ -1747,8 +1719,6 @@ class DepthMapDialog(QDialog):
         self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
-        # ---- actions ----
-        # Export choices live beside the preview. Compute stays within reach.
         footer_bar = QHBoxLayout()
         footer_bar.setContentsMargins(0, 0, 0, 0)
         footer_bar.setSpacing(6)
@@ -1933,7 +1903,6 @@ class DepthMapDialog(QDialog):
         return scroll, form
 
 
-    # ------------------------------------------------------------------
     def _apply_style(self):
         """Styling comes from the generated application stylesheet."""
         self.setStyleSheet("")
@@ -2044,8 +2013,6 @@ class DepthMapDialog(QDialog):
                 references.append((index, path, name))
         except OSError:
             return session_key
-        # Multi-page and video frames can share a source path. Keep the ordered
-        # frame references and original indices used by the Z mapping.
         reference = json.dumps((float(scale), sorted(references), stamps), sort_keys=True)
         return hashlib.sha256(reference.encode()).hexdigest()
 
@@ -2409,7 +2376,6 @@ class DepthMapDialog(QDialog):
         context = self._source_context()
         if context is not None and context.algorithm in keys:
             return context.algorithm
-        # Prefer the active fusion method when it has a depth runner.
         helper = getattr(w, "current_fusion_method", None)
         if callable(helper):
             code = helper()
@@ -2432,7 +2398,6 @@ class DepthMapDialog(QDialog):
     def _fill_colormaps(self):
         self.map_combo.blockSignals(True)
         self.map_combo.clear()
-        # 灰度是论文图的常见需求，但不在 cv2 伪彩表里，手动补上
         entries = [("gray", False), ("gray_r", False)] + cmap.builtin_choices()
         for cid, _rev in entries:
             lut = cmap.get_lut(cid)
@@ -2472,7 +2437,6 @@ class DepthMapDialog(QDialog):
                 self.map_combo.setCurrentIndex(i)
             self._refresh_preview()
 
-    # ------------------------------------------------------------------
     def _update_source_summary(self) -> None:
         """Show the frames and output the current map is based on."""
         label = getattr(self, "lbl_source", None)
@@ -2847,7 +2811,6 @@ class DepthMapDialog(QDialog):
         elif self._source_mode == "current":
             worker.linear_dng_metadata = self._current_linear_dng_metadata
         else:
-            # Historical output with no context: do not borrow the current stack.
             worker.linear_dng_metadata = None
         names = [frame.name for frame in context.frames] if context else self._current_names
         worker.source_names = [names[i] if i < len(names) else "" for i in range(len(imgs))]
@@ -3033,12 +2996,9 @@ class DepthMapDialog(QDialog):
         if context is not None:
             return getattr(context, "linear_dng_metadata", None)
         if self._source_mode == "output":
-            # A historical output without its own render context must not
-            # inherit the currently loaded stack's calibration.
             return None
         return getattr(self, "_current_linear_dng_metadata", None)
 
-    # ------------------------------------------------------------------
     def _refresh_preview(self):
         if self._closing:
             return
@@ -3060,8 +3020,6 @@ class DepthMapDialog(QDialog):
                                 gamma=self.gamma_spin.value(), custom_stops=stops)[0]
         except Exception:
             lut = cmap.get_lut(_DEFAULT_METHOD_COLORMAP)
-        # Both the classical measures and the neural one report a frame
-        # index, so the legend keeps the frame count at its right end.
         frames = self._map_frames if self._index01 is not None else (self._images() or [])
         labels = ["1", f"{(len(frames) + 1) / 2:g}", str(len(frames))]
         if (self.physical_chk.isChecked() and self.z_mapping.isChecked()
@@ -3297,8 +3255,6 @@ class DepthMapDialog(QDialog):
             return
         if not colorized and os.path.splitext(path)[1].lower() not in (
                 ".tif", ".tiff"):
-            # imwrite_auto legally converts uint16 to 8-bit for JPG/BMP; that
-            # is right for ordinary images, wrong for the "raw 16-bit" exit.
             self.status_lbl.setText(trans.t("depth_raw_needs_tiff"))
             return
         try:
@@ -3756,7 +3712,6 @@ class DepthMapDialog(QDialog):
         ext = ".tif" if raw else ".png"
         return start_dir.rstrip("/\\") + "/" + base + ext if start_dir else base + ext
 
-    # ------------------------------------------------------------------
     def _surface_preference_sliders(self):
         return (
             ("detail", self.detail_slider),

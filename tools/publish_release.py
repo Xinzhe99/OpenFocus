@@ -362,7 +362,6 @@ def publish(directory, notes, repo, tag, version, sha, run_id, attempt):
                 time.sleep(2)
     if not release or not release['draft'] or release['tag_name'] != tag:
         raise ValueError('release is no longer the expected draft')
-    # Only draft assets owned by this release may be removed or replaced.
     for asset in release.get('assets', []):
         name = asset['name']
         if not (name.startswith(f'OpenFocus-{tag}-') or name == 'join-openfocus-parts.ps1'):

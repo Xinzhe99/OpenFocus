@@ -1228,7 +1228,6 @@ class MosaicDialog(QDialog):
         self._run(align, trans.t('render_stage_align'), complete, telemetry_feature="stitch")
 
     def _snapshot(self):
-        # GUI-only: workers receive immutable specs, owned pixels and copied matrices.
         frames = tuple(self.frames)
         transforms = tuple(matrix.copy() for matrix in self._current_transforms())
         spec = self.settings.render_spec(frames)
@@ -1456,8 +1455,6 @@ class MosaicDialog(QDialog):
         if not path:
             return
         if not os.path.splitext(path)[1]:
-            # The dialog already adds the selected filter's suffix; this only
-            # covers a filter without one.
             suffix = filter_suffix(selected_filter)
             path += '.' + suffix if suffix else '.tif'
         ext = os.path.splitext(path)[1].lower()

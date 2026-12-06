@@ -313,10 +313,9 @@ class GalleryController(QObject):
     unread_count_changed = pyqtSignal(int)
     danmaku_translation_mode_changed = pyqtSignal(str)
 
-    # Internal thread-to-UI signals
-    _slide_image_ready = pyqtSignal(str, object)  # work_id, QImage | QPixmap | bytes
-    _download_done = pyqtSignal(str, str)  # (saved_path, error_message)
-    _work_comments_ready = pyqtSignal(str, str, object, object)  # work, language, request, comments
+    _slide_image_ready = pyqtSignal(str, object)
+    _download_done = pyqtSignal(str, str)
+    _work_comments_ready = pyqtSignal(str, str, object, object)
     _work_comment_posted = pyqtSignal(str, str, int, object, str)
     _comment_vote_saved = pyqtSignal(str, int, object)
     _comment_deleted = pyqtSignal(str, int)
@@ -393,7 +392,6 @@ class GalleryController(QObject):
         self._reveal_button: Optional[QPushButton] = None
         self._last_downloaded_path: Optional[str] = None
 
-        # Wire internal thread-to-UI signals
         self._slide_image_ready.connect(self._on_slide_image_ready)
         self._download_done.connect(self._on_download_done)
         self._work_comments_ready.connect(self._on_work_comments_ready)
@@ -403,15 +401,12 @@ class GalleryController(QObject):
         self._like_toggle_failed.connect(self._on_like_toggle_failed)
         self._session_invalidated.connect(self._on_session_invalidated)
 
-        # Wire state store signals
         self.state_store.config_changed.connect(self._on_config_changed)
         self.state_store.gallery_enabled_changed.connect(self._on_gallery_enabled_changed)
         self.state_store.profile_changed.connect(self._on_profile_changed)
         self.state_store.feed_changed.connect(self._on_feed_changed)
         self.state_store.notifications_changed.connect(self._on_notifications_changed)
         self.state_store.honor_cards_pending.connect(self._on_honor_cards_pending)
-
-    # ------------------------------------------------------------------ setup
 
     @property
     def showcase(self) -> Optional[GalleryShowcaseWidget]:
@@ -561,8 +556,6 @@ class GalleryController(QObject):
             except Exception:
                 _logger.debug("Gallery refresh_action failed", exc_info=True)
 
-    # ----------------------------------------------------------- session fence
-
     def sync_account_session(self, account_client: Any = None) -> None:
         """Retire work from the previous account before refreshing the new one."""
         if self._closed:
@@ -599,8 +592,6 @@ class GalleryController(QObject):
             if is_qobject_alive(dialog):
                 dialog.reject()
                 dialog.deleteLater()
-
-    # ---------------------------------------- standalone Gallery showcase
 
     def _ensure_showcase_window(self) -> GalleryShowcaseWindow:
         if is_qobject_alive(self._showcase_window):
@@ -694,8 +685,6 @@ class GalleryController(QObject):
         if is_qobject_alive(self._showcase_window) and self._showcase_window.isVisible():
             self._showcase_window.hide()
 
-    # ------------------------------------------------------- context menu hook
-
     def _add_upload_to_gallery_action(self, menu: QMenu) -> None:
         upload_action = QAction(trans.t("menu_upload_to_gallery"), menu)
         upload_action.setObjectName("action_upload_to_gallery")
@@ -740,8 +729,6 @@ class GalleryController(QObject):
         finally:
             menu.deleteLater()
         return menu
-
-    # ------------------------------------------------------- compute avoidance
 
     def set_fusion_busy(self, busy: bool) -> None:
         """Pause/resume background Gallery prefetch & remote fetches during fusion."""
@@ -844,8 +831,6 @@ class GalleryController(QObject):
         if not self.state_store.config.gallery_terms_version:
             return None
 
-        # Offer the lightweight Community share prompt after every completed full fusion
-        # (no cooldown throttling or permanent opt-out; simple per-run dismiss).
         if is_qobject_alive(self._upload_prompt_dialog):
             try:
                 self._upload_prompt_dialog.reject()
@@ -882,8 +867,6 @@ class GalleryController(QObject):
         dialog.show()
         return dialog
 
-    # --------------------------------------------------------- unread red dots
-
     def update_unread_indicators(self, unread_count: Optional[int] = None) -> None:
         """Apply red-dot unread badge ONLY to top-level Account menu & Message Box.
 
@@ -913,15 +896,12 @@ class GalleryController(QObject):
             msg_action.setProperty("hasUnreadDot", count > 0)
             msg_action.setProperty("unreadCount", count)
 
-        # Invariant: Gallery menu NEVER carries a red dot.
         gallery_menu = ui_objs.get("menu_gallery")
         if is_qobject_alive(gallery_menu):
             gallery_menu.setTitle(trans.t("menu_gallery"))
             gallery_menu.setProperty("hasUnreadDot", False)
 
         self.unread_count_changed.emit(count)
-
-    # -------------------------------------------------------- dialog launchers
 
     def open_account_center(self, initial_tab: int = 0) -> Optional[Any]:
         """Open the Account Center dialog (tab 0: My Account, tab 1: Message Box)."""
@@ -1145,8 +1125,6 @@ class GalleryController(QObject):
                 self._showcase.resume_slideshow("screensaver")
                 self._showcase.danmaku_overlay.set_paused(False)
 
-    # ----------------------------------------------------- downloads & reveals
-
     def open_downloads_folder(self) -> Optional[Path]:
         """Open the local Gallery download directory via the OS file manager."""
         if self._closed or not self.is_community_enabled():
@@ -1193,7 +1171,6 @@ class GalleryController(QObject):
         title = getattr(work, "title", "") or work_id
         local_path = getattr(work, "local_path", "") or ""
         is_builtin = bool(getattr(work, "is_builtin_fallback", False))
-        # Resolve QSettings-backed download directory on the Qt UI thread before dispatching.
         download_dir = resolve_gallery_download_dir(settings=get_settings(), create=False)
 
         def _task() -> None:
@@ -1257,8 +1234,6 @@ class GalleryController(QObject):
         self._reveal_button.setText(trans.t("gallery_download_reveal"))
         self._reveal_button.setToolTip(saved_path)
         self._reveal_button.show()
-
-    # ------------------------------------------------ state store signal slots
 
     def _on_config_changed(self, cfg: GalleryConfig) -> None:
         if self._closed:
@@ -1346,8 +1321,6 @@ class GalleryController(QObject):
             pass
         if is_qobject_alive(dlg):
             dlg.deleteLater()
-
-    # ---------------------------------------------- showcase interactive hooks
 
     def _show_showcase_toast(self, message: str, *, preferred_view: Any = None) -> None:
         if not message:
@@ -1700,7 +1673,6 @@ class GalleryController(QObject):
                     return
                 resp = call_get_comments(self.client, work_id, lang=req_lang or None)
                 comments = self._parse_work_comments(resp, req_lang)
-                # A page of ordinary comments can hide every floating comment.
                 if isinstance(resp, Mapping) and resp.get("next_cursor") and not any(c.is_danmaku for c in comments):
                     floating = call_get_comments(self.client, work_id, lang=req_lang or None, danmaku=True)
                     known_ids = {comment.id for comment in comments}
@@ -1730,8 +1702,6 @@ class GalleryController(QObject):
         if lang_key != expected_lang:
             return
         self._apply_comments_to_views(work_id, items)
-
-    # --------------------------------------------------------- media prefetch
 
     def _prefetch_work_image(self, work_id: str) -> bool:
         if (
@@ -1825,8 +1795,6 @@ class GalleryController(QObject):
                 raise ValueError("Media payload exceeds size limit")
             return data
 
-    # ----------------------------------------------- settings & cache controls
-
     @staticmethod
     def _load_danmaku_settings(settings: Any) -> DanmakuSettings:
         return load_danmaku_settings(settings)
@@ -1895,8 +1863,6 @@ class GalleryController(QObject):
             self.disk_cache.max_bytes = self._cache_max_mb * 1024 * 1024
             self.disk_cache.evict()
 
-    # ---------------------------------------------- theme, i18n, and shutdown
-
     def apply_theme(self, theme: str) -> None:
         if is_qobject_alive(self._showcase_window):
             self._showcase_window.apply_theme(theme)
@@ -1938,7 +1904,6 @@ class GalleryController(QObject):
             return
         self._closed = True
 
-        # Detach state-store and UI signals before tearing down child objects.
         for sig, slot in (
             (self.state_store.config_changed, self._on_config_changed),
             (self.state_store.gallery_enabled_changed, self._on_gallery_enabled_changed),
@@ -2018,8 +1983,6 @@ class GalleryController(QObject):
                 self._showcase.pause_slideshow("shutdown")
             except Exception:
                 _logger.debug("Failed to pause showcase slideshow during shutdown", exc_info=True)
-
-    # --------------------------------------------------------------- helpers
 
     def _theme(self) -> str:
         return str(getattr(self.window, "ui_theme", "dark") or "dark")

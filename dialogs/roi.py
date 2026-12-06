@@ -1,4 +1,3 @@
-# dialogs/roi.py
 """ROI-related dialogs."""
 
 from PyQt6.QtWidgets import (
@@ -10,7 +9,6 @@ from ui.context_help import register_help_target
 import numpy as np
 
 
-# A closed dialog may still have an uncancellable native warp finishing.
 _ROI_PREVIEW_WORKERS = set()
 
 
@@ -32,12 +30,11 @@ class ROIRenderOptionsDialog(QDialog):
         self._pending_preview = None
         self.finished.connect(self._cancel_previews)
 
-        self.mode = "crop" # 'crop' or 'paste'
+        self.mode = "crop"
         self.base_frame_index = 0
 
         layout = QVBoxLayout(self)
 
-        # Options Group
         group = QGroupBox(trans.t("dialog_roi_group_output"))
         group.setToolTip(trans.t("dialog_roi_msg"))
         vbox = QVBoxLayout()
@@ -55,7 +52,6 @@ class ROIRenderOptionsDialog(QDialog):
         layout.addWidget(group)
         register_help_target(self, "roi_options")
 
-        # Frame Selection (Visible only if Paste selected)
         self.frame_container = QGroupBox(trans.t("dialog_roi_group_base"))
         hbox = QHBoxLayout()
         hbox.addWidget(QLabel(trans.t("dialog_roi_lbl_base")))
@@ -64,8 +60,6 @@ class ROIRenderOptionsDialog(QDialog):
         self.combo_frames.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_frames.setMinimumContentsLength(16)
         for i in range(num_frames):
-            # Name the frame, not just its position: "Frame 3" was ambiguous
-            # once frames had been excluded or reordered.
             name = (self._frame_names[i]
                     if i < len(self._frame_names) else "")
             number = self._frame_indices[i] + 1
@@ -84,20 +78,16 @@ class ROIRenderOptionsDialog(QDialog):
         self.lbl_preview.setMinimumHeight(100)
         layout.addWidget(self.lbl_preview)
 
-        # State what the two choices actually produce.
         self.lbl_output = QLabel("")
         self.lbl_output.setWordWrap(True)
         self.lbl_output.setObjectName("mutedLabel")
         layout.addWidget(self.lbl_output)
 
-        # Buttons
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         
-        # Translate buttons
         btn_ok = btns.button(QDialogButtonBox.StandardButton.Ok)
         if btn_ok:
             btn_ok.setText(trans.t('btn_ok'))
-            # Same primary weight as every other dialog's confirm action.
             btn_ok.setObjectName("primaryButton")
             
         btn_cancel = btns.button(QDialogButtonBox.StandardButton.Cancel)
@@ -108,7 +98,6 @@ class ROIRenderOptionsDialog(QDialog):
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
-        # Logic (after every widget exists)
         self.rb_paste.toggled.connect(self._sync_choice)
         self.combo_frames.currentIndexChanged.connect(self._sync_choice)
         self._sync_choice()
@@ -153,8 +142,6 @@ class ROIRenderOptionsDialog(QDialog):
         self.lbl_preview.clear()
         metadata = getattr(frame, 'linear_metadata', None) or getattr(self.parent(), 'linear_dng_metadata', None)
         if isinstance(frame, np.ndarray):
-            # Already owned arrays need no source resolution. Bound development
-            # and Qt upload to the thumbnail, as for background region delivery.
             from core.source_previews import render_source_region
             from utils.image_utils import cv2_to_pixmap
             image, _ = render_source_region(frame, (0, 0, frame.shape[1], frame.shape[0]),
@@ -162,8 +149,6 @@ class ROIRenderOptionsDialog(QDialog):
             self.lbl_preview.setPixmap(cv2_to_pixmap(image))
             return
         if self._preview_workers:
-            # A cancelled native operation must retire before the latest
-            # selected descriptor can start another QThread.
             self._pending_preview = (index, frame)
             return
         from core.workers import ROIFramePreviewWorker

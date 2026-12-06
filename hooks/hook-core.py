@@ -21,11 +21,9 @@ def _exports():
 
 
 hiddenimports = _exports() | {
-    # Exporters reached only through dialogs that are themselves lazy.
     'core.stack_video_export',
     'core.html_animation_export',
 }
-# The optional native extension is loaded with importlib when it was built.
 if any(_package.glob('_openfocus_native*.pyd')) or any(_package.glob('_openfocus_native*.so')):
     hiddenimports.add('core._openfocus_native')
 hiddenimports = sorted(hiddenimports)

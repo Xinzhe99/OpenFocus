@@ -169,7 +169,6 @@ class _SpotlightBackdrop(QWidget):
         self.update()
 
     def mousePressEvent(self, event):  # noqa: N802
-        # Absorb clicks outside the spotlight hole so users don't trigger unrelated widgets.
         event.accept()
 
     def wheelEvent(self, event):  # noqa: N802

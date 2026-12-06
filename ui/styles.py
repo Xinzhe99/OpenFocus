@@ -43,8 +43,6 @@ _ARROW_DOWN_DARK = _asset_url("arrow_down_dark.svg")
 # the submenu column look wrong next to the padded items.
 _ARROW_RIGHT_LIGHT = _asset_url("arrow_right_light.svg")
 _ARROW_RIGHT_DARK = _asset_url("arrow_right_dark.svg")
-# Spin-box steppers draw a - and a + instead of up/down chevrons, so the
-# control reads as "increase this number" rather than "sort".
 _MINUS_LIGHT = _asset_url("minus_light.svg")
 _MINUS_DARK = _asset_url("minus_dark.svg")
 _PLUS_LIGHT = _asset_url("plus_light.svg")
@@ -810,14 +808,9 @@ QWidget#badge {{
 """ + arrow_qss(theme)
 
 
-# --------------------------------------------------------------------------
-# Derived styles
-# --------------------------------------------------------------------------
 GLOBAL_DARK_STYLE = build_stylesheet("dark")
 LIGHT_STYLE = build_stylesheet("light")
 
-# The light theme used to be a separate hand-written sheet; both now come from
-# the same generator, so the app-level sheet is the same as the window sheet.
 LIGHT_APP_STYLE = LIGHT_STYLE
 
 
@@ -1086,9 +1079,6 @@ QCheckBox::indicator {{ width: 16px; height: 16px; }}
 
 PRIMARY_BLUE = palette("light")["accent"]
 
-# --------------------------------------------------------------------------
-# Current theme state (read by widgets that paint by hand)
-# --------------------------------------------------------------------------
 CURRENT_THEME = "dark"
 CURRENT_FONT_SIZE = FONT['body']
 CURRENT_MESSAGE_BOX_STYLE = MESSAGE_BOX_STYLE_DARK

@@ -32,7 +32,6 @@ def _prepare_preview(img, width=340, *, linear_dng_metadata=None):
     scale = min(width / img.shape[1], 180 / img.shape[0])
     small_width = max(1, round(img.shape[1] * scale))
     small_height = max(1, round(img.shape[0] * scale))
-    # Include full-size conversion temporaries and resized/developed output.
     full = img.size * (3 * img.dtype.itemsize + 1) if linear_dng_metadata is None else 0
     require_memory(full + small_width * small_height * 3 * max(16, img.dtype.itemsize * 8))
     if linear_dng_metadata is None:
@@ -151,7 +150,6 @@ class DustMapDialog(QDialog):
         self._apply_style()
         size_dialog_to_content(self, self._scroll)
 
-    # ---------------------------------------------------------------- UI
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 12, 14, 12)
@@ -168,8 +166,6 @@ class DustMapDialog(QDialog):
         self.lbl_context.setWordWrap(True)
         lay.addWidget(self.lbl_context)
 
-        # 两个来源单选各占一行：并排时第二个按钮的文字在 760px 宽的
-        # 对话框里会被挤到第一个按钮上（实测文字互相重叠）。
         self.rb_file = QRadioButton(trans.t("dust_from_file"))
         self.rb_stack = QRadioButton(trans.t("dust_from_stack"))
         self.rb_file.setToolTip(trans.t("dust_intro"))
@@ -201,8 +197,6 @@ class DustMapDialog(QDialog):
         target_row.addWidget(self.combo_target, 1)
         lay.addLayout(target_row)
 
-        # 尘点尺度：增益场的提取半径。太小会把白场噪声当成尘点，太大
-        # 会把尘点一起抹平（σ=32 时只能去掉约 9% 的尘点对比度）。
         size_row = QHBoxLayout()
         self.lbl_size = QLabel(trans.t("dust_size"))
         self.lbl_size.setToolTip(trans.t("dust_size_hint"))
@@ -213,8 +207,6 @@ class DustMapDialog(QDialog):
         self.spin_sigma.setSingleStep(1.0)
         self.spin_sigma.setDecimals(1)
         self.spin_sigma.setValue(DEFAULT_SIGMA)
-        # 80 px was narrower than the widget needs with its arrows and QSS
-        # padding (112 px), so "4.0" lost its last digit.
         self.spin_sigma.setMinimumWidth(112)
         self.spin_sigma.setToolTip(trans.t("dust_size_hint"))
         self.spin_sigma.valueChanged.connect(self._sigma_changed)
@@ -234,8 +226,6 @@ class DustMapDialog(QDialog):
         self.lbl_gain = QLabel(trans.t("dust_no_preview"))
         self.lbl_gain.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_gain.setMinimumSize(340, 220)
-        # Preview placeholders follow the theme: a hard-coded near-black
-        # card sat inside the white dialog as three black blocks.
         from ui.styles import CURRENT_THEME
         from utils.design_tokens import palette
         _p = palette(CURRENT_THEME)
@@ -303,7 +293,6 @@ class DustMapDialog(QDialog):
         self.btn_preview.setToolTip("" if ready
                                     else trans.t("dust_err_no_source"))
 
-    # ------------------------------------------------------------ logic
     def _fill_stack_combo(self):
         self.combo_stack.clear()
         self.combo_target.clear()

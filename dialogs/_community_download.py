@@ -16,7 +16,6 @@ QR_MAX_DIMENSION = 1024
 
 
 class _Responses(HTTPErrorProcessor):
-    # Requests are anonymous and never follow a redirect to another endpoint.
     def http_response(self, request, response):
         return response
 

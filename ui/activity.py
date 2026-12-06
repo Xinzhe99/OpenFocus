@@ -187,7 +187,6 @@ class _ActivityLogger(QObject):
             handler = lambda slider=obj: self._slider_finished(slider)
         else:
             return
-        # A widget can emit destroyed while cyclic GC clears the logger's state.
         logger_ref = weakref.ref(self)
 
         def destroyed(_object=None):
@@ -335,7 +334,6 @@ class _ActivityLogger(QObject):
                 if active is not None:
                     self._connect(active)
                     self._arm('actions', active)
-                # Mnemonic/shortcut keys inside an open menu can activate any enabled item.
                 for action in obj.actions():
                     if action.isEnabled() and not action.isSeparator():
                         self._arm('menu_actions', action)

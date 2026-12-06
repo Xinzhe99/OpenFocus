@@ -71,15 +71,10 @@ class LabelManager:
     def __init__(self, window: Any) -> None:
         self.window = window
         self._labels = LabelSet()
-        # Bumped on every committed change. Caches (A/B pixmaps) key on it so
-        # editing a caption cannot keep serving an old drawing.
         self._revision = 0
         self._draw_errors = {}
         self._clear_dialog_state()
 
-    # ------------------------------------------------------------------
-    # Model access
-    # ------------------------------------------------------------------
     @property
     def labels(self) -> LabelSet:
         return self._labels
@@ -98,9 +93,6 @@ class LabelManager:
             window._wipe_pix_cache.clear()
 
 
-    # ------------------------------------------------------------------
-    # Removal / reset
-    # ------------------------------------------------------------------
     def delete_registered_labels(self) -> None:
         if not any(label.target == "registered" for label in self._labels):
             return
@@ -178,9 +170,6 @@ class LabelManager:
         if hasattr(window, "del_all_labels_action"):
             window.del_all_labels_action.setEnabled(len(self._labels) > 0)
 
-    # ------------------------------------------------------------------
-    # Persistence
-    # ------------------------------------------------------------------
     def export_state(self) -> dict:
         """Serialize the canonical model; legacy input is migrated on read."""
         return {"version": 2, "labels_v2": self._labels.to_dict()}
@@ -238,9 +227,6 @@ class LabelManager:
         if changed:
             self._bump_revision()
 
-    # ------------------------------------------------------------------
-    # Rendering
-    # ------------------------------------------------------------------
     def _selected_output(self):
         manager = getattr(self.window, "output_manager", None)
         widget = getattr(self.window, "output_list", None)
@@ -378,7 +364,6 @@ class LabelManager:
                         for f in ctx.frames
                     ]
             return input_names
-        # output target
         first = self._output_filename(self._selected_output())
         return [first] if first else []
 
@@ -702,7 +687,6 @@ class LabelManager:
             else:
                 seq = exifs_map.get(wanted, ())
                 if 0 <= index < len(seq):
-                    # Preserve per-frame EXIF absence faithfully: never steal another frame's EXIF.
                     exif_bytes = seq[index]
                 else:
                     exif_bytes = exifs_map.get(
@@ -892,9 +876,6 @@ class LabelManager:
         """Failure of the most recent draw, cleared by a successful attempt."""
         return self._draw_errors.get(normalize_target(target), "")
 
-    # ------------------------------------------------------------------
-    # Dialog
-    # ------------------------------------------------------------------
     def show_add_label_dialog(self) -> None:
         """Open the label manager; edits commit only on Apply."""
         window = self.window
@@ -950,7 +931,6 @@ class LabelManager:
             label.setMaximumHeight(2 * label.fontMetrics().lineSpacing())
             return label
 
-        # On short displays the panes scroll independently of the actions.
         editor = QScrollArea()
         editor.setWidgetResizable(True)
         editor.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -1246,7 +1226,6 @@ class LabelManager:
         self.preview.fit_changed.connect(self._preview_fit_changed)
         preview_col.addWidget(self._native_preview_status)
 
-        # ---- bottom: fixed actions --------------------------------------
         self._dialog_error = QLabel()
         self._dialog_error.setWordWrap(True)
         self._dialog_error.setObjectName("errorLabel")
@@ -1269,7 +1248,6 @@ class LabelManager:
         buttons.rejected.connect(dialog.reject)
         root.addWidget(buttons)
 
-        # ---- working copy and wiring ------------------------------------
         self._draft = self._labels.copy()
 
         for widget in (self.format_edit, self.range_edit):
@@ -1304,7 +1282,6 @@ class LabelManager:
         self._clear_dialog_state()
         dialog.deleteLater()
 
-    # ---- dialog helpers ---------------------------------------------------
     def _header_text(self) -> str:
         window = self.window
         frames = len(getattr(window, "raw_images", None) or [])
@@ -1328,7 +1305,6 @@ class LabelManager:
         for label in self._draft:
             summary = self._label_summary(label)
             item = QListWidgetItem(summary)
-            # Keep the entire summary available when the list elides it.
             item.setToolTip(summary)
             item.setData(Qt.ItemDataRole.UserRole, label.label_id)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -1610,8 +1586,6 @@ class LabelManager:
             return "registered"
         data = self.target_stack_combo.currentData()
         if data is None:
-            # A combo built without userData (legacy callers/tests) still has
-            # the documented order: source, registered, output.
             index = max(0, self.target_stack_combo.currentIndex())
             data = ("input", "registered", "output")[
                 min(index, 2)]
@@ -1680,9 +1654,6 @@ class LabelManager:
             wanted = self._output_scope.currentData() if self._output_scope is not None else ""
         record = self._output_record(wanted)
         if record is not None and record.image is not None:
-            # The record owns its pixels. Never fall back to the current stack
-            # metadata here: an older output may have different calibration or
-            # may already have been developed when it was baked.
             metadata = getattr(record, "linear_dng_metadata", None)
             if metadata is None:
                 context = getattr(record, "context", None)
@@ -1737,9 +1708,6 @@ class LabelManager:
         binding = self._range_binding
         if binding and binding[:2] == (target, range_text):
             bound_ids = binding[2]
-            # The editor displays all-frame ranges as an empty field and may
-            # display frame IDs using current indices. Neither is an edit to
-            # the saved range spelling while the binding remains unchanged.
             range_text = binding[3]
         return {
             "target": self._current_target(),
@@ -1909,7 +1877,6 @@ class LabelManager:
         if self.font_size_spin.value() != size:
             with QSignalBlocker(self.font_size_spin):
                 self.font_size_spin.setValue(size)
-        # Follow the target size only for coordinates still at their defaults.
         suggested = (min(20, width // 6), min(height, max(80, size + 8)))
         positions = []
         for spin, previous, value in zip((self.x_location_spin, self.y_location_spin),
@@ -1952,7 +1919,6 @@ class LabelManager:
                 if name not in present and (value := meta.get(base)) and formatter(value):
                     present.add(name)
 
-        # Always check frame 0 (captures stack-level method/frames and frame-0 EXIF/filename).
         first_meta = self._exif_meta_for(wanted, 0, output_id, extract_time_from_filename=extract_fn)
         remember(first_meta)
         if first_meta.get('source_basename'):
@@ -1996,7 +1962,6 @@ class LabelManager:
                         present.add('filename')
                     if extract_fn and (parsed := parse_filename_timestamp(filename)):
                         if exif_date:
-                            # Use the filename date only when EXIF supplies no date.
                             parsed['date'] = exif_date
                         remember(parsed)
 
@@ -2140,7 +2105,6 @@ class LabelManager:
         self._set_preview_caption(self.preview_status, status)
 
     def _update_apply_button(self, label: Label, error: str) -> None:
-        # Existing entries that were not edited do not need to pass validation.
         original = self._labels.get(label.label_id) if error else None
         unchanged = original is not None and original.to_dict() == label.to_dict()
         self._ok_button.setEnabled(not error or unchanged)
@@ -2199,8 +2163,6 @@ class LabelManager:
         except Exception:
             pass
 
-    # Legacy entry point: some tests (and older call sites) fill the form
-    # widgets directly and then call this. It now commits one caption.
     def _apply_label_configuration(self) -> None:
         config = self._dialog_config()
         error = self._range_error(config)
@@ -2216,7 +2178,6 @@ class LabelManager:
         draft.add(label)
         self._replace_labels(draft)
 
-    # ---- colour pickers ---------------------------------------------------
     def _sync_background_color_control(self) -> None:
         """Grey out the background swatch while the label is transparent.
 
@@ -2268,8 +2229,6 @@ class LabelManager:
         preview = getattr(self, "preview", None)
         release = getattr(preview, "release_developed_cache", None)
         if callable(release):
-            # The dialog is going away; do not keep a full 24+ MP display
-            # frame alive through the controller reference.
             release()
         self._loading_editor = False
         self._editing_id = ""

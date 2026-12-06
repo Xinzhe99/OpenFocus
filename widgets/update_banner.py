@@ -48,9 +48,6 @@ class UpdateBanner(QWidget):
 
         self.btn_update = QPushButton("", self)
         self.btn_details = QPushButton("", self)
-        # Plain text button: the default QPushButton chrome drew a filled
-        # rounded box around the glyph (an empty-looking square in the light
-        # theme, where the glyph colour did not carry over).
         self.btn_dismiss = QPushButton("\u2715", self)
         self.btn_dismiss.setFixedSize(22, 22)
         self.btn_dismiss.setToolTip(trans.t("update_hide_version"))
@@ -99,8 +96,6 @@ class UpdateBanner(QWidget):
             f" QPushButton#updateBannerClose:hover {{"
             f" background: {p['surfaceActive']}; border-radius: 11px; }}"
         )
-
-    # ------------------------------------------------------------------ state
 
     @property
     def tag(self) -> str:

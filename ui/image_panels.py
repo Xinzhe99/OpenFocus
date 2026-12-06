@@ -414,7 +414,6 @@ def _draw_fit_window_pixmap(color_hex: str) -> QPixmap:
     col = QColor(color_hex)
     painter.setPen(QPen(col, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     painter.setBrush(col)
-    # Center cross hairlines + four outward cardinal arrowheads on a 14x14 canvas
     c = 7.0
     painter.drawLine(QPointF(c, 3.3), QPointF(c, 10.7))
     painter.drawLine(QPointF(3.3, c), QPointF(10.7, c))
@@ -794,11 +793,8 @@ def create_source_panel() -> SourcePanel:
     title_layout.addWidget(fusion_mask_btn)
     register_help_target(fusion_mask_btn, 'fusion_mask')
 
-    image_label = MagnifierLabel("Drag images here to add source files\nor use the image menu")
+    image_label = MagnifierLabel(trans.t('drag_hint'))
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    # The hint is a manually broken two-liner, but a translation can make
-    # either line much longer than the panel (German needs 1014 px for 566 px
-    # of canvas). With wrap on, Qt re-breaks the line instead of clipping it.
     image_label.setWordWrap(True)
     image_label.setObjectName("panelCanvasHint")
     image_label.setAcceptDrops(True)
@@ -809,10 +805,6 @@ def create_source_panel() -> SourcePanel:
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
-    # 42 px squeezed the navigation slider down to a 2 px sliver: the groove
-    # plus the handle's negative margin need ~26 px of its own once the 14 px
-    # handle hangs over a 4 px groove. 52 px leaves that space and still fits
-    # the 26 px ROI chip.
     control_bar.setFixedHeight(52)
 
     control_layout = QHBoxLayout(control_bar)
@@ -840,7 +832,6 @@ def create_source_panel() -> SourcePanel:
 
     control_bar.setVisible(False)
 
-    # Per-frame sharpness curve above the navigation slider
     sharpness_curve = SharpnessCurveWidget()
     sharpness_curve.setVisible(False)
 
@@ -890,8 +881,6 @@ def create_result_panel() -> ResultPanel:
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(0)
 
-    # Title bar carries the always-visible Wipe toggle: the bottom control
-    # bar is hidden most of the time, which used to hide the button with it
     container.setObjectName("panelRoot")
     title_bar = QWidget()
     title_bar.setObjectName("panelTitleBar")
@@ -912,14 +901,11 @@ def create_result_panel() -> ResultPanel:
     title_layout.addStretch()
     title_layout.addWidget(wipe_btn)
 
-    image_label = MagnifierLabel()
+    image_label = MagnifierLabel(trans.t('result_hint'))
     image_label.setObjectName("panelCanvas")
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    # Result view reserves right-click for the output context menu instead of panning.
     image_label.right_drag_pan_enabled = False
     image_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-    # Same reason as the source panel: "Press Start Render …" in a long
-    # translation must re-break rather than be clipped.
     image_label.setWordWrap(True)
     image_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
 
@@ -944,7 +930,6 @@ def create_result_panel() -> ResultPanel:
 
     control_bar.setVisible(False)
 
-    # Wipe compare page: the compare widget plus its A/B source selectors
     wipe_widget = WipeCompareWidget()
 
     def _make_wipe_group(label_text, follow_text):
@@ -1005,10 +990,10 @@ def create_result_panel() -> ResultPanel:
     result_page_layout.addWidget(control_bar)
 
     view_stack = QStackedWidget()
-    view_stack.addWidget(result_page)  # index 0: normal result view
-    view_stack.addWidget(wipe_page)    # index 1: wipe compare view
+    view_stack.addWidget(result_page)
+    view_stack.addWidget(wipe_page)
     live_preview_page = _LiveFusionPreviewPage()
-    view_stack.addWidget(live_preview_page)  # index 2: legacy live preview page
+    view_stack.addWidget(live_preview_page)
 
     layout.addWidget(title_bar)
     layout.addWidget(view_stack, 1)

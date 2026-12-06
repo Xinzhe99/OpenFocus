@@ -197,7 +197,6 @@ class StackVideoExportDialog(QDialog):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
-        # Live dynamic stack & output summary card (uses shared QFrame#card style).
         self.summary_card = QFrame(self)
         self.summary_card.setObjectName("card")
         card_layout = QVBoxLayout(self.summary_card)
@@ -259,7 +258,6 @@ class StackVideoExportDialog(QDialog):
         self.timing_mode_combo.addItem(trans.t("video_export_timing_fps"), "fps")
         self.timing_mode_combo.addItem(trans.t("video_export_timing_duration"), "duration")
 
-        # Custom FPS spinbox + neutral preset toggle buttons
         fps_container = QVBoxLayout()
         fps_container.setContentsMargins(0, 0, 0, 0)
         fps_container.setSpacing(6)
@@ -301,7 +299,6 @@ class StackVideoExportDialog(QDialog):
         self.fps_spin.setAccessibleName(trans.t("video_export_fps_label"))
         form.addRow(_form_label(trans.t("video_export_timing_label")), timing_fields)
 
-        # Container / Format
         self.format_combo = QComboBox(self)
         for container in VIDEO_FORMAT_ORDER:
             self.format_combo.addItem(self._format_label(container), container)
@@ -315,7 +312,6 @@ class StackVideoExportDialog(QDialog):
         self.codec_combo.setAccessibleName(codec_label)
         form.addRow(_form_label(codec_label), self.codec_combo)
 
-        # Quality
         self.quality_combo = QComboBox(self)
         for quality_id in QUALITY_PRESETS:
             self.quality_combo.addItem(trans.t(_QUALITY_KEYS[quality_id]), quality_id)
@@ -351,7 +347,6 @@ class StackVideoExportDialog(QDialog):
         self.custom_quality_controls.setLayout(custom_quality_row)
         form.addRow(self.custom_quality_controls)
 
-        # Resolution
         self.resolution_combo = QComboBox(self)
         for res_id in RESOLUTION_ORDER:
             self.resolution_combo.addItem(trans.t(_RESOLUTION_KEYS[res_id]), res_id)
@@ -369,7 +364,6 @@ class StackVideoExportDialog(QDialog):
             if self.isVisible():
                 size_dialog_to_content(self, self._scroll, preferred_width=max(540, self.width()))
 
-        # Playback Mode
         self.playback_combo = QComboBox(self)
         for mode_id in PLAYBACK_MODES:
             self.playback_combo.addItem(trans.t(_PLAYBACK_KEYS[mode_id]), mode_id)
@@ -409,7 +403,6 @@ class StackVideoExportDialog(QDialog):
             ("export/video_filename_timestamp", self.filename_timestamp_check, False),
         )
 
-        # Action buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.cancel_btn = QPushButton(trans.t("btn_cancel"), self)

@@ -206,7 +206,6 @@ class WorkspaceStatusBar(QStatusBar):
 
     def _size_sponsor(self, width):
         if self._sponsor is not None:
-            # Preserve space for task progress, Cancel and transient messages.
             self._sponsor.setMaximumWidth(width * 3 // 5)
 
     def resizeEvent(self, event):

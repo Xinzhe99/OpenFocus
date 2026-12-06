@@ -31,7 +31,6 @@ import uuid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Explicit domain test mapping for key modules so targeted runs never miss siblings.
 _EXPLICIT_TEST_MAP: dict[str, tuple[str, ...]] = {
     "core/algorithms.py": ("tests/test_algorithms.py", "tests/test_cli.py"),
     "core/cli.py": ("tests/test_cli.py", "tests/test_cli_fusion_color.py"),
@@ -484,8 +483,6 @@ def run_profile(
 ) -> ProfileSummaryDict:
     root = root.resolve()
     run_dir = create_run_dir(root, profile)
-    # Keep TEMP/TMP/TMPDIR outside the repository install root so tests creating fake
-    # HOME/LOCALAPPDATA dirs in pytest tmp_path satisfy core/gallery_cache.py's install check.
     scratch_tmp = Path(tempfile.mkdtemp(prefix=f"openfocus-verify-{profile}-"))
     env = build_isolated_env(run_dir, offscreen=(profile == "gui"), temp_dir=scratch_tmp)
     t0 = time.perf_counter()

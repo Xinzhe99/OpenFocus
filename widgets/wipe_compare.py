@@ -63,8 +63,6 @@ class _WipeRegions(QObject):
                     self._retained_tiles = self.tiles
                 self.tiles = []
             self.pending.clear()
-            # Each tile keeps native sampling at 100%, even on an oversized
-            # monitor. Only one tile per side is outstanding at a time.
             x, y, w, h = rect
             pw, ph = physical_size
             edge = DISPLAY_REGION_MAX_SIDE - 2
@@ -144,11 +142,11 @@ class WipeCompareWidget(QWidget):
         self._notice = ""
         self._left_title: str = ""
         self._right_title: str = ""
-        self._divider_ratio: float = 0.5  # divider x as a fraction of widget width
+        self._divider_ratio: float = 0.5
         self._divider_at_press = self._divider_ratio
         self._zoom: float = 1.0
         self._pan = QPointF(0, 0)
-        self._drag_mode: str = ""  # "", "divider", "pan"
+        self._drag_mode: str = ""
         self._last_pos = QPointF(0, 0)
         self._left_regions = _WipeRegions(self)
         self._right_regions = _WipeRegions(self)
@@ -263,7 +261,6 @@ class WipeCompareWidget(QWidget):
     def event(self, event):
         handled = super().event(event)
         if event.type() in (QEvent.Type.Polish, QEvent.Type.StyleChange):
-            # The stylesheet can clear this flag, but paintEvent fills the canvas.
             self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         elif event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self.update()
@@ -310,8 +307,6 @@ class WipeCompareWidget(QWidget):
         self.update()
         return True
 
-    # --- geometry ---
-
     def _target_rect(self) -> QRectF:
         """Fitted result pixel domain, shared by both images."""
         pixmap = self._right_pixmap if self._right_pixmap is not None else self._left_pixmap
@@ -321,7 +316,6 @@ class WipeCompareWidget(QWidget):
         size = (self._right_size if self._right_pixmap is not None else self._left_size)
         width, height = size if size is not None else (pixmap.width(), pixmap.height())
         w, h = float(self.width()), float(self.height())
-        # Fit the result pixel domain inside the widget with a small margin.
         scale = min((w - 20) / width, (h - 20) / height)
         scale = max(0.0001, scale * self._zoom)
         draw_w = width * scale
@@ -366,8 +360,6 @@ class WipeCompareWidget(QWidget):
     def _draw_detail(self, painter, side, pixmap, image_rect, size, clip):
         if side.source is None:
             return
-        # Request the full unclipped visible viewport when both halves share one
-        # coordinate space so dragging the divider reuses cached tiles cleanly.
         request_bounds = QRectF(clip) if self._independent else QRectF(self.rect())
         visible = image_rect.intersected(request_bounds)
         dpr = self.devicePixelRatioF()
@@ -392,15 +384,11 @@ class WipeCompareWidget(QWidget):
             return QRectF(image_rect.x() + x * sx, image_rect.y() + y * sy, w * sx, h * sy)
         for tile, sampled, requested in chain(side._retained_tiles, side.tiles):
             painter.save()
-            # At native size or above, preserve individual source samples even
-            # when the pan offset falls between physical device pixels.
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
                                   target(sampled).width() * dpr + .01 < tile.width())
             painter.setClipRect(target(requested), Qt.ClipOperation.IntersectClip)
             painter.drawPixmap(target(sampled), tile, QRectF(tile.rect()))
             painter.restore()
-
-    # --- painting ---
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -436,7 +424,6 @@ class WipeCompareWidget(QWidget):
             painter.restore()
 
         if self._comparison_enabled and self.has_images():
-            # A dark outline keeps the divider visible over both light and dark images.
             painter.setPen(QPen(QColor(0, 0, 0, 170), 4))
             painter.drawLine(QPointF(divider_x, 0), QPointF(divider_x, self.height()))
             painter.setPen(QPen(QColor("#ffffff"), 2))
@@ -468,7 +455,6 @@ class WipeCompareWidget(QWidget):
     def _draw_title_chip(self, painter: QPainter, text: str, left: bool) -> None:
         if not text:
             return
-        # Match the application font, including its CJK fallback.
         painter.setFont(QApplication.instance().font())
         metrics = painter.fontMetrics()
         text_w = metrics.horizontalAdvance(text) + 16
@@ -478,8 +464,6 @@ class WipeCompareWidget(QWidget):
         painter.fillRect(chip, QColor(0, 0, 0, 150))
         painter.setPen(QColor("#dddddd"))
         painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, text)
-
-    # --- interaction ---
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         regions = self._regions()
@@ -495,21 +479,11 @@ class WipeCompareWidget(QWidget):
         size = region[2] if self._independent else (self._right_size or self._left_size)
         limit = ZOOM_MAX
         if size and before.width() > 0:
-            # A tall TIFF fitted into a short panel can start below 5%.
-            # Always allow the selected image to reach one physical pixel per sample.
             limit = max(limit, self._zoom * size[0] / (before.width() * self.devicePixelRatioF()))
         new_zoom = max(ZOOM_MIN, min(limit, self._zoom * factor))
         if new_zoom == self._zoom:
             return
 
-        # Zoom around the mouse cursor: keep the image point under it fixed.
-        #
-        # Scaling _pan by the zoom ratio is not sufficient, because the
-        # drawn rect is also centred by (widget - scaled)/2, which changes
-        # with the zoom. Compute the fraction under the cursor, apply the
-        # zoom, then shift the pan until that fraction is back under the
-        # cursor (measured up to 13% of the image width of drift otherwise
-        # when zooming out).
         mouse = QPointF(event.position())
         if before.width() > 0 and before.height() > 0:
             fx = (mouse.x() - before.x()) / before.width()

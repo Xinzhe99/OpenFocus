@@ -112,12 +112,10 @@ class RenderSubstacksDialog(QDialog):
         root.setContentsMargins(SPACE["lg"], SPACE["lg"], SPACE["lg"], SPACE["lg"])
         root.setSpacing(SPACE["md"])
 
-        # Header
         self._title_label = QLabel()
         self._title_label.setObjectName("substackDialogTitle")
         root.addWidget(self._title_label)
 
-        # Split strategy group
         self._split_group = QGroupBox()
         split_grid = QGridLayout(self._split_group)
         split_grid.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["md"])
@@ -169,7 +167,6 @@ class RenderSubstacksDialog(QDialog):
         split_grid.setColumnStretch(0, 1)
         root.addWidget(self._split_group)
 
-        # Live range preview group
         self._preview_group = QGroupBox()
         preview_layout = QVBoxLayout(self._preview_group)
         preview_layout.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["md"])
@@ -190,13 +187,11 @@ class RenderSubstacksDialog(QDialog):
         preview_layout.addWidget(self.preview_list, 1)
         root.addWidget(self._preview_group, 1)
 
-        # Optional nested auto-restack checkbox
         self.chk_auto_restack = QCheckBox()
         self.chk_auto_restack.setProperty("controlId", "substack_chk_auto_restack")
         self.chk_auto_restack.setChecked(False)
         root.addWidget(self.chk_auto_restack)
 
-        # Footer action buttons
         btn_row = QHBoxLayout()
         btn_row.setSpacing(SPACE["sm"])
         btn_row.addStretch(1)
@@ -221,7 +216,6 @@ class RenderSubstacksDialog(QDialog):
         self._busy_hint.setWordWrap(True)
         root.insertWidget(root.count() - 1, self._busy_hint)
 
-        # Wire live updates
         self.radio_chunk_size.toggled.connect(self._on_mode_changed)
         self.btn_enqueue.setVisible(self._pipeline_busy is not None)
         self.btn_enqueue.setAutoDefault(False)
@@ -394,9 +388,6 @@ class RenderSubstacksDialog(QDialog):
             minimum_width = max(minimum_width, checkbox_width + margins.left() + margins.right())
         self.setMinimumWidth(minimum_width)
 
-    # ------------------------------------------------------------------
-    # Public configuration accessors
-    # ------------------------------------------------------------------
     def selected_mode(self) -> str:
         return "chunk_size" if self.radio_chunk_size.isChecked() else "count"
 

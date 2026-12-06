@@ -36,7 +36,6 @@ def install(bundle: Path, data_home: Path) -> Path:
     applications = data_home / "applications"
     applications.mkdir(parents=True, exist_ok=True)
     target = applications / "openfocus.desktop"
-    # Never overwrite an existing launcher, including a dangling symlink.
     with target.open("x", encoding="utf-8", newline="\n") as output:
         output.write(text)
     return target

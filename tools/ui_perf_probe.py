@@ -229,7 +229,7 @@ def _run_probe(app, args, width, height):
                 win._wipe_record() is not record or win._wipe_right_image() is not right):
             raise RuntimeError("Wipe source did not change while keeping the result fixed")
 
-    wipe_step()  # Validate an actual transition before recording a sample.
+    wipe_step()
     _time("wipe source step (result fixed)", wipe_step)
     win.wipe_active = False
 

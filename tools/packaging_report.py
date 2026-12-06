@@ -27,8 +27,6 @@ def _estimate_file(path: Path) -> tuple[int, int]:
 
 
 def _toc_entries(value):
-    # PyInstaller's TOC files contain nested lists of (destination, source,
-    # typecode) tuples alongside build configuration and other metadata.
     if (isinstance(value, tuple) and len(value) == 3
             and isinstance(value[0], str) and isinstance(value[1], str)
             and isinstance(value[2], str) and value[2] in {
@@ -136,7 +134,6 @@ def report_package(path: Path) -> dict:
                        for info in archive.infolist() if not info.is_dir()]
         kind, basis, container_bytes = "zip", "ZIP member data", path.stat().st_size
     elif path.is_file():
-        # EXE installers and DMGs have no portable member compression accounting.
         entries = []
         kind, basis, container_bytes = "opaque_file", "unavailable", path.stat().st_size
     else:

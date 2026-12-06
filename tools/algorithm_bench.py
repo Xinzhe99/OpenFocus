@@ -140,7 +140,6 @@ def run_benchmark(label):
         try:
             fuser = MultiFocusFusion(algorithm=method, use_gpu=False,
                                      tile_enabled=False)
-            # Three timed runs, report the minimum to reduce desktop scheduling noise.
             runs = []
             out = None
             for _ in range(3):
@@ -153,7 +152,7 @@ def run_benchmark(label):
             rows.append((method, dt, digest, arr.shape, str(arr.dtype)))
             succeeded += 1
             print(f"{method:14} {dt:7.3f}s  {digest}  {arr.shape} {arr.dtype}", flush=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             diagnostic = f"{type(exc).__name__}: {exc}".replace("\t", " ").replace("\r", " ").replace("\n", " ")
             print(f"{method:14} SKIP  {diagnostic}", flush=True)
             rows.append((method, None, "SKIP", diagnostic, ""))

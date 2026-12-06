@@ -90,7 +90,6 @@ class RenderSettingsDialog(QDialog):
                 row.addWidget(option, 0, Qt.AlignmentFlag.AlignTop)
                 row.addWidget(label, 1)
                 if option is self._exposure_rgb:
-                    # Keep this dependency separate from the checkbox's render lock.
                     self._exposure_rgb_row = QWidget()
                     row.setContentsMargins(0, 0, 0, 0)
                     row.insertSpacing(0, SPACE['lg'])
@@ -193,7 +192,6 @@ class RenderSettingsDialog(QDialog):
         for source, option in self._workspace_options.items():
             checked = option.isChecked()
             if checked != self._initial_checks[option]:
-                # The workspace checkbox is wired to the normal setter.
                 source.setChecked(checked)
         strength = self._strength_spin.value()
         if strength != self._initial_strength and strength != self._window.sharpen_strength:
@@ -212,7 +210,6 @@ class RenderSettingsDialog(QDialog):
             and self._exposure_match.isChecked()
             and (not callable(current_method) or current_method() != "none")
         )
-        # The shared indicator rule keeps its accent fill even when disabled.
         theme = getattr(self._window, "ui_theme", "light")
         colors = palette(theme)
         mark = "check_gray.svg" if theme == "light" else "check_white.svg"
@@ -236,8 +233,6 @@ class RenderSettingsDialog(QDialog):
         scroll = self._scroll
         options_layout = scroll.widget().layout()
         size_dialog_to_content(self, scroll, preferred_width=560)
-        # Wrapped labels have an inflated unconstrained sizeHint; use their
-        # height at the chosen viewport width instead of a nearly full screen.
         margins = root.contentsMargins()
         content_width = max(1, self.width() - margins.left() - margins.right()
                             - 2 * scroll.frameWidth())

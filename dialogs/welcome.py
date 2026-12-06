@@ -58,7 +58,6 @@ class WelcomeDialog(QDialog):
         body.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(body)
 
-        # 3-step visual workflow preview cards
         steps_row = QHBoxLayout()
         steps_row.setSpacing(SPACE['sm'])
         self._steps_row = steps_row
@@ -204,7 +203,6 @@ class WelcomeDialog(QDialog):
                     and not getattr(window, '_close_confirmation_active', False)):
                 action(**kwargs)
 
-        # Return from the modal event loop before acting on the workspace.
         QTimer.singleShot(0, run)
 
     def _show_preferences(self, visible):
@@ -228,7 +226,6 @@ class WelcomeDialog(QDialog):
         margins = root.contentsMargins()
         content_width = max(1, width - margins.left() - margins.right())
 
-        # Measure the translated labels after the application font is applied.
         buttons = (self.btn_load_demo, self.btn_get_started, self.btn_start_tour)
         actions_width = sum(button.sizeHint().width() for button in buttons) + 2 * SPACE['sm']
         card_width = max(144, *(card.minimumSizeHint().width() for card in self._step_frames))

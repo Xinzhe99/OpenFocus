@@ -80,7 +80,6 @@ class _WholeLevelEditor(StepperSpinBox):
         self._typed = self.hasAcceptableInput()
 
     def _finish_typing(self):
-        # Retyping the displayed level is an edit even if Qt's value is unchanged.
         if self._typed:
             self._commit_level()
 
@@ -155,8 +154,6 @@ class AlgorithmParameterPanel(QWidget):
             raise ValueError(f"Unknown parameters: {', '.join(sorted(unknown))}")
         resolved = {spec.key: validate_parameter(spec, supplied.get(spec.key, spec.default))
                     for spec in specs}
-        # Preserve the values of fields edited elsewhere and OpenFocus A's
-        # inactive smoothing field for existing projects and recipes.
         hidden = {spec.key for spec in specs
                   if (visible_parameters is not None and spec.key not in visible_parameters)
                   or spec.hint_key == 'label_of_smoothing_a_hint'}
@@ -233,8 +230,6 @@ class AlgorithmParameterPanel(QWidget):
                 idx += 1
                 continue
 
-            # Place numeric [label][compact spin] pairs on the same row, two pairs per row
-            # when both fit comfortably inside the compact ~300px panel width.
             run_end = idx
             while run_end < len(specs) and not specs[run_end].choices:
                 run_end += 1
