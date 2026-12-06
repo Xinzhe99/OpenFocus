@@ -1634,10 +1634,13 @@ def test_capture_order_confirmation_resets_when_source_changes(depth_dialog, qap
     assert dialog._source_mode == "output"
     dialog.physical_chk.setChecked(True)
     dialog.z_mapping.setChecked(True)
+    dialog.z_step.setValue(3.5)
     _select(dialog.source_combo, "current")
     qapp.processEvents()
     assert not dialog.z_mapping.isChecked()
     assert dialog.status_lbl.text() == trans.t("depth_z_mapping_source_changed")
+    _select(dialog.source_combo, 'output')
+    assert dialog.z_mapping.isChecked() and dialog.z_step.value() == 3.5
 
     changed, _ = depth_dialog("dct", frames, output,
                               _output_context(frames, output))
@@ -1648,6 +1651,68 @@ def test_capture_order_confirmation_resets_when_source_changes(depth_dialog, qap
     qapp.processEvents()
     assert not changed.z_mapping.isChecked()
     assert changed.status_lbl.text() == trans.t("depth_z_mapping_source_changed")
+
+
+def test_depth_calibration_follows_ordered_source_files(depth_dialog, qapp, monkeypatch, tmp_path):
+    from PyQt6.QtCore import QSettings
+    from dialogs import depthmap
+
+    frames = _synthetic_thirds(48, 64)
+    stacks = []
+    for name in ('first', 'second'):
+        directory = tmp_path / name
+        directory.mkdir()
+        paths = [str(directory / f'capture-{i}.tif') for i in range(len(frames))]
+        for path, frame in zip(paths, frames):
+            assert cv2.imwrite(path, frame)
+        stacks.append(paths)
+
+    settings = depth_dialog.settings
+    settings.setValue('depthmap/gamma', 1.2)
+    first, _ = depth_dialog(frames=frames, image_source_paths=stacks[0])
+    assert first.gamma_spin.value() == pytest.approx(1.2)
+    assert not first.physical_chk.isChecked() and not first.z_mapping.isChecked()
+    assert first.z_step.value() == first.measurement_y_spacing.value() == 0
+    first.physical_chk.setChecked(True)
+    first.z_start.setValue(-45.125)
+    first.z_step.setValue(2.75)
+    _select(first.z_unit, 0.001)
+    _select(first.z_direction, -1)
+    first.z_mapping.setChecked(True)
+    first.measurement_x_spacing.setValue(0.125)
+    first.measurement_y_spacing.setValue(0.25)
+    first.reject()
+    settings.sync()
+
+    reloaded = QSettings(settings.fileName(), QSettings.Format.IniFormat)
+    monkeypatch.setattr(depthmap, 'get_settings', lambda: reloaded)
+    reopened, _ = depth_dialog(frames=frames, image_source_paths=stacks[0])
+    assert reopened.physical_chk.isChecked() and reopened.z_mapping.isChecked()
+    assert (reopened.z_start.value(), reopened.z_step.value()) == (-45.125, 2.75)
+    assert (reopened.z_unit.currentData(), reopened.z_direction.currentData()) == (0.001, -1)
+    assert (reopened.measurement_x_spacing.value(), reopened.measurement_y_spacing.value()) == (0.125, 0.25)
+    reopened.reject()
+
+    from core.render_context import build_render_context
+    names = [Path(path).name for path in stacks[0]]
+    context = build_render_context(frames, frames[0], filenames=names, source_paths=stacks[0],
+                                   algorithm='dct')
+    selected, _ = depth_dialog(frames=frames, output=frames[0], context=context,
+                               image_source_paths=stacks[0])
+    assert selected.z_mapping.isChecked()
+    _select(selected.source_combo, 'current')
+    assert selected.z_mapping.isChecked() and selected.z_step.value() == 2.75
+    selected.reject()
+
+    for other in (stacks[1], list(reversed(stacks[0]))):
+        changed, _ = depth_dialog(frames=frames, image_source_paths=other)
+        assert not changed.z_mapping.isChecked() and changed.z_step.value() == 0
+        changed.reject()
+
+    with Path(stacks[0][0]).open('ab') as stream:
+        stream.write(b'changed source')
+    replaced, _ = depth_dialog(frames=frames, image_source_paths=stacks[0])
+    assert not replaced.z_mapping.isChecked() and replaced.z_step.value() == 0
 
 
 def test_unavailable_depth_methods_are_disabled_with_a_reason(
