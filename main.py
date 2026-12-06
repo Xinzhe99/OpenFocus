@@ -6687,10 +6687,16 @@ class OpenFocus(QMainWindow):
             menu.addAction(empty)
             return
 
-        for i, path in enumerate(recent):
-            label = f"&{i + 1}  {path}" if i < 9 else path
+        for i, entry in enumerate(recent):
+            label = entry
+            if isinstance(entry, dict):
+                paths = entry["paths"]
+                label = paths[0] if len(paths) == 1 else trans.t('menu_recent_frame_set').format(
+                    path=paths[0], count=len(paths))
+            label = label.replace('&', '&&')
+            label = f"&{i + 1}  {label}" if i < 9 else label
             action = QAction(label, menu)
-            action.triggered.connect(lambda checked=False, p=path: self._open_recent_path(p))
+            action.triggered.connect(lambda checked=False, row=entry: self._open_recent_path(row))
             menu.addAction(action)
 
         menu.addSeparator()
@@ -6698,23 +6704,20 @@ class OpenFocus(QMainWindow):
         clear_action.triggered.connect(self._clear_recent_files)
         menu.addAction(clear_action)
 
-    def _open_recent_path(self, path: str) -> None:
-        import os as _os
-        if not _os.path.exists(path):
-            show_warning_box(self, trans.t('msg_recent_missing_title'), trans.t('msg_recent_missing_text'))
-            if path in self.recent_files:
-                self.recent_files.remove(path)
-                self.persist_settings()
-                self.rebuild_recent_menu()
+    def _open_recent_path(self, entry: str | dict) -> None:
+        if isinstance(entry, dict):
+            self.source_manager.load_frame_files(entry['paths'], linear_raw=entry['linear_raw'])
             return
-        if _os.path.isdir(path):
+        path = entry
+        if not os.path.exists(path):
+            show_warning_box(self, trans.t('msg_recent_missing_title'), trans.t('msg_recent_missing_text'), path)
+            return
+        if os.path.isdir(path):
             self.source_manager.load_image_stack(path)
+        elif os.path.splitext(path)[1].lower() in _resolve_lazy('ImageStackLoader').SUPPORTED_VIDEO_FORMATS:
+            self.source_manager.load_video_stack(path)
         else:
-            ext = _os.path.splitext(path)[1].lower()
-            if ext in _resolve_lazy('ImageStackLoader').SUPPORTED_VIDEO_FORMATS:
-                self.source_manager.load_video_stack(path)
-            else:
-                self.source_manager.load_image_stack(_os.path.dirname(path))
+            self.source_manager.load_frame_files([path])
 
     def _clear_recent_files(self) -> None:
         self.recent_files = []
