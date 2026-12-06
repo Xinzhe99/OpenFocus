@@ -744,9 +744,22 @@ def test_depth_overlay_palette_and_opacity_persist(qapp, tmp_path, monkeypatch):
 
         dlg.chk_depth_map.setChecked(True)
         assert dlg.depth_overlay_controls.isVisible()
-        assert dlg._depth_overlay_pixmap.toImage() == QPixmap.fromImage(legacy.copy()).toImage()
+        # Cached overlay pixmap stores full-opacity color+mask; depth_opacity is applied in paintEvent.
+        full_alpha = cv2.cvtColor(cv2.applyColorMap(levels, cv2.COLORMAP_TURBO), cv2.COLOR_BGR2RGBA)
+        full_alpha[..., 3] = 255 if valid is None else np.where(valid, 255, 0)
+        expected_pixmap = QImage(full_alpha.data, 80, 64, 320, QImage.Format.Format_RGBA8888)
+        assert dlg._depth_overlay_pixmap.toImage() == QPixmap.fromImage(expected_pixmap.copy()).toImage()
+        assert dlg.depth_colormap.itemText(dlg.depth_colormap.findData("turbo")) == "Turbo"
+        assert not dlg.depth_colormap.itemIcon(0).isNull()
+
         first = dlg._depth_overlay_pixmap.cacheKey()
         monkeypatch.setattr(dlg.doc, "overlay_depth_index", lambda: pytest.fail("Recomputed depth indices"))
+        # Changing opacity alone must NOT rebuild the cached colormap QPixmap.
+        dlg.depth_opacity.setValue(80)
+        QTest.qWait(40)
+        assert dlg._depth_overlay_pixmap.cacheKey() == first
+
+        # Changing colormap DOES rebuild the cached pixmap with the new LUT.
         dlg.depth_colormap.setCurrentIndex(dlg.depth_colormap.findData("viridis"))
         dlg.depth_opacity.setValue(100)
         for _ in range(100):
@@ -757,6 +770,20 @@ def test_depth_overlay_palette_and_opacity_persist(qapp, tmp_path, monkeypatch):
         assert color.getRgb() == (*map(int, get_lut("viridis")[levels[30, 60]][::-1]), 255)
         dlg.chk_depth_map.setChecked(False)
         assert not dlg.depth_overlay_controls.isVisible()
+
+        # _AutoBackgroundDialog keeps static guidance in tooltip + help target instead of an inline essay.
+        from dialogs.retouch import _AutoBackgroundDialog
+        from locales import trans
+        bg_dlg = _AutoBackgroundDialog(dlg.doc, dlg)
+        try:
+            assert bg_dlg.property("helpTopic") == "retouch_overlays"
+            assert trans.t("retouch_auto_bg_suitable") in bg_dlg.toolTip()
+            from PyQt6.QtWidgets import QLabel
+            inline_texts = [lbl.text() for lbl in bg_dlg.findChildren(QLabel)]
+            assert trans.t("retouch_auto_bg_suitable") not in inline_texts
+        finally:
+            bg_dlg.close()
+            bg_dlg.deleteLater()
     finally:
         dlg._allow_close = True
         dlg.close()

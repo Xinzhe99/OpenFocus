@@ -568,18 +568,42 @@ def restore_default_settings(window) -> None:
                  AI_CPU_WARNING_DISMISSED_KEY,
                  _WIPE_DIVIDER_KEY,
                  RETOUCH_FILMSTRIP_SIZE_KEY,
+                 WATCH_FOLDER_METHODS_KEY,
+                 LAST_STACK_KEY,
                  'fusion/ai_mode', 'fusion/dtcwt_levels',
                  'fusion/ofb_depth_smoothing', 'fusion/of_blend_smoothing',
                  'retouch/auto_bg_mode', 'retouch/auto_bg_clean',
-                 'retouch/auto_bg_soft_parts', 'compare/preview_size',
+                 'retouch/auto_bg_soft_parts',
+                 'retouch/depth_colormap', 'retouch/depth_opacity_percent',
+                 'compare/preview_size', 'compare/geometry', 'compare/splitter',
                  'depthmap/colormap', 'depthmap/gamma', 'depthmap/smooth',
                  'depthmap/invert', 'depthmap/relief', 'depthmap/surface_view',
+                 'depthmap/mesh_export_format', 'depthmap/calibrations',
+                 'depthmap/stereo/anaglyph', 'depthmap/stereo/stereo_pair',
+                 'html_animation/max_width', 'html_animation/quality',
+                 'html_animation/fps',
+                 'export/turntable/format', 'export/turntable/mp4',
+                 'export/turntable/avi', 'export/turntable/gif',
+                 'export/video_fps', 'export/video_container',
+                 'export/video_quality', 'export/video_codec',
+                 'export/video_timing_mode', 'export/video_quality_mode',
+                 'export/video_resolution', 'export/video_playback_mode',
+                 'export/video_target_duration', 'export/video_stride',
+                 'export/video_loops', 'export/video_first_hold',
+                 'export/video_last_hold', 'export/video_custom_crf',
+                 'export/video_bitrate_kbps', 'export/video_max_edge',
+                 'export/video_skip_unchecked', 'export/video_progress_bar',
+                 'export/video_filename_timestamp',
+                 'export/gif_duration_ms', 'export/gif_resolution',
+                 'watch_folder/expected_frames',
+                 'ui/open_video_filter',
                  'raw_develop/wb_mode', 'raw_develop/wb_temp_shift',
                  'raw_develop/wb_tint_shift', 'raw_develop/highlight_mode',
                  'raw_develop/demosaic', 'raw_develop/exposure_ev',
                  'raw_develop/auto_bright', 'raw_develop/output_color',
                  'raw_develop/external_dng_converter_path'))
     keys.update(key for pair in _MAGNIFIER_KEYS.values() for key in pair)
+    keys.update(key for key in settings.allKeys() if key.startswith('depthmap/calibration/'))
     previous = {key: settings.value(key) for key in keys if settings.contains(key)}
     attributes = {attr: getattr(window, attr, default)
                   for attr, (_key, default, _kind) in _PERSISTED_FIELDS.items()}
@@ -912,10 +936,7 @@ def _valid_recent_file(entry) -> bool:
 
 
 def has_last_stack() -> bool:
-    settings = get_settings()
-    if settings.contains(LAST_STACK_KEY):
-        return True
-    return bool(settings.value(LAST_STACK_FOLDER_KEY, ""))
+    return bool(load_last_stack())
 
 
 def load_last_stack() -> dict:

@@ -1996,7 +1996,10 @@ class DepthMapDialog(QDialog):
             self.status_lbl.setText(trans.t("depth_z_mapping_source_changed"))
         self._load_rendered_depth()
 
-    def _calibration_source_key(self):
+    _CALIBRATIONS_SETTINGS_KEY = "depthmap/calibrations"
+    _MAX_SAVED_CALIBRATIONS = 32
+
+    def _calibration_source_key(self, *, legacy=False):
         context = self._source_context()
         if self._source_mode == 'current':
             win = self.window_main
@@ -2023,13 +2026,20 @@ class DepthMapDialog(QDialog):
         try:
             for index, path, name, image in zip(indices, paths, names, images):
                 path = os.path.normcase(os.path.abspath(path))
-                if path not in stamps:
-                    stat = os.stat(path)
-                    stamps[path] = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
-                    if context is not None and stat.st_mtime_ns > context.created_at * 1e9:
-                        return session_key
                 loaded = getattr(image, 'fingerprint', ())
-                if loaded and loaded != stamps[path][:2]:
+                fingerprint = (int(loaded[0]), int(loaded[1])) if loaded and len(loaded) == 2 else ()
+                if path not in stamps:
+                    if fingerprint and not legacy:
+                        stamp = fingerprint
+                    else:
+                        stat = os.stat(path)
+                        stamp = (stat.st_size, stat.st_mtime_ns)
+                        if legacy:
+                            stamp += (stat.st_ino,)
+                    if context is not None and stamp[1] > context.created_at * 1e9:
+                        return session_key
+                    stamps[path] = stamp
+                if fingerprint and fingerprint != stamps[path][:2]:
                     return session_key
                 references.append((index, path, name))
         except OSError:
@@ -2037,7 +2047,49 @@ class DepthMapDialog(QDialog):
         # Multi-page and video frames can share a source path. Keep the ordered
         # frame references and original indices used by the Z mapping.
         reference = json.dumps((float(scale), sorted(references), stamps), sort_keys=True)
-        return 'depthmap/calibration/' + hashlib.sha256(reference.encode()).hexdigest()
+        return hashlib.sha256(reference.encode()).hexdigest()
+
+    @classmethod
+    def _load_calibration_lru(cls, settings) -> list[tuple[str, dict]]:
+        raw = settings.value(cls._CALIBRATIONS_SETTINGS_KEY, "")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, list):
+                entries: list[tuple[str, dict]] = []
+                for item in parsed:
+                    if (isinstance(item, list) and len(item) == 2
+                            and isinstance(item[0], str) and isinstance(item[1], dict)):
+                        entries.append((item[0], item[1]))
+                return entries[-cls._MAX_SAVED_CALIBRATIONS:]
+        return []
+
+    @classmethod
+    def _write_calibration_lru(cls, settings, entries: list[tuple[str, dict]]) -> None:
+        trimmed = entries[-cls._MAX_SAVED_CALIBRATIONS:]
+        settings.setValue(
+            cls._CALIBRATIONS_SETTINGS_KEY,
+            json.dumps([[k, v] for k, v in trimmed], ensure_ascii=False, separators=(',', ':')),
+        )
+
+    def _migrate_legacy_calibration(self, settings, key, lru):
+        settings.beginGroup('depthmap/calibration')
+        try:
+            if not settings.childKeys():
+                return {}
+            legacy_key = self._calibration_source_key(legacy=True)
+            if not isinstance(legacy_key, str):
+                return {}
+            values = settings.value(legacy_key)
+        finally:
+            settings.endGroup()
+        if isinstance(values, dict):
+            self._write_calibration_lru(settings, [*lru, (key, values)])
+            settings.remove(f'depthmap/calibration/{legacy_key}')
+            return values
+        return {}
 
     def _calibration_controls(self):
         return (
@@ -2051,7 +2103,11 @@ class DepthMapDialog(QDialog):
             self._calibration_keys[self._source_mode] = self._calibration_source_key()
         key = self._calibration_keys[self._source_mode]
         if isinstance(key, str):
-            values = get_settings().value(key, {})
+            settings = get_settings()
+            lru = self._load_calibration_lru(settings)
+            values = next((val for entry_key, val in reversed(lru) if entry_key == key), None)
+            if values is None:
+                values = self._migrate_legacy_calibration(settings, key, lru)
         else:
             values = getattr(self.window_main, '_depth_calibrations', {}).get(key, {})
         if not isinstance(values, dict):
@@ -2085,7 +2141,10 @@ class DepthMapDialog(QDialog):
             else:
                 values[name] = control.value()
         if isinstance(key, str):
-            get_settings().setValue(key, values)
+            settings = get_settings()
+            lru = [(k, v) for k, v in self._load_calibration_lru(settings) if k != key]
+            lru.append((key, values))
+            self._write_calibration_lru(settings, lru)
         elif self.window_main is not None:
             if not hasattr(self.window_main, '_depth_calibrations'):
                 self.window_main._depth_calibrations = {}

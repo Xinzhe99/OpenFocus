@@ -1693,3 +1693,58 @@ def test_render_settings_apply_and_discard_workspace_draft(qapp, tmp_path, monke
     finally:
         _destroy_main_window(qapp, window)
 
+
+def test_restore_default_settings_clears_overnight_keys_and_has_last_stack_validates(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from utils import settings_store as store
+
+    settings = QSettings(str(tmp_path / "reset.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(store, "get_settings", lambda: settings)
+
+    # Corrupt or empty LAST_STACK_KEY payloads must NOT make has_last_stack() return True.
+    settings.setValue(store.LAST_STACK_KEY, {"kind": "frames", "paths": []})
+    assert not store.has_last_stack()
+    settings.setValue(store.LAST_STACK_KEY, "corrupt-value")
+    assert not store.has_last_stack()
+    settings.setValue(store.LAST_STACK_KEY, {"kind": "folder", "path": str(tmp_path)})
+    assert store.has_last_stack()
+
+    overnight_keys = {
+        "html_animation/max_width": 1920,
+        "html_animation/quality": 90,
+        "html_animation/fps": 24,
+        "depthmap/stereo/anaglyph": "{}",
+        "depthmap/stereo/stereo_pair": "{}",
+        "export/turntable/format": "gif",
+        "export/turntable/mp4": {"fps": 30},
+        "export/turntable/avi": {"fps": 24},
+        "export/turntable/gif": {"fps": 12},
+        "export/video_max_edge": 1080,
+        "export/video_resolution": "1080p",
+        "export/video_codec": "h264",
+        "export/gif_duration_ms": 120,
+        "export/gif_resolution": 800,
+        "retouch/depth_colormap": "viridis",
+        "retouch/depth_opacity_percent": 75,
+        "compare/geometry": b"geom",
+        "compare/splitter": b"split",
+        "depthmap/mesh_export_format": "stl",
+        "depthmap/calibrations": "[[\"abc\",{\"z_step\":2.0}]]",
+        "depthmap/calibration/legacydeadbeef": {"z_step": 1.0},
+        "watch_folder/methods_by_pair": "{}",
+        "watch_folder/expected_frames": 12,
+        "ui/open_video_filter": "MP4 (*.mp4)",
+    }
+    for k, v in overnight_keys.items():
+        settings.setValue(k, v)
+
+    window = SimpleNamespace(
+        _fusion_parameters_by_method={},
+        _registration_parameters_by_method={},
+        _brightness_by_method={},
+    )
+    store.restore_default_settings(window)
+
+    for k in (*overnight_keys, store.LAST_STACK_KEY):
+        assert not settings.contains(k), f"Expected reset to clear {k}"
+    assert not store.has_last_stack()

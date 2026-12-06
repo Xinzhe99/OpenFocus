@@ -1926,3 +1926,19 @@ def test_queued_progress_survives_cancel_and_exposes_complete_details(qapp, tmp_
         assert all(details[-1].count(path) == 1 for path in paths)
     finally:
         reopened.close()
+
+
+def test_converter_recovery_caps_per_file_retry_history(tmp_path, monkeypatch):
+    from dialogs import _converter_recovery as recovery
+
+    monkeypatch.setattr(recovery, 'user_data_dir', lambda: tmp_path)
+    history = {
+        f'/tmp/img_{i}.png': [{'attempt': a, 'status': 'failed'} for a in range(10)]
+        for i in range(5)
+    }
+    assert recovery.save_workspace({}, [], history)
+    loaded = recovery.load_workspace()
+    assert set(loaded['history']) == set(history)
+    for records in loaded['history'].values():
+        assert len(records) == 3
+        assert [r['attempt'] for r in records] == [7, 8, 9]

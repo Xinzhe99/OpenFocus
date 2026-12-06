@@ -1877,6 +1877,37 @@ def test_depth_calibration_follows_ordered_source_files(depth_dialog, qapp, monk
     assert not replaced.z_mapping.isChecked() and replaced.z_step.value() == 0
 
 
+def test_depth_calibration_migrates_matching_legacy_stack(depth_dialog, tmp_path):
+    import hashlib
+    import os
+
+    from core.source_frames import scan_source
+
+    paths = []
+    references = []
+    stamps = {}
+    for index, frame in enumerate(_synthetic_thirds(48, 64)):
+        path = tmp_path / f'capture-{index}.tif'
+        assert cv2.imwrite(str(path), frame)
+        paths.append(str(path))
+        stat = path.stat()
+        identity = os.path.normcase(str(path))
+        references.append((index, identity, path.name))
+        stamps[identity] = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+    digest = hashlib.sha256(json.dumps((1.0, references, stamps), sort_keys=True).encode()).hexdigest()
+    legacy_key = f'depthmap/calibration/{digest}'
+    depth_dialog.settings.setValue(legacy_key, {'physical': True, 'z_step': 2.75, 'x_spacing': 0.125})
+    frames = [scan_source(path, header_only=True)[0] for path in paths]
+
+    first, _ = depth_dialog(frames=frames, image_source_paths=paths)
+    assert first.physical_chk.isChecked()
+    assert (first.z_step.value(), first.measurement_x_spacing.value()) == (2.75, 0.125)
+    first.reject()
+    assert not depth_dialog.settings.contains(legacy_key)
+    reopened, _ = depth_dialog(frames=frames, image_source_paths=paths)
+    assert reopened.physical_chk.isChecked() and reopened.z_step.value() == 2.75
+
+
 def test_unavailable_depth_methods_are_disabled_with_a_reason(
         depth_dialog, monkeypatch):
     """Unavailable backends are disabled and the default stays runnable."""
@@ -2446,3 +2477,45 @@ def test_depth_dialog_fullscreen_maximize_stretch_and_lighting_disclosure(depth_
     QTest.keyClick(dialog, Qt.Key.Key_F11)
     qapp.processEvents()
     assert not dialog.isFullScreen()
+
+
+def test_depth_calibration_lru_cap_and_source_fingerprint_avoids_stat(depth_dialog, qapp, monkeypatch, tmp_path):
+    from dialogs import depthmap
+
+    settings = depth_dialog.settings
+    entries = [(f"hash-{i:03d}", {"z_step": float(i)}) for i in range(45)]
+    depthmap.DepthMapDialog._write_calibration_lru(settings, entries)
+    loaded = depthmap.DepthMapDialog._load_calibration_lru(settings)
+    assert len(loaded) == depthmap.DepthMapDialog._MAX_SAVED_CALIBRATIONS == 32
+    assert loaded[0][0] == "hash-013"
+    assert loaded[-1][0] == "hash-044"
+
+    # SourceFrame-like objects carrying .fingerprint must avoid synchronous os.stat() calls.
+    class _StampedFrame:
+        def __init__(self, arr, fp):
+            self.shape = arr.shape
+            self.dtype = arr.dtype
+            self.fingerprint = fp
+            self._arr = arr
+
+        def __array__(self, dtype=None):
+            return self._arr if dtype is None else self._arr.astype(dtype)
+
+    frames = _synthetic_thirds(32, 48)
+    paths = [str(tmp_path / f"f{i}.tif") for i in range(len(frames))]
+    stamped = [_StampedFrame(f, (1000 + i, 2000 + i)) for i, f in enumerate(frames)]
+    stat_calls = []
+    orig_stat = depthmap.os.stat
+
+    def spy_stat(path, *args, **kwargs):
+        if str(path) in paths:
+            stat_calls.append(path)
+        return orig_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(depthmap.os, "stat", spy_stat)
+    dlg, _ = depth_dialog(frames=frames, image_source_paths=paths)
+    dlg.window_main.base_images = stamped
+    dlg._calibration_keys.clear()
+    key = dlg._calibration_source_key()
+    assert isinstance(key, str) and len(key) == 64
+    assert stat_calls == []

@@ -650,9 +650,14 @@ def _probe(runtime, target, backends, cancelled):
         raise RuntimeError('The inference worker runtime is incomplete.')
     if target != 'win32':
         command.append('--probe')
+    from core.frame_storage import storage_directory
+
+    temp_parent = storage_directory()
+    os.makedirs(temp_parent, exist_ok=True)
     # EOF makes the worker exit immediately after its startup probe. Use files
     # so diagnostics from a native library can never fill a pipe and hang it.
-    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+    with (tempfile.TemporaryFile(dir=temp_parent) as stdout,
+          tempfile.TemporaryFile(dir=temp_parent) as stderr):
         with spawn(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as process:
             deadline = time.monotonic() + 120
             try:

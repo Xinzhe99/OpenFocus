@@ -180,7 +180,11 @@ class OutputListWidget(QListWidget):
         if not frames and not folder_exists:
             return None
 
-        stage = tempfile.mkdtemp(prefix='openfocus-aligned-drag-')
+        from core.frame_storage import storage_directory
+
+        parent = storage_directory()
+        os.makedirs(parent, exist_ok=True)
+        stage = tempfile.mkdtemp(prefix='openfocus-aligned-drag-', dir=parent)
         self._temp_dirs.append(stage)
         exporter = self._window.export_manager
         if frames:

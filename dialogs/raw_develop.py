@@ -44,8 +44,10 @@ from core.raw_develop import (
     WB_SHIFT_MAX,
     WB_SHIFT_MIN,
     RawDevelopSettings,
+    clear_raw_develop_region_cache,
     detect_external_dng_converter,
     has_cached_raw_develop_preview,
+    has_cached_raw_develop_region,
     load_raw_develop_settings,
     render_raw_develop_preview,
     render_raw_develop_region,
@@ -262,8 +264,10 @@ class RawDevelopDialog(QDialog):
         self.splitter.setChildrenCollapsible(False)
 
         # --- Left Pane: Live Preview Card ---
+        register_help_target(self, "raw_preview")
         preview_card = QFrame(self.splitter)
         preview_card.setObjectName("rawPreviewCard")
+        preview_card.setToolTip(trans.t("raw_develop_jpeg_bypass"))
         register_help_target(preview_card, "raw_preview")
         preview_lay = QVBoxLayout(preview_card)
         preview_lay.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["md"])
@@ -278,6 +282,7 @@ class RawDevelopDialog(QDialog):
 
         self.combo_sample = QComboBox(preview_card)
         self.combo_sample.setProperty("controlId", "combo_raw_sample")
+        self.combo_sample.setToolTip(trans.t("raw_develop_jpeg_bypass"))
         self.combo_sample.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_sample.currentIndexChanged.connect(self._on_sample_changed)
         preview_header.addWidget(self.combo_sample, 1)
@@ -358,10 +363,6 @@ class RawDevelopDialog(QDialog):
         footer_row.addWidget(self.lbl_preview_status)
 
         preview_lay.addLayout(footer_row)
-        self.lbl_jpeg_bypass = QLabel(trans.t("raw_develop_jpeg_bypass"), preview_card)
-        self.lbl_jpeg_bypass.setObjectName("mutedLabel")
-        self.lbl_jpeg_bypass.setWordWrap(True)
-        preview_lay.addWidget(self.lbl_jpeg_bypass)
 
         # --- Right Pane: Grouped Controls in Scroll Area ---
         scroll = QScrollArea(self.splitter)
@@ -799,6 +800,7 @@ QLabel#rawStatusBadge[state="idle"] {{
         else:
             cleaned = ""
         if cleaned != self._sample_path:
+            clear_raw_develop_region_cache()
             for slider in (self.slider_actual_x, self.slider_actual_y):
                 with QSignalBlocker(slider):
                     slider.setValue(_PAN_RANGE // 2)
@@ -816,7 +818,6 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     def _sync_preview_mode(self) -> None:
         self.chk_actual_pixels.setEnabled(bool(self._sample_path and is_raw_source(self._sample_path)))
-        self.lbl_jpeg_bypass.show()
         actual = self._actual_pixels_selected()
         self.actual_controls.setVisible(actual)
         self.btn_cancel_preview.setVisible(actual)
@@ -825,6 +826,8 @@ QLabel#rawStatusBadge[state="idle"] {{
         return self.chk_actual_pixels.isEnabled() and self.chk_actual_pixels.isChecked()
 
     def _on_preview_mode_changed(self, _checked: bool) -> None:
+        if not self._actual_pixels_selected():
+            clear_raw_develop_region_cache()
         self._sync_preview_mode()
         self._clear_preview_pixels()
         self.schedule_preview(immediate=True)
@@ -858,15 +861,18 @@ QLabel#rawStatusBadge[state="idle"] {{
             self.set_sample_path(chosen)
 
     def _on_wb_mode_changed(self, _index: int) -> None:
+        clear_raw_develop_region_cache()
         self._sync_wb_sliders_enabled()
         self._update_summary_bar()
         self.schedule_preview(immediate=True)
 
     def _on_discrete_param_changed(self, *_args) -> None:
+        clear_raw_develop_region_cache()
         self._update_summary_bar()
         self.schedule_preview(immediate=True)
 
     def _on_slider_param_changed(self, *_args) -> None:
+        clear_raw_develop_region_cache()
         self._update_value_readouts()
         self._update_summary_bar()
         self.schedule_preview(immediate=False)
@@ -879,15 +885,20 @@ QLabel#rawStatusBadge[state="idle"] {{
         cfg = self.current_settings()
         actual = self._actual_pixels_selected()
         position = frame = None
+        cached_region = False
         if actual:
             position = (self.slider_actual_x.value() / _PAN_RANGE, self.slider_actual_y.value() / _PAN_RANGE)
             frame = self._linear_sample_frame()
-            self._clear_preview_pixels()
-            self.lbl_actual_info.clear()
-            self.btn_cancel_preview.setEnabled(True)
+            cached_region = has_cached_raw_develop_region(
+                self._sample_path, cfg, linear=frame is not None,
+            )
+            if not cached_region:
+                self._clear_preview_pixels()
+                self.lbl_actual_info.clear()
+            self.btn_cancel_preview.setEnabled(not cached_region)
         self._pending_preview = self._preview_generation, self._sample_path, cfg, position, frame
         self._set_status_badge(trans.t("raw_develop_preview_rendering"), "active")
-        if immediate:
+        if immediate or cached_region:
             self._dispatch_preview()
         elif not actual and has_cached_raw_develop_preview(
             self._sample_path, cfg, max_side=self._preview_max_side,
@@ -985,7 +996,6 @@ QLabel#rawStatusBadge[state="idle"] {{
         key = "raw_develop_jpeg_bypass" if jpeg else "raw_develop_empty_preview"
         self.lbl_preview.setText(trans.t(key))
         self._set_status_badge(trans.t("raw_develop_no_sample"), "idle")
-        self.lbl_jpeg_bypass.setVisible(not jpeg)
 
     def _render_scaled_pixmap(self) -> None:
         if self._current_pixmap is None or self._current_pixmap.isNull():
@@ -1047,6 +1057,7 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     def _reset_defaults(self) -> None:
         self.lbl_error.hide()
+        clear_raw_develop_region_cache()
         self._apply_settings_to_controls(RawDevelopSettings())
         self._update_dng_status()
         self._update_summary_bar()
@@ -1234,6 +1245,7 @@ QLabel#rawStatusBadge[state="idle"] {{
     def _stop_preview_worker(self) -> None:
         self._closing = True
         self._invalidate_preview()
+        clear_raw_develop_region_cache()
         worker = self._preview_worker
         self._preview_worker = None
         if worker is not None:
