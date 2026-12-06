@@ -284,7 +284,7 @@ Cliquez sur **Examiner les images** sous l'en-tête de la liste source pour trou
 - **Zoom avant/arrière** : molette sur la source ou le résultat, y compris avec `Ctrl`
 - **Loupe** : maintenez le bouton gauche ; la molette change le grossissement et `Ctrl` + molette redimensionne le carré. Chaque panneau mémorise sa taille
 - **Ajuster à la fenêtre** : clic avec le bouton central
-- **Déplacer** : glissez avec le bouton droit ou maintenez Espace et glissez avec le bouton gauche
+- Pour **déplacer** l'une ou l'autre image, maintenez la barre d'espace et faites glisser avec le bouton gauche. Vous pouvez aussi faire glisser l'image source avec le bouton droit. Un clic droit sur l'image du résultat ouvre son menu.
 
 Pour les grandes images source, la loupe commence à 100 % natif ; le pourcentage indique les pixels du périphérique par pixel original. La vue principale atteint 800 %. Les piles JPEG et RAW s'ouvrent avec des aperçus de taille limitée lorsqu'ils sont disponibles. Pour examiner les détails, un traitement en arrière-plan charge les pixels originaux et transmet seulement la région visible. L'original sélectionné reste disponible pour les inspections suivantes ; changer ou vider la source le libère. Le premier décodage exige toujours assez de RAM et peut prendre plus de temps que l'ouverture de l'aperçu.
 

@@ -315,7 +315,7 @@ Klicken Sie unter der Kopfzeile der Quellenliste auf **Bilder prüfen**, um bena
 - **Hinein-/Herauszoomen**: Mausrad über Quelle oder Ergebnis, auch mit gedrückter `Ctrl`-Taste
 - **Lupe**: linke Maustaste gedrückt halten; das Mausrad ändert die Vergrößerung, `Ctrl` + Mausrad die Größe des Quadrats. Beide Bereiche merken sich ihre Größe getrennt
 - **An Fenster anpassen**: mit der mittleren Maustaste klicken
-- **Verschieben**: mit der rechten Maustaste ziehen oder die Leertaste halten und mit links ziehen
+- Zum **Verschieben** beider Bilder die Leertaste halten und mit der linken Maustaste ziehen. Das Quellbild lässt sich auch mit der rechten Maustaste verschieben. Ein Rechtsklick auf das Ergebnis öffnet dessen Menü.
 
 Bei großen Quellbildern beginnt die Lupe bei nativen 100 %; die Prozentangabe beschreibt Gerätepixel pro Originalpixel. Die Hauptansicht erreicht 800 %. JPEG- und RAW-Stapel öffnen mit begrenzten Vorschauen, sofern verfügbar. Für genauere Prüfung lädt ein Hintergrundthread die Originalpixel und übergibt nur den sichtbaren Bereich an die Ansicht. Das ausgewählte Original bleibt für weitere Prüfungen erhalten; Wechseln oder Leeren gibt es frei. Die erste Originaldekodierung benötigt weiterhin genügend RAM und kann länger dauern als das Öffnen der Vorschau.
 

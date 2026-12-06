@@ -315,7 +315,7 @@ Klik onder de kop van de bronlijst op **Beelden controleren** om aangrenzende fr
 - **In-/uitzoomen**: muiswiel boven bron of resultaat, ook met `Ctrl` ingedrukt
 - **Loep**: houd de linkermuisknop vast; het wiel wijzigt de vergroting en `Ctrl` + wiel de grootte van het vierkant. Elk paneel onthoudt zijn eigen grootte
 - **Aan venster aanpassen**: klik met de middelste muisknop
-- **Pannen**: sleep met rechts of houd Spatie vast en sleep met links
+- Om een van beide afbeeldingen te **pannen**, houd je de spatiebalk ingedrukt en sleep je met de linkermuisknop. De bronafbeelding kun je ook verslepen met de rechtermuisknop. Klik met de rechtermuisknop op de resultaatafbeelding om het menu te openen.
 
 Bij grote bronafbeeldingen begint de loep op de oorspronkelijke 100%; het percentage geeft apparaatpixels per originele pixel aan. De hoofdweergave bereikt 800%. JPEG- en RAW-stapels openen waar mogelijk met begrensde voorvertoningen. Voor nadere inspectie laadt een achtergrondtaak de originele pixels en levert alleen het zichtbare gebied. Het geselecteerde origineel blijft beschikbaar voor herhaald bekijken; wisselen of wissen geeft het vrij. De eerste decodering vraagt nog steeds voldoende RAM en kan langer duren dan het openen van de voorvertoning.
 
