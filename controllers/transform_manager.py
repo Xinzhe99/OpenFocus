@@ -485,7 +485,7 @@ class TransformManager:
             window.result_slider.setValue(0)
         window.result_slider.setEnabled(False)
         window.result_control_bar.setVisible(False)
-        window.lbl_result_info.setText("-- / --")
+        window.lbl_result_info.setText("")
 
         if preserve_outputs:
             window.fusion_result = window.fusion_results[0] if window.fusion_results else None

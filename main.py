@@ -5144,6 +5144,8 @@ class OpenFocus(QMainWindow):
             else:
                 self.lbl_result_img.clear()
                 self.lbl_result_img.setText(trans.t("result_hint"))
+                self.lbl_result_info.setText("")
+                self.result_control_bar.setVisible(False)
             # 清理ROI对齐图像
             self.roi_aligned_images = []
             self.roi_defect_repair = None
@@ -5308,6 +5310,7 @@ class OpenFocus(QMainWindow):
         self._roi_display_key = key
         self._request_roi_region(key, ('preview', 0, (0, 0, frame.shape[1], frame.shape[0]), (766, 766)))
         self.lbl_result_info.setText(f'{index + 1} / {len(self.roi_aligned_images)}')
+        self.result_slider.setVisible(True)
         self.result_control_bar.setVisible(True)
 
     def _on_roi_mode_exit_requested(self):
@@ -7044,6 +7047,8 @@ class OpenFocus(QMainWindow):
         if getattr(self, 'fusion_result', None) is None and not getattr(
                 self, 'registration_results', None) and hasattr(self, 'lbl_result_img'):
             self.lbl_result_img.setText(trans.t('result_hint'))
+        elif getattr(self, 'fusion_result', None) is not None:
+            self.output_manager.refresh_result_info()
 
         # Update language checked state. Derived from the registered actions
         # instead of a hardcoded list: a newly added pack kept its stale tick

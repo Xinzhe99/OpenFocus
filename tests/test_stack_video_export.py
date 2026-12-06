@@ -887,7 +887,7 @@ def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatc
         monkeypatch.setattr(
             em_mod,
             "_show_saved_box_with_open_folder",
-            lambda _w, title, text, info, path: saved_boxes.append((text, path)),
+            lambda _w, title, text, info, path, **kw: saved_boxes.append((text, path)),
         )
         monkeypatch.setattr(em_mod.scalebar, "export_cfg", lambda *a, **k: None)
         from utils import watermark as wm_mod
@@ -1000,7 +1000,7 @@ def test_save_picker_rejects_unsupported_suffix_without_overwriting_existing(qap
     monkeypatch.setattr(
         em,
         "_show_saved_box_with_open_folder",
-        lambda *args: saved.append(args[-1]),
+        lambda *args, **kw: saved.append(args[-1]),
     )
 
     selected: list[Path] = []
