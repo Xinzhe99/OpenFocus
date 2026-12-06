@@ -1121,6 +1121,7 @@ class FeatureTelemetry:
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._lock = threading.Lock()
+        self._state_cond = threading.Condition(self._lock)
         self._sender = sender
         self._base_url = base_url
         self._flush_interval = max(0.05, float(flush_interval))
@@ -1134,6 +1135,7 @@ class FeatureTelemetry:
         self._buffer: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
         self._timer: threading.Timer | None = None
         self._flush_thread: threading.Thread | None = None
+        self._flush_thread_started: bool = False
         self._active_cancel: threading.Event | None = None
         self._closed = False
         self._generation = 0
@@ -1151,6 +1153,19 @@ class FeatureTelemetry:
                 self._enabled = resolved
             return self._enabled
 
+    def _invalidate_active_locked(self) -> tuple[threading.Timer | None, threading.Event | None]:
+        self._generation += 1
+        self._buffer.clear()
+        timer_to_cancel = self._timer
+        self._timer = None
+        active_cancel = self._active_cancel
+        if self._flush_thread is not None and not self._flush_thread_started:
+            self._flush_thread = None
+            self._flush_thread_started = False
+            self._active_cancel = None
+        self._state_cond.notify_all()
+        return timer_to_cancel, active_cancel
+
     def set_enabled(self, enabled: bool, *, reopen: bool = False) -> None:
         flag = bool(enabled)
         timer_to_cancel: threading.Timer | None = None
@@ -1161,11 +1176,9 @@ class FeatureTelemetry:
             if reopen:
                 self._closed = False
             if not flag:
-                self._generation += 1
-                self._buffer.clear()
-                timer_to_cancel = self._timer
-                self._timer = None
-                active_cancel = self._active_cancel
+                timer_to_cancel, active_cancel = self._invalidate_active_locked()
+            else:
+                self._state_cond.notify_all()
         if active_cancel is not None:
             active_cancel.set()
         if timer_to_cancel is not None:
@@ -1186,11 +1199,7 @@ class FeatureTelemetry:
                 if self._explicit_enabled:
                     return bool(self._enabled)
                 self._enabled = False
-                self._generation += 1
-                self._buffer.clear()
-                timer_to_cancel = self._timer
-                self._timer = None
-                active_cancel = self._active_cancel
+                timer_to_cancel, active_cancel = self._invalidate_active_locked()
             if active_cancel is not None:
                 active_cancel.set()
             if timer_to_cancel is not None:
@@ -1202,14 +1211,8 @@ class FeatureTelemetry:
             return bool(self._enabled)
 
     def clear(self) -> None:
-        timer_to_cancel: threading.Timer | None = None
-        active_cancel: threading.Event | None = None
         with self._lock:
-            self._generation += 1
-            self._buffer.clear()
-            timer_to_cancel = self._timer
-            self._timer = None
-            active_cancel = self._active_cancel
+            timer_to_cancel, active_cancel = self._invalidate_active_locked()
         if active_cancel is not None:
             active_cancel.set()
         if timer_to_cancel is not None:
@@ -1217,19 +1220,14 @@ class FeatureTelemetry:
 
     def reset(self, *, enabled: bool | None = None) -> None:
         """Reset runtime state (primarily for test isolation)."""
-        timer_to_cancel: threading.Timer | None = None
-        active_cancel: threading.Event | None = None
         with self._lock:
-            self._generation += 1
-            self._buffer.clear()
             self._closed = False
             self._enabled = enabled
             self._explicit_enabled = enabled is not None
             self._cooldown_until = 0.0
-            timer_to_cancel = self._timer
-            self._timer = None
             self._flush_thread = None
-            active_cancel = self._active_cancel
+            self._flush_thread_started = False
+            timer_to_cancel, active_cancel = self._invalidate_active_locked()
             self._active_cancel = None
         if active_cancel is not None:
             active_cancel.set()
@@ -1459,6 +1457,10 @@ class FeatureTelemetry:
 
             def run() -> None:
                 sent = False
+                with self._lock:
+                    if self._flush_thread is threading.current_thread():
+                        self._flush_thread_started = True
+                        self._state_cond.notify_all()
                 try:
                     sent = self._send_batches(events, generation, cancel_event=cancel_event)
                 finally:
@@ -1466,6 +1468,7 @@ class FeatureTelemetry:
                     with self._lock:
                         if self._flush_thread is threading.current_thread():
                             self._flush_thread = None
+                            self._flush_thread_started = False
                             if self._active_cancel is cancel_event:
                                 self._active_cancel = None
                             if self._buffer and self._enabled and not self._closed:
@@ -1476,6 +1479,7 @@ class FeatureTelemetry:
                                 )
                                 if not continue_flush:
                                     self._arm_timer_locked()
+                            self._state_cond.notify_all()
                     if continue_flush:
                         self.flush_async()
 
@@ -1483,18 +1487,25 @@ class FeatureTelemetry:
                 target=run, daemon=True, name="feature-telemetry-flush"
             )
             self._flush_thread = thread
+            self._flush_thread_started = False
 
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
+        started = False
         try:
             thread.start()
+            started = True
         except RuntimeError:
-            with self._lock:
-                if self._flush_thread is thread:
-                    self._flush_thread = None
-                if self._active_cancel is cancel_event:
-                    self._active_cancel = None
             return None
+        finally:
+            if not started:
+                with self._lock:
+                    if self._flush_thread is thread:
+                        self._flush_thread = None
+                        self._flush_thread_started = False
+                    if self._active_cancel is cancel_event:
+                        self._active_cancel = None
+                    self._state_cond.notify_all()
         return thread
 
     def flush_sync(self, timeout: float = TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
@@ -1512,13 +1523,16 @@ class FeatureTelemetry:
             if not first and time.monotonic() >= deadline:
                 with self._lock:
                     active = self._flush_thread
+                    active_pending = active is not None and (
+                        not self._flush_thread_started or active.is_alive()
+                    )
                     has_more = bool(
                         self._buffer
                         and self._enabled
                         and not self._closed
                         and self._cooldown_remaining_locked() <= 0.0
                     )
-                if active is not None and active.is_alive():
+                if active_pending:
                     return False
                 return not has_more
             first = False
@@ -1528,6 +1542,25 @@ class FeatureTelemetry:
                     thread = self._flush_thread
             if thread is None:
                 return True
+            with self._lock:
+                while (
+                    self._flush_thread is thread
+                    and not self._flush_thread_started
+                    and not self._closed
+                    and self._enabled
+                    and not _env_telemetry_disabled()
+                ):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        return False
+                    self._state_cond.wait(timeout=remaining)
+                if self._closed or not self._enabled or _env_telemetry_disabled():
+                    return True
+                should_join = (
+                    self._flush_thread is thread and self._flush_thread_started
+                )
+            if not should_join:
+                continue
             remaining = max(0.0, deadline - time.monotonic())
             try:
                 thread.join(timeout=remaining)
@@ -1568,7 +1601,9 @@ class FeatureTelemetry:
                 if active_thread is None or not active_thread.is_alive():
                     self._generation += 1
                     self._flush_thread = None
+                    self._flush_thread_started = False
                     self._active_cancel = None
+            self._state_cond.notify_all()
 
         if timer_to_cancel is not None:
             timer_to_cancel.cancel()
