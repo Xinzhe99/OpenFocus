@@ -66,6 +66,7 @@ from ui.context_help import register_help_target
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from utils.image_utils import cv2_to_pixmap
 from utils.platform_utils import configure_native_worker_stack
+from widgets.flow_layout import FlowPanel
 from widgets.stepper import StepperSpinBox
 
 # Supported live-preview methods and their display translation keys.
@@ -1519,8 +1520,9 @@ class LivePreviewDialog(QDialog):
         self._worker.failed.connect(self._on_worker_failed)
         self._worker.start()
 
-        # Install event filter on dialog to capture Space peek cleanly.
+        # Install event filter on dialog and canvas host for Space peek and overlay centering.
         self.installEventFilter(self)
+        self.canvas_host.installEventFilter(self)
         changed = getattr(window_main, "source_revision_changed", None)
         if changed is not None:
             changed.connect(self._refresh_source_selection)
@@ -1671,54 +1673,58 @@ class LivePreviewDialog(QDialog):
 
         left_col.addWidget(self.canvas_host, 1)
 
-        # Subtle bottom-left status / size bar.
-        bottom_left = QHBoxLayout()
+        # Subtle bottom-left status / size bar (wrapping flow prevents clipping at narrow widths).
+        bottom_left = FlowPanel(self, h_spacing=SPACE["sm"], v_spacing=SPACE["xs"])
         bottom_left.setContentsMargins(2, 0, 2, 0)
-        bottom_left.setSpacing(SPACE["sm"])
 
-        self.lbl_size = QLabel(trans.t("live_preview_size_label"))
+        size_group = QWidget(bottom_left)
+        size_lay = QHBoxLayout(size_group)
+        size_lay.setContentsMargins(0, 0, 0, 0)
+        size_lay.setSpacing(SPACE["xs"])
+        self.lbl_size = QLabel(trans.t("live_preview_size_label"), size_group)
         self.lbl_size.setObjectName("mutedLabel")
-        bottom_left.addWidget(self.lbl_size)
+        size_lay.addWidget(self.lbl_size, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.combo_size = QComboBox(self)
+        self.combo_size = QComboBox(size_group)
         self.combo_size.setProperty("controlId", "live_preview_size")
+        self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         for key, label_key in PREVIEW_SIZE_PRESETS:
             self.combo_size.addItem(trans.t(label_key), key)
         self.combo_size.setCurrentIndex(1)  # Medium
         self.combo_size.currentIndexChanged.connect(self._on_preview_size_changed)
-        bottom_left.addWidget(self.combo_size)
+        size_lay.addWidget(self.combo_size, 0, Qt.AlignmentFlag.AlignVCenter)
+        bottom_left.add(size_group)
 
-        self.btn_zoom_fit = QPushButton(trans.t("live_preview_zoom_fit"))
+        self.btn_zoom_fit = QPushButton(trans.t("live_preview_zoom_fit"), bottom_left)
         self.btn_zoom_fit.setObjectName("secondaryButton")
         self.btn_zoom_fit.setProperty("controlId", "live_preview_zoom_fit")
         self.btn_zoom_fit.setToolTip(trans.t("live_preview_fit_hint"))
         self.btn_zoom_fit.clicked.connect(self.canvas.fit_to_window)
-        bottom_left.addWidget(self.btn_zoom_fit)
+        bottom_left.add(self.btn_zoom_fit)
 
-        self.btn_zoom_100 = QPushButton(trans.t("live_preview_zoom_100"))
+        self.btn_zoom_100 = QPushButton(trans.t("live_preview_zoom_100"), bottom_left)
         self.btn_zoom_100.setObjectName("secondaryButton")
         self.btn_zoom_100.setProperty("controlId", "live_preview_zoom_100")
         self.btn_zoom_100.clicked.connect(self.canvas.set_actual_size)
-        bottom_left.addWidget(self.btn_zoom_100)
+        bottom_left.add(self.btn_zoom_100)
 
-        self.btn_split_compare = QPushButton(trans.t("live_preview_split_compare"))
+        self.btn_split_compare = QPushButton(trans.t("live_preview_split_compare"), bottom_left)
         self.btn_split_compare.setCheckable(True)
         self.btn_split_compare.setChecked(False)
         self.btn_split_compare.setObjectName("livePreviewModeBtn")
         self.btn_split_compare.setProperty("controlId", "live_preview_split_compare")
         self.btn_split_compare.setToolTip(trans.t("live_preview_split_compare_hint"))
         self.btn_split_compare.toggled.connect(self._on_split_compare_toggled)
-        bottom_left.addWidget(self.btn_split_compare)
+        bottom_left.add(self.btn_split_compare)
 
-        bottom_left.addStretch(1)
-
-        self.lbl_perf_badge = QLabel("")
+        self.lbl_perf_badge = QLabel("", bottom_left)
         self.lbl_perf_badge.setObjectName("livePreviewBadge")
         self.lbl_perf_badge.setProperty("controlId", "live_preview_perf_badge")
         self.lbl_perf_badge.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-        bottom_left.addWidget(self.lbl_perf_badge)
+        self.lbl_perf_badge.hide()
+        bottom_left.add(self.lbl_perf_badge)
 
-        left_col.addLayout(bottom_left)
+        left_col.addWidget(bottom_left)
         self._preview_toolbar = bottom_left
         self._preview_column = left_col
         body.addLayout(left_col, 1)
@@ -1903,12 +1909,18 @@ class LivePreviewDialog(QDialog):
 
         outer.addLayout(body, 1)
 
-        # === Bottom-Right Action Bar ===
+        # === Bottom Action Bar ([Close] left, [Apply Parameters] [Enqueue] [Apply & Render] right) ===
         footer = QWidget(self)
         footer.setObjectName("dialogButtonBar")
         footer_lay = QHBoxLayout(footer)
         footer_lay.setContentsMargins(SPACE["md"], SPACE["sm"], SPACE["md"], SPACE["sm"])
         footer_lay.setSpacing(SPACE["sm"])
+
+        self.btn_close = QPushButton(trans.t("btn_close"), footer)
+        self.btn_close.setObjectName("secondaryButton")
+        self.btn_close.setProperty("controlId", "live_preview_btn_close")
+        self.btn_close.clicked.connect(self.close)
+        footer_lay.addWidget(self.btn_close)
 
         self.lbl_status = QLabel("", footer)
         self.lbl_status.setObjectName("mutedLabel")
@@ -1935,12 +1947,6 @@ class LivePreviewDialog(QDialog):
         self.btn_apply_render.setProperty("controlId", "live_preview_btn_apply_render")
         self.btn_apply_render.clicked.connect(self._on_apply_and_render)
         footer_lay.addWidget(self.btn_apply_render)
-
-        self.btn_close = QPushButton(trans.t("btn_close"), footer)
-        self.btn_close.setObjectName("secondaryButton")
-        self.btn_close.setProperty("controlId", "live_preview_btn_close")
-        self.btn_close.clicked.connect(self.close)
-        footer_lay.addWidget(self.btn_close)
 
         for _w, _topic in (
             (self.lbl_size, "live_preview_size"),
@@ -2011,21 +2017,17 @@ class LivePreviewDialog(QDialog):
 
         reset_height = 24
         sidebar_width = 324
-        size_width = 92
+        self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        size_width = max(96, self.combo_size.sizeHint().width() + SPACE['xs'])
         if points > FONT['body']:
-            self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-            size_width = max(size_width, self.combo_size.sizeHint().width() + SPACE['xs'])
             reset_height = max(reset_height, self.btn_reset_substack.sizeHint().height())
             controls_width = self._sidebar_scroll.widget().minimumSizeHint().width()
             scrollbar_width = self._sidebar_scroll.verticalScrollBar().sizeHint().width()
             sidebar_width = max(sidebar_width, controls_width + scrollbar_width)
-            self._preview_column.addWidget(self.lbl_perf_badge, alignment=Qt.AlignmentFlag.AlignRight)
-        else:
-            self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow)
-            self._preview_toolbar.addWidget(self.lbl_perf_badge)
         self.combo_size.setMinimumWidth(size_width)
         self.btn_reset_substack.setFixedHeight(reset_height)
         self._sidebar_scroll.setFixedWidth(sidebar_width)
+        self._preview_toolbar.relayout()
 
     def retranslate(self) -> None:
         self.setWindowTitle(trans.t("live_preview_title"))
@@ -2174,13 +2176,14 @@ class LivePreviewDialog(QDialog):
         w, h = self._proxy_logical_size if self._proxy_logical_size[0] > 0 else self._last_resolution
         if w > 0 and h > 0:
             draft_suffix = f" · {trans.t('live_preview_draft_tag')}" if self._last_is_draft else ""
-            self.lbl_perf_badge.setText(
-                f"{short} · {self._last_elapsed_ms:.0f} ms · {w}×{h}{draft_suffix}"
-            )
+            text = f"{short} · {self._last_elapsed_ms:.0f} ms · {w}×{h}{draft_suffix}"
         else:
-            self.lbl_perf_badge.setText(short)
+            text = short
+        self.lbl_perf_badge.setText(text)
+        self.lbl_perf_badge.setVisible(bool(text and text.strip()))
         self.lbl_perf_badge.adjustSize()
         self.lbl_perf_badge.updateGeometry()
+        self._preview_toolbar.relayout()
 
     def _position_loading_overlay(self) -> None:
         if not self.loading_overlay.isVisible():
@@ -2191,6 +2194,13 @@ class LivePreviewDialog(QDialog):
         cw = self.canvas_host.width()
         ch = self.canvas_host.height()
         self.loading_overlay.move(max(8, (cw - ow) // 2), max(8, (ch - oh) // 2))
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self.layout() is not None:
+            self.layout().activate()
+        self._preview_toolbar.relayout()
+        self._position_loading_overlay()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -2532,6 +2542,9 @@ class LivePreviewDialog(QDialog):
     # ------------------------------------------------------------------
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self.canvas_host and event.type() == QEvent.Type.Resize:
+            self._position_loading_overlay()
+            return False
         if obj is self and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
             key = event.key()
             mods = event.modifiers()
@@ -2645,12 +2658,15 @@ class LivePreviewDialog(QDialog):
         window = self.window_main
         enq = getattr(window, "enqueue_render_job", None) if window is not None else None
         if callable(enq):
-            enq(
+            job_id = enq(
                 method=payload["method"],
                 align_method=self._alignment_method,
                 method_params=payload["params"],
+                align_params=dict(self._registration_params) if self._registration_params else None,
                 frame_indices=payload["frame_indices"],
             )
+            if job_id is None:
+                return
         self.lbl_status.setText(trans.t("live_preview_enqueued_status"))
 
     def _on_apply_and_render(self) -> None:

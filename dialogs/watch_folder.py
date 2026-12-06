@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -19,6 +20,9 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -37,9 +41,10 @@ from core.algorithms import (
 from core.capture_review import CaptureReport, compile_step_pattern
 from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
 from locales import trans
+from ui import styles as ui_styles
 from ui.algorithm_combo import apply_method_availability, fill_fusion_combo
 from ui.context_help import register_help_target
-from utils.design_tokens import RADIUS, palette
+from utils.design_tokens import WEIGHT, palette, ui_font_sizes
 from utils.file_dialogs import FileDialog
 from utils.settings_store import (
     get_settings,
@@ -83,13 +88,13 @@ class WatchFolderDialog(QDialog):
         self.setModal(False)
         self.setObjectName("watchFolderDialog")
         self.setWindowTitle(trans.t("watch_folder_title"))
-        self.resize(780, 720)
-        self.setMinimumSize(640, 500)
+        self.resize(860, 740)
+        self.setMinimumSize(680, 540)
 
         access = getattr(parent, "_desktop_access", None)
         self.engine = engine if engine is not None else FolderMonitorEngine(
             self, can_start_job=access.workspace_available if access is not None else None)
-        self._theme = theme or getattr(parent, "ui_theme", None) or "light"
+        self._theme = theme or ui_styles.widget_theme(parent) or ui_styles.CURRENT_THEME
         self._status_code = "idle"
         self._log_rows_meta: list[tuple[str, str, object, int]] = []
         self._capture_findings = ()
@@ -116,7 +121,7 @@ class WatchFolderDialog(QDialog):
         title_col.setSpacing(2)
         self.lbl_title = QLabel(trans.t("watch_folder_title"))
         title_font = QFont(self.lbl_title.font())
-        title_font.setPointSize(13)
+        title_font.setPointSize(ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)["title"])
         title_font.setBold(True)
         self.lbl_title.setFont(title_font)
         self.lbl_title.setObjectName("watchTitleLabel")
@@ -145,6 +150,23 @@ class WatchFolderDialog(QDialog):
         badges.addWidget(self.lbl_status_badge)
         header.addLayout(badges)
         root.addLayout(header)
+
+        # ---- Main vertical splitter (scrollable config + activity log) ---
+        self._main_splitter = QSplitter(Qt.Orientation.Vertical)
+        self._main_splitter.setChildrenCollapsible(False)
+
+        self._upper_scroll = QScrollArea()
+        self._upper_scroll.setObjectName("watchConfigScroll")
+        self._upper_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._upper_scroll.setWidgetResizable(True)
+        self._upper_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._upper_content = QWidget()
+        self._upper_content.setObjectName("watchConfigContent")
+        upper_layout = QVBoxLayout(self._upper_content)
+        upper_layout.setContentsMargins(0, 0, 2, 0)
+        upper_layout.setSpacing(10)
 
         # ---- Folders group -----------------------------------------------
         self.dirs_group = QGroupBox(trans.t("watch_folder_dirs_group"))
@@ -178,7 +200,7 @@ class WatchFolderDialog(QDialog):
         dirs_grid.addWidget(self.output_dir_edit, 1, 1)
         dirs_grid.addWidget(self.btn_browse_output, 1, 2)
 
-        root.addWidget(self.dirs_group)
+        upper_layout.addWidget(self.dirs_group)
 
         # ---- Processing settings group -----------------------------------
         self.settings_group = QGroupBox(trans.t("watch_folder_settings_group"))
@@ -192,6 +214,10 @@ class WatchFolderDialog(QDialog):
         self.lbl_fusion = QLabel(trans.t("group_fusion"))
         self.fusion_combo = QComboBox()
         self.fusion_combo.setProperty("controlId", "watch_fusion_combo")
+        self.fusion_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.fusion_combo.setMinimumContentsLength(14)
         self._fill_fusion_combo()
         idx = self.fusion_combo.findData(FUSION_DEFAULT)
         if idx >= 0:
@@ -202,6 +228,10 @@ class WatchFolderDialog(QDialog):
         self.lbl_align = QLabel(trans.t("group_registration"))
         self.align_combo = QComboBox()
         self.align_combo.setProperty("controlId", "watch_align_combo")
+        self.align_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.align_combo.setMinimumContentsLength(14)
         for spec in registration_algorithms():
             self.align_combo.addItem(trans.t(spec.label_key), spec.id)
             if spec.hint_key:
@@ -247,19 +277,19 @@ class WatchFolderDialog(QDialog):
         self.lbl_step_pattern.setToolTip(pattern_hint)
         self.step_pattern_edit.setToolTip(pattern_hint)
         settings_grid.addWidget(self.lbl_step_pattern, 2, 0)
-        settings_grid.addWidget(self.step_pattern_edit, 2, 1, 1, 3)
+        settings_grid.addWidget(self.step_pattern_edit, 2, 1)
 
         self.lbl_expected_frames = QLabel()
         self.expected_frames_spin = StepperSpinBox(maximum=999_999)
         self.expected_frames_spin.setProperty("controlId", "watch_expected_frames_spin")
         self.lbl_expected_frames.setBuddy(self.expected_frames_spin)
         self._translate_expected_frames_control()
-        settings_grid.addWidget(self.lbl_expected_frames, 3, 0)
-        settings_grid.addWidget(self.expected_frames_spin, 3, 1)
+        settings_grid.addWidget(self.lbl_expected_frames, 2, 2)
+        settings_grid.addWidget(self.expected_frames_spin, 2, 3)
 
         self._apply_method_availability()
         self._seed_methods_from_parent()
-        root.addWidget(self.settings_group)
+        upper_layout.addWidget(self.settings_group)
 
         # ---- Controls bar ------------------------------------------------
         controls = QHBoxLayout()
@@ -293,12 +323,13 @@ class WatchFolderDialog(QDialog):
         self.btn_clear_log.clicked.connect(self.clear_log)
         controls.addWidget(self.btn_clear_log)
 
-        root.addLayout(controls)
+        upper_layout.addLayout(controls)
 
         self.capture_group = QGroupBox(trans.t("watch_capture_title"))
         self.capture_group.setToolTip(trans.t("watch_capture_hint"))
         capture_layout = QVBoxLayout(self.capture_group)
         capture_layout.setContentsMargins(10, 8, 10, 10)
+        capture_layout.setSpacing(6)
         self.capture_status = QLabel()
         self.capture_status.setTextFormat(Qt.TextFormat.PlainText)
         self.capture_status.setObjectName("mutedLabel")
@@ -321,17 +352,29 @@ class WatchFolderDialog(QDialog):
         capture_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         capture_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.capture_table.setColumnWidth(0, 165)
-        self.capture_table.setFixedHeight(140)
+        self.capture_table.setMinimumHeight(96)
+        self.capture_table.setMaximumHeight(140)
+        self.capture_table.setVisible(False)
         capture_layout.addWidget(self.capture_table)
-        root.addWidget(self.capture_group)
+        upper_layout.addWidget(self.capture_group)
+
+        self._upper_scroll.setWidget(self._upper_content)
+        self._upper_scroll.setMinimumHeight(200)
+        self._upper_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self._main_splitter.addWidget(self._upper_scroll)
 
         # ---- Activity Log Table ------------------------------------------
         self.log_group = QGroupBox(trans.t("watch_folder_log_group"))
+        self.log_group.setMinimumHeight(200)
         log_layout = QVBoxLayout(self.log_group)
         log_layout.setContentsMargins(10, 10, 10, 10)
+        log_layout.setSpacing(8)
 
         self.activity_table = QTableWidget(0, 4)
         self.activity_table.setProperty("controlId", "watch_activity_table")
+        self.activity_table.setMinimumHeight(96)
         self.activity_table.setHorizontalHeaderLabels([
             trans.t("watch_folder_col_time"),
             trans.t("watch_folder_col_stack"),
@@ -364,7 +407,10 @@ class WatchFolderDialog(QDialog):
         log_actions.addWidget(self.btn_retry)
         log_actions.addStretch(1)
         log_layout.addLayout(log_actions)
-        root.addWidget(self.log_group, 1)
+        self._main_splitter.addWidget(self.log_group)
+        self._main_splitter.setStretchFactor(0, 0)
+        self._main_splitter.setStretchFactor(1, 1)
+        root.addWidget(self._main_splitter, 1)
         register_help_target(self.dirs_group, "watch_folder")
         register_help_target(self.settings_group, "watch_folder")
         register_help_target(self.fusion_combo, "batch_methods")
@@ -837,6 +883,10 @@ class WatchFolderDialog(QDialog):
         if report.hidden_findings:
             summary.append(trans.t("watch_capture_more").format(count=report.hidden_findings))
         self.capture_status.setText(" ".join(summary))
+        has_findings = bool(report.findings)
+        if self.capture_table.isVisible() != has_findings:
+            self.capture_table.setVisible(has_findings)
+            self._sync_splitter_sizes()
         if self._capture_findings == report.findings and not retranslate:
             return
         self._capture_findings = report.findings
@@ -851,6 +901,16 @@ class WatchFolderDialog(QDialog):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
                 self.capture_table.setItem(row, column, item)
+
+    def _sync_splitter_sizes(self) -> None:
+        self._upper_content.ensurePolished()
+        if self._upper_content.layout() is not None:
+            self._upper_content.layout().activate()
+        upper_hint = self._upper_content.sizeHint().height() + 4
+        total_h = max(self.height() - 64, 460)
+        max_upper = max(220, total_h - 210)
+        upper_h = min(upper_hint, max_upper)
+        self._main_splitter.setSizes([upper_h, max(210, total_h - upper_h)])
 
     def _sync_controls(self) -> None:
         running = self.engine.is_running
@@ -905,7 +965,7 @@ class WatchFolderDialog(QDialog):
             f"QLabel#watchStatusBadge {{"
             f" color: {fg}; background-color: {bg};"
             f" border: 1px solid {border};"
-            f" border-radius: {RADIUS['pill']}px;"
+            f" border-radius: 10px;"
             f" padding: 4px 12px; font-weight: 600; }}"
         )
 
@@ -913,114 +973,40 @@ class WatchFolderDialog(QDialog):
         """Apply Light, Dark, or Gray palette styling to this dialog."""
         self._theme = theme if theme in ("light", "dark", "gray") else "light"
         t = palette(self._theme)
-        r = RADIUS
+        f = ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
+        title_font = QFont(self.lbl_title.font())
+        title_font.setPointSize(f["title"])
+        title_font.setBold(True)
+        self.lbl_title.setFont(title_font)
         self.setStyleSheet(f"""
             QDialog#watchFolderDialog {{
                 background-color: {t['bg']};
                 color: {t['text']};
             }}
-            QDialog#watchFolderDialog QGroupBox {{
-                background-color: {t['surface']};
-                color: {t['text']};
-                border: 1px solid {t['border']};
-                border-radius: {r['md']}px;
-                margin-top: 12px;
-                padding-top: 10px;
-                font-weight: 600;
-            }}
-            QDialog#watchFolderDialog QGroupBox::title {{
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                left: 12px;
-                top: 2px;
-                padding: 0 6px;
-                background-color: {t['bg']};
-                color: {t['text']};
-            }}
-            QDialog#watchFolderDialog QLabel {{
-                color: {t['text']};
+            QDialog#watchFolderDialog QScrollArea#watchConfigScroll,
+            QDialog#watchFolderDialog QWidget#watchConfigContent {{
                 background: transparent;
+                border: none;
             }}
-            QDialog#watchFolderDialog QLabel#mutedLabel {{
-                color: {t['textMuted']};
+            QDialog#watchFolderDialog QLabel#watchTitleLabel {{
+                color: {t['text']};
+                font-size: {f['title']}pt;
+                font-weight: {WEIGHT['semibold']};
+                background: transparent;
             }}
             QDialog#watchFolderDialog QLabel#watchCountBadge {{
                 color: {t['textMuted']};
                 background-color: {t['surfaceSunken']};
                 border: 1px solid {t['border']};
-                border-radius: {r['pill']}px;
+                border-radius: 10px;
                 padding: 4px 12px;
                 font-weight: 500;
-            }}
-            QDialog#watchFolderDialog QLineEdit,
-            QDialog#watchFolderDialog QComboBox,
-            QDialog#watchFolderDialog QDoubleSpinBox {{
-                background-color: {t['controlBg']};
-                color: {t['text']};
-                border: 1px solid {t['controlBorder']};
-                border-radius: {r['sm']}px;
-                padding: 5px 8px;
-                min-height: 22px;
-            }}
-            QDialog#watchFolderDialog QLineEdit:focus,
-            QDialog#watchFolderDialog QComboBox:focus,
-            QDialog#watchFolderDialog QDoubleSpinBox:focus {{
-                border: 1px solid {t['borderFocus']};
-            }}
-            QDialog#watchFolderDialog QPushButton {{
-                background-color: {t['surface']};
-                color: {t['text']};
-                border: 1px solid {t['controlBorder']};
-                border-radius: {r['sm']}px;
-                padding: 6px 14px;
-                font-weight: 500;
-            }}
-            QDialog#watchFolderDialog QPushButton:hover {{
-                background-color: {t['surfaceHover']};
-            }}
-            QDialog#watchFolderDialog QPushButton:disabled {{
-                background-color: {t['controlDisabled']};
-                color: {t['textFaint']};
-                border-color: {t['border']};
-            }}
-            QDialog#watchFolderDialog QPushButton#primaryButton {{
-                background-color: {t['accent']};
-                color: {t['textOnAccent']};
-                border: 1px solid {t['accent']};
-                font-weight: 600;
-            }}
-            QDialog#watchFolderDialog QPushButton#primaryButton:hover {{
-                background-color: {t['accentHover']};
-            }}
-            QDialog#watchFolderDialog QPushButton#primaryButton:disabled {{
-                background-color: {t['controlDisabled']};
-                color: {t['textFaint']};
-                border-color: {t['border']};
-            }}
-            QDialog#watchFolderDialog QTableWidget {{
-                background-color: {t['surfaceSunken']};
-                alternate-background-color: {t['surface']};
-                color: {t['text']};
-                border: 1px solid {t['border']};
-                border-radius: {r['sm']}px;
-                selection-background-color: {t['accentSoft']};
-                selection-color: {t['text']};
-            }}
-            QDialog#watchFolderDialog QTableWidget::item:selected {{
-                background: {t['accentSoft']};
-            }}
-            QDialog#watchFolderDialog QHeaderView::section {{
-                background-color: {t['surfaceHover']};
-                color: {t['textMuted']};
-                border: none;
-                border-bottom: 1px solid {t['border']};
-                padding: 6px 8px;
-                font-weight: 600;
             }}
         """)
         self.settle_spin.reapply_theme()
         self.expected_frames_spin.reapply_theme()
         self._refresh_status_badge()
+        self._sync_splitter_sizes()
         for row, (level, *_) in enumerate(self._log_rows_meta):
             self._style_log_row(row, level)
 

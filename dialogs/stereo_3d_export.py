@@ -7,7 +7,7 @@ from threading import Event
 
 import cv2
 from PyQt6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtGui import QImage, QPixmap, QValidator
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,7 +15,6 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -140,6 +139,7 @@ class _StereoExportDialog(QDialog):
         self._restore_options()
         if self._source is not None:
             self.preview = QLabel(trans.t('label_preview'))
+            self.preview.setObjectName('depthPreview')
             self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.preview.setAccessibleName(trans.t('label_preview'))
             self.preview.setMinimumSize(_PREVIEW_WIDTH, _PREVIEW_HEIGHT)
@@ -155,6 +155,7 @@ class _StereoExportDialog(QDialog):
         btns = QHBoxLayout()
         btns.addStretch(1)
         cancel_btn = QPushButton(trans.t("btn_cancel"))
+        cancel_btn.setObjectName("secondaryButton")
         cancel_btn.clicked.connect(self.reject)
         ok_btn = QPushButton(trans.t("btn_ok"))
         ok_btn.setObjectName("primaryButton")
@@ -257,6 +258,21 @@ class StereoPairExportDialog(_StereoExportDialog):
     render = staticmethod(render_stereo_pair)
 
 
+class _DimensionSpinBox(StepperSpinBox):
+    """Integer dimension stepper that allows typing intermediate out-of-range digits for live validation."""
+
+    def validate(self, text: str, pos: int):  # noqa: N802
+        stripped = text.strip()
+        if not stripped:
+            return QValidator.State.Intermediate, text, pos
+        if stripped.isdecimal() and len(stripped) <= 4:
+            val = int(stripped)
+            if self.minimum() <= val <= self.maximum():
+                return QValidator.State.Acceptable, text, pos
+            return QValidator.State.Intermediate, text, pos
+        return QValidator.State.Invalid, text, pos
+
+
 class TurntableExportDialog(QDialog):
     """Configure the camera motion and output of a 3D turntable animation."""
 
@@ -295,8 +311,10 @@ class TurntableExportDialog(QDialog):
         self.res_combo.setCurrentIndex(1)
         form.addRow(trans.t("depth_3d_video_resolution"), self.res_combo)
 
-        self.width_edit = QLineEdit("800")
-        self.height_edit = QLineEdit("600")
+        self.width_edit = _DimensionSpinBox(minimum=64, maximum=4096, step=2, decimals=0, value=800)
+        self.width_edit.setKeyboardTracking(True)
+        self.height_edit = _DimensionSpinBox(minimum=64, maximum=4096, step=2, decimals=0, value=600)
+        self.height_edit.setKeyboardTracking(True)
         form.addRow(trans.t("depth_3d_video_width"), self.width_edit)
         form.addRow(trans.t("depth_3d_video_height"), self.height_edit)
 
@@ -311,6 +329,7 @@ class TurntableExportDialog(QDialog):
         self._form = form
         layout.addLayout(form)
         self.timing_label = QLabel(trans.t("depth_3d_video_gif_timing"))
+        self.timing_label.setObjectName("mutedLabel")
         self.timing_label.setWordWrap(True)
         layout.addWidget(self.timing_label)
         self.error_label = QLabel()
@@ -321,6 +340,7 @@ class TurntableExportDialog(QDialog):
         btns = QHBoxLayout()
         btns.addStretch(1)
         cancel_btn = QPushButton(trans.t("btn_cancel"))
+        cancel_btn.setObjectName("secondaryButton")
         cancel_btn.clicked.connect(self.reject)
         self.ok_btn = QPushButton(trans.t("btn_ok"))
         self.ok_btn.setObjectName("primaryButton")
@@ -338,27 +358,33 @@ class TurntableExportDialog(QDialog):
         self._restore_format(restore_fps=True)
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         self.res_combo.currentIndexChanged.connect(self._on_resolution_changed)
-        self.width_edit.textChanged.connect(self._update_validation)
-        self.height_edit.textChanged.connect(self._update_validation)
-        for spin in (self.frames_spin, self.fps_spin):
+        for spin in (self.width_edit, self.height_edit, self.frames_spin, self.fps_spin):
             spin.lineEdit().textChanged.connect(self._update_validation)
             spin.valueChanged.connect(self._update_validation)
             spin.editingFinished.connect(self._update_validation)
             spin.installEventFilter(self)
             spin.lineEdit().installEventFilter(self)
-        self._on_resolution_changed()
         self.timing_label.setVisible(self.format_combo.currentData() == "gif")
+        self._on_resolution_changed()
+        self.adjustSize()
 
     def _on_format_changed(self):
         self._restore_format(restore_fps=False)
         self.timing_label.setVisible(self.format_combo.currentData() == "gif")
         self._update_validation()
+        self._fit_height()
 
     def _on_resolution_changed(self):
         custom = self.res_combo.currentData() is None
         self._form.setRowVisible(self.width_edit, custom)
         self._form.setRowVisible(self.height_edit, custom)
         self._update_validation()
+        self._fit_height()
+
+    def _fit_height(self):
+        if self.layout() is not None:
+            self.layout().activate()
+        self.adjustSize()
 
     def _restore_format(self, *, restore_fps):
         container = self.format_combo.currentData()
@@ -368,8 +394,8 @@ class TurntableExportDialog(QDialog):
         width, height = saved.get("width"), saved.get("height")
         if (type(width) is int and type(height) is int
                 and not self._dimension_error((width, height), container)):
-            self.width_edit.setText(str(width))
-            self.height_edit.setText(str(height))
+            self.width_edit.setValue(width)
+            self.height_edit.setValue(height)
             preset = self.res_combo.findData((width, height)) if saved.get("preset") else -1
             self.res_combo.setCurrentIndex(preset if preset >= 0 else self.res_combo.count() - 1)
         motion = self.motion_combo.findData(saved.get("motion"))

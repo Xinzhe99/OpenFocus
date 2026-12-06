@@ -120,7 +120,7 @@ class _QueueItemCard(QFrame):
     ):
         super().__init__(parent)
         self.job_id = item.job_id
-        self.setObjectName("queueCardRunning" if item.status == STATUS_RUNNING else "queueCard")
+        self.setObjectName("queueCardRunning" if item.status == STATUS_RUNNING else "card")
         self.setProperty("controlId", f"queue_card_{item.job_id}")
         self.setFrameShape(QFrame.Shape.NoFrame)
 
@@ -217,7 +217,7 @@ class _QueueItemCard(QFrame):
 
             if item.source_issue and item.source_issue[0] in ('missing', 'changed', 'unreadable'):
                 self.btn_reconfirm = QPushButton(trans.t('render_queue_reconfirm'))
-                self.btn_reconfirm.setObjectName('queueRowButton')
+                self.btn_reconfirm.setObjectName('secondaryButton')
                 self.btn_reconfirm.setEnabled(not source_check_active)
                 self.btn_reconfirm.clicked.connect(lambda: on_reconfirm(item.job_id))
                 actions_row.addWidget(self.btn_reconfirm)
@@ -228,7 +228,7 @@ class _QueueItemCard(QFrame):
                 actions_row.addWidget(self.btn_remove)
             else:
                 self.btn_cancel = QPushButton(trans.t('render_queue_cancel'))
-                self.btn_cancel.setObjectName('queueRowButton')
+                self.btn_cancel.setObjectName('secondaryButton')
                 self.btn_cancel.clicked.connect(lambda: on_cancel(item.job_id))
                 actions_row.addWidget(self.btn_cancel)
         elif item.status == STATUS_RUNNING:
@@ -238,17 +238,17 @@ class _QueueItemCard(QFrame):
             actions_row.addWidget(self.btn_cancel)
         elif item.status == STATUS_COMPLETED:
             self.btn_view = QPushButton(trans.t("render_queue_view_result"))
-            self.btn_view.setObjectName("queueRowAccentButton")
+            self.btn_view.setObjectName("primaryButton")
             self.btn_view.clicked.connect(lambda: on_view_result(item.job_id))
             actions_row.addWidget(self.btn_view)
 
             self.btn_remove = QPushButton(trans.t("render_queue_remove"))
-            self.btn_remove.setObjectName("queueRowButton")
+            self.btn_remove.setObjectName("secondaryButton")
             self.btn_remove.clicked.connect(lambda: on_remove(item.job_id))
             actions_row.addWidget(self.btn_remove)
         else:
             self.btn_remove = QPushButton(trans.t("render_queue_remove"))
-            self.btn_remove.setObjectName("queueRowButton")
+            self.btn_remove.setObjectName("secondaryButton")
             self.btn_remove.clicked.connect(lambda: on_remove(item.job_id))
             actions_row.addWidget(self.btn_remove)
 
@@ -301,11 +301,6 @@ def _build_dialog_stylesheet(theme: str) -> str:
     }}
     QWidget#queueListContainer {{
         background-color: {p['bg']};
-    }}
-    QFrame#queueCard {{
-        background-color: {p['surface']};
-        border: 1px solid {p['border']};
-        border-radius: {RADIUS['md']}px;
     }}
     QFrame#queueCardRunning {{
         background-color: {p['surface']};
@@ -387,77 +382,22 @@ def _build_dialog_stylesheet(theme: str) -> str:
         background-color: {p['accent']};
         border-radius: 3px;
     }}
-    QPushButton#queuePrimaryButton {{
-        background-color: {p['accent']};
-        color: {p['textOnAccent']};
-        border: 1px solid {p['accent']};
-        border-radius: {RADIUS['sm']}px;
-        padding: 6px 14px;
-        font-weight: {WEIGHT['semibold']};
-    }}
-    QPushButton#queuePrimaryButton:hover {{
-        background-color: {p['accentHover']};
-        border-color: {p['accentHover']};
-    }}
-    QPushButton#queuePrimaryButton:pressed {{
-        background-color: {p['accentPressed']};
-    }}
-    QPushButton#queuePrimaryButton:disabled {{
-        background-color: {p['controlDisabled']};
-        color: {p['textFaint']};
-        border-color: {p['border']};
-    }}
-    QPushButton#queueToolbarButton {{
-        background-color: {p['controlBg']};
+    QPushButton#queueRowIconButton {{
+        background-color: {p['surface']};
         color: {p['text']};
         border: 1px solid {p['controlBorder']};
         border-radius: {RADIUS['sm']}px;
-        padding: 6px 12px;
-        font-weight: {WEIGHT['medium']};
-    }}
-    QPushButton#queueToolbarButton:hover {{
-        background-color: {p['surfaceHover']};
-    }}
-    QPushButton#queueToolbarButton:pressed {{
-        background-color: {p['surfaceActive']};
-    }}
-    QPushButton#queueToolbarButton:disabled {{
-        background-color: {p['controlDisabled']};
-        color: {p['textFaint']};
-        border-color: {p['border']};
-    }}
-    QPushButton#queueRowButton, QPushButton#queueRowIconButton {{
-        background-color: {p['controlBg']};
-        color: {p['text']};
-        border: 1px solid {p['borderStrong']};
-        border-radius: {RADIUS['sm']}px;
-        padding: 4px 10px;
-        font-size: {f['caption'] + 1}pt;
-    }}
-    QPushButton#queueRowIconButton {{
         min-width: 28px;
         padding: 4px 6px;
+        font-size: {f['caption'] + 1}pt;
     }}
-    QPushButton#queueRowButton:hover, QPushButton#queueRowIconButton:hover {{
+    QPushButton#queueRowIconButton:hover {{
         background-color: {p['surfaceHover']};
     }}
-    QPushButton#queueRowButton:disabled, QPushButton#queueRowIconButton:disabled {{
+    QPushButton#queueRowIconButton:disabled {{
         background-color: {p['controlDisabled']};
         color: {p['textFaint']};
         border-color: {p['border']};
-    }}
-    QPushButton#queueRowAccentButton {{
-        background-color: {p['accentSoft']};
-        color: {p['accentSoftText']};
-        border: 1px solid {p['accent']};
-        border-radius: {RADIUS['sm']}px;
-        padding: 4px 12px;
-        font-size: {f['caption'] + 1}pt;
-        font-weight: {WEIGHT['semibold']};
-    }}
-    QPushButton#queueRowAccentButton:hover {{
-        background-color: {p['accent']};
-        color: {p['textOnAccent']};
     }}
     QPushButton#queueRowDangerButton {{
         background-color: {p['dangerSoft']};
@@ -509,8 +449,8 @@ class RenderQueueDialog(QDialog):
         self.setModal(False)
         self.setObjectName("renderQueueDialog")
         self.setProperty("controlId", "render_queue_dialog")
-        self.setMinimumSize(640, 420)
-        self.resize(740, 500)
+        self.setMinimumSize(520, 260)
+        self.resize(540, 270)
 
         self._queue = queue
         self._store = store
@@ -543,13 +483,13 @@ class RenderQueueDialog(QDialog):
         toolbar.setSpacing(SPACE["sm"])
 
         self.btn_enqueue_current = QPushButton()
-        self.btn_enqueue_current.setObjectName("queuePrimaryButton")
+        self.btn_enqueue_current.setObjectName("primaryButton")
         self.btn_enqueue_current.setProperty("controlId", "btn_queue_enqueue_current")
         self.btn_enqueue_current.clicked.connect(self._on_enqueue_current)
         toolbar.addWidget(self.btn_enqueue_current)
 
         self.btn_pause_resume = QPushButton()
-        self.btn_pause_resume.setObjectName("queueToolbarButton")
+        self.btn_pause_resume.setObjectName("secondaryButton")
         self.btn_pause_resume.setProperty("controlId", "btn_queue_pause_resume")
         self.btn_pause_resume.clicked.connect(self._on_toggle_pause)
         toolbar.addWidget(self.btn_pause_resume)
@@ -557,7 +497,7 @@ class RenderQueueDialog(QDialog):
         toolbar.addStretch(1)
 
         self.btn_clear_finished = QPushButton()
-        self.btn_clear_finished.setObjectName("queueToolbarButton")
+        self.btn_clear_finished.setObjectName("secondaryButton")
         self.btn_clear_finished.setProperty("controlId", "btn_queue_clear_finished")
         self.btn_clear_finished.clicked.connect(self._on_clear_finished)
         toolbar.addWidget(self.btn_clear_finished)
@@ -595,14 +535,7 @@ class RenderQueueDialog(QDialog):
     def _resolve_theme(self, explicit: Optional[str]) -> str:
         if explicit:
             return explicit
-        parent = self.parentWidget()
-        if parent is not None and getattr(parent, "ui_theme", None):
-            return parent.ui_theme
-        try:
-            from ui.styles import current_theme
-            return current_theme()
-        except Exception:
-            return "light"
+        return styles.widget_theme(self)
 
     def apply_theme(self, theme: Optional[str] = None) -> None:
         self._theme = self._resolve_theme(theme)
@@ -677,6 +610,7 @@ class RenderQueueDialog(QDialog):
             empty_layout.addWidget(hint)
             self._list_layout.addWidget(empty)
             self._list_layout.addStretch(1)
+            self._fit_window_to_items(0)
             return
 
         queued_ids = [it.job_id for it in items if it.status == STATUS_QUEUED]
@@ -703,6 +637,26 @@ class RenderQueueDialog(QDialog):
             self._list_layout.addWidget(card)
 
         self._list_layout.addStretch(1)
+        self._fit_window_to_items(len(items))
+
+    def _fit_window_to_items(self, count: int) -> None:
+        """Keep empty queue compact and grow smoothly when jobs are present."""
+        if count <= 0:
+            self._list_container.ensurePolished()
+            if self._list_container.layout() is not None:
+                self._list_container.layout().activate()
+            if self.layout() is not None:
+                self.layout().activate()
+            hint = self.sizeHint()
+            target_w = max(self.minimumWidth(), min(560, hint.width()))
+            target_h = max(self.minimumHeight(), min(300, hint.height() + 12))
+            if not self.isVisible():
+                self.resize(target_w, target_h)
+            return
+        target_w = max(self.width(), 640)
+        target_h = min(520, max(360, 150 + count * 125))
+        if self.height() < target_h or self.width() < target_w:
+            self.resize(target_w, max(self.height(), target_h))
 
     def _on_job_progress(self, job_id: str, percent: int, stage_text: str) -> None:
         card = self._cards.get(job_id)
