@@ -8,9 +8,11 @@ from itertools import chain
 import math
 from typing import Optional
 
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
+
+from locales import trans
 
 DIVIDER_HIT_RADIUS = 10
 ZOOM_STEP = 1.15
@@ -128,6 +130,8 @@ class _WipeRegions(QObject):
 
 
 class WipeCompareWidget(QWidget):
+    dividerRatioChanged = pyqtSignal(float)
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._left_pixmap: Optional[QPixmap] = None
@@ -141,6 +145,7 @@ class WipeCompareWidget(QWidget):
         self._left_title: str = ""
         self._right_title: str = ""
         self._divider_ratio: float = 0.5  # divider x as a fraction of widget width
+        self._divider_at_press = self._divider_ratio
         self._zoom: float = 1.0
         self._pan = QPointF(0, 0)
         self._drag_mode: str = ""  # "", "divider", "pan"
@@ -153,6 +158,18 @@ class WipeCompareWidget(QWidget):
         self._detail_timer.setInterval(90)
         self._detail_timer.timeout.connect(self._flush_detail_requests)
         self.setMouseTracking(True)
+        self._update_divider_hint()
+        trans.languageChanged.connect(self._update_divider_hint)
+
+    def _update_divider_hint(self) -> None:
+        self.setAccessibleName(trans.t('btn_wipe'))
+        self.setToolTip(trans.t('wipe_hint'))
+
+    def _update_divider_focus(self) -> None:
+        available = self._comparison_enabled and self.has_images()
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus if available else Qt.FocusPolicy.NoFocus)
+        if not available and self.hasFocus():
+            self.clearFocus()
 
     def _defer_detail_requests(self) -> None:
         self._interactive_detail = True
@@ -200,6 +217,7 @@ class WipeCompareWidget(QWidget):
         self._right_size = right_size
         self._independent = independent
         self._notice = notice
+        self._update_divider_focus()
         self._clamp_pan()
         self.update()
 
@@ -210,6 +228,7 @@ class WipeCompareWidget(QWidget):
             self._left_regions.release()
         self._drag_mode = ""
         self.unsetCursor()
+        self._update_divider_focus()
         self._clamp_pan()
         self._flush_detail_requests()
         self.update()
@@ -231,7 +250,8 @@ class WipeCompareWidget(QWidget):
         self._notice = ""
         self._independent = False
         self._drag_mode = ""
-        self.reset_view()
+        self._update_divider_focus()
+        self._reset_transform()
 
     def cancel_regions(self):
         """Invalidate detail and report whether shutdown must await a decoder."""
@@ -245,6 +265,8 @@ class WipeCompareWidget(QWidget):
         if event.type() in (QEvent.Type.Polish, QEvent.Type.StyleChange):
             # The stylesheet can clear this flag, but paintEvent fills the canvas.
             self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        elif event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self.update()
         return handled
 
     def hideEvent(self, event):
@@ -264,12 +286,29 @@ class WipeCompareWidget(QWidget):
                 self._defer_detail_requests()
 
     def reset_view(self) -> None:
+        if self.set_divider_ratio():
+            self.dividerRatioChanged.emit(self._divider_ratio)
+        self._reset_transform()
+
+    def _reset_transform(self) -> None:
         self._detail_timer.stop()
         self._interactive_detail = False
         self._zoom = 1.0
         self._pan = QPointF(0, 0)
-        self._divider_ratio = 0.5
         self.update()
+
+    def set_divider_ratio(self, ratio: float = 0.5) -> bool:
+        if not math.isfinite(ratio):
+            return False
+        ratio = max(0.02, min(0.98, ratio))
+        if self._divider_ratio == ratio:
+            return False
+        self._divider_ratio = ratio
+        if self._independent:
+            self._clamp_pan()
+            self._defer_detail_requests()
+        self.update()
+        return True
 
     # --- geometry ---
 
@@ -391,7 +430,6 @@ class WipeCompareWidget(QWidget):
             painter.drawPixmap(image_rect, pixmap, QRectF(pixmap.rect()))
             self._draw_detail(painter, side, pixmap, image_rect, size, clip_rect)
             if side.error or side.pending or side.request:
-                from locales import trans
                 prefix = 'A' if side is self._left_regions else 'B'
                 message = side.error or trans.t('native_detail_loading')
                 statuses.append(f'{prefix}: {message}')
@@ -404,7 +442,8 @@ class WipeCompareWidget(QWidget):
             painter.setPen(QPen(QColor("#ffffff"), 2))
             painter.drawLine(QPointF(divider_x, 0), QPointF(divider_x, self.height()))
             handle_y = self.height() / 2.0
-            painter.setPen(QPen(QColor(0, 0, 0, 170), 2))
+            handle_edge = QColor(theme['accent']) if self.hasFocus() else QColor(0, 0, 0, 170)
+            painter.setPen(QPen(handle_edge, 2))
             painter.setBrush(QColor("#ffffff"))
             painter.drawEllipse(QPointF(divider_x, handle_y), 11, 11)
             painter.setPen(QPen(QColor("#333333"), 1))
@@ -490,14 +529,31 @@ class WipeCompareWidget(QWidget):
         self._defer_detail_requests()
         self.update()
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        key = event.key()
+        if (self.hasFocus() and self._comparison_enabled and self.has_images()
+                and not self._drag_mode and key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+            step = -1 if key == Qt.Key.Key_Left else 1
+            x = self._divider_x() + step
+            if self.set_divider_ratio(x / max(1, self.width())):
+                self.dividerRatioChanged.emit(self._divider_ratio)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         pos = event.position()
         if event.button() == Qt.MouseButton.LeftButton:
-            if self._comparison_enabled and abs(pos.x() - self._divider_x()) <= DIVIDER_HIT_RADIUS:
+            if (self._comparison_enabled and self.has_images()
+                    and abs(pos.x() - self._divider_x()) <= DIVIDER_HIT_RADIUS):
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                self._divider_at_press = self._divider_ratio
                 self._drag_mode = "divider"
                 self._last_pos = pos
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
             elif self._left_pixmap is not None or self._right_pixmap is not None:
+                self.clearFocus()
                 self._drag_mode = "pan"
                 self._last_pos = pos
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -522,13 +578,8 @@ class WipeCompareWidget(QWidget):
             if pos.x() == self._last_pos.x():
                 return
             self._last_pos = pos
-            ratio = max(0.02, min(0.98, pos.x() / max(1.0, self.width())))
-            if ratio == self._divider_ratio:
-                return
-            self._divider_ratio = ratio
-            if self._independent:
-                self._clamp_pan()
-                self._defer_detail_requests()
+            self.set_divider_ratio(pos.x() / max(1, self.width()))
+            return
         else:
             previous = QPointF(self._pan)
             self._pan += pos - self._last_pos
@@ -542,6 +593,8 @@ class WipeCompareWidget(QWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._drag_mode and event.button() == Qt.MouseButton.LeftButton:
             self._drag_to(event.position())
+            if self._drag_mode == 'divider' and self._divider_ratio != self._divider_at_press:
+                self.dividerRatioChanged.emit(self._divider_ratio)
             self._drag_mode = ""
             self._flush_detail_requests()
         elif self._drag_mode:

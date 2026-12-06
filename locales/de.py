@@ -913,7 +913,7 @@ PACK = {
     "tour_step6_hint": "Alles bereit — viel Erfolg mit Ihren Fokusstacks!",
     "tour_step6_shortcuts": "Kurzbefehle: Strg+O Ordner öffnen · Strg+S Speichern · Strg+E Wischvergleich · Leertaste Verschieben · Strg+Z Rückgängig",
     "menu_drag_format_hint": "Bildformat beim Herausziehen von Ergebnissen aus der App",
-    "wipe_hint": "A/B-Wischvergleich: Trenner ziehen zum Vergleichen, Mausrad zum Zoomen, Doppelklick zum Zurücksetzen",
+    "wipe_hint": "A/B-Wischvergleich. Den Trenner ziehen oder fokussieren und mit den Pfeiltasten links und rechts bewegen. Mausrad zum Zoomen, Doppelklick zum Zurücksetzen.",
     "wipe_side_a": "A:",
     "wipe_side_b": "B:",
     "wipe_opt_source_current": "Quelle: aktuelles Bild",

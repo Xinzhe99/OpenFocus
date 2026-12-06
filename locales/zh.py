@@ -941,7 +941,7 @@ ZH = {
     "tour_step6_hint": "一切准备就绪，祝创作出惊艳的微距与全景深作品！",
     "tour_step6_shortcuts": "常用快捷键：Ctrl+O 打开文件夹 · Ctrl+S 保存结果 · Ctrl+E 开关对比 · 长按 Space 平移画布 · Ctrl+Z 撤销",
     "menu_drag_format_hint": "把结果拖出软件时使用的图像格式",
-    "wipe_hint": "A/B 划分对比：拖动分割线比较两图，滚轮缩放，双击复位",
+    "wipe_hint": "A/B 划分对比。可拖动分割线，或让分割线获得焦点后用左右方向键微调。滚轮缩放，双击复位。",
     "wipe_side_a": "A:",
     "wipe_side_b": "B:",
     "wipe_opt_source_current": "源帧: 当前帧",

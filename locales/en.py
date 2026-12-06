@@ -946,7 +946,7 @@ EN = {
     "tour_step6_hint": "Everything is set up — enjoy sharp focus stacks!",
     "tour_step6_shortcuts": "Handy shortcuts:  Ctrl+O Open Folder  ·  Ctrl+S Save Result  ·  Ctrl+E Wipe Compare  ·  Space Hold to Pan  ·  Ctrl+Z Undo",
     "menu_drag_format_hint": "Image format used when dragging results out of the app",
-    "wipe_hint": "A/B wipe compare: drag the divider to compare, wheel to zoom, double-click to reset",
+    "wipe_hint": "A/B wipe compare. Drag the divider or focus it and press Left or Right to adjust. Scroll to zoom and double-click to reset.",
     "wipe_side_a": "A:",
     "wipe_side_b": "B:",
     "wipe_opt_source_current": "Source: Current Frame",
