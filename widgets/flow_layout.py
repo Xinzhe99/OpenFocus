@@ -25,7 +25,6 @@ class FlowLayout(QLayout):
         self._v = int(v_spacing)
         self.setContentsMargins(margin, margin, margin, margin)
 
-    # -- QLayout plumbing -------------------------------------------------
     def addItem(self, item):  # noqa: N802 (Qt casing)
         self._items.append(item)
 
@@ -56,8 +55,6 @@ class FlowLayout(QLayout):
         self._layout(rect, apply=True)
 
     def sizeHint(self):  # noqa: N802
-        # Must reflect the wrapped height at the *current* width. A width-less
-        # hint made the parent allocate one row, and the rest was clipped.
         return self.minimumSize()
 
     def minimumSize(self):  # noqa: N802
@@ -82,8 +79,6 @@ class FlowLayout(QLayout):
             hint = item.sizeHint()
             widest = max(widest, hint.width())
             tallest = max(tallest, hint.height())
-        # Wrap against the width the parent actually gives us (minus margins);
-        # fall back to the widest item before the first layout pass.
         avail = self.geometry().width()
         margins_w = margins.left() + margins.right()
         if avail <= margins_w:
@@ -91,7 +86,6 @@ class FlowLayout(QLayout):
         height = self.heightForWidth(max(1, avail - margins_w))
         return QSize(widest + margins_w, max(height, tallest))
 
-    # -- the actual flow ---------------------------------------------------
     def _layout(self, rect: QRect, apply: bool) -> int:
         margins = self.contentsMargins()
         area = rect.adjusted(margins.left(), margins.top(),
@@ -110,8 +104,6 @@ class FlowLayout(QLayout):
                 continue
             hint = item.sizeHint()
             w, h = hint.width(), hint.height()
-            # Wrap when this widget would overflow the row (but never leave a
-            # row empty: a single too-wide widget still gets placed).
             if x > area.x() and x - area.x() + w > width:
                 x = area.x()
                 y += row_height + self._v
@@ -149,9 +141,6 @@ class FlowPanel(QWidget):
         self.setSizePolicy(policy)
 
     def add(self, widget):
-        # Keep the widget's own size policy. Forcing Fixed here made Qt paint
-        # the checkbox indicator at the wrong size (a grey square instead of a
-        # 16 px box) and dropped the stylesheet's text colour.
         self._flow.addWidget(widget)
         return widget
 
@@ -172,9 +161,6 @@ class FlowPanel(QWidget):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._flow.setGeometry(self.rect())
-        # A wrap change alters the required height, so tell the parent layout
-        # to re-run. Without this the box keeps its old height after a resize
-        # and clips the bottom row.
         self.updateGeometry()
 
     def relayout(self):

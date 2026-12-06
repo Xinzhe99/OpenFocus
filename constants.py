@@ -34,7 +34,6 @@ STATUS_UPDATE_INTERVAL_MS = 2000
 
 BYTES_TO_GB = 1024 ** 3
 
-# Shared snapshots and numerical scratch leave room for source/preview caches.
 FRAME_RAM_BUDGET_BYTES = 384 * 1024 ** 2
 OPENFOCUS_MAX_IN_FLIGHT_FRAMES = 2
 

@@ -122,9 +122,6 @@ def main():
             start = time.perf_counter()
             rng = np.random.default_rng(args.seed)
             if args.fixture == 'reported-4000':
-                # Exact decoded pixels, naming, seed and default OpenCV TIFF
-                # encoding from the supplied benchmark-4000x16-exact.py.
-                # Stream generation instead of retaining N original arrays.
                 base = rng.random((args.height // 20 + 1, args.width // 20 + 1)).astype(np.float32)
                 base = cv2.resize(base, (args.width, args.height), interpolation=cv2.INTER_CUBIC) * 200 + 30
                 for index in range(args.count):
@@ -243,7 +240,6 @@ def main():
             report['load_pixels_materialized'] = args.load_mode != 'loader'
             report['represented_stack_bytes'] = sum(frame.nbytes for frame in frames)
             report['decoded_stack_bytes'] = report['represented_stack_bytes'] if args.load_mode != 'loader' else None
-            # No materialized processing stack exists on the descriptor path.
             report['processing_stack_bytes'] = None if args.load_mode == 'loader' else report['represented_stack_bytes']
             start = time.perf_counter()
             if args.alignment != 'none':
@@ -257,9 +253,6 @@ def main():
                 tile_block_size=args.tile_size, tile_overlap=args.tile_overlap, resource_preference=args.resource_preference)
             from types import SimpleNamespace
             first = frames[0]
-            # Also run against the serial baseline, whose estimate helper
-            # expected ndarray.itemsize rather than SourceFrame.dtype.itemsize.
-            # This metadata-only adapter does not alter either fusion path.
             header = SimpleNamespace(shape=first.shape, ndim=len(first.shape),
                 dtype=first.dtype, itemsize=np.dtype(first.dtype).itemsize)
             report['serial_workspace_estimate'] = estimate_peak_bytes(args.method, [header] * len(frames))

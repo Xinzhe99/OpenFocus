@@ -62,7 +62,7 @@ def make_depth(h, w):
     d += 0.25 * np.exp(-(((xx - 0.3 * w) ** 2 + (yy - 0.6 * h) ** 2)
                          / (2 * (0.12 * w) ** 2)))
     disc = ((xx - 0.72 * w) ** 2 + (yy - 0.3 * h) ** 2) < (0.14 * w) ** 2
-    d[disc] = 0.05  # near object in front of a far background: hard step
+    d[disc] = 0.05
     return np.clip(d, 0, 1)
 
 
@@ -89,7 +89,7 @@ def make_stack(gt, depth, n_frames, max_sigma=6.0, noise=0.0, seed=1):
     rng = np.random.default_rng(seed)
     levels = np.linspace(0, max_sigma, 25)
     bank = [gt if s < 1e-3 else cv2.GaussianBlur(gt, (0, 0), s) for s in levels]
-    bank = np.stack(bank)  # (L, H, W, 3)
+    bank = np.stack(bank)
     frames = []
     zs = np.linspace(0, 1, n_frames)
     for z in zs:
@@ -127,7 +127,7 @@ def ssim(a, b):
 
 def score(fused, gt, border=16):
     h, w = gt.shape[:2]
-    if fused.shape[:2] != gt.shape[:2]:  # dct crops to its block grid
+    if fused.shape[:2] != gt.shape[:2]:
         fh, fw = fused.shape[:2]
         gt = gt[:fh, :fw]
         h, w = fh, fw
@@ -145,7 +145,6 @@ def run(methods, n_frames=16, size=(768, 1024), noise=0.0, kernel=None,
     depth = SCENES[scene](h, w)
     frames = make_stack(gt, depth, n_frames, noise=noise)
     gt8 = np.clip(gt, 0, 255).astype(np.uint8)
-    # Oracle: the best any per-pixel frame pick can do (true depth known).
     zs = np.linspace(0, 1, n_frames)
     pick = np.abs(depth[None] - zs[:, None, None]).argmin(0)
     yy, xx = np.indices(depth.shape)
@@ -154,7 +153,7 @@ def run(methods, n_frames=16, size=(768, 1024), noise=0.0, kernel=None,
     for m in methods:
         try:
             fuser = MultiFocusFusion(algorithm=m, use_gpu=False)
-        except Exception as exc:  # missing optional dependency
+        except Exception as exc:
             rows.append((m, None, None, None, None, str(exc)[:60]))
             continue
         kw = {}

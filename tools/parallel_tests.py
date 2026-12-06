@@ -22,9 +22,6 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-# The same cuts on every machine, whatever its core count, so a result can be
-# reproduced elsewhere. Slices differ several-fold in duration; this many keep
-# four to eight processes busy.
 SLICES = 16
 _COLLECTION_FILE = "OPENFOCUS_PYTEST_COLLECTION_FILE"
 _SLICE_FILE = "OPENFOCUS_PYTEST_SLICE_FILE"
@@ -56,8 +53,6 @@ def split_files(counts, slices):
 def pytest_configure(config):
     selection = os.environ.pop(_SLICE_FILE, None)
     if selection:
-        # Pytest has already parsed flags and selectors. Replace only the
-        # collection targets, so explicit paths are not added to every slice.
         config.args = json.loads(Path(selection).read_text(encoding="utf-8"))
 
 
@@ -163,7 +158,7 @@ def main(argv=None):
                         help="save the first crashing slice's targets for a debugger")
     options, pytest_options = parser.parse_known_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")  # test output may not fit the console encoding
+        sys.stdout.reconfigure(errors="replace")
     jobs = max(1, options.jobs)
     counts, targets, basetemp = collect(pytest_options)
     groups = split_files(counts, options.slices)

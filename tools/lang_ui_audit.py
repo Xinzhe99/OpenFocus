@@ -68,34 +68,24 @@ def clipped(root):
             if not w.isVisible():
                 continue
             text = _label_of(w)
-            # An elided label (painted with a trailing ellipsis) is the
-            # intended degraded form, not a defect.
             if not text or not isinstance(text, str) or text.endswith("\u2026"):
                 continue
-            # QLabel/QLabel-derived hints may also be elided by the app.
             if getattr(w, "toolTip", lambda: "")() and text.rstrip().endswith("\u2026"):
                 continue
             avail = _available_text_width(w)
             need = w.fontMetrics().horizontalAdvance(text)
             if need > avail + 2:
-                # An elided string is the intended degraded form: the full
-                # text lives in the tooltip. Only report labels that are
-                # actually painted with their full text.
                 if not w.toolTip():
                     bad.append(f"{cls.__name__}:{text[:24]}:{avail}<{need}")
                 elif need - avail > 80:
                     bad.append(f"{cls.__name__}(needs tooltip):"
                                f"{text[:22]}:{avail}<{need}")
-    # QLabel is only a real clip when the label is genuinely single-line and
-    # not allowed to wrap: hint text, HTML bodies and anything with
-    # wordWrap enabled is expected to wrap instead of growing.
     for w in root.findChildren(QLabel):
         if not w.isVisible() or w.wordWrap():
             continue
         text = w.text()
         if not text or "<" in text or len(text) < 6 or w.width() <= 40:
             continue
-        # A label laid out at exactly its sizeHint cannot be clipped.
         if w.width() >= w.sizeHint().width():
             continue
         need = w.fontMetrics().horizontalAdvance(text)
@@ -121,7 +111,6 @@ def _run_audit(lang, app):
     from dialogs.advanced_settings import AdvancedSettingsDialog
 
     win = app_main.OpenFocus()
-    # The audit owns a disposable profile and never edits a user's project.
     win._force_quit = True
     win.resize(1500, 950)
     win.show()
@@ -182,7 +171,6 @@ def _run_audit(lang, app):
 
 
 def main():
-    # An existing singleton or application cannot be moved to a new profile.
     from utils import settings_store
     if settings_store._settings_singleton is not None or QApplication.instance() is not None:
         raise RuntimeError("Language audit requires a fresh process; run it in a separate process")
@@ -211,8 +199,6 @@ def main():
             finally:
                 try:
                     if app is not None:
-                        # Close dialogs first, then allow deferred window shutdown
-                        # (including workers) to finish before removing the profile.
                         widgets = app.topLevelWidgets()
                         for widget in widgets:
                             if widget.isWindow() and widget.parent() is not None:

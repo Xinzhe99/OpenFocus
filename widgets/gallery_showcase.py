@@ -231,7 +231,6 @@ def _build_blurred_background(source: QPixmap, target_size: QSize | None = None)
             blurred_qimg = img
 
     proxy = QPixmap.fromImage(blurred_qimg)
-    # Subtle dark scrim so foreground image edges and translucent HUD stay crisp
     painter = QPainter(proxy)
     painter.fillRect(0, 0, proxy.width(), proxy.height(), QColor(0, 0, 0, 72))
     painter.end()
@@ -476,7 +475,6 @@ class CommentReplyDrawer(QFrame):
                 top_level.append(c)
                 if cid:
                     top_ids.add(cid)
-                # Unpack nested replies (e.g. GalleryComment.replies from server)
                 nested = _field(c, "replies", ()) or ()
                 for rep in nested:
                     if cid:
@@ -687,8 +685,6 @@ class GalleryShowcaseWidget(QWidget):
         self._allow_background_prefetch: bool = True
         self._top_right_inset: int = 0
 
-        # Floating danmaku layer sits over the painted canvas and below corner HUD
-        # Interactive controls share the drawer's stacking context.
         self.danmaku_overlay = DanmakuOverlay(
             self,
             settings=danmaku_settings,
@@ -705,7 +701,6 @@ class GalleryShowcaseWidget(QWidget):
         self.danmaku_overlay.comment_reported.connect(self.comment_reported.emit)
         self.danmaku_overlay.comments_drawer_requested.connect(self.toggle_comment_drawer)
 
-        # Expandable comment/reply drawer
         self.comment_drawer = CommentReplyDrawer(self)
         self.comment_drawer.drawer_opened.connect(
             lambda: self.pause_slideshow("comment_drawer")
@@ -717,14 +712,12 @@ class GalleryShowcaseWidget(QWidget):
         self.comment_drawer.comment_reported.connect(self.comment_reported.emit)
         self.comment_drawer.comment_deleted.connect(self.comment_deleted.emit)
 
-        # Top-right translucent source badge ("ad" | "following" | hidden)
         self.lbl_source_badge = QLabel("", self)
         self.lbl_source_badge.setObjectName("gallery_source_badge")
         self.lbl_source_badge.setProperty("controlId", "gallery_source_badge")
         self.lbl_source_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_source_badge.hide()
 
-        # Bottom-left metadata block (author + OpenFocus badge + EXIF summary)
         self.meta_panel = QFrame(self)
         self.meta_panel.setObjectName("gallery_meta_panel")
         self.meta_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -762,8 +755,6 @@ class GalleryShowcaseWidget(QWidget):
         meta_layout.addWidget(self.lbl_exif)
         self.meta_panel.hide()
 
-        # Bottom-right fixed horizontal action bar (Spec 3.3 exact order):
-        # [Like] [Comment/Danmaku] [Download] [Fullscreen Screensaver] [Report]
         self.action_bar = QFrame(self)
         self.action_bar.setObjectName("gallery_action_bar")
         self.action_bar.setProperty("controlId", "gallery_action_bar")
@@ -819,7 +810,6 @@ class GalleryShowcaseWidget(QWidget):
             action_layout.addWidget(btn)
         self.action_bar.hide()
 
-        # Left/right slide navigation buttons for manual browsing (shown when multiple works exist)
         self.btn_prev_slide = QPushButton("", self)
         self.btn_prev_slide.setObjectName("btn_gallery_prev_slide")
         self.btn_prev_slide.setProperty("controlId", "btn_gallery_prev_slide")
@@ -838,7 +828,6 @@ class GalleryShowcaseWidget(QWidget):
         self.btn_next_slide.clicked.connect(self._on_next_clicked)
         self.btn_next_slide.hide()
 
-        # Slideshow timer (default 5 seconds)
         self._slide_timer = QTimer(self)
         self._slide_timer.setInterval(int(round(self._slide_interval_sec * 1000)))
         self._slide_timer.timeout.connect(self.next_slide)
@@ -849,8 +838,6 @@ class GalleryShowcaseWidget(QWidget):
 
         if auto_retranslate:
             trans.languageChanged.connect(self.retranslate)
-
-    # ------------------------------------------------------------- properties
 
     @property
     def blur_cache(self) -> StaticBlurBackgroundCache:
@@ -895,8 +882,6 @@ class GalleryShowcaseWidget(QWidget):
 
     def active_pause_reasons(self) -> frozenset[str]:
         return frozenset(reason for reason, count in self._pause_reasons.items() if count > 0)
-
-    # ------------------------------------------------------------ public API
 
     def set_works(self, works: Sequence[Any], *, start_index: int = 0) -> None:
         self._works = [ShowcaseWork.from_any(w) for w in works]
@@ -1124,8 +1109,6 @@ class GalleryShowcaseWidget(QWidget):
         self.report_work_requested.emit(work.id, reason_key)
         return True
 
-    # -------------------------------------------------------- internal helpers
-
     def _select_cached_slide_if_needed(self) -> None:
         work = self.current_work
         if work is not None and work.load_local_pixmap() is None:
@@ -1252,7 +1235,6 @@ class GalleryShowcaseWidget(QWidget):
         self.meta_panel.raise_()
         self.action_bar.raise_()
         self.comment_drawer.raise_()
-        # Keep danmaku composer and popover above the HUD when active
         self.danmaku_overlay.composer.raise_()
         self.danmaku_overlay.popover.raise_()
 
@@ -1263,13 +1245,11 @@ class GalleryShowcaseWidget(QWidget):
 
         self.danmaku_overlay.setGeometry(0, 0, w, h)
 
-        # Edge previous/next slide controls
         nav_w, nav_h = 36, 56
         nav_y = max(margin, (h - nav_h) // 2)
         self.btn_prev_slide.setGeometry(margin, nav_y, nav_w, nav_h)
         self.btn_next_slide.setGeometry(max(margin, w - margin - nav_w), nav_y, nav_w, nav_h)
 
-        # Top-right source badge
         self.lbl_source_badge.adjustSize()
         badge_w = max(self.lbl_source_badge.sizeHint().width() + SPACE["md"], 48)
         badge_h = max(self.lbl_source_badge.sizeHint().height() + 4, 24)
@@ -1280,14 +1260,12 @@ class GalleryShowcaseWidget(QWidget):
             badge_h,
         )
 
-        # Bottom-right action bar
         self.action_bar.adjustSize()
         bar_sz = self.action_bar.sizeHint()
         bar_x = max(margin, w - bar_sz.width() - margin)
         bar_y = max(margin, h - bar_sz.height() - margin)
         self.action_bar.setGeometry(bar_x, bar_y, bar_sz.width(), bar_sz.height())
 
-        # Bottom-left metadata panel
         self.meta_panel.adjustSize()
         meta_sz = self.meta_panel.sizeHint()
         max_meta_w = max(120, bar_x - margin * 2)
@@ -1296,7 +1274,6 @@ class GalleryShowcaseWidget(QWidget):
         meta_y = max(margin, h - meta_h - margin)
         self.meta_panel.setGeometry(margin, meta_y, meta_w, meta_h)
 
-        # Right-side comment/reply drawer
         drawer_w = max(240, min(340, int(w * 0.36)))
         drawer_top = margin + 36 if self._top_right_inset > 0 else margin
         drawer_h = max(1, bar_y - drawer_top - margin)
@@ -1313,7 +1290,6 @@ class GalleryShowcaseWidget(QWidget):
             self.action_bar.hide()
             return
 
-        # Top-right source badge: strictly "ad" or "following", hidden otherwise
         if work.source_badge == "ad":
             self.lbl_source_badge.setText(_tr("gallery_badge_ad"))
             self.lbl_source_badge.setProperty("sourceBadge", "ad")
@@ -1327,7 +1303,6 @@ class GalleryShowcaseWidget(QWidget):
             self.lbl_source_badge.setProperty("sourceBadge", "")
             self.lbl_source_badge.hide()
 
-        # Bottom-left author, OpenFocus badge, EXIF summary
         author_text = (work.author_nickname or work.author_id or "").strip()
         badge_text = _tr("gallery_badge_openfocus").strip()
         self.btn_author.setText(author_text)
@@ -1341,8 +1316,6 @@ class GalleryShowcaseWidget(QWidget):
         self.lbl_exif.setVisible(bool(exif_line))
         self.meta_panel.show()
 
-        # Bottom-right actions in fixed horizontal order:
-        # [Like] [Comment/Danmaku] [Download] [Fullscreen Screensaver] [Report]
         self.btn_like.setChecked(work.viewer_liked)
         self.btn_like.setText(str(work.like_count))
 
@@ -1357,8 +1330,6 @@ class GalleryShowcaseWidget(QWidget):
         self.btn_report.setText("")
         self._sync_hud_icons()
         self.action_bar.show()
-
-    # ------------------------------------------------------------ slot handlers
 
     def _on_like_clicked(self) -> None:
         work = self.current_work
@@ -1439,8 +1410,6 @@ class GalleryShowcaseWidget(QWidget):
         if work is None or not work.author_id:
             return
         self.author_clicked.emit(work.author_id)
-
-    # --------------------------------------------------------- Qt event hooks
 
     def _sync_hud_icons(self) -> None:
         primary = community_icon_color(self._theme, "primary")
@@ -1557,8 +1526,6 @@ class GalleryShowcaseWidget(QWidget):
             painter.end()
             return
 
-        # 1. Draw cached 160 px blurred proxy stretched to viewport (zero black bars;
-        #    NEVER recomputed per paint or resize frame!).
         bg = self._cached_bg_pixmap
         if bg is not None and not bg.isNull() and bg.width() > 0 and bg.height() > 0 and rect.width() > 0 and rect.height() > 0:
             bg_w = float(bg.width())
@@ -1573,7 +1540,6 @@ class GalleryShowcaseWidget(QWidget):
         else:
             painter.fillRect(rect, QColor(palette(self._theme)["canvas"]))
 
-        # 2. Draw cached viewport-fitted lossless foreground image (1:1 blit).
         scaled_size = fg.size()
         scaled_size.scale(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
         x = (rect.width() - scaled_size.width()) // 2
@@ -1636,7 +1602,6 @@ class GalleryShowcaseWindow(QWidget):
         self.showcase.set_top_right_inset(108)
         root.addWidget(self.showcase, 1)
 
-        # Floating top-right frameless window controls (minimize, maximize, close)
         self.window_controls = QFrame(self)
         self.window_controls.setObjectName("gallery_window_controls")
         self.window_controls.setProperty("controlId", "gallery_window_controls")
@@ -1673,8 +1638,6 @@ class GalleryShowcaseWindow(QWidget):
         wc_lay.addWidget(self.btn_win_max)
         wc_lay.addWidget(self.btn_win_close)
 
-        # Minimal floating return pill (no redundant fusion status/progress strip;
-        # the main window status bar already displays live fusion progress).
         self.fusion_bar = QFrame(self)
         self.fusion_bar.setObjectName("galleryFusionStatusBar")
         self.fusion_bar.setProperty("controlId", "gallery_fusion_status_bar")
@@ -1872,7 +1835,6 @@ class GalleryShowcaseWindow(QWidget):
                 self._begin_edge_resize(edges, event.globalPosition().toPoint())
                 event.accept()
                 return
-            # Drag frameless window from fusion status bar or top margin band outside interactive children
             child = self.childAt(pt)
             if child in (None, self.fusion_bar, self.lbl_fusion_status, self.fusion_progress) or pt.y() <= 32:
                 self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()

@@ -1,4 +1,3 @@
-# dialogs/batch.py
 """Batch processing dialogs."""
 
 import os
@@ -125,7 +124,6 @@ class BatchProcessingDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(trans.t('batch_title'))
         
-        # 存储选中的文件夹路径和对应的缩略图
         self._folder_paths = []
         self.folder_thumbnails = []
         self.single_folder_stacks = []
@@ -138,7 +136,6 @@ class BatchProcessingDialog(QDialog):
         self._ome_format = 'TIFF'
         self.ome_open_as_regular = False
 
-        # 获取父窗口的融合和对齐设置
         self.parent_window = parent
         self.load_scale_factor = float(getattr(parent, 'current_scale_factor', 1.0))
         self._runtime_settings = {
@@ -148,8 +145,6 @@ class BatchProcessingDialog(QDialog):
                 ('tile_threshold', None), ('thread_count', 4),
                 ('resource_preference', 'balanced'),
                 ('ai_batch_size', 2), ('use_gpu', True), ('exposure_match_rgb', False))}
-        # Folder decoding runs on BatchImportWorker; these track the live
-        # request so a late result cannot mutate a replaced preview.
         self._import_worker = None
         self._import_generation = 0
         self._import_busy = False
@@ -160,9 +155,6 @@ class BatchProcessingDialog(QDialog):
         self._applied_thumbnail_paths = set()
         self._active_thumbnail_paths = ()
         self._thumbnail_done = 0
-        # Adaptive single-folder split runs off the GUI thread on
-        # AdaptiveSplitWorker; these guard against stale results and cache
-        # per-frame visual descriptors for instant mode switching.
         self._adaptive_worker = None
         self._adaptive_generation = 0
         self._adaptive_busy = False
@@ -170,9 +162,6 @@ class BatchProcessingDialog(QDialog):
         self._adaptive_descriptor_cache = {}
         self._last_split_method = None
 
-        
-        # Dark palette only in dark mode: hard-coding it showed a dark slab in
-        # light mode.
         
         self.init_ui()
     
@@ -221,14 +210,6 @@ class BatchProcessingDialog(QDialog):
         self.folder_group = QGroupBox(trans.t('batch_stack_folders'))
         folder_layout = QVBoxLayout(self.folder_group)
         
-        # No path text box: it only ever seeded the file dialog's start folder,
-        # so the workflow was "paste a path, then also browse to it". The dialog
-        # now reopens where you last picked, and the list below IS the state -
-        # matching the single-folder group, which already showed a label.
-        # Type-or-browse, in one row: the field accepts a path (Enter adds it)
-        # and the button opens the picker. Before this the field only seeded
-        # the picker's start folder, so typing a path did nothing at all -
-        # which is why the folder chooser felt crippled.
         add_row = QHBoxLayout()
         self.path_input = QLineEdit()
         self.path_input.setPlaceholderText(trans.t('batch_path_placeholder'))
@@ -245,11 +226,7 @@ class BatchProcessingDialog(QDialog):
         add_row.addWidget(add_videos_btn)
         folder_layout.addLayout(add_row)
         
-        # 文件夹列表。空列表时显示一行提示——否则中间是一大片没有信息
-        # 的空白，用户不知道是"还没加"还是"加失败了"。
         self.folder_list = QListWidget()
-        # Multi-select: queues are batch by nature, and removing one folder at
-        # a time (the old SingleSelection default) was painful.
         self.folder_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
         self.folder_list.setIconSize(QSize(60, 60))
@@ -269,9 +246,6 @@ class BatchProcessingDialog(QDialog):
         folder_layout.addWidget(self._folder_list_placeholder)
         self._update_folder_placeholder()
         
-        # Remove button: only meaningful when there is something to remove.
-        # Stretched across the full width under an empty list it read as the
-        # primary action of the group.
         self.remove_folder_btn = QPushButton(trans.t('batch_btn_remove'))
         self.remove_folder_btn.clicked.connect(self.remove_selected_folders)
         self.remove_folder_btn.setEnabled(False)
@@ -299,7 +273,6 @@ class BatchProcessingDialog(QDialog):
         self.single_folder_group.setVisible(False)
         single_folder_layout = QVBoxLayout(self.single_folder_group)
 
-        # 显示选取的文件夹路径
         self.single_folder_path_label = QLabel(trans.t('batch_folder_none'))
         self.single_folder_path_label.setObjectName("mutedLabel")
         self.single_folder_path_label.setWordWrap(True)
@@ -489,9 +462,6 @@ class BatchProcessingDialog(QDialog):
         self.save_aligned_cb.setToolTip(trans.t('batch_save_aligned_hint'))
         self.save_aligned_cb.toggled.connect(self._remember_save_aligned)
         location_layout.addWidget(self.save_aligned_cb)
-        # Grouped fusion owns the temporary disk output and cannot also write
-        # an aligned copy. The checkbox is unchecked and disabled in that
-        # state; this line says why instead of leaving an inert control.
         self.save_aligned_note = QLabel()
         self.save_aligned_note.setObjectName("mutedLabel")
         self.save_aligned_note.setWordWrap(True)
@@ -512,13 +482,9 @@ class BatchProcessingDialog(QDialog):
         method_row.addWidget(QLabel(trans.t('group_fusion')))
         self.fusion_combo = QComboBox()
         from ui.algorithm_combo import fill_fusion_combo
-        # The no-op entry means "no fusion" here just like in the main panel;
-        # "No alignment" belongs to the registration dropdown on the next row.
         fill_fusion_combo(self.fusion_combo, none_label="radio_no_fusion",
                           none_hint="radio_no_fusion_hint", window=self.parent_window)
         if self.fusion_combo.currentData() is None:
-            # A disabled category header is never a method: without a saved
-            # choice the batch default is the explicit no-fusion entry.
             self.fusion_combo.setCurrentIndex(
                 self.fusion_combo.findData('none'))
         method_row.addWidget(self.fusion_combo, 1)
@@ -537,7 +503,6 @@ class BatchProcessingDialog(QDialog):
         register_help_target(self.save_aligned_cb, "batch_output_format")
         options_layout.addWidget(method_card)
 
-        # --- Parameters --------------------------------------------------
         self.params_rule = _section_rule(trans.t('batch_section_params'))
         options_layout.addWidget(self.params_rule)
 
@@ -551,8 +516,6 @@ class BatchProcessingDialog(QDialog):
         options_layout.addWidget(self.fusion_parameter_panel)
         options_layout.addWidget(self.registration_parameter_panel)
 
-        # Hidden legacy controls kept off-screen so internal settings APIs and
-        # existing callers remain backward-compatible without cluttering the UI.
         self._hidden_legacy_controls = QWidget(self)
         self._hidden_legacy_controls.hide()
         legacy_layout = QVBoxLayout(self._hidden_legacy_controls)
@@ -624,7 +587,6 @@ class BatchProcessingDialog(QDialog):
         self.sensor_cleanup.path.textChanged.connect(lambda: self.update_single_folder_preview())
         self.finished.connect(lambda _result: self.sensor_cleanup.stop_inspection())
 
-        # --- Options tab: clean, logically grouped cards -----------------
         advanced = QWidget()
         advanced_layout = QVBoxLayout(advanced)
         advanced_layout.setContentsMargins(10, 10, 10, 10)
@@ -677,8 +639,6 @@ class BatchProcessingDialog(QDialog):
         last_dir = self._last_pick_dir()
         if last_dir:
             self.path_input.setText(last_dir)
-        # Reflect the cached availability before seeding so the saved method is
-        # applied last and remains the current item even when it is disabled.
         self._apply_fusion_availability()
         self._seed_from_parent()
         self.fusion_combo.currentIndexChanged.connect(self._sync_method_controls)
@@ -691,7 +651,6 @@ class BatchProcessingDialog(QDialog):
         settings_tabs.addTab(self._settings_page(self.options_group), trans.t('batch_section_method'))
         settings_tabs.addTab(self._settings_page(output_group), trans.t('batch_output_group'))
         settings_tabs.addTab(self._settings_page(advanced), trans.t('batch_section_options'))
-        # 按钮区域
         button_layout = QHBoxLayout()
         button_layout.addStretch()
         
@@ -705,26 +664,19 @@ class BatchProcessingDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         button_layout.addWidget(cancel_btn)
         
-        # Buttons live in the outer (non-scrolling) layout, pinned to the
-        # bottom of the dialog.
         button_bar = QWidget()
         button_bar.setLayout(button_layout)
         button_layout.setContentsMargins(14, 8, 14, 10)
-        # A separator makes it obvious the bar is fixed while the page above
-        # scrolls under it; without it the last row looked clipped by the bar.
         button_bar.setObjectName("dialogButtonBar")
         # A plain QWidget ignores background rules from the stylesheet unless
         # it is told to paint a styled background; without this the bar stayed
         # transparent and the scrolled content showed through it.
         button_bar.setAttribute(
             Qt.WidgetAttribute.WA_StyledBackground, True)
-        # Fixed height: the scroll area above takes the remaining space, and
-        # without this the bar was laid out ON TOP of the last rows.
         button_bar.setSizePolicy(QSizePolicy.Policy.Preferred,
                                  QSizePolicy.Policy.Fixed)
         outer.addWidget(button_bar, 0)
         
-        # 初始化质量滑块显示状态（确保对话框打开时滑块正确显示）
         self.on_format_changed(self.format_combo.currentText())
         self._sync_split_method_controls()
 
@@ -820,9 +772,6 @@ class BatchProcessingDialog(QDialog):
             event.ignore()
             return
         event.acceptProposedAction()
-        # Dropping folders is the multi-folder workflow; switching the radio
-        # here avoids "I dropped five stacks but nothing will be processed"
-        # when the dialog was left on single-folder mode.
         if not self.rb_multiple_folders.isChecked():
             self.rb_multiple_folders.setChecked(True)
             self.on_import_mode_changed()
@@ -885,20 +834,13 @@ class BatchProcessingDialog(QDialog):
             self, trans.t('batch_pick_title'), self._last_pick_dir(), multiple=True)
         self._fit_picker_sidebar(dialog)
 
-        # 执行对话框并获取结果
         if dialog.exec():
             selected_dirs = dialog.selectedFiles()
             selected_dirs = [d for d in selected_dirs if os.path.isdir(d)]
 
-            # Rows appear immediately; only the thumbnails decode on the
-            # worker, so validation and Start see the selection right away.
             self.add_folders_to_list(selected_dirs)
 
             if selected_dirs:
-                # Remember this pick so the next "Add" opens nearby. Stored
-                # under a batch-only key: the shared ui/last_dialog_dir belongs
-                # to single-file dialogs, and a batch folder there would make
-                # the next "Save As" start somewhere unrelated.
                 from utils.settings_store import get_settings
                 get_settings().setValue(BATCH_PICK_DIR_KEY,
                                         os.path.dirname(selected_dirs[-1]))
@@ -942,8 +884,6 @@ class BatchProcessingDialog(QDialog):
         for row in range(model.rowCount()):
             text = model.index(row, 0).data() or ""
             widest = max(widest, metrics.horizontalAdvance(str(text)))
-        # icon + padding + a little slack, clamped so a long folder name cannot
-        # eat the file view.
         width = max(120, min(230, widest + 58))
         sidebar.setMaximumWidth(width)
         sizes = splitter.sizes()
@@ -1085,13 +1025,6 @@ class BatchProcessingDialog(QDialog):
         value = str(get_settings().value(BATCH_PICK_DIR_KEY, "") or "")
         return value if value and os.path.isdir(value) else ""
 
-    # --- Background folder import ---------------------------------------
-    #
-    # Every entry point that needs decoded pixels (thumbnails, split previews,
-    # drag-and-drop preload) goes through one worker. The dialog keeps only
-    # request state; QPixmap/QIcon are built in the slot because Qt GUI
-    # objects cannot be created off the GUI thread.
-
     def _start_import(self, mode: str, on_thumbnails=None, on_stack=None,
                       folder_paths=None, folder_path=None,
                       sort_by: str = 'filename', scale_factor=None) -> bool:
@@ -1230,8 +1163,6 @@ class BatchProcessingDialog(QDialog):
         stack_import_busy = bool(busy and self._import_mode == 'stack')
         stack_busy = bool(stack_import_busy or self._adaptive_busy)
         if hasattr(self, 'chk_grouping'):
-            # Recompute rather than blanket-enable: an incompatible mode must
-            # keep grouping disabled once the import finishes.
             self._sync_option_states()
         btn_start = getattr(self, "btn_start", None)
         if btn_start is not None:
@@ -1270,8 +1201,6 @@ class BatchProcessingDialog(QDialog):
         self._thumbnail_done = 0
         self._cancel_adaptive_split()
         if worker is not None:
-            # The worker is tracked at module level, so it stays alive until
-            # it really stops even if this dialog is being destroyed.
             worker.cancel()
 
     def done(self, result):
@@ -1381,7 +1310,6 @@ class BatchProcessingDialog(QDialog):
     def add_multiple_folders_to_list(self, folder_list):
         """添加多个文件夹到列表"""
         
-        # 使用循环添加多个文件夹
         first_time = True
         while True:
             if first_time:
@@ -1402,7 +1330,6 @@ class BatchProcessingDialog(QDialog):
             else:
                 break
             
-            # 每次添加后询问是否继续
             reply = QMessageBox.question(
                 self, "Continue?", 
                 "Do you want to add more folders?", 
@@ -1424,8 +1351,6 @@ class BatchProcessingDialog(QDialog):
         if not selected_items:
             return
         
-        # Take rows in DESCENDING order: popping the lowest row first shifts
-        # every later index, so a Ctrl multi-select removed the wrong folders.
         rows = sorted((self.folder_list.row(it) for it in selected_items),
                       reverse=True)
         for row in rows:
@@ -1709,7 +1634,6 @@ class BatchProcessingDialog(QDialog):
         self.single_folder_images_with_times = entries
         self.single_folder_folder_path = folder_path
 
-        # 更新路径显示
         folder_name = os.path.basename(folder_path)
         self.single_folder_path_label.setText(trans.t('import_folder_display').format(folder_name))
         self.single_folder_path_label.setToolTip(folder_path)
@@ -1766,7 +1690,7 @@ class BatchProcessingDialog(QDialog):
             return "subfolder", self.subfolder_name.text()
         elif self.rb_same_folder.isChecked():
             return "same", None
-        else:  # custom folder
+        else:
             return "custom", self.custom_folder_path.text()
     
     def _fill_method_combo(self, combo, specs, allow_none=False):
@@ -1845,8 +1769,6 @@ class BatchProcessingDialog(QDialog):
             self._fusion_has_specs or self._registration_has_specs)
 
     def _grouping_changed(self, enabled):
-        # Only a user action (or a deliberate toggle in a test) changes the
-        # remembered preference; forced off states are set with blocked signals.
         if self.chk_grouping.isEnabled():
             self._grouping_pref = bool(enabled)
         self._sync_option_states()
@@ -2001,19 +1923,12 @@ class BatchProcessingDialog(QDialog):
 
         align_method = self.align_combo.currentData() or "none"
         reg_methods = list(alignment_steps(align_method))
-        # Registration downscale: a percentage of each stack's own width. 100%
-        # keeps the main window's configured width untouched (the historical
-        # behaviour); anything lower narrows it proportionally.
         ratio = int(self.downscale_slider.value())
 
-        # 获取JPG质量设置
         jpg_quality = 100
         if format_str == "jpg":
             jpg_quality = self.quality_slider.value()
         
-        # Scale-bar preferences: per-stack µm/px is auto-detected by the
-        # worker's own loader from each stack's TIFF metadata; the manual
-        # value here is the fallback when metadata has no calibration.
         scale_cfg = None
         if self.parent_window and getattr(self.parent_window, "scale_bar_enabled", False):
             manual = float(getattr(self.parent_window, "scale_um_per_px_manual", 0.0) or 0.0)
@@ -2030,14 +1945,11 @@ class BatchProcessingDialog(QDialog):
                 'target': getattr(self.parent_window, 'scale_bar_target', 'all'),
             }
 
-        # 仅对齐批处理：没有融合步骤，必须保存对齐帧（否则整个任务无输出）
         if fusion_method == "none":
             save_aligned = True
         else:
             save_aligned = self.save_aligned_cb.isChecked()
 
-        # Only alignment: aligned frames exported; watermark scope travels with
-        # the frozen processing settings.
         from utils import watermark
         wm_settings = (watermark.settings_from_window(self.parent_window)
                        if self.parent_window is not None else None)
@@ -2053,7 +1965,7 @@ class BatchProcessingDialog(QDialog):
             "reg_scale_percent": ratio,
             'group_size': self.group_size_spin.value() if self.chk_grouping.isChecked() else 0,
             'group_overlap': self.group_overlap_spin.value(),
-            "save_aligned": save_aligned,  # 是否保存对齐后的图像栈
+            "save_aligned": save_aligned,
             "scale_bar": scale_cfg,
             'strip_exif': bool(getattr(self.parent_window, 'strip_exif_on_export', False)),
             "watermark": wm_settings,
@@ -2071,16 +1983,13 @@ class BatchProcessingDialog(QDialog):
         预加载单个文件夹（用于拖入场景）
         自动切换到单文件夹模式、加载文件夹、默认选择自适应（自动）分割
         """
-        # 1. 切换到单文件夹模式
         self.rb_single_folder.setChecked(True)
         self.on_import_mode_changed()
 
-        # 2. 默认使用自适应（自动）分割
         adaptive_idx = self.split_method_combo.findData('adaptive')
         self.split_method_combo.setCurrentIndex(adaptive_idx if adaptive_idx >= 0 else 0)
         self._sync_split_method_controls()
 
-        # 3. 加载文件夹并应用缩放（后台，结果到达后更新预览）
         self.load_scale_factor = scale_factor
         self._start_import(
             'stack', folder_path=folder_path, scale_factor=scale_factor,

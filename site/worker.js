@@ -134,9 +134,9 @@ async function readQrPng(response) {
       !PNG_SIGNATURE.every((byte, offset) => buffer[offset] === byte)) return null;
 
   const header = new DataView(buffer.buffer);
-  if (header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452) return null; // IHDR
+  if (header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452) return null;
   if (header.getUint32(size - 12) !== 0 || header.getUint32(size - 8) !== 0x49454e44 ||
-      header.getUint32(size - 4) !== 0xae426082) return null; // IEND
+      header.getUint32(size - 4) !== 0xae426082) return null;
   const width = header.getUint32(16);
   const height = header.getUint32(20);
   return width > 0 && height > 0 && width <= QR_MAX_DIMENSION && height <= QR_MAX_DIMENSION
@@ -149,7 +149,6 @@ async function proxyQr(id, method) {
   }
 
   try {
-    // The account API exposes GET. Validate the same representation for HEAD.
     const upstream = await fetch(`${QR_ORIGIN}/v1/qr/${id}`, {
       method: "GET",
       headers: { Accept: "image/png", "User-Agent": "OpenFocus/Website" },
@@ -176,7 +175,6 @@ async function proxyQr(id, method) {
       }
     }
   } catch {
-    // Network and body read failures use the same public upstream error.
   }
   return textResponse("QR code service is unavailable", 502, {}, method);
 }
@@ -276,9 +274,6 @@ function releasePayload(release) {
     },
   };
 }
-// The mirror workflow publishes metadata only after uploading all required
-// assets. It keeps downloads available when GitHub's shared-IP rate limit is
-// exhausted; the response identifies the mirror as its metadata source.
 async function mirroredRelease(env, key = MIRROR_MANIFEST) {
   if (!env || !env.DOWNLOADS || typeof env.DOWNLOADS.get !== "function") return null;
   try {
@@ -334,7 +329,6 @@ async function latestFailure(message, env) {
   });
 }
 
-
 async function stableRelease(ctx, env) {
   const cache = typeof caches !== "undefined" ? caches.default : null;
   const key = new Request(CACHE_URL);
@@ -350,7 +344,6 @@ async function stableRelease(ctx, env) {
         }
       }
     } catch {
-      // A cache miss or an unavailable cache must not fail the request.
     }
   }
 
@@ -397,7 +390,6 @@ async function stableRelease(ctx, env) {
     }
   }
   const body = JSON.stringify(payload);
-  // Do not cache a release while its split Windows assets are still mirroring.
   if (cache && requiredKinds.every((kind) => payload.assets[kind])) {
     const cacheable = new Response(body, {
       headers: {
@@ -413,14 +405,12 @@ async function stableRelease(ctx, env) {
         await stored.catch(() => {});
       }
     } catch {
-      // Caching is an optimisation; the response is still correct without it.
     }
   }
 
   return new Response(body, { headers: jsonHeaders() });
 }
 
-// Compare numeric components as strings so even unusually large versions stay exact.
 function compareVersions(left, right) {
   const parse = (tag) => {
     const match = /^v([0-9]+(?:\.[0-9]+)*)(?:-beta\.([1-9][0-9]*))?$/.exec(tag);
@@ -496,16 +486,6 @@ function previewUpdate(preview) {
   return result;
 }
 
-
-/**
- * Parse one `bytes=` range against a known representation size.
- *
- * Returns null when the header is not a byte range (the caller then serves the
- * full representation), `{ unsatisfiable: true }` for a syntactically valid
- * byte range that cannot be satisfied, and `{ offset, length }` otherwise.
- * Multiple ranges are intentionally rejected: the download endpoint only
- * promises single ranges, and a 416 is safer than guessing multipart output.
- */
 function parseRange(value, size) {
   const match = /^\s*bytes\s*=\s*(.*)$/i.exec(value);
   if (!match) return null;
@@ -568,11 +548,6 @@ function ifNoneMatchMatches(header, etag) {
   );
 }
 
-/**
- * Strong comparison for If-Range. A weak tag or an unparseable date never
- * authorises a partial response: serving the full representation is the only
- * way to guarantee that a resume cannot append bytes from another object.
- */
 function ifRangeMatches(header, etag, uploaded) {
   const value = header.trim();
   if (!value) return false;
@@ -606,10 +581,6 @@ function objectHeaders(head, name) {
   return headers;
 }
 
-/**
- * Build a response from R2, or return null when the object is absent or the
- * storage call failed. The caller decides how to handle an unavailable object.
- */
 async function r2Download(request, env, key, name) {
   if (!env || !env.DOWNLOADS || typeof env.DOWNLOADS.head !== "function") {
     return null;
@@ -681,9 +652,6 @@ async function r2Download(request, env, key, name) {
   }
   if (!object || !object.body) return null;
 
-  // If the object changed between head() and get(), do not pair the old
-  // validator with new bytes. The caller falls back rather than returning a
-  // response that a resumed download could append incorrectly.
   const fetchedTag = entityTag(object);
   if (etag && fetchedTag && etag !== fetchedTag) return null;
 
@@ -715,7 +683,6 @@ function recordWebsiteTraffic(db, ctx, { pageView = false, startedKind, click = 
   try {
     ctx.waitUntil(write);
   } catch {
-    // Statistics must not delay or break the page or file response.
   }
 }
 
@@ -776,7 +743,6 @@ function downloadStarted(response) {
     (response.status === 206 && /^bytes 0-\d+\/\d+$/.test(response.headers.get("Content-Range") || ""));
 }
 
-// Analytics is optional and must never interfere with serving a download.
 function recordDownload(request, response, env, ctx, version, kind, channel, source) {
   if (!env?.ANALYTICS || request.method !== "GET" || !ctx?.waitUntil || !downloadStarted(response)) return;
   if (typeof version !== "string" || !/^v[0-9A-Za-z._+-]{1,80}$/.test(version)) return;
@@ -787,7 +753,6 @@ function recordDownload(request, response, env, ctx, version, kind, channel, sou
     ).bind(version, kind, channel, source).run()).catch(() => {});
     ctx.waitUntil(operation);
   } catch {
-    // A missing or broken analytics binding must not break the response.
   }
 }
 
@@ -915,7 +880,6 @@ async function handleDownload(request, env, ctx) {
       .bind(id, now, bytes, visit.toLowerCase(), Math.floor(Date.now() / 1000)).first();
     if (attempt && bytes !== null) response.headers.set("X-OpenFocus-Download-Receipt", id);
   } catch {
-    // The client can still save the same file when verification storage is unavailable.
   }
   return response;
 }
@@ -987,8 +951,6 @@ async function handleVersionedDownload(request, env, ctx) {
     const [, , base, platform] = parts;
     const name = parts.length === 4 && deltaName(tag, base, platform);
     if (!name) return textResponse("Unknown release delta", 404, {}, method);
-    // The canonical name is the whole R2 key. Older pinned requests may still
-    // finish after the corresponding metadata has advanced to a newer release.
     const response = await r2Download(request, env, name, name);
     if (response) recordDownload(request, response, env, ctx, tag, kind, "in-app", "r2");
     return response || textResponse("The delta mirror is not ready; retry the download.", 503, { "Retry-After": "60" }, method);
@@ -1185,7 +1147,6 @@ export default {
     if (url.pathname === "/api/download-verification/visit" || url.pathname === "/api/download-verification/complete") {
       return handleDownloadVerification(request, url, env?.SITE_ANALYTICS, url.pathname.endsWith("/visit"));
     }
-
 
     if (url.pathname === "/api/updates") {
       if (method !== "GET" && method !== "HEAD") {

@@ -105,7 +105,6 @@ def _file_identity(path):
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode):
         raise OSError(path)
-    # FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS.
     if getattr(info, 'st_file_attributes', 0) & 0x00441000:
         return (info.st_size, info.st_mtime_ns), None
     return (info.st_size, info.st_mtime_ns), _file_generation_at(path)
@@ -370,7 +369,6 @@ def _write_pending(path, items, stamps):
         if item.session_only or item.source_reference is None:
             continue
         record = _job_record(item)
-        # Never persist non-JSON-serializable payloads or corrupt 3-key stubs.
         try:
             json.dumps(record['options'], allow_nan=False)
             json.dumps(record['method_params'], allow_nan=False)

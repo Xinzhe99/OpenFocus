@@ -43,7 +43,6 @@ class _ShutdownReport(QObject):
             retry_reports(account, include_auto=enabled, account_only_auto=self.account_only,
                           permission=self.permission, cancel=self.cancel, deadline=self.deadline)
         except Exception:
-            # Keep the pending reports available for the next startup.
             get_logger(__name__).warning('Could not deliver queued reports at shutdown')
         finally:
             self.finished.emit()

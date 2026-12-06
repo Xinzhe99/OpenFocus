@@ -97,7 +97,6 @@ def _show_about_dialog(window):
 
 
 def _open_github_manual() -> None:
-    # Community language packs may have no published manual.
     language = trans.current_lang if trans.current_lang in trans.PACK_ORDER else 'en'
     QDesktopServices.openUrl(QUrl(
         f'https://github.com/Xinzhe99/OpenFocus/blob/main/docs/USER_MANUAL_{language.upper()}.md'))
@@ -112,11 +111,9 @@ def setup_menus(window: QMainWindow) -> None:
     """Configure the main menu bar and attach actions to the window."""
     menubar = window.menuBar()
     
-    # Initialize the ui_objs container if not present
     if not hasattr(window, 'ui_objs'):
         window.ui_objs = {}
 
-    # --- File Menu ---
     file_menu = menubar.addMenu(trans.t('menu_file'))
     window.ui_objs['menu_file'] = file_menu
 
@@ -137,7 +134,6 @@ def setup_menus(window: QMainWindow) -> None:
     file_menu.addAction(open_video_action)
     window.ui_objs['action_open_video'] = open_video_action
 
-    # Recent files submenu (items filled in by window.rebuild_recent_menu())
     recent_menu = file_menu.addMenu(trans.t('menu_recent'))
     window.ui_objs['menu_recent'] = recent_menu
 
@@ -149,7 +145,6 @@ def setup_menus(window: QMainWindow) -> None:
     file_menu.addAction(open_project_action)
     window.ui_objs['menu_open_project'] = open_project_action
 
-    # Recent projects submenu (items filled in by rebuild_recent_projects_menu())
     recent_proj_menu = file_menu.addMenu(trans.t('menu_recent_projects'))
     recent_proj_menu.setProperty("trans_key", 'menu_recent_projects')
     window.ui_objs['menu_recent_projects'] = recent_proj_menu
@@ -293,7 +288,6 @@ def setup_menus(window: QMainWindow) -> None:
     file_menu.addAction(exit_action)
     window.ui_objs['action_exit'] = exit_action
 
-    # --- Edit Menu ---
     edit_menu = menubar.addMenu(trans.t('menu_edit'))
     window.ui_objs['menu_edit'] = edit_menu
 
@@ -378,7 +372,6 @@ def setup_menus(window: QMainWindow) -> None:
     edit_menu.addAction(reset_stack_action)
     window.ui_objs['action_reset_stack'] = reset_stack_action
 
-    # --- Tools Menu ---
     batch_menu = menubar.addMenu(trans.t('menu_tools'))
     batch_menu.setToolTipsVisible(True)
     window.ui_objs['menu_tools'] = batch_menu
@@ -477,8 +470,6 @@ def setup_menus(window: QMainWindow) -> None:
 
     batch_menu.addSeparator()
 
-    # Scale bar mirrors Labels: one submenu with "Add/Edit" and a "Remove"
-    # section, instead of a loose dialog entry.
     scale_menu = batch_menu.addMenu(trans.t('menu_scale_bar'))
     scale_menu.setProperty("trans_key", 'menu_scale_bar')
     window.ui_objs['menu_scale_bar'] = scale_menu
@@ -517,7 +508,6 @@ def setup_menus(window: QMainWindow) -> None:
     label_menu.addAction(window.add_label_action)
     window.ui_objs['action_add_label'] = window.add_label_action
 
-    # Each target can be cleared independently, including disabled labels.
     remove_menu = label_menu.addMenu(trans.t('menu_remove_labels'))
     remove_menu.setProperty("trans_key", 'menu_remove_labels')
     window.ui_objs['menu_remove_labels'] = remove_menu
@@ -556,8 +546,6 @@ def setup_menus(window: QMainWindow) -> None:
     remove_menu.addAction(window.del_all_labels_action)
     window.ui_objs['action_del_all_labels'] = window.del_all_labels_action
 
-    # Watermark mirrors the scale bar: one submenu with "Add/Edit" and a
-    # "Remove" section, each target independent.
     watermark_menu = batch_menu.addMenu(trans.t('menu_watermark'))
     watermark_menu.setProperty("trans_key", 'menu_watermark')
     window.ui_objs['menu_watermark'] = watermark_menu
@@ -588,7 +576,6 @@ def setup_menus(window: QMainWindow) -> None:
     _watermark_target_action('watermark_remove_all', 'all')
 
 
-    # --- Settings Menu ---
     settings_menu = menubar.addMenu(trans.t('menu_settings'))
     window.ui_objs['menu_settings'] = settings_menu
 
@@ -596,9 +583,6 @@ def setup_menus(window: QMainWindow) -> None:
     advanced_action.setToolTip(trans.t("advanced_settings_hint"))
     advanced_action.triggered.connect(window.show_advanced_settings_dialog)
     settings_menu.addAction(advanced_action)
-    # update_ui_text() falls back to the ui_objs key when no trans_key is set,
-    # so without this the menu item rendered as "action_advanced_settings"
-    # after any language switch.
     advanced_action.setProperty("trans_key", 'advanced_settings_title')
     window.ui_objs['action_advanced_settings'] = advanced_action
 
@@ -635,8 +619,6 @@ def setup_menus(window: QMainWindow) -> None:
 
     settings_menu.addSeparator()
 
-    # GPU stays reachable here as a quick toggle; it is the one switch users
-    # flip often enough to deserve a click instead of two.
     gpu_action = QAction(trans.t('action_gpu_accel'), window)
     gpu_action.setCheckable(True)
     from fusion_methods import neural_runtime
@@ -670,16 +652,12 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu.addAction(pack_action)
     window.ui_objs['action_ai_pack'] = pack_action
     settings_menu.aboutToShow.connect(lambda: refresh_ai_pack_action(window))
-    # Resolve the backend in the background when the user opens Settings.
-    # Device probing must never delay menu construction.
     if (_opencl is None or (_gpu_kind is None and _runtime_installed)) and hasattr(
             window, '_probe_device_kind_async'):
         settings_menu.aboutToShow.connect(window._probe_device_kind_async)
 
     settings_menu.addSeparator()
 
-    # Theme: light first, it is the fresh-install default. This used to be
-    # further down and lost when the Advanced page absorbed the other items.
     theme_menu = settings_menu.addMenu(trans.t('menu_theme'))
     theme_group_theme = QActionGroup(window)
     theme_group_theme.setExclusive(True)
@@ -714,7 +692,6 @@ def setup_menus(window: QMainWindow) -> None:
     window.ui_objs['menu_ui_font'] = font_menu
 
 
-    # Language Submenu
     lang_menu = settings_menu.addMenu(trans.t('menu_language'))
     window.ui_objs['menu_language'] = lang_menu
     
@@ -725,7 +702,6 @@ def setup_menus(window: QMainWindow) -> None:
         code = action.data()
         window.set_language(code)
         if trans.current_lang != code:
-            # An installed pack can still fail when imported on first use.
             lang_group.removeAction(action)
             lang_menu.removeAction(action)
             window.ui_objs.pop(f'action_lang_{code}')
@@ -750,7 +726,6 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu.addAction(restore_action)
     window.ui_objs['action_restore_defaults'] = restore_action
 
-    # --- Account Menu (top-level alongside Edit/Tools/Settings/Help) ---
     account_menu = menubar.addMenu(trans.t('menu_account'))
     account_menu.setObjectName('menu_account')
     account_menu.setProperty('controlId', 'menu_account')
@@ -775,7 +750,6 @@ def setup_menus(window: QMainWindow) -> None:
     account_menu.addAction(message_box_action)
     window.ui_objs['action_message_box'] = message_box_action
 
-    # --- Gallery Menu (top-level alongside Account/Help; NEVER red dot) ---
     gallery_menu = menubar.addMenu(trans.t('menu_gallery'))
     gallery_menu.setObjectName('menu_gallery')
     gallery_menu.setProperty('controlId', 'menu_gallery')
@@ -819,7 +793,6 @@ def setup_menus(window: QMainWindow) -> None:
     gallery_menu.addAction(my_downloads_action)
     window.ui_objs['action_my_downloads'] = my_downloads_action
 
-    # --- Help Menu ---
     help_menu = menubar.addMenu(trans.t('menu_help'))
     window.ui_objs['menu_help'] = help_menu
     account_action = QAction(trans.t('account_heading'), window)
@@ -871,8 +844,6 @@ def setup_menus(window: QMainWindow) -> None:
     help_menu.addAction(update_action)
     window.ui_objs['menu_check_updates'] = update_action
 
-    # Only visible once a build is downloaded and verified: "update now"
-    # applies it instantly and restarts into the restored session.
     install_action = QAction(trans.t('menu_install_update').format(version=""), window)
     install_action.setProperty("trans_key", 'menu_install_update')
     install_action.triggered.connect(window.install_update_now)

@@ -22,8 +22,6 @@ from locales import trans
 from utils.validators import LabelAdder, build_label_text
 from utils.frame_pixels import BoundedPreviewWorker, preview_label_config
 
-# One display-depth copy of the current frame is enough for form edits. The
-# source stack already lives in the window; this cache must never grow with it.
 MAX_DEVELOPED_CACHE_BYTES = 512 * 1024 * 1024
 
 # Retain cancelled threads until Qt reports their completion.
@@ -69,10 +67,7 @@ class LabelPreview(QLabel):
         self._developed_shape = None
         self._developed_dtype = None
         self._status = ""
-        # Family actually used when the request could not be honoured.
         self.substituted_font = ""
-        # Which frame the preview pretends to be, so {value} resolves the way
-        # the first real frame will.
         self._index = 0
         self._zoom_mode = "fit"
         self._rendered = QPixmap()
@@ -128,7 +123,6 @@ class LabelPreview(QLabel):
             self.release_developed_cache()
             if self._fit_worker is not None:
                 self._fit_worker.requestInterruption()
-            # Small in-memory images have no pixel I/O or unbounded resize.
             pixels = frame
             if isinstance(frame, SourceFrame):
                 pixels = frame.preview if frame.preview_is_available else None
@@ -197,8 +191,6 @@ class LabelPreview(QLabel):
                 and self._developed_dtype == frame.dtype
                 and self._same_metadata(self._developed_metadata, metadata)):
             return self._developed_image
-        # Release the previous frame before allocating its replacement so two
-        # full-resolution display buffers never coexist in this widget.
         self.release_developed_cache()
         from utils.linear_dng import develop_linear
         developed = develop_linear(frame, metadata)
@@ -292,8 +284,6 @@ class LabelPreview(QLabel):
             self._native_loading = True
             key = (self._generation, self._native_batch)
             labels = self._labels if self._labels is not None else _DraftLabels(self._adder.config)
-            # The fit preview can already be developed. The native worker
-            # still uses the original frame's camera calibration.
             worker = SourceRegionWorker(self._source, key, labels=labels,
                                         target=self._target, index=self._index,
                                         metadata=self._linear_dng_metadata)
@@ -429,8 +419,6 @@ class LabelPreview(QLabel):
         if self._placement_drag is not None:
             start, image_rect, x, y = self._placement_drag
             source_h, source_w = self._source_shape[:2]
-            # Keep the point grabbed on the image, including when the pointer
-            # leaves the canvas. Preserve the offset from the label anchor.
             px = max(image_rect.left(), min(position.x(), image_rect.right() - 1))
             py = max(image_rect.top(), min(position.y(), image_rect.bottom() - 1))
             x = round(x + (px - start.x()) * source_w / image_rect.width())
@@ -458,7 +446,6 @@ class LabelPreview(QLabel):
             self._update_cursor(event.position())
         super().mouseReleaseEvent(event)
 
-    # ------------------------------------------------------------------ data
     def set_frame(self, frame) -> None:
         """Use a real frame as the preview canvas (falls back to a placeholder)."""
         self.set_preview(frame, vars(self._adder.config), self._index)
@@ -485,7 +472,6 @@ class LabelPreview(QLabel):
             return trans.t('label_preview_native_loading')
         return self._native_error
 
-    # ------------------------------------------------------------------ draw
     def _preview_value(self) -> int:
         """The number this preview's frame would carry.
 
@@ -500,9 +486,7 @@ class LabelPreview(QLabel):
     def _canvas(self):
         if self._frame is not None and self._frame.size:
             frame = self._frame
-            # Fit rendering uses the bounded image; native uses the source.
             return frame
-        # Placeholder: mid grey with a faint grid, so white labels are legible.
         canvas = np.full((360, 540, 3), 70, np.uint8)
         for x in range(0, 540, 60):
             canvas[:, x] = 88
@@ -527,8 +511,6 @@ class LabelPreview(QLabel):
         if (metadata is not None and self._frame is not None
                 and canvas.dtype == np.uint16 and canvas.ndim == 3
                 and canvas.shape[2] == 3):
-            # Draw in display space, never by scaling the linear pixels through
-            # to_display_uint8 (which turns native RAW midtones nearly black).
             canvas = self._developed_frame(metadata)
         else:
             self.release_developed_cache()
@@ -558,8 +540,6 @@ class LabelPreview(QLabel):
                 exif_meta = None
         text = build_label_text(config.format, config.text,
                                 self._preview_value(), exif_meta=exif_meta)
-        # Draw first: the status must describe *this* attempt, not the
-        # previous one (out-of-range and draw failures are per-frame).
         try:
             original = self._adder.config
             if self._frame is not None:

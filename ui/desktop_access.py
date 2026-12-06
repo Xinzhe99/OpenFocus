@@ -81,8 +81,6 @@ class DesktopAccess(QObject):
         if self._account_seen:
             self._timer.stop()
             return
-        # Recheck wall time after a suspend or clock change. Ordinary expiry
-        # uses the full remaining duration once it falls under one minute.
         self._timer.start(min(self._trial_state().remaining_ms(), 60_000))
 
     def workspace_available(self) -> bool:
@@ -127,7 +125,6 @@ class DesktopAccess(QObject):
     def _check_workspace(self) -> None:
         window = self._window
         if getattr(window, '_shutting_down', False):
-            # A cooperative close can still be cancelled by the save prompt.
             if window.isVisible():
                 self._timer.start(250)
             return

@@ -198,7 +198,6 @@ class FeedbackDialog(QDialog):
         if self._export_path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(self._export_path)))
 
-    # --------------------------------------------------------------- routes
     def _open_issues(self):
         """Just open the tracker: users who file issues write there directly.
 

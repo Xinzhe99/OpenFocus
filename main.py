@@ -93,8 +93,6 @@ sys.stderr = _output_stream(sys.stderr, -12)
 if __name__ == "__main__":
 
 
-    # Bootstrap before GUI imports: CLI and import-time failures share the
-    # same diagnostics, including on systems without Qt installed.
     from utils.logging_setup import setup_logging, get_logger, log_session_start, log_action
     from utils.diagnostics import install_exception_hooks
     setup_logging()
@@ -121,17 +119,14 @@ if __name__ == "__main__":
             ctypes.windll.user32.MessageBoxW(None, str(_exc), "OpenFocus", 0x10)
             sys.exit(1)
         sys.argv = [sys.argv[0]]
-    # The updater's restore flag belongs to the GUI, never to argparse.
     _argv = [arg for arg in sys.argv[1:] if arg != "--restore-session"]
     _restore_flag = len(_argv) != len(sys.argv[1:])
-    # A subcommand owns its own flags.
     if _argv and (_argv[0] in CLI_SUBCOMMANDS or _argv[0] in ('--version', '-V', '--describe')):
         from core.cli import run_cli
         sys.exit(run_cli(_argv))
     _ai_runtime_flag = '--ai-runtime' in _argv
     if _ai_runtime_flag:
         _argv.remove('--ai-runtime')
-    # Consume the legacy flag and optional socket name before GUI startup.
     _argv = [arg for arg in _argv if arg != "--control"]
     _control_socket = None
     if "--control-socket" in _argv:
@@ -151,8 +146,6 @@ if __name__ == "__main__":
 
     app = OpenFocusApplication(sys.argv)
 
-    # Serialize startup as well as forwarding, so concurrent Explorer
-    # activations cannot both create a GUI or remove each other's server.
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from PyQt6.QtCore import QLockFile, QThread
     import hashlib as _hashlib
@@ -202,7 +195,7 @@ if __name__ == "__main__":
             break
         if _instance_lock.tryLock(0):
             _owns_instance = True
-            continue  # Probe once more while holding the startup lock.
+            continue
         if _time.monotonic() >= _deadline:
             detail = "OpenFocus is still starting. Please try the import again."
             if _shell_request:
@@ -404,7 +397,6 @@ def _wipe_fit_pixels(frame):
     """Read a ready preview or sample a resident image for the wipe canvas."""
     from core.source_frames import PREVIEW_EDGE, ProcessedFrame, SourceFrame, display_image
     if isinstance(frame, ProcessedFrame) or (isinstance(frame, SourceFrame) and frame.preview is None):
-        # No inexpensive base image. The visible region worker supplies it.
         return None
     image = display_image(frame)
     height, width = image.shape[:2]
@@ -510,7 +502,7 @@ def _shutdown_worker(worker, timeout_ms=1500):
     elif hasattr(worker, "is_cancelled"):
         worker.is_cancelled = True
     if worker.isRunning():
-        worker.quit()  # no-op for run() overrides, harmless otherwise
+        worker.quit()
         if not worker.wait(timeout_ms):
             _ORPHAN_THREADS.append(worker)
 
@@ -596,10 +588,6 @@ class OpenFocus(QMainWindow):
     def __init__(self):
         super().__init__()
 
-        # Logging must exist however the class is constructed: the packaged
-        # app calls setup_logging() from the __main__ block, but tests,
-        # scripts and embeddings that import this module never reach it, and
-        # then every action log silently vanished.
         from utils.logging_setup import setup_logging, log_session_start
         setup_logging()
         log_session_start()
@@ -608,85 +596,67 @@ class OpenFocus(QMainWindow):
         self._close_confirmation_active = False
         self.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
         
-        # 设置窗口图标
         icon_path = resource_path("assets", "OpenFocus.ico")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
         
-        # 数据初始化为空
-        self.stack_images = []  # QPixmap列表
+        self.stack_images = []
         self.current_img_index = -1
-        self.image_filenames = []  # 文件名列表
-        self.raw_images = []  # 存储原始的numpy数组图像，用于配准和融合
+        self.image_filenames = []
+        self.raw_images = []
         self.exposure_reference_index: int | None = None
         self.linear_dng_metadata = None
-        self.base_images = []  # 存储首次加载的基准尺寸图像，用于恢复和resize计算
-        # Scale the loader used to decode base_images, relative to the files on
-        # disk; resize_all_images must never offer more detail than that.
+        self.base_images = []
         self.base_scale_factor = 1.0
         self.current_scale_factor = 1.0
-        # Full path of each frame in image_filenames, when the origin is known
         self.image_source_paths = []
-        # Per-frame source EXIF, aligned with image_source_paths/image_filenames.
         self.image_source_exifs = []
         self.image_icc_profiles = []
         self.fusion_masks = {}
-        self.fusion_result = None  # 存储最新的融合结果
-        self.fusion_results = []  # 存储所有融合结果的历史记录
-        self.registration_results = []  # 存储配准后的图像栈
-        self.current_result_index = -1  # 当前显示的结果图像索引
-        self.aligned_images = []  # 存储已对齐的图像栈，避免重复对齐
-        self.is_images_aligned = False  # 标记图像是否已对齐
-        self.last_alignment_options = None  # 存储上次使用的对齐选项
+        self.fusion_result = None
+        self.fusion_results = []
+        self.registration_results = []
+        self.current_result_index = -1
+        self.aligned_images = []
+        self.is_images_aligned = False
+        self.last_alignment_options = None
         
-        # ROI模式相关属性
-        self.roi_aligned_images = []  # 存储ROI模式下对齐的图像栈
+        self.roi_aligned_images = []
         self.roi_defect_repair = None
-        self.roi_alignment_worker = None  # ROI配准工作线程
-        self.roi_mode_active = False  # ROI模式是否激活
-        self.roi_aligned_raw_count = 0  # 记录对齐时原始图像的数量，用于判断是否可以复用
+        self.roi_alignment_worker = None
+        self.roi_mode_active = False
+        self.roi_aligned_raw_count = 0
         self.roi_alignment_key = None
         self._roi_restore_waiting = None
         self._roi_align_restore = None
 
-        # Alignment Detection Area & Pre-Render Alignment Preview (#13 / #14)
-        self.alignment_roi = None  # Optional (x, y, w, h) in source image coordinates
+        self.alignment_roi = None
         self._show_aligned_active = False
         self._aligned_preview_worker = None
         self._aligned_preview_cache = None
         self._aligned_preview_pixmaps = {}
         self._aligned_preview_timer = None
 
-        # Tile settings defaults
         self.tile_enabled = True
         self.tile_block_size = TILE_BLOCK_SIZE
         self.tile_overlap = TILE_OVERLAP
         self.tile_threshold = TILE_THRESHOLD
-        # Registration downscale default (用户可在 Settings -> Registration 中修改)
         self.reg_downscale_width = REG_DOWNSCALE_WIDTH
-        # Zero selects automatic concurrency; saved positive values remain caps.
         self.thread_count = 0
-        # 资源偏好：只影响并发/预算，不改变任何融合结果
         self.resource_preference = "balanced"
-        # StackMFF V3 resource hint for project and automation inputs.
         self.ai_batch_size = AI_BATCH_SIZE
-        # GPU 加速开关（Settings 菜单可切换，QSettings 持久化）
         self.use_gpu = True
         self._gpu_pending_enable = False
-        # 基底校正（消除亮度漂移）：默认关闭，右面板开关控制
         self.base_frame_correct = False
-        # The current method's brightness option is synchronized after UI setup.
         self.exposure_match = True
         self.exposure_match_rgb = False
         self.auto_defect_repair = False
-        # Explicit choices and restored projects take priority over method defaults.
         self._alignment_choice_explicit = False
         self._applying_alignment_default = False
         self.profile_performance = False
         self.strip_exif_on_export = False
         self.enable_ui_icc_preview = True
         self.legacy_features = False
-        # 恢复持久化设置与最近文件（语言需在菜单构建前应用）
         load_window_settings(self)
         settings = get_settings()
         if (not settings.contains('ui/legacy_features')
@@ -764,17 +734,13 @@ class OpenFocus(QMainWindow):
         if load_developer_grant() is not None:
             _QTimer.singleShot(250, self._start_developer_grant_revalidation)
 
-        # 初始化图像加载器
         self.image_loader = _resolve_lazy('ImageStackLoader')()
         
-        # 启用拖放
         self.setAcceptDrops(True)
         
-        # 当前显示的图像索引
         self.current_display_index = -1
         self.current_folder_path = ""
 
-        # Build the workspace with its final application font and palette.
         with self._restore_scope():
             self.init_ui()
             self.refresh_method_availability()
@@ -799,36 +765,20 @@ class OpenFocus(QMainWindow):
             self._storage_warning_timer.timeout.connect(show_storage_warning)
             self._storage_warning_timer.start(0)
 
-        # Install global event filter to handle Space key for panning
         QApplication.instance().installEventFilter(self)
 
         self._mouse_in_source_preview = False
         self._mouse_in_result_preview = False
         
-        # Connect language change signal
         trans.languageChanged.connect(self.update_ui_text)
 
-        # Restore geometry and splitter positions before the first show.
         self._right_splitter_restored = restore_window_layout(self)
 
-        # Optionally re-load the last opened stack a moment after launch
         if getattr(self, "restore_last_stack", False):
             def restore_last_stack():
                 if not getattr(self, "_shutting_down", False):
                     self.source_manager.restore_last_stack()
             _QTimer.singleShot(1500, restore_last_stack)
-
-        # Set initial text for drag hint if needed (it is set in image_panels or loaded later, 
-        # but let's Ensure it matches current lang if empty)
-        # Note: image_panels create_source_panel sets initial text. 
-        # We might want to update it here or in update_ui_text called initially?
-        # Let's call update_ui_text once to sync everything if needed, or just leave it.
-        # Actually image_panels.py uses hardcoded text. 
-        # I should probably update image_panels.py too, or just override text here.
-        if hasattr(self, 'lbl_source_img'):
-             self.lbl_source_img.setText(trans.t('drag_hint'))
-        if hasattr(self, 'lbl_result_img'):
-            self.lbl_result_img.setText(trans.t('result_hint'))
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
@@ -872,29 +822,21 @@ class OpenFocus(QMainWindow):
         self.ui_objs['menu_recent'].aboutToShow.connect(self._refresh_last_stack_action)
         self.rebuild_recent_projects_menu()
 
-        # 2. 主容器
         main_container = QWidget()
         self.setCentralWidget(main_container)
-        # 垂直：顶部可选更新横幅 + 主分割器。横幅默认隐藏，隐藏时不占高度。
         main_layout = QVBoxLayout(main_container)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        # === 核心布局：主分割器 ===
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         
-        # ---------------------------------------------------------
-        # A. 图像显示区 (左侧)
-        # ---------------------------------------------------------
         image_display_container = QWidget()
         image_display_layout = QVBoxLayout(image_display_container)
-        image_display_layout.setContentsMargins(0, 0, 0, 0) # 边缘贴合
+        image_display_layout.setContentsMargins(0, 0, 0, 0)
         image_display_layout.setSpacing(0)
 
-        # 双视图分割器 (左：源图像栈， 右：融合结果)
         self.view_splitter = QSplitter(Qt.Orientation.Horizontal)
         
-        # --- A1/A2. 图像视图面板 ---
         source_panel = create_source_panel()
         self._panel_widgets = [source_panel.widget]
         self.lbl_source_title = source_panel.title
@@ -909,7 +851,6 @@ class OpenFocus(QMainWindow):
         self.lbl_stack_info = source_panel.info_label
         self.stack_slider.valueChanged.connect(self.source_manager.sync_list_from_slider)
 
-        # ROI Button & Alignment Preview / Detection Area buttons
         self.btn_preview_roi = source_panel.roi_btn
         self.btn_preview_roi.toggled.connect(self.toggle_roi_mode)
         self.btn_align_area = source_panel.align_area_btn
@@ -942,7 +883,6 @@ class OpenFocus(QMainWindow):
         self.result_slider = result_panel.slider
         self.live_preview_page = result_panel.live_preview_page
         self.result_slider.actionTriggered.connect(self.render_manager.inspect_previous_output)
-        # 连接右侧面板的ROI模式退出请求信号
         self.lbl_result_img.roiModeExitRequested.connect(self._on_roi_mode_exit_requested)
         self.lbl_result_img.customContextMenuRequested.connect(
             self._show_result_canvas_context_menu
@@ -950,7 +890,6 @@ class OpenFocus(QMainWindow):
         self.lbl_result_info = result_panel.info_label
         self.result_slider.valueChanged.connect(self.update_result_view)
 
-        # Wipe A/B compare mode (result panel second page)
         self.wipe_active = False
         self.view_stack = result_panel.view_stack
         self.wipe_widget = result_panel.wipe_widget
@@ -977,15 +916,11 @@ class OpenFocus(QMainWindow):
         self.view_splitter.addWidget(source_panel.widget)
         self.view_splitter.addWidget(result_panel.widget)
         
-        # 监听分割器移动事件，实时更新图像尺寸
         self.view_splitter.splitterMoved.connect(self.on_splitter_moved)
         
         image_display_layout.addWidget(self.view_splitter)
         self.main_splitter.addWidget(image_display_container)
 
-        # ---------------------------------------------------------
-        # B. 右侧控制面板
-        # ---------------------------------------------------------
         right_panel_components = create_right_panel(window=self)
         self.right_panel_components = right_panel_components
         self.right_splitter = right_panel_components.splitter
@@ -1001,8 +936,6 @@ class OpenFocus(QMainWindow):
         self.btn_method_help = right_panel_components.btn_method_help
         self.btn_reg_help = right_panel_components.btn_reg_help
         self.btn_context_help = right_panel_components.btn_context_help
-        # 融合/对齐算法均为下拉单选；window.current_fusion_method() /
-        # current_alignment_method() 是统一的读取入口
         self.combo_fusion = right_panel_components.combo_fusion
         self.combo_align = right_panel_components.combo_align
         for combo, attr in ((self.combo_fusion, "_preferred_fusion_method"),
@@ -1033,14 +966,11 @@ class OpenFocus(QMainWindow):
         self.output_label = right_panel_components.output_label
         self.output_list = right_panel_components.output_list
         
-        # Status labels
         self.lbl_status_loaded = right_panel_components.lbl_status_loaded
         self.lbl_status_resolution = right_panel_components.lbl_status_resolution
         self.lbl_status_gpu = right_panel_components.lbl_status_gpu
         self.lbl_status_memory = right_panel_components.lbl_status_memory
 
-        # Stable control ids for the interactive canvases.  Agents address
-        # mouse coordinates relative to these widgets.
         for _attribute, _control in ((
                 "lbl_source_img", "view_source"),
                 ("lbl_result_img", "view_result"),
@@ -1071,8 +1001,6 @@ class OpenFocus(QMainWindow):
         self._refresh_live_preview_availability()
         if hasattr(self, "gallery_controller"):
             self.gallery_controller.attach_ui()
-        # Selecting a method through the combo box is a project edit even
-        # though it does not go through set_fusion_method()/set_alignment_method().
         for combo in (self.combo_fusion, self.combo_align):
             combo.currentIndexChanged.connect(
                 lambda *_: self._mark_project_setting_changed())
@@ -1081,7 +1009,6 @@ class OpenFocus(QMainWindow):
         self.combo_fusion.currentIndexChanged.connect(self.source_manager.schedule_v4_prewarm)
         self.combo_align.activated.connect(self._remember_alignment_choice)
 
-        # Brightness options are remembered independently for each method.
         self._sync_brightness_checkboxes()
         self.chk_reverse_order.blockSignals(True)
         self.chk_reverse_order.setChecked(bool(
@@ -1091,24 +1018,17 @@ class OpenFocus(QMainWindow):
         self.chk_sharpen_output.setChecked(bool(getattr(self, "sharpen_output", False)))
         self.chk_sharpen_output.blockSignals(False)
 
-        # Warm the torch-availability cache in a worker that holds no window
-        # reference; a window-owned QTimer applies the result on the UI thread.
         from PyQt6.QtCore import QTimer
         self._build_update_banner()
         self._build_update_indicator()
         QTimer.singleShot(0, self._probe_stackmff_availability_async)
 
-        # 确保分割器已经添加了子部件后再设置折叠属性
-        # 使用QTimer来延迟设置折叠属性，确保所有子部件都已正确添加
         from PyQt6.QtCore import QTimer
         
-        # Timer for system status updates
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self._update_dynamic_status)
-        self.status_timer.start(2000) # Update every 2 seconds
+        self.status_timer.start(2000)
 
-        # Panel actions have no menu entry, so give them shortcuts here.
-        # They must not clash with the menu shortcuts in ui/menus.py.
         for keys, handler in (
                 ("Ctrl+R", lambda: self.render_manager.start_render()),
                 ("Ctrl+Shift+R", lambda: self.render_manager.start_compare_all()),
@@ -1144,12 +1064,9 @@ class OpenFocus(QMainWindow):
         splitter_timer.timeout.connect(set_splitter_properties)
         splitter_timer.start(100)
         
-        # 比例设置：左侧图像区域占据大部分空间，右侧控制面板可调整
-        self.main_splitter.setStretchFactor(0, 3)  # 左侧图像区域伸展因子为3
-        self.main_splitter.setStretchFactor(1, 1)  # 右侧控制面板伸展因子为1
+        self.main_splitter.setStretchFactor(0, 3)
+        self.main_splitter.setStretchFactor(1, 1)
         
-        # 设置初始分割比例（可选）
-        # 获取窗口宽度并设置初始比例为 75% : 25%
         total_width = self.width()
         self.main_splitter.setSizes([int(total_width * 0.75), int(total_width * 0.25)])
 
@@ -1216,7 +1133,6 @@ class OpenFocus(QMainWindow):
         if key not in (Qt.Key.Key_Space, Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             return False
 
-        # Never intercept keys meant for another window, modal/popup, or text input.
         if (not self.isActiveWindow()
                 or QApplication.activeModalWidget() is not None
                 or QApplication.activePopupWidget() is not None):
@@ -1228,7 +1144,6 @@ class OpenFocus(QMainWindow):
             if isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
                 return False
 
-        # Handle Delete/Backspace for ROI
         if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             if hasattr(self, 'lbl_source_img') and self.lbl_source_img:
                 if self.lbl_source_img.isVisible() and self.lbl_source_img.underMouse():
@@ -1254,17 +1169,12 @@ class OpenFocus(QMainWindow):
 
         return False
 
-    # --- Status Display ---
     def update_loaded_status(self):
         """Update loaded images count and resolution info."""
         count = len(self.stack_images)
         if count > 0:
-            # Calculate average size (approximate from QPixmap or numpy array if available)
-            # self.raw_images stores numpy arrays
             total_size_mb = 0
             if self.raw_images:
-                # height * width * channels * 1 byte (uint8) / 1024 / 1024
-                # assuming 3 channels uint8
                 try:
                     total_size_bytes = sum(img.nbytes for img in self.raw_images)
                     avg_size_mb = (total_size_bytes / count) / (1024 * 1024)
@@ -1377,11 +1287,6 @@ class OpenFocus(QMainWindow):
             _log_suppressed("current fusion neural check")
             return False
 
-    # --- 逻辑控制 ---
-
-    # --- Undo / redo for stack mutations (rotate, flip, resize, delete,
-    #     drag-reorder and the per-frame exclusion set) ---
-
     UNDO_LIMIT = 20
 
     def _capture_stack_state(self) -> dict:
@@ -1450,9 +1355,6 @@ class OpenFocus(QMainWindow):
         watermark.restore_state(self, saved)
         if watermark.capture_state(self) == before:
             return
-        # Undo/redo of a watermark change is committed state, exactly like an
-        # apply or a removal: a crash must restore it instead of a stale
-        # snapshot that would resurrect a removed watermark.
         try:
             from utils import recovery
             recovery.write_snapshot(self)
@@ -1579,7 +1481,6 @@ class OpenFocus(QMainWindow):
         """
         if getattr(self, "_undo_guard", False):
             return
-        # Any stack mutation makes the saved project stale.
         self._mark_project_dirty()
         self._undo_stack.append(self._capture_stack_state())
         if len(self._undo_stack) > self.UNDO_LIMIT:
@@ -1629,8 +1530,6 @@ class OpenFocus(QMainWindow):
         self.fusion_masks = dict(state.get("fusion_masks", {}))
         self.exposure_reference_index = state.get("exposure_reference_index")
         self.current_img_index = state["current"]
-        # Resize is undoable too; without the scale factors the Resize dialog
-        # reopened with the post-resize percentage while showing the old pixels.
         self.current_scale_factor = float(state.get("scale", 1.0) or 1.0)
         self.base_scale_factor = float(state.get("base_scale", 1.0) or 1.0)
         self.source_px_um = state.get("source_px_um")
@@ -1641,8 +1540,6 @@ class OpenFocus(QMainWindow):
         _restore_label_state(self, state.get("labels"))
         _restore_scalebar_state(self, state.get("scalebar"))
         _restore_watermark_state(self, state.get("watermark"))
-        # The restored stack invalidates every derived result, exactly like
-        # rotate/flip do.
         self.transform_manager.invalidate_processing_results(
             clear_output_view=False, preserve_outputs=True)
         self.transform_manager.reload_image_stack(
@@ -1702,8 +1599,6 @@ class OpenFocus(QMainWindow):
             editor.set_undo_state(bool(self._undo_stack and "fusion_mask_edit" in self._undo_stack[-1]),
                                   bool(self._redo_stack and "fusion_mask_edit" in self._redo_stack[-1]))
 
-    # --- Per-frame exclusion (checkboxes in the source list) ---
-
     def included_indices(self) -> list:
         """Indices of the frames that participate in registration/fusion."""
         excluded = getattr(self, "excluded_frames", set())
@@ -1735,7 +1630,6 @@ class OpenFocus(QMainWindow):
 
             self._alignment_choice_explicit = False
 
-            # Restore rendering options to their defaults.
             self.chk_base_correct.setChecked(False)
             self.chk_reverse_order.setChecked(False)
             self.chk_sharpen_output.setChecked(False)
@@ -1749,17 +1643,12 @@ class OpenFocus(QMainWindow):
             self.base_frame_correct = False
             self.refresh_algorithm_parameters()
             self.refresh_registration_parameters()
-        # Reset is an explicit user edit. Mark directly: restore_default_settings
-        # calls us inside its own outer _restore_scope(), so the guarded helper
-        # would stay suppressed at depth 1.
         self._mark_project_dirty()
         self.persist_settings()
 
-        # 重置图像显示缩放与放大镜状态
         self.lbl_source_img.reset_view()
         self.lbl_result_img.reset_view()
         
-        # 恢复空状态提示 (如果当前没有加载图像)
         if hasattr(self, 'stack_images') and not self.stack_images:
             self.lbl_source_img.setText(trans.t('drag_hint'))
             self.lbl_source_img.setFont(QFont(get_default_font(), 16))
@@ -1845,7 +1734,6 @@ class OpenFocus(QMainWindow):
             if probe_neural:
                 ensure_neural_device_kind()
 
-        # Qt objects stay on the main thread. The worker only fills the cache.
         thread = threading.Thread(target=worker, daemon=True, name='render-device-probe')
         self._device_probe_thread = thread
         thread.start()
@@ -1953,7 +1841,6 @@ class OpenFocus(QMainWindow):
     def _apply_stackmff_availability(self, available: bool) -> None:
         self._stackmff_available = bool(available)
         self.refresh_method_availability()
-        # Refresh the active method's device display after availability changes.
         self._update_dynamic_status()
 
     def _apply_device_probe_kind(self, _kind: str = "N/A") -> None:
@@ -2077,8 +1964,6 @@ class OpenFocus(QMainWindow):
         label_recommended(self.combo_fusion, FUSION_DEFAULT)
         self.refresh_method_availability()
 
-    # --- Update check ---
-
     def check_for_updates(self, quiet: bool = False) -> None:
         """Check the update service for the latest release asynchronously.
 
@@ -2091,8 +1976,6 @@ class OpenFocus(QMainWindow):
             self._show_status_message(trans.t('update_checking'), 3000)
             self._set_banner_dismissed_tag("")
         self.update_manager.check(quiet=quiet)
-
-    # --- Update execution (background download / restart) ---
 
     @property
     def batch_manager(self) -> 'BatchManager':
@@ -2130,8 +2013,6 @@ class OpenFocus(QMainWindow):
 
     def _update_manager(self) -> 'UpdateManager':
         return update_manager_for(self)
-
-    # --- Startup update banner ---
 
     def _build_update_banner(self) -> None:
         """Top-of-window reminder for a release the startup check found.
@@ -2176,9 +2057,6 @@ class OpenFocus(QMainWindow):
         banner = getattr(self, "update_banner", None)
         if banner is None or not tag:
             return
-        # Hiding a version's reminder is a decision about that version, not
-        # about the download state: a READY build used to bypass it and pop
-        # the banner back up.
         if tag == self._banner_dismissed_tag():
             return
         from constants import app_display_version
@@ -2211,10 +2089,6 @@ class OpenFocus(QMainWindow):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setWindowTitle(trans.t('update_available_title'))
         dialog.resize(620, 460)
-        # Same theme rule as the other dialogs (light strips the dark inline
-        # style, dark adds the control QSS); style_message_box only accepts a
-        # QMessageBox and raises on a plain QDialog.
-        # Styling comes from the generated application stylesheet.
         layout = QVBoxLayout(dialog)
         view = QTextBrowser(dialog)
         view.setPlainText(notes)
@@ -2361,9 +2235,6 @@ class OpenFocus(QMainWindow):
         if state == STATE_READY and tag:
             self._show_status_message(
                 trans.t('update_status_ready').format(version=tag), 8000)
-            # The build finished downloading. The banner stays hidden if the
-            # user hid this version; the status bar and Help menu still lead
-            # to the restart, so the choice is not lost.
             self._show_update_banner(tag, ready=True)
         elif not tag and getattr(self, "update_banner", None) is not None:
             self.update_banner.hide_banner()
@@ -2391,9 +2262,6 @@ class OpenFocus(QMainWindow):
             if manager.zip_url:
                 manager.download(manager.tag, manager.zip_url, manual=True)
             return
-        # Applying the update closes the app and stops its workers. The
-        # manager runs the shared protection (tasks, unexported pixels,
-        # unsaved project, snapshot) before it starts the swap script.
         manager.apply_and_restart()
 
     def _confirm_update_quit(self) -> bool:
@@ -2432,24 +2300,18 @@ class OpenFocus(QMainWindow):
             editor.raise_()
             editor.activateWindow()
             return False
-        # 1) Running tasks: stop them cooperatively only after confirmation.
         if self._has_work_in_flight() and not self._confirm_update_quit():
             return False
         if self._has_work_in_flight():
             self._show_status_message(trans.t('msg_update_cancel_stopping'), 5000)
             return False
-        # 2) Unexported result pixels: export, discard or cancel the restart.
         if hasattr(self, "output_manager") \
                 and not self.output_manager.confirm_unexported_on_exit():
             return False
-        # 3) Unsaved project state: save it, or let the user cancel.
         if getattr(self, "_project_dirty", False):
             if not self._confirm_discard_project_changes(
                     "msg_discard_unsaved_project_quit"):
                 return False
-        # 4) Persist preferences and a fresh session snapshot. Without a
-        #    snapshot the relaunched build has nothing trustworthy to restore,
-        #    so the update must not proceed.
         try:
             self.persist_settings()
         except OSError:
@@ -2586,8 +2448,6 @@ class OpenFocus(QMainWindow):
         existed = (option, method) in memory
         previous = self.brightness_option_for(option, method)
         memory[(option, method)] = enabled
-        # The first explicit choice is an edit even when it matches the
-        # method default; repeating the stored value is not.
         if not existed or enabled != previous:
             self._mark_project_setting_changed()
         self.persist_settings()
@@ -2601,8 +2461,6 @@ class OpenFocus(QMainWindow):
         if key in memory:
             return bool(memory[key])
         if method == "none":
-            # With no separate choice yet, carry the current reference into
-            # Alignment only so switching off fusion can reuse registered frames.
             return option == "exposure_match" and self.exposure_match
         spec = get_fusion(method)
         return (spec.default_exposure_match if option == "exposure_match"
@@ -2675,9 +2533,6 @@ class OpenFocus(QMainWindow):
         if state == "update":
             manager = self._update_manager()
             staged = bool(manager.staged_tag())
-            # A background check must never open a modal box, but it does show
-            # the in-window banner: without it the startup check was invisible
-            # to anyone who does not watch the status bar.
             self._show_update_banner(tag, ready=staged)
             if not manager.manual_check:
                 return
@@ -2745,8 +2600,6 @@ class OpenFocus(QMainWindow):
                 trans.t('update_check_failed_text'),
                 icon=QMessageBox.Icon.Warning,
             )
-
-    # --- Project files (.ofproj) ---
 
     def open_project_dialog(self) -> None:
         from utils.file_dialogs import FileDialog
@@ -2821,7 +2674,7 @@ class OpenFocus(QMainWindow):
         try:
             dialog = RetouchDialog(self, record=record, document=document, project_path=path,
                                    initial_displays=displays, apply_callback=self._apply_retouch_output)
-        except Exception as exc:  # noqa: BLE001 - workspace initialization error
+        except Exception as exc:
             show_message_box(self, trans.t("msg_error"), trans.t("retouch_project_open_failed"),
                              str(exc), QMessageBox.Icon.Critical)
             return
@@ -2852,9 +2705,6 @@ class OpenFocus(QMainWindow):
         if ok:
             self.project_path = target
             self._clear_project_dirty()
-            # A project stores input references and restorable settings, not
-            # result pixels: say so, and keep the count of results that still
-            # need an image export visible in the same message.
             message = trans.t('msg_project_saved_config').format(path=target)
             try:
                 pending = len(self.output_manager.protected_records())
@@ -2948,14 +2798,11 @@ class OpenFocus(QMainWindow):
                                 QMessageBox.ButtonRole.DestructiveRole)
         cancel = box.addButton(trans.t("btn_cancel"),
                                QMessageBox.ButtonRole.RejectRole)
-        # Default to the safe choice: the old default discarded the work.
         box.setDefaultButton(cancel)
         box.exec()
         clicked = box.clickedButton()
         if clicked is save_button:
             self.save_project_dialog(save_as=False)
-            # Saving may have been cancelled or failed; only continue when the
-            # project is actually clean.
             return not getattr(self, "_project_dirty", False)
         return clicked is discard
 
@@ -3018,6 +2865,9 @@ class OpenFocus(QMainWindow):
 
         import shutil
         import tempfile
+        from pathlib import Path
+
+        from core.frame_storage import storage_directory
         from utils import updater
         from utils.self_update import sanitize_tag
 
@@ -3030,7 +2880,11 @@ class OpenFocus(QMainWindow):
             QDesktopServices.openUrl(QUrl(updater.RELEASES_PAGE_URL))
             return
 
-        staging_dir = tempfile.mkdtemp(prefix='OpenFocus-update-')
+        try:
+            staging_dir = tempfile.mkdtemp(prefix='OpenFocus-update-', dir=storage_directory())
+        except OSError as exc:
+            show_warning_box(self, trans.t('update_check_failed_title'), str(exc))
+            return
         suffix = 'setup.exe' if sys.platform == 'win32' else 'macos.dmg'
         dest = os.path.join(staging_dir, f'OpenFocus-{sanitize_tag(tag)}-{suffix}')
 
@@ -3056,9 +2910,6 @@ class OpenFocus(QMainWindow):
                     shutil.rmtree(staging_dir, ignore_errors=True)
                     self.done.emit(False, str(exc))
 
-        # A visible, working Cancel button. Passing "" used to create a
-        # QPushButton with no text (the grey empty box in the dialog) that
-        # cancelled nothing and left the download running invisibly.
         self._update_progress = QProgressDialog(
             trans.t('update_downloading'), trans.t('btn_cancel_download'),
             0, 100, self)
@@ -3085,18 +2936,26 @@ class OpenFocus(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes or getattr(self, '_shutting_down', False):
                 shutil.rmtree(staging_dir, ignore_errors=True)
-            else:
-                if sys.platform == "win32":
-                    os.startfile(message)  # noqa: S606 - user-confirmed installer
+                return
+            try:
+                staging_root = Path(staging_dir).resolve(strict=True)
+                installer = Path(message).resolve(strict=True)
+                if installer != staging_root / Path(dest).name or not installer.is_file():
+                    raise ValueError(trans.t('msg_update_stage_failed'))
+                if sys.platform == 'win32':
+                    os.startfile(str(installer))
                 else:
                     import subprocess
-                    subprocess.Popen(["open", message])
+                    subprocess.Popen(['open', str(installer)])
+            except (OSError, RuntimeError, ValueError) as exc:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                show_warning_box(self, trans.t('update_check_failed_title'), str(exc))
 
         worker = _DownloadWorker()
         worker.progress.connect(_on_download_progress)
         worker.done.connect(_on_download_done)
         self._update_progress.canceled.connect(worker.cancel)
-        self._update_download_worker = worker  # keep a reference
+        self._update_download_worker = worker
         worker.start()
 
     def remove_scale_bar(self, where: str) -> None:
@@ -3120,7 +2979,6 @@ class OpenFocus(QMainWindow):
         self.push_scalebar_undo(previous)
         self.persist_settings()
         self.refresh_annotation_views()
-        # Complete literals: the i18n scanner cannot resolve a computed key.
         message = {
             "source": trans.t("scalebar_removed_source"),
             "output": trans.t("scalebar_removed_output"),
@@ -3145,8 +3003,6 @@ class OpenFocus(QMainWindow):
             return
         self.push_watermark_undo(previous)
         self.persist_settings()
-        # Removal is committed state: without a fresh snapshot a crash or an
-        # update restart would restore the watermark the user just deleted.
         try:
             from utils import recovery
             recovery.write_snapshot(self)
@@ -3368,7 +3224,7 @@ class OpenFocus(QMainWindow):
             dialog = RetouchDialog(self, record=record, apply_callback=apply_selected,
                                    input_paths=[result_path, *source_paths])
             dialog.exec()
-        except Exception as exc:  # noqa: BLE001 - report file and preparation errors
+        except Exception as exc:
             show_message_box(self, trans.t('msg_error'), trans.t('msg_proc_error'),
                              str(exc), QMessageBox.Icon.Critical)
 
@@ -3414,7 +3270,7 @@ class OpenFocus(QMainWindow):
         try:
             dlg = RetouchDialog(self, record=record,
                                 apply_callback=self._apply_retouch_output)
-        except Exception as exc:  # noqa: BLE001 - preparation failure
+        except Exception as exc:
             show_message_box(self, trans.t("msg_error"), trans.t("msg_proc_error"),
                              str(exc), QMessageBox.Icon.Critical)
             return
@@ -3444,7 +3300,7 @@ class OpenFocus(QMainWindow):
                 _log_suppressed("retouch recovery write_snapshot")
             record_feature_event(feature="retouch", outcome="success", source="gui", **profile)
             return True, ""
-        except Exception as exc:  # noqa: BLE001 - reported in the dialog
+        except Exception as exc:
             _log_suppressed("retouch output publish")
             record_feature_event(
                 feature="retouch", outcome="failed", source="gui", error_code=exc, **profile
@@ -3498,7 +3354,6 @@ class OpenFocus(QMainWindow):
         box.deleteLater()
         if not accepted:
             return
-        # A timer/control request may start work during the confirmation.
         if self._settings_reset_busy():
             show_warning_box(self, trans.t('action_restore_defaults'),
                              trans.t('restore_defaults_busy'))
@@ -3662,9 +3517,6 @@ class OpenFocus(QMainWindow):
             if is_feature_telemetry_enabled()
             else {}
         )
-        # Apply to COPIES first: the previous order wrote raw_images and only
-        # then tried base_images, so a failure on the second call left the
-        # stack half-corrected with no way back.
         try:
             if prepared is None:
                 from utils.frame_pixels import run_pixel_worker
@@ -3695,8 +3547,6 @@ class OpenFocus(QMainWindow):
             show_warning_box(self, trans.t("msg_error"), str(exc))
             return False
         except (ValueError, MemoryError) as exc:
-            # A frame whose size disagrees with the white field must not die
-            # silently in a Qt slot (the excepthook only writes a crash file).
             import logging
             logging.getLogger("openfocus").warning("flat-field apply failed: %s", exc)
             record_feature_event(
@@ -3794,7 +3644,6 @@ class OpenFocus(QMainWindow):
             return
 
         source = self.source_manager
-        # The load transaction also owns the worker while its GUI result is pending.
         if (getattr(source, "_load_worker", None) is None
                 and not self._has_work_in_flight() and not source._render_blocks_load()
                 and QApplication.activeModalWidget() is None
@@ -4053,7 +3902,6 @@ class OpenFocus(QMainWindow):
             if (decoded_key != getattr(self, '_source_display_key', None)
                     or getattr(self, '_shutting_down', False) or image is None):
                 return
-            # ICC preview transform already ran off the UI thread inside SourceRegionWorker.
             self.lbl_source_img.set_source_region(
                 cv2_to_pixmap(image, apply_icc=False),
                 rect, source_key=decoded_key, request=region_request)
@@ -4104,7 +3952,6 @@ class OpenFocus(QMainWindow):
             for pending_key, worker in getattr(self, '_source_decode_workers', {}).items():
                 if pending_key != key:
                     worker.request_cancel()
-            # Navigation state is independent of asynchronous RAW decoding.
             self.source_manager.sync_preview_position(index)
             self.sharpness_curve.set_current(index)
             from core.source_frames import preview_ready
@@ -4117,7 +3964,6 @@ class OpenFocus(QMainWindow):
                 return
             
             try:
-                # 获取原始图片（或在启用“预览对齐效果”时获取对齐后的预览帧）并根据需要叠加标签
                 aligned_pixmap = (
                     self._get_aligned_source_pixmap(index)
                     if getattr(self, '_show_aligned_active', False)
@@ -4145,7 +3991,6 @@ class OpenFocus(QMainWindow):
                     self.lbl_source_img.set_display_pixmap(
                         display_pixmap, source_size=(frame.shape[1], frame.shape[0]), source_key=key)
                 
-                # Keep the wipe view's left side following the current frame
                 if self.wipe_active and self.chk_wipe_follow_left.isChecked():
                     self.slider_wipe_left.setValue(index)
                     self._update_wipe_images()
@@ -4311,9 +4156,6 @@ class OpenFocus(QMainWindow):
         self._set_fusion_option_available(
             getattr(self, "chk_sharpen_output", None), not no_fusion,
             "radio_no_fusion_hint" if no_fusion else "chk_sharpen_output_hint")
-        # A model that reads the focus order must not expose a control that
-        # silently does nothing; the checkbox keeps the global preference for
-        # other methods but explains why it is unavailable here.
         reverse = getattr(self, "chk_reverse_order", None)
         locked = bool(spec is not None and spec.order_sensitive)
         if no_fusion:
@@ -4358,14 +4200,11 @@ class OpenFocus(QMainWindow):
     
     def update_result_view(self, index):
         """更新Output区域显示的图像（用于配准结果或ROI模式下的对齐图像）"""
-        # 如果ROI模式激活，显示对齐后的图像栈
         if getattr(self, 'roi_mode_active', False) and self.roi_aligned_images:
             self.output_manager.cancel_registration_preview()
             self._display_roi_aligned_image(index)
         else:
             self.output_manager.show_registration_result(index)
-
-    # --- Wipe A/B compare ---
 
     def _bgr_to_pixmap(self, image) -> QPixmap:
         from core.source_frames import display_image
@@ -4407,9 +4246,6 @@ class OpenFocus(QMainWindow):
         wm_target = "source" if target == "input" else target
         scale_cfg = None if baked else scalebar.export_cfg(self, target=wm_target, record=record)
         watermark_cfg = watermark.export_cfg(self, target=wm_target, record=record)
-        # Include the scaled-bar/watermark configuration in the key: without it
-        # a cached pixmap kept showing an annotation after it was removed (or
-        # kept hiding one after it was added), until the frame changed.
         scale_key = (None if scale_cfg is None
                      else tuple(sorted(scale_cfg.items())))
         watermark_key = (None if watermark_cfg is None
@@ -4491,9 +4327,6 @@ class OpenFocus(QMainWindow):
         self._setup_wipe_left_slider()
 
         self.slider_wipe_right.blockSignals(True)
-        # A registration-only render fills registration_results, not
-        # fusion_results — size the slider to whatever B can actually show, or
-        # both halves of the comparison go blank.
         self._wipe_right_count = len(self.fusion_results) or len(self.registration_results)
         self.slider_wipe_right.setRange(0, max(0, self._wipe_right_count - 1))
         self.slider_wipe_right.setEnabled(
@@ -4603,7 +4436,6 @@ class OpenFocus(QMainWindow):
         """Raw B-side frame; labels and bit-depth conversion happen once, in
         _wipe_pixmap, so the result can be cached by identity."""
         if self.chk_wipe_follow_right.isChecked():
-            # The most recent render
             if self.fusion_result is not None:
                 return self.fusion_result
             if self.registration_results:
@@ -4648,8 +4480,6 @@ class OpenFocus(QMainWindow):
         right_image = self._wipe_right_image()
         frame = self._wipe_left_frame()
         left_idx = self._wipe_left_index()
-        # Current annotations are safe only on the identical, uncropped
-        # source array at the same stack revision and source index.
         source_index = (context.source_indices[left_idx]
                         if context is not None and 0 <= left_idx < len(context.source_indices)
                         else -1)
@@ -4683,8 +4513,6 @@ class OpenFocus(QMainWindow):
         right_native = entry[3] if right_pix is not None and entry is not None else None
         left_title = trans.t("wipe_output_source").format(n=left_idx + 1) if frame is not None else "-"
         if self.chk_wipe_follow_right.isChecked():
-            # B is the latest render; in a registration-only session that is an
-            # aligned frame, so do not label it "Fusion Result".
             right_title = (trans.t("wipe_opt_registered")
                            if self._wipe_right_shows_registration()
                            else trans.t("wipe_opt_result"))
@@ -4709,12 +4537,9 @@ class OpenFocus(QMainWindow):
             independent=independent, notice=notice,
             left_native=left_native, right_native=right_native)
 
-        # Keep the index labels in sync with whatever is being shown
         self.lbl_wipe_left_index.setText(left_title)
         self.lbl_wipe_right_index.setText(right_title)
 
-    
-    # --- 文件加载功能 ---
     
     def open_folder_dialog(self):
         """打开文件夹选择对话框"""
@@ -4874,8 +4699,6 @@ class OpenFocus(QMainWindow):
         """Restore the local account before admitting a signed-in user or guest."""
         from PyQt6.QtCore import QEventLoop, QTimer
 
-        # The local restore normally completes while the workspace is being
-        # built. Deliver its queued result before creating a sign-in dialog.
         if getattr(self, '_account_load_job', None) is not None:
             loop = QEventLoop()
             timer = QTimer(loop, singleShot=True, interval=75)
@@ -5002,8 +4825,6 @@ class OpenFocus(QMainWindow):
         """显示融合结果到右侧预览区"""
         self.output_manager.show_fusion_result()
     
-    # --- 拖放功能 ---
-    
     def dragEnterEvent(self, event: QDragEnterEvent):
         """拖动进入事件"""
         if self.source_manager.can_accept_drag(event):
@@ -5017,9 +4838,6 @@ class OpenFocus(QMainWindow):
     
     def on_splitter_moved(self, pos, index):
         """分割器移动时重新缩放图像"""
-        # The image labels re-fit themselves in resizeEvent from the pixmaps
-        # they already hold; rebuilding those pixmaps from the numpy stack
-        # here cost 55-165 ms per event while dragging the splitter.
         self._refresh_image_views()
 
     def resizeEvent(self, event):
@@ -5059,7 +4877,6 @@ class OpenFocus(QMainWindow):
         if self.is_crop_only_selected() or len(self.included_indices()) < 2:
             return
         if self.roi_alignment_worker is not None:
-            # Let the previous stack's cancelled worker release its native operation.
             self._roi_restore_waiting = selection
             return
         with QSignalBlocker(self.btn_preview_roi):
@@ -5174,11 +4991,9 @@ class OpenFocus(QMainWindow):
             alignment_key = self.render_manager._alignment_key(indices)
 
             self.render_manager.dismiss_live_preview()
-            # ROI 模式占用结果面板，进入前退出 wipe 对比
             if getattr(self, 'wipe_active', False):
                 self.btn_wipe.setChecked(False)
             
-            # 检查是否可以复用已有的对齐图像
             can_reuse = (
                 bool(self.roi_aligned_images) and
                 getattr(self, "roi_included_indices", ()) == tuple(indices) and
@@ -5190,15 +5005,9 @@ class OpenFocus(QMainWindow):
                 self._activate_roi_selection(restored_roi)
                 return
             
-            # 需要重新对齐，禁用按钮，显示处理中状态
             self.btn_preview_roi.setEnabled(False)
             self.btn_preview_roi.setText(trans.t("roi_aligning"))
             
-            # Prepare the selected alignment on a background thread.
-            # Snapshot the list (mid-run frame deletes mutate the live list)
-            # and capture the stack identity so a stale result — finished
-            # after the user loaded/rotated/deleted — is discarded instead
-            # of being published for the wrong stack.
             self._roi_align_snapshot = list(images)
             self._roi_align_restore = restored_roi
             self._roi_align_context = (getattr(self, "source_revision", 0),
@@ -5238,11 +5047,9 @@ class OpenFocus(QMainWindow):
             key = getattr(self, '_roi_display_key', None)
             if key is not None:
                 self._release_roi_regions(key)
-            # 退出ROI模式
             self.roi_mode_active = False
             if hasattr(self, 'lbl_result_img'):
                 self.lbl_result_img.roi_mode = False
-            # 恢复右侧面板显示
             if self.fusion_result is not None:
                 self.output_manager.show_fusion_result()
             elif self.registration_results:
@@ -5252,18 +5059,14 @@ class OpenFocus(QMainWindow):
                 self.lbl_result_img.setText(trans.t("result_hint"))
                 self.lbl_result_info.setText("")
                 self.result_control_bar.setVisible(False)
-            # 清理ROI对齐图像
             self.roi_aligned_images = []
             self.roi_defect_repair = None
 
     def _on_roi_alignment_finished(self, aligned_images, alignment_time):
         """ROI配准完成的回调"""
-        # The snapshot only fed the worker; holding it after the run kept a
-        # replaced stack's raw frames alive.
         snapshot_count = len(getattr(self, "_roi_align_snapshot", None) or ())
         self._roi_align_snapshot = []
         selection, self._roi_align_restore = getattr(self, '_roi_align_restore', None), None
-        # Discard a result when the source or alignment settings changed.
         _images, names, indices = self.effective_stack()
         context_now = (getattr(self, "source_revision", 0), tuple(indices), tuple(names),
                        self.render_manager._alignment_key(indices))
@@ -5282,14 +5085,13 @@ class OpenFocus(QMainWindow):
         self.roi_aligned_images = aligned_images
         self.roi_registration_details = getattr(self.roi_alignment_worker, 'registration_details', None)
         self.roi_defect_repair = getattr(self.roi_alignment_worker, 'defect_repair', None)
-        self.roi_aligned_raw_count = snapshot_count  # 对齐时快照的帧数
+        self.roi_aligned_raw_count = snapshot_count
         self.roi_source_revision = context_now[0]
         self.roi_reg_downscale_width = self.reg_downscale_width
         self.roi_alignment_key = context_now[3]
         self.roi_included_indices = tuple(indices)
         self.roi_frame_ids = self._roi_frame_ids
         self.roi_filenames = list(names)
-        # 恢复按钮状态
         self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
         self.btn_preview_roi.setText(trans.t("btn_roi"))
         
@@ -5353,8 +5155,6 @@ class OpenFocus(QMainWindow):
                 or getattr(self, '_shutting_down', False)):
             return
         workers = self.__dict__.setdefault('_roi_preview_workers', {})
-        # Preview, viewport and loupe each own one active/retiring slot across
-        # all frame generations, with only their latest request pending.
         slot = request[0]
         if slot in workers:
             worker = workers[slot]
@@ -5422,10 +5222,7 @@ class OpenFocus(QMainWindow):
     def _on_roi_mode_exit_requested(self):
         """处理ROI模式退出请求（点击X按钮或右键点击非ROI区域）"""
         if self.roi_mode_active:
-            # 取消ROI按钮的选中状态，这会触发toggle_roi_mode(False)
             self.btn_preview_roi.setChecked(False)
-
-    # --- Alignment Detection Area (#14) & Pre-Render Alignment Preview (#13) ---
 
     def _sync_fusion_mask_frame(self, index):
         editor = getattr(self, 'fusion_mask_editor', None)
@@ -5541,7 +5338,6 @@ class OpenFocus(QMainWindow):
         if self.raw_images:
             from utils.validators import intersect_roi
             h, w = self.raw_images[0].shape[:2]
-            # Keep only the part on the image, as the render ROI does.
             area = intersect_roi(rx, ry, rw, rh, w, h)
             rx, ry, rw, rh = area if area is not None else (0, 0, 0, 0)
         if rw < 8 or rh < 8:
@@ -5606,7 +5402,6 @@ class OpenFocus(QMainWindow):
             return
         if not refresh or len(getattr(self, 'raw_images', ()) or ()) < 2:
             return
-        # Debounce rapid parameter/box drags before starting background proxy alignment.
         timer = getattr(self, '_aligned_preview_timer', None)
         if timer is None:
             from PyQt6.QtCore import QTimer
@@ -5827,12 +5622,9 @@ class OpenFocus(QMainWindow):
             self.ui_theme = theme
             _apply_application_appearance(theme, points)
 
-        # Refresh widget-specific styles that build on the application sheet.
         banner = getattr(self, "update_banner", None)
         if banner is not None:
             banner.apply_theme(theme)
-        # Image panels carry their own QSS (title bar / canvas / control bar);
-        # it must be rebuilt for the new palette.
         from ui.image_panels import apply_panel_theme
         for panel in getattr(self, "_panel_widgets", []):
             try:
@@ -5846,8 +5638,6 @@ class OpenFocus(QMainWindow):
         for dialog in self.findChildren(QDialog, 'renderSubstacksDialog'):
             if hasattr(dialog, 'apply_theme'):
                 dialog.apply_theme(theme)
-        # Inline "?" button styles are captured at creation; re-apply them for
-        # the new theme or the dark chip stays dark on the light panel.
         from ui.styles import help_button_style
         for widget in self.findChildren(QPushButton):
             try:
@@ -5855,7 +5645,6 @@ class OpenFocus(QMainWindow):
                     widget.setStyleSheet(help_button_style(theme))
             except RuntimeError:
                 pass
-        # Refresh the numeric steppers' inherited styles on the new palette.
         from widgets.stepper import StepperSpinBox
         for widget in self.findChildren(StepperSpinBox):
             try:
@@ -6357,8 +6146,6 @@ class OpenFocus(QMainWindow):
         running.extend(worker.isRunning() for worker in self._retiring_dialog_workers())
         running.extend(dialog.loading_overlay.isVisible() for dialog in
                        self._opened_dialogs('live_preview', 'LivePreviewDialog'))
-        # An unopened dialog cannot own a depth worker. Avoid loading its
-        # image-processing dependencies just to ask if the desktop is idle.
         depth_dialog = sys.modules.get('dialogs.depthmap')
         running.extend(w.isRunning() for w in getattr(depth_dialog, '_ORPHAN_WORKERS', ()))
         return any(running)
@@ -6513,17 +6300,13 @@ class OpenFocus(QMainWindow):
             for name in ("_edit_dialog", "_checkpoint_dialog"):
                 operation = getattr(dialog, name, None)
                 if operation is not None:
-                    # reject() also cancels exports before their startup timer.
                     operation.reject()
-                    # Let the enclosing exec() caller clear the operation on
-                    # a later event-loop turn before closing its workspace.
                     dialog_busy = True
             worker = getattr(dialog, "_sharpness_worker", None)
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
                 dialog_busy = True
             shutdown_running = shutdown_running or dialog_busy
-        # Include detail-map workers detached by an already closed workspace.
         retouch = sys.modules.get('dialogs.retouch')
         for worker in tuple(getattr(retouch, '_SHARPNESS_WORKERS', ())):
             if worker.isRunning():
@@ -6603,7 +6386,6 @@ class OpenFocus(QMainWindow):
                     event.ignore()
                     return
                 self._shutting_down = True
-                # A confirmation can process queued completions or start an export.
                 self._freeze_for_shutdown(approved_state)
                 timer.start(0)
                 event.ignore()
@@ -6668,20 +6450,16 @@ class OpenFocus(QMainWindow):
             gallery.shutdown()
         self.usage_analytics.shutdown()
 
-        # Persist user preferences, layout and recent files for next time
         try:
             self.persist_settings()
             save_window_layout(self)
         except Exception:
             get_logger(__name__).exception("Unable to persist settings during shutdown")
 
-        # A fresh workspace leaves the previous snapshot alone. An explicit
-        # stack clear already removes the snapshot when the stack is cleared.
         from utils import recovery
         if getattr(self, 'raw_images', None):
             recovery.write_snapshot(self)
 
-        # Stop ROI alignment worker if running
         if getattr(self, 'roi_alignment_worker', None) is not None:
             _shutdown_worker(self.roi_alignment_worker)
             self.roi_alignment_worker = None
@@ -6689,8 +6467,6 @@ class OpenFocus(QMainWindow):
             _shutdown_worker(self._aligned_preview_worker)
             self._aligned_preview_worker = None
 
-        # Stop stack-load worker if running (closing mid-decode otherwise
-        # destroys a running QThread at teardown and aborts the process)
         if hasattr(self, 'source_manager'):
             _shutdown_worker(getattr(self.source_manager, '_load_worker', None))
             _shutdown_worker(getattr(self.source_manager, '_review_worker', None))
@@ -6698,9 +6474,6 @@ class OpenFocus(QMainWindow):
                 _shutdown_worker(worker)
             self.source_manager._load_worker = None
 
-        # Stop update download/stage workers if running. The background
-        # update download is not "work in flight" — it is cancelled here
-        # instead of nagging the user with the quit confirmation.
         manager = _peek_lazy_attr(self, 'update_manager', '_update_manager_instance')
         if manager is not None:
             manager.shutdown()
@@ -6710,11 +6483,9 @@ class OpenFocus(QMainWindow):
         if batch_manager is not None and batch_manager._thread is not None:
             batch_manager._teardown_worker()
 
-        # Stop status update timer
         if hasattr(self, 'status_timer') and self.status_timer.isActive():
             self.status_timer.stop()
 
-        # Remove temp JPGs written for drag-out export
         if hasattr(self, 'output_list') and hasattr(self.output_list, 'cleanup_temp_files'):
             self.output_list.cleanup_temp_files()
 
@@ -6738,27 +6509,18 @@ class OpenFocus(QMainWindow):
         if had_tray and not self.isVisible() and app.quitOnLastWindowClosed():
             QTimer.singleShot(0, app.quit)
 
-    # --- Language ---
-    
     def set_language(self, lang_code: str) -> None:
         """Switch application language (update_ui_text runs via the signal)."""
         trans.set_language(lang_code)
         if trans.current_lang == lang_code:
             self.persist_settings()
 
-    # --- Settings persistence & recent files ---
-
     def persist_settings(self) -> None:
         """Write user preferences (thread count, tile params, GPU, language...)."""
         if getattr(self, "_restore_depth", 0):
-            # A multi-field restore is in progress; its caller saves once.
             return
         save_window_settings(self)
 
-    # Restores (startup defaults, project load, compare adoption, undo) write
-    # many fields in a row. Inside this scope the setters update memory and the
-    # UI but do not touch QSettings, so a half-applied state can never be
-    # persisted; the caller saves once at the end.
     def _restore_scope(self):
         from contextlib import contextmanager
 
@@ -6817,7 +6579,6 @@ class OpenFocus(QMainWindow):
             self._refresh_color_previews()
 
     def _refresh_color_previews(self):
-        # Clear cached source pixmaps so the next paint reflects the new ICC preview setting.
         if getattr(self, "stack_images", None):
             self.stack_images = [None] * len(self.stack_images)
         cache = getattr(self, "_wipe_pix_cache", None)
@@ -6962,19 +6723,10 @@ class OpenFocus(QMainWindow):
         from PyQt6.QtWidgets import QMenu
         from PyQt6.QtGui import QAction
         
-        # Update Menus
         if hasattr(self, 'ui_objs'):
              for key, obj in self.ui_objs.items():
-                # Language entries keep their endonym. The generic loop used
-                # the ui_objs key ('action_lang_zh') as a translation key, so
-                # in a Japanese UI the Chinese entry rendered as
-                # "中文（简体）" — the same language under a different name
-                # depending on the current UI language.
                 if key.startswith('action_lang_') and isinstance(obj, QAction):
                     continue
-                # This action renders a {version}; the sweep would publish the
-                # literal placeholder. _refresh_update_indicator formats it
-                # from the staged tag at the end of this method.
                 if (key == 'action_install_update'
                         or obj.property("trans_key") == 'menu_install_update'):
                     continue
@@ -6997,12 +6749,8 @@ class OpenFocus(QMainWindow):
             except RuntimeError:
                 self._watch_folder_dialog = None
         
-        # Update Right Panel
         c = self.right_panel_components
         c.method_group.setTitle(trans.t('group_fusion'))
-        # Rebuild the grouped method list in the new language; headers and
-        # per-method hints are regenerated together, and the selection follows
-        # the method id rather than the row index.
         from ui.right_panel import alignment_items, label_recommended, ALIGN_DEFAULT
         from ui.algorithm_combo import retranslate_fusion_combo
         current_fusion = c.combo_fusion.currentData()
@@ -7013,9 +6761,6 @@ class OpenFocus(QMainWindow):
                                  none_hint="radio_no_fusion_hint",
                                  window=self, include_current=include_legacy)
         label_recommended(c.combo_fusion, FUSION_DEFAULT)
-        # set_panel_label elides to the panel width and keeps the full string
-        # in the tooltip; plain setText here re-broke the row on language
-        # switch after the panel had already fitted it.
         if getattr(c, 'chk_base_correct', None) is not None:
             set_panel_label(c.chk_base_correct, trans.t('chk_base_correct'),
                             trans.t('chk_base_correct_hint'))
@@ -7087,10 +6832,6 @@ class OpenFocus(QMainWindow):
             queue_dialog.retranslate()
         self.source_manager.decorate_source_items()
         self.source_manager.refresh_exposure_reference_badge()
-        # Keep the cancel/progress affordance while a render or comparison
-        # runs — the retranslation must not reset "Cancel render"/"Cancel" to
-        # the idle labels, and a language switch must not re-arm Compare-all
-        # while a single render holds the pipeline.
         refresh_actions = getattr(self.render_manager,
                                   "refresh_action_labels", None)
         if callable(refresh_actions):
@@ -7104,9 +6845,6 @@ class OpenFocus(QMainWindow):
                 c.btn_compare.setToolTip(
                     f"{trans.t('btn_compare_all')}\n"
                     f"{trans.t('btn_compare_all_hint')}")
-        # Panel titles are QLabels built once at startup; without this they
-        # kept the language the app was launched in ("Source Stack"/"Output"
-        # stayed English after switching to Polish).
         if hasattr(self, 'lbl_source_title'):
             self._update_source_title_text()
         if hasattr(self, 'lbl_result_title'):
@@ -7115,7 +6853,6 @@ class OpenFocus(QMainWindow):
         if dialog is not None:
             dialog.retranslate()
         
-        # ROI, Alignment Area & Show Aligned Buttons
         if hasattr(self, 'btn_preview_roi'):
             self.btn_preview_roi.setText(trans.t('btn_roi'))
             self.btn_preview_roi.setToolTip(trans.t('btn_roi_hint'))
@@ -7147,7 +6884,6 @@ class OpenFocus(QMainWindow):
         if hasattr(self, 'lbl_source_img'):
             self.lbl_source_img.update()
 
-        # Lists labels
         count = self.file_list.count()
         try:
             c.source_images_label.setText(
@@ -7166,11 +6902,9 @@ class OpenFocus(QMainWindow):
         c.output_label.setText(trans.t('label_output').format(out_count))
         c.output_list.setToolTip(trans.t('output_list_interaction_hint'))
         
-        # Status
         self.update_loaded_status()
         self._update_dynamic_status()
         
-        # Drag hint
         if not self.stack_images:
             if hasattr(self, 'lbl_source_img'):
                 self.lbl_source_img.setText(trans.t('drag_hint'))
@@ -7180,30 +6914,21 @@ class OpenFocus(QMainWindow):
         elif getattr(self, 'fusion_result', None) is not None:
             self.output_manager.refresh_result_info()
 
-        # Update language checked state. Derived from the registered actions
-        # instead of a hardcoded list: a newly added pack kept its stale tick
-        # because this loop only knew about four codes.
         for key, action in list(getattr(self, 'ui_objs', {}).items()):
             if key.startswith('action_lang_') and hasattr(action, 'setChecked'):
                 action.setChecked(trans.current_lang == key[len('action_lang_'):])
 
         self.sharpness_curve.set_tooltip_base(trans.t('sharpness_curve_tooltip'))
 
-        # Wipe controls are created outside ui_objs; retranslate them here
         if hasattr(self, 'btn_wipe'):
             self.btn_wipe.setText(trans.t('btn_wipe'))
             self.btn_wipe.setToolTip(trans.t('wipe_hint'))
             self.chk_wipe_follow_left.setText(trans.t('wipe_follow_source'))
             self.chk_wipe_follow_right.setText(trans.t('wipe_follow_latest'))
-        # The tuning knobs live in the Advanced settings page now, so there are
-        # no menu actions to retranslate here.
         if getattr(self, 'lbl_depth_smooth', None) is not None:
             self.lbl_depth_smooth.setText(trans.t('label_depth_smoothing'))
             self.lbl_depth_smooth.setToolTip(trans.t('label_depth_smoothing_hint'))
             self.spin_depth_smooth.setToolTip(trans.t('label_depth_smoothing_hint'))
-        # The install action carries a {version} placeholder, so the trans_key
-        # sweep above cannot render it; the indicator does (and hides it when
-        # no build is staged).
         self._refresh_update_indicator()
         self._refresh_status_sponsor()
         banner = getattr(self, "update_banner", None)
@@ -7239,7 +6964,6 @@ if __name__ == "__main__":
     if (user_data_dir() / 'reports' / 'reports.json').exists():
         schedule_report_retries(window)
 
-    # Establish desktop access before publishing the control channel or opening files.
     _quit_on_last_window = app.quitOnLastWindowClosed()
     app.setQuitOnLastWindowClosed(False)
     try:
@@ -7254,7 +6978,6 @@ if __name__ == "__main__":
     app.set_main_window(window)
     app.show_tray_icon()
 
-    # ---- Local agent control channel ----
     _control_server = None
     try:
         from core.control.server import ControlServer
@@ -7269,7 +6992,6 @@ if __name__ == "__main__":
             return False
         try:
             request = _json.loads(paths_json)
-            # Accept lists sent by earlier OpenFocus versions as well.
             paths = request if isinstance(request, list) else request["paths"]
             explorer = False if isinstance(request, list) else request.get("explorer", False)
             request_path = None if isinstance(request, list) else request.get("request_path")
@@ -7303,19 +7025,14 @@ if __name__ == "__main__":
     _single_server.newConnection.connect(_on_new_connection)
     _on_new_connection()
 
-    # ---- Update restart: restore the session the updater snapshotted ----
-    # The swap script relaunches with --restore-session, so this runs before
-    # (and instead of) the crash prompt: the previous exit was clean.
     from PyQt6.QtCore import QTimer
     from utils import recovery
     restore_hint = recovery.pending_restore()
     if restore_hint is None and _restore_flag:
-        restore_hint = ""  # explicit request without a marker: use the snapshot
+        restore_hint = ""
     recovered = False
     if restore_hint is not None:
         from utils.project_file import apply_project
-        # Restore only the pre-restart snapshot. A saved project may predate
-        # unsaved changes and must never stand in for a failed snapshot.
         state = recovery.load_snapshot_state()
         if state is not None:
             document = state.get('recovery_document')
@@ -7341,15 +7058,9 @@ if __name__ == "__main__":
             except Exception as exc:
                 _restored_failed(str(exc))
         else:
-            # Nothing to restore: do not consume the user's launch arguments
-            # and do not claim a restore that did not happen.
             _log.warning("update restore requested but no valid snapshot exists")
-            # The snapshot file still exists (a marker without one was
-            # already dropped): keep the marker so the restore is retryable.
             pass
 
-    # Report how the previous in-place update ended (a failed swap used to
-    # look exactly like the user simply closing the app).
     from utils import self_update as _self_update
     _update_results = _self_update.consume_results()
     for tag_res, ok_res, detail_res in _update_results:
@@ -7364,8 +7075,6 @@ if __name__ == "__main__":
             show_warning_box(window, trans.t('update_check_failed_title'),
                              trans.t('update_failed_after_restart'))
 
-    # Crash auto-recovery: a leftover lock means the last session died
-    # without a clean close. Offer the saved snapshot before anything else.
     if not recovered:
         from ui.session_recovery import restore_crash_session
         recovered = restore_crash_session(window)
@@ -7376,9 +7085,6 @@ if __name__ == "__main__":
         sys.exit(0)
     recovery.init_lock()
 
-    # Handle files passed via command-line (drag-to-EXE, desktop file, etc.)
-    # 恢复会话与命令行参数互斥：接受恢复后再加载命令行文件夹会把同一栈
-    # 追加成两倍帧数；恢复的工作区就是用户要的现场
     if len(_argv) > 0 and not recovered:
         process_command_line_args(window, _argv)
     if _shell_paths is not None:
@@ -7397,17 +7103,11 @@ if __name__ == "__main__":
         _log.exception('Could not offer the previous crash report')
     _log.info("entering event loop")
 
-    # Background updates: reuse an already staged build, then check quietly
-    # (once a day, rate-limited inside the manager) and download any newer
-    # release in the background so "update now" is instant.
     QTimer.singleShot(4000, window.startup_update_check)
 
-    # First-run quick-start guide (once ever)
     from utils.settings_store import get_settings
     if not _ai_runtime_flag and str(get_settings().value("ui/first_run_done", "") or "") != "1":
         def _show_welcome():
-            # A slow cooperative close can make this timer overdue. Entering
-            # exec() now would consume Qt's posted last-window Quit event.
             source = getattr(window, "source_manager", None)
             if (getattr(window, "_shutting_down", False)
                     or getattr(window, "_close_confirmation_active", False)

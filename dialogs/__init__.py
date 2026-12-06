@@ -1,4 +1,3 @@
-# dialogs/__init__.py
 """
 OpenFocus Dialogs Package
 
@@ -50,6 +49,4 @@ def __getattr__(name):
 def __dir__():
     return sorted(set(globals()) | _LAZY_EXPORTS.keys() | set(_LAZY_EXPORTS.values()))
 
-# Keep DepthMapDialog out of the package exports to avoid an import cycle
-# through ui.right_panel.
 __all__ = list(_LAZY_EXPORTS)

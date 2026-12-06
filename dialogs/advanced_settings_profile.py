@@ -39,8 +39,6 @@ def _portable_text(value, limit):
             and all(char.isprintable() and char not in '/\\:' for char in value))
 
 
-# Add options individually. These fields use the ordinary main-window settings
-# commit. Paths, permissions, identities, and feature-specific files are excluded.
 PORTABLE_FIELDS = {
     'experimental_features': _bool,
     'legacy_features': _bool,

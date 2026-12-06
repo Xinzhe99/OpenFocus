@@ -94,8 +94,6 @@ def main() -> None:
         call("recipe", "run", str(recipe), "--experimental")
         check_pixels()
 
-        # Exercise the installed upstream filters and the compiled integer
-        # vote even on CI runners without a GPU driver.
         dtcwt_output = root / "dtcwt.tif"
         call("-i", str(source), "-o", str(dtcwt_output), "--method", "dtcwt",
              "--cpu", "--threads", "1", "--no-exposure-match", "--base-frame", "none", "--experimental")

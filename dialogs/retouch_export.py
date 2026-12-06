@@ -51,8 +51,6 @@ class _MissingDataExportWorker(QThread):
                         raise OSError(target)
                     self.progressed.emit(index + 1)
 
-                # Reserve all recovery names and record target state before the
-                # first rename, so every completed move has a recovery record.
                 for record in records:
                     target = record["target"]
                     record["existed"] = os.path.lexists(target)

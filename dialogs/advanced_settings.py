@@ -380,8 +380,6 @@ class AdvancedSettingsDialog(QDialog):
         confirmation.deleteLater()
         if choice != QMessageBox.StandardButton.Yes:
             return
-        # The codec returns allowlist order, so block size updates the overlap
-        # editor's range before a supplied overlap is set.
         for key, value in fields.items():
             control = self._profile_controls[key]
             if isinstance(control, QCheckBox):
@@ -651,8 +649,6 @@ class AdvancedSettingsDialog(QDialog):
         self.spin_threshold.setMaximumWidth(160)
         register_help_target(self.spin_threshold, "tiles")
         tiles.addRow(trans.t('advanced_tile_threshold'), self.spin_threshold)
-        # Display effective bounds, but never write a clamped legacy value back
-        # when the user only visits this dialog or changes another preference.
         self._tile_fields = {
             'tile_block_size': (self.spin_block, self.spin_block.value()),
             'tile_overlap': (self.spin_overlap, self.spin_overlap.value()),
@@ -823,7 +819,6 @@ class AdvancedSettingsDialog(QDialog):
             else load_danmaku_settings(store)
         )
 
-        # --- Danmaku Settings ---
         danmaku = _section(page_lay, trans.t("gallery_danmaku_settings"))
         self.chk_danmaku_enabled = QCheckBox(trans.t("gallery_danmaku_enable"))
         self.chk_danmaku_enabled.setProperty("controlId", "chk_danmaku_enabled")
@@ -875,7 +870,6 @@ class AdvancedSettingsDialog(QDialog):
         self.combo_danmaku_translation.setCurrentIndex(max(0, trans_idx))
         danmaku.addRow(trans.t("gallery_danmaku_translation"), self.combo_danmaku_translation)
 
-        # --- Gallery Storage & Cache ---
         storage = _section(page_lay, trans.t("gallery_settings_storage_section"))
 
         dl_override = str(store.value(GALLERY_DOWNLOAD_DIR_KEY, "") or "").strip()

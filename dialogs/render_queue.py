@@ -128,7 +128,6 @@ class _QueueItemCard(QFrame):
         root.setContentsMargins(SPACE["lg"], SPACE["md"], SPACE["lg"], SPACE["md"])
         root.setSpacing(SPACE["sm"])
 
-        # Top row: job title + status pill
         top_row = QHBoxLayout()
         top_row.setSpacing(SPACE["sm"])
 
@@ -151,7 +150,6 @@ class _QueueItemCard(QFrame):
         top_row.addWidget(self.status_pill, 0, Qt.AlignmentFlag.AlignTop)
         root.addLayout(top_row)
 
-        # Subtitle: alignment / options / output filename / error
         subtitle_text = _item_subtitle(item)
         self.subtitle_label = QLabel(subtitle_text)
         self.subtitle_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -161,7 +159,6 @@ class _QueueItemCard(QFrame):
         self.subtitle_label.setWordWrap(True)
         root.addWidget(self.subtitle_label)
 
-        # Progress bar & stage text (active running job only)
         self.progress_bar: Optional[QProgressBar] = None
         self.stage_label: Optional[QLabel] = None
         if item.status == STATUS_RUNNING:
@@ -186,7 +183,6 @@ class _QueueItemCard(QFrame):
                 progress_box.addWidget(self.stage_label)
             root.addLayout(progress_box)
 
-        # Bottom action row
         actions_row = QHBoxLayout()
         actions_row.setSpacing(SPACE["xs"])
         actions_row.addStretch(1)
@@ -461,7 +457,6 @@ class RenderQueueDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Header & toolbar
         header = QFrame()
         header.setObjectName("queueHeaderBar")
         header_layout = QVBoxLayout(header)
@@ -505,7 +500,6 @@ class RenderQueueDialog(QDialog):
         header_layout.addLayout(toolbar)
         root.addWidget(header)
 
-        # Scrollable job list
         self.scroll_area = QScrollArea()
         self.scroll_area.setObjectName("queueScroll")
         self.scroll_area.setWidgetResizable(True)

@@ -69,15 +69,12 @@ def _main_window(app, windows, out_dir):
     if args_lang[0]:
         win.set_language(args_lang[0])
     win.resize(1500, 950)
-    # OpenFocus() applies the SAVED theme on construction, which overrode the
-    # --theme argument and silently produced two light-theme audits.
     win.apply_theme(args_theme[0])
     win.resize(1500, 950)
     win.show()
     _settle(app)
     _grab(win, os.path.join(out_dir, "01_main_empty.png"))
 
-    # A loaded stack exercises the panels, the frame list and the curve.
     import numpy as np
     xx, yy = np.meshgrid(np.arange(900), np.arange(650))
     base = ((np.sin(xx / 9.0) * np.sin(yy / 7.0) + 1) * 110).astype(np.uint8)
@@ -103,14 +100,10 @@ def _main_window(app, windows, out_dir):
     record = win.output_manager.record_for_row(win.output_list.currentRow())
     if record is None or record.context is None or len(record.context.frames) != len(frames):
         raise RuntimeError("Synthetic output has no complete source context")
-    # The torch probe runs on a background thread and can take seconds; the
-    # status bar shows "GPU: …" until it lands. Wait for the real value so the
-    # audit does not report the placeholder as a UI defect.
     _wait_for_gpu_probe(win, app, timeout_ms=20000)
     _settle(app)
     _grab(win, os.path.join(out_dir, "02_main_loaded.png"))
 
-    # Menus: the popup is where the corner artifacts and submenu arrows live.
     for act in win.menuBar().actions():
         menu = act.menu()
         if menu is None:
@@ -121,7 +114,6 @@ def _main_window(app, windows, out_dir):
         _grab(menu, os.path.join(out_dir, f"10_menu_{name}.png"))
         menu.close()
 
-    # Wipe page.
     win.set_wipe_mode(True)
     _settle(app)
     record = win._wipe_record()
@@ -151,7 +143,7 @@ def _dialogs(app, win, out_dir, made):
     def add(name, factory, parent=None):
         try:
             dlg = factory()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             print(f"  {name} skipped: {type(exc).__name__}: {exc}")
             return
         made.append(dlg)
@@ -189,7 +181,6 @@ def main():
         "_ui_audit", args.theme + (("_" + args.lang) if args.lang else ""))
     os.makedirs(out_dir, exist_ok=True)
 
-    # A cached settings object cannot be redirected by changing the environment.
     from utils import settings_store
     if settings_store._settings_singleton is not None or QApplication.instance() is not None:
         raise RuntimeError("UI audit requires a fresh independent process")
@@ -236,7 +227,6 @@ def main():
                     dlg.close()
                 for window in windows:
                     window.close()
-                # closeEvent can defer shutdown while worker threads stop.
                 while any(window.isVisible() for window in windows):
                     app.processEvents()
                     time.sleep(0.01)

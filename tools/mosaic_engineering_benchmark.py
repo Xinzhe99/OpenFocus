@@ -175,7 +175,6 @@ class Measurements:
         self.report['sampled_peak_rss_bytes'] = self.peak
         self.report['stage_peak_rss_bytes'] = self.stage_peaks
         self.report['rss_sampling_interval_s'] = 0.02
-        # ru_maxrss / Windows peak_wset catch short spikes missed by sampling.
         kernel_peak = None
         try:
             if sys.platform == 'win32':
@@ -219,7 +218,6 @@ def scene_band(np, width, y0, y1, offset_x, offset_y, channels, dtype):
     shape = (y1-y0, width) if channels == 1 else (y1-y0, width, channels)
     band = np.empty(shape, dtype=dtype)
     for c in range(1 if channels == 1 else 3):
-        # Smooth structure plus deterministic low-amplitude native-bit detail.
         value = (0.44 + .12 * np.sin(xx * .017 + c)
                  + .10 * np.cos(yy * .023 - c * .7)
                  + .04 * np.sin((xx + yy) * .031)) * maximum
@@ -266,7 +264,6 @@ def generate(args, np, create_frame, make_frame):
             shape = (args.height, args.width) + (() if args.channels == 1 else (args.channels,))
             pixels = create_frame(shape, args.dtype)
             mask = create_frame((args.height, args.width), np.uint8)
-            # Write descriptors rather than touching all writable mapping pages.
             with open(pixels.filename, 'r+b') as target, open(mask.filename, 'r+b') as mask_file:
                 for y in range(0, args.height, args.band_rows):
                     end = min(y + args.band_rows, args.height)
@@ -318,8 +315,6 @@ def encode_source(args, np, create_frame, imwrite_auto, root, name, offset_x, of
     alpha_path = root / f'{name}-alpha.tif' if alpha is not None else None
     invalid = 0
     try:
-        # Descriptor writes, never assignment into the mappings: generated pages
-        # must not become resident alongside the decoded ones.
         with ExitStack() as files:
             color_file = files.enter_context(open(color.filename, 'r+b'))
             mask_file = files.enter_context(open(mask.filename, 'r+b'))
@@ -340,7 +335,6 @@ def encode_source(args, np, create_frame, imwrite_auto, root, name, offset_x, of
                                                   stream_tiff=True):
             raise OSError(f'Encoded alpha TIFF write failed: {alpha_path}')
     finally:
-        # Generation owners are released before the real decoder runs.
         del color, alpha
         gc.collect()
     return color_path, alpha_path, mask, invalid
@@ -793,7 +787,6 @@ def compact_diagnostics(args, report, meter, used, np, tifffile, api):
         first, origin = render_mosaic([frame], [matrix], plan=plan, tile_size=32)
     evidence = export_case(args, report, meter, used, np, tifffile, imwrite_auto,
                            'diagnostic.native', first, plan, artifact(args, '-native'))
-    # Check known native coordinates, independently of plan's own returned size.
     require(report, 'diagnostic.integer_geometry', tuple(origin) == (-13, 19)
             and first.shape == source.shape, origin=list(origin), shape=list(first.shape))
     require(report, 'diagnostic.native_lowbits_exact',
@@ -802,7 +795,6 @@ def compact_diagnostics(args, report, meter, used, np, tifffile, api):
     require(report, 'diagnostic.mask_hole_alpha', bool(np.all(first[25:55, 25:55, 3] == 0)))
     require(report, 'diagnostic.source_zero_alpha', bool(np.all(first[25:47, 105:127, 3] == 0)))
     require(report, 'diagnostic.partial_alpha', bool(np.all(first[105:127, 25:47, 3] == 32767)))
-    # Separate captured plans: never mutate a source while its plan is alive.
     second_source = create_frame(source.shape, source.dtype)
     for y in range(0, n, args.band_rows):
         second_source[y:y+args.band_rows] = source[y:y+args.band_rows]
@@ -812,7 +804,6 @@ def compact_diagnostics(args, report, meter, used, np, tifffile, api):
         other = make_frame('changed-only-excluded-colors', second_source, mask=mask, preview_size=160)
         other_plan = plan_mosaic([other], [matrix], spec=spec)
         second, _ = render_mosaic([other], [matrix], plan=other_plan, tile_size=64)
-        # RGB at alpha=0 is unspecified. Covered output must be invariant.
         changed = maximum = 0
         for y in range(0, n, args.band_rows):
             valid = first[y:y+args.band_rows, :, 3] > 0
@@ -847,7 +838,6 @@ def extra_scenarios(args, report, meter, used, np, tifffile, api):
     for kind in ('rectilinear', 'cylindrical', 'equirectangular'):
         name = 'projection.' + kind
         projection = ProjectionSpec(kind, camera.focal, -7.375, 13.625)
-        # Independent zero-lens pinhole + Ry Rx Rz forward calculation.
         sx, sy = np.meshgrid(np.array([20., 80., 139.]), np.array([20., 80., 139.]))
         rays = np.stack(((sx-(n-1)/2)/camera.focal,
                          (sy-(n-1)/2)/camera.focal, np.ones(sx.shape)), axis=-1)
@@ -887,7 +877,6 @@ def extra_scenarios(args, report, meter, used, np, tifffile, api):
         pixels = create_frame((n, n, 4), np.uint16)
         for y in range(0, n, args.band_rows):
             end = min(n, y+args.band_rows)
-            # Known camera response z=sqrt(radiance*time), wide scene radiance.
             energy = np.geomspace(.02, 6., n)[None, :, None]
             color = np.array([.8, 1., 1.2])[None, None, :]
             band = np.sqrt(np.clip(energy * seconds * color, 0, 1))
@@ -943,7 +932,6 @@ def execute(args, report, used):
         previous_threads = cv2.getNumThreads()
         configure_storage_directory(scratch)
         try:
-            # Missing integration is a real failure, never a substitute renderer.
             from core.mosaic import (make_frame, plan_mosaic, render_mosaic, preview_mosaic,
                                      RenderSpec, BlendSpec, OutputSpec)
             from core.mosaic_seam import SeamSpec
@@ -952,7 +940,6 @@ def execute(args, report, used):
                    OutputSpec, SeamSpec, imwrite_auto)
             report['versions'] = {'python': sys.version, 'numpy': np.__version__,
                                   'opencv': cv2.__version__, 'tifffile': tifffile.__version__}
-            # Metadata hashes identify inputs to the run; they are not assertions.
             report['implementation_sha256'] = {}
             for relative in ('core/mosaic.py', 'core/mosaic_blend.py', 'core/mosaic_seam.py',
                              'core/mosaic_photo.py', 'core/mosaic_projection.py',
@@ -1097,7 +1084,6 @@ def main():
     report['passed'] = status == 0
     report['artifacts_reserved'] = sorted(str(path) for path in used)
     encoded = json.dumps(report, indent=2, allow_nan=False)
-    # Refuse to overwrite a previous report even on an early failure.
     try:
         with args.report.open('x', encoding='utf-8') as stream:
             stream.write(encoded + '\n')

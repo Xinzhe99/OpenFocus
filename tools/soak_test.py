@@ -152,9 +152,6 @@ def run_case(label, imgs, algo, failures, results, reg=None):
     out = fuse(frames, algo)
     dt = time.time() - t0
     rss = _mem_mb()
-    # ECC crops to the common valid region by design; compare against the
-    # frames that were actually fused, and report absolute RSS (freed
-    # memory makes deltas meaningless).
     sanity(label, out, frames[0].shape, failures)
     results.append({"case": label, "frames": len(imgs), "algo": algo,
                     "reg": reg or "-", "fuse_s": round(dt - reg_s, 1),
@@ -177,9 +174,6 @@ def main():
         return not wanted or any(s in label.lower() for s in wanted)
 
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    # Sections A-C need the author's real stacks. Point OPENFOCUS_SOAK_DIR at
-    # your own photo folder, or the sections are skipped with a notice —
-    # indexing an empty list used to crash the harness before any case ran.
     photo_root = os.environ.get(
         "OPENFOCUS_SOAK_DIR", os.path.expanduser("~"))
     fixture_error = None

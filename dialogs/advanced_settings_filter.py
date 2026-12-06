@@ -21,8 +21,6 @@ def _row_text(widgets):
         if isinstance(widget, (QLabel, QAbstractButton)):
             yield widget.text()
         elif widget.layout() is not None:
-            # Composite form fields can have an action caption but typed values
-            # and dynamic child labels are not part of the search index.
             yield from (button.text() for button in widget.findChildren(QAbstractButton))
 
 

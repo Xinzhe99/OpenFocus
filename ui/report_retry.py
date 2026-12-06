@@ -118,7 +118,6 @@ def schedule_report_retries(window, *, urgent=False):
     settings = get_settings()
     if not settings.value(REPORTS_AUTO_SEND_KEY, True, type=bool):
         discard_automatic_reports()
-    # One timer services the entire queue; each entry has its own backoff.
     job = next(iter(_ACTIVE), None)
     if job is None:
         job = _Retry(window, app)
@@ -152,9 +151,10 @@ class _FailureReports(logging.Handler):
         self.facts = None
         self.reports = ReportClient(self.path)
 
+    def createLock(self):
+        self.lock = None
+
     def handle(self, record):
-        # Logging may already hold the account lock. Avoid reversing the lock
-        # order across threads. The report queue serializes its own writes.
         filtered = self.filter(record)
         if filtered:
             self.emit(filtered if isinstance(filtered, logging.LogRecord) else record)
@@ -196,9 +196,11 @@ class _FailureReports(logging.Handler):
             if not owner and (settings.value(REPORTS_CHOICE_KEY) == 'account_default'
                               or account is not None and account.is_signed_in()):
                 return
-            if self.facts is None:
-                self.facts = diagnostics.system_facts()
-            bundle = snapshot_failure(record, self.facts)
+            facts = self.facts
+            if facts is None:
+                facts = diagnostics.system_facts()
+                self.facts = facts
+            bundle = snapshot_failure(record, facts)
         metadata = report_metadata(bundle, source='auto', locale=trans.current_lang)
         result = self.reports.enqueue(metadata, bundle.data, owner_id=owner, sign_in=sign_in,
                                       permission=permission, deadline=time.monotonic() + .25)

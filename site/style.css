@@ -74,7 +74,6 @@ p { text-wrap: pretty; }
 
 .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
 
-/* nav */
 nav {
   position: sticky; top: 0; z-index: 20;
   backdrop-filter: saturate(1.5) blur(14px);
@@ -151,7 +150,6 @@ nav.open .icon.menu .i-close { display: block; }
 .btn.small { min-height: 34px; padding: 5px 13px; font-size: 13.5px; border-radius: 8px; }
 .btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
 
-/* hero */
 .hero {
   display: grid; grid-template-columns: 1.1fr .9fr; gap: 48px;
   align-items: center; padding: 74px 0 26px;
@@ -175,7 +173,6 @@ nav.open .icon.menu .i-close { display: block; }
   box-shadow: var(--shadow); background: var(--card);
 }
 
-/* sections */
 section { padding: 92px 0 0; scroll-margin-top: 78px; }
 .eyebrow {
   margin: 0 0 12px; font-size: 12.5px; letter-spacing: .09em;
@@ -222,7 +219,6 @@ p.small { font-size: 13.5px; color: var(--ink3); margin: 10px 0 0; }
 p.small a { color: var(--ink2); text-decoration: none; }
 p.small a:hover { color: var(--ink); text-decoration: underline; }
 
-/* cli */
 .cli { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, .98fr); gap: 44px; align-items: start; }
 .install {
   display: flex; align-items: center; gap: 10px;
@@ -255,7 +251,6 @@ pre {
 pre .flag { color: var(--accent); }
 .note { margin: 14px 0 0; font-size: 14px; color: var(--ink2); }
 
-/* download */
 .plats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
 .plat {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto;
@@ -297,12 +292,10 @@ pre .flag { color: var(--accent); }
 .community-qr[hidden] { display: none; }
 .community-qr img { display: block; width: 100%; height: 100%; object-fit: contain; background: white; }
 
-/* privacy */
 .privacy-page { padding-top: 64px; }
 .privacy-page article { max-width: 74ch; }
 .privacy-page p { color: var(--ink2); }
 
-/* contributors page */
 .contributors-page { padding-top: 64px; }
 .contrib-head { max-width: 720px; margin-bottom: 40px; }
 .contrib-head h1, .privacy-page h1 {
@@ -386,7 +379,6 @@ pre .flag { color: var(--accent); }
 .contrib-notes h2 { font-size: 18px; margin: 0 0 8px; letter-spacing: -.01em; }
 .contrib-notes p { margin: 0; font-size: 14.5px; color: var(--ink2); }
 
-/* footer */
 footer {
   margin-top: 96px; padding: 26px 0 40px;
   border-top: 1px solid var(--line);

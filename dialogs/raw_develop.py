@@ -131,7 +131,7 @@ class _RawPreviewWorker(QThread):
             if not self.isInterruptionRequested():
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 self.previewReady.emit(self.generation, bgr, elapsed_ms, region)
-        except Exception as exc:  # noqa: BLE001 - surfaced in preview status label
+        except Exception as exc:
             if not self.isInterruptionRequested():
                 self.previewFailed.emit(self.generation, str(exc))
 
@@ -246,10 +246,6 @@ class RawDevelopDialog(QDialog):
         else:
             self._show_empty_preview()
 
-    # ------------------------------------------------------------------
-    # UI Construction
-    # ------------------------------------------------------------------
-
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -263,7 +259,6 @@ class RawDevelopDialog(QDialog):
         self.splitter = QSplitter(Qt.Orientation.Horizontal, body)
         self.splitter.setChildrenCollapsible(False)
 
-        # --- Left Pane: Live Preview Card ---
         register_help_target(self, "raw_preview")
         preview_card = QFrame(self.splitter)
         preview_card.setObjectName("rawPreviewCard")
@@ -364,7 +359,6 @@ class RawDevelopDialog(QDialog):
 
         preview_lay.addLayout(footer_row)
 
-        # --- Right Pane: Grouped Controls in Scroll Area ---
         scroll = QScrollArea(self.splitter)
         scroll.setObjectName("rawControlsScroll")
         scroll.setWidgetResizable(True)
@@ -395,7 +389,6 @@ class RawDevelopDialog(QDialog):
         body_lay.addWidget(self.splitter, 1)
         root.addWidget(body, 1)
 
-        # --- Inline validation / error banner ---
         self.lbl_error = QLabel("", self)
         self.lbl_error.setObjectName("errorLabel")
         self.lbl_error.setWordWrap(True)
@@ -403,7 +396,6 @@ class RawDevelopDialog(QDialog):
         self.lbl_error.hide()
         root.addWidget(self.lbl_error)
 
-        # --- Bottom Button Bar ---
         button_bar = QWidget(self)
         button_bar.setObjectName("dialogButtonBar")
         bar_lay = QHBoxLayout(button_bar)
@@ -607,10 +599,6 @@ class RawDevelopDialog(QDialog):
         lay.addWidget(readout)
         return row, slider, readout
 
-    # ------------------------------------------------------------------
-    # Theme
-    # ------------------------------------------------------------------
-
     def apply_theme(self, theme: str) -> None:
         """Apply OpenFocus Light, Dark, or Gray design tokens to this dialog."""
         resolved = theme if theme in PALETTES else "light"
@@ -682,10 +670,6 @@ QLabel#rawStatusBadge[state="idle"] {{
         )
         summary_policy.setHeightForWidth(enlarged)
         self.lbl_preview_summary.setSizePolicy(summary_policy)
-
-    # ------------------------------------------------------------------
-    # Settings <-> Controls Synchronization
-    # ------------------------------------------------------------------
 
     def current_settings(self) -> RawDevelopSettings:
         """Collect current widget values into a normalized ``RawDevelopSettings``."""
@@ -770,10 +754,6 @@ QLabel#rawStatusBadge[state="idle"] {{
         if style is not None:
             style.unpolish(self.lbl_preview_status)
             style.polish(self.lbl_preview_status)
-
-    # ------------------------------------------------------------------
-    # Sample Selection & Live Preview Scheduling
-    # ------------------------------------------------------------------
 
     def _refresh_sample_selector(self) -> None:
         blocker = QSignalBlocker(self.combo_sample)
@@ -1018,10 +998,6 @@ QLabel#rawStatusBadge[state="idle"] {{
         super().resizeEvent(event)
         self._render_scaled_pixmap()
 
-    # ------------------------------------------------------------------
-    # External DNG Converter Actions
-    # ------------------------------------------------------------------
-
     def _browse_dng_converter(self) -> None:
         current = self.edit_dng_path.text().strip()
         start_dir = os.path.dirname(current) if current else ""
@@ -1051,10 +1027,6 @@ QLabel#rawStatusBadge[state="idle"] {{
         else:
             self.lbl_dng_status.setText(trans.t("raw_develop_dng_invalid"))
 
-    # ------------------------------------------------------------------
-    # Dialog Actions & Cleanup
-    # ------------------------------------------------------------------
-
     def _reset_defaults(self) -> None:
         self.lbl_error.hide()
         clear_raw_develop_region_cache()
@@ -1077,45 +1049,24 @@ QLabel#rawStatusBadge[state="idle"] {{
     def _refresh_parent_source_frames(self, window, settings: Optional[RawDevelopSettings] = None) -> None:
         """Invalidate stale RAW SourceFrame caches and refresh only the active preview."""
         from core.raw_develop import load_raw_develop_settings, override_raw_develop_settings
+        from core.source_frames import (
+            PREVIEW_CACHE, PREVIEW_EDGE, SOURCE_CACHE, ProcessedFrame, SourceFrame,
+            _fingerprint, _operation, _small, store_preview,
+        )
 
         saved = settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings(
             getattr(self, "_qsettings", None)
         )
         RawDevelopDialog._clear_compare_roi_cache()
 
-        try:
-            from core.source_frames import (
-                PREVIEW_CACHE,
-                PREVIEW_EDGE,
-                SOURCE_CACHE,
-                ProcessedFrame,
-                SourceFrame,
-                _fingerprint,
-                _operation,
-                _small,
-                store_preview,
-            )
-
-            SOURCE_CACHE.clear()
-            PREVIEW_CACHE.clear()
-        except Exception:
-            PREVIEW_EDGE = 1600
-            ProcessedFrame = None  # type: ignore[assignment]
-            SourceFrame = None  # type: ignore[assignment]
-            _fingerprint = None
-            _operation = None
-            _small = None
-            store_preview = None
+        SOURCE_CACHE.clear()
+        PREVIEW_CACHE.clear()
 
         def _unwrap_raw_frame(item):
             cursor = item
-            while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
+            while isinstance(cursor, ProcessedFrame):
                 cursor = cursor.source
-            if (
-                SourceFrame is not None
-                and isinstance(cursor, SourceFrame)
-                and is_raw_source(getattr(cursor, "path", ""))
-            ):
+            if isinstance(cursor, SourceFrame) and is_raw_source(cursor.path):
                 return cursor
             return None
 
@@ -1145,18 +1096,13 @@ QLabel#rawStatusBadge[state="idle"] {{
                     if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
                         active_cursors.add(id(cursor))
                     if id(cursor) not in active_cursors:
-                        # Non-active frames drop stale previews without blocking the Qt thread,
-                        # and mark them dirty so navigation/SourcePreviewWorker won't reuse stale thumbs.
-                        object.__setattr__(cursor, "preview", None)
-                        object.__setattr__(cursor, "preview_is_display", False)
-                        object.__setattr__(cursor, "preview_is_available", False)
-                        object.__setattr__(cursor, "_raw_develop_dirty", True)
+                        cursor._set_raw_develop_preview(None)
                         continue
                     developed = None
                     try:
-                        if _fingerprint is not None and _fingerprint(cursor.path) != cursor.fingerprint:
+                        if _fingerprint(cursor.path) != cursor.fingerprint:
                             raise OSError(f"Source changed since it was opened: {cursor.path}")
-                        if getattr(cursor, "linear_metadata", None) is not None and _small is not None:
+                        if cursor.linear_metadata is not None:
                             from core.image_loader import linear_raw_metadata_matches
                             from utils.linear_dng import develop_linear, load_linear_raw
 
@@ -1168,7 +1114,7 @@ QLabel#rawStatusBadge[state="idle"] {{
                             developed = _small(develop_linear(_small(lin_img), lin_meta, develop_settings=saved))
                         else:
                             developed = render_raw_develop_preview(cursor.path, saved, max_side=PREVIEW_EDGE)
-                        if developed is not None and _small is not None and _operation is not None:
+                        if developed is not None:
                             developed = _small(developed)
                             for operation in getattr(cursor, "transforms", ()):
                                 if operation["operation"] == "resize":
@@ -1185,16 +1131,7 @@ QLabel#rawStatusBadge[state="idle"] {{
                     except Exception:
                         logger.debug("RAW apply preview refresh fell back to clear", exc_info=True)
                         developed = None
-                    if developed is not None and store_preview is not None:
-                        object.__setattr__(cursor, "preview", store_preview(developed))
-                        object.__setattr__(cursor, "preview_is_display", True)
-                        object.__setattr__(cursor, "preview_is_available", True)
-                        object.__setattr__(cursor, "_raw_develop_dirty", False)
-                    else:
-                        object.__setattr__(cursor, "preview", None)
-                        object.__setattr__(cursor, "preview_is_display", False)
-                        object.__setattr__(cursor, "preview_is_available", False)
-                        object.__setattr__(cursor, "_raw_develop_dirty", True)
+                    cursor._set_raw_develop_preview(None if developed is None else store_preview(developed))
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             cache_obj = getattr(window, cache_attr, None)

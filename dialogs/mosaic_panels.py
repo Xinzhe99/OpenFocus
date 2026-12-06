@@ -284,7 +284,6 @@ class MosaicSettingsPanel(QWidget):
                     widget.setValue(state[name])
                 for widget, value in zip(self._vignette, state['vignette']):
                     widget.setValue(value)
-                # Zero retains the live metadata fallback instead of copying it.
                 self.exposure_seconds.setValue(state['exposure'] or 0)
         finally:
             self._loading = False
@@ -353,8 +352,6 @@ class MosaicSettingsPanel(QWidget):
         mode = self.hdr_mode.currentData()
         times = ()
         if mode != 'off':
-            # Missing times remain invalid and are reported by HDRSpec for
-            # Debevec. Exposure fusion does not require calibrated timings.
             values = tuple(self._state(frame)['exposure'] if self._state(frame)['exposure'] is not None
                            else getattr(frame, 'exposure_time', None) for frame in frames)
             if mode == 'debevec' or all(value is not None for value in values):

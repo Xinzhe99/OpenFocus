@@ -157,7 +157,6 @@ class BatchConverterDialog(QDialog):
         self._terminal_rows = set()
         self.thumbnail_worker = None
         self._thumbnail_items = {}
-        # Rows before the cursor have already been submitted to the worker.
         self._thumbnail_cursor = 0
         self._next_token = 0
         self._thumbnail_placeholder = self._thumbnail_icon(QImage())
@@ -528,7 +527,6 @@ class BatchConverterDialog(QDialog):
                 self.empty_hint.setGeometry(self.list.viewport().rect())
             if (event.type() == QEvent.Type.MouseButtonPress and
                     event.button() == Qt.MouseButton.RightButton):
-                # Keep a multi-selection intact until the context menu opens.
                 return True
         return super().eventFilter(watched, event)
 
@@ -557,7 +555,6 @@ class BatchConverterDialog(QDialog):
             path = Path(path)
             try:
                 if path.is_dir():
-                    # Match Add Folder: import the images directly inside each folder.
                     children = list(path.iterdir())
                     candidates.extend(children)
                     if not children:
@@ -596,7 +593,6 @@ class BatchConverterDialog(QDialog):
         token = self._next_token
         self._next_token += 1
         item.setData(Qt.ItemDataRole.UserRole, token)
-        # TIFF containers can hold DNG data. Inspect headers in the preview worker.
         if Path(source).suffix.lower() not in ('.tif', '.tiff'):
             ext = next((e for e in OUTPUT_EXTENSIONS.values() if same_output_format(source, e)), None)
             if ext:

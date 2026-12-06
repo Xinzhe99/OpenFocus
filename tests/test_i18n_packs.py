@@ -204,6 +204,29 @@ def test_extra_source_pack_is_still_discovered(monkeypatch):
     assert "xx" in dict(manager.available_languages())
 
 
+def test_syntax_error_in_discovered_pack_keeps_language_menu_usable(monkeypatch, tmp_path, caplog):
+    import locales
+
+    (tmp_path / 'zz.py').write_text('PACK = {\n', encoding='utf-8')
+    monkeypatch.setattr(locales, '__path__', [*locales.__path__, str(tmp_path)])
+    monkeypatch.setattr(TranslationManager, '_scan_extra_pack_codes', lambda *_a, **_kw: {'zz'})
+    with caplog.at_level(logging.WARNING, logger='openfocus.locales'):
+        languages = dict(TranslationManager().menu_languages())
+    assert 'en' in languages and 'fr' in languages and 'zz' not in languages
+    assert "language pack 'zz' failed to load" in caplog.text
+
+
+@pytest.mark.parametrize('invalid', [[], {'zz': {}}])
+def test_malformed_extra_pack_keeps_valid_languages_available(monkeypatch, caplog, invalid):
+    from locales import _extra
+
+    monkeypatch.setattr(_extra, 'EXTRA_TRANSLATIONS', invalid)
+    with caplog.at_level(logging.WARNING, logger='openfocus.locales'):
+        languages = dict(TranslationManager().available_languages())
+    assert 'en' in languages and 'fr' in languages and 'zz' not in languages
+    assert 'extra language pack failed to load' in caplog.text
+
+
 def test_failed_pack_does_not_hide_other_packs(monkeypatch, caplog):
     import importlib
     import locales

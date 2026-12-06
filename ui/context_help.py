@@ -191,8 +191,6 @@ def _topic_for_widget(widget: Optional[QWidget]) -> tuple[Optional[QWidget], Opt
             return cur, topic
         cur = cur.parentWidget()
 
-    # Fallback: resolve to the nearest control carrying a non-empty tooltip so
-    # users never land on a generic overview when a tooltip explains the control.
     candidates: list[Optional[QWidget]] = []
     if isinstance(widget, QLabel) and not sip.isdeleted(widget):
         if widget.buddy() is not None:
@@ -238,14 +236,12 @@ def _topic_title_and_diagram(topic_id: str, target_widget: Optional[QWidget]) ->
         return title, "adv_settings", body, [], ""
 
     if topic_id.startswith("param:"):
-        # Dynamic parameter fallback: param:<label_key>|<hint_key>
         rest = topic_id[len("param:"):]
         label_key, _, hint_key = rest.partition("|")
         title = trans.t(label_key).rstrip(":： ").strip()
         body = trans.t(hint_key) if hint_key else title
         return title, "blend", body, [], ""
 
-    # Legacy ui.parameter_help kinds map seamlessly onto ctx_help_<kind>_*
     title_key = f"ctx_help_{topic_id}_title"
     body_key = f"ctx_help_{topic_id}_body"
     tips_key = f"ctx_help_{topic_id}_tips"
@@ -504,7 +500,7 @@ class ContextHelpManager(QObject):
     def __init__(self, main_window: QWidget):
         super().__init__(main_window)
         self.main_window = main_window
-        self._mode: str = "idle"  # "idle" | "drag" | "pick" | "hold_h"
+        self._mode: str = "idle"
         self._cursor_active: bool = False
         self._suppress_release: bool = False
         self._beacon: Optional["ContextHelpBeacon"] = None
@@ -603,7 +599,6 @@ class ContextHelpManager(QObject):
             return
         w = QApplication.widgetAt(global_pos)
         if w is self._beacon or (self._beacon is not None and self._beacon.isAncestorOf(w) if w else False):
-            # Dropped back onto the beacon itself -> show overview help.
             target_widget, topic = self.main_window, "overview"
         else:
             target_widget, topic = resolve_help_target(w)
@@ -666,7 +661,6 @@ class ContextHelpManager(QObject):
                 and self._mode == "idle"
                 and not _is_text_editor_focused()
             ):
-                # Do not intercept H while an active help dialog itself is open.
                 active = QApplication.activeModalWidget()
                 if isinstance(active, IllustratedHelpDialog):
                     return False

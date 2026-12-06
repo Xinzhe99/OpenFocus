@@ -22,7 +22,6 @@ class TrialStatus(Enum):
 
 
 def _trial_path() -> Path:
-    # Installed and portable Windows builds use the same trial for the OS user.
     shared = None if os.environ.get('OPENFOCUS_DATA_DIR') else shared_account_device_dir()
     return (shared or user_data_dir()) / 'desktop-trial'
 

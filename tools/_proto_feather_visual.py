@@ -51,7 +51,6 @@ def render(source):
     if real:
         frames = [f if f.ndim == 3 else cv2.cvtColor(f, cv2.COLOR_GRAY2BGR)
                   for f in source]
-        # normalize 16-bit to the float32 0-255 domain the impl expects
         norm = []
         for f in frames:
             if f.dtype == np.uint16:

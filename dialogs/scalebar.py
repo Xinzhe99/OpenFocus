@@ -132,7 +132,6 @@ class ScaleBarDialog(QDialog):
         self.effective_lbl.setObjectName("mutedLabel")
         form.addRow(self.effective_lbl)
 
-        # ---- placement ---------------------------------------------------
         self._place_form = place_form = self._group(form_col, "scalebar_section_place")
         self.pos_combo = QComboBox()
         for code, label in (("bottom-right", trans.t("scalebar_pos_br")),
@@ -156,7 +155,6 @@ class ScaleBarDialog(QDialog):
             custom_lay, "Y", float(getattr(window, "scale_bar_custom_y", 0.95) or 0.0))
         place_form.addRow(self.custom_row)
 
-        # ---- appearance --------------------------------------------------
         text_form = self._group(form_col, "label_group_look")
         self.color_combo = QComboBox()
         for code, label in (("auto", trans.t("scalebar_color_auto")),
@@ -242,7 +240,6 @@ class ScaleBarDialog(QDialog):
             if all(scope in labels for scope in scopes):
                 self.target_combo.addItem(" + ".join(labels[scope] for scope in scopes), stored)
 
-        # A committed scope can still be removed without a preview frame.
         registration = getattr(window, "registration_results", None) or []
         registered_removable = (self._live_applies_to("registered")
                                 or bool(getattr(self._registered_record, "scale_bar_config", None)))
@@ -274,7 +271,6 @@ class ScaleBarDialog(QDialog):
         self._target_form.addRow(self.enable_chk)
         form_col.addStretch()
 
-        # ---- right: preview ---------------------------------------------
         preview_scroll = QScrollArea()
         preview_scroll.setWidgetResizable(True)
         preview_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -333,7 +329,6 @@ class ScaleBarDialog(QDialog):
         self.font_note.setObjectName("mutedLabel")
         preview_col.addWidget(self.font_note)
 
-        # ---- fixed bottom actions ---------------------------------------
         self._error = QLabel("")
         self._error.setWordWrap(True)
         self._error.setObjectName("errorLabel")
@@ -390,7 +385,6 @@ class ScaleBarDialog(QDialog):
         workspace.setStretchFactor(1, 1)
         workspace.fit_dialog(920, 660)
 
-    # ------------------------------------------------------------------
     def _header_text(self) -> str:
         window = self.parent()
         frames = len(getattr(window, "raw_images", None) or [])
@@ -460,9 +454,6 @@ class ScaleBarDialog(QDialog):
         self.px_spin.setDecimals(decimals)
         self.px_spin.setSingleStep(step)
 
-    # ------------------------------------------------------------------
-    # Calibration
-    # ------------------------------------------------------------------
     def calibration_mode(self) -> str:
         return self.mode_combo.currentData() or CALIBRATION_METADATA
 
@@ -504,9 +495,6 @@ class ScaleBarDialog(QDialog):
         family = self.font_combo.currentFont().family()
         return "" if family == self.font().family() else family
 
-    # ------------------------------------------------------------------
-    # Preview
-    # ------------------------------------------------------------------
     def _target_record(self):
         if scalebar.applies_to(self.target_combo.currentData(), "output"):
             return self.output_combo.currentData()
@@ -535,7 +523,6 @@ class ScaleBarDialog(QDialog):
             return True
         if target == "output" and getattr(record, "scale_bar_initialized", False):
             return False
-        # With no live bar, opening Add/Edit is a new stack insertion.
         return not active or target == "output"
 
     def _can_remove(self):
@@ -625,7 +612,6 @@ class ScaleBarDialog(QDialog):
         y_percent = round((0.95 if custom_y is None else custom_y) * 100)
         self.custom_x.setValue(x_percent)
         self.custom_y.setValue(y_percent)
-        # The sliders are signal-blocked while loading an owner's draft.
         self._custom_x_spin.setValue(x_percent)
         self._custom_y_spin.setValue(y_percent)
         del blockers
@@ -677,8 +663,6 @@ class ScaleBarDialog(QDialog):
         frames = getattr(self.parent(), attr, ()) or ()
         if not frames:
             return trans.t("label_preview_no_target")
-        # "All" applies the visible calibration choice to both scopes, but
-        # each scope retains its own sampling scale and detected metadata.
         draft = self._draft_values()
         stack = self._drafts["stack"]
         if draft["mode"] == CALIBRATION_MANUAL:
@@ -942,9 +926,6 @@ class ScaleBarDialog(QDialog):
         label._zoom_factor = 1.0 / (label._fit_scale() * label.devicePixelRatioF())
         label.refresh_display()
 
-    # ------------------------------------------------------------------
-    # Commit
-    # ------------------------------------------------------------------
     def _save_and_accept(self):
         parent = self.parent()
         if parent is None:

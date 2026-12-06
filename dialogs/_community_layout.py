@@ -166,7 +166,6 @@ class _QrLabel(QLabel):
         image, source = self._code
         self._ratio = self.devicePixelRatioF()
         side = round(self.width() * self._ratio)
-        # Reserve at least four modules of white space even for a 21-module QR.
         code_side = side * 7 // 10
         inset = (side - code_side) // 2
         target = QRect(inset, inset, code_side, code_side)
@@ -180,8 +179,6 @@ class _QrLabel(QLabel):
 
 
 def _qr_region(image):
-    # Published artwork is upright with light or transparent padding. Measure
-    # the dark pattern on white, but draw the original pixels to keep its logo.
     if image.hasAlphaChannel():
         opaque = QImage(image.size(), QImage.Format.Format_RGB32)
         opaque.fill(Qt.GlobalColor.white)

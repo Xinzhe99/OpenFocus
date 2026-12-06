@@ -40,8 +40,6 @@ def _generate(options, directory, connection):
         started = time.perf_counter()
         width, height, count = options['width'], options['height'], options['count']
         rng = np.random.default_rng(733)
-        # Smooth coloured regions, lighting and fine grain exercise JPEG decoding
-        # without keeping a stack of full-resolution generation arrays alive.
         coarse = rng.integers(35, 220, (max(2, height // 48), max(2, width // 48), 3),
                               dtype=np.uint8)
         pixels = cv2.resize(coarse, (width, height), interpolation=cv2.INTER_CUBIC)
@@ -70,7 +68,6 @@ def _generate(options, directory, connection):
                 if path.stat().st_size != encoded_bytes:
                     raise RuntimeError(f'Incomplete generated JPEG: {path}')
             del view
-        # Read the encoded fixture back, including its authoritative header.
         with paths[0].open('rb') as stream:
             readback_digest = hashlib.sha256()
             for chunk in iter(lambda: stream.read(1024 * 1024), b''):
@@ -114,7 +111,6 @@ def _load(options, directory, scratch, cancelled, connection):
 
     try:
         os.environ['OPENFOCUS_DATA_DIR'] = scratch
-        # Bound native libraries before imports as well as OpenCV itself.
         for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
             os.environ[name] = '1'
         sys.path.insert(0, str(ROOT))
@@ -176,8 +172,6 @@ def _load(options, directory, scratch, cancelled, connection):
         ok, message, frames, names = loader.load_from_filepaths(paths, thread_count=1)
         if not ok:
             raise RuntimeError(message)
-        # Access the real display path and perform its normal depth conversion;
-        # timing includes loading preview pixels from their backing storage.
         preview = to_display_uint8(source_frames.display_image(frames[0]))
         report['load_s'] = time.perf_counter() - started
         report.update({

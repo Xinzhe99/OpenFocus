@@ -18,7 +18,6 @@ class _Canvas(QWidget):
         self._title = title
 
     def _background(self, painter):
-        # Importing widgets must not initialize the application's UI package.
         from ui.styles import tokens
 
         theme = tokens()
@@ -153,8 +152,6 @@ class SourceCanvas(_Canvas):
         width, height = self._source_size
         density = min(1., self._zoom * self.devicePixelRatioF())
         if self._pixmap is not None:
-            # Warped and resized previews can contain interpolated pixels even
-            # when their stored dimensions appear sufficient for a closer look.
             inspecting = self._preview_only and (self._actual or self._zoom > self._fit_zoom())
             if (not inspecting and self._pixmap.width() >= round(width * density)
                     and self._pixmap.height() >= round(height * density)):
@@ -216,8 +213,6 @@ class SourceCanvas(_Canvas):
         side = min(width, height,
                    max(1, round(self._detail_size * self.devicePixelRatioF() / self._magnification)))
         half = side / 2
-        # Keep the subpixel centre independently of the integer crop. Reusing
-        # the rounded crop's centre accumulates drift while a slider moves.
         self._region_centre = QPointF(
             max(half, min(width - half, point.x())),
             max(half, min(height - half, point.y())))
@@ -264,7 +259,6 @@ class SourceCanvas(_Canvas):
         self._fit_pending = False
         centre = QPointF(self.width() / 2, self.height() / 2)
         self._pan += centre - self.image_to_widget(point)
-        # Align source pixel edges with physical device pixel edges.
         origin = self.image_to_widget(QPointF()) * dpr
         self._pan += (QPointF(round(origin.x()), round(origin.y())) - origin) / dpr
         self.update()
@@ -413,9 +407,6 @@ class DetailCanvas(_Canvas):
         self._pending = False
         self._region = None
         self._status = ""
-        # "detail" crops to the inspection rectangle; "full" shows the whole
-        # computed result. Computing a full frame and only ever displaying a
-        # crop read as "the full frame was not really rendered".
         self._view_mode = "detail"
         self._selected = False
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -500,8 +491,6 @@ class DetailCanvas(_Canvas):
         else:
             self._empty(painter, theme, self._status)
         if self._selected:
-            # A visible border is the only selection cue; the title bar alone
-            # is easy to miss among several equally sized cards.
             painter.setPen(QPen(QColor(theme["accent"]), 3))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(self.rect().adjusted(1, 1, -2, -2))

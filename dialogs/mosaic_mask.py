@@ -30,8 +30,6 @@ class _BrushPreview(_SourcePreview):
         self.setMouseTracking(True)
 
     def _record(self, point):
-        # One notification and preview repaint per mouse event; the receiver
-        # records native circles without materializing an intermediate array.
         self.strokeRecorded.emit((self._last, point, float(self.radius), bool(self.include)))
         self._last = point
 
@@ -44,7 +42,6 @@ class _BrushPreview(_SourcePreview):
                 self._record(point)
                 event.accept()
                 return
-        # Do not emit the CP view's pointClicked for brush input.
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -234,7 +231,6 @@ class MosaicMaskDialog(QDialog):
         painter = QPainter(self._overlay)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        # Source composition replaces opacity instead of accumulating red.
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         painter.setBrush(QColor(0, 0, 0, 0) if include else QColor(255, 0, 0, 110))
         for x, y in positions:

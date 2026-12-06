@@ -18,7 +18,6 @@ GALLERY_LANGUAGES: tuple[str, ...] = (
     "en", "zh", "ja", "es", "de", "fr", "it", "ko", "nl", "pl", "pt", "ru",
 )
 
-# Canonical snake_case keys aligned with the OpenFocus Gallery API contract.
 AI_TAG_KEYS: tuple[str, ...] = (
     "insects",
     "arachnids",
@@ -61,7 +60,6 @@ REPORT_REASON_KEYS: tuple[str, ...] = (
 )
 
 NOTIFICATION_TYPE_KEYS: tuple[str, ...] = (
-    # Official API v1 notification types (14)
     "work_liked",
     "work_commented",
     "comment_replied",
@@ -76,7 +74,6 @@ NOTIFICATION_TYPE_KEYS: tuple[str, ...] = (
     "work_removed",
     "comment_removed",
     "system_announcement",
-    # Extended / legacy structured notification aliases
     "comment_liked",
     "new_follower",
     "work_rejected_nsfw",
@@ -150,7 +147,6 @@ LEADERBOARD_PERIOD_KEYS: tuple[str, ...] = ("7d", "1m", "6m", "1y", "3y", "5y")
 
 
 _EN: dict[str, str] = {
-    # Menus & entry points
     "menu_gallery": "Community",
     "menu_gallery_hub": "OpenFocus Community",
     "menu_account_center": "My Account",
@@ -158,7 +154,6 @@ _EN: dict[str, str] = {
     "menu_upload_to_gallery": "Upload to Community",
     "menu_gallery_screensaver": "Fullscreen Showcase",
 
-    # Common buttons
     "gallery_btn_close": "Close",
     "gallery_btn_cancel": "Cancel",
     "gallery_btn_confirm": "Confirm",
@@ -167,7 +162,6 @@ _EN: dict[str, str] = {
     "gallery_btn_open": "Open",
     "gallery_btn_save": "Save",
 
-    # Showcase & Danmaku overlay & settings
     "gallery_source_ad": "Sponsored",
     "gallery_ad_badge": "Ad",
     "gallery_source_following": "Following",
@@ -223,7 +217,6 @@ _EN: dict[str, str] = {
     "gallery_upvote": "Upvote",
     "gallery_downvote": "Downvote",
 
-    # Advanced settings (Gallery storage & slideshow)
     "gallery_settings_group": "Community & Showcase",
     "gallery_settings_cache_dir": "Community cache folder",
     "gallery_settings_download_dir": "Community download folder",
@@ -231,14 +224,12 @@ _EN: dict[str, str] = {
     "gallery_settings_cache_cleared": "Cleared {files} cached files ({size_mb:.1f} MB freed).",
     "gallery_settings_slide_interval": "Slideshow interval (seconds)",
 
-    # Gallery Hub dialog & tabs
     "gallery_hub_title": "OpenFocus Community",
     "gallery_tab_square": "Square",
     "gallery_tab_leaderboard": "Leaderboard",
     "gallery_tab_publish": "Publish Work",
     "gallery_tab_my_showcase": "My Showcase",
 
-    # Square tab
     "gallery_filter_all": "All",
     "gallery_sort_label": "Sort:",
     "gallery_sort_latest": "Latest",
@@ -263,7 +254,6 @@ _EN: dict[str, str] = {
     "gallery_author_label": "Author",
     "gallery_untitled_work": "Untitled Work",
 
-    # Leaderboard tab
     "gallery_leaderboard_title": "Community Leaderboard (UTC)",
     "gallery_period_7d": "7 Days",
     "gallery_period_1m": "1 Month",
@@ -278,7 +268,6 @@ _EN: dict[str, str] = {
     "gallery_leaderboard_champion_reward": "Champion reward: +{points} pts",
     "gallery_leaderboard_podium_rewards": "Rewards: 1st +{first} · 2nd +{second} · 3rd +{third} pts",
 
-    # Publish Work tab
     "gallery_publish_add_files": "Add Images…",
     "gallery_publish_clear": "Clear List",
     "gallery_publish_batch_limit_hint": "Up to {max_batch} images per batch.",
@@ -334,7 +323,6 @@ _EN: dict[str, str] = {
     "gallery_publish_retry_confirm": "Retry Confirm",
     "account_center_refresh_failed": "Could not refresh account data: {reason}",
 
-    # My Showcase tab
     "gallery_my_works_empty": "You have not published any works yet.",
     "gallery_my_works_stats": "{likes} likes · {comments} comments · {downloads} downloads",
     "gallery_my_works_delete": "Delete",
@@ -342,7 +330,6 @@ _EN: dict[str, str] = {
     "gallery_my_works_delete_confirm_body": "Permanently delete \"{title}\" from the Community? This action cannot be undone.",
     "gallery_my_works_deleted": "Work deleted.",
 
-    # Discovery Square & Optional Paid Fusion-Showcase Boost
     "gallery_nav_discover": "Discover",
     "gallery_nav_downloads": "My Downloads",
     "gallery_nav_account": "Account & Messages",
@@ -363,7 +350,6 @@ _EN: dict[str, str] = {
     "gallery_boost_unavailable": "Showcase boost is not yet enabled on the server. Your work stays live in Community Square.",
     "gallery_boost_cost_summary": "Balance: {balance} pts · Boost: {cost} pts / work",
 
-    # Author Showcase dialog
     "gallery_author_showcase_title": "{author}'s Showcase",
     "gallery_author_follow": "Follow",
     "gallery_author_following": "Following",
@@ -371,20 +357,17 @@ _EN: dict[str, str] = {
     "gallery_author_privacy_restricted": "This creator has chosen to keep their showcase private.",
     "gallery_author_works_empty": "This creator has not published any works yet.",
 
-    # Upload Prompt dialog
     "gallery_upload_prompt_title": "Share Your Focus Stack",
     "gallery_upload_prompt_body": "Your fused image looks sharp! Share it to the OpenFocus Community for free (0 points)?",
     "gallery_upload_prompt_upload": "Upload to Community",
     "gallery_upload_prompt_dismiss": "Not Now",
 
-    # Honor Card dialog
     "gallery_honor_card_title": "Leaderboard Honor Card",
     "gallery_honor_card_congrats": "Congratulations, {author}!",
     "gallery_honor_card_period_rank": "Ranked #{rank} on the {period} Leaderboard",
     "gallery_honor_card_reward_points": "+{points} reward points credited",
     "gallery_honor_card_close": "Collect & Close",
 
-    # Gallery User Agreement
     "gallery_agreement_title": "OpenFocus Community User Agreement",
     "gallery_agreement_body": (
         "By publishing to OpenFocus Community, you confirm that:\n"
@@ -396,7 +379,6 @@ _EN: dict[str, str] = {
         "5. You may remove your works from the Community at any time."
     ),
 
-    # Account Center & Message Box
     "account_center_title": "OpenFocus Account & Messages",
     "account_center_tab_account": "My Account",
     "account_center_tab_messages": "Message Box",
@@ -453,7 +435,6 @@ _EN: dict[str, str] = {
     "account_center_messages_empty": "No notifications yet.",
     "account_center_jump_to_work": "View Work",
 
-    # Canonical AI Tags & Interests (13)
     "gallery_tag_insects": "Insects",
     "gallery_tag_arachnids": "Arachnids",
     "gallery_tag_botanical": "Botanical",
@@ -468,7 +449,6 @@ _EN: dict[str, str] = {
     "gallery_tag_abstract_texture": "Abstract Texture",
     "gallery_tag_other": "Other",
 
-    # Canonical Report Reasons (7)
     "gallery_report_reason_nsfw_explicit": "Explicit or adult content",
     "gallery_report_reason_spam_advertising": "Spam or advertising",
     "gallery_report_reason_harassment_hate": "Harassment or hate speech",
@@ -477,7 +457,6 @@ _EN: dict[str, str] = {
     "gallery_report_reason_privacy_violation": "Privacy violation",
     "gallery_report_reason_other": "Other reason",
 
-    # Canonical Content Rejection Reasons (5)
     "gallery_reject_reason_nsfw_explicit": "Explicit adult content detected",
     "gallery_reject_reason_violence_gore": "Violent or graphic content detected",
     "gallery_reject_reason_hate_symbol": "Hate symbol or offensive imagery detected",
@@ -485,7 +464,6 @@ _EN: dict[str, str] = {
     "gallery_reject_reason_policy_violation": "Community policy violation",
     "gallery_reject_reason_moderation_takedown": "Removed by moderator",
 
-    # Canonical Badges (9)
     "gallery_badge_pioneer_creator": "Pioneer Creator",
     "gallery_badge_top_7d": "7-Day Top Creator",
     "gallery_badge_top_1m": "Monthly Top Creator",
@@ -496,7 +474,6 @@ _EN: dict[str, str] = {
     "gallery_badge_featured_work": "Featured Work",
     "gallery_badge_pro_supporter": "Pro Supporter",
 
-    # Structured Notification Templates (14 API v1 + 9 extended aliases)
     "gallery_notif_work_liked": "{actor} and {others} others liked your work \"{work_title}\".",
     "gallery_notif_work_liked_single": "{actor} liked your work \"{work_title}\".",
     "gallery_notif_work_commented": "{actor} commented on your work \"{work_title}\".",
@@ -522,7 +499,6 @@ _EN: dict[str, str] = {
     "gallery_notif_points_purchased": "Purchase complete: +{points} points credited.",
     "gallery_notif_points_gifted": "You received a gift of +{points} points.",
 
-    # Canonical API Error Codes (35)
     "gallery_err_unauthorized": "Please sign in to continue.",
     "gallery_err_account_disabled": "This account is currently disabled.",
     "gallery_err_gallery_disabled": "OpenFocus Community is temporarily unavailable.",

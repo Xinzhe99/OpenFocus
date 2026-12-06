@@ -49,7 +49,6 @@ def _read_details(path, page, fingerprint):
                 if orientation in (5, 6, 7, 8):
                     width, height = height, width
                 result['size'] = (width, height)
-                # Resolve the nested IFD before closing the image stream.
                 nested = dict(exif.get_ifd(0x8769)) if 0x8769 in exif else {}
                 values = {tag: exif.get(tag, nested.get(tag)) for tag, _ in _FIELDS}
                 exif = values
@@ -76,7 +75,7 @@ def _read_details(path, page, fingerprint):
         stat = os.stat(path)
         if (stat.st_size, stat.st_mtime_ns) != stamp:
             return {'fields': []}
-    except Exception:  # Missing, replaced, malformed or unsupported sources.
+    except Exception:
         return {'fields': []}
     return result
 

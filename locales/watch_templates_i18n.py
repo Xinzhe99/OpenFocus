@@ -5,7 +5,6 @@ from __future__ import annotations
 
 WATCH_TEMPLATES_TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        # Filename templates & completion sound (#19)
         "output_template_label": "Filename template",
         "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
         "output_template_hint": "Optional dynamic template. Click tokens below to insert; leave empty for the default naming.",
@@ -13,12 +12,10 @@ WATCH_TEMPLATES_TRANSLATIONS: dict[str, dict[str, str]] = {
         "output_template_clear": "Reset",
         "render_complete_sound_label": "Play sound when rendering finishes",
         "render_complete_sound_hint": "Play a subtle system notification chime when a full render or batch job completes.",
-        # EXIF exposure split (#18)
         "batch_split_exposure": "By Exposure (EXIF)",
         "batch_ev_step": "EV bucket step:",
         "batch_unit_ev": "EV",
         "batch_preview_fmt_exposure": "Preview: {} images → {} exposure stacks (step: {} EV)",
-        # Watch Folder Monitor (#17)
         "action_watch_folder": "Watch Folder Monitor...",
         "action_watch_folder_hint": "Automatically detect and render incoming focus stacks in a watched folder.",
         "watch_folder_title": "Watch Folder Monitor",
