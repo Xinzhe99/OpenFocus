@@ -1448,7 +1448,8 @@ def test_retouch_control_hints_include_shortcut_scope(qapp):
         assert trans.t('retouch_shortcut_scope') in dlg.btn_before.toolTip()
         assert 'Ctrl+Shift+K' in dlg.btn_save_checkpoint.toolTip()
         assert 'Ctrl+Shift+L' in dlg.btn_load_checkpoint.toolTip()
-        for button in (dlg.btn_shortcuts, dlg.btn_tones, dlg.btn_restore_all):
+        assert '(T)' in dlg.btn_tones.toolTip()
+        for button in (dlg.btn_shortcuts, dlg.btn_restore_all):
             assert trans.t('retouch_no_shortcut') in button.toolTip()
         assert 'Esc' in dlg.btn_cancel.toolTip()
         assert dlg.rb_source.toolTip() and dlg.rb_restore.toolTip()

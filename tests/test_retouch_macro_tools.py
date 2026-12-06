@@ -4,9 +4,10 @@ from __future__ import annotations
 import time
 import numpy as np
 import pytest
-from PyQt6.QtCore import QEvent, QPointF, Qt
+from PyQt6.QtCore import QEvent, QPointF, Qt, QTimer
 from PyQt6.QtGui import QKeyEvent, QMouseEvent
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit
 
 from controllers.output_manager import OutputRecord
 from core.render_context import RenderedDepth, build_render_context
@@ -344,6 +345,137 @@ def test_source_local_offset_and_auto_align_patch(tmp_path):
 # ---------------------------------------------------------------------------
 # GUI integration: Sidebar visibility, F9, Depth Map Overlay, Alt+Click, Themes
 # ---------------------------------------------------------------------------
+
+def test_canvas_quick_actions_respect_focus_and_edit_guards(qapp):
+    result = np.full((80, 100, 3), 100, dtype=np.uint8)
+    dlg = _open_dialog(qapp, [result, result + 20], result)
+    canvas = dlg.result_canvas
+    keys = (Qt.Key.Key_X, Qt.Key.Key_T, Qt.Key.Key_A)
+    opened = []
+
+    def focus_canvas(widget):
+        # Offscreen Qt has no window manager to reactivate the owner of a closed modal.
+        QApplication.setActiveWindow(dlg)
+        widget.setFocus()
+        assert qapp.focusWidget() is widget
+
+    def dismiss_action():
+        modal = qapp.activeModalWidget()
+        if modal is not None and modal is not dlg:
+            opened.append(modal.windowTitle())
+            for key in keys:
+                QTest.keyClick(modal, key)
+            modal.reject()
+
+    # Dismiss real dialogs even if a guarded key unexpectedly opens one.
+    timer = QTimer(dlg)
+    timer.timeout.connect(dismiss_action)
+    timer.start(10)
+    try:
+        dlg.activateWindow()
+        for widget in (dlg.source_canvas, canvas):
+            focus_canvas(widget)
+            QTest.keyClick(widget, Qt.Key.Key_B)
+            assert dlg.doc.tool == "source"
+            QTest.keyClick(widget, Qt.Key.Key_X)
+            assert dlg.doc.tool == "exposure"
+
+        for key, title in ((Qt.Key.Key_T, "retouch_tones_title"),
+                           (Qt.Key.Key_A, "retouch_auto_bg")):
+            focus_canvas(canvas)
+            QTest.keyClick(canvas, key)
+            assert opened[-1] == trans.t(title)
+            assert dlg.doc.tool == "exposure"
+        assert len(opened) == 2
+        opened.clear()
+
+        focus_canvas(canvas)
+        QTest.keyClick(canvas, Qt.Key.Key_E)
+        assert dlg.doc.tool == "restore"
+        QTest.keyClick(canvas, Qt.Key.Key_S)
+        assert dlg.doc.tool == "clone"
+        QTest.keyClick(canvas, Qt.Key.Key_B)
+
+        spin = dlg.num_diameter.spin
+        text = QLineEdit(dlg)
+        text.show()
+        for widget in (text, spin, spin.lineEdit()):
+            widget.setFocus()
+            focused = qapp.focusWidget()
+            assert focused in (widget, spin)
+            for key in keys:
+                QTest.keyClick(focused, key)
+            assert dlg.doc.tool == "source"
+            assert not opened
+        text.hide()
+
+        focus_canvas(canvas)
+        for key in keys:
+            for modifier in (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier,
+                             Qt.KeyboardModifier.MetaModifier, Qt.KeyboardModifier.ShiftModifier):
+                QTest.keyClick(canvas, key, modifier)
+            repeat = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, "", True)
+            qapp.sendEvent(canvas, repeat)
+        assert dlg.doc.tool == "source"
+        assert not opened
+
+        assert dlg.begin_stroke(30, 30)
+        for key in keys:
+            QTest.keyClick(canvas, key)
+        assert dlg.doc.tool == "source"
+        assert not opened
+        dlg._cancel_stroke()
+
+        # A child modal which is not one of the workspace's tracked edit dialogs.
+        child = QDialog(dlg)
+        child.setModal(True)
+        child.show()
+        assert qapp.activeModalWidget() is child
+        for key in keys:
+            QTest.keyClick(child, key)
+        child.reject()
+        assert dlg.doc.tool == "source"
+        assert not opened
+
+        focus_canvas(canvas)
+        QTest.keyPress(canvas, Qt.Key.Key_Tab)
+        assert dlg.preview_mode == "before"
+        for key in keys:
+            QTest.keyClick(canvas, key)
+        QTest.keyRelease(canvas, Qt.Key.Key_Tab)
+        assert dlg.preview_mode is None
+        assert dlg.doc.tool == "source"
+        assert not opened
+
+        QTest.keyClick(canvas, Qt.Key.Key_X)
+        assert dlg.begin_stroke(30, 30)
+        dlg.end_stroke()
+        assert dlg.doc.is_dirty
+        dlg.close()
+        confirm = dlg._confirm_box
+        assert confirm is not None and confirm.isVisible()
+        for key in keys:
+            QTest.keyClick(confirm, key)
+        assert dlg._confirm_box is confirm
+        assert not opened
+        confirm.reject()
+        focus_canvas(canvas)
+
+        def apply_with_keyboard_attempts(*_):
+            assert dlg._applying
+            for key in keys:
+                QTest.keyClick(canvas, key)
+            return True, ""
+
+        dlg.apply_callback = apply_with_keyboard_attempts
+        assert dlg._apply(close_on_success=False)
+        assert dlg.doc.tool == "exposure"
+        assert not opened
+    finally:
+        timer.stop()
+        dlg._allow_close = True
+        dlg.close()
+
 
 def test_gui_tool_specific_sidebar_visibility_and_shortcuts(qapp, monkeypatch):
     h, w = 80, 100

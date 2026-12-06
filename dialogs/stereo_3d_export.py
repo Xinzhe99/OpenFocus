@@ -6,7 +6,7 @@ import logging
 from threading import Event
 
 import cv2
-from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -257,7 +258,10 @@ class StereoPairExportDialog(_StereoExportDialog):
 
 
 class TurntableExportDialog(QDialog):
-    """Configure 3D turntable rotation MP4 video / animated GIF export."""
+    """Configure the camera motion and output of a 3D turntable animation."""
+
+    _FORMATS = ("mp4", "avi", "gif")
+    _SETTINGS = "export/turntable"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -273,8 +277,8 @@ class TurntableExportDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
         self.format_combo = QComboBox()
-        self.format_combo.addItem("MP4 Video (.mp4)", "mp4")
-        self.format_combo.addItem("Animated GIF (.gif)", "gif")
+        for container in self._FORMATS:
+            self.format_combo.addItem(trans.t(f"depth_3d_video_format_{container}"), container)
         form.addRow(trans.t("depth_3d_video_format"), self.format_combo)
 
         self.motion_combo = QComboBox()
@@ -287,42 +291,159 @@ class TurntableExportDialog(QDialog):
         self.res_combo.addItem("640 × 480", (640, 480))
         self.res_combo.addItem("800 × 600", (800, 600))
         self.res_combo.addItem("1280 × 720", (1280, 720))
+        self.res_combo.addItem(trans.t("depth_3d_video_custom"), None)
         self.res_combo.setCurrentIndex(1)
         form.addRow(trans.t("depth_3d_video_resolution"), self.res_combo)
 
-        self.frames_spin = StepperSpinBox(minimum=12, maximum=180, decimals=0, step=6, value=48)
-        self.frames_spin.setRange(12, 180)
-        self.frames_spin.setValue(48)
+        self.width_edit = QLineEdit("800")
+        self.height_edit = QLineEdit("600")
+        form.addRow(trans.t("depth_3d_video_width"), self.width_edit)
+        form.addRow(trans.t("depth_3d_video_height"), self.height_edit)
+
+        self.frames_spin = StepperSpinBox(minimum=12, maximum=360, step=6, value=48)
         form.addRow(trans.t("depth_3d_video_frames"), self.frames_spin)
 
         self.fps_spin = StepperSpinBox(minimum=6, maximum=60, decimals=0, step=2, value=24)
-        self.fps_spin.setRange(6, 60)
-        self.fps_spin.setValue(24)
+        self.fps_spin.setKeyboardTracking(True)
         self.fps_spin.setSuffix(" FPS")
         form.addRow(trans.t("depth_3d_video_fps"), self.fps_spin)
 
-        self.format_combo.currentIndexChanged.connect(self._on_format_changed)
+        self._form = form
         layout.addLayout(form)
+        self.timing_label = QLabel(trans.t("depth_3d_video_gif_timing"))
+        self.timing_label.setWordWrap(True)
+        layout.addWidget(self.timing_label)
+        self.error_label = QLabel()
+        self.error_label.setObjectName("errorLabel")
+        self.error_label.setWordWrap(True)
+        layout.addWidget(self.error_label)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
         cancel_btn = QPushButton(trans.t("btn_cancel"))
         cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.setObjectName("primaryButton")
-        ok_btn.setDefault(True)
-        ok_btn.clicked.connect(self.accept)
+        self.ok_btn = QPushButton(trans.t("btn_ok"))
+        self.ok_btn.setObjectName("primaryButton")
+        self.ok_btn.setDefault(True)
+        self.ok_btn.clicked.connect(self.accept)
         btns.addWidget(cancel_btn)
-        btns.addWidget(ok_btn)
+        btns.addWidget(self.ok_btn)
         layout.addLayout(btns)
         register_help_target(self, "stereo_3d")
 
+        settings = get_settings()
+        container = settings.value(f"{self._SETTINGS}/format", "mp4")
+        if container in self._FORMATS:
+            self.format_combo.setCurrentIndex(self.format_combo.findData(container))
+        self._restore_format(restore_fps=True)
+        self.format_combo.currentIndexChanged.connect(self._on_format_changed)
+        self.res_combo.currentIndexChanged.connect(self._on_resolution_changed)
+        self.width_edit.textChanged.connect(self._update_validation)
+        self.height_edit.textChanged.connect(self._update_validation)
+        for spin in (self.frames_spin, self.fps_spin):
+            spin.lineEdit().textChanged.connect(self._update_validation)
+            spin.valueChanged.connect(self._update_validation)
+            spin.editingFinished.connect(self._update_validation)
+            spin.installEventFilter(self)
+            spin.lineEdit().installEventFilter(self)
+        self._on_resolution_changed()
+        self.timing_label.setVisible(self.format_combo.currentData() == "gif")
+
     def _on_format_changed(self):
-        fmt = self.format_combo.currentData()
-        if fmt == "gif" and self.fps_spin.value() > 20:
-            self.fps_spin.setValue(15)
-        elif fmt == "mp4" and self.fps_spin.value() == 15:
-            self.fps_spin.setValue(24)
+        self._restore_format(restore_fps=False)
+        self.timing_label.setVisible(self.format_combo.currentData() == "gif")
+        self._update_validation()
+
+    def _on_resolution_changed(self):
+        custom = self.res_combo.currentData() is None
+        self._form.setRowVisible(self.width_edit, custom)
+        self._form.setRowVisible(self.height_edit, custom)
+        self._update_validation()
+
+    def _restore_format(self, *, restore_fps):
+        container = self.format_combo.currentData()
+        saved = get_settings().value(f"{self._SETTINGS}/{container}")
+        if not isinstance(saved, dict):
+            return
+        width, height = saved.get("width"), saved.get("height")
+        if (type(width) is int and type(height) is int
+                and not self._dimension_error((width, height), container)):
+            self.width_edit.setText(str(width))
+            self.height_edit.setText(str(height))
+            preset = self.res_combo.findData((width, height)) if saved.get("preset") else -1
+            self.res_combo.setCurrentIndex(preset if preset >= 0 else self.res_combo.count() - 1)
+        motion = self.motion_combo.findData(saved.get("motion"))
+        if motion >= 0:
+            self.motion_combo.setCurrentIndex(motion)
+        frames, fps = saved.get("frames"), saved.get("fps")
+        if type(frames) is int and 12 <= frames <= 360:
+            self.frames_spin.setValue(frames)
+        if restore_fps and type(fps) is int and 6 <= fps <= self._max_fps(container):
+            self.fps_spin.setValue(fps)
+
+    def remember_options(self, options: TurntableOptions):
+        """Persist the options after confirming a valid destination."""
+        container = options.output_format
+        settings = get_settings()
+        settings.setValue(f"{self._SETTINGS}/{container}", {
+            "width": options.width,
+            "height": options.height,
+            "preset": self.res_combo.currentData() is not None,
+            "motion": options.motion_mode,
+            "frames": options.frame_count,
+            "fps": options.fps,
+        })
+        settings.setValue(f"{self._SETTINGS}/format", container)
+
+    def _dimensions(self):
+        preset = self.res_combo.currentData()
+        if preset is not None:
+            return preset
+        width, height = self.width_edit.text().strip(), self.height_edit.text().strip()
+        if width.isdecimal() and height.isdecimal() and max(len(width), len(height)) <= 4:
+            return int(width), int(height)
+        return 0, 0
+
+    @staticmethod
+    def _dimension_error(dimensions, container):
+        width, height = dimensions
+        if not (64 <= width <= 4096 and 64 <= height <= 4096):
+            return "depth_3d_video_dimension_range"
+        if container != "gif" and (width % 2 or height % 2):
+            return "depth_3d_video_even_dimensions"
+        return ""
+
+    @staticmethod
+    def _max_fps(container):
+        return 50 if container == "gif" else 60
+
+    def _update_validation(self):
+        container = self.format_combo.currentData()
+        errors = []
+        dimension_error = self._dimension_error(self._dimensions(), container)
+        if dimension_error:
+            errors.append(trans.t(dimension_error))
+        if not self.frames_spin.hasAcceptableInput():
+            errors.append(trans.t("depth_3d_video_frame_range"))
+        max_fps = self._max_fps(container)
+        fps = self.fps_spin.valueFromText(self.fps_spin.text())
+        if not self.fps_spin.hasAcceptableInput() or fps > max_fps:
+            errors.append(trans.t("depth_3d_video_fps_range").format(max_fps=max_fps))
+        self.error_label.setText("\n".join(errors))
+        self.error_label.setVisible(bool(errors))
+        self.ok_btn.setEnabled(not errors)
+        return not errors
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not self._update_validation()):
+            return True
+        return super().eventFilter(watched, event)
+
+    def accept(self):
+        if self._update_validation():
+            super().accept()
 
     def build_options(
         self,
@@ -340,14 +461,14 @@ class TurntableExportDialog(QDialog):
         wireframe_rgb: tuple[int, int, int] | None = None,
         pan: tuple[float, float] = (0.0, 0.0),
     ) -> TurntableOptions:
-        width, height = self.res_combo.currentData() or (800, 600)
+        width, height = self._dimensions()
         return TurntableOptions(
-            output_format=str(self.format_combo.currentData() or "mp4"),
-            width=int(width),
-            height=int(height),
-            frame_count=int(self.frames_spin.value()),
-            fps=int(self.fps_spin.value()),
-            motion_mode=str(self.motion_combo.currentData() or "turntable_360"),
+            output_format=self.format_combo.currentData(),
+            width=width,
+            height=height,
+            frame_count=int(self.frames_spin.valueFromText(self.frames_spin.text())),
+            fps=int(self.fps_spin.valueFromText(self.fps_spin.text())),
+            motion_mode=self.motion_combo.currentData(),
             start_yaw=start_yaw,
             base_pitch=base_pitch,
             zoom=zoom,
@@ -360,4 +481,4 @@ class TurntableExportDialog(QDialog):
             accent_rgb=accent_rgb,
             wireframe_rgb=wireframe_rgb,
             pan=pan,
-        ).normalized()
+        )

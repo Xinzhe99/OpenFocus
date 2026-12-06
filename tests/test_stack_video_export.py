@@ -512,6 +512,49 @@ def test_opencv_rejects_decodable_output_with_dropped_frames(tmp_path, monkeypat
     assert not list(tmp_path.glob(".openfocus-video-*"))
 
 
+@pytest.mark.parametrize("cancel_readback", [False, True])
+def test_opencv_counts_decoded_frames_without_metadata(tmp_path, monkeypatch, cancel_readback):
+    open_capture = cv2.VideoCapture
+    readback_started = threading.Event()
+
+    def capture_without_count(path):
+        capture = open_capture(path)
+
+        def read():
+            result = capture.read()
+            if cancel_readback:
+                readback_started.set()
+            return result
+
+        return SimpleNamespace(
+            isOpened=capture.isOpened,
+            read=read,
+            get=lambda prop: 0 if prop == cv2.CAP_PROP_FRAME_COUNT else capture.get(prop),
+            grab=capture.grab,
+            release=capture.release,
+        )
+
+    target = tmp_path / "count.avi"
+    options = VideoExportOptions(container="avi")
+    frames = _solid_stack(4)
+    monkeypatch.setattr(cv2, "VideoCapture", capture_without_count)
+    if cancel_readback:
+        export_stack_video(frames[:2], target, options, prefer_ffmpeg=False)
+        previous = target.read_bytes()
+        readback_started.clear()
+        with pytest.raises(VideoExportCancelled):
+            export_stack_video(frames, target, options, prefer_ffmpeg=False, should_cancel=readback_started.is_set)
+        assert readback_started.is_set()
+        assert target.read_bytes() == previous
+        expected = 2
+    else:
+        export_stack_video(frames, target, options, prefer_ffmpeg=False)
+        expected = 4
+
+    assert len(_read_video_frames(target)[0]) == expected
+    assert set(tmp_path.iterdir()) == {target}
+
+
 def test_webm_falls_back_to_libvpx_when_vp9_missing(tmp_path, monkeypatch):
     if sve.find_ffmpeg_exe() is None:
         pytest.skip("FFmpeg executable not available")
