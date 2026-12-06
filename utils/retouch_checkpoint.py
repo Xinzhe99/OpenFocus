@@ -268,6 +268,49 @@ def read_checkpoint(path):
         raise ValueError('Invalid retouch checkpoint') from exc
 
 
+def checkpoint_summary(doc, path, cancelled=None):
+    """Read counts and compare recorded source metadata without accessing pixels."""
+    _cancel_checkpoint(cancelled)
+    record = read_checkpoint(path)
+    _cancel_checkpoint(cancelled)
+    try:
+        if not isinstance(record, dict) or type(record.get('version')) is not int or record['version'] not in (1, 2):
+            raise ValueError('Unsupported retouch history version')
+        operations = record['operations']
+        if not isinstance(operations, list) or len(operations) > MAX_OPERATIONS:
+            raise ValueError('Invalid retouch operation list')
+        count = len(operations)
+        cursor = _integer(record['cursor'], 0, count)
+        undo = _integer(record['undo_count'], 0, cursor)
+        redo = _integer(record['redo_count'], count - cursor, count - cursor)
+        base, frames = record['base'], record['frames']
+        matches = _matches_image_metadata(base, doc.base)
+        if not isinstance(frames, list):
+            raise ValueError('Invalid checkpoint source list')
+        matches &= len(frames) == len(doc.frames)
+        for index, saved in enumerate(frames):
+            _cancel_checkpoint(cancelled)
+            frame = doc.frames[index] if index < len(doc.frames) else None
+            same_image = _matches_image_metadata(saved['image'], frame.image if frame else None)
+            geometry = saved['id'], saved['offset_x'], saved['offset_y'], saved['aligned']
+            matches &= same_image and frame is not None and geometry == (
+                str(frame.frame_id), frame.offset_x, frame.offset_y, frame.aligned)
+        if matches and doc.checkpoint_ready:
+            matches = doc._provenance == {'base': base, 'frames': frames}
+        return count, undo, redo, matches
+    except (KeyError, TypeError) as exc:
+        raise ValueError('Invalid retouch checkpoint metadata') from exc
+
+
+def _matches_image_metadata(saved, image):
+    if saved is None:
+        return False
+    shape, dtype = saved['shape'], saved['dtype']
+    if not isinstance(shape, list) or not isinstance(dtype, str):
+        raise ValueError('Invalid checkpoint image metadata')
+    return image is not None and tuple(shape) == image.shape and dtype == image.dtype.str
+
+
 def _replay_checkpoint(doc, path, cancelled=None):
     if doc.stroke_active:
         raise ValueError('Finish the current stroke before loading')
@@ -588,10 +631,17 @@ def _admit_archive_directory(stream, cancelled=None):
     from core.resource_policy import require_memory
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
-    length = min(size, 65557)
+    # OpenFocus writes archives without comments. Read the end record directly
+    # so a metadata preview does not scan into neighboring pixel members.
+    length = min(size, 22)
     stream.seek(size - length)
     end = stream.read(length)
-    position = end.rfind(b'PK\x05\x06')
+    position = 0
+    if not (len(end) == 22 and end.startswith(b'PK\x05\x06') and end.endswith(b'\x00\x00')):
+        length = min(size, 65557)
+        stream.seek(size - length)
+        end = stream.read(length)
+        position = end.rfind(b'PK\x05\x06')
     if position < 0 or len(end) - position < 22:
         raise ValueError('Invalid retouch checkpoint archive')
     fields = struct.unpack('<4s4H2LH', end[position:position + 22])

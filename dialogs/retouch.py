@@ -12,6 +12,7 @@ dialog open.
 from __future__ import annotations
 
 import os
+import re
 from collections import OrderedDict
 from functools import partial
 from math import ceil
@@ -1045,23 +1046,34 @@ class _ToneWorker(QThread):
             self.error = str(exc)
 
 
+_CHECKPOINT_SAVE_KEY = "Ctrl+Shift+K"
+_CHECKPOINT_LOAD_KEY = "Ctrl+Shift+L"
+
+
 class _CheckpointWorker(QThread):
     def __init__(self, doc, operation, path=None):
         super().__init__()
         self.doc = doc
         self.operation = operation
         self.path = path
+        self.result = None
         self.error = None
         self.cancelled = False
 
     def run(self):
         try:
+            if self.operation == "summary":
+                from utils.retouch_checkpoint import checkpoint_summary
+                self.result = checkpoint_summary(self.doc, self.path, self.isInterruptionRequested)
+                self.cancelled = self.isInterruptionRequested()
+                return
             if not self.doc.checkpoint_ready:
                 self.doc.initialize_checkpoint(self.isInterruptionRequested)
             if self.operation == "save":
                 self.doc.save_checkpoint(self.path, self.isInterruptionRequested)
             else:
                 self.doc.load_checkpoint(self.path, self.isInterruptionRequested)
+            self.result = True
         except Exception as exc:
             self.error = exc
             self.cancelled = self.isInterruptionRequested()
@@ -1102,9 +1114,10 @@ class _RetouchProgressDialog(QDialog):
 
 class _CheckpointDialog(_RetouchProgressDialog):
     def __init__(self, doc, path, parent, operation="load"):
-        super().__init__(trans.t("retouch_checkpoint_" + operation),
-                         trans.t("retouch_checkpoint_saving" if operation == "save" else
-                                 "retouch_checkpoint_loading"),
+        title = "save" if operation == "save" else "load"
+        message = {"save": "saving", "load": "loading", "summary": "reading"}[operation]
+        super().__init__(trans.t("retouch_checkpoint_" + title),
+                         trans.t("retouch_checkpoint_" + message),
                          _CheckpointWorker(doc, operation, path), parent)
 
 
@@ -2331,8 +2344,12 @@ class RetouchDialog(QDialog):
 
         self.btn_undo.setToolTip(trans.t("retouch_tip_undo") + " (Ctrl+Z)")
         self.btn_redo.setToolTip(trans.t("retouch_tip_redo") + " (Ctrl+Y / Ctrl+Shift+Z)")
-        self.btn_save_checkpoint.setToolTip(trans.t("retouch_tip_save") + "\n" + no_key)
-        self.btn_load_checkpoint.setToolTip(trans.t("retouch_tip_load") + "\n" + no_key)
+        self.btn_save_checkpoint.setToolTip(
+            trans.t("retouch_tip_save") + f" ({_CHECKPOINT_SAVE_KEY})\n"
+            + trans.t("retouch_shortcut_scope"))
+        self.btn_load_checkpoint.setToolTip(
+            trans.t("retouch_tip_load") + f" ({_CHECKPOINT_LOAD_KEY})\n"
+            + trans.t("retouch_shortcut_scope"))
         self.btn_before.setToolTip(trans.t("retouch_shortcut_before") + " (Tab)\n"
                                    + trans.t("retouch_shortcut_scope"))
         self.btn_locate_frame.setToolTip(trans.t("retouch_locate_frame_hint") + " (F9)")
@@ -3588,6 +3605,8 @@ class RetouchDialog(QDialog):
                 (trans.t('retouch_shortcut_pan_keys'), 'retouch_shortcut_pan'))),
             ('retouch_shortcut_actions', (
                 ('Ctrl+Z', 'retouch_undo'), ('Ctrl+Y / Ctrl+Shift+Z', 'retouch_redo'),
+                (_CHECKPOINT_SAVE_KEY, 'retouch_checkpoint_save'),
+                (_CHECKPOINT_LOAD_KEY, 'retouch_checkpoint_load'),
                 ('Ctrl+Enter', 'retouch_apply'), ('Esc', 'retouch_shortcut_escape'))),
         )
         for title, entries in groups:
@@ -4151,20 +4170,25 @@ class RetouchDialog(QDialog):
         paths.extend(frame.name for frame in self.doc.frames if os.path.isabs(frame.name))
         return paths
 
+    def _retouch_file_directory(self):
+        from utils.settings_store import get_last_dialog_dir
+
+        if self.input_paths:
+            return os.path.dirname(self.input_paths[0])
+        return get_last_dialog_dir() or ""
+
     def _save_resumable_project(self) -> None:
         if self._action_blocked() or self._source_loading:
             return
         from controllers.export_manager import ExportManager
         from utils.project_file import PROJECT_SUFFIX
         from utils.retouch_project import save_retouch_project
-        from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
+        from utils.settings_store import set_last_dialog_dir
 
         suggested = self._resumable_project_path
         if suggested is None:
-            directory = (os.path.dirname(self.input_paths[0]) if self.input_paths else
-                         get_last_dialog_dir())
             stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
-            suggested = os.path.join(directory or "", stem + "-retouch" + PROJECT_SUFFIX)
+            suggested = os.path.join(self._retouch_file_directory(), stem + "-retouch" + PROJECT_SUFFIX)
         title = trans.t("retouch_project_save")
         path, _ = FileDialog.getSaveFileName(
             self, title, suggested, f"OpenFocus Project (*{PROJECT_SUFFIX})")
@@ -4199,10 +4223,16 @@ class RetouchDialog(QDialog):
         self._set_notice(trans.t("retouch_project_saved"))
 
     def _save_checkpoint(self) -> None:
-        if self._action_blocked():
+        if self._action_blocked() or self._source_loading:
             return
+        from controllers.export_manager import ExportManager
+
+        stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
+        # Dots can leave a reserved Windows device name before the extension.
+        stem = re.sub(r"[.\x00-\x1f]", "_", stem)[:58]
+        suggested = os.path.join(self._retouch_file_directory(), stem + "-retouch.ofretouch")
         path, _ = FileDialog.getSaveFileName(
-            self, trans.t("retouch_checkpoint_save"), "",
+            self, trans.t("retouch_checkpoint_save"), suggested,
             trans.t("retouch_checkpoint_filter"))
         if not path:
             return
@@ -4214,55 +4244,64 @@ class RetouchDialog(QDialog):
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, trans.t("msg_error"), str(exc))
             return
-        dialog = _CheckpointDialog(self.doc, path, self, operation="save")
-        self._checkpoint_dialog = dialog
-        try:
-            dialog.start()
-            error = dialog.worker.error
-            cancelled = dialog.worker.cancelled
-        finally:
-            self._checkpoint_dialog = None
-            dialog.worker.deleteLater()
-            dialog.deleteLater()
-        if error is not None and not cancelled:
-            QMessageBox.critical(self, trans.t("msg_error"),
-                                 trans.t("retouch_checkpoint_save_failed") + "\n\n"
-                                 + str(error))
+        self._run_checkpoint_dialog(path, "save")
 
     def _load_checkpoint(self) -> None:
-        if self._action_blocked():
+        if self._action_blocked() or self._source_loading:
             return
         path, _ = FileDialog.getOpenFileName(
             self, trans.t("retouch_checkpoint_load"), "",
             trans.t("retouch_checkpoint_filter"))
         if not path:
             return
-        if self.doc.is_dirty and QMessageBox.question(
-                self, trans.t("retouch_checkpoint_load"),
-                trans.t("retouch_checkpoint_replace"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+        summary = self._run_checkpoint_dialog(path, "summary")
+        if summary is None:
             return
-        dialog = _CheckpointDialog(self.doc, path, self)
-        self._checkpoint_dialog = dialog
+        count, undo, redo, matches = summary
+        status = trans.t("retouch_checkpoint_sources_match" if matches else
+                         "retouch_checkpoint_sources_differ")
+        text = trans.t("retouch_checkpoint_summary").format(operations=count, undo=undo, redo=redo)
+        text += "\n\n" + status
+        if self.doc.is_dirty or self._has_unsaved_changes():
+            text += "\n\n" + trans.t("retouch_checkpoint_replace")
+        confirm = QMessageBox(QMessageBox.Icon.Question, trans.t("retouch_checkpoint_load"),
+                              text, QMessageBox.StandardButton.Cancel, self)
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        restore = confirm.addButton(trans.t("retouch_checkpoint_restore"),
+                                    QMessageBox.ButtonRole.AcceptRole)
+        confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        self._checkpoint_dialog = confirm
         try:
-            dialog.start()
-            error = dialog.worker.error
-            cancelled = dialog.worker.cancelled
+            confirm.exec()
+            accepted = confirm.clickedButton() == restore
         finally:
             self._checkpoint_dialog = None
-            dialog.worker.deleteLater()
-            dialog.deleteLater()
-        if error is not None:
-            if not cancelled:
-                QMessageBox.critical(
-                    self, trans.t("msg_error"),
-                    trans.t("retouch_checkpoint_load_failed") + "\n\n" + str(error))
+            confirm.deleteLater()
+        if not accepted or not self._run_checkpoint_dialog(path, "load"):
             return
         self._refresh_result_display()
         self._update_dirty_ui()
         self._update_controls()
         self._update_status()
+
+    def _run_checkpoint_dialog(self, path, operation):
+        dialog = _CheckpointDialog(self.doc, path, self, operation=operation)
+        self._checkpoint_dialog = dialog
+        worker = dialog.worker
+        try:
+            dialog.start()
+            result, error, cancelled = worker.result, worker.error, worker.cancelled
+        finally:
+            self._checkpoint_dialog = None
+            worker.deleteLater()
+            dialog.deleteLater()
+        if error is not None and not cancelled:
+            key = ("retouch_checkpoint_save_failed" if operation == "save" else
+                   "retouch_checkpoint_load_failed")
+            QMessageBox.critical(self, trans.t("msg_error"),
+                                 trans.t(key) + "\n\n" + str(error))
+        if not cancelled:
+            return result
 
     def _has_unsaved_changes(self) -> bool:
         if self._project_saved_operations is None:
@@ -4890,6 +4929,13 @@ class RetouchDialog(QDialog):
         # numeric field must never resize the brush or change frames.
         if not self._canvas_focused():
             return False
+        if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            if key == Qt.Key.Key_K:
+                self._save_checkpoint()
+                return True
+            if key == Qt.Key.Key_L:
+                self._load_checkpoint()
+                return True
         if shift and self.doc.tool == "source" and key in (
                 Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
             step = {
