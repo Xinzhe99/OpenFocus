@@ -254,7 +254,8 @@ def _reduce_energy_bands(energy, peak, median, indices, check_cancel, progress_c
             progress_cb(min(height, y + rows) / height)
 
 
-def focus_measures(G, sigma=None, *, cancelled=None, use_gpu=True, progress=None):
+def focus_measures(G, sigma=None, *, cancelled=None, use_gpu=True, progress=None,
+                   resource_notice=None):
     """Per-pixel focus measures from smoothed Laplacian energy E across the stack.
 
     ratio = log10(max E / median E): how much the best frame stands out.
@@ -282,6 +283,8 @@ def focus_measures(G, sigma=None, *, cancelled=None, use_gpu=True, progress=None
                 E = create_frame(G.shape, G.dtype)
             except ScratchSpaceError as exc:
                 log.info('Background focus using CPU bands: %s', exc)
+                if resource_notice is not None:
+                    resource_notice('cpu_focus')
         else:
             E = np.empty(G.shape, dtype=G.dtype)
 
@@ -306,6 +309,8 @@ def focus_measures(G, sigma=None, *, cancelled=None, use_gpu=True, progress=None
         except GpuError as exc:
             log.warning('Background focus reduction using CPU: %s', exc.__cause__ or exc)
         if reduced is None:
+            if resource_notice is not None:
+                resource_notice('cpu_focus')
             peak = np.empty((height, width), E.dtype)
             median = np.empty(peak.shape, median_dtype)
             indices = np.empty((height, width), indices_dtype)
@@ -1880,6 +1885,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                        use_gpu: bool = True, thread_count: int = 1,
                        resource_preference: str = "balanced",
                        progress: Optional[Callable[[float, str], None]] = None,
+                       resource_notice: Optional[Callable[[str], None]] = None,
                        cancelled: Optional[Callable[[], bool]] = None) -> BackgroundFillResult:
     """Replace the background of `fused` with one of `frames`.
 
@@ -2028,8 +2034,12 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
                     lambda done, total: advance(0.5 * done / total))
             except ScratchSpaceError as exc:
                 log.info('Background reading aligned sources on demand: %s', exc)
+                if resource_notice is not None:
+                    resource_notice('source_on_demand')
     shape = (N, H // 2, W // 2)
     G = create_frame(shape, np.float32) if disk_backed else np.empty(shape, np.float32)
+    if disk_backed and resource_notice is not None:
+        resource_notice('disk_focus')
     frame_medians = []
     valid_ends = None
     g = np.empty((H, W), np.float32)
@@ -2076,7 +2086,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *,
     step("analysing focus")
     measures, idx = focus_measures(
         G, cancelled=cancelled, use_gpu=gpu_focus,
-        progress=None if progress is None else advance)
+        progress=None if progress is None else advance, resource_notice=resource_notice)
     sub_half, thresh = subject_mask(measures, ["ratio", "peak"], None, min_island)
     peak = measures["peak"]
     del measures

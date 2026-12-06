@@ -1217,6 +1217,7 @@ class _ToneDialog(QDialog):
 
 class _AutoBackgroundWorker(QThread):
     progressed = pyqtSignal(float, str)
+    resource_notice = pyqtSignal(str)
 
     def __init__(self, doc, preset, clean, keep_soft_parts, use_gpu, thread_count=1,
                  *, resource_preference="balanced"):
@@ -1231,19 +1232,20 @@ class _AutoBackgroundWorker(QThread):
         self.resource_preference = resource_preference
         self.status = ""
         self.error = ""
+        self.memory_error = False
 
     def run(self):
         try:
             self.status = self.doc.auto_background(
                 self.preset, self.clean, self.isInterruptionRequested,
                 self.progressed.emit, keep_soft_parts=self.keep_soft_parts, use_gpu=self.use_gpu,
-                thread_count=self.thread_count, resource_preference=self.resource_preference)
-        except MemoryError as exc:
-            self.error = str(exc) or trans.t("retouch_auto_bg_failed")
+                thread_count=self.thread_count, resource_preference=self.resource_preference,
+                resource_notice=self.resource_notice.emit)
         except Exception as exc:
             if self.isInterruptionRequested():
                 self.status = "cancelled"
             else:
+                self.memory_error = isinstance(exc, MemoryError)
                 self.error = str(exc) or trans.t("retouch_auto_bg_failed")
 
 
@@ -1268,6 +1270,11 @@ class _AutoBackgroundDialog(QDialog):
         "compositing": "retouch_auto_bg_applying",
         "done": "retouch_auto_bg_applying",
         "saving the retouch": "retouch_auto_bg_applying",
+    }
+    _RESOURCE_NOTICES = {
+        'disk_focus': 'retouch_auto_bg_disk_focus',
+        'cpu_focus': 'render_gpu_cpu_fallback',
+        'source_on_demand': 'retouch_auto_bg_on_demand',
     }
 
     def __init__(self, doc, parent=None):
@@ -1370,6 +1377,11 @@ class _AutoBackgroundDialog(QDialog):
         self.selection_label = QLabel()
         self.selection_label.setWordWrap(True)
         working.addWidget(self.selection_label)
+        self.resource_notice_label = QLabel()
+        self.resource_notice_label.setObjectName('mutedLabel')
+        self.resource_notice_label.setWordWrap(True)
+        self.resource_notice_label.hide()
+        working.addWidget(self.resource_notice_label)
         self.progress_box.hide()
         # The dialog keeps the options height while working; stay compact at the top.
         layout.addWidget(self.progress_box, 0, Qt.AlignmentFlag.AlignTop)
@@ -1417,6 +1429,8 @@ class _AutoBackgroundDialog(QDialog):
         selected.extend(box.text() for box in (self.chk_clean, self.chk_soft_parts)
                         if box.isChecked())
         self.selection_label.setText(" · ".join(selected))
+        self.resource_notice_label.clear()
+        self.resource_notice_label.hide()
         self.options_scroll.hide()
         self.run_button.hide()
         self.progress_box.show()
@@ -1437,8 +1451,17 @@ class _AutoBackgroundDialog(QDialog):
         self.worker = _AutoBackgroundWorker(self.doc, preset, clean, soft_parts, use_gpu, thread_count,
                                             resource_preference=resource_preference)
         self.worker.progressed.connect(self._show_progress)
+        self.worker.resource_notice.connect(self._show_resource_notice)
         self.worker.finished.connect(self._finished)
         self.worker.start()
+
+    def _show_resource_notice(self, reason):
+        if not self.cancel_button.isEnabled():
+            return
+        message = trans.t(self._RESOURCE_NOTICES[reason])
+        previous = self.resource_notice_label.text()
+        self.resource_notice_label.setText(f"{previous}\n{message}" if previous else message)
+        self.resource_notice_label.show()
 
     def _show_progress(self, fraction, message):
         # Ignore progress already queued when Cancel or the title-bar close was pressed.
@@ -1471,6 +1494,8 @@ class _AutoBackgroundDialog(QDialog):
             self.run_button.setFocus()
             failure = trans.t("retouch_auto_bg_failed")
             detail = failure if worker.error == failure else f"{failure}\n\n{worker.error}"
+            if worker.memory_error:
+                detail += f"\n\n{trans.t('retouch_auto_bg_memory_help')}"
             QMessageBox.critical(self, trans.t("msg_error"), detail)
         elif worker.status in ("committed", "empty"):
             self.accept()

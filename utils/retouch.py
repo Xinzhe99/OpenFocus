@@ -1303,7 +1303,7 @@ class RetouchDocument:
 
     def _compute_background(self, stacked, preset, clean, keep_soft_parts,
                             cancelled, progress, use_gpu, near_end=None, thread_count=1,
-                            *, resource_preference="balanced"):
+                            *, resource_preference="balanced", resource_notice=None):
         from core.background_fill import replace_background
         from core.frame_resolution_cache import borrow_retained_frame
         from core.resource_policy import heavy_job
@@ -1323,7 +1323,8 @@ class RetouchDocument:
                 keep_soft_parts=keep_soft_parts, near_end=near_end,
                 composite_onto=None if stacked is self.base and not self.is_dirty else self.working,
                 cancelled=cancelled, progress=analyse if progress is not None else None,
-                use_gpu=use_gpu, thread_count=thread_count, resource_preference=resource_preference)
+                use_gpu=use_gpu, thread_count=thread_count, resource_preference=resource_preference,
+                resource_notice=resource_notice)
 
     def _focus_near_end(self, cancelled=None) -> Optional[int]:
         """The nearest-focus end of the frames from their sources' EXIF focus
@@ -1342,7 +1343,7 @@ class RetouchDocument:
     def auto_background(self, preset: str = "auto", clean: bool = True,
                         cancelled=None, progress=None, keep_soft_parts: bool = False,
                         *, use_gpu: bool = True, near_end=_FROM_SOURCES, thread_count: int = 1,
-                        resource_preference: str = "balanced") -> str:
+                        resource_preference: str = "balanced", resource_notice=None) -> str:
         """Replace the background of the current result with one source
         frame (see core.background_fill) as one history transaction.
 
@@ -1376,7 +1377,8 @@ class RetouchDocument:
                 near_end = self._focus_near_end(cancelled)
             result = self._compute_background(stacked, preset, clean, keep_soft_parts,
                                               cancelled, progress, use_gpu, near_end, thread_count,
-                                              resource_preference=resource_preference)
+                                              resource_preference=resource_preference,
+                                              resource_notice=resource_notice)
         except (BackgroundFillCancelled, FocusProbeCancelled, RegistrationCancelled):
             return "cancelled"
         if progress is not None:
