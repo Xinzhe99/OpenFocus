@@ -739,3 +739,92 @@ def test_incompatible_queue_snapshot_stays_on_disk_until_discarded(qapp, tmp_pat
     assert queue.remove_job(job.job_id)
     assert wait_until(lambda: not store.flush())
     assert not path.exists()
+
+
+def test_session_only_and_non_serializable_jobs_excluded_from_persistence(qapp, tmp_path):
+    from PIL import Image
+
+    from controllers.render_queue_store import FrameReference, QueueSource, RenderQueueStore, _write_pending
+    from core.source_frames import scan_source
+    from tests.test_control_channel import wait_until
+
+    paths = [tmp_path / f'f{i}.png' for i in range(2)]
+    for i, p in enumerate(paths):
+        Image.new('RGB', (8, 8), (i * 40, 20, 80)).save(p)
+    refs = []
+    for p in paths:
+        frame, = scan_source(p, header_only=True)
+        refs.append(FrameReference(frame.path, frame.page, p.name, frame.scale, (), frame.fingerprint))
+    valid_source = QueueSource(tuple(refs), 1.0, None, None, False, None)
+
+    snapshot_path = tmp_path / 'render-queue.json'
+    queue = RenderQueueManager()
+    store = RenderQueueStore(queue, snapshot_path)
+    assert wait_until(lambda: not queue.restoring)
+
+    # Enqueue a session-only job (source_reference=None), a non-serializable job, and one valid job.
+    session_job = queue.enqueue(RenderQueueItem(
+        label='ROI Session', frame_indices=(0, 1), session_only=True, source_reference=None,
+    ))
+    bad_opt_job = queue.enqueue(RenderQueueItem(
+        label='Bad Opt', frame_indices=(0, 1), options={'non_json': object()}, source_reference=valid_source,
+    ))
+    good_job = queue.enqueue(RenderQueueItem(
+        label='Persistable', frame_indices=(0, 1), source_reference=valid_source,
+    ))
+    assert wait_until(lambda: not store.flush())
+
+    # Restart: only the valid persistable job is restored; no 'unavailable' or corrupt 3-key stub blocks the queue.
+    restored = RenderQueueManager()
+    restored_store = RenderQueueStore(restored, snapshot_path)
+    assert wait_until(lambda: not restored.restoring)
+    assert [it.job_id for it in restored.items()] == [good_job]
+    assert restored.get_job(good_job).source_issue is None
+    assert restored.get_job(session_job) is None
+    assert restored.get_job(bad_opt_job) is None
+    restored_store.closed = True
+
+    # Writing ONLY session-only jobs deletes the snapshot file cleanly.
+    _write_pending(snapshot_path, [RenderQueueItem(session_only=True, source_reference=None)], {})
+    assert not snapshot_path.exists()
+
+
+def test_capture_source_freezes_roi_rect_and_crop_only_guards_substacks(qapp):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtWidgets import QListWidget
+
+    from controllers.render_manager import RenderManager
+    from controllers.render_queue_store import capture_source
+    from controllers.source_manager import SourceManager
+
+    frames = [np.zeros((16, 16, 3), dtype=np.uint8) for _ in range(4)]
+    live_roi = QRectF(2.0, 3.0, 10.0, 12.0)
+    window = SimpleNamespace(
+        raw_images=frames,
+        image_filenames=[f'{i}.png' for i in range(4)],
+        roi_mode_active=True,
+        roi_aligned_images=frames,
+        lbl_result_img=SimpleNamespace(get_roi_rect=lambda: live_roi),
+        current_scale_factor=1.0,
+        included_indices=lambda: [0, 1, 2, 3],
+        effective_stack=lambda: (frames, [f'{i}.png' for i in range(4)], [0, 1, 2, 3]),
+        is_crop_only_selected=lambda: True,
+        current_fusion_method=lambda: 'openfocus_b',
+        file_list=QListWidget(),
+        excluded_frames=set(),
+        statusBar=lambda: SimpleNamespace(showMessage=lambda *a: None),
+    )
+    opts = {}
+    assert capture_source(window, (0, 1, 2, 3), opts) is None
+    assert opts['roi_rect'] == (2.0, 3.0, 10.0, 12.0)
+
+    # Crop-Only guards both RenderManager.start_substack_render and SourceManager context menu.
+    rm = RenderManager(window)
+    assert rm.start_substack_render([(0, 2), (2, 4)], interactive=False) == 'no_fusion_method'
+
+    sm = SourceManager(window)
+    menu = sm._build_source_context_menu({0, 1}, clicked_row=0)
+    substack_actions = [a for a in menu.actions() if a.text() == trans.t('action_render_substacks')]
+    assert len(substack_actions) == 1
+    assert not substack_actions[0].isEnabled()
+    window.file_list.deleteLater()

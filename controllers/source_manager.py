@@ -2268,7 +2268,8 @@ class SourceManager(QObject):
             active_count = len(window.included_indices())
         except Exception:
             active_count = len(getattr(window, "raw_images", ()) or ())
-        substack_action.setEnabled(active_count >= 4)
+        crop_only = bool(getattr(window, "is_crop_only_selected", lambda: False)())
+        substack_action.setEnabled(active_count >= 4 and not crop_only)
         substack_action.triggered.connect(
             lambda: getattr(window, "show_render_substacks_dialog", lambda *_a, **_k: None)()
         )

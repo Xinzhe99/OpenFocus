@@ -1631,3 +1631,52 @@ def test_watch_and_mosaic_localization_placeholders_match_across_packs():
             assert message and placeholders == fields, (code, key)
             if code != 'en' and key.startswith(('mosaic_', 'ctx_help_')):
                 assert message != english[key], (code, key)
+
+
+def test_watch_partial_retry_rerenders_after_partial_frame_repair(tmp_path):
+    """Repairing some (not all) corrupt frames must re-render instead of returning stale partial output."""
+    from core import watch_folder
+
+    stack_dir = tmp_path / 'stack'
+    stack_dir.mkdir()
+    good0 = stack_dir / '0.jpg'
+    good1 = stack_dir / '1.jpg'
+    bad2 = stack_dir / '2.jpg'
+    bad3 = stack_dir / '3.jpg'
+    _write_exif_jpeg(good0, color=(20, 20, 20))
+    _write_exif_jpeg(good1, color=(40, 40, 40))
+    bad2.write_bytes(b'corrupt frame 2')
+    bad3.write_bytes(b'corrupt frame 3')
+
+    out_dir = tmp_path / 'out'
+    cfg = watch_folder.WatchFolderConfig(
+        str(stack_dir), str(out_dir), fusion_method='guided_filter', settle_seconds=0,
+        thread_count=1, use_gpu=False,
+    )
+    paths = tuple(str(p) for p in (good0, good1, bad2, bad3))
+    candidate = watch_folder.StackCandidate('dir:stack', 'stack', str(stack_dir), paths, 'sig1')
+
+    first = watch_folder._default_render_stack(candidate, cfg, lambda: False)
+    assert isinstance(first, watch_folder._PartialRender)
+    assert first.skipped == 2
+    assert first.readable_signature
+
+    # Retrying with identical readable inputs short-circuits cleanly without creating a new file.
+    unchanged = watch_folder._default_render_stack(
+        candidate, cfg, lambda: False,
+        partial_path=first.path, partial_signature=first.readable_signature,
+    )
+    assert isinstance(unchanged, watch_folder._PartialRender)
+    assert unchanged.path == first.path
+    assert unchanged.skipped == 2
+
+    # Repair 1 of the 2 corrupt frames (now 3/4 readable, 1 still broken): MUST re-render!
+    _write_exif_jpeg(bad2, color=(220, 220, 220))
+    repaired_partial = watch_folder._default_render_stack(
+        candidate, cfg, lambda: False,
+        partial_path=first.path, partial_signature=first.readable_signature,
+    )
+    assert isinstance(repaired_partial, watch_folder._PartialRender)
+    assert repaired_partial.skipped == 1
+    assert repaired_partial.path != first.path
+    assert repaired_partial.readable_signature != first.readable_signature

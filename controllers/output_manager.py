@@ -1850,7 +1850,11 @@ class OutputManager:
             path = original.label
             try:
                 if not self._share_temp_dir or not os.path.isdir(self._share_temp_dir):
-                    self._share_temp_dir = tempfile.mkdtemp(prefix='openfocus-share-')
+                    from core.frame_storage import storage_directory
+
+                    parent = storage_directory()
+                    os.makedirs(parent, exist_ok=True)
+                    self._share_temp_dir = tempfile.mkdtemp(prefix='openfocus-share-', dir=parent)
                 record = original.snapshot_for_export()
                 name = self.window.export_manager.filename_from_label(record.label)
                 path = unique_path(os.path.join(

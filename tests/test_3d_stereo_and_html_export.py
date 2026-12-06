@@ -306,6 +306,50 @@ def test_html_animation_dialog_discards_obsolete_estimates(qapp, monkeypatch):
         dlg.close()
 
 
+def test_html_animation_estimate_cache_avoids_reencoding_on_metadata_edits(qapp, monkeypatch):
+    from core import html_animation_export as exporter
+    from dialogs import html_animation
+
+    frames = _synthetic_stack(n=8, h=64, w=96)
+    fused = frames[4]
+    encode_calls = []
+    orig_encode = exporter._encode_frame
+
+    def count_encode(frame, *args, **kwargs):
+        encode_calls.append(id(frame))
+        return orig_encode(frame, *args, **kwargs)
+
+    monkeypatch.setattr(exporter, "_encode_frame", count_encode)
+    cache = {}
+    opts_a = HtmlAnimationOptions(max_width=80, quality=85, image_format="webp",
+                                  include_fused_frame=True, title="Alpha", fps=10.0,
+                                  ping_pong=True, show_footer=True)
+    opts_b = HtmlAnimationOptions(max_width=80, quality=85, image_format="webp",
+                                  include_fused_frame=True, title="Beta Title", fps=24.0,
+                                  ping_pong=False, show_footer=False)
+    size_a = exporter.estimate_html_animation_size(frames, fused_image=fused, options=opts_a, cache=cache)
+    initial_calls = len(encode_calls)
+    assert initial_calls > 0
+
+    # Metadata-only edits reuse cached encoded frame bytes with ZERO _encode_frame calls
+    # and match an uncached fresh computation to the exact byte.
+    size_b = exporter.estimate_html_animation_size(frames, fused_image=fused, options=opts_b, cache=cache)
+    assert len(encode_calls) == initial_calls
+    uncached_b = exporter.estimate_html_animation_size(frames, fused_image=fused, options=opts_b)
+    assert size_b == uncached_b
+    assert size_a != size_b
+
+    dlg = html_animation.HtmlAnimationDialog(sources={"input": (frames, (), None)}, fused_image=fused)
+    try:
+        assert dlg.frame_count.objectName() == "mutedLabel"
+        assert dlg.size_estimate.objectName() == "mutedLabel"
+        assert not hasattr(html_animation, "_estimate_pool")
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+
 # ---------------------------------------------------------------------------
 # 2. Stereoscopic 3D Synthesis: Anaglyph & Side-by-Side Stereo Pair
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from pathlib import Path
 import stat
 from threading import Thread
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 
 from core.algorithms import CROP_ONLY_ALIGNMENT, desktop_registration_parameters, resolve_fusion_parameters
@@ -64,6 +65,20 @@ def capture_source(window, indices, options):
 
     if (not options.get('substack_plan') and getattr(window, 'roi_mode_active', False)
             and getattr(window, 'roi_aligned_images', None)):
+        lbl = getattr(window, 'lbl_result_img', None)
+        get_roi = getattr(lbl, 'get_roi_rect', None)
+        rect = get_roi() if callable(get_roi) else None
+        if rect is not None and 'roi_rect' not in options:
+            options['roi_rect'] = (
+                float(rect.x()),
+                float(rect.y()),
+                float(rect.width()),
+                float(rect.height()),
+            )
+        return None
+    try:
+        json.dumps(options, allow_nan=False)
+    except (TypeError, ValueError):
         return None
     names = window.image_filenames or ()
     frames = []
@@ -352,16 +367,23 @@ def _write_pending(path, items, stamps):
         if item.incompatible_record is not None:
             records.append(item.incompatible_record)
             continue
+        if item.session_only or item.source_reference is None:
+            continue
         record = _job_record(item)
-        record['source'] = _record_source(item.source_reference, reference_index)
-        # An extension may supply session-only options. Never serialize their payload.
+        # Never persist non-JSON-serializable payloads or corrupt 3-key stubs.
         try:
             json.dumps(record['options'], allow_nan=False)
             json.dumps(record['method_params'], allow_nan=False)
             json.dumps(record['align_params'], allow_nan=False)
         except (TypeError, ValueError):
-            record = {'id': item.job_id, 'label': item.label, 'frame_count': item.frame_count}
+            _logger.warning('Skipping non-serializable queued job %s (%s) from persistence',
+                            item.job_id, item.label)
+            continue
+        record['source'] = _record_source(item.source_reference, reference_index)
         records.append(record)
+    if not records:
+        path.unlink(missing_ok=True)
+        return {}
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json_write(path, {'version': _VERSION, 'references': references, 'jobs': records}, indent=None)
     return live_stamps
@@ -472,7 +494,11 @@ class RenderQueueStore(QObject):
                 result, error = operation(*args), None
             except Exception as exc:
                 result, error = None, exc
-            self._storage_finished.emit(result, error)
+            if not self.closed and not sip.isdeleted(self):
+                try:
+                    self._storage_finished.emit(result, error)
+                except RuntimeError:
+                    pass
 
         Thread(target=run, name='render-queue-storage', daemon=True).start()
 
@@ -549,7 +575,11 @@ class RenderQueueStore(QObject):
             except Exception:
                 _logger.exception('Unable to prepare queued render inputs')
                 result, issue = None, ('unreadable', '')
-            self._input_finished.emit(job_id, reconfirm, result, issue)
+            if not self.closed and not sip.isdeleted(self):
+                try:
+                    self._input_finished.emit(job_id, reconfirm, result, issue)
+                except RuntimeError:
+                    pass
 
         Thread(target=run, name='render-queue-source', daemon=True).start()
 

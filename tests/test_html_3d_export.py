@@ -356,3 +356,61 @@ def test_html_3d_viewer_defaults_to_app_language_and_embeds_12_lang_switcher(qap
         assert ms is not None
         res = subprocess.run([node_exe, "--check", "-"], input=ms.group(1), text=True, capture_output=True, timeout=10)
         assert res.returncode == 0, res.stderr
+
+
+def test_html_3d_estimate_supports_cancellation_independent_caching_and_help(qapp, monkeypatch):
+    from core import html_3d_export as exporter
+    from dialogs import html_3d_export as dlg_mod
+
+    z, tex = _surface(120, 160)
+    with pytest.raises(Html3DExportCancelled):
+        estimate_html_3d_size(z, tex, should_cancel=lambda: True)
+
+    height_calls = 0
+    tex_calls = 0
+    orig_height = exporter.encode_heightfield_png_data_uri
+    orig_tex = exporter._estimate_texture_uri_bytes
+
+    def track_height(*args, **kwargs):
+        nonlocal height_calls
+        height_calls += 1
+        return orig_height(*args, **kwargs)
+
+    def track_tex(*args, **kwargs):
+        nonlocal tex_calls
+        tex_calls += 1
+        return orig_tex(*args, **kwargs)
+
+    monkeypatch.setattr(exporter, "encode_heightfield_png_data_uri", track_height)
+    monkeypatch.setattr(exporter, "_estimate_texture_uri_bytes", track_tex)
+
+    cache = {}
+    opts_base = Html3DOptions(max_grid_size=96, max_texture_width=128, quality=84, image_format="webp")
+    opts_tex = Html3DOptions(max_grid_size=96, max_texture_width=128, quality=92, image_format="webp")
+    opts_grid = Html3DOptions(max_grid_size=64, max_texture_width=128, quality=92, image_format="webp")
+    opts_meta = Html3DOptions(max_grid_size=64, max_texture_width=128, quality=92, image_format="webp",
+                              title="Renamed Model", show_footer=False)
+
+    estimate_html_3d_size(z, tex, options=opts_base, cache=cache)
+    assert (height_calls, tex_calls) == (1, 1)
+
+    # Texture change must reuse cached heightfield bytes.
+    estimate_html_3d_size(z, tex, options=opts_tex, cache=cache)
+    assert (height_calls, tex_calls) == (1, 2)
+
+    # Grid change must reuse cached texture bytes.
+    estimate_html_3d_size(z, tex, options=opts_grid, cache=cache)
+    assert (height_calls, tex_calls) == (2, 2)
+
+    # Metadata change must reuse both caches.
+    gw, gh, est = estimate_html_3d_size(z, tex, options=opts_meta, cache=cache)
+    assert (height_calls, tex_calls) == (2, 2)
+    assert (gw, gh, est) == estimate_html_3d_size(z, tex, options=opts_meta)
+
+    dlg = dlg_mod.Html3DExportDialog(source_shape=(120, 160), has_texture=True)
+    try:
+        assert dlg.property("helpTopic") == "depth_export"
+        assert not hasattr(dlg_mod, "_ESTIMATE_POOL")
+    finally:
+        dlg.close()
+        dlg.deleteLater()

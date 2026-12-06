@@ -562,6 +562,14 @@ def build_dng_converter_command(
     ]
 
 
+def _raw_temp_parent() -> str:
+    from core.frame_storage import storage_directory
+
+    parent = storage_directory()
+    os.makedirs(parent, exist_ok=True)
+    return parent
+
+
 def convert_raw_via_external_dng(
     input_path: str,
     converter_path: str,
@@ -574,7 +582,11 @@ def convert_raw_via_external_dng(
     source = os.path.abspath(os.fspath(input_path))
     if not os.path.isfile(source):
         raise FileNotFoundError(f"RAW source not found: {source}")
-    target_dir = os.path.abspath(output_dir) if output_dir else tempfile.mkdtemp(prefix="openfocus-dng-")
+    target_dir = (
+        os.path.abspath(output_dir)
+        if output_dir
+        else tempfile.mkdtemp(prefix="openfocus-dng-", dir=_raw_temp_parent())
+    )
     os.makedirs(target_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(source))[0] or "converted"
     output_name = f"{stem}.dng"
@@ -671,7 +683,7 @@ def open_raw_with_dng_fallback(
                 first_exc,
             )
             temp_dir = stack.enter_context(
-                tempfile.TemporaryDirectory(prefix="openfocus-dng-")
+                tempfile.TemporaryDirectory(prefix="openfocus-dng-", dir=_raw_temp_parent())
             )
             try:
                 converted = convert_raw_via_external_dng(
@@ -711,11 +723,23 @@ _RAW_PREVIEW_CACHE_LOCK = threading.Lock()
 _RAW_PREVIEW_CACHE_MAX_ENTRIES = 6
 _RAW_PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
+# Bounded single-entry cache for 1:1 full-resolution RAW inspect panning.
+_RAW_REGION_CACHE_LOCK = threading.Lock()
+_RAW_REGION_CACHE_ENTRY: Optional[tuple[tuple[Any, ...], np.ndarray, Any]] = None
+
+
+def clear_raw_develop_region_cache() -> None:
+    """Evict the bounded single-entry 1:1 RAW inspect full-frame cache."""
+    global _RAW_REGION_CACHE_ENTRY
+    with _RAW_REGION_CACHE_LOCK:
+        _RAW_REGION_CACHE_ENTRY = None
+
 
 def clear_raw_develop_preview_cache() -> None:
-    """Clear the bounded RAW Develop linear preview cache."""
+    """Clear the bounded RAW Develop preview and 1:1 region caches."""
     with _RAW_PREVIEW_CACHE_LOCK:
         _RAW_PREVIEW_CACHE.clear()
+    clear_raw_develop_region_cache()
 
 
 def _preview_file_stamp(path: str) -> tuple[str, int, int]:
@@ -1241,14 +1265,35 @@ def render_raw_develop_preview(
     return np.ascontiguousarray(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
 
 
+def _region_cache_key(path: str, cfg: RawDevelopSettings, *, linear: bool) -> tuple[Any, ...]:
+    return (_preview_file_stamp(path), cfg, bool(linear))
+
+
+def has_cached_raw_develop_region(
+    path: str,
+    settings: Optional[RawDevelopSettings] = None,
+    *,
+    linear: bool = False,
+) -> bool:
+    """Return True when the bounded single-entry 1:1 frame for *path* + *settings* is cached."""
+    if not path:
+        return False
+    cfg = settings.normalized() if isinstance(settings, RawDevelopSettings) else RawDevelopSettings()
+    key = _region_cache_key(path, cfg, linear=linear)
+    with _RAW_REGION_CACHE_LOCK:
+        return _RAW_REGION_CACHE_ENTRY is not None and _RAW_REGION_CACHE_ENTRY[0] == key
+
+
 def render_raw_develop_region(path, settings, *, size, position, linear_frame=None,
-                              should_cancel=None, on_full_decode=None):
+                              should_cancel=None, on_full_decode=None, use_cache=True):
     """Return one owned 16-bit BGR patch, its oriented origin and the full image size.
 
-    LibRaw exposes a full-frame postprocess. Preserve its demosaic, global
-    adjustments and orientation, and discard the full decode after copying the
-    patch. A directly readable LinearRaw source needs only the selected pixels.
+    LibRaw exposes a full-frame postprocess. Retain a bounded single-entry
+    cache keyed by ``(path_stamp, normalized_settings, linear)`` while 1:1
+    inspect is active so X/Y panning slices in-memory without re-demosaicing.
+    A directly readable LinearRaw source reads only the selected pixels.
     """
+    global _RAW_REGION_CACHE_ENTRY
     from core.image_loader import _read_raw, linear_raw_metadata_matches
     from core.resource_policy import require_memory
 
@@ -1272,6 +1317,7 @@ def render_raw_develop_region(path, settings, *, size, position, linear_frame=No
         return crop.copy(order='C')
 
     _check_develop_cancel(should_cancel)
+    cfg = settings.normalized() if isinstance(settings, RawDevelopSettings) else RawDevelopSettings()
     stamp = _preview_file_stamp(path)
     if linear_frame is not None:
         from core.source_frames import (
@@ -1291,25 +1337,70 @@ def render_raw_develop_region(path, settings, *, size, position, linear_frame=No
                                        should_cancel=should_cancel)
                 return patch, (x, y), (source.shape[1], source.shape[0])
 
+    cache_key = (stamp, cfg, linear_frame is not None)
+    if use_cache:
+        cached_img = cached_meta = None
+        with _RAW_REGION_CACHE_LOCK:
+            if _RAW_REGION_CACHE_ENTRY is not None and _RAW_REGION_CACHE_ENTRY[0] == cache_key:
+                _, cached_img, cached_meta = _RAW_REGION_CACHE_ENTRY
+        if cached_img is not None:
+            if linear_frame is None:
+                patch = copy_patch(cached_img)
+                _check_develop_cancel(should_cancel)
+                if _preview_file_stamp(path) != stamp:
+                    clear_raw_develop_region_cache()
+                    raise OSError(f"RAW source changed while developing: {path}")
+                return patch, origin, full_size
+            if linear_raw_metadata_matches(cached_meta, linear_frame.linear_metadata):
+                patch = copy_patch(cached_img)
+                patch = develop_linear(patch, cached_meta, develop_settings=settings,
+                                       should_cancel=should_cancel)
+                _check_develop_cancel(should_cancel)
+                if _preview_file_stamp(path) != stamp:
+                    clear_raw_develop_region_cache()
+                    raise OSError(f"RAW source changed while developing: {path}")
+                return patch, origin, full_size
+
+    # Evict any prior single-entry full frame before allocating a new decode.
+    clear_raw_develop_region_cache()
     if on_full_decode is not None:
         on_full_decode()
     if linear_frame is None:
-        patch = _read_raw(path, settings=settings, should_cancel=should_cancel, select_pixels=copy_patch)
-        if patch is None:
-            raise ValueError("No full-resolution RAW decoder could read this source")
+        if use_cache:
+            full = _read_raw(path, settings=settings, should_cancel=should_cancel)
+            if full is None:
+                raise ValueError("No full-resolution RAW decoder could read this source")
+            _check_develop_cancel(should_cancel)
+            if _preview_file_stamp(path) != stamp:
+                raise OSError(f"RAW source changed while developing: {path}")
+            patch = copy_patch(full)
+            with _RAW_REGION_CACHE_LOCK:
+                _RAW_REGION_CACHE_ENTRY = (cache_key, full, None)
+        else:
+            patch = _read_raw(path, settings=settings, should_cancel=should_cancel, select_pixels=copy_patch)
+            if patch is None:
+                raise ValueError("No full-resolution RAW decoder could read this source")
+            _check_develop_cancel(should_cancel)
+            if _preview_file_stamp(path) != stamp:
+                raise OSError(f"RAW source changed while developing: {path}")
     else:
         full, metadata = load_linear_raw(
             path, develop_settings=settings, should_cancel=should_cancel, use_implicit_default=True,
         )
         if not linear_raw_metadata_matches(metadata, linear_frame.linear_metadata):
             raise ValueError(f"Camera calibration changed: {path}")
+        _check_develop_cancel(should_cancel)
+        if _preview_file_stamp(path) != stamp:
+            raise OSError(f"RAW source changed while developing: {path}")
         patch = copy_patch(full)
-        del full
+        if use_cache:
+            with _RAW_REGION_CACHE_LOCK:
+                _RAW_REGION_CACHE_ENTRY = (cache_key, full, metadata)
+        else:
+            del full
         patch = develop_linear(patch, metadata, develop_settings=settings, should_cancel=should_cancel)
 
     _check_develop_cancel(should_cancel)
-    if _preview_file_stamp(path) != stamp:
-        raise OSError(f"RAW source changed while developing: {path}")
     return patch, origin, full_size
 
 

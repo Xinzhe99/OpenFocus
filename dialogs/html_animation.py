@@ -1,11 +1,12 @@
 """Options dialog for exporting an interactive single-file HTML5 focus-stack viewer."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 import logging
 from threading import Event
 
-from PyQt6.QtCore import QLocale, QSignalBlocker, Qt, QTimer
+from PyQt6 import sip
+from PyQt6.QtCore import QLocale, QObject, QRunnable, QSignalBlocker, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,7 +21,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core.html_animation_export import HtmlAnimationOptions, estimate_html_animation_size
+from core.html_animation_export import (
+    HtmlAnimationOptions,
+    estimate_html_animation_size,
+    has_cached_html_animation_estimate,
+)
 from locales import trans
 from ui.context_help import register_help_target
 from utils.settings_store import get_settings
@@ -28,7 +33,41 @@ from widgets.stepper import StepperSpinBox
 
 
 logger = logging.getLogger(__name__)
-_estimate_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="html-size")
+_DEFAULT_ESTIMATOR = estimate_html_animation_size
+
+
+class _EstimateSignals(QObject):
+    finished = pyqtSignal(int, object, object)
+
+
+class _EstimateTask(QRunnable):
+    def __init__(self, generation: int, future: Future, cancel_event: Event, fn, args: tuple, kwargs: dict):
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _EstimateSignals()
+        self._generation = generation
+        self._future = future
+        self._cancel_event = cancel_event
+        self._fn = fn
+        self._args = args
+        self._kwargs = kwargs
+
+    def run(self):
+        if self._cancel_event.is_set():
+            self._future.cancel()
+            return
+        if not self._future.set_running_or_notify_cancel():
+            return
+        try:
+            size = self._fn(*self._args, **self._kwargs)
+        except Exception as exc:
+            self._future.set_exception(exc)
+            if not sip.isdeleted(self.signals):
+                self.signals.finished.emit(self._generation, None, exc)
+        else:
+            self._future.set_result(size)
+            if not sip.isdeleted(self.signals):
+                self.signals.finished.emit(self._generation, size, None)
 
 
 def _read_int(settings, key, default):
@@ -59,11 +98,13 @@ class HtmlAnimationDialog(QDialog):
             has_registered = "registered" in sources
             has_input = "input" in sources
             has_fused = fused_image is not None
-        self._estimate = None
-        self._estimate_cancel = None
+        self._estimate: Future | None = None
+        self._estimate_cancel: Event | None = None
+        self._estimate_gen = 0
+        self._estimate_cache: dict = {}
         self._estimate_timer = QTimer(self)
         self._estimate_timer.setSingleShot(True)
-        self._estimate_timer.timeout.connect(self._advance_estimate)
+        self._estimate_timer.timeout.connect(self._dispatch_estimate)
         settings = get_settings()
         defaults = HtmlAnimationOptions()
         self.setWindowTitle(trans.t("html_anim_dialog_title"))
@@ -89,11 +130,22 @@ class HtmlAnimationDialog(QDialog):
 
         self.first_frame = QSpinBox()
         self.last_frame = QSpinBox()
-        for key, spin in (("html_anim_first_frame", self.first_frame),
-                          ("html_anim_last_frame", self.last_frame)):
-            label = trans.t(key)
-            spin.setAccessibleName(label)
-            form.addRow(label, spin)
+        first_label = trans.t("html_anim_first_frame")
+        last_label = trans.t("html_anim_last_frame")
+        self.first_frame.setAccessibleName(first_label)
+        self.first_frame.setToolTip(first_label)
+        self.last_frame.setAccessibleName(last_label)
+        self.last_frame.setToolTip(last_label)
+        range_row = QHBoxLayout()
+        range_row.setContentsMargins(0, 0, 0, 0)
+        range_row.setSpacing(6)
+        range_row.addWidget(self.first_frame, 1)
+        range_sep = QLabel("–")
+        range_sep.setObjectName("mutedLabel")
+        range_sep.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        range_row.addWidget(range_sep)
+        range_row.addWidget(self.last_frame, 1)
+        form.addRow(f"{first_label} / {last_label}:", range_row)
 
         # Max width preset
         self.width_combo = QComboBox()
@@ -153,7 +205,9 @@ class HtmlAnimationDialog(QDialog):
 
         layout.addLayout(form)
         self.frame_count = QLabel()
+        self.frame_count.setObjectName("mutedLabel")
         self.size_estimate = QLabel()
+        self.size_estimate.setObjectName("mutedLabel")
         layout.addWidget(self.frame_count)
         layout.addWidget(self.size_estimate)
         self.frame_count.setVisible(bool(self._sources))
@@ -201,11 +255,18 @@ class HtmlAnimationDialog(QDialog):
         self._queue_estimate()
 
     def _cancel_estimate(self):
+        self._estimate_gen += 1
         self._estimate_timer.stop()
-        if self._estimate is not None:
+        if self._estimate_cancel is not None:
             self._estimate_cancel.set()
+            self._estimate_cancel = None
+        if self._estimate is not None:
             self._estimate.cancel()
-            self._estimate = self._estimate_cancel = None
+            self._estimate = None
+
+    def _apply_estimated_size(self, size: int):
+        size_text = QLocale(trans.current_lang).formattedDataSize(size, 1)
+        self.size_estimate.setText(trans.t("html_anim_estimated_size").format(size=size_text))
 
     def _queue_estimate(self):
         self._cancel_estimate()
@@ -213,35 +274,67 @@ class HtmlAnimationDialog(QDialog):
             return
         count = self.last_frame.value() - self.first_frame.value() + 1
         self.frame_count.setText(trans.t("html_anim_frame_count").format(count=count))
+        frames, labels, metadata = self._sources[self.selected_source()]
+        opts = self.options()
+        if (estimate_html_animation_size is _DEFAULT_ESTIMATOR
+                and has_cached_html_animation_estimate(
+                    frames, fused_image=self._fused_image, options=opts,
+                    linear_dng_metadata=metadata, cache=self._estimate_cache,
+                )):
+            try:
+                size = estimate_html_animation_size(
+                    frames, labels=labels, fused_image=self._fused_image,
+                    options=opts, linear_dng_metadata=metadata, cache=self._estimate_cache,
+                )
+            except Exception:
+                logger.debug("Could not estimate HTML animation size", exc_info=True)
+                self.size_estimate.setText(trans.t("html_anim_size_unavailable"))
+            else:
+                self._apply_estimated_size(size)
+            return
         self.size_estimate.setText(trans.t("html_anim_estimating_size"))
         self._estimate_timer.start(175)
 
-    def _advance_estimate(self):
-        # Only the dialog's timer consumes results. Changing options or closing
-        # drops the previous future and signals cancellation between encodes.
-        if self._estimate is None:
-            frames, labels, metadata = self._sources[self.selected_source()]
-            self._estimate_cancel = Event()
-            self._estimate = _estimate_pool.submit(
-                estimate_html_animation_size, frames, labels=labels, fused_image=self._fused_image,
-                options=self.options(), should_cancel=self._estimate_cancel.is_set,
-                linear_dng_metadata=metadata,
-            )
-        if not self._estimate.done():
-            self._estimate_timer.start(50)
+    def _dispatch_estimate(self):
+        if not self._sources or sip.isdeleted(self):
             return
-        try:
-            size = self._estimate.result()
-        except Exception:
-            logger.debug("Could not estimate HTML animation size", exc_info=True)
+        frames, labels, metadata = self._sources[self.selected_source()]
+        gen = self._estimate_gen
+        cancel_event = Event()
+        future: Future = Future()
+        self._estimate_cancel = cancel_event
+        self._estimate = future
+        task = _EstimateTask(
+            gen,
+            future,
+            cancel_event,
+            estimate_html_animation_size,
+            (frames,),
+            {
+                "labels": labels,
+                "fused_image": self._fused_image,
+                "options": self.options(),
+                "should_cancel": cancel_event.is_set,
+                "linear_dng_metadata": metadata,
+                "cache": self._estimate_cache,
+            },
+        )
+        task.signals.finished.connect(self._on_estimate_finished, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(task)
+
+    def _on_estimate_finished(self, generation: int, size, error):
+        if sip.isdeleted(self) or generation != self._estimate_gen:
+            return
+        self._estimate = self._estimate_cancel = None
+        if error is not None or size is None:
+            logger.debug("Could not estimate HTML animation size: %s", error)
             self.size_estimate.setText(trans.t("html_anim_size_unavailable"))
         else:
-            size_text = QLocale(trans.current_lang).formattedDataSize(size, 1)
-            self.size_estimate.setText(trans.t("html_anim_estimated_size").format(size=size_text))
-        self._estimate = self._estimate_cancel = None
+            self._apply_estimated_size(int(size))
 
     def done(self, result):
         self._cancel_estimate()
+        self._estimate_cache.clear()
         if result == QDialog.DialogCode.Accepted:
             settings = get_settings()
             settings.setValue("html_animation/max_width", self.width_combo.currentData())

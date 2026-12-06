@@ -5,7 +5,7 @@ from math import ceil
 from time import monotonic
 
 
-from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QRectF, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from utils import show_message_box, show_warning_box
@@ -1158,7 +1158,7 @@ class RenderManager:
                 show_warning_box(window, trans.t("substack_dialog_title"), trans.t("substack_need_frames"))
             return "no_frames"
 
-        if window.current_fusion_method() == "none":
+        if getattr(window, "is_crop_only_selected", lambda: False)() or window.current_fusion_method() == "none":
             if interactive:
                 show_warning_box(window, trans.t("substack_dialog_title"), trans.t("substack_need_fusion_method"))
             return "no_fusion_method"
@@ -2038,21 +2038,37 @@ class RenderManager:
             return
         
         # 检查ROI模式是否激活，并从右侧面板获取ROI区域
-        if not is_substack and not independent_stack and getattr(window, 'roi_mode_active', False) and window.roi_aligned_images:
-            if (getattr(window, "roi_source_revision", None) !=
+        frozen_roi = queue_options.get("roi_rect") if queue_item is not None else None
+        if queue_item is not None:
+            want_roi = not is_substack and not independent_stack and frozen_roi is not None
+        else:
+            want_roi = (not is_substack and not independent_stack
+                        and bool(getattr(window, 'roi_mode_active', False))
+                        and bool(getattr(window, 'roi_aligned_images', None)))
+        if want_roi:
+            if (not getattr(window, 'roi_aligned_images', None)
+                    or getattr(window, "roi_source_revision", None) !=
                     getattr(window, "source_revision", 0)
                     or list(getattr(window, "roi_included_indices", None) or []) != list(included_idx)
                     or getattr(window, 'roi_reg_downscale_width', None) != downscale_width
                     or getattr(window, "roi_alignment_key", None) != alignment_key
                     or len(window.roi_aligned_images) != len(stack_images)):
-                window.transform_manager.reset_roi_selection()
+                if queue_item is None and hasattr(window, "transform_manager"):
+                    window.transform_manager.reset_roi_selection()
                 self._restore_ui_controls()
                 self._abort_compare_run()
                 self._start_status = "stack_changed"
                 window.statusBar().showMessage(trans.t("msg_render_stack_changed"), 8000)
                 return
-            # 从右侧结果面板获取ROI区域（因为ROI是在对齐后的图像上选择的）
-            roi_rect = window.lbl_result_img.get_roi_rect() if hasattr(window.lbl_result_img, 'get_roi_rect') else None
+            if frozen_roi is not None:
+                if isinstance(frozen_roi, (tuple, list)) and len(frozen_roi) == 4:
+                    roi_rect = QRectF(float(frozen_roi[0]), float(frozen_roi[1]),
+                                      float(frozen_roi[2]), float(frozen_roi[3]))
+                else:
+                    roi_rect = frozen_roi
+            else:
+                # 从右侧结果面板获取ROI区域（因为ROI是在对齐后的图像上选择的）
+                roi_rect = window.lbl_result_img.get_roi_rect() if hasattr(window.lbl_result_img, 'get_roi_rect') else None
             if roi_rect is not None:
                 use_roi_aligned_images = True
                 names = list(stack_filenames)
@@ -2118,8 +2134,13 @@ class RenderManager:
             and not is_substack
             and not is_stack_outputs
         )
+        has_pending_roi_job = any(
+            (job.options or {}).get("roi_rect") is not None
+            for job in (getattr(getattr(window, "render_queue", None), "pending_items", lambda: ())() or ())
+        )
         if (restored is None and not use_roi_aligned_images and not self._preview_mode
                 and not getattr(window, 'roi_mode_active', False)
+                and not has_pending_roi_job
                 and getattr(window, 'roi_aligned_images', None)):
             # The ROI preview's aligned stack is a second full-resolution
             # copy of every frame (1.8 GB for 15 x 20 MP), kept only to make

@@ -352,20 +352,104 @@ def _settings_json(opts, width, height):
     })
 
 
+def _estimate_frame_identity(frame):
+    """Build a lightweight cache key for an animation frame."""
+    path = getattr(frame, "path", None)
+    if path is not None:
+        transforms = tuple(
+            tuple(sorted(op.items())) if isinstance(op, dict) else op
+            for op in (getattr(frame, "transforms", ()) or ())
+        )
+        return (
+            "source",
+            path,
+            getattr(frame, "page", 0),
+            getattr(frame, "scale", 1.0),
+            transforms,
+            getattr(frame, "fingerprint", ()),
+        )
+    return ("obj", id(frame), getattr(frame, "shape", None), str(getattr(frame, "dtype", "")))
+
+
+def _estimate_sample_strata(indices: range):
+    """Return ``(first, strata)`` where each stratum is ``(count, sample_index)``."""
+    first = indices.start
+    remaining = len(indices) - 1
+    samples = min(remaining, 12)
+    strata = []
+    for sample in range(samples):
+        lo = first + 1 + sample * remaining // samples
+        hi = first + 1 + (sample + 1) * remaining // samples
+        strata.append((hi - lo, (lo + hi - 1) // 2))
+    return first, strata
+
+
+def _estimate_cache_keys(frames, fused_image, opts: HtmlAnimationOptions, linear_dng_metadata):
+    indices = _frame_indices(len(frames), opts)
+    first, strata = _estimate_sample_strata(indices)
+    sample_ids = tuple(
+        _estimate_frame_identity(frames[idx]) for idx in (first, *(idx for _, idx in strata))
+    )
+    linear_key = id(linear_dng_metadata) if linear_dng_metadata is not None else None
+    frames_key = (
+        "frames",
+        sample_ids,
+        indices.start,
+        indices.stop,
+        opts.max_width,
+        opts.image_format,
+        opts.quality,
+        linear_key,
+    )
+    include_fused = opts.include_fused_frame and fused_image is not None
+    fused_key = (
+        ("fused", _estimate_frame_identity(fused_image), opts.max_width,
+         opts.image_format, opts.quality, linear_key)
+        if include_fused
+        else None
+    )
+    return indices, first, strata, frames_key, fused_key
+
+
+def has_cached_html_animation_estimate(
+    frames,
+    *,
+    fused_image=None,
+    options=None,
+    linear_dng_metadata=None,
+    cache=None,
+) -> bool:
+    """Return True when all encoded-frame bytes for *options* are already cached."""
+    if cache is None or not frames:
+        return False
+    opts = (options or HtmlAnimationOptions()).normalized()
+    _, _, _, frames_key, fused_key = _estimate_cache_keys(frames, fused_image, opts, linear_dng_metadata)
+    if frames_key not in cache:
+        return False
+    return fused_key is None or fused_key in cache
+
+
 def estimate_html_animation_size(frames, *, labels=None, fused_image=None, options=None,
-                                 should_cancel=None, linear_dng_metadata=None) -> int:
+                                 should_cancel=None, linear_dng_metadata=None,
+                                 cache=None) -> int:
     """Estimate UTF-8 output size with at most 13 focus frames and one comparison frame."""
     from core.resource_policy import probe_memory, require_memory
     from core.source_frames import without_source_cache_growth
 
     opts = (options or HtmlAnimationOptions()).normalized()
-    indices = _frame_indices(len(frames), opts)
-    include_fused = opts.include_fused_frame and fused_image is not None
-    snapshot = probe_memory()
+    indices, first, strata, frames_key, fused_key = _estimate_cache_keys(
+        frames, fused_image, opts, linear_dng_metadata,
+    )
+    include_fused = fused_key is not None
+    remaining = len(indices) - 1
+    snapshot = None
 
     def measure(frame):
+        nonlocal snapshot
         if should_cancel is not None and should_cancel():
             raise HtmlAnimationExportCancelled("cancelled")
+        if snapshot is None:
+            snapshot = probe_memory()
         require_memory(_frame_encoding_bytes(frame, opts, linear_dng_metadata is not None), snapshot)
         with without_source_cache_growth():
             encoded, mime, width, height = _encode_frame(
@@ -373,25 +457,32 @@ def estimate_html_animation_size(frames, *, labels=None, fused_image=None, optio
         uri_size = len(f"data:{mime};base64,") + 4 * ((len(encoded) + 2) // 3)
         return uri_size, width, height
 
-    first = indices.start
-    size, width, height = measure(frames[first])
-    size += len(_label_json(labels, first))
-    remaining = len(indices) - 1
-    # Use the first frame for the template dimensions, then sample the middle
-    # of each stratum across the remaining range.
-    samples = min(remaining, 12)
-    for sample in range(samples):
-        lo = first + 1 + sample * remaining // samples
-        hi = first + 1 + (sample + 1) * remaining // samples
-        index = (lo + hi - 1) // 2
-        uri_size, _, _ = measure(frames[index])
-        size += (hi - lo) * (uri_size + len(_label_json(labels, index)))
+    cached_frames = cache.get(frames_key) if cache is not None else None
+    if cached_frames is not None:
+        encoded_frames_size, width, height = cached_frames
+    else:
+        encoded_frames_size, width, height = measure(frames[first])
+        for weight, index in strata:
+            uri_size, _, _ = measure(frames[index])
+            encoded_frames_size += weight * uri_size
+        if cache is not None:
+            cache[frames_key] = (encoded_frames_size, width, height)
+
+    size = encoded_frames_size + len(_label_json(labels, first))
+    for weight, index in strata:
+        size += weight * len(_label_json(labels, index))
 
     prefix, suffix = _animation_template(opts, len(indices), width, height, include_fused)
     size += len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
     size += len('{"frames":[') + len(indices) * len('{"src":"","label":}') + remaining
     if include_fused:
-        uri_size, _, _ = measure(fused_image)
+        cached_fused = cache.get(fused_key) if cache is not None else None
+        if cached_fused is not None:
+            uri_size = cached_fused
+        else:
+            uri_size, _, _ = measure(fused_image)
+            if cache is not None:
+                cache[fused_key] = uri_size
         size += len('],"fused":{"src":""}') + uri_size
     else:
         size += len('],"fused":null')

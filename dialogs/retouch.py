@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui.context_help import ContextHelpBeacon, ContextHelpManager, register_help_target
 from ui.styles import tokens
-from utils.colormap import get_lut
+from utils.colormap import get_lut, lut_preview_bgr
 from utils.design_tokens import SPACE, palette
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
@@ -1498,11 +1498,12 @@ class _AutoBackgroundDialog(QDialog):
             option_layout.addWidget(card)
             return inner
 
-        guide_layout = section(trans.t("retouch_auto_bg_when"))
-        for key in ("retouch_auto_bg_suitable", "retouch_auto_bg_manual"):
-            advice = QLabel(trans.t(key))
-            advice.setWordWrap(True)
-            guide_layout.addWidget(advice)
+        guidance = "\n\n".join(
+            trans.t(key)
+            for key in ("retouch_auto_bg_when", "retouch_auto_bg_suitable", "retouch_auto_bg_manual")
+        )
+        self.setToolTip(guidance)
+        register_help_target(self, "retouch_overlays")
 
         source_layout = section(trans.t("retouch_auto_bg_source"))
         edge_layout = section(trans.t("retouch_auto_bg_edges"))
@@ -1875,8 +1876,13 @@ class _RetouchCanvas(QWidget):
                         ov_target.width() * osx,
                         ov_target.height() * osy,
                     )
-                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-                    painter.drawPixmap(ov_target, ov_pix, ov_src)
+                    opacity = max(0.0, min(1.0, self.dlg.depth_opacity.value() / 100.0))
+                    if opacity > 0.0:
+                        painter.save()
+                        painter.setOpacity(opacity)
+                        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                        painter.drawPixmap(ov_target, ov_pix, ov_src)
+                        painter.restore()
             painter.setPen(QPen(QColor(72, 72, 72), 1))
             painter.drawRect(rect.adjusted(0, 0, -1, -1))
             if self.role == "source":
@@ -4552,13 +4558,26 @@ class RetouchDialog(QDialog):
             self._render_source_overlay()
 
     # ----------------------------------------------------- depth/source map
+    @staticmethod
+    def _depth_colormap_label(name: str) -> str:
+        table = trans.translations.get(trans.current_lang, {})
+        return str(table.get(f"depth_colormap_{name}") or name.title())
+
     def _build_depth_overlay_controls(self) -> QWidget:
         from utils.settings_store import get_settings
 
         settings = get_settings()
         self.depth_colormap = QComboBox()
         for name in ("turbo", "viridis", "plasma", "inferno", "magma"):
-            self.depth_colormap.addItem(name, name)
+            strip = lut_preview_bgr(get_lut(name), width=40, height=10)
+            rgb = cv2.cvtColor(strip, cv2.COLOR_BGR2RGB)
+            qimg = QImage(rgb.data, rgb.shape[1], rgb.shape[0],
+                          3 * rgb.shape[1], QImage.Format.Format_RGB888).copy()
+            self.depth_colormap.addItem(
+                QIcon(QPixmap.fromImage(qimg)),
+                self._depth_colormap_label(name),
+                name,
+            )
         saved_map = settings.value(_DEPTH_COLORMAP_KEY, "turbo")
         self.depth_colormap.setCurrentIndex(max(0, self.depth_colormap.findData(saved_map)))
 
@@ -4585,18 +4604,28 @@ class RetouchDialog(QDialog):
             label.setBuddy(widget)
             rows.addWidget(label, row, 0)
             rows.addWidget(widget, row, 1)
-        self.depth_colormap.currentIndexChanged.connect(self._depth_style_changed)
-        self.depth_opacity.valueChanged.connect(self._depth_style_changed)
+        self.depth_colormap.currentIndexChanged.connect(self._depth_colormap_changed)
+        self.depth_opacity.valueChanged.connect(self._depth_opacity_changed)
         controls.hide()
         return controls
 
-    def _depth_style_changed(self) -> None:
+    def _depth_colormap_changed(self) -> None:
         from utils.settings_store import get_settings
 
-        settings = get_settings()
-        settings.setValue(_DEPTH_COLORMAP_KEY, self.depth_colormap.currentData())
-        settings.setValue(_DEPTH_OPACITY_KEY, self.depth_opacity.value())
+        get_settings().setValue(_DEPTH_COLORMAP_KEY, self.depth_colormap.currentData())
         self._depth_style_timer.start()
+
+    def _depth_opacity_changed(self) -> None:
+        from utils.settings_store import get_settings
+
+        get_settings().setValue(_DEPTH_OPACITY_KEY, self.depth_opacity.value())
+        # Opacity is applied directly via QPainter.setOpacity() in paintEvent
+        # without rebuilding or re-uploading the cached colormap QPixmap.
+        self.result_canvas.update()
+
+    def _depth_style_changed(self) -> None:
+        self._depth_colormap_changed()
+        self._depth_opacity_changed()
 
     def _toggle_depth_map(self, checked: bool) -> None:
         if checked and self._depth_overlay_pixmap is None:
@@ -4669,9 +4698,12 @@ class RetouchDialog(QDialog):
         levels = self._depth_overlay_levels
         if levels is None or self._closing:
             return
-        ch, cw = levels.shape
         palette_id = self.depth_colormap.currentData()
-        alpha = np.uint8(round(self.depth_opacity.value() * 255 / 100))
+        if (self._depth_overlay_pixmap is not None
+                and self._depth_overlay_palette == palette_id):
+            self.result_canvas.update()
+            return
+        ch, cw = levels.shape
         image = QImage(cw, ch, QImage.Format.Format_RGBA8888)
         pixels = image.bits()
         pixels.setsize(image.sizeInBytes())
@@ -4679,9 +4711,9 @@ class RetouchDialog(QDialog):
         color = cv2.applyColorMap(levels, get_lut(palette_id).reshape(256, 1, 3))
         cv2.cvtColor(color, cv2.COLOR_BGR2RGBA, dst=rgba)
         if self._depth_overlay_valid is None:
-            rgba[..., 3] = alpha
+            rgba[..., 3] = 255
         else:
-            np.multiply(self._depth_overlay_valid, alpha, out=rgba[..., 3])
+            np.multiply(self._depth_overlay_valid, np.uint8(255), out=rgba[..., 3])
         self._depth_overlay_pixmap = QPixmap.fromImage(image)
         self._depth_overlay_palette = palette_id
         self.result_canvas.update()

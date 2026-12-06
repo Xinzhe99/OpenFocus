@@ -1,13 +1,13 @@
 """Options dialog for exporting a single-file interactive HTML5 / WebGL 3D viewer."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from time import monotonic
+from threading import Event
 from typing import Optional, Tuple
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QLocale, Qt, QTimer
+from PyQt6 import sip
+from PyQt6.QtCore import QLocale, QObject, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -21,11 +21,48 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core.html_3d_export import HTML_3D_MOTION_MODES, Html3DOptions, estimate_html_3d_size
+from core.html_3d_export import (
+    HTML_3D_MOTION_MODES,
+    Html3DExportCancelled,
+    Html3DOptions,
+    estimate_html_3d_size,
+    has_cached_html_3d_estimate,
+)
 from core.stereo_3d_export import LightingSettings, RENDER_MODES
 from locales import trans
+from ui.context_help import register_help_target
 
-_ESTIMATE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="openfocus-html3d-size")
+_DEFAULT_3D_ESTIMATOR = estimate_html_3d_size
+
+
+class _Html3DEstimateSignals(QObject):
+    finished = pyqtSignal(int, object, object)
+
+
+class _Html3DEstimateTask(QRunnable):
+    def __init__(self, generation: int, cancel_event: Event, fn, args: tuple, kwargs: dict):
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _Html3DEstimateSignals()
+        self._generation = generation
+        self._cancel_event = cancel_event
+        self._fn = fn
+        self._args = args
+        self._kwargs = kwargs
+
+    def run(self):
+        if self._cancel_event.is_set():
+            return
+        try:
+            result = self._fn(*self._args, **self._kwargs)
+        except Html3DExportCancelled:
+            return
+        except Exception as exc:
+            if not self._cancel_event.is_set() and not sip.isdeleted(self.signals):
+                self.signals.finished.emit(self._generation, None, exc)
+        else:
+            if not self._cancel_event.is_set() and not sip.isdeleted(self.signals):
+                self.signals.finished.emit(self._generation, result, None)
 
 
 
@@ -52,10 +89,12 @@ class Html3DExportDialog(QDialog):
         self._extent = extent
         self._source_shape = height.shape if height is not None else source_shape
         self._has_texture = texture is not None if height is not None else has_texture
-        self._estimate_future = None
-        self._estimate_deadline = None
-        self._estimate_timer = QTimer(self, interval=30)
-        self._estimate_timer.timeout.connect(self._poll_estimate)
+        self._estimate_gen = 0
+        self._estimate_cancel: Optional[Event] = None
+        self._estimate_cache: dict = {}
+        self._estimate_timer = QTimer(self)
+        self._estimate_timer.setSingleShot(True)
+        self._estimate_timer.timeout.connect(self._dispatch_estimate)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -162,6 +201,9 @@ class Html3DExportDialog(QDialog):
         for combo in (self.grid_combo, self.tex_width_combo, self.format_combo):
             combo.currentIndexChanged.connect(self._queue_estimate)
         self.quality_slider.valueChanged.connect(self._queue_estimate)
+        self.title_edit.textChanged.connect(self._queue_estimate)
+        self.footer_chk.toggled.connect(self._queue_estimate)
+        register_help_target(self, "depth_export")
         self._queue_estimate()
 
         layout.addLayout(form)
@@ -183,45 +225,82 @@ class Html3DExportDialog(QDialog):
         self._queue_estimate()
 
     def hideEvent(self, event):
-        self._estimate_timer.stop()
-        self._estimate_deadline = None
-        if self._estimate_future is not None and self._estimate_future.cancel():
-            self._estimate_future = None
+        self._cancel_estimate()
         super().hideEvent(event)
 
+    def done(self, result):
+        self._cancel_estimate()
+        self._estimate_cache.clear()
+        super().done(result)
+
+    def _cancel_estimate(self) -> None:
+        self._estimate_gen += 1
+        self._estimate_timer.stop()
+        if self._estimate_cancel is not None:
+            self._estimate_cancel.set()
+            self._estimate_cancel = None
+
+    def _apply_estimate(self, gw: int, gh: int, size: int) -> None:
+        tris = (gw - 1) * (gh - 1) * 2
+        display_size = QLocale().formattedDataSize(size, 1)
+        self.lbl_mesh_estimate.setText(f"{gw} × {gh} · {tris:,} △ · ≈ {display_size}")
+
     def _queue_estimate(self) -> None:
+        self._cancel_estimate()
         if self._height is None:
             self._show_grid_dimensions()
             return
         if not self.isVisible():
             return
+        opts = self.build_options()
+        if (estimate_html_3d_size is _DEFAULT_3D_ESTIMATOR
+                and has_cached_html_3d_estimate(
+                    self._height, self._texture, extent=self._extent,
+                    options=opts, cache=self._estimate_cache,
+                )):
+            try:
+                gw, gh, size = estimate_html_3d_size(
+                    self._height, self._texture, extent=self._extent,
+                    options=opts, cache=self._estimate_cache,
+                )
+            except (cv2.error, ValueError, OSError, RuntimeError, MemoryError):
+                self._show_grid_dimensions()
+            else:
+                self._apply_estimate(gw, gh, size)
+            return
         self.lbl_mesh_estimate.setText("…")
-        self._estimate_deadline = monotonic() + 0.15
-        self._estimate_timer.start()
+        self._estimate_timer.start(150)
 
-    def _poll_estimate(self) -> None:
-        if self._estimate_future is not None:
-            if not self._estimate_future.done():
-                return
-            future, self._estimate_future = self._estimate_future, None
-            if self._estimate_deadline is None:
-                self._estimate_timer.stop()
-                try:
-                    gw, gh, size = future.result()
-                except (cv2.error, ValueError, OSError, RuntimeError, MemoryError):
-                    self._show_grid_dimensions()
-                else:
-                    tris = (gw - 1) * (gh - 1) * 2
-                    display_size = QLocale().formattedDataSize(size, 1)
-                    self.lbl_mesh_estimate.setText(f"{gw} × {gh} · {tris:,} △ · ≈ {display_size}")
-                return
+    def _dispatch_estimate(self) -> None:
+        if self._height is None or sip.isdeleted(self):
+            return
+        gen = self._estimate_gen
+        cancel_event = Event()
+        self._estimate_cancel = cancel_event
+        task = _Html3DEstimateTask(
+            gen,
+            cancel_event,
+            estimate_html_3d_size,
+            (self._height, self._texture),
+            {
+                "extent": self._extent,
+                "options": self.build_options(),
+                "should_cancel": cancel_event.is_set,
+                "cache": self._estimate_cache,
+            },
+        )
+        task.signals.finished.connect(self._on_estimate_finished, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(task)
 
-        if self._estimate_deadline is not None and monotonic() >= self._estimate_deadline:
-            self._estimate_deadline = None
-            self._estimate_future = _ESTIMATE_POOL.submit(
-                estimate_html_3d_size, self._height, self._texture,
-                extent=self._extent, options=self.build_options(),
-            )
+    def _on_estimate_finished(self, generation: int, result, error) -> None:
+        if sip.isdeleted(self) or generation != self._estimate_gen:
+            return
+        self._estimate_cancel = None
+        if error is not None or result is None:
+            self._show_grid_dimensions()
+            return
+        gw, gh, size = result
+        self._apply_estimate(int(gw), int(gh), int(size))
 
     def _show_grid_dimensions(self) -> None:
         preset = int(self.grid_combo.currentData() or 384)

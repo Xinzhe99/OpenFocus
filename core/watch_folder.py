@@ -99,6 +99,7 @@ class StackCandidate:
 class _PartialRender:
     path: str
     skipped: int
+    readable_signature: str = ""
 
 
 @dataclass(eq=False)
@@ -108,6 +109,7 @@ class _WatchJob:
     folder_pair: str
     root_batch_index: int = 0
     partial_path: str = ""
+    partial_signature: str = ""
 
 
 _RenderProduct = str | tuple[str, int] | _PartialRender
@@ -239,12 +241,33 @@ def _publish_aligned_stack(output_dir, stem, extension, frames, filenames, loade
     return directory, len(written)
 
 
+def _readable_frame_signature(images, filenames, loader) -> str:
+    """Hash the exact readable frames loaded so partial retries only reuse identical inputs."""
+    paths = getattr(loader, "image_paths", None) or ()
+    digest = hashlib.sha256()
+    for index, frame in enumerate(images):
+        path = getattr(frame, "path", None) or (paths[index] if index < len(paths) else "")
+        page = getattr(frame, "page", 0)
+        name = filenames[index] if index < len(filenames) else ""
+        fingerprint = getattr(frame, "fingerprint", None)
+        if not fingerprint and path:
+            try:
+                st = os.stat(path)
+                fingerprint = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                fingerprint = (-1, -1)
+        norm_path = os.path.normcase(os.path.abspath(path)) if path else ""
+        digest.update(f"{norm_path}|{page}|{name}|{fingerprint}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def _default_render_stack(
     candidate: StackCandidate,
     config: WatchFolderConfig,
     should_cancel: Callable[[], bool],
     *,
     partial_path: str = "",
+    partial_signature: str = "",
 ) -> _RenderProduct:
     """Run a detected stack through the standard OpenFocus alignment + fusion pipeline."""
     from core.frame_storage import scratch_directory
@@ -299,8 +322,10 @@ def _default_render_stack(
             raise ValueError(message or f"Linear DNG export requires matching camera RAW frames ({candidate.name})")
         if len(images) < 2 and need_fusion:
             raise ValueError(f"Fusion requires at least 2 frames ({candidate.name})")
-        if loader.failed_count and partial_path and os.path.isfile(partial_path):
-            return _PartialRender(partial_path, loader.failed_count)
+        readable_sig = _readable_frame_signature(images, filenames, loader) if loader.failed_count else ""
+        if (loader.failed_count and partial_path and partial_signature
+                and readable_sig == partial_signature and os.path.isfile(partial_path)):
+            return _PartialRender(partial_path, loader.failed_count, readable_sig)
 
         if config.defect_mask_path:
             validate_sensor_source_orientation(candidate.file_paths, cancel_callback=should_cancel)
@@ -428,7 +453,11 @@ def _default_render_stack(
             ),
             should_cancel=should_cancel,
         )
-    return _PartialRender(written_path, loader.failed_count) if loader.failed_count else written_path
+    return (
+        _PartialRender(written_path, loader.failed_count, readable_sig)
+        if loader.failed_count
+        else written_path
+    )
 
 
 class _WatchRenderWorker(QThread):
@@ -459,7 +488,11 @@ class _WatchRenderWorker(QThread):
         try:
             args = (self.job.candidate, self.job.config, lambda: self._cancelled)
             if self._render_fn is _default_render_stack and self.job.partial_path:
-                self.product = _default_render_stack(*args, partial_path=self.job.partial_path)
+                self.product = _default_render_stack(
+                    *args,
+                    partial_path=self.job.partial_path,
+                    partial_signature=self.job.partial_signature,
+                )
             else:
                 self.product = self._render_fn(*args)
         except (RegistrationCancelled, InterruptedError):
@@ -1058,6 +1091,7 @@ class FolderMonitorEngine(QObject):
         self._in_flight_ids.discard(candidate.stack_id)
         if isinstance(product, _PartialRender):
             job.partial_path = product.path
+            job.partial_signature = product.readable_signature
             self._retry_jobs_by_pair[job.folder_pair][candidate.stack_id] = job
             outcome = "partial"
         elif product is not None:

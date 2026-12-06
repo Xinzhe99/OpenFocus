@@ -256,16 +256,17 @@ def _encode_texture_uri(texture, opts, should_cancel=None):
     )
 
 
-def _estimate_texture_uri_bytes(texture, opts):
+def _estimate_texture_uri_bytes(texture, opts, should_cancel=None):
+    _check_cancel(should_cancel)
     if texture is None:
-        uri, width, height = _encode_texture_uri(texture, opts)
+        uri, width, height = _encode_texture_uri(texture, opts, should_cancel=should_cancel)
         return len(uri), width, height
 
     src_h, src_w = texture.shape[:2]
     width = min(src_w, opts.max_texture_width or src_w)
     height = max(1, round(src_h * width / src_w))
     if width * height <= 2_000_000:
-        uri, width, height = _encode_texture_uri(texture, opts)
+        uri, width, height = _encode_texture_uri(texture, opts, should_cancel=should_cancel)
         return len(uri), width, height
 
     # Sample at the output pixel scale so full-size exports retain fine detail
@@ -276,15 +277,47 @@ def _estimate_texture_uri_bytes(texture, opts):
     crop_w = min(src_w, round(sample_w / scale))
     crop_h = min(src_h, round(sample_h / scale))
     base64_per_pixel = 0.0
+    prefix_bytes = 0
     for position in (0.2, 0.5, 0.8):
+        _check_cancel(should_cancel)
         x = round((src_w - crop_w) * position)
         y = round((src_h - crop_h) * position)
         sample = texture[y:y + crop_h, x:x + crop_w]
-        uri, sw, sh = _encode_texture_uri(sample, sample_opts)
+        uri, sw, sh = _encode_texture_uri(sample, sample_opts, should_cancel=should_cancel)
         prefix_bytes = uri.index(',') + 1
         base64_per_pixel += (len(uri) - prefix_bytes) / (sw * sh)
     base64_bytes = 4 * round((base64_per_pixel / 3) * width * height / 4)
     return prefix_bytes + base64_bytes, width, height
+
+
+def _html_3d_estimate_keys(height: np.ndarray, texture: Optional[np.ndarray],
+                           extent: Optional[Tuple[int, int]], opts: Html3DOptions):
+    height_key = ("height", id(height), height.shape, opts.max_grid_size, opts.invert_depth, extent)
+    tex_key = (
+        "texture",
+        id(texture) if texture is not None else None,
+        texture.shape if texture is not None else None,
+        opts.max_texture_width,
+        opts.image_format,
+        opts.quality,
+    )
+    return height_key, tex_key
+
+
+def has_cached_html_3d_estimate(
+    height: Optional[np.ndarray],
+    texture: Optional[np.ndarray] = None,
+    *,
+    extent: Optional[Tuple[int, int]] = None,
+    options: Optional[Html3DOptions] = None,
+    cache: Optional[dict] = None,
+) -> bool:
+    """Return True when both heightfield and texture byte estimates are cached."""
+    if cache is None or height is None:
+        return False
+    opts = (options or Html3DOptions()).normalized()
+    height_key, tex_key = _html_3d_estimate_keys(height, texture, extent, opts)
+    return height_key in cache and tex_key in cache
 
 
 def estimate_html_3d_size(
@@ -293,16 +326,40 @@ def estimate_html_3d_size(
     *,
     extent: Optional[Tuple[int, int]] = None,
     options: Optional[Html3DOptions] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    cache: Optional[dict] = None,
 ) -> Tuple[int, int, int]:
     """Return grid dimensions and estimated total UTF-8 bytes without writing a file."""
+    _check_cancel(should_cancel)
     opts = (options or Html3DOptions()).normalized()
-    height_uri, grid_w, grid_h, half_w, half_h = encode_heightfield_png_data_uri(
-        height, max_grid_size=opts.max_grid_size, invert_depth=opts.invert_depth, extent=extent,
-    )
-    texture_bytes, tex_w, tex_h = _estimate_texture_uri_bytes(texture, opts)
+    height_key, tex_key = _html_3d_estimate_keys(height, texture, extent, opts)
+
+    cached_height = cache.get(height_key) if cache is not None else None
+    if cached_height is not None:
+        height_bytes, grid_w, grid_h, half_w, half_h = cached_height
+    else:
+        height_uri, grid_w, grid_h, half_w, half_h = encode_heightfield_png_data_uri(
+            height, max_grid_size=opts.max_grid_size, invert_depth=opts.invert_depth,
+            extent=extent, should_cancel=should_cancel,
+        )
+        height_bytes = len(height_uri)
+        if cache is not None:
+            cache[height_key] = (height_bytes, grid_w, grid_h, half_w, half_h)
+
+    cached_tex = cache.get(tex_key) if cache is not None else None
+    if cached_tex is not None:
+        texture_bytes, tex_w, tex_h = cached_tex
+    else:
+        texture_bytes, tex_w, tex_h = _estimate_texture_uri_bytes(
+            texture, opts, should_cancel=should_cancel,
+        )
+        if cache is not None:
+            cache[tex_key] = (texture_bytes, tex_w, tex_h)
+
+    _check_cancel(should_cancel)
     shell = _render_viewer(opts, "", "", texture is not None, "0" * 1536,
                            grid_w, grid_h, half_w, half_h, tex_w, tex_h)
-    return grid_w, grid_h, len(shell.encode("utf-8")) + len(height_uri) + texture_bytes
+    return grid_w, grid_h, len(shell.encode("utf-8")) + height_bytes + texture_bytes
 
 
 def build_html_3d_viewer(

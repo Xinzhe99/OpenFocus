@@ -142,10 +142,47 @@ def test_cli_video_missing_ffmpeg_fails_before_opening_input(tmp_path, monkeypat
     (["--video-out", "movie.webm", "--video-codec", "h264"], "incompatible with .webm"),
     (["--video-out", "movie.mov", "--video-codec", "prores", "--video-quality", "high"],
      "--video-quality is unavailable with prores"),
+    (["--video-max-edge", "720"], "requires --video-out"),
+    (["--video-out", "movie.mp4", "--video-max-edge", "-10"], "must be 0 or a positive integer"),
+    (["--video-out", "movie.mp4", "--video-max-edge", "720", "--video-resolution", "1080p"],
+     "cannot be combined with --video-resolution"),
+    (["--video-out", "movie.mp4", "--exposure-reference-frame", "1"],
+     "requires a still image --output"),
 ])
 def test_cli_video_usage_guards(flags, diagnostic, capsys):
     assert cli.run_cli(["--input", "missing", *flags]) == cli.EXIT_USAGE
     assert diagnostic in capsys.readouterr().err
+
+
+def test_cli_video_max_edge_and_per_frame_watermark_context(tmp_path, mini_stack, monkeypatch):
+    _encoder("avi", "mjpeg")
+    _, paths = mini_stack
+    out_video = tmp_path / "scaled.avi"
+    seen_contexts = []
+    orig_export = stack_video_export.export_stack_video
+
+    def spy_export(*args, **kwargs):
+        wm_ctx = kwargs.get("watermark_context")
+        if wm_ctx is not None:
+            for i in range(len(paths)):
+                seen_contexts.append(wm_ctx(i))
+        return orig_export(*args, **kwargs)
+
+    monkeypatch.setattr(stack_video_export, "export_stack_video", spy_export)
+    rc = cli.run_cli([
+        "--input", *paths, "--video-out", str(out_video),
+        "--video-max-edge", "100", "--watermark", "{filename} #{value}", "--watermark-size", "12",
+    ])
+    assert rc == cli.EXIT_OK
+    frames, _fps, width, height = _read_video_frames(out_video)
+    assert len(frames) == 3
+    assert max(width, height) == 100
+    assert len(seen_contexts) == 3
+    assert [ctx[1] for ctx in seen_contexts] == [1, 2, 3]
+    from core.exif_macros import expand_exif_macros
+    assert [expand_exif_macros("{filename} #{value}", meta, value=val) for meta, val in seen_contexts] == [
+        "frame-0.png #1", "frame-1.png #2", "frame-2.png #3",
+    ]
 
 
 def test_cli_video_help(capsys):

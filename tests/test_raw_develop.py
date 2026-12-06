@@ -619,3 +619,50 @@ def test_raw_develop_menu_action_and_translations(qapp):
         assert table.get("raw_develop_actual_pixels"), f"{code}: missing Actual Pixels control"
         assert table.get("raw_develop_jpeg_bypass"), f"{code}: missing JPEG behavior"
         assert table["raw_develop_actual_bounds"].format(w=320, h=320, x=5, y=9, width=700, height=900)
+
+
+def test_raw_1to1_region_cache_and_storage_temp_dir(qapp, tmp_path, monkeypatch):
+    from core import frame_storage, image_loader
+    from dialogs.raw_develop import RawDevelopDialog
+
+    full_img = np.arange(80 * 100 * 3, dtype=np.uint16).reshape(80, 100, 3)
+    decode_calls = []
+
+    def fake_read_raw(path, settings=None, should_cancel=None, select_pixels=None):
+        decode_calls.append(settings)
+        return select_pixels(full_img) if select_pixels is not None else full_img
+
+    monkeypatch.setattr(image_loader, "_read_raw", fake_read_raw)
+    raw_file = tmp_path / "sample.dng"
+    raw_file.write_bytes(b"fake-raw")
+    rd.clear_raw_develop_region_cache()
+    try:
+        cfg = RawDevelopSettings()
+        p1, org1, sz1 = rd.render_raw_develop_region(str(raw_file), cfg, size=(32, 32), position=(0.0, 0.0))
+        p2, org2, sz2 = rd.render_raw_develop_region(str(raw_file), cfg, size=(32, 32), position=(1.0, 1.0))
+        assert len(decode_calls) == 1
+        assert (org1, sz1) == ((0, 0), (100, 80))
+        assert (org2, sz2) == ((68, 48), (100, 80))
+        np.testing.assert_array_equal(p1, full_img[0:32, 0:32])
+        np.testing.assert_array_equal(p2, full_img[48:80, 68:100])
+
+        # Settings change evicts single-entry cache and re-decodes once.
+        cfg2 = RawDevelopSettings(exposure_ev=0.5)
+        rd.render_raw_develop_region(str(raw_file), cfg2, size=(32, 32), position=(0.5, 0.5))
+        assert len(decode_calls) == 2
+
+        # Dialog close evicts the cache and moves JPEG-bypass prose out of static labels.
+        dlg = RawDevelopDialog()
+        assert not hasattr(dlg, "lbl_jpeg_bypass")
+        assert dlg.property("helpTopic") == "raw_preview"
+        dlg.close()
+        dlg.deleteLater()
+        assert not rd.has_cached_raw_develop_region(str(raw_file), cfg2)
+
+        # External DNG temp dirs respect storage_directory() (off C:).
+        scratch = tmp_path / "scratch-dir"
+        scratch.mkdir()
+        monkeypatch.setattr(frame_storage, "storage_directory", lambda: str(scratch))
+        assert rd._raw_temp_parent() == str(scratch)
+    finally:
+        rd.clear_raw_develop_region_cache()
