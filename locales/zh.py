@@ -996,6 +996,7 @@ ZH = {
     "retouch_current": "当前结果",
     "retouch_stack": "源图像栈",
     "retouch_stack_hint": "选择要复制像素的帧；每个缩略图显示该帧哪里清晰。",
+    "retouch_filmstrip_size_hint": "按住 Ctrl 并滚动滚轮可调整缩略图大小。",
     "retouch_show_sharpness": "显示清晰度图",
     "retouch_show_sharpness_hint": "按局部细节给帧着色：绿色区域清晰（适合作为源），红色区域平坦。",
     "retouch_auto_badge": "（自动）",

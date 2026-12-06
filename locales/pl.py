@@ -968,6 +968,7 @@ PACK = {
     "retouch_current": "Bieżący wynik",
     "retouch_stack": "Stos źródłowy",
     "retouch_stack_hint": "Wybierz klatkę, z której kopiowane są piksele; każda miniatura pokazuje, gdzie jest ostra.",
+    "retouch_filmstrip_size_hint": "Przytrzymaj Ctrl i przewijaj, aby zmienić rozmiar miniatur.",
     "retouch_show_sharpness": "Pokaż mapę ostrości",
     "retouch_show_sharpness_hint": "Koloruje klatkę według lokalnego detalu: zielony jest ostry (dobre źródło), czerwony jest płaski.",
     "retouch_auto_badge": "(auto)",

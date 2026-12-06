@@ -968,6 +968,7 @@ PACK = {
     "retouch_current": "Risultato attuale",
     "retouch_stack": "Pila di origine",
     "retouch_stack_hint": "Scegli il fotogramma da cui copiare i pixel; ogni miniatura mostra dove è nitido.",
+    "retouch_filmstrip_size_hint": "Tieni premuto Ctrl e scorri per ridimensionare le miniature.",
     "retouch_show_sharpness": "Mostra mappa di nitidezza",
     "retouch_show_sharpness_hint": "Colora il fotogramma in base al dettaglio locale: verde è nitido (buona fonte), rosso è piatto.",
     "retouch_auto_badge": "(auto)",

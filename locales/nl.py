@@ -968,6 +968,7 @@ PACK = {
     "retouch_current": "Huidige resultaat",
     "retouch_stack": "Bronstapel",
     "retouch_stack_hint": "Kies het beeld waaruit pixels worden gekopieerd; elke miniatuur toont waar dat beeld scherp is.",
+    "retouch_filmstrip_size_hint": "Houd Ctrl ingedrukt en scrol om de miniaturen groter of kleiner te maken.",
     "retouch_show_sharpness": "Scherptekaart tonen",
     "retouch_show_sharpness_hint": "Kleurt het beeld op lokaal detail: groen is scherp (goede bron), rood is vlak.",
     "retouch_auto_badge": "(automatisch)",
