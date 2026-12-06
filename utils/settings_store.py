@@ -49,6 +49,7 @@ LAST_UPDATE_CHECK_KEY = "updates/last_check_epoch"
 UPDATE_BANNER_DISMISSED_KEY = "updates/banner_dismissed_tag"
 LAST_STACK_FOLDER_KEY = "ui/last_stack_folder"
 LAST_STACK_MODE_KEY = "ui/last_stack_mode"
+LAST_STACK_KEY = "ui/last_stack"
 LAST_DIALOG_DIR_KEY = "ui/last_dialog_dir"
 RECENT_DIALOG_DIRS_KEY = "ui/recent_dialog_dirs"
 WATCH_FOLDER_METHODS_KEY = "watch_folder/methods_by_pair"
@@ -905,6 +906,28 @@ def _valid_recent_file(entry) -> bool:
         return False
     paths = entry.get("paths")
     return isinstance(paths, list) and bool(paths) and all(isinstance(p, str) and p for p in paths)
+
+
+def has_last_stack() -> bool:
+    settings = get_settings()
+    if settings.contains(LAST_STACK_KEY):
+        return True
+    return bool(settings.value(LAST_STACK_FOLDER_KEY, ""))
+
+
+def load_last_stack() -> dict:
+    settings = get_settings()
+    snapshot = settings.value(LAST_STACK_KEY)
+    if isinstance(snapshot, dict):
+        if (snapshot.get("kind") == "frames" and _valid_recent_file(snapshot)
+                or snapshot.get("kind") in ("folder", "video")
+                and isinstance(snapshot.get("path"), str) and snapshot["path"]):
+            return snapshot
+    folder = settings.value(LAST_STACK_FOLDER_KEY, "")
+    if not folder:
+        return {}
+    return {"kind": "folder", "path": str(folder),
+            "linear_raw": settings.value(LAST_STACK_MODE_KEY) == "linear"}
 
 
 def add_recent_file(window, path: str) -> None:
