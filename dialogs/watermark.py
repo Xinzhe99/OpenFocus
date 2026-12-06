@@ -202,7 +202,6 @@ class WatermarkDialog(QDialog):
 
         form_col.addStretch()
 
-        # ---- right: preview ---------------------------------------------
         preview_scroll = QScrollArea()
         preview_scroll.setWidgetResizable(True)
         preview_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -285,7 +284,6 @@ class WatermarkDialog(QDialog):
         self.baked_note.setWordWrap(True)
         preview_col.addWidget(self.baked_note)
 
-        # ---- fixed bottom actions ---------------------------------------
         self._error = QLabel("")
         self._error.setWordWrap(True)
         self._error.setObjectName("errorLabel")
@@ -310,7 +308,6 @@ class WatermarkDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
-        # Fill output choices before choosing the initial preview target.
         self._rebuild_output_combo()
         manager = getattr(self._window, "output_manager", None)
         items = getattr(self._window, "output_list", None)
@@ -350,10 +347,6 @@ class WatermarkDialog(QDialog):
         self._initializing = False
         self._preview_target_changed()
 
-    # ------------------------------------------------------------------
-    # Construction helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _group(column, title_key):
         box = QGroupBox(trans.t(title_key))
@@ -377,8 +370,6 @@ class WatermarkDialog(QDialog):
         spin = StepperSpinBox(minimum=float(minimum), maximum=float(maximum),
                               decimals=decimals, step=1.0 / scale)
         spin.setSuffix(suffix)
-        # Reserve room for the widest numeric value, the suffix and the step
-        # buttons; a fixed 88 px cropped "3.5%" into "3.59" on native Windows.
         metrics = QFontMetrics(spin.font())
         widest = max(metrics.horizontalAdvance(
             f"{value:.{decimals}f}{suffix}") for value in (minimum, maximum))
@@ -489,8 +480,6 @@ class WatermarkDialog(QDialog):
                     item.setEnabled(not missing)
                     if missing:
                         item.setToolTip(trans.t("watermark_preview_no_target"))
-        # Prefer the current source frame, then a result, then registered
-        # frames.  Switching the preview never changes the apply scope.
         order = ("source", "output", "registered")
         available = {"source": bool(getattr(window, "raw_images", ())),
                      "registered": bool(registration), "output": bool(outputs)}
@@ -535,15 +524,9 @@ class WatermarkDialog(QDialog):
         self.target_checks["registered"].setEnabled(
             bool(getattr(window, "registration_results", ()))
             or self._record_target == "registered" or "registered" in self._committed_targets)
-        # Output stays available even before the first render: the user may
-        # pre-select the scope for results produced later.  A baked preview
-        # is skipped by the commit path instead of silently changing scope.
         self.baked_note.setText(trans.t("watermark_baked_notice") if baked else "")
         self.baked_note.setVisible(baked)
 
-    # ------------------------------------------------------------------
-    # Preview
-    # ------------------------------------------------------------------
     def _schedule_preview(self, *_args) -> None:
         if self._initializing or self._closing:
             return
@@ -646,7 +629,6 @@ class WatermarkDialog(QDialog):
         if self._closing or self._region_source is None or key != self._region_source[0]:
             return
         if request[0] == "view" and self.preview_lbl._zoom_factor == 1 and not self._actual_view:
-            # A small embedded thumbnail remains sufficient for the idle Fit view.
             return
         if self._region_worker is not None:
             if self._region_worker.key == key and not self._region_worker.cancelled:
@@ -827,7 +809,6 @@ class WatermarkDialog(QDialog):
             held = label._magnifier_active
             label.set_display_pixmap(None)
             if self._pixel_worker is not None:
-                # Release/move events still update a held loupe while the fit loads.
                 label._magnifier_active = held
                 label.setText(trans.t("native_detail_loading"))
             return
@@ -907,9 +888,6 @@ class WatermarkDialog(QDialog):
         del blockers
         self._schedule_preview()
 
-    # ------------------------------------------------------------------
-    # Commit
-    # ------------------------------------------------------------------
     def _save_and_accept(self) -> None:
         parent = self._window
         if parent is None:
@@ -925,8 +903,6 @@ class WatermarkDialog(QDialog):
             self._error.setText(trans.t(exc.message_key))
             return
         previous = watermark.capture_state(parent)
-        # Initialize every scope before editing the shared draft. Legacy flags
-        # would otherwise inherit that draft even when their box is unchecked.
         for target in self.target_checks:
             if target == "output" and self._historical_output:
                 target_cfg = watermark.config_for_target(parent, target)
@@ -938,7 +914,6 @@ class WatermarkDialog(QDialog):
                 setattr(parent, watermark.ATTRS[key][0], value)
         selected = self._apply_record
         if self._historical_output:
-            # The selected result has no connection to this stack's output scope.
             if not selected.watermark_baked:
                 if "output" in targets:
                     watermark.set_record_config(selected, cfg)

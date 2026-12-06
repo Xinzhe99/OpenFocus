@@ -42,7 +42,6 @@ FONT_MONO = "C:/Windows/Fonts/consolab.ttf"
 FONT_MONO_R = "C:/Windows/Fonts/consola.ttf"
 
 
-# ----------------------------------------------------------------- easing
 def clamp(v, lo=0.0, hi=1.0):
     return lo if v < lo else hi if v > hi else v
 
@@ -75,7 +74,6 @@ def mixc(c1, c2, t):
     return tuple(int(round(mix(a, b, clamp(t)))) for a, b in zip(c1, c2))
 
 
-# --------------------------------------------------------------- drawing
 _fonts: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 
 
@@ -113,8 +111,6 @@ def radial_glow(size, color, radius_ratio=0.5, strength=1.0):
     r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
     sigma = max(1.0, min(w, h) * radius_ratio)
     a = np.exp(-(r ** 2) / (2 * sigma ** 2)) * strength
-    # Raised-cosine window: value 1 in the middle, exactly 0 at the border
-    # with a matching first derivative, so there is no visible circular seam.
     norm = np.clip(r / (min(w, h) / 2.0), 0, 1)
     edge = 0.5 * (1.0 + np.cos(np.pi * norm))
     a = np.clip(a * edge, 0, 1)
@@ -177,7 +173,6 @@ def shadowed(img, blur=26, opacity=150, offset=(0, 18)):
     return canvas
 
 
-# ------------------------------------------------------------- media prep
 def load_stack_frames(stack, width=1180):
     paths = sorted(stack.glob("*.jpg"),
                    key=lambda p: (0, int(p.stem)) if p.stem.isdigit() else (1, p.name))
@@ -196,7 +191,6 @@ def sharpen_mask(img: Image.Image) -> np.ndarray:
     pad = np.pad(a, 2, mode="edge")
     lap = (-4 * pad[2:-2, 2:-2] + pad[1:-3, 2:-2] + pad[3:-1, 2:-2]
            + pad[2:-2, 1:-3] + pad[2:-2, 3:-1])
-    # Box-blur the energy so neighbouring pixels agree (no salt-and-pepper).
     k = 9
     cum = np.cumsum(np.cumsum(np.abs(lap), axis=0), axis=1)
     cum = np.pad(cum, ((1, 0), (1, 0)))
@@ -235,7 +229,6 @@ def load_gif_frames(path, width, limit=None):
     return out
 
 
-# ------------------------------------------------------------------ audio
 def synth_audio(duration, path):
     sr = 48000
     n = int(duration * sr)
@@ -258,7 +251,6 @@ def synth_audio(duration, path):
         left[i0:i1] += amp * env * wave_l
         right[i0:i1] += amp * env * wave_r
 
-    # Slow pad: A minor add9, one chord per scene.
     chords = [
         (0.0, 4.2, [110.0, 164.81, 220.0, 329.63]),
         (3.8, 4.4, [110.0, 164.81, 261.63, 329.63]),
@@ -274,14 +266,12 @@ def synth_audio(duration, path):
             note(f, start, length, 0.075 / (1 + 0.35 * k), detune=0.0022 * (k + 1),
                  shape=0.5 if k < 2 else 0.0)
 
-    # Heartbeat pulse for forward motion.
     beat = 1.0
     tt = 0.0
     while tt < duration - 1:
         note(55.0, tt, 0.42, 0.10, detune=0.004)
         tt += beat
 
-    # Scene-transition whooshes: filtered noise with a fast attack.
     rng = np.random.default_rng(3)
     for start in (3.4, 7.2, 12.2, 18.0, 24.8, 29.2, 33.4):
         length = 0.75
@@ -289,7 +279,6 @@ def synth_audio(duration, path):
         if i1 <= i0:
             continue
         seg = rng.normal(0, 1, i1 - i0).astype(np.float32)
-        # One-pole low-pass sweep, bright to dark.
         alpha = np.linspace(0.55, 0.05, i1 - i0)
         out = np.empty_like(seg)
         prev = 0.0
@@ -300,14 +289,12 @@ def synth_audio(duration, path):
         left[i0:i1] += 0.16 * env * out
         right[i0:i1] += 0.16 * env * out[::-1]
 
-    # Final shimmer.
     for k, f in enumerate((587.33, 880.0, 1174.66)):
         note(f, duration - 3.4, 3.2, 0.045 / (1 + k), detune=0.003, shape=0.2)
 
     mixdown = np.stack([left, right], axis=1)
     peak = float(np.max(np.abs(mixdown)) or 1.0)
     mixdown = mixdown / peak * 0.82
-    # Gentle fade in/out.
     fade = int(0.35 * sr)
     mixdown[:fade] *= np.linspace(0, 1, fade)[:, None]
     mixdown[-int(1.2 * sr):] *= np.linspace(1, 0, int(1.2 * sr))[:, None]
@@ -318,7 +305,6 @@ def synth_audio(duration, path):
         fh.writeframes((mixdown * 32767).astype(np.int16).tobytes())
 
 
-# ----------------------------------------------------------------- scenes
 class Film:
     def __init__(self, stack):
         self.stack = load_stack_frames(stack, 1180)
@@ -336,11 +322,9 @@ class Film:
         self.scalebar = load_gif_frames(SHOTS / "scalebar.gif", 760, limit=30)
         self.wipe = load_gif_frames(SHOTS / "wipe.gif", 1100, limit=40)
 
-    # ---------------------------------------------------------- helpers
     def background(self, t):
         base = Image.new("RGBA", (W, H), BG + (255,))
         d = ImageDraw.Draw(base)
-        # Slow drifting accent wash.
         for i in range(3):
             cx = W * (0.2 + 0.3 * i) + math.sin(t * 0.22 + i) * 120
             cy = H * (0.3 + 0.2 * i) + math.cos(t * 0.18 + i * 1.7) * 90
@@ -371,15 +355,12 @@ class Film:
             d.text((x, yy + 34), sub, font=f2, fill=MUTED + (int(215 * ease_out(t_in)),))
         return img
 
-    # ----------------------------------------------------------- scenes
     def scene_logo(self, lt):
         img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        # Glow blooms first.
         g = self.glow.copy()
         ga = int(255 * mix(0.45, 1.0, ease_out(clamp(lt / 1.4))))
         g.putalpha(g.getchannel("A").point(lambda v: v * ga // 255))
         paste_center(img, g, (W / 2, H / 2 - 40))
-        # Logo rises and settles.
         p = ease_out_expo(clamp(lt / 1.5))
         size = mix(0.72, 1.0, p)
         lg = self.logo.resize((int(self.logo.width * size), int(self.logo.height * size)),
@@ -387,7 +368,6 @@ class Film:
         a = int(255 * ease_out(clamp(lt / 1.1)))
         lg.putalpha(lg.getchannel("A").point(lambda v: v * a // 255))
         paste_center(img, lg, (W / 2, H / 2 - 40 - (1 - p) * 40))
-        # Wordmark with tracking that tightens.
         if lt > 0.55:
             q = ease_out(clamp((lt - 0.55) / 1.1))
             f = font(FONT_BOLD, 92)
@@ -420,7 +400,6 @@ class Film:
         if q2 > 0:
             d.text((W / 2, y0 + 96), lines[1], font=f2,
                    fill=mixc(MUTED, GOLD, 0.55) + (int(255 * q2),), anchor="mm")
-        # Thin rule that draws itself.
         q3 = ease_out(clamp((lt - 0.9) / 0.7))
         if q3 > 0:
             half = 210 * q3
@@ -436,7 +415,6 @@ class Film:
                              fill=(16, 20, 28, 255), border=(255, 255, 255, 40))
         px, py = W / 2 - (panel_w + 8) / 2, H / 2 - (panel_h + 8) / 2 + 40
 
-        # Sweep 0..1 over the first 3.4 s, then wipe 3.4..5.4.
         sweep = clamp(lt / 3.4)
         idx_f = sweep * (len(self.stack) - 1)
         i0 = int(math.floor(idx_f))
@@ -463,7 +441,6 @@ class Film:
         img.alpha_composite(shadowed(card, 34, 160, (0, 26)), (int(px), int(py)))
 
         d = ImageDraw.Draw(img)
-        # Frame counter, monospace, like a timecode.
         f = font(FONT_MONO, 24)
         if wipe < 0.5:
             label = f"FRAME {i0 + 1:02d} / 09"
@@ -473,7 +450,6 @@ class Film:
             col = mixc(MUTED, GREEN, clamp((wipe - 0.5) * 3))
         d.text((px + 22, py + panel_h + 34), label, font=f, fill=col + (235,))
 
-        # Focus-plane ticks under the card during the sweep.
         if wipe < 0.35:
             q = clamp(lt / 3.4)
             x0 = px + 22
@@ -496,7 +472,6 @@ class Film:
         card = rounded_panel((frame.width + 8, frame.height + 8), 18,
                              fill=(16, 20, 28, 255), border=(255, 255, 255, 40))
         card.alpha_composite(frame.convert("RGBA"), (4, 4))
-        # Entrance: rise + slight scale.
         sc = mix(0.97, 1.0, q)
         card = card.resize((int(card.width * sc), int(card.height * sc)), Image.LANCZOS)
         if q < 1:
@@ -519,7 +494,6 @@ class Film:
             local = lt - start
             if local < -0.55 or local > per + 0.6:
                 continue
-            # Slide in, hold, slide out.
             if local < 0:
                 continue
             enter = ease_out(clamp(local / 0.65))
@@ -601,8 +575,6 @@ class Film:
             local = lt - start
             if local < 0:
                 break
-            # 0.14 s per character keeps every line complete before the next
-            # one starts (the gaps above are 0.35-0.65 s).
             typed = int(local / 0.014)
             shown = body[: max(0, min(len(body), typed))]
             x = 44
@@ -613,7 +585,6 @@ class Film:
             d.text((x, y), shown, font=fm, fill=col + (240,))
             caret_x = x + fm.getlength(shown)
             y += 46
-        # Blinking caret right after the last typed character.
         if int(lt * 2.2) % 2 == 0 and y > 84:
             d.rectangle([caret_x + 3, y - 74, caret_x + 15, y - 32],
                         fill=INK + (200,))
@@ -654,10 +625,8 @@ class Film:
                    font=f4, fill=(158, 170, 188) + (int(250 * q4),), anchor="mm")
         return img
 
-    # ------------------------------------------------------------ compose
     def frame(self, t):
         img = self.background(t)
-        # Scene windows with overlapping cross-fades.
         scenes = [
             (0.0, 4.0, self.scene_logo),
             (3.2, 3.6, self.scene_tagline),

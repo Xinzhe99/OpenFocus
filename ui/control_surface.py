@@ -70,8 +70,6 @@ def _value_of(widget):
 
 
 def _widget_children(widget):
-    # A dialog parented to the main window is a window, not a subtree of it;
-    # it gets its own root so paths never duplicate a control.
     return [child for child in widget.children()
             if isinstance(child, QWidget) and not child.isWindow()]
 
@@ -157,8 +155,6 @@ def action_catalog(window):
         if id(action) in seen:
             continue
         path = [_clean(part).replace("&", "") for part in path if _clean(part)]
-        # Dynamic entries (recent files/projects) have no ui_objs key. The
-        # index is stable for the current menu; text identifies the entry.
         key = f"menu_action_{index}"
         actions.append({
             "key": key,
@@ -424,8 +420,6 @@ def ensure_visible(widget):
     parent = widget.parentWidget()
     while parent is not None:
         if isinstance(parent, QAbstractItemView):
-            # indexAt cannot find an off-screen index widget. Walk the model
-            # and find the widget (or its ancestor) installed for each index.
             model = parent.model()
             if model is not None:
                 # Qt's private list model does not expose columnCount to
@@ -519,8 +513,6 @@ def send_mouse(widget, action, x=0, y=0, to_x=None, to_y=None,
                 viewport_pos = viewport.mapFrom(widget, start)
                 if viewport.rect().contains(viewport_pos):
                     target, pos = viewport, viewport_pos
-            # Menu handlers may run a nested modal loop. Post the event so the
-            # control request can return before the menu is opened.
             QApplication.postEvent(target, QContextMenuEvent(
                 QContextMenuEvent.Reason.Mouse, pos,
                 target.mapToGlobal(pos), modifiers))
@@ -690,11 +682,6 @@ def focus_widget(widget):
 def click_widget(widget, asynchronous=False):
     if isinstance(widget, QAbstractButton):
         if asynchronous:
-            # Give the command response time to flush before a slot may open
-            # a nested modal event loop. The click is skipped when the target
-            # disappears in the meantime: a scheduled click on a widget whose
-            # dialog closed would fire a hidden action (or qFatal on a
-            # deleted wrapper).
             from PyQt6 import sip
 
             def fire():

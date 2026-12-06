@@ -21,8 +21,6 @@ class OutputListWidget(QListWidget):
     def __init__(self, parent: Any | None = None) -> None:
         super().__init__(parent)
         self._window: Any | None = None
-        # Temp JPGs from the last finished drag; they stay on disk until the
-        # next drag starts (or the app quits) so the drop target can copy them.
         self._temp_files: list[str] = []
         self._temp_dirs: list[str] = []
         self._drag_active = False
@@ -52,8 +50,6 @@ class OutputListWidget(QListWidget):
                 manager.refresh_reordered_output_comparison()
 
     def dropEvent(self, event) -> None:  # noqa: N802
-        # Preserve the current record and any aligned-frame preview while Qt
-        # moves the selected rows. The model retains selection by item identity.
         self._dropping_reorder = True
         self._order_changed = False
         try:
@@ -77,7 +73,6 @@ class OutputListWidget(QListWidget):
                 self.setDragDropMode(mode)
 
     def set_aligned_stack_icon(self, item, thumbnail=None) -> None:
-        # Store only the tiny display image; records and export pixels stay intact.
         item.setData(_STACK_THUMBNAIL_ROLE, thumbnail)
         self._paint_aligned_stack_icon(item, thumbnail)
 
@@ -247,7 +242,6 @@ class OutputListWidget(QListWidget):
                 and QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier):
             self._start_reorder_drag()
             return
-        # The payload can point to the user's existing file or stack folder.
         supportedActions &= Qt.DropAction.CopyAction
         if not supportedActions or self._window is None or self._drag_active:
             return
@@ -317,8 +311,6 @@ class OutputListWidget(QListWidget):
             except Exception as exc:
                 errors.append(str(exc))
 
-        # Resolve every selected item before an aligned export can pump events
-        # and let other callbacks replace or remove list rows.
         for slot, folder, record in aligned_tasks:
             progress = PixelProgress()
             try:

@@ -62,11 +62,9 @@ class GalleryScreensaverWindow(QWidget):
             clock=clock,
             auto_retranslate=False,
         )
-        # Clicking fullscreen button inside fullscreen exits screensaver cleanly
         self.showcase.fullscreen_requested.connect(self.exit_screensaver)
         layout.addWidget(self.showcase)
 
-        # Subtle translucent "Press ESC to exit" toast
         self.lbl_exit_toast = QLabel("", self)
         self.lbl_exit_toast.setObjectName("gallery_screensaver_toast")
         self.lbl_exit_toast.setProperty("controlId", "gallery_screensaver_toast")
@@ -90,8 +88,6 @@ class GalleryScreensaverWindow(QWidget):
 
         self.apply_theme("dark")
         self.retranslate()
-
-    # ------------------------------------------------------------ public API
 
     def set_works(self, works: Sequence[Any], *, start_index: int = 0) -> None:
         self.showcase.set_works(works, start_index=start_index)
@@ -136,7 +132,6 @@ class GalleryScreensaverWindow(QWidget):
         self.close()
 
     def apply_theme(self, theme: str) -> None:
-        # Fullscreen screensaver always keeps the dark theatrical backdrop.
         p = palette("dark")
         bg = rgba(p["bg"], 0.72)
         self.lbl_exit_toast.setStyleSheet(
@@ -156,8 +151,6 @@ class GalleryScreensaverWindow(QWidget):
         self.lbl_exit_toast.setText(gallery_tr("gallery_screensaver_press_esc"))
         self.showcase.retranslate()
         self._position_toast()
-
-    # --------------------------------------------------------- internal hooks
 
     def _start_toast_fade(self) -> None:
         if not self.lbl_exit_toast.isVisible():

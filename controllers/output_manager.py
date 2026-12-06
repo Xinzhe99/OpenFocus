@@ -39,8 +39,6 @@ from utils.frame_pixels import (is_qobject_alive, preview_pixels as source_displ
                                 run_pixel_worker, safe_disconnect)
 
 from utils.platform_utils import configure_native_worker_stack
-# Item-data roles: the folder of an align-only result, and the stable
-# provenance record of every output (identity, source context, export state).
 ALIGNED_DIR_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 OUTPUT_RECORD_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 _OUTPUT_INSERTION_ROLE = int(Qt.ItemDataRole.UserRole) + 4
@@ -145,7 +143,6 @@ class _StackThumbnailWorker(QThread):
                 self.thumbnail = QImage(rgb.data, rgb.shape[1], rgb.shape[0],
                                        rgb.strides[0], QImage.Format.Format_RGB888).copy()
         except Exception:
-            # Missing or unreadable previews leave an honest folder outline.
             self.thumbnail = None
         finally:
             self.source = None
@@ -507,8 +504,6 @@ def _fusion_tooltip_lines(record):
         method = details.algorithm
         params, options = dict(details.parameters), dict(details.options)
     else:
-        # Older records may retain parameters, but a requested tile setting
-        # does not tell us which path or tile geometry the render used.
         method = getattr(context, 'algorithm', 'unknown')
         options = getattr(context, 'parameters', None) or {}
         params = options.get('fusion_parameters', options) or {}
@@ -586,20 +581,13 @@ class OutputRecord:
     context: Any = None
     kind: str = "fusion"
     parent_id: Optional[str] = None
-    #: Load lineage of the source stack this result was published under.
-    #: `context.source_revision` freezes the pixels' provenance; this identity
-    #: decides watermark scope ownership and survives in-stack edits.
     stack_lineage: int = 0
     exported: bool = False
-    # Identity of the pixels that were last written. Comparing it with the
-    # current image detects "changed since export" without hashing megapixels.
     exported_image: Any = None
     export_path: str = ""
     scale_bar_config: Optional[dict] = None
     scale_bar_initialized: bool = False
     annotations_baked: bool = False
-    # Watermark state is tracked separately from labels/scale bars: an old
-    # batch result may have baked labels but no watermark, and vice versa.
     watermark_config: Optional[dict] = None
     watermark_initialized: bool = False
     watermark_baked: bool = False
@@ -615,11 +603,8 @@ class OutputRecord:
     exported_annotations: Optional[dict] = None
     annotations_changed: bool = False
     icc_profile: bytes = b""
-    #: EXIF snapshot of the first participating source (single-image export).
     source_exif: bytes = b""
-    #: Per-source EXIF snapshot for aligned/source-frame export.
     frame_exif: tuple = ()
-    #: Per-frame ICC snapshots, in aligned output order.
     frame_icc_profiles: tuple = ()
     linear_dng_metadata: Any = None
     source_paths: tuple = ()
@@ -661,8 +646,6 @@ class OutputRecord:
                 and self.image is not None
                 and not (self.image.ndim == 3 and self.image.shape[2] == 4))
 
-    #: Outputs that exist only in this session and must not be discarded
-    #: silently: retouched buffers and results adopted from the compare view.
     PROTECTED_KINDS = ("retouch", "compare")
 
     @property
@@ -703,8 +686,6 @@ def _thumbnail_bgr(image, size: int):
 
 class OutputManager:
     """Encapsulates output panel interactions and state updates."""
-    # Every entry keeps a full-resolution copy; unbounded history plus
-    # compare-all (8 results per run) exhausted memory on large stacks.
     MAX_HISTORY = 20
     _RESULT_PREVIEW_MAX_EDGE = 1024
 
@@ -778,9 +759,6 @@ class OutputManager:
         for key in [k for k in cache if k[0] == target_id]:
             cache.pop(key, None)
 
-    # ------------------------------------------------------------------
-    # UI helpers
-    # ------------------------------------------------------------------
     def _queue_stack_thumbnail(self, record, source) -> None:
         self._stack_thumbnail_queue.append((record.output_id, source, record.linear_dng_metadata))
         self._stack_thumbnail_queue = self._stack_thumbnail_queue[-self.MAX_HISTORY:]
@@ -833,9 +811,6 @@ class OutputManager:
         count = self.window.output_list.count()
         self.window.output_label.setText(trans.t("label_output").format(count))
 
-    # ------------------------------------------------------------------
-    # Stable output identity
-    # ------------------------------------------------------------------
     def record_for_item(self, item) -> Optional[OutputRecord]:
         if item is None:
             return None
@@ -1059,8 +1034,6 @@ class OutputManager:
             item.setToolTip(tooltip)
         if image is not None:
             try:
-                # Resample before uint16/float conversion and pixmap upload so
-                # large results never pay full-frame conversion for a 40px icon.
                 preserve_depth = bool(
                     record is not None and record.linear_dng_metadata is not None
                     and not getattr(image, "preview_is_display", False)
@@ -1138,8 +1111,6 @@ class OutputManager:
             record = OutputRecord.create(image, label,
                                          context=context, kind="fusion", fusion_details=fusion_details,
                                          registration_details=registration_details)
-            # Freeze the load lineage with the result so later rotate/flip/
-            # resize/exclusion keep it in this stack's watermark scope.
             if not detached_source:
                 record.stack_lineage = watermark.stack_lineage(window)
             if linear_dng_metadata is not None:
@@ -1214,8 +1185,6 @@ class OutputManager:
         for path, image in scanned:
             try:
                 label = os.path.basename(path)
-                # Batch files are already on disk and have no in-memory
-                # provenance; mark them as such instead of guessing frames.
                 linear_meta = getattr(image, 'linear_metadata', None)
                 record = OutputRecord.create(image, label, kind="batch",
                                              exported=True)
@@ -1243,9 +1212,6 @@ class OutputManager:
             if not os.path.isdir(folder):
                 continue
             names = tuple(os.path.basename(p) for p in stack.get("files", ()))
-            # The entry names the directory the user will open, not the source
-            # stack: `stack_aligned` on disk must not read as `stack` in the
-            # list, or two runs of the same folder become indistinguishable.
             label = os.path.basename(os.path.normpath(folder)) or stack.get("name") or folder
             record = OutputRecord.create(None, label, kind='aligned', exported=True)
             record.aligned_names = names
@@ -1262,9 +1228,6 @@ class OutputManager:
             added += 1
         return added
 
-    # ------------------------------------------------------------------
-    # Retouched outputs
-    # ------------------------------------------------------------------
     def _retouch_label_parts(self):
         """Localized prefix/suffix and regex for "name · retouch N"."""
         suffix = trans.t("retouch_output_suffix")
@@ -1360,17 +1323,12 @@ class OutputManager:
         item = None
         try:
             window.fusion_result = record.image
-            # trim=False: history eviction happens only after the new result
-            # is committed. Evicting first meant a failed display could still
-            # have dropped an older output permanently.
             item = self._insert_output(
                 record.image, record.label, record,
                 tooltip=trans.t("retouch_unexported"), trim=False)
             if self.display_specific_fusion_result(record.image) is False:
                 raise RuntimeError(trans.t("msg_display_fusion_failed_text"))
         except Exception:
-            # Publication is atomic: a failed display must not leave a
-            # half-created entry, a switched view, or a changed selection.
             if item is not None:
                 row = window.output_list.row(item)
                 if row >= 0:
@@ -1402,8 +1360,6 @@ class OutputManager:
         record = OutputRecord.create(
             image, label, context=base_record.context, kind="retouch",
             parent_id=base_record.output_id, exported=False)
-        # A retouch belongs to the same loaded stack as the output it edited;
-        # a historical base keeps its result historical.
         record.stack_lineage = getattr(base_record, "stack_lineage", 0)
         record.scale_bar_config = (dict(base_record.scale_bar_config)
                                    if base_record.scale_bar_config else None)
@@ -1430,9 +1386,6 @@ class OutputManager:
             record.stack_lineage = watermark.stack_lineage(self.window)
         return self._publish_output_transaction(record)
 
-    # ------------------------------------------------------------------
-    # Export protection for unexported retouched outputs
-    # ------------------------------------------------------------------
     def _validate_export_path(self, path: str, record: Optional[OutputRecord] = None) -> None:
         source_paths = record.source_paths if record is not None else ()
         if source_paths:
@@ -1710,9 +1663,6 @@ class OutputManager:
         if item is not None:
             self.display_output_image_in_result_view(item)
 
-    # ------------------------------------------------------------------
-    # Sharing outputs
-    # ------------------------------------------------------------------
     @staticmethod
     def _share_record_supported(record) -> bool:
         """Whether a record can be shared as one image artifact."""
@@ -1752,12 +1702,9 @@ class OutputManager:
             if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
                 return ""
         except OSError:
-            # The file disappeared between the checks: do not reuse it.
             return ""
         if not record.exported:
             return ""
-        # The written pixels must be the current pixels. Records without a
-        # recorded identity cannot prove that and are written again.
         if record.exported_image is not record.image:
             return ""
         if record.annotations_changed:
@@ -1766,11 +1713,7 @@ class OutputManager:
             if record.exported_annotations != self._annotation_state(record):
                 return ""
         elif not record.annotations_baked:
-            # An export with no recorded annotation state cannot be proven
-            # current; write a fresh file instead of sharing a stale one.
             return ""
-        # A deferred batch result can be backed by the exported file itself.
-        # Do not pass on a file that was replaced after that record was opened.
         from core.source_frames import SourceFrame
         if isinstance(record.image, SourceFrame):
             from utils.path_identity import same_path
@@ -1883,8 +1826,6 @@ class OutputManager:
                 ok=ok, failed=len(failures)), detail)
 
     def share_copy_preview(self, target_item) -> None:
-        # The modal pixel progress keeps the window state stable; this flag
-        # also rejects a programmatic reentry before it can race the clipboard.
         if self._share_preview_active:
             return
         record = self._share_record_for_item(target_item, attach=True)
@@ -1983,9 +1924,6 @@ class OutputManager:
         except Exception as exc:
             finished(False, str(exc))
 
-    # ------------------------------------------------------------------
-    # Context menu & list operations
-    # ------------------------------------------------------------------
     def _ensure_output_context_selection(self, target_item) -> None:
         """Select *target_item* without collapsing an existing multi-selection."""
         window = self.window
@@ -1993,8 +1931,6 @@ class OutputManager:
             if not target_item.isSelected():
                 window.output_list.clearSelection()
                 target_item.setSelected(True)
-            # NoUpdate keeps an existing multi-selection: the default command
-            # collapses it to the right-clicked row.
             window.output_list.setCurrentItem(
                 target_item, QItemSelectionModel.SelectionFlag.NoUpdate)
 
@@ -2059,8 +1995,6 @@ class OutputManager:
         selected = list(window.output_list.selectedItems())
         if target_item is not None and target_item not in selected:
             selected = [target_item]
-        # Rows are newest-first (row 0 = latest); sort descending by row so
-        # chronological / substack order (Substack 1 -> 2 -> 3) is preserved.
         ordered = sorted(
             ((window.output_list.row(item), item) for item in selected),
             key=lambda pair: pair[0],
@@ -2092,8 +2026,6 @@ class OutputManager:
         menu = QMenu(parent if parent is not None else window.output_list)
         menu.setToolTipsVisible(True)
 
-        # Save As and Retouch follow the right-click target; on blank space
-        # they retain the previous current-row behaviour.
         action_target = (target_item if target_item is not None
                          else window.output_list.currentItem())
         record = self.record_for_item(action_target)
@@ -2187,7 +2119,6 @@ class OutputManager:
 
         menu.addSeparator()
 
-        # Shared format for drag-out and Export All (persisted per user).
         drag_menu = menu.addMenu(trans.t("menu_drag_format"))
         current_fmt = get_drag_export_format(window)
         group = QActionGroup(drag_menu)
@@ -2394,10 +2325,6 @@ class OutputManager:
                 filters, image_save_filter(filters))
             if not file_path:
                 return
-            # Layered TIFF is memory-hungry and often refused. Remember plain
-            # TIFF for now; a layered export that succeeds makes itself the
-            # default (see ExportManager._layered_tiff_completed), so a failed
-            # or cancelled attempt never sticks.
             remember_image_save(file_path, 'TIFF 8/16-bit (*.tif *.tiff)'
                                 if selected_filter == layered_filter else selected_filter)
             if selected_filter == layered_filter:
@@ -2452,9 +2379,6 @@ class OutputManager:
 
         self._sync_output_selection_after_removal(min(rows) if rows else 0)
 
-    # ------------------------------------------------------------------
-    # Display helpers
-    # ------------------------------------------------------------------
     def refresh_result_info(self, image=None) -> None:
         """Describe the selected history entry currently displayed on the canvas."""
         window = self.window
@@ -2604,13 +2528,12 @@ class OutputManager:
                 view.set_display_pixmap(pixmap)
             self.refresh_result_info(fusion_image)
 
-            # Keep the wipe view's right side following the latest result
             if getattr(window, "wipe_active", False):
                 window._update_wipe_images()
             if record is not None:
                 window.preview_result = None
             return True
-        except Exception as exc:  # pylint: disable=broad-except
+        except Exception as exc:
             show_message_box(
                 window,
                 trans.t("msg_display_error_title"),
@@ -2742,8 +2665,6 @@ class OutputManager:
             return
         frames = window.registration_results
         if record.aligned_methods == (CROP_ONLY_ALIGNMENT,):
-            # A large cropped stack stays lazy. Preload only the frames the
-            # slider can reach in one step instead of decoding the sequence.
             row = window.current_result_index
             indices = range(max(0, row - 1), min(len(frames), row + 2))
         else:
@@ -2881,7 +2802,7 @@ class OutputManager:
             if record is not None and record.kind == 'aligned':
                 window.preview_result = None
             return True
-        except Exception as exc:  # pylint: disable=broad-except
+        except Exception as exc:
             window.lbl_result_img.set_display_pixmap(None)
             self._registration_display_error(exc)
             return False
@@ -3066,8 +2987,6 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
         label = trans.t('output_aligned_stack').format(n=len(frames))
     record = OutputRecord.create(None, label, kind='aligned', exported=False,
                                  registration_details=registration_details)
-    # Registered-frame watermarks use the same stack ownership as results;
-    # the aligned folder stays part of the stack it was rendered from.
     if not detached_source:
         record.stack_lineage = watermark.stack_lineage(window)
     record.aligned_frames = tuple(frames)
@@ -3083,8 +3002,6 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
         record.aligned_source_frames = tuple(source_frames)
         record.aligned_source_indices = tuple(source_indices or range(len(frames)))
         record.aligned_source_revision = source_revision
-        # Align-only records have no RenderContext; carry the snapshots the
-        # render worker/load cache produced, never read the current stack here.
         record.source_exif = bytes(source_exif or b'')
         record.frame_exif = tuple(frame_exif or ())
     from core.image_loader import stack_icc_profile
@@ -3094,5 +3011,4 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
     window.output_manager._queue_stack_thumbnail(record, frames[0])
     window.aligned_stack_dir = None
     return record
-
 

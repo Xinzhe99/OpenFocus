@@ -30,16 +30,10 @@ import sys
 import tempfile
 import time
 
-# Geometry of a recorded 82-frame CPU render ("historical"); see docs/PERFORMANCE.md.
 HISTORICAL = dict(frames=82, height=1040, width=778, block=389, overlap=256)
 SMOKE = dict(frames=4, height=200, width=150, block=128, overlap=64)
-# Inferred from the historical log's session timestamps (not a measurement of
-# this machine): about 10 s for one 82 x 448 x 448 inference on 2 threads.
 SECONDS_PER_FRAME_PIXEL_2_THREADS = 10.0 / (82 * 448 * 448)
-# Peak RSS of the historical 82-frame render (whole pipeline, incl. RAW decode).
 HISTORICAL_PEAK_RSS_BYTES = int(9.7e9)
-# Completed configurations are appended here as they finish, so a run that is
-# killed part-way (for example by a memory limit) keeps what it measured.
 _CHECKPOINT = None
 _CHECKPOINT_BASE = None
 _WORKER_FAILED = False
@@ -63,8 +57,6 @@ def _start_checkpoint():
     _CHECKPOINT = candidate
     print(f'Checkpoint: {candidate}', file=sys.stderr, flush=True)
 
-
-# ---- shared helpers ---------------------------------------------------------
 
 def _padded(value):
     return value + (-value) % 64
@@ -116,7 +108,7 @@ def estimate_tile_seconds(frames, block, threads):
     full = _padded(block) ** 2
     reduced = _padded(int(_padded(block) * 0.75)) ** 2
     inference = SECONDS_PER_FRAME_PIXEL_2_THREADS * frames * (full + reduced) * 2 / max(1, threads)
-    return inference * 1.3   # resize, softmax and reconstruction measured at ~25% in the log
+    return inference * 1.3
 
 
 def estimate_ram_bytes(frames, height, width, block):
@@ -172,8 +164,6 @@ def _summary(values):
     return {'median': round(statistics.median(values), 4), 'min': round(min(values), 4),
             'max': round(max(values), 4), 'n': len(values)}
 
-
-# ---- worker-side measurements ----------------------------------------------
 
 def _worker_setup(scratch):
     from core.frame_storage import configure_storage_directory
@@ -249,8 +239,6 @@ def worker_sessions(config, scratch):
 
 def _render_worker(frames, config, profile_performance):
     from core.workers import RenderWorker
-    # Only pass the flag when profiling, so --baseline-root can run a checkout
-    # that predates it.
     extra = {'profile_performance': True} if profile_performance else {}
     return RenderWorker(frames, algorithm='stackmffv3', use_gpu=False,
                         thread_count=config['threads'], exposure_match=False,
@@ -308,8 +296,6 @@ def worker_render(config, scratch):
 WORKERS = {'sweep': worker_sweep, 'sessions': worker_sessions, 'render': worker_render}
 
 
-# ---- parent-side benchmarks --------------------------------------------------
-
 def _thread_counts(requested):
     from core.resource_policy import cpu_capacity, probe_resources
     capacity = cpu_capacity(probe_resources(), 'maximum')
@@ -349,7 +335,6 @@ def _geometry(args):
 def bench_sweep(args, root, scratch):
     geometry = _geometry(args)
     frames = geometry['frames']
-    # The sweep's one tile is the padded 448 inference of the historical grid.
     block = args.block or (448 if args.full else geometry['block'])
     threads, skipped, capacity = _thread_counts(args.threads or ([1, 2, 4, 6, 8] if args.full else [1, 2]))
     modes = ['soft', 'hard']
@@ -540,7 +525,6 @@ def bench_overhead(args, root, scratch):
     block, _, coords = _ai_effective_tiling(geometry['frames'], geometry['block'], geometry['height'],
                                             geometry['width'], geometry['overlap'], 1)
     arms = ['off', 'on'] + (['baseline'] if args.baseline_root else [])
-    # Every timed render follows a warm-up render in the same fresh process.
     timed = len(arms) * repetitions
     estimate = 2 * timed * len(coords) * estimate_tile_seconds(geometry['frames'], block, threads)
     if not _plan(args, f'{timed} timed renders (profiling {", ".join(arms)}; rotating order), '
@@ -552,7 +536,7 @@ def bench_overhead(args, root, scratch):
     failures = {arm: [] for arm in arms}
     hashes = {}
     for index in range(repetitions):
-        order = arms[index % len(arms):] + arms[:index % len(arms)]   # rotate the order
+        order = arms[index % len(arms):] + arms[:index % len(arms)]
         for arm in order:
             arm_root = args.baseline_root.resolve() if arm == 'baseline' else root
             result = _run_worker(arm_root, scratch, {**geometry, 'kind': 'render',

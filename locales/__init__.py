@@ -11,7 +11,7 @@ _logger = logging.getLogger("openfocus.locales")
 try:
     from PyQt6.QtCore import QObject, pyqtSignal
 except ImportError:
-    class QObject:  # type: ignore[no-redef]
+    class QObject:
         def __init__(self, *_args, **_kwargs):
             pass
 
@@ -25,7 +25,7 @@ except ImportError:
         def emit(self, *_args, **_kwargs):
             pass
 
-    def pyqtSignal(*_args, **_kwargs):  # type: ignore[misc]
+    def pyqtSignal(*_args, **_kwargs):
         return _NoopSignal()
 
 from .en import EN
@@ -1247,13 +1247,10 @@ class TranslationManager(QObject):
     def __init__(self):
         super().__init__()
 
-        # Auto-detect from the shipped and source language packs.
-        # The legacy UTC+8 fallback stays for hosts where QLocale reports an
-        # unusable value (some stripped Linux images answer 'C').
         detected = None
         try:
             from PyQt6.QtCore import QLocale
-            name = QLocale.system().name() or ""  # e.g. 'zh_CN', 'pt_BR'
+            name = QLocale.system().name() or ""
             detected = self._match_locale(name)
         except Exception:
             detected = None
@@ -1265,8 +1262,6 @@ class TranslationManager(QObject):
             except Exception:
                 pass
 
-        # Defer non-English packs until requested so startup does not parse
-        # and overlay all 12 translation tables up front.
         self._translations = {"en": _apply_pack_overlays("en", dict(EN))}
         self._unavailable_packs = set()
         self._extra_attempted = False
@@ -1280,7 +1275,6 @@ class TranslationManager(QObject):
 
     @current_lang.setter
     def current_lang(self, lang_code):
-        # Render workers set the language without emitting a UI signal.
         self.has_language(lang_code)
         self._current_lang = lang_code
 
@@ -1294,11 +1288,6 @@ class TranslationManager(QObject):
         self._translations = value
         self._all_loaded = True
 
-    # -- language packs ------------------------------------------------------
-
-    # Ordered so the menu lists languages consistently no matter what the
-    # filesystem returns. 'en'/'zh' live in en.py/zh.py; 'ja'/'es' ship in
-    # _extra.py; everything else is one <code>.py module in this package.
     PACK_ORDER = LANGUAGE_PACK_ORDER
     LANG_NAMES = {
         "en": "English", "zh": "中文", "ja": "日本語", "es": "Español",
@@ -1322,7 +1311,6 @@ class TranslationManager(QObject):
         # the same zh pack, which is Simplified.
         if primary in ("zh", "ja", "ko"):
             return primary
-        # Portuguese: one pack covers both, labelled pt-BR in the source text.
         if primary == "pt":
             return "pt"
         return primary or None
@@ -1337,7 +1325,7 @@ class TranslationManager(QObject):
                 merged = self._translations.setdefault(lang_code, {})
                 merged.update(lang_dict)
                 _apply_pack_overlays(lang_code, merged)
-        except Exception as exc:  # noqa: BLE001 - report, never hide
+        except Exception as exc:
             _logger.warning("extra language pack failed to load: %s", exc)
 
     def _scan_extra_pack_codes(self, warn_on_error: bool = False):
@@ -1377,7 +1365,7 @@ class TranslationManager(QObject):
             if not isinstance(pack, dict) or not pack:
                 raise ValueError('module has no non-empty language dictionary')
             self._translations[code] = _apply_pack_overlays(code, dict(pack))
-        except Exception as exc:  # noqa: BLE001 - report, never hide
+        except Exception as exc:
             self._unavailable_packs.add(code)
             _logger.warning("language pack '%s' failed to load: %s", code, exc)
 
@@ -1439,7 +1427,6 @@ class TranslationManager(QObject):
     def get(self, key, default=None):
         val = self._translations.get(self.current_lang, {}).get(key)
         if val is None:
-            # Fallback to english
             val = self._translations.get('en', {}).get(key)
         return val if val is not None else (default if default is not None else key)
 
@@ -1447,5 +1434,4 @@ class TranslationManager(QObject):
         return self.get(key)
 
 
-# Global instance
 trans = TranslationManager()

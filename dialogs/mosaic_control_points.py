@@ -90,7 +90,6 @@ class _SourcePreview(QGraphicsView):
         super().mousePressEvent(event)
 
     def set_markers(self, markers):
-        # (native point, selected, enabled, label) tuples; no image rasterization.
         self._markers = tuple(markers)
         self.viewport().update()
 
@@ -108,7 +107,6 @@ class _SourcePreview(QGraphicsView):
             painter.drawEllipse(center, radius, radius)
             painter.drawLine(center + QPointF(-radius * 1.5, 0), center + QPointF(radius * 1.5, 0))
             painter.drawLine(center + QPointF(0, -radius * 1.5), center + QPointF(0, radius * 1.5))
-            # Labels stay in screen pixels at every zoom level.
             painter.save()
             painter.translate(center + QPointF(radius * 1.7, -radius))
             painter.scale(1 / scale, 1 / scale)
@@ -161,7 +159,6 @@ class _PointDelegate(QStyledItemDelegate):
         elif index.column() in (3, 4):
             for spin in editor.coordinates:
                 spin.interpretText()
-            # One model mutation lets the dialog replace a CP atomically.
             model.setData(index, ', '.join(format(spin.value(), '.6f').rstrip('0').rstrip('.') for spin in editor.coordinates), Qt.ItemDataRole.EditRole)
         else:
             super().setModelData(editor, model, index)
@@ -281,8 +278,6 @@ class MosaicControlPointsDialog(QDialog):
     def _clicked(self, side, point):
         if self._busy:
             return
-        # Clicking an existing marker selects its row; clicking elsewhere stages
-        # that side of a new pair until Add is pressed.
         frame_index = (self.image_a, self.image_b)[side].currentIndex()
         preview = (self.preview_a, self.preview_b)[side]
         candidates = []

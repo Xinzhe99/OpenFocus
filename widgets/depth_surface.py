@@ -40,17 +40,17 @@ from core.stereo_3d_export import (
 class DepthSurface(QWidget):
     """Software-rasterised 3D view of a height field with multi-light shading."""
 
-    _TARGET_INTERACTIVE_MS = 16.0  # 60 FPS target during drag/slider interaction
+    _TARGET_INTERACTIVE_MS = 16.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(420, 320)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
-        self._height = None          # (h, w) float32 in [0, 1]
-        self._texture = None         # (h, w, 3) uint8 or None
+        self._height = None
+        self._texture = None
         self._extent = None
-        self._colormap_lut = None    # (256, 3) uint8 BGR or None
+        self._colormap_lut = None
         self._yaw = -35.0
         self._pitch = 45.0
         self._zoom = 1.0
@@ -59,11 +59,11 @@ class DepthSurface(QWidget):
         self._invert = False
         self._drag = None
         self._drag_button = Qt.MouseButton.NoButton
-        self._interactive = False    # True during slider drags or wheel bursts
-        self._mesh_step = 60         # 60% of the source; matches the dialog default
+        self._interactive = False
+        self._mesh_step = 60
         self._render_mode = "textured"
         self._lighting = LightingSettings()
-        self._cache = None           # (key, QImage, rgb_ndarray_ref)
+        self._cache = None
         self._prepared_cache: Dict[Tuple[int, bool], PreparedHeightfield] = {}
         self._last_render_ms = 0.0
         self._adaptive_lod_step: Optional[int] = None
@@ -73,7 +73,6 @@ class DepthSurface(QWidget):
         self._refine_timer.setInterval(140)
         self._refine_timer.timeout.connect(self._finish_interactive_refine)
 
-    # ---------------------------------------------------------------- data
     def _clear_prepared(self) -> None:
         self._prepared_cache.clear()
         self._adaptive_lod_step = None
@@ -192,7 +191,6 @@ class DepthSurface(QWidget):
         self._refine_timer.stop()
         self.set_camera_state(-35.0, 45.0, 1.0)
 
-    # -------------------------------------------------------------- input
     def mousePressEvent(self, event):  # noqa: N802 (Qt casing)
         button = event.button()
         if button not in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
@@ -231,7 +229,6 @@ class DepthSurface(QWidget):
         event.accept()
 
     def wheelEvent(self, event):  # noqa: N802 (Qt casing)
-        # Ignore phase-only, horizontal, and pixel-only wheel events.
         delta = event.angleDelta().y()
         if delta == 0:
             event.ignore()
@@ -254,7 +251,6 @@ class DepthSurface(QWidget):
             self._refine_timer.start()
         self.update()
 
-    # ------------------------------------------------------------ painting
     def paintEvent(self, event):  # noqa: N802 (Qt casing)
         from ui.styles import tokens
 
@@ -280,7 +276,6 @@ class DepthSurface(QWidget):
             p.drawImage(self.rect(), image)
         p.end()
 
-    # ------------------------------------------------------------ rendering
     def set_detail(self, percent: int) -> None:
         """Sampling resolution as a percentage of the preview source (20-100)."""
         step = max(20, min(100, int(percent)))
@@ -298,7 +293,6 @@ class DepthSurface(QWidget):
         if self._height is not None:
             hh, ww = self._height.shape[:2]
             pixels = hh * ww
-            # Cap interactive vertices near ~32k for instant 60 FPS orbiting.
             if pixels > 0:
                 target_ratio = (32_000.0 / float(pixels)) ** 0.5
                 auto_step = max(20, min(base, int(round(target_ratio * 100.0 / 5.0) * 5)))
@@ -311,7 +305,6 @@ class DepthSurface(QWidget):
         key = (int(mesh_step), bool(self._invert))
         prep = self._prepared_cache.get(key)
         if prep is None:
-            # Keep cache compact (full detail + interactive LOD + inverted variants).
             if len(self._prepared_cache) >= 4:
                 self._prepared_cache.pop(next(iter(self._prepared_cache)))
             prep = prepare_heightfield(
@@ -324,8 +317,6 @@ class DepthSurface(QWidget):
         return prep
 
     def _camera_key(self, background, accent, wireframe):
-        # Quantise the camera so a drag reuses frames instead of rebuilding
-        # geometry for every pixel of mouse movement.
         l = self._lighting
         interactive = self.is_interactive()
         return (
@@ -374,7 +365,6 @@ class DepthSurface(QWidget):
         self._last_render_ms = elapsed_ms
 
         if interactive:
-            # Adapt LOD down if a very high-resolution canvas slows below 60 FPS.
             if elapsed_ms > self._TARGET_INTERACTIVE_MS * 1.4 and step > 20:
                 self._adaptive_lod_step = max(20, step - 5)
         else:

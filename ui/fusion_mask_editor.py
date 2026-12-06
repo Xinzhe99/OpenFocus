@@ -246,7 +246,6 @@ class FusionMaskEditor(QWidget):
             self._canvas.update(rect.adjusted(-3, -3, 3, 3).toAlignedRect())
 
     def _resize_brush(self, delta):
-        # Accumulate partial wheel steps so small deltas work even at minimum size.
         self._wheel_delta += delta
         steps = int(self._wheel_delta / 120)
         self._wheel_delta -= 120 * steps
@@ -263,7 +262,6 @@ class FusionMaskEditor(QWidget):
             self._set_hover(None)
             return False
         if kind == QEvent.Type.CursorChange:
-            # MagnifierLabel changes the pointer when Main's Space shortcut runs.
             if self._hover is not None and self._uses_canvas_gesture():
                 self._cancel_drag()
                 self._set_hover(None)
@@ -329,7 +327,6 @@ class FusionMaskEditor(QWidget):
 
     def _add_point(self, point, image_rect):
         drag = self._drag
-        # Reentry starts another run so the stroke cannot bridge an off-image drag.
         if point is None:
             drag.inside = False
             return
@@ -371,8 +368,6 @@ class FusionMaskEditor(QWidget):
     def _draw_run(painter, image_rect, brush, points, *, continuation=False):
         erase, rx, ry = brush
         painter.save()
-        # A unit circle becomes the stroke's ellipse under this transform,
-        # including the round cap of each line segment.
         painter.translate(image_rect.topLeft())
         painter.scale(rx * image_rect.width(), ry * image_rect.height())
         if erase:

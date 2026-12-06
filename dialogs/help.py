@@ -1,4 +1,3 @@
-# dialogs/help.py
 """Help and information dialogs."""
 
 from html import escape
@@ -69,22 +68,18 @@ class HelpDialog(QDialog):
         self.setWindowTitle(title)
         self.resize(500, 400)
 
-        # Styling comes from the generated application stylesheet.
         layout = QVBoxLayout(self)
 
-        # 创建可滚动的文本浏览器
         self.text_browser = QTextBrowser()
         self.text_browser.setHtml(content)
         self.text_browser.setOpenExternalLinks(True)
         self.text_browser.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         layout.addWidget(self.text_browser)
 
-        # 关闭按钮
         close_btn = QPushButton(trans.t('btn_close'))
         close_btn.clicked.connect(self.accept)
         layout.addWidget(close_btn)
 
-        # 居中显示
         self._center_on_host(parent)
 
     def _center_on_host(self, host=None):

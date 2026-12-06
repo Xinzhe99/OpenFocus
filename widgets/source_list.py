@@ -85,9 +85,6 @@ class SourceListWidget(QListWidget):
         self._cancel_pending_gestures()
         super().clear()
 
-    # ------------------------------------------------------------------
-    # Hit-testing & selection helpers
-    # ------------------------------------------------------------------
     def _selected_rows(self) -> list[int]:
         sel_model = self.selectionModel()
         if sel_model is None:
@@ -185,8 +182,6 @@ class SourceListWidget(QListWidget):
         bot_idx = model.index(hi, 0)
         if not top_idx.isValid() or not bot_idx.isValid():
             return
-        # Update only the selection range during swipe; defer moving the current
-        # row until mouse release so expensive frame preview/slider updates run once.
         selection = QItemSelection(top_idx, bot_idx)
         sel_model.select(
             selection,
@@ -214,7 +209,6 @@ class SourceListWidget(QListWidget):
         item = self.itemAt(QPoint(x, y))
         if item is not None:
             return self.row(item)
-        # Pointer moved into trailing empty space below the last item while swiping.
         if self._swipe_anchor is not None:
             return count - 1
         return -1
@@ -300,9 +294,6 @@ class SourceListWidget(QListWidget):
             self.setDragDropMode(prev_mode)
             self._clear_ctrl_press()
 
-    # ------------------------------------------------------------------
-    # Input & drag-drop event overrides
-    # ------------------------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         if event is None or event.button() != Qt.MouseButton.LeftButton:
             self._pending_batch_check = None
@@ -315,7 +306,6 @@ class SourceListWidget(QListWidget):
         has_ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         has_shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
 
-        # Shift+Click / Ctrl+Shift+Click: delegate to Qt's native ExtendedSelection.
         if has_shift:
             self._stop_swipe()
             self._clear_ctrl_press()
@@ -323,8 +313,6 @@ class SourceListWidget(QListWidget):
             super().mousePressEvent(event)
             return
 
-        # Ctrl+Click / Ctrl+Drag (Cmd on macOS): defer selection toggle until
-        # release so dragging past startDragDistance reorders the selection.
         if has_ctrl:
             self._stop_swipe()
             self._pending_batch_check = None
@@ -341,8 +329,6 @@ class SourceListWidget(QListWidget):
 
         self._clear_ctrl_press()
 
-        # Plain LeftButton click on a checkbox indicator: defer multi-selection
-        # batch toggle until release over the same row's checkbox indicator.
         if item is not None and self._is_on_checkbox(item, pos):
             self._stop_swipe()
             selected_rows = self._selected_rows()
@@ -371,7 +357,6 @@ class SourceListWidget(QListWidget):
             super().mousePressEvent(event)
             return
 
-        # Plain LeftButton on an item body or empty space: start swipe multi-select.
         self._pending_batch_check = None
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         if self.count() == 0:
@@ -568,7 +553,6 @@ class SourceListWidget(QListWidget):
             if event is not None:
                 event.ignore()
             return
-        # Qt may change the current row before the final permutation exists.
         blocked = self.blockSignals(True)
         try:
             super().dropEvent(event)

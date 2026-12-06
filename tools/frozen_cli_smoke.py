@@ -47,8 +47,6 @@ def _offline_session(profile: Path):
         name: value for name, value in os.environ.items()
         if name.upper() not in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "PYTHONPATH")
     }
-    # Reserve a port without listening so network calls fail even when the
-    # machine has a working Internet connection or a configured proxy.
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))
         proxy = f"http://127.0.0.1:{unavailable.getsockname()[1]}"
@@ -285,8 +283,6 @@ def _exercise(executable: Path, environment: dict, root: Path,
         _call(executable, environment, "ui.grab", "--output", str(root / "wayland.png"))
         return
 
-    # Exercise Save As and its layered TIFF filter so the actual output-list
-    # path and the 16-bit Photoshop layer tag are checked on both platforms.
     from locales import trans
     from psdtags import PsdKey, TiffImageSourceData
 
@@ -355,8 +351,6 @@ def _exercise(executable: Path, environment: dict, root: Path,
             or len(layers.layers) != 3):
         raise RuntimeError("Packaged layered TIFF lost its composite or source layers")
 
-    # Invoke each registered method in the frozen process, including the
-    # neural checkpoints and V2's depth output.
     from core.algorithms import fusion_algorithms, registration_algorithms
     for method in (spec.id for spec in fusion_algorithms()):
         ai_output = root / f"{method}.tif"
@@ -452,7 +446,6 @@ def run(executable: Path, resources: Path | None = None, *, headless_wayland: bo
                     f"Packaged CLI version failed: {version.stdout!r} "
                     f"{version.stderr!r}"
                 )
-            # Keep Qt plugin loader errors visible when QApplication aborts.
             process = subprocess.Popen([str(executable)], env=environment,
                                        stdout=subprocess.DEVNULL)
             try:
@@ -496,7 +489,6 @@ def run(executable: Path, resources: Path | None = None, *, headless_wayland: bo
                 raise RuntimeError(
                     f"Packaged desktop exited with {process.returncode}"
                 )
-            # A second frozen process must restore the last selected language.
             (root / "control.json").unlink(missing_ok=True)
             process = subprocess.Popen([str(executable)], env=environment,
                                        stdout=subprocess.DEVNULL)
@@ -552,8 +544,6 @@ def run_installed_startup(executable: Path) -> None:
         environment["OPENFOCUS_INSTANCE_NAME"] = f"OpenFocus-smoke-{uuid.uuid4().hex}"
         environment.setdefault("QT_QPA_PLATFORM", "windows")
 
-        # A detached desktop launch has no console and no inherited standard
-        # handles. DEVNULL would supply valid handles and miss that case.
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESTDHANDLES
         startup.hStdInput = startup.hStdOutput = startup.hStdError = 0

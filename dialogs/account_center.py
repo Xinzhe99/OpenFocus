@@ -407,7 +407,6 @@ class AccountCenterDialog(QDialog):
     def wait_for_idle(self, timeout: float = 5.0) -> bool:
         return self._runner.wait_for_idle(timeout) and self._media_loader.wait_for_idle(timeout)
 
-    # --------------------------------------------------------- silent refresh
     def _connect_state_store(self) -> None:
         if self._state_store is None:
             return
@@ -553,7 +552,6 @@ class AccountCenterDialog(QDialog):
                 pass
 
         if self._client is not None:
-            # Avoid redundant get_me when state_store already drives queued profile updates
             if not store_handles_profile and hasattr(self._client, "get_me"):
 
                 def _on_me_ok(me: Any) -> None:
@@ -681,7 +679,6 @@ class AccountCenterDialog(QDialog):
         scroll.setWidget(host)
         return scroll
 
-    # ---------------------------------------------------- Page 1: My Account + Privacy
     def _build_account_tab(self) -> QWidget:
         host = QWidget()
         layout = QVBoxLayout(host)
@@ -745,8 +742,6 @@ class AccountCenterDialog(QDialog):
         p_lay.addWidget(self.nickname_status)
         layout.addWidget(profile_card)
 
-        # Privacy Toggles: strictly show_gallery, show_following, show_followers
-        # (default all ON; NEVER expose can_hide_gallery!)
         privacy_group = QFrame()
         _set_cid(privacy_group, "account_privacy_group", object_name="accountSectionCard")
         priv_lay = QVBoxLayout(privacy_group)
@@ -790,7 +785,6 @@ class AccountCenterDialog(QDialog):
 
         return self._wrap_scroll(host, "account_tab_my_account", "accountTabMyAccount")
 
-    # ---------------------------------------------------- Page 3: Recharge Points & Redeem Code
     def _build_recharge_tab(self) -> QWidget:
         host = QWidget()
         layout = QVBoxLayout(host)
@@ -894,7 +888,6 @@ class AccountCenterDialog(QDialog):
         layout.addStretch()
         return self._wrap_scroll(host, "account_tab_recharge", "accountTabRecharge")
 
-    # ---------------------------------------------------- Page 4: Interests (server-driven)
     def _build_interests_tab(self) -> QWidget:
         host = QWidget()
         layout = QVBoxLayout(host)
@@ -969,7 +962,6 @@ class AccountCenterDialog(QDialog):
             self.interest_chips[key] = btn
             idx += 1
 
-    # ---------------------------------------------------- Page 5: Likes / Comments / Follows
     def _build_activity_tab(self) -> QWidget:
         host = QWidget()
         layout = QVBoxLayout(host)
@@ -1363,7 +1355,6 @@ class AccountCenterDialog(QDialog):
         )
         return True
 
-    # ---------------------------------------------------- Activity sub-tabs
     @staticmethod
     def _clear_layout(lay: QVBoxLayout) -> None:
         _clear_layout(lay)
@@ -1513,7 +1504,6 @@ class AccountCenterDialog(QDialog):
         dlg.show()
         return dlg
 
-    # ---------------------------------------------------- Tab 2: Message Box
     def _build_messages_tab(self) -> QWidget:
         tab = QWidget()
         _set_cid(tab, "account_tab_messages", object_name="accountTabMessages")

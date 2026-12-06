@@ -45,8 +45,6 @@ def prompt_crash_recovery(parent):
     timer = QTimer(box)
 
     def validate():
-        # A stalled source can outlive this dialog or the whole application.
-        # The worker reads only and never holds or calls a Qt widget.
         result.put(recovery.load_snapshot_state(path, should_cancel=cancelled.is_set))
 
     def check_result():
@@ -84,7 +82,6 @@ def restore_crash_session(window):
     source_manager = window.source_manager
     generation = getattr(source_manager, '_load_generation', 0)
     state = prompt_crash_recovery(window)
-    # The control channel can change the stack during the modal prompt.
     if (state is None or window.raw_images or getattr(source_manager, '_load_worker', None) is not None
             or generation != getattr(source_manager, '_load_generation', 0)
             or getattr(window, '_shutting_down', False)):

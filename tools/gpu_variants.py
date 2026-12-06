@@ -489,8 +489,6 @@ def package(name: str, bundle: str, output_dir: str) -> None:
     if not (source / "OpenFocus.exe").is_file():
         raise VariantError(f"bundle has no OpenFocus.exe: {bundle}")
     check_bundle_marker(name, source)
-    # Same portable contract as the stable zip; add it after the smoke test so
-    # test-created settings cannot be captured in the archive.
     (source / "OpenFocus.portable").touch()
     target_dir = Path(output_dir).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)

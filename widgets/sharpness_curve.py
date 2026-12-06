@@ -22,7 +22,7 @@ from utils.output_share import report_export_saved
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 from utils.ui_utils import show_error_box
 
-OUTLIER_RATIO = 0.35  # frames below this fraction of the max are flagged
+OUTLIER_RATIO = 0.35
 
 
 class SharpnessCurveWidget(QWidget):

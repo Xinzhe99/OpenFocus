@@ -145,8 +145,6 @@ def _add_header(combo, label):
     combo.addItem(label, None)
     item = combo.model().item(combo.count() - 1)
     item.setEnabled(False)
-    # Section labels sit a step below the method text so the list stays
-    # readable instead of shouting each header at full size.
     font = QFont(combo.font())
     if font.pointSizeF() > 0:
         font.setPointSizeF(max(6.0, font.pointSizeF() - 1.0))

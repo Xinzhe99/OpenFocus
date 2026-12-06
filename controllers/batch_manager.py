@@ -59,9 +59,6 @@ class BatchManager:
         dialog = self.window.findChild(BatchProcessingDialog)
         if dialog is not None and hasattr(dialog, 'folder_paths'):
             if folder_path not in dialog.folder_paths:
-                # The dialog registers the row synchronously and decodes the
-                # thumbnail on its import worker; loading here would freeze
-                # the GUI thread (and wait behind a running render's lease).
                 dialog.add_folders_to_list([folder_path])
 
     def start_batch_processing(
@@ -126,7 +123,6 @@ class BatchManager:
                        len(options['folder_paths']) if mode == 'multiple_folders' else
                        0 if mode == 'ome_tiff' else 1)
         self._worker = _get_batch_worker()(**options)
-        # The worker owns the input plan. Keep just the options needed for the next attempt.
         processing_settings.pop('frozen_stacks', None)
         options.update(folder_paths=(), single_folder_images_with_times=None)
         options.pop('retry_tasks', None)
@@ -227,7 +223,6 @@ class BatchManager:
             stacks = results.get('aligned_stacks') or []
             first_output = next((path for path in outputs if os.path.isfile(path)), '')
             if outputs and getattr(self.window, "output_manager", None) is not None:
-                # Only fused files enter pixel history; aligned stacks remain directories.
                 shown = self.window.output_manager.add_batch_outputs(
                     outputs, watermark_baked=bool(results.get("watermark_outputs", False)))
                 if self._window_unavailable():
@@ -238,17 +233,9 @@ class BatchManager:
                         self.window,
                         trans.t("batch_added_to_outputs").format(n=shown),
                         first_output, 8000)
-            # The output panel answers "what can I inspect and export from this
-            # run". A fused stack already has its result there, so listing its
-            # aligned frames too only buried it under per-stack folders. The
-            # folder still exists on disk and stays reachable from the batch
-            # summary; align-only runs list the folders because that is the
-            # only artifact they produce.
             if not outputs and stacks and getattr(self.window, 'output_manager', None) is not None:
                 self.window.output_manager.add_batch_aligned_stacks(stacks)
 
-            # Cancelled runs still report what was written and what was not
-            # started; the old code suppressed the summary entirely.
             counts = results.get("counts") or {
                 "success": success_count,
                 "partial": 0,
@@ -283,7 +270,6 @@ class BatchManager:
             )
             if retry and retry_tasks and self._batch_options is not None:
                 options = self._batch_options
-                # In-place output can put this attempt's exports inside a retry source.
                 artifacts = tuple(path for task in results.get('tasks', ()) for path in task['artifacts'])
                 self._pending_retry = dict(
                     options, retry_tasks=retry_tasks,
@@ -328,7 +314,6 @@ class BatchManager:
                 widget.setEnabled(True)
             except Exception:
                 pass
-        # StackMFF-V3 stays disabled when torch is missing.
         hook = getattr(self.window, "refresh_method_availability", None)
         if callable(hook):
             hook()

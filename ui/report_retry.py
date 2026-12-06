@@ -118,7 +118,6 @@ def schedule_report_retries(window, *, urgent=False):
     settings = get_settings()
     if not settings.value(REPORTS_AUTO_SEND_KEY, True, type=bool):
         discard_automatic_reports()
-    # One timer services the entire queue; each entry has its own backoff.
     job = next(iter(_ACTIVE), None)
     if job is None:
         job = _Retry(window, app)
@@ -153,8 +152,6 @@ class _FailureReports(logging.Handler):
         self.reports = ReportClient(self.path)
 
     def handle(self, record):
-        # Logging may already hold the account lock. Avoid reversing the lock
-        # order across threads. The report queue serializes its own writes.
         filtered = self.filter(record)
         if filtered:
             self.emit(filtered if isinstance(filtered, logging.LogRecord) else record)

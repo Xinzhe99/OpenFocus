@@ -76,9 +76,6 @@ class CompareDialog(QDialog):
         self.window_main = window_main
         self.setWindowTitle(trans.t("compare_title"))
         self.resize(1280, 820)
-        # 1280x820 does not fit a 1366x768 work area at 125-150 % scaling; the
-        # action bar then sat below the screen. Clamp the first size the same
-        # way the retouch window does and let the splitter/scroll areas shrink.
         screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
@@ -89,10 +86,6 @@ class CompareDialog(QDialog):
         self.setWindowFlags(self.windowFlags()
                             | Qt.WindowType.WindowMaximizeButtonHint)
         self._windowed_geometry = None
-        # Use the same frames a real render would fuse: the source list
-        # checkboxes are the "participates in processing" control, and this
-        # window used to copy raw_images wholesale, so an excluded frame was
-        # still compared here but never in the actual result.
         if hasattr(window_main, "effective_stack"):
             images, names, indices = window_main.effective_stack()
             self._raw_frames = list(images)
@@ -131,8 +124,6 @@ class CompareDialog(QDialog):
         self._cards = {}
         self._card_status = {}
         self._errors = {}
-        # Original (unquantised for display) arrays, keyed by method, so a
-        # candidate can be adopted without reading pixels back from a pixmap.
         self._full_results = {}
         self._reused_full = {}
         self._selected_method = ""
@@ -337,8 +328,6 @@ class CompareDialog(QDialog):
         methods_policy.setHeightForWidth(True)
         methods_host.setSizePolicy(methods_policy)
         self._checks = {}
-        # Same family order and captions as the main/batch/depth selectors, so
-        # a method keeps its familiar neighbour and family.
         from ui.algorithm_combo import fusion_method_groups, visible_fusion_algorithms
         current_method = (self.window_main.current_fusion_method()
                           if hasattr(self.window_main, 'current_fusion_method') else None)
@@ -399,8 +388,6 @@ class CompareDialog(QDialog):
         mode_label.setBuddy(self.mode_combo)
         mode_row.addWidget(self.mode_combo)
         settings.add(mode_group)
-        # Viewing is independent of computing: a full result can be inspected
-        # as a detail crop or as the whole frame without re-fusing.
         view_group = QWidget()
         view_row = QHBoxLayout(view_group)
         view_row.setContentsMargins(0, 0, 0, 0)
@@ -713,8 +700,6 @@ class CompareDialog(QDialog):
         self._request_changed()
 
     def _registration_is_reversed(self, methods):
-        # One coordinate system for every candidate. If any selected method
-        # requires reverse registration, all candidates use that same stack.
         from core.workers import _ordered_openfocus_registration
         alignment = self.align_combo.currentData()
         return any(_ordered_openfocus_registration(alignment, method, self._shared['sort_mode'])
@@ -888,8 +873,6 @@ class CompareDialog(QDialog):
             self._set_reference_image(frame, cached_pixels, True)
         else:
             with QSignalBlocker(self.ref_canvas):
-                # Geometry is known before the reference pixels arrive.
-                # Keep ready candidates inspectable while loading the frame.
                 self.ref_canvas.set_pixmap(None, source_size=(frame.shape[1], frame.shape[0]))
             request = self._source_preview_generation
             if isinstance(frame, SourceFrame):
@@ -910,7 +893,6 @@ class CompareDialog(QDialog):
             i=self._ref_index + 1, n=len(self._frames), name=name))
         self.btn_prev_frame.setEnabled(self._ref_index > 0)
         self.btn_next_frame.setEnabled(self._ref_index < len(self._frames) - 1)
-        # Switching the reference frame changes no fusion inputs or coordinates.
         self._refresh_panes()
 
     def _cancel_source_previews(self):
@@ -1039,7 +1021,7 @@ class CompareDialog(QDialog):
             self._reference_worker = worker
             worker.start()
         elif worker.cancelled:
-            return  # Its finished signal starts the current frame's request.
+            return
         rect, size = self._viewport_tiles[self._viewport_next]
         self._viewport_serial += 1
         self._viewport_request = ('viewport', self._viewport_serial, rect, size)
@@ -1123,8 +1105,6 @@ class CompareDialog(QDialog):
         self._update_adopt_actions()
         if len(self._raw_frames) >= 2 and self._pending_methods(methods):
             self._auto_enabled = True
-            # Let the running request finish and take the latest geometry at
-            # the next start. Restarting on each mouse event starves the preview.
             if not self._preview_timer.isActive():
                 self._preview_timer.start()
         elif self._worker is None:
@@ -1182,8 +1162,6 @@ class CompareDialog(QDialog):
             last_index = len(self._source_indices) - 1
             first = last_index if spec.sort_frames and ctx_sort == 'desc' else 0
             reference = self._shared['exposure_reference_index']
-            # Older results lack an explicit reference. Derive their input
-            # index from the exposure rule at the time they were produced.
             legacy = first if default_base_frame(method, True) == 'first' else last_index - first
             saved_reference = details_options.get(
                 'exposure_reference_index', options.get('exposure_reference_index', legacy))
@@ -1285,8 +1263,6 @@ class CompareDialog(QDialog):
         matched = 0
         had_alignment = self._aligned_frames is not None
         if alignment != 'none' and not had_alignment:
-            # Prefer a complete registration grid and reverse-ordered OpenFocus
-            # methods before considering a trimmed or forward-only result.
             records = sorted(
                 records,
                 key=lambda record: (
@@ -1447,8 +1423,6 @@ class CompareDialog(QDialog):
             return None
         if roi and not _contains(bounds, self.ref_canvas.region()):
             return None
-        # Registration crops to common coverage. DCT can also trim after
-        # registration; use it as a reference only if its input was intact.
         if (grid_unknown and has_context_frames and context.algorithm == 'dct'
                 and (width, height) != (grid_w, grid_h)):
             details = context.fusion_details
@@ -1505,7 +1479,7 @@ class CompareDialog(QDialog):
             if current:
                 pending, display_error = self._request_display(method, entry, region)
             elif same_fusion:
-                pending = True  # Prior ROI pixels while new coverage is rendered.
+                pending = True
             else:
                 worker = self._display_workers.get(method)
                 if worker is not None:
@@ -1579,8 +1553,6 @@ class CompareDialog(QDialog):
             return False, entry['display_error']
         worker = self._display_workers.get(method)
         if worker is not None:
-            # A size or crop change alone leaves the in-flight sample usable
-            # as a temporary display. Read the latest geometry when it retires.
             if worker.entry is not entry:
                 worker.cancel()
             return True, ''
@@ -1609,7 +1581,7 @@ class CompareDialog(QDialog):
             return
         cached = worker.entry.get('display')
         if cached is not None and cached[0] == worker.entry.get('display_target'):
-            return  # Geometry returned to the pixels already on screen.
+            return
         pixmap = cv2_to_pixmap(pixels)
         if pixmap.isNull():
             self._display_failed(method, worker, trans.t('msg_proc_error'))
@@ -1648,7 +1620,7 @@ class CompareDialog(QDialog):
     def _request_changed(self):
         if self._closing:
             return
-        self._revision += 1  # Invalidate old work now, before the debounce expires.
+        self._revision += 1
         if len(self._raw_frames) < 2:
             self.status_label.setText(trans.t("depth_need_two_frames").format(n=len(self._raw_frames)))
         selected = self._selected_methods()
@@ -1675,8 +1647,6 @@ class CompareDialog(QDialog):
             self._revision += 1
             self._preview_timer.stop()
             self._worker.cancel()
-            # The native step cannot stop instantly; say what is happening and
-            # only report "cancelled" when the worker actually finished.
             self.status_label.setText(trans.t("compare_stopping"))
             self.btn_run.setEnabled(False)
             self._refresh_panes()
@@ -2144,7 +2114,6 @@ class CompareDialog(QDialog):
             self._sync_fullscreen_button()
 
     def keyPressEvent(self, event):  # noqa: N802
-        # Esc leaves fullscreen first; a second Esc still closes the dialog.
         if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
             self.set_fullscreen(False)
             event.accept()
@@ -2196,7 +2165,7 @@ class CompareDialog(QDialog):
         if self._has_workers():
             self.status_label.setText(trans.t("compare_stopping"))
             self.setEnabled(False)
-            return  # Close after every worker releases its source references.
+            return
         self._finalize_close()
 
     def shutdown_running(self):

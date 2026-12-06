@@ -191,7 +191,6 @@ class WorkspaceSplitter(QSplitter):
         self._preferred_pane_width = width - side_margins - handle
         if screen is not None:
             available = screen.availableGeometry()
-            # Reserve space for the native title bar and resize borders.
             width = min(width, available.width() - 24)
             height = min(height, available.height() - 48)
         pane_width = width - side_margins - handle

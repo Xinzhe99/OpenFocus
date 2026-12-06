@@ -67,7 +67,6 @@ class _StereoPreviewJob(QRunnable):
                     texture = cv2.resize(texture, size, interpolation=cv2.INTER_AREA)
                 if depth.shape != (size[1], size[0]):
                     depth = cv2.resize(depth, size, interpolation=cv2.INTER_LINEAR)
-                # Preserve the renderer's minimum disparity at the export size.
                 prepared = texture, depth, w
             if self.closed.is_set():
                 return
@@ -112,8 +111,8 @@ class _StereoExportDialog(QDialog):
 
         sep_row = QHBoxLayout()
         self.sep_slider = QSlider(Qt.Orientation.Horizontal)
-        self.sep_slider.setRange(5, 100)  # 0.5% to 10.0%
-        self.sep_slider.setValue(30)      # 3.0%
+        self.sep_slider.setRange(5, 100)
+        self.sep_slider.setValue(30)
         self.sep_value = QLabel("3.0%")
         self.sep_value.setMinimumWidth(44)
         self.sep_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

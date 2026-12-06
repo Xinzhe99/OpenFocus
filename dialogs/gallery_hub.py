@@ -379,7 +379,6 @@ def _image_from_any(source: Any, *, size: QSize | None = None) -> QImage:
         path = os.fspath(source)
         if path and os.path.isfile(path):
             loaded = False
-            # Handle 16-bit PNG/TIFF accurately via cv2/tifffile/Pillow before QImage
             ext = os.path.splitext(path)[1].lower()
             if ext in (".tif", ".tiff", ".png"):
                 try:
@@ -591,7 +590,7 @@ class _DialogTaskRunner(QObject):
                     result = fn(_emit_progress)
                 else:
                     result = fn()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 err = exc
             try:
                 self._task_done.emit(req_id, result, err)
@@ -1052,7 +1051,6 @@ class _RoundedCoverButton(QPushButton):
 
     @staticmethod
     def _height_for_aspect(ratio: float | None) -> int:
-        # Balanced photo-first card height in the 3-column grid (avoids ragged row gaps)
         return 210
 
     def set_theme(self, theme: str) -> None:
@@ -1118,7 +1116,6 @@ class _RoundedCoverButton(QPushButton):
                 self._title,
             )
 
-        # Subtle floating badges only when relevant
         if self._source_badge:
             badge_txt = t_gallery(f"gallery_source_{self._source_badge}")
             bfont = painter.font()
@@ -1148,7 +1145,6 @@ class _RoundedCoverButton(QPushButton):
             painter.setFont(dfont)
             painter.drawText(drect, Qt.AlignmentFlag.AlignCenter, "◆")
 
-        # Hairline inner border for crisp edge separation on white/dark photos
         painter.setClipping(False)
         border_col = QColor(c["borderStrong"] if self._hovered else c["border"])
         border_col.setAlpha(155 if self._hovered else 90)
@@ -1543,7 +1539,7 @@ class PublishQueueItem:
     title: str = ""
     exif: dict[str, str] = field(default_factory=dict)
     manual_exif_overrides: dict[str, str] = field(default_factory=dict)
-    stage: str = "pending"  # pending | inspecting | uploading | confirming | confirm_unknown | done | failed
+    stage: str = "pending"
     status_message: str = ""
     points_deducted: bool | None = False
     openfocus_badge: bool = False
@@ -2220,7 +2216,7 @@ class AuthorShowcaseDialog(QDialog):
 class BoostWorkDialog(QDialog):
     """Lightweight dialog to purchase optional fusion-showcase exposure impressions."""
 
-    boost_completed = pyqtSignal(str, int, object)  # (work_id, impressions_remaining, new_balance)
+    boost_completed = pyqtSignal(str, int, object)
     account_center_requested = pyqtSignal()
 
     def __init__(
@@ -2923,7 +2919,6 @@ class WorkDetailDialog(QDialog):
             if should_display_comment_for_mode(comment, mode, target_lang):
                 author = _comment_author(comment)
                 content = str(_get(comment, "content", ""))
-                # Untagged translations inherit the locale of their response.
                 translation_mode = mode
                 if not cached_for_current_language and not normalize_lang_code(
                     _get(comment, "translated_lang", "")
@@ -3285,7 +3280,6 @@ class GalleryHubDialog(QDialog):
     def wait_for_idle(self, timeout: float = 5.0) -> bool:
         return self._runner.wait_for_idle(timeout) and self._media_loader.wait_for_idle(timeout)
 
-    # --------------------------------------------------------- silent refresh
     def _connect_state_store(self) -> None:
         if self._state_store is None:
             return
@@ -3405,7 +3399,6 @@ class GalleryHubDialog(QDialog):
                 return cfg
         return {}
 
-    # -------------------------------------------------------- Tab 1: Square
     def _build_square_tab(self) -> QWidget:
         tab = QWidget()
         _set_cid(tab, "gallery_tab_square", object_name="galleryTabSquare")
@@ -3990,7 +3983,6 @@ class GalleryHubDialog(QDialog):
         dlg.show()
         return dlg
 
-    # ---------------------------------------------------- Tab 2: Leaderboard
     def _build_leaderboard_tab(self) -> QWidget:
         tab = QWidget()
         _set_cid(tab, "gallery_tab_leaderboard", object_name="galleryTabLeaderboard")
@@ -4142,7 +4134,6 @@ class GalleryHubDialog(QDialog):
         if work is not None:
             self.open_work_detail(work)
 
-    # --------------------------------------------------- Tab 3: Publish Work
     def _build_publish_tab(self) -> QWidget:
         tab = QWidget()
         _set_cid(tab, "gallery_tab_publish", object_name="galleryTabPublish")
@@ -4275,7 +4266,6 @@ class GalleryHubDialog(QDialog):
         ):
             edit = QLineEdit()
             _set_cid(edit, f"gallery_publish_exif_{field_key}")
-            # Record overrides ONLY when the user explicitly edits a field!
             edit.textEdited.connect(
                 lambda val, fk=field_key: self._on_manual_exif_edited(fk, val)
             )
@@ -4874,7 +4864,6 @@ class GalleryHubDialog(QDialog):
         default_title = self.publish_title_edit.text().strip()
         boost_package = self.active_publish_boost_package()
 
-        # Snapshot per-row job inputs on GUI thread before spawning worker thread
         jobs: list[tuple[int, PublishQueueItem, str, dict[str, str], bool]] = []
         for idx, item in enumerate(self._publish_queue):
             if item.stage == "done":
@@ -5005,7 +4994,6 @@ class GalleryHubDialog(QDialog):
             _emit("failed", t_gallery("gallery_publish_zero_deducted", reason=reason), False)
             return None
 
-        # Safe confirm retry path: NEVER re-run inspect/PUT for an ambiguous confirm!
         if item.stage == "confirm_unknown" and upload_id:
             if not hasattr(client, "confirm_upload"):
                 reason = translate_error("internal_error")
@@ -5018,7 +5006,6 @@ class GalleryHubDialog(QDialog):
             _emit("confirm_unknown", t_gallery("gallery_publish_status_confirming"), None)
             return self._do_confirm_step(client, upload_id, idem_key, _emit, previous_outcome_unknown=True)
 
-        # Stage 0: Per-row isolated media preparation (off GUI thread)
         _emit("inspecting", t_gallery("gallery_publish_status_inspecting"), False)
         try:
             thumb_webp, full_webp, media_meta = _encode_webp_pair(
@@ -5069,7 +5056,6 @@ class GalleryHubDialog(QDialog):
             meta["boost_package_id"] = boost_package.package_id
             meta["boost_impressions"] = boost_package.impressions
             meta["boost_points"] = boost_package.points
-        # Prefer explicit 3-stage API (PR #264 GalleryClient) so confirm retry reuses upload_id
         has_3stage = (
             hasattr(client, "inspect_upload")
             and hasattr(client, "put_presigned_webp")
@@ -5101,7 +5087,6 @@ class GalleryHubDialog(QDialog):
             confirmed = self._do_confirm_step(client, upload_id, idem_key, _emit, boost_package=boost_package)
             return confirmed
 
-        # Fallback for clients exposing only upload_work_atomic
         if not hasattr(client, "upload_work_atomic"):
             reason = translate_error("gallery_disabled")
             _emit("failed", t_gallery("gallery_publish_zero_deducted", reason=reason), False)
@@ -5218,7 +5203,6 @@ class GalleryHubDialog(QDialog):
                 msg = t_gallery("gallery_publish_status_failed", reason=reason)
         emit_fn("failed", msg, points_deducted)
 
-    # -------------------------------------------------- Tab 4: My Showcase
     def _build_my_showcase_tab(self) -> QWidget:
         tab = QWidget()
         _set_cid(tab, "gallery_tab_my_showcase", object_name="galleryTabMyShowcase")

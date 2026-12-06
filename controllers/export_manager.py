@@ -104,7 +104,6 @@ EXPORT_EXTENSION_ALIASES = {
 DEFAULT_EXPORT_EXTENSION = ".png"
 
 
-# Re-exported from utils for backward compatibility
 from utils.image_utils import get_imwrite_params  # noqa: E402,F401
 
 
@@ -196,7 +195,7 @@ class LayeredTiffWorker(QThread):
                                 icc_profile=profile,
                                 cancelled=self._cancelled.is_set,
                                 protected_sources=sources_to_protect)
-        except Exception as exc:  # Errors must reach the GUI thread.
+        except Exception as exc:
             if self._cancelled.is_set():
                 self.completed.emit(False, '')
             elif isinstance(exc, LayeredExportTooLarge):
@@ -436,8 +435,6 @@ class ExportManager:
         for source in sources:
             if not source:
                 continue
-            # The stack and loader often hold the same paths. Keep this
-            # local to an export so every new attempt rechecks the filesystem.
             source = os.fspath(source)
             if source in checked:
                 continue
@@ -449,9 +446,6 @@ class ExportManager:
                 raise ValueError(f'{trans.t("msg_save_failed_text")}\n{source}')
         return path
 
-    # ------------------------------------------------------------------
-    # Filename helpers
-    # ------------------------------------------------------------------
     def _fusion_tag(self, method: str | None = None) -> str:
         from core.algorithms import get_fusion
 
@@ -588,9 +582,6 @@ class ExportManager:
 
         return f"{folder_basename}_{timestamp}_{self._fusion_tag()}_{self._align_tag()}"
 
-    # ------------------------------------------------------------------
-    # Export helpers
-    # ------------------------------------------------------------------
     def _selected_aligned_dir(self):
         """Folder of the selected align-only result, or None."""
         window = self.window
@@ -684,14 +675,9 @@ class ExportManager:
         if success:
             record_feature_event(feature="export", outcome="success", source="gui", **profile)
             if self._layered_record is not None and self.layered_worker is not None:
-                # Layered output contains the captured pixels without live
-                # labels or scale bars. Compare those against the current
-                # annotation state so omitted changes stay protected.
                 self.window.output_manager._mark_record_exported(
                     self._layered_record, self.layered_worker.image, message,
                     {'labels': [], 'scale': None, 'watermark': None})
-            # Only a layered export that worked becomes the Save dialog's
-            # default format; the dialog remembered plain TIFF until now.
             from utils.settings_store import remember_image_save
             remember_image_save(message, trans.t('layered_tiff_filter'))
             from utils.output_share import notify_saved_path
@@ -1105,12 +1091,9 @@ class ExportManager:
         output_list = getattr(window, 'output_list', None)
         output_manager = getattr(window, 'output_manager', None)
         if output_list is not None and output_manager is not None and output_list.currentItem() is not None:
-            # A manually selected historical result stays exportable while a
-            # quick-preview draft is shown on the canvas.
             output_manager.save_output_image_as(output_list.currentItem())
             return
 
-        # A canvas draft has no saveable output until a historical row is selected.
         if getattr(window, "preview_result", None) is not None:
             show_warning_box(
                 window,
@@ -1119,10 +1102,6 @@ class ExportManager:
             )
             return
 
-        # An align-only result is a folder, not a picture. There is no fused
-        # image, so both the selected entry and the plain fallback must export
-        # the whole staged stack (the old code fell through to the
-        # registration branch and wrote a single frame).
         aligned_dir = self._selected_aligned_dir()
         if aligned_dir is None and window.fusion_result is None:
             staged = getattr(window, "aligned_stack_dir", None)
@@ -1324,7 +1303,7 @@ class ExportManager:
                 trans.t("msg_save_failed_info_opencv").format(error=str(exc)),
                 QMessageBox.Icon.Critical,
             )
-        except Exception as exc:  # pylint: disable=broad-except
+        except Exception as exc:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(feature="export", outcome="failed", source="gui", error_code=exc)
             from utils.logging_setup import get_logger
@@ -1423,8 +1402,6 @@ class ExportManager:
         if target_suffix == '.tiff':
             target_suffix = '.tif'
         if baked and not extension and wm_cfg:
-            # The directory has baked annotations but no watermark; re-encode
-            # to add the independently tracked mark instead of copying.
             first_suffix = os.path.splitext(frames[0])[1].lower() if frames else ''
             extension = (first_suffix.lstrip('.')
                          if first_suffix in ALLOWED_EXPORT_EXTENSION_MAP else 'png')
@@ -2109,7 +2086,7 @@ class ExportManager:
                 show_error_box(window, trans.t("msg_save_failed_title"),
                                trans.t("msg_save_failed_text"),
                                trans.t("msg_save_failed_info_write"))
-        except Exception as exc:  # pylint: disable=broad-except
+        except Exception as exc:
             from utils.feature_telemetry import (
                 is_feature_telemetry_enabled,
                 profile_stack_inputs,
@@ -2326,7 +2303,6 @@ def _stack_checked_indices(window, frames, target, record=None):
         included = tuple(index for index in range(len(frames)) if index not in excluded)
         return included if len(included) != len(frames) else None
 
-    # The current input list can have been reordered since registration.
     frame_ids = getattr(window.label_manager, "frame_ids", None)
     if not callable(frame_ids):
         return None
@@ -2377,8 +2353,6 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
             shape, dtype = getattr(frame, 'shape', None), getattr(frame, 'dtype', None)
             if shape is None or dtype is None:
                 break
-            # Annotation drawing may promote grayscale to color. An RGBA bound
-            # covers that layout without decoding or retaining an original.
             shape = tuple(shape[:2]) + (4,) if labels is not None else tuple(shape)
             known.append((shape, dtype))
         else:
@@ -2405,8 +2379,6 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
                 progress.update(index + 1, total)
             del image
 
-    # This desktop workflow historically used TiffWriter's uncompressed
-    # default; the public imwrite_multi_tiff helper has a separate LZW default.
     return imwrite_auto(path, pages=pages(), params=get_imwrite_params('.tif'),
                         exif=b'', icc_profile=profile, page_specs=page_specs,
                         page_metadata=page_metadata, strip_exif=strip_exif)

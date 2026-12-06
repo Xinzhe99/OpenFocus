@@ -109,10 +109,6 @@ class TransformManager:
                              trans.t('transparent_desktop_unsupported').format(path=''))
             return
 
-        # base_images are the sharpest frames the session holds, decoded at
-        # base_scale relative to the files on disk. Rescaling must start from
-        # them: resizing raw_images again compounds the previous downsample,
-        # and a target above base_scale only upscales blur.
         base_scale = float(getattr(window, "base_scale_factor", 1.0) or 1.0)
         base_scale = min(1.0, max(0.01, base_scale))
         current_scale = min(base_scale, float(getattr(window, "current_scale_factor", 1.0) or 1.0))
@@ -222,14 +218,8 @@ class TransformManager:
                     window.update_loaded_status()
                 return True
 
-            # Display pixmaps are generated lazily per frame (see
-            # main.get_or_create_source_pixmap): pre-rendering full-resolution
-            # pixmaps for every frame costs seconds and hundreds of MB on
-            # large stacks, while only one frame is visible at a time.
             window.stack_images = [None] * len(window.raw_images)
             window._source_pixmap_lru = []
-            # Invalidate mutable NumPy preview/sharpness caches and advance revision
-            # so in-place edited arrays never reuse stale pixels or scores.
             window.source_revision = getattr(window, "source_revision", 0) + 1
             bounded_cache = getattr(window, "_bounded_source_previews", None)
             if bounded_cache:
@@ -264,7 +254,6 @@ class TransformManager:
                     thumbnails.extend(window.image_loader.create_thumbnails(
                         [develop_linear(small, metadata)], thumb_size=40))
 
-            # Per-frame sharpness for the curve above the navigation slider
             self._update_sharpness_curve(window)
             window.source_manager.update_file_list(window.image_filenames, thumbnails)
 
@@ -289,7 +278,7 @@ class TransformManager:
                 window.update_loaded_status()
             return True
 
-        except Exception as exc:  # pylint: disable=broad-except
+        except Exception as exc:
             show_error_box(
                 window,
                 trans.t("msg_reload_error_title"),
@@ -299,9 +288,6 @@ class TransformManager:
             )
             return False
         finally:
-            # Any stack mutation (load, rotate, flip, resize, delete) can
-            # invalidate the wipe view's frame ranges — resync it here so no
-            # caller has to remember.
             if getattr(window, "wipe_active", False) and hasattr(window, "refresh_wipe_controls"):
                 window.refresh_wipe_controls()
 
@@ -344,8 +330,6 @@ class TransformManager:
                     else:
                         values.append(bounded_cache[id(frame)][2])
                     continue
-                # Disk-backed previews have stable pixels. Weak keys let the
-                # scores follow their lifetime, including previews held by undo.
                 preview = frame.preview if isinstance(frame, SourceFrame) else None
                 cacheable = isinstance(preview, PreviewPixels)
                 if cacheable:
@@ -410,15 +394,11 @@ class TransformManager:
 
         result_view = getattr(window, "lbl_result_img", None)
         if result_view is not None:
-            # roi_mode = False clears the stored rect too; set_roi_rect(None)
-            # keeps both code paths in sync with the render manager.
             result_view.roi_mode = False
             result_view.set_roi_rect(None)
 
         roi_button = getattr(window, "btn_preview_roi", None)
         if roi_button is not None:
-            # Signals blocked: toggling it would re-enter the main window's
-            # ROI-mode handler from the middle of a reset.
             with block_signals(roi_button):
                 roi_button.setChecked(False)
 
@@ -458,7 +438,6 @@ class TransformManager:
         window.last_alignment_options = None
         window.alignment_defect_repair = None
 
-        # 清空ROI对齐缓存（含结果视图上的选区与按钮状态）
         self.reset_roi_selection()
         clear_align_roi = getattr(window, "clear_alignment_roi", None)
         if callable(clear_align_roi):

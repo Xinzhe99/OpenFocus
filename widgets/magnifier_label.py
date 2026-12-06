@@ -13,9 +13,6 @@ DEFAULT_MAGNIFIER_SIZE = 320.0
 DEFAULT_MAGNIFIER_ZOOM = 2.0
 
 
-# Pixels a touchpad pan moves per wheel-notch equivalent (120 angle units)
-# when the platform reports only angle deltas: three 20 px lines, the same
-# distance QAbstractScrollArea scrolls for one notch.
 ANGLE_UNITS_PER_PIXEL = 2.0
 
 
@@ -56,13 +53,13 @@ class MagnifierLabel(QLabel):
 
     enterPreview = pyqtSignal()
     leavePreview = pyqtSignal()
-    roiChanged = pyqtSignal(QRectF)  # Committed ROI in source pixels
+    roiChanged = pyqtSignal(QRectF)
     roiDeleted = pyqtSignal()
-    roiModeExitRequested = pyqtSignal()  # 请求退出ROI模式（点击X按钮或右键）
+    roiModeExitRequested = pyqtSignal()
     alignRoiChanged = pyqtSignal(QRectF)
     alignRoiCleared = pyqtSignal()
     alignRoiModeExitRequested = pyqtSignal()
-    sourceRegionRequested = pyqtSignal(object, object)  # generation key, bounded region request
+    sourceRegionRequested = pyqtSignal(object, object)
     sourceRegionsReleased = pyqtSignal(object)
     viewStateChanged = pyqtSignal()
     displayPixmapChanged = pyqtSignal(bool)
@@ -117,7 +114,6 @@ class MagnifierLabel(QLabel):
         self._space_pressed = False
         self._last_cursor_state = None
         
-        # Cache for smooth panning
         self._composite_key = None
         self._backing_pixmaps = [None, None]
         self._backing_index = 0
@@ -127,18 +123,16 @@ class MagnifierLabel(QLabel):
         self._refine_timer.setInterval(90)
         self._refine_timer.timeout.connect(self._refine_transform)
 
-        # ROI Selection State
         self._roi_mode = False
-        self._roi_rect: Optional[QRectF] = None  # In base image coordinates
-        self._roi_state = "none"  # none, creating, moving, resizing_tl, resizing_tr, etc.
+        self._roi_rect: Optional[QRectF] = None
+        self._roi_state = "none"
         self._roi_start_pos = QPointF()
         self._roi_original_rect = QRectF()
         self._roi_handle_size = 8
-        self._hovering_handle = None  # None or handle ID string
+        self._hovering_handle = None
 
-        # Alignment Detection Area State (visually & functionally distinct from Output ROI)
         self._align_roi_mode = False
-        self._align_roi_rect: Optional[QRectF] = None  # In source image coordinates
+        self._align_roi_rect: Optional[QRectF] = None
         self._align_roi_state = "none"
         self._align_roi_start_pos = QPointF()
         self._align_roi_original_rect = QRectF()
@@ -197,7 +191,6 @@ class MagnifierLabel(QLabel):
         self._reset_interaction()
         self._roi_mode = enabled
         if not enabled:
-            # Exiting the tool keeps the next render independent of this selection.
             self._roi_rect = None
             self.roiDeleted.emit()
         self.update()
@@ -272,8 +265,6 @@ class MagnifierLabel(QLabel):
         self.update()
         return changed
 
-    # ... existing helpers ...
-
     def _get_layout_params(self):
         """Calculate layout parameters: scale, offset_x, offset_y."""
         if self._base_pixmap is None or self._base_pixmap.isNull():
@@ -311,8 +302,6 @@ class MagnifierLabel(QLabel):
         dpr = pixmap.devicePixelRatio()
         source = QRectF(rect.x() * dpr, rect.y() * dpr,
                         rect.width() * dpr, rect.height() * dpr)
-        # Sample the same preview/native composite the canvas paints, without
-        # copying the covered pixels or converting the backing pixmap to an image.
         patch = QImage(12, 4, QImage.Format.Format_RGB32)
         patch.fill(background)
         painter = QPainter(patch)
@@ -342,7 +331,6 @@ class MagnifierLabel(QLabel):
         hs = s / 2
         l, t, r, b = widget_roi.left(), widget_roi.top(), widget_roi.right(), widget_roi.bottom()
         
-        # Flip the delete button at the canvas edges, clear of the resize handle.
         del_rect = QRectF()
         del_btn_size = 16
         if (widget_roi.intersects(QRectF(self.rect()))
@@ -441,7 +429,6 @@ class MagnifierLabel(QLabel):
         if self._base_pixmap is not None and not self._base_pixmap.isNull():
             self._update_scaled_pixmap(clamp=False, schedule_update=False)
         canvas = self._backing_pixmaps[self._backing_index]
-        # Keep QLabel's QIcon cache out of the mutable backing buffers.
         return QPixmap(canvas) if canvas is not None else super().pixmap()
 
     def set_source_region(self, pixmap, rect, *, source_key, request) -> bool:
@@ -470,7 +457,6 @@ class MagnifierLabel(QLabel):
                    max(1, self.height()) / self._source_size.height())
 
     def _view_max_zoom(self):
-        # Reach eight device pixels per native source pixel at any screen DPI.
         return max(self._max_zoom, 8.0 / (self._fit_scale() * self.devicePixelRatioF()))
 
     def _loupe_max_zoom(self, scale=None):
@@ -502,7 +488,6 @@ class MagnifierLabel(QLabel):
         dpr = self.devicePixelRatioF()
         if not (self._is_panning and self._interactive_transform):
             scale, x, y = self._get_layout_params()
-            # A fit preview suffices until its actual pixels would be enlarged.
             preview_scale = min(self._base_pixmap.width() / self._source_size.width(),
                                 self._base_pixmap.height() / self._source_size.height())
             if scale * dpr > preview_scale:
@@ -643,8 +628,6 @@ class MagnifierLabel(QLabel):
                 event.ignore()
                 return
             if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                # Scale by wheel distance, including high-resolution partial steps.
-                # Clamp the exponent before exponentiation for extreme deltas.
                 steps = max(-100, min(delta / 120.0, 100))
                 size = self._magnifier_size * (1.1 ** steps)
                 size = max(MAGNIFIER_MIN_SIZE, min(size, MAGNIFIER_MAX_SIZE))
@@ -695,17 +678,8 @@ class MagnifierLabel(QLabel):
         new_zoom = max(self._min_zoom, min(old_zoom * factor, self._view_max_zoom()))
 
         if new_zoom != old_zoom:
-            # The image is centred within the label, so zoom changes its
-            # origin as well as its scale. Record the cursor's source point
-            # before updating the zoom and pan.
             mouse_pos = event.position()
             base_point = self._map_to_base(mouse_pos)
-            # Only anchor on a point that exists. When the cursor is over the
-            # empty canvas around a panned image, _map_to_base yields a
-            # negative/out-of-range image coordinate; "keeping that point
-            # fixed" then drags the whole canvas and the cursor ends up over
-            # different content (measured 378 px). Anchor on the image centre
-            # instead — that is what the user perceives as "zoom in place".
             pix = self._base_pixmap
             if pix is not None and not pix.isNull():
                 if not (0 <= base_point.x() <= self._source_size.width()
@@ -713,24 +687,12 @@ class MagnifierLabel(QLabel):
                     base_point = QPointF(self._source_size.width() / 2.0,
                                          self._source_size.height() / 2.0)
             self._zoom_factor = new_zoom
-            # Keep the existing pan bounds for the anchor calculation. The
-            # final position below is the only one that needs pixels.
             self._clamp_pan_offset()
             after = self._map_from_base(base_point)
             self._pan_offset = QPointF(
                 self._pan_offset.x() + (mouse_pos.x() - after.x()),
                 self._pan_offset.y() + (mouse_pos.y() - after.y()),
             )
-            # Do NOT clamp here. The pan clamp keeps 40 px of the image on
-            # screen; at a zoomed-in edge that constraint and "keep the
-            # cursor's point under the cursor" are mutually exclusive, and
-            # honouring the clamp made the image slide away from the cursor
-            # (measured 378 px). The next pan/zoom-out clamps again, so the
-            # image can never be lost.
-            # Zooming out until the whole image fits makes the pan
-            # meaningless: the clamp then re-centres it and the anchor cannot
-            # hold (measured 30 px). Centre explicitly in that case so the
-            # result is predictable instead of "almost anchored".
             scaled_w, scaled_h = self._display_size()
             self._begin_interactive_transform()
             if scaled_w <= self.width() and scaled_h <= self.height():
@@ -796,7 +758,6 @@ class MagnifierLabel(QLabel):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
-        # Ensure we get keyboard focus when clicked
         self.setFocus(Qt.FocusReason.MouseFocusReason)
 
         if self._is_panning:
@@ -859,16 +820,14 @@ class MagnifierLabel(QLabel):
             pos = event.position()
             base_pos = self._map_to_base(pos)
             
-            # Check interactions if ROI exists
             if self._roi_rect is not None:
                 screen_roi = self._roi_in_widget(self._roi_rect)
                 handles = self._get_handle_rects(screen_roi)
                 
-                # Check delete button first - emit exit request instead of just deleting
                 if "del" in handles and handles["del"].contains(pos):
                     self._roi_rect = None
                     self._roi_state = "none"
-                    self.roiModeExitRequested.emit()  # 请求退出ROI模式
+                    self.roiModeExitRequested.emit()
                     self.update()
                     event.accept()
                     return
@@ -882,7 +841,6 @@ class MagnifierLabel(QLabel):
                         event.accept()
                         return
                 
-                # Check inside
                 if screen_roi.contains(pos):
                     self._roi_state = "moving"
                     self._roi_start_pos = base_pos
@@ -891,7 +849,6 @@ class MagnifierLabel(QLabel):
                     event.accept()
                     return
             
-            # Start new ROI (only if not clicking delete button)
             self._roi_state = "creating"
             self._roi_start_pos = self._clamp_point_to_source(base_pos)
             self._roi_original_rect = self._roi_rect
@@ -1022,13 +979,11 @@ class MagnifierLabel(QLabel):
                 self.update()
                 return
 
-            # Update hovering state
             if self._roi_rect:
                 screen_roi = self._roi_in_widget(self._roi_rect)
                 handles = self._get_handle_rects(screen_roi)
                 cursor = Qt.CursorShape.CrossCursor
                 
-                # Check delete button hover
                 if handles["del"].contains(pos):
                     self.setCursor(Qt.CursorShape.PointingHandCursor)
                     if self._hovering_handle != "del":
@@ -1036,7 +991,6 @@ class MagnifierLabel(QLabel):
                         self.update()
                     return
 
-                # Check resize handles
                 for name, rect in handles.items():
                     if name == "del": continue
                     if rect.contains(pos):
@@ -1207,7 +1161,6 @@ class MagnifierLabel(QLabel):
 
     def set_space_pressed(self, pressed: bool):
         self._space_pressed = pressed
-        # Releasing Space only ends a pan that Space started.
         if not pressed and self._pan_button == Qt.MouseButton.LeftButton:
             self._is_panning = False
             self._pan_button = Qt.MouseButton.NoButton
@@ -1280,7 +1233,6 @@ class MagnifierLabel(QLabel):
                     usable.append(cached)
                     complete = complete or domain.contains(required)
                 if not complete:
-                    # Fill gaps with the current preview in source coordinates.
                     draw_region(self._base_pixmap, region, preview=True)
                 for pixels, domain in usable:
                     draw_region(pixels, domain)
@@ -1321,7 +1273,6 @@ class MagnifierLabel(QLabel):
                 rh = self._roi_rect.height() * scale
                 screen_roi = QRectF(rx, ry, rw, rh)
                 
-                # Dim outside (using clip region for performance)
                 full_region = QRegion(self.rect())
                 roi_region = QRegion(screen_roi.toRect())
                 dim_region = full_region.subtracted(roi_region)
@@ -1331,39 +1282,32 @@ class MagnifierLabel(QLabel):
                 painter.fillRect(self.rect(), overlay_color)
                 painter.restore()
                     
-                # Border
                 painter.setPen(QPen(QColor(0, 120, 215), 2))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(screen_roi)
                 
-                # Handles
                 painter.setBrush(Qt.GlobalColor.white)
                 painter.setPen(Qt.GlobalColor.black)
                 handles = self._get_handle_rects(screen_roi)
                 
-                # Draw resize handles
                 for name, rect in handles.items():
                     if name == "del": continue
                     painter.drawRect(rect)
                     
-                # Draw delete button
                 del_rect = handles["del"]
                 if not del_rect.isEmpty():
                     is_hover = (self._hovering_handle == "del")
                     
-                    # Background
                     painter.setBrush(QColor(232, 17, 35) if is_hover else QColor(200, 50, 50))
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.drawRect(del_rect)
                     
-                    # 'X' symbol
                     painter.setPen(QPen(Qt.GlobalColor.white, 2))
                     painter.drawLine(int(del_rect.left() + 4), int(del_rect.top() + 4), 
                                      int(del_rect.right() - 4), int(del_rect.bottom() - 4))
                     painter.drawLine(int(del_rect.left() + 4), int(del_rect.bottom() - 4), 
                                      int(del_rect.right() - 4), int(del_rect.top() + 4))
 
-                # Draw ROI Info
                 font = QFont()
                 font.setFamily("Consolas")
                 font.setPointSize(9)
@@ -1371,29 +1315,26 @@ class MagnifierLabel(QLabel):
                 painter.setFont(font)
                 fm = painter.fontMetrics()
                 
-                # 1. Top-Left: Coordinates (x, y)
                 coord_str = f"{int(self._roi_rect.x())}, {int(self._roi_rect.y())}"
                 cw = fm.horizontalAdvance(coord_str) + 12
                 ch = fm.height() + 4
                 
-                # Position above-left
                 cx = screen_roi.left()
                 cy = screen_roi.top() - ch - 2
-                if cy < 0: cy = screen_roi.top() + 2 # Flip inside if blocked
+                if cy < 0: cy = screen_roi.top() + 2
                 
                 coord_bg = QRectF(cx, cy, cw, ch)
                 painter.fillRect(coord_bg, QColor(0, 0, 0, 180))
                 painter.setPen(QColor(255, 255, 255))
                 painter.drawText(coord_bg, Qt.AlignmentFlag.AlignCenter, coord_str)
 
-                # 2. Bottom-Center: Resolution W x H
                 res_str = f"{int(self._roi_rect.width())} x {int(self._roi_rect.height())}"
                 rw = fm.horizontalAdvance(res_str) + 12
                 rh = ch
                 
                 rx = screen_roi.center().x() - rw / 2
                 ry = screen_roi.bottom() + 2
-                if ry + rh > self.height(): ry = screen_roi.bottom() - rh - 2 # Flip inside if blocked
+                if ry + rh > self.height(): ry = screen_roi.bottom() - rh - 2
                 
                 res_bg = QRectF(rx, ry, rw, rh)
                 painter.fillRect(res_bg, QColor(0, 0, 0, 180))
@@ -1419,9 +1360,7 @@ class MagnifierLabel(QLabel):
                     painter.setClipRegion(dim_region)
                     painter.fillRect(self.rect(), QColor(0, 0, 0, 80))
                     painter.restore()
-                # Subtle translucent accent tint inside detection box
                 painter.fillRect(screen_roi, QColor(0, 120, 215, 20))
-                # Distinct dashed accent border (solid border = Output ROI, dashed = Alignment Detection Area)
                 pen = QPen(accent, 2, Qt.PenStyle.DashLine)
                 pen.setDashPattern([6, 4])
                 painter.setPen(pen)
@@ -1448,7 +1387,6 @@ class MagnifierLabel(QLabel):
                         painter.drawLine(int(del_rect.left() + 4), int(del_rect.bottom() - 4),
                                          int(del_rect.right() - 4), int(del_rect.top() + 4))
 
-                # Distinct top-left badge so users never confuse with Output ROI
                 badge_font = QFont()
                 badge_font.setPointSize(9)
                 badge_font.setBold(True)
@@ -1537,7 +1475,6 @@ class MagnifierLabel(QLabel):
         if self._composite_key == key:
             return
 
-        # Render into the other slot before presenting the new widget-sized canvas.
         physical_width = self.width() * dpr
         physical_height = self.height() * dpr
         pw = max(1, round(physical_width))
@@ -1550,7 +1487,6 @@ class MagnifierLabel(QLabel):
             result.setDevicePixelRatio(dpr)
             self._backing_pixmaps[slot] = result
         visible = QRectF(x, y, scaled_w, scaled_h).intersected(QRectF(self.rect()))
-        # Fractional DPR can round the buffer beyond the painted rectangle.
         draw_preview = (self._source_pixmap is None
                         or (self._source_pixmap.hasAlphaChannel()
                             and self._source_pixmap.cacheKey() != self._base_pixmap.cacheKey()))
@@ -1613,23 +1549,16 @@ class MagnifierLabel(QLabel):
         current_x = base_x + self._pan_offset.x()
         current_y = base_y + self._pan_offset.y()
 
-        # Free Panning Logic (Photoshop-like)
-        # Allow panning anywhere as long as 'margin' pixels remain visible
         margin = 40 
 
-        # Horizontal Limits
-        # Image left edge (current_x) <= label_width - margin
         max_x = label_width - margin
-        # Image right edge (current_x + width) >= margin => current_x >= margin - width
         min_x = margin - scaled_width
 
         if min_x > max_x:
-            # Image is narrower than 2*margin? Just centering or clamping safely
             final_x = (label_width - scaled_width) / 2.0
         else:
             final_x = max(min(current_x, max_x), min_x)
 
-        # Vertical Limits
         max_y = label_height - margin
         min_y = margin - scaled_height
 
@@ -1655,7 +1584,6 @@ class MagnifierLabel(QLabel):
         else:
             new_cursor = Qt.CursorShape.ArrowCursor
 
-        # Always enforce cursor set if not None to handle external overrides
         self._last_cursor_state = new_cursor
         if new_cursor is None:
             self.unsetCursor()

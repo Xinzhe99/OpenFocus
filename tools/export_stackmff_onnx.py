@@ -35,9 +35,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The verification shapes deliberately differ from the export shape and from
-# each other: a graph that only works at the shape it was traced with (the
-# failure mode of the legacy tracer) cannot pass this list.
 VERIFY_SHAPES = ((2, 64, 64), (3, 128, 192), (5, 192, 128), (8, 128, 128))
 PARITY_TOLERANCE = 1e-3
 

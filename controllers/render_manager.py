@@ -107,7 +107,7 @@ class _StorageProbe(QObject):
             try:
                 self.completed.emit(result)
             except RuntimeError:
-                pass  # The window was destroyed while discovery was running.
+                pass
 
         threading.Thread(target=run, name='openfocus-storage-preflight', daemon=True).start()
 
@@ -124,7 +124,6 @@ class RenderSignals(QObject):
     """Lightweight render lifecycle notifications for UI observers."""
 
     render_started = pyqtSignal()
-    # True when the run produced a result the user can look at.
     render_finished = pyqtSignal(bool)
 
 
@@ -151,7 +150,6 @@ class RenderManager:
         self._compare_queue: List[str] = []
         self._compare_total = 0
         self._compare_current: Optional[str] = None
-        # An unaffordable method must not cancel the comparison queue.
         self._compare_failures: List[tuple] = []
         self._compare_token = object()
         self._compare_context = None
@@ -169,22 +167,15 @@ class RenderManager:
         self._substack_alignment = None
         self._preview_mode = False
         self._live_preview_timer = None
-        # What the *running* render was launched with; see start_render().
         self._render_context: Optional[dict] = None
-        # Control-channel observability: the last outcome and tile progress.
         self.last_error: Optional[str] = None
         self.last_result: Optional[dict] = None
         self.last_state: Optional[str] = None
         self._render_interactive = True
         self._control_progress: Optional[tuple] = None
         self.alignment_diagnostics = None
-        # Temporary-storage assessment of the last render start, if computed.
         self.last_storage_assessment: Optional[dict] = None
-        # Most recent render performance report (memory only, this session).
         self.performance_report: Optional[dict] = None
-        # An interactive request made while source frames are loading.  Keep
-        # the forced algorithm and comparison ownership, not just a Boolean,
-        # so the deferred render cannot be mislabeled or outlive cancellation.
         self._render_after_load: Optional[dict] = None
         self._pending_storage = None
         self._active_queue_job: Optional[Any] = None
@@ -358,8 +349,6 @@ class RenderManager:
         from core.workers import _ordered_openfocus_registration
         reverse_registration = _ordered_openfocus_registration(
             alignment, method, 'desc' if reverse_order else 'asc')
-        # Checkbox edits advance source_revision to reject in-flight work.
-        # The ordered inclusion below already identifies those edits for reuse.
         return (getattr(window, "source_content_revision", 0), tuple(included),
                 tuple(id(window.raw_images[i]) for i in included),
                 alignment_steps(alignment), tuple(sorted(parameters.items())),
@@ -483,8 +472,6 @@ class RenderManager:
             return False
         if (algorithm == "none" or not get_fusion(algorithm).neural
                 or not getattr(window, "use_gpu", True)):
-            # A user who explicitly disabled GPU acceleration has already
-            # been told; the setting is the opt-out.
             return False
 
         from utils.settings_store import (AI_CPU_WARNING_DISMISSED_KEY,
@@ -495,9 +482,9 @@ class RenderManager:
 
         from core.multi_focus_fusion import is_ai_fusion_available, neural_device_kind
         if not is_ai_fusion_available():
-            return False  # The render itself reports a missing runtime.
+            return False
         if neural_device_kind() not in (None, "N/A"):
-            return False  # an accelerator is available: nothing to warn about
+            return False
         return True
 
     def _confirm_cpu_ai_render(self, force_algorithm: str | None = None) -> bool:
@@ -802,7 +789,6 @@ class RenderManager:
 
     def _render_worker_active(self) -> bool:
         worker = self.worker
-        # Keep ownership until the GUI processes the queued result or error.
         return worker is not None and (getattr(self, '_render_active', False) or worker.isRunning())
 
     def is_pipeline_busy(self) -> bool:
@@ -900,7 +886,6 @@ class RenderManager:
             if not self.is_pipeline_busy():
                 queue.notify_pipeline_idle()
 
-        # Let source/reset and render-start callbacks finish clearing state first.
         QTimer.singleShot(0, drain)
 
     def _render_is_cancelling(self) -> bool:
@@ -1332,8 +1317,6 @@ class RenderManager:
                 show_warning_box(window, trans.t("msg_error"), reason)
             return "unavailable"
 
-        # Preserve shared linear RAW metadata when every selected output shares
-        # linear metadata; otherwise develop linear inputs to sRGB before fusing.
         linear_metas = [getattr(rec, "linear_dng_metadata", None) for rec in valid_records]
         raw_images = []
         if all(meta is not None for meta in linear_metas):
@@ -1410,9 +1393,6 @@ class RenderManager:
         self._compare_cancelling = False
         self._substack_cancelling = False
         if getattr(self, '_compare_mode', False):
-            # A comparison queue is still running - keep controls locked and
-            # show progress instead. The Compare button stays enabled because
-            # it is the only way to stop the run.
             self._set_render_settings_enabled(False)
             window.btn_render.setEnabled(False)
             done = self._compare_total - len(self._compare_queue)
@@ -1430,8 +1410,6 @@ class RenderManager:
             widget = getattr(window, name, None)
             if widget is not None:
                 widget.setEnabled(True)
-        # StackMFF-V3 availability is owned by the torch probe: blanket-enabling
-        # it here re-armed an unavailable backend after every render.
         hook = getattr(window, "refresh_method_availability", None)
         if callable(hook):
             hook()
@@ -1454,8 +1432,6 @@ class RenderManager:
         window = self.window
 
         if self._compare_mode:
-            # Cancel: RenderWorker polls is_cancelled between its stages, and
-            # the chained _start_next_compare no-ops on the emptied queue.
             self._compare_mode = False
             self._compare_queue = []
             self._compare_current = None
@@ -1470,8 +1446,6 @@ class RenderManager:
             context_worker = getattr(self, "context_worker", None)
             running = context_worker is not None or self._render_worker_active()
             if running:
-                # Keep the truth visible until the worker acknowledges the
-                # cancel: no enabled button that would silently do nothing.
                 self._compare_cancelling = True
                 if context_worker is not None:
                     context_worker.cancel()
@@ -1480,8 +1454,6 @@ class RenderManager:
                 self.refresh_action_labels()
                 self._show_progress_bar(trans.t('depth_cancelling'))
             else:
-                # Between two queued renders nothing is running, so the UI has
-                # to be unlocked here instead of by the cancel callback.
                 self._record_compare_telemetry(outcome="cancelled")
                 self._restore_ui_controls()
                 window.statusBar().showMessage(trans.t('msg_render_cancelled'), 4000)
@@ -1495,8 +1467,6 @@ class RenderManager:
             return
 
         if getattr(self, 'context_worker', None) is not None or self._render_worker_active() or getattr(self, '_substack_mode', False):
-            # A single render owns the pipeline. The button is disabled in
-            # that state, but keep the programmatic path truthful too.
             window.statusBar().showMessage(trans.t('btn_render_processing'), 3000)
             return
  
@@ -1574,10 +1544,6 @@ class RenderManager:
         modal box. A decision that would have shown one is returned as a
         status instead, so the client gets a reply before anything blocks.
         """
-        # 重入守卫：本方法中途有多次 processEvents()，期间排队的第二次点击
-        # 会重入并把 self.worker 覆盖掉——正在运行的 RenderWorker 失去引用
-        # 被 C++ 析构，QThread 直接 qFatal abort。守卫必须在任何
-        # processEvents 之前设置。
         if self._pending_storage is not None:
             if interactive:
                 self.cancel_storage_preflight()
@@ -1643,10 +1609,8 @@ class RenderManager:
 
         alignment_roi = setting('alignment_roi')
         downscale_width = setting('reg_downscale_width')
-        # "started" means the request was accepted, even for a cache hit.
         self._start_status = "started"
 
-        # A render is already running: this click cancels it
         context_worker = getattr(self, "context_worker", None)
         if context_worker is not None:
             self._start_status = "busy"
@@ -1703,9 +1667,6 @@ class RenderManager:
                 show_warning_box(window, trans.t('msg_error'), reason)
                 return
             raise ValueError(reason)
-        # Frames are still loading (a render clicked right after opening a
-        # stack used to say "load at least 2 images"): queue the render and
-        # start it when the load finishes.  A second click cancels the queue.
         source = getattr(window, "source_manager", None)
         if getattr(source, "_load_worker", None) is not None:
             self._start_status = "loading"
@@ -1721,8 +1682,6 @@ class RenderManager:
                 self.last_state = 'queued'
                 self.refresh_action_labels()
             return
-        # A previous render may have aborted without clearing this; it decides
-        # whether the result is treated as a throwaway draft.
         self._preview_mode = False
 
         self._stop_compare_timer()
@@ -1956,7 +1915,6 @@ class RenderManager:
             and not getattr(window, 'roi_mode_active', False)
             and not preview_requested)
 
-        # One storage assessment per render start, before any UI is locked.
         storage_override = None
         from core.frame_storage import automatic_preflight_may_block
         assessment = None
@@ -1994,26 +1952,16 @@ class RenderManager:
                 return
 
         if queue_item is not None:
-            # Queued background render: keep method, alignment, parameters, and
-            # render settings unlocked so the user can prepare additional jobs
-            # or inspect existing outputs while this job runs.
             if getattr(window, 'btn_render', None) is not None:
                 window.btn_render.setEnabled(True)
                 window.btn_render.setText(trans.t('btn_cancel_render'))
             self._set_compare_button("disabled")
         elif force_algorithm:
-            # Compare-all mode drives the next renders programmatically; the
-            # Render button stays disabled (the Compare button is the cancel
-            # affordance) and everything else stays locked until the queue
-            # finishes. Painting "Cancel render" here made a disabled button
-            # look like the way to stop the run.
             window.btn_render.setEnabled(False)
             window.btn_render.setText(trans.t('btn_render_processing'))
         else:
             window.btn_render.setEnabled(True)
             window.btn_render.setText(trans.t('btn_cancel_render'))
-        # Preparation stays on this event-loop turn; modal choices below can
-        # still dispatch cancellation or a source replacement.
 
         if queue_item is None:
             for name in ("fusion_parameter_panel", "registration_parameter_panel",
@@ -2022,12 +1970,7 @@ class RenderManager:
                 if widget is not None:
                     widget.setEnabled(False)
             if not getattr(self, '_compare_mode', False):
-                # A single render owns the pipeline; Compare-all cannot start
-                # until it ends, so do not leave an enabled silent no-op.
                 self._set_compare_button("disabled")
-            # Every control that changes the input to the running result must stay
-            # locked until completion, cancellation or failure restores it. A
-            # mid-run change used to discard the finished render as stale.
             self._set_render_settings_enabled(False)
 
         def _brightness(win, option, method):
@@ -2052,7 +1995,6 @@ class RenderManager:
             return
 
         disk_alignment_options = requested_steps
-        # Handle ROI options - check if ROI mode is active and we have aligned images
         roi_rect = None
         roi_mode = "crop"
         roi_base_index = 0
@@ -2066,7 +2008,6 @@ class RenderManager:
             window.statusBar().showMessage(trans.t("roi_aligning"), 5000)
             return
         
-        # 检查ROI模式是否激活，并从右侧面板获取ROI区域
         roi_snapshot = None
         if not is_substack and not independent_stack and roi_requested:
             if queue_item is not None:
@@ -2095,7 +2036,6 @@ class RenderManager:
                 else:
                     roi_rect = frozen_roi
             else:
-                # 从右侧结果面板获取ROI区域（因为ROI是在对齐后的图像上选择的）
                 roi_rect = window.lbl_result_img.get_roi_rect() if hasattr(window.lbl_result_img, 'get_roi_rect') else None
             if roi_rect is not None:
                 use_roi_aligned_images = True
@@ -2106,7 +2046,6 @@ class RenderManager:
                                         int(roi_rect.width()), int(roi_rect.height()),
                                         *output_size))
                 if region is None:
-                    # Nothing of the selection lies on the image: no ROI render.
                     message = trans.t("roi_outside_image")
                     self._start_status = "roi_outside_image"
                     self.last_state = "error"
@@ -2125,8 +2064,6 @@ class RenderManager:
                     if not 0 <= roi_base_index < len(roi_frames):
                         raise ValueError("ROI base_index is outside the included stack")
                 elif not interactive:
-                    # The client must decide crop/paste up front; exec() here
-                    # would leave its request unanswered.
                     self._start_status = "confirm_roi"
                     self._restore_ui_controls()
                     self._abort_compare_run()
@@ -2144,13 +2081,11 @@ class RenderManager:
                         roi_mode = dialog.mode
                         roi_base_index = dialog.base_frame_index
                     else:
-                        # User cancelled the ROI dialog -> cancel render
                         self._start_status = "cancelled"
                         self._restore_ui_controls()
                         self._abort_compare_run()
                         return
         
-        # Comparison, substack and ROI runs produce outputs for later use.
         compare = bool(getattr(self, '_compare_mode', False))
         self._preview_mode = bool(
             preview_requested
@@ -2162,25 +2097,15 @@ class RenderManager:
         if (restored is None and not use_roi_aligned_images and not self._preview_mode
                 and not getattr(window, 'roi_mode_active', False)
                 and getattr(window, 'roi_aligned_images', None)):
-            # The ROI preview's aligned stack is a second full-resolution
-            # copy of every frame (1.8 GB for 15 x 20 MP), kept only to make
-            # re-entering ROI mode instant.  A full render builds or reuses
-            # its own aligned stack, so holding both doubled the memory and
-            # starved later stages (Auto background).  Re-entering ROI mode
-            # simply aligns again.
             roi_frames = window.roi_aligned_images
             window.roi_aligned_images = []
             window.roi_defect_repair = None
-            # After an ROI render the review/export stack is that same ROI
-            # stack; release it too, or it stays alive until this render ends.
             reviewed = getattr(window, 'registration_results', None) or []
             if reviewed and any(a is b for a, b in zip(reviewed, roi_frames)):
                 window.registration_results = []
             del roi_frames, reviewed
-        # None = this render neither reads nor writes the alignment cache.
         disk_cache_request = None
         if use_roi_aligned_images:
-            # ROI模式下使用已经对齐的图像栈，跳过额外的配准
             source_images = ([with_queued_develop(frame) for frame in roi_frames]
                              if queue_options.get('raw_develop') else roi_frames)
             effective_alignment = "none"
@@ -2189,18 +2114,7 @@ class RenderManager:
             effective_last_alignment_options = ((requested_steps, registration_parameters)
                                                 if requested_steps else None)
         elif self._preview_mode:
-            # Quick preview: downscale the stack so the draft render finishes
-            # in a fraction of the time.
             source_images = stack_images
-            # Registration is usually the most expensive stage and it does not
-            # get cheaper in proportion: on a 1344x1021 stack with ECC the
-            # fusion itself is 0.2-0.5 s while ECC takes seconds, so forcing a
-            # fresh alignment for every draft made "quick preview" slower than
-            # the full render. When the current stack is already aligned, reuse
-            # that alignment (downscaled to the draft size) instead of rerunning
-            # it; the alignment is a global transform, so scaling it to the
-            # preview grid is exact.
-            # Reuse requires the exact frame selection and registration parameters.
             if reusable and not collect_report and not fusion_masks:
                 effective_alignment = "none"
                 effective_aligned_images = window.aligned_images
@@ -2217,9 +2131,6 @@ class RenderManager:
                 and not (is_substack and queue_item is not None) \
                 and self._disk_cache_eligible() \
                 and getattr(window, "align_cache_enabled", True):
-            # Ask the worker to look in the on-disk registration cache.
-            # The lookup itself (stat + decode every cached PNG) runs on the
-            # worker thread; the GUI only describes the request.
             source_images = stack_images
             effective_alignment = alignment_method
             effective_aligned_images = []
@@ -2279,7 +2190,6 @@ class RenderManager:
             )
         else:
             fusion_parameters = window.fusion_parameters_for(method)
-        # Reusable aligned descriptors are what the fusion stage actually reads.
         estimate_frames = effective_aligned_images if effective_is_aligned else source_images
         memory_estimate = None
         if not publish_cached_alignment:
@@ -2316,11 +2226,6 @@ class RenderManager:
             self._restore_ui_controls()
             return
 
-        # Record exactly what THIS render was launched with. on_render_finished
-        # must not read self.worker (a newer render may already have replaced
-        # it) and must not publish an alignment that belongs to a different
-        # stack than the one the UI shows (quick preview and ROI mode hand the
-        # worker downscaled / cropped copies instead of window.raw_images).
         from core.image_loader import common_profile_values, stack_icc_profile
         from core.fusion_color import plan_fusion_colors
 
@@ -2360,13 +2265,7 @@ class RenderManager:
         self._render_context = {
             "started_at": monotonic(),
             "source": source_images,
-            # Preserve the original input frames even when alignment reuse
-            # supplies already-aligned arrays to the worker. Pixels follow the
-            # stack's copy-on-write invariant; only the container is copied.
             "comparison_source": tuple(stack_images),
-            # Live reference of the FULL stack at launch: with exclusions,
-            # "source" is a filtered copy, so identity must be checked against
-            # this, never against "source".
             "source_ref": window.raw_images,
             'restored_queue_source': detached_source,
             "alignment_method": alignment_method,
@@ -2407,8 +2306,6 @@ class RenderManager:
                             else common_profile_values(frame_profiles) if restored is not None
                             else stack_icc_profile(window, included_idx)),
             "linear_dng_metadata": deepcopy(linear_metadata),
-            # Match the frames actually sent to the worker, not every loaded
-            # file: EXIF/source provenance is indexed by processed_images.
             'source_paths': (restored.paths[span] if restored is not None else () if is_stack_outputs else tuple(
                 window.image_source_paths[i]
                 for i in included_idx
@@ -2475,8 +2372,6 @@ class RenderManager:
         source_paths = self._render_context['source_paths']
         if not independent_stack and len(getattr(window, 'image_source_paths', ()) or ()) != len(source_ref):
             source_paths = ()
-        # Retain one prepared stack. Methods that do not build snapshots can
-        # leave it in place as long as the full-resolution alignment is valid.
         from core.source_frames import SourceFrame
         descriptor = get_fusion(method) if need_fusion else None
         native_preparation = method == 'openfocus_b'
@@ -2568,8 +2463,6 @@ class RenderManager:
             disk_cache=disk_cache_request,
             collect_alignment_report=collect_report and not use_roi_aligned_images,
             prepared_cache=prepared_cache,
-            # Jobs that cannot consume the retained snapshots may keep their
-            # aligned pixels, but must not grow the shared retention budget.
             retain_aligned_pixels=self._prepared_cache is None or retain_preparation,
             retain_preparation=retain_preparation,
             preview=self._preview_mode,
@@ -2634,10 +2527,8 @@ class RenderManager:
             page.show_frame(*frame)
             window.view_stack.setCurrentWidget(page)
             if frame[5] != PREVIEW_MODE_TILES:
-                # Fusion order follows the included, possibly reversed subset.
                 rows = context['live_source_rows']
                 index = frame[3] - 1
-                # Do not replace the pane's source during a held loupe or drag.
                 if (not self._live_preview_user_selected and 0 <= index < len(rows)
                         and not QApplication.mouseButtons()):
                     row = rows[index]
@@ -2648,8 +2539,6 @@ class RenderManager:
                         source_list.scrollToItem(item)
 
     def inspect_previous_output(self, *_args):
-        # History stays usable while preparing frames or aligning. Once the
-        # live page is visible, an explicit selection takes precedence.
         page = self.window.live_preview_page
         if self.window.view_stack.currentWidget() is page:
             self.dismiss_live_preview()
@@ -2676,10 +2565,6 @@ class RenderManager:
             return False
         window = self.window
         if context.get("queue_job_id"):
-            # Queued jobs carry their own frozen method, parameter, option,
-            # and frame-index snapshots, so live UI edits for the next job
-            # must not invalidate an in-flight background job. Only a load,
-            # clear, or destructive stack transform invalidates it.
             return bool(
                 window.raw_images is not context.get("source_ref")
                 or getattr(window, "source_content_revision", 0) != context.get("source_content_revision", 0)
@@ -2723,18 +2608,11 @@ class RenderManager:
         if self.worker is not None and getattr(self.worker, "is_cancelled", False):
             self.on_render_error("CANCELLED: render cancelled")
             return
-        # The render stays busy until the output and its provenance are published.
         context = self._render_context
         preview = context["preview"] if context else getattr(self, '_preview_mode', False)
-        # Preserve the request while a context worker is active.
         compare = getattr(self, '_compare_mode', False)
         substack = bool(getattr(self, '_substack_mode', False) and (context or {}).get('substack'))
 
-        # The stack can change while a render runs (a frame deleted, a new
-        # folder loaded, rotate/flip/resize). Publishing that result would show
-        # — and export — frames of the previous stack under the new stack's
-        # filenames, so drop it instead. The alignment cache has its own,
-        # stricter guard below.
         stack_changed = self._stack_changed_since(context)
         if stack_changed:
             import logging as _logging
@@ -2746,10 +2624,6 @@ class RenderManager:
             self.last_result = None
             self._control_progress = None
             window.statusBar().showMessage(message, 8000)
-            # Nothing will chain the next comparison method any more (the
-            # queue is only advanced from the normal completion path), so an
-            # untouched compare run left the render button disabled forever
-            # with a stale "-1/0" progress label.
             self._abort_compare_run()
             self._abort_substack_run()
             self._render_context = None
@@ -2825,7 +2699,6 @@ class RenderManager:
         output_record = None
         try:
             window._wipe_preview_record = None
-            # Draft ownership changes only after the replacement pixels are displayed.
             if fusion_result is not None:
                 if preview and not (context or {}).get("roi"):
                     try:
@@ -2868,9 +2741,6 @@ class RenderManager:
                     "preview": bool(preview),
                     "method": (context or {}).get("algorithm"),
                 }
-                # A quick preview is a throwaway draft: show it, but keep it
-                # out of the output history so only full-quality renders land
-                # there.
                 if not preview and not ctx.get('restored_queue_source'):
                     window.registration_results = processed_images
                     window.registered_source_indices = list((context or {}).get("included", []))
@@ -2886,17 +2756,14 @@ class RenderManager:
                     window.fusion_result = previous_fusion
                     raise
                 display_committed = True
-                # 如果是ROI模式下的融合，退出ROI模式（但保留对齐图像供复用）
                 if not ctx.get('restored_queue_source') and getattr(window, 'roi_mode_active', False):
                     window.roi_mode_active = False
                     mark_changed = getattr(window, '_mark_project_setting_changed', None)
                     if callable(mark_changed):
                         mark_changed()
-                    # 不清空 roi_aligned_images，保留供下次复用
                     if hasattr(window, 'lbl_result_img'):
                         window.lbl_result_img.roi_mode = False
                         window.lbl_result_img.set_roi_rect(None)
-                    # 取消ROI按钮的选中状态
                     if hasattr(window, 'btn_preview_roi'):
                         window.btn_preview_roi.blockSignals(True)
                         window.btn_preview_roi.setChecked(False)
@@ -2907,9 +2774,6 @@ class RenderManager:
                         "icc_profile": (context or {}).get('icc_profile', b''),
                         "linear_dng_metadata": (context or {}).get('linear_dng_metadata'),
                     }
-                    # The draft is on the canvas, not in the history. Clear
-                    # the old row so Ctrl+S cannot mistake a previous formal
-                    # result for the draft the user is looking at.
                     try:
                         window.output_list.clearSelection()
                         window.output_list.setCurrentRow(-1)
@@ -2952,7 +2816,6 @@ class RenderManager:
                         **({'detached_source': True} if ctx.get('restored_queue_source') else {}),
                     )
 
-                # New output: refresh the wipe B-side history, keep selection
                 if getattr(window, "wipe_active", False):
                     window.refresh_wipe_controls()
 
@@ -2962,13 +2825,11 @@ class RenderManager:
 
                 window.statusBar().clearMessage()
 
-                # Bring attention back: flash the taskbar icon
                 QApplication.alert(window)
                 if not preview and not compare:
                     from utils.sound_notify import play_completion_sound
                     play_completion_sound(bool(getattr(window, "render_complete_sound", True)))
 
-                # Crash auto-recovery: new outputs refresh the snapshot
                 from utils import recovery
                 recovery.write_snapshot(window)
 
@@ -2988,7 +2849,6 @@ class RenderManager:
                         "frame_count": len(processed_images),
                     }
                     if preview:
-                        # Preview draft: show the small aligned frames without
                         first = processed_images[0] if processed_images else None
                         if first is None:
                             raise ValueError("Registration preview contains no frames")
@@ -3037,15 +2897,9 @@ class RenderManager:
                         window.preview_result = None
                         window.add_label_action.setEnabled(True)
 
-                        # Registration results replaced the output history the
-                        # wipe view may be scrubbing through
                         if getattr(window, "wipe_active", False):
                             window.refresh_wipe_controls()
 
-                        # Align-only runs have no fused image, so the output
-                        # list used to stay empty and the aligned frames were
-                        # unreachable. Publish them as a folder entry that can
-                        # be re-saved.
                         if not preview:
                             output_record = self._publish_aligned_stack(window, processed_images)
 
@@ -3053,13 +2907,6 @@ class RenderManager:
                 else:
                     logger.debug("No operation selected. Please select registration options or fusion method.")
 
-            # Publish the alignment only when it belongs to the stack the UI
-            # still shows: quick preview and ROI renders run on downscaled /
-            # cropped copies, and the stack may have changed (frame deleted,
-            # new load, rotate) while this render was in flight. Caching any of
-            # those as the full-resolution aligned stack — on memory or on disk
-            # — makes the next render fuse frames that never came from the
-            # images it shows.
             source_stack = context["source"] if context else None
             report = self.alignment_diagnostics[0]
             fallback = any(entry.get('status') == 'fallback' for entry in report)
@@ -3078,15 +2925,11 @@ class RenderManager:
                 and len(processed_images) == len(context["included"])
             )
             if registration_performed and alignment_matches_ui:
-                # Keep existing holders on session reuse so both the new and
-                # earlier output contexts can borrow the same mappings.
                 from core.frame_resolution_cache import publish_retained_frames
                 holders = window.aligned_images if reuse == 'session' else None
                 window.aligned_images = publish_retained_frames(processed_images, holders)
                 window.is_images_aligned = True
                 window.last_alignment_options = context["alignment_identity"]
-                # A fusion-only relaxation must not satisfy alignment-only,
-                # ROI, preview, or substack consumers of the ordinary key.
                 cache_key = context["alignment_key"]
                 window.alignment_request_key = (*cache_key, _ECC_SCALE_RECOVERY) if scale_recovery else cache_key
                 window.alignment_scale_recovery = scale_recovery
@@ -3096,9 +2939,6 @@ class RenderManager:
                 refresh_aligned = getattr(window, '_on_cached_alignment_updated', None)
                 if callable(refresh_aligned):
                     refresh_aligned()
-                # The disk cache was written by the worker (it owns the PNG
-                # encode); writing it here again re-encoded the whole stack on
-                # the GUI thread for nothing.
 
             timings = getattr(self.worker, 'render_timings', None) or {}
             preparation_time = timings.get('preparation_seconds', 0.0)
@@ -3145,10 +2985,8 @@ class RenderManager:
 
             fusion_method = (context or {}).get('algorithm') or window.current_fusion_method()
             if fusion_method == "none" and not compare:
-                # 仅对齐模式：只跑配准，融合时间不适用
                 info_lines.append(trans.t("info_fusion_none"))
             else:
-                # 对比渲染时显示的是队列里实际渲染的方法，而非当前下拉选择
                 compare_method = getattr(self, "_compare_current", None)
                 method_name = self.algo_display_name(
                     compare_method or fusion_method)
@@ -3174,11 +3012,6 @@ class RenderManager:
                     if detail:
                         info_lines.insert(0, detail.replace('\n', ' · '))
 
-            # Non-blocking completion report: a modal "Completed" box after
-            # every render (incl. quick previews) cost a click per iteration
-            # and covered the result the user wanted to inspect. The summary
-            # goes to the status bar; the full timing sits in the output
-            # entry's tooltip.
             if not compare and not substack:
                 if (context or {}).get("stack_outputs"):
                     from_substack_count = (context or {}).get("from_substack_count")
@@ -3313,10 +3146,6 @@ class RenderManager:
                         )
             elif compare:
                 if self._compare_queue:
-                    # Keep controls locked and chain the next method. The
-                    # timer is tracked so cancelling the run can stop it —
-                    # an untracked one fired into a restarted run and
-                    # cancelled its in-flight render.
                     self._queue_next_compare()
                 else:
                     self._finish_compare_run()
@@ -3402,7 +3231,7 @@ class RenderManager:
             if getattr(window, "wipe_active", False):
                 window.refresh_wipe_controls()
             return record
-        except Exception as exc:  # never fail a render over the listing
+        except Exception as exc:
             import logging
             logging.getLogger("openfocus").warning(
                 "could not publish the aligned stack: %s", exc)
@@ -3471,7 +3300,7 @@ class RenderManager:
         try:
             from ui.progress import show_waiting
             bar, label = self._progress_widgets()
-            show_waiting(bar)  # empty until a stage reports counts
+            show_waiting(bar)
             label.setText(text)
             label.show()
             estimate = (self._render_context or {}).get('memory_estimate')
@@ -3562,8 +3391,6 @@ class RenderManager:
             pct = done * 100 // total
             eta = ''
             first = getattr(self, '_progress_first_t', None)
-            # The first frame carries worker/OpenCL start-up time, so an ETA
-            # derived from it would flash a wildly inflated estimate.
             if first is not None and 2 <= done < total and now - first >= 0.8:
                 remaining = (now - first) / done * (total - done)
                 eta = f" · ~{ceil(remaining)}s"
@@ -3629,7 +3456,7 @@ class RenderManager:
             error_message = "CANCELLED: render cancelled"
         try:
             stack_changed = self._stack_changed_since(self._render_context)
-        except Exception:      # a partial window (tests, early startup): cannot tell
+        except Exception:
             stack_changed = False
         context = self._render_context or {}
         self.alignment_diagnostics = (
@@ -3644,8 +3471,6 @@ class RenderManager:
             if estimate:
                 error_message += '\n\n' + self._memory_details(estimate)
             error_message += '\n\n' + self._memory_guidance(estimate)
-        # Every exit path clears the draft flag: a failed or cancelled render
-        # must not leave the controller in preview mode.
         self._preview_mode = False
         self._render_context = None
         failed_queue_job = self._active_queue_job
@@ -3661,8 +3486,6 @@ class RenderManager:
 
         if (getattr(self, '_compare_mode', False)
                 and not error_message.startswith("CANCELLED") and stack_changed):
-            # The stack changed under the run: the remaining methods would
-            # render a different stack than the results already published.
             self._abort_compare_run()
             self.last_state = "discarded"
             self.last_error = trans.t('msg_render_stack_changed')
@@ -3674,9 +3497,6 @@ class RenderManager:
             return
         if (getattr(self, '_compare_mode', False)
                 and not error_message.startswith("CANCELLED")):
-            # One method that cannot run (not enough memory for a whole-frame
-            # network, a missing model...) is skipped; the rest still render
-            # and the skipped ones are listed once at the end.
             import logging
             method = self._compare_current or "?"
             logging.getLogger("openfocus").warning(
@@ -3694,7 +3514,6 @@ class RenderManager:
                 self._finish_compare_run()
             return
         if getattr(self, '_compare_mode', False):
-            # Cancelled: stop the whole comparison run
             self._compare_mode = False
             self._compare_queue = []
             self._stop_compare_timer()
@@ -3709,7 +3528,6 @@ class RenderManager:
         self._restore_ui_controls()
 
         self._control_progress = None
-        # Cancellation is not an error: quiet status message, no dialog
         if error_message.startswith("CANCELLED"):
             self.last_state = "cancelled"
             self.last_result = None
@@ -3740,7 +3558,6 @@ class RenderManager:
             return
 
         if getattr(self, "_render_interactive", True):
-            # Source names belong in the local dialog, outside error logging and reporting.
             error_message = _alignment_detail(*self.alignment_diagnostics) or error_message
             show_message_box(
                 window,

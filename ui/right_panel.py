@@ -42,14 +42,10 @@ from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import ContextHelpBeacon, register_help_target
 from utils.design_tokens import palette
 
-# Widest text column that fits a 375 px panel. This is an upper bound: the
-# real width is read from the panel and its option labels are re-elided when
-# the splitter widens or narrows it. PANEL_MIN_WIDTH is the fallback used
-# while a widget is constructed, before it is parented.
 PANEL_TEXT_WIDTH = 300
 PANEL_MIN_WIDTH = 280
-_PANEL_H_MARGIN = 20          # config_layout's 10 px left + 10 px right
-_LABEL_CHROME = 28            # 18 px indicator + 8 px spacing + 2 px border
+_PANEL_H_MARGIN = 20
+_LABEL_CHROME = 28
 
 
 def _right_panel_for(widget):
@@ -149,16 +145,10 @@ class ElidingButton(QPushButton):
         super().__init__("", parent)
         self._full_text = ""
         self._elided_text = ""
-        # An explicitly assigned tooltip survives caption and size changes.
         self._explicit_tip = ""
         self.setSizePolicy(QSizePolicy.Policy.Preferred,
                            QSizePolicy.Policy.Fixed)
-        # Qt clips a label at the padded contents edge, and the theme's 12 px
-        # side padding took a fifth of a ~130 px panel button: "Render All
-        # Methods…" lost its last letters with room to spare.  Narrower side
-        # padding on these shared-width buttons gives the words that room.
         self.setStyleSheet("padding-left: 5px; padding-right: 5px;")
-        # Only painting uses the elided caption; layout keeps the full width.
         self.setText(text)
 
     def setText(self, text: str) -> None:  # noqa: N802 (Qt casing)
@@ -313,7 +303,6 @@ def label_recommended(combo: QComboBox, method: str) -> None:
         combo.setItemText(index, f"{combo.itemText(index)} ({trans.t('recommended')})")
 
 
-# Backward-compatible alias for code referencing the previous private subclass.
 _SourceListWidget = SourceListWidget
 
 
@@ -392,7 +381,6 @@ class ElidingLabel(QLabel):
 
 class _DeviceStatusLabel(ElidingLabel):
     def __init__(self, text):
-        # Keep the distinguishing model suffix visible at narrow widths.
         super().__init__(text, elide_mode=Qt.TextElideMode.ElideLeft, auto_tooltip=False)
 
 
@@ -441,8 +429,6 @@ class IconActionButton(ElidingButton):
         return QSize(34, 34)
 
     def _update_tooltip(self) -> None:
-        # IconActionButton hides its caption visually, so even a tooltip that
-        # equals the hidden button label must stay intact on hover.
         target = self._explicit_tip or self._full_text
         if self.toolTip() != target:
             super(ElidingButton, self).setToolTip(target)
@@ -470,7 +456,6 @@ class IconActionButton(ElidingButton):
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
             if self._icon_kind == "live_preview":
-                # Overlapping dual play triangles representing real-time stack preview.
                 back = QPolygonF([
                     QPointF(cx - 2.0, cy - 6.5),
                     QPointF(cx + 6.5, cy - 1.5),
@@ -486,7 +471,6 @@ class IconActionButton(ElidingButton):
                 painter.setBrush(bg)
                 painter.drawPolygon(front)
             elif self._icon_kind == "render_settings":
-                # Compact diagonal wrench / tool pliers glyph.
                 painter.translate(cx, cy)
                 painter.rotate(-42.0)
                 painter.drawLine(QPointF(-7.0, 0.0), QPointF(2.5, 0.0))
@@ -501,7 +485,6 @@ class IconActionButton(ElidingButton):
                 painter.drawEllipse(QPointF(-7.2, 0.0), 1.6, 1.6)
                 painter.resetTransform()
             elif self._icon_kind == "reset":
-                # Circular counter-clockwise reset arrow.
                 arc_rect = QRectF(cx - 6.8, cy - 6.8, 13.6, 13.6)
                 painter.drawArc(arc_rect, 115 * 16, -290 * 16)
                 tip = QPointF(cx - 3.2, cy - 5.8)
@@ -513,7 +496,6 @@ class IconActionButton(ElidingButton):
                 painter.setBrush(fg)
                 painter.drawPolygon(arrow)
             else:
-                # Stacked queue lines + subtle dropdown chevron.
                 for dy in (-4.8, -0.5, 3.8):
                     painter.drawLine(QPointF(cx - 6.5, cy + dy), QPointF(cx + 3.0, cy + dy))
                 chev = QPainterPath()
@@ -582,7 +564,6 @@ class _WorkspaceParameterPanel(AlgorithmParameterPanel):
         layout.addWidget(widget)
 
     def set_parameters(self, specs, values=None, *, inline=True):
-        # OpenFocus's remaining controls live in Advanced Settings.
         super().set_parameters(specs, values,
                                visible_parameters=None if inline else ('failure_policy',))
         title = trans.t('batch_section_params')
@@ -628,7 +609,6 @@ class RightPanelComponents:
     fusion_parameter_panel: _WorkspaceParameterPanel
     registration_parameter_panel: _WorkspaceParameterPanel
 
-    # Groups
     method_group: QGroupBox
     registration_group: QGroupBox
 
@@ -637,7 +617,6 @@ class RightPanelComponents:
     output_label: QLabel
     output_list: QListWidget
 
-    # Status Panel Labels
     lbl_status_loaded: QLabel
     lbl_status_resolution: QLabel
     lbl_status_gpu: QLabel
@@ -682,7 +661,6 @@ class RightPanelComponents:
         available = max(0, sum(sizes) - source_min - output_min)
         config_height = min(preferred, available)
         extra = available - config_height
-        # Reclaim unused config space without resetting the user's list split.
         source_extra = max(0, sizes[1] - source_min)
         output_extra = max(0, sizes[2] - output_min)
         if restored is False or not (source_extra or output_extra):
@@ -713,15 +691,11 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     right_splitter = QSplitter(Qt.Orientation.Vertical)
     right_layout.addWidget(right_splitter)
 
-    # Configuration group ----------------------------------
     config_widget = _ConfigurationContents()
     config_layout = QVBoxLayout(config_widget)
     config_layout.setContentsMargins(10, 6, 10, 8)
     config_layout.setSpacing(6)
 
-    # Top-right interactive help beacon: click to pick, drag '?' onto any target, or hold H.
-    # Placed in a hideable wrapper row so the main window can dock the beacon in the menu bar
-    # corner while retaining a clean fallback when a native OS menu bar is active.
     context_help_host = QWidget(config_widget)
     beacon_row = QHBoxLayout(context_help_host)
     beacon_row.setContentsMargins(0, 0, 0, 0)
@@ -734,7 +708,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     method_layout = QVBoxLayout(method_group)
     method_layout.setContentsMargins(8, 8, 8, 8)
     method_layout.setSpacing(6)
-    # 融合算法：下拉单选 + 同行参数展开开关
     from ui.algorithm_combo import fill_fusion_combo
     combo_fusion = QComboBox()
     fill_fusion_combo(combo_fusion, none_label="radio_no_fusion",
@@ -757,7 +730,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     registration_layout = QVBoxLayout(registration_group)
     registration_layout.setContentsMargins(8, 8, 8, 8)
     registration_layout.setSpacing(6)
-    # 对齐算法：下拉单选 + 同行参数展开开关
     combo_align = QComboBox()
     _fill_combo(combo_align, alignment_items())
     label_recommended(combo_align, ALIGN_DEFAULT)
@@ -805,7 +777,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     config_layout.addWidget(registration_group)
     config_layout.addWidget(method_group)
 
-    # Single-row action bar: primary Render + crisp icon controls + Queue/Compare overflow menu.
     btn_render = ElidingButton(trans.t('btn_render'), config_widget)
     btn_render.setObjectName("primaryButton")
     btn_render.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -828,7 +799,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     btn_render_more.setToolTip(
         f"{trans.t('ctx_help_btn_menu_more')}\n{trans.t('ctx_help_btn_menu_more_hint')}")
 
-    # Hidden backing buttons keep existing test, queue, and control-channel hooks intact.
     btn_enqueue = ElidingButton(trans.t('btn_enqueue'), config_widget)
     btn_enqueue.setObjectName("secondaryButton")
     btn_enqueue.setToolTip(
@@ -880,8 +850,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     action_bar.addWidget(btn_render_more)
     config_layout.addLayout(action_bar)
 
-    # Render Settings edits a draft and applies it through these workspace
-    # checkboxes so their signals and per-method state stay in sync.
     def _option(key, checked):
         box = ElidingCheckBox(trans.t(key), trans.t(key + '_hint'), right_panel)
         box.setChecked(checked)
@@ -895,12 +863,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     chk_base_correct = _option('chk_base_correct', False)
     chk_sharpen_output = _option('chk_sharpen_output', False)
 
-    # Any leftover height goes to the bottom of the column instead of being
-    # shared between the parameter rows.
     config_layout.addStretch()
-    # Let the splitter compress the block below its natural size: without a
-    # scroll area the config column's minimum height was the sum of every
-    # control, so the divider could not be dragged up.
     config_scroll = QScrollArea()
     config_scroll.setWidgetResizable(True)
     config_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -909,7 +872,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     config_scroll.setWidget(config_widget)
     right_splitter.addWidget(config_scroll)
 
-    # Source list -----------------------------------------
     source_list_widget = QWidget()
     source_list_layout = QVBoxLayout(source_list_widget)
     source_list_layout.setContentsMargins(10, 10, 10, 10)
@@ -926,8 +888,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     file_list.setObjectName("sourceList")
     file_list.setFrameShape(QFrame.Shape.NoFrame)
     file_list.setToolTip(trans.t('source_list_interaction_hint'))
-    # A QListWidget paints its own border under the viewport, so the visible
-    # frame has to come from a wrapping card.
     file_card = QFrame()
     file_card.setObjectName("listCard")
     file_card_layout = QVBoxLayout(file_card)
@@ -937,7 +897,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
 
     right_splitter.addWidget(source_list_widget)
 
-    # Output list -----------------------------------------
     output_list_widget = QWidget()
     output_list_layout = QVBoxLayout(output_list_widget)
     output_list_layout.setContentsMargins(10, 10, 10, 10)
@@ -968,7 +927,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     right_splitter.setStretchFactor(1, 3)
     right_splitter.setStretchFactor(2, 3)
 
-    # Status Panel -----------------------------------------
     status_widget = QFrame()
     status_widget.setObjectName("statusPanel")
     status_layout = QGridLayout(status_widget)
@@ -981,8 +939,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     lbl_status_resolution = ElidingLabel(trans.t('status_res').format('-'))
     lbl_status_memory = ElidingLabel(trans.t('status_ram').format('-'))
 
-    # Keep two rows to leave room for the lists. Give the device label the
-    # wider column and keep the full report in its tooltip.
     status_layout.addWidget(lbl_status_loaded, 0, 0)
     status_layout.addWidget(lbl_status_gpu, 0, 1)
     status_layout.addWidget(lbl_status_resolution, 1, 0)
@@ -992,7 +948,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
 
     right_layout.addWidget(status_widget)
 
-    # Stable identifiers for agents, independent of QSS object names.
     for _control in ("combo_fusion", "combo_align", "fusion_parameter_panel",
                      "registration_parameter_panel", "btn_reset", "btn_render",
                      "btn_method_help", "btn_reg_help",
@@ -1095,18 +1050,13 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
         components.btn_reg_clear_align_area.clicked.connect(window.clear_alignment_roi)
     components.combo_fusion.currentIndexChanged.connect(window._update_dynamic_status)
 
-    # 基底校正开关（消除亮度漂移）：立即持久化，渲染时读取
     components.chk_base_correct.toggled.connect(window.set_base_correct)
-    # Exposure matching is remembered per method and applied before fusion.
     components.chk_exposure_match.toggled.connect(window.set_exposure_match)
     components.chk_exposure_match_rgb.toggled.connect(window.set_exposure_match_rgb)
     components.chk_auto_defect_repair.toggled.connect(window.set_auto_defect_repair)
     components.chk_sharpen_output.toggled.connect(window.set_sharpen_output)
-    # 反转帧序（倒序栈）：仅影响 openfocus 族的帧序方向语义
     components.chk_reverse_order.toggled.connect(window.set_reverse_order)
 
-    # 帮助对话框在点击时才导入：模块级导入 dialogs 会与 ui 包形成循环
-    # (dialogs.about -> ui.styles -> ui/__init__ -> right_panel -> dialogs)
     def _show_method_help():
         from dialogs.help import RenderMethodHelpDialog
         dialog = RenderMethodHelpDialog(window)
@@ -1122,8 +1072,6 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     components.btn_method_help.clicked.connect(_show_method_help)
     components.btn_reg_help.clicked.connect(_show_reg_help)
 
-    # clicked(bool) would deliver checked=False into start_render's
-    # force_algorithm parameter, forcing need_fusion=True; drop the bool.
     components.btn_render.clicked.connect(
         lambda: window.render_manager.start_render())
     components.btn_live_preview.clicked.connect(
@@ -1150,15 +1098,11 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
         batch_handler = getattr(window.source_manager, "on_batch_check_requested", None)
         if callable(batch_handler):
             components.file_list.batchCheckRequested.connect(batch_handler)
-    # Plain left-drag swipe-selects contiguous rows; Ctrl+Drag temporarily enables
-    # InternalMove and emits order_changed so the manager remaps the data arrays.
     order_handler = getattr(window.source_manager, "apply_list_order", None)
     if callable(order_handler):
         components.file_list.order_changed.connect(order_handler)
     components.output_list.customContextMenuRequested.connect(window.output_manager.show_output_context_menu)
     components.output_list.currentRowChanged.connect(window.output_manager.sync_output_slider_from_list)
-    # Selection changes cover mouse, keyboard and programmatic navigation;
-    # clicking the current row does not reload it.
     components.output_list.currentRowChanged.connect(
         window.output_manager.display_current_output_row)
 

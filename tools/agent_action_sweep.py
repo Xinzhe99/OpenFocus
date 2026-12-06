@@ -175,7 +175,6 @@ class Sweep:
                 else:
                     self.dismiss(window)
             except ControlError:
-                # The window may have closed itself between list and action.
                 pass
             time.sleep(0.1)
         return ["UNRESOLVED"]
@@ -270,7 +269,7 @@ class Sweep:
                     raise ControlError("internal", f"unresolved: {seen}")
                 status = "pass"
                 error = None
-            except Exception as exc:  # noqa: BLE001 - reported per action
+            except Exception as exc:
                 status = "fail"
                 error = f"{type(exc).__name__}: {exc}"
                 try:
@@ -308,7 +307,7 @@ def main() -> int:
             account_profile=options.account_profile,
         )
         results = Sweep(options.timeout, session).run()
-    except Exception as error:  # noqa: BLE001 - command-line report
+    except Exception as error:
         print(f"SWEEP FAILED: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
     finally:

@@ -20,7 +20,6 @@ from utils.ui_utils import resource_path
 
 _ACTIVE_JOBS = set()
 _SIGN_IN_OPERATIONS = ('email', 'github', 'google', 'browser')
-# Older service terms do not disclose the signed-in reporting default.
 _REPORT_TERMS_VERSION = date(2026, 11, 11)
 
 def enable_disclosed_reports(window, version):

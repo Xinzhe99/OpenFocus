@@ -159,7 +159,6 @@ def merge_contributors(existing: dict, issues: list[dict], releases: list[dict])
         if prev_pair is not None:
             prev_person, prev_entry = prev_pair
             if str(prev_person.get("handle") or "").strip().lower() != login.lower():
-                # Guard against stale attribution if handle metadata differs.
                 prev_person = {}
             prev_ver = str(prev_entry.get("version") or "next").strip()
             version = (

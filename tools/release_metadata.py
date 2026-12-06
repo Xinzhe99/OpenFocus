@@ -25,7 +25,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TAG_REF_PREFIX = "refs/tags/"
-# File names, installer versions and shell arguments all use this label.
 SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 

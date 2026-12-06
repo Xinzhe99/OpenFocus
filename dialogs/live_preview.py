@@ -69,14 +69,12 @@ from utils.platform_utils import configure_native_worker_stack
 from widgets.flow_layout import FlowPanel
 from widgets.stepper import StepperSpinBox
 
-# Supported live-preview methods and their display translation keys.
 LIVE_PREVIEW_METHODS: tuple[tuple[str, str, str], ...] = (
     ("openfocus_a", "live_preview_method_a", "OpenFocus - A"),
     ("openfocus_b", "live_preview_method_b", "OpenFocus - B"),
     ("openfocus_c", "live_preview_method_c", "OpenFocus - C"),
 )
 
-# Preview size presets matching core.live_preview proxy sizes.
 PREVIEW_SIZE_PRESETS: tuple[tuple[str, str], ...] = (
     ("small", "live_preview_size_small"),
     ("medium", "live_preview_size_medium"),
@@ -118,7 +116,6 @@ def _uses_fast_sliders(method: str, spec) -> bool:
             return False
     return True
 
-# A closed dialog may still have a worker returning from a native decode.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
 
 
@@ -137,8 +134,8 @@ def _qcolor_with_alpha(hex_or_css: str, alpha: int) -> QColor:
 class LivePreviewCanvas(QWidget):
     """High-DPI interactive image canvas with cursor-anchored zoom, pan, split-curtain compare, and zero flicker."""
 
-    zoomChanged = pyqtSignal(float, bool)  # (zoom_ratio, is_fit)
-    splitPositionChanged = pyqtSignal(float)  # normalized [0.02, 0.98]
+    zoomChanged = pyqtSignal(float, bool)
+    splitPositionChanged = pyqtSignal(float)
 
     _SPLIT_HIT_PX = 12.0
 
@@ -147,7 +144,7 @@ class LivePreviewCanvas(QWidget):
         self._theme = theme
         self._pixmap: Optional[QPixmap] = None
         self._source_pixmap: Optional[QPixmap] = None
-        self._image_size: tuple[int, int] = (0, 0)  # Logical proxy size (w, h)
+        self._image_size: tuple[int, int] = (0, 0)
         self._zoom: float = 1.0
         self._is_fit: bool = True
         self._pan: QPointF = QPointF(0.0, 0.0)
@@ -234,7 +231,6 @@ class LivePreviewCanvas(QWidget):
                 self._pan = QPointF(0.0, 0.0)
                 self._recompute_fit_zoom()
             elif prev_size != self._image_size:
-                # Preserve visual framing across Small / Medium / Large size switches.
                 if self._is_fit:
                     self._recompute_fit_zoom()
                 else:
@@ -335,7 +331,6 @@ class LivePreviewCanvas(QWidget):
         if abs(new_zoom - old_zoom) < 1e-6:
             event.accept()
             return
-        # Smooth cursor-anchored zoom: keep the exact image pixel under `cursor` stationary.
         cursor = event.position()
         center = QPointF(self.width() * 0.5, self.height() * 0.5)
         img_offset = cursor - center - self._pan
@@ -449,7 +444,6 @@ class LivePreviewCanvas(QWidget):
         )
 
         if self.has_image() and self._pixmap is not None:
-            # Smooth interpolation when fitting/downscaling; crisp pixels at high zoom.
             painter.setRenderHint(
                 QPainter.RenderHint.SmoothPixmapTransform, self._zoom < 3.0
             )
@@ -458,24 +452,20 @@ class LivePreviewCanvas(QWidget):
 
             if split_active and self._source_pixmap is not None:
                 split_x = self._split_line_x(target)
-                # Left side: live fused color preview
                 painter.save()
                 painter.setClipRect(QRectF(target.left(), target.top(), max(0.0, split_x - target.left()), target.height()))
                 painter.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
                 painter.restore()
 
-                # Right side: selected source slice aligned pixel-for-pixel
                 painter.save()
                 painter.setClipRect(QRectF(split_x, target.top(), max(0.0, target.right() - split_x), target.height()))
                 painter.drawPixmap(target, self._source_pixmap, QRectF(self._source_pixmap.rect()))
                 painter.restore()
 
-                # Hairline frame around image
                 painter.setPen(QPen(_qcolor_with_alpha(t["borderStrong"], 110), 1.0))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(frame_rect)
 
-                # Vertical curtain divider + centered circular drag handle
                 painter.save()
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
                 top_y = max(0.0, target.top())
@@ -490,7 +480,6 @@ class LivePreviewCanvas(QWidget):
                 painter.setPen(QPen(QColor(t["accent"]), 1.8))
                 painter.setBrush(_qcolor_with_alpha(t["surface"], 238))
                 painter.drawEllipse(QPointF(split_x, cy), knob_r, knob_r)
-                # Crisp left/right chevron triangles inside knob
                 arrow_col = QColor(t["text"])
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(arrow_col)
@@ -508,7 +497,6 @@ class LivePreviewCanvas(QWidget):
                 painter.drawPath(right_tri)
                 painter.restore()
 
-                # Corner labels for left (Fused) & right (Source #i / n)
                 if self._split_left_label:
                     self._draw_pill_label(
                         painter,
@@ -545,7 +533,6 @@ class LivePreviewCanvas(QWidget):
                 self._placeholder_text,
             )
 
-        # Floating top-right pill badge when viewing/peeking a source slice (non-split mode).
         if self._overlay_badge and not split_active:
             font = painter.font()
             font.setPointSize(FONT["caption"] + 1)
@@ -561,7 +548,6 @@ class LivePreviewCanvas(QWidget):
                 QColor(t["textOnAccent"]),
             )
 
-        # Subtle outer hairline border separating canvas from surrounding chrome.
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setPen(QColor(t["border"]))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -674,7 +660,6 @@ class DepthHistogramWidget(QWidget):
             painter.drawText(plot, Qt.AlignmentFlag.AlignCenter, self._empty_text)
             return
 
-        # Subtle horizontal guide lines at 50% and baseline.
         painter.setPen(QPen(_qcolor_with_alpha(t["border"], 140), 1.0, Qt.PenStyle.DotLine))
         mid_y = plot.top() + plot.height() * 0.5
         painter.drawLine(QPointF(plot.left(), mid_y), QPointF(plot.right(), mid_y))
@@ -685,7 +670,6 @@ class DepthHistogramWidget(QWidget):
         start = max(0, min(n - 1, self._start_idx))
         end = max(start, min(n - 1, self._end_idx))
 
-        # Shade excluded outer regions so active substack pops cleanly.
         if n > 1:
             x_start = plot.left() + (start / (n - 1)) * plot.width()
             x_end = plot.left() + (end / (n - 1)) * plot.width()
@@ -704,7 +688,6 @@ class DepthHistogramWidget(QWidget):
                 scrim_color,
             )
 
-        # Draw per-slice bars.
         bar_step = plot.width() / max(1, n)
         bar_w = max(1.5, bar_step - (1.0 if bar_step >= 4.0 else 0.3))
         active_fill = QColor(t["accent"])
@@ -728,7 +711,6 @@ class DepthHistogramWidget(QWidget):
                 color = (peak_accent if norm > 0.85 else active_fill) if in_range else inactive_fill
                 painter.fillRect(rect, color)
 
-        # Crisp vertical bracket hairlines at substack boundaries when trimmed.
         if start > 0 or end < n - 1:
             bracket_pen = QPen(QColor(t["accent"]), 1.5)
             painter.setPen(bracket_pen)
@@ -737,13 +719,11 @@ class DepthHistogramWidget(QWidget):
             if end < n - 1:
                 painter.drawLine(QPointF(x_end, plot.top()), QPointF(x_end, plot.bottom()))
 
-        # Current browsed slice hairline indicator.
         if 0 <= self._current_slice < n:
             sx = plot.left() + (self._current_slice / max(1, n - 1)) * plot.width()
             painter.setPen(QPen(QColor(t["text"]), 1.5))
             painter.drawLine(QPointF(sx, plot.top()), QPointF(sx, plot.bottom()))
 
-        # Subtle axis endpoint labels (1 ... N).
         font = painter.font()
         font.setPointSize(max(7, FONT["caption"] - 1))
         painter.setFont(font)
@@ -762,7 +742,7 @@ class DepthHistogramWidget(QWidget):
 class SubstackRangeSlider(QWidget):
     """Crisp dual-handle range slider aligned with DepthHistogramWidget."""
 
-    rangeChanged = pyqtSignal(int, int)  # (start_idx, end_idx) inclusive 0-based
+    rangeChanged = pyqtSignal(int, int)
     dragStarted = pyqtSignal()
     dragFinished = pyqtSignal()
 
@@ -776,8 +756,8 @@ class SubstackRangeSlider(QWidget):
         self._maximum: int = 1
         self._start: int = 0
         self._end: int = 1
-        self._min_span: int = 1  # inclusive indices -> span >= 1 means >= 2 frames
-        self._active_handle: Optional[str] = None  # "start" | "end" | None
+        self._min_span: int = 1
+        self._active_handle: Optional[str] = None
         self._hover_handle: Optional[str] = None
         self.setFixedHeight(26)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -907,19 +887,16 @@ class SubstackRangeSlider(QWidget):
         xs = self._x_for_val(self._start)
         xe = self._x_for_val(self._end)
 
-        # Background groove.
         groove_h = 4.0
         groove = QRectF(left, cy - groove_h * 0.5, right - left, groove_h)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(t["surfaceActive"]))
         painter.drawRoundedRect(groove, 2.0, 2.0)
 
-        # Active substack range highlight.
         active = QRectF(xs, cy - groove_h * 0.5, max(2.0, xe - xs), groove_h)
         painter.setBrush(QColor(t["accent"] if self.isEnabled() else t["borderStrong"]))
         painter.drawRoundedRect(active, 2.0, 2.0)
 
-        # Dual handles.
         for name, hx in (("start", xs), ("end", xe)):
             is_active = self._active_handle == name
             is_hover = self._hover_handle == name
@@ -931,7 +908,6 @@ class SubstackRangeSlider(QWidget):
             painter.setBrush(fill)
             painter.setPen(QPen(border, 1.8 if (is_active or is_hover) else 1.2))
             painter.drawEllipse(QPointF(hx, cy), r, r)
-            # Crisp inner dot for visual precision.
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(t["accent"] if self.isEnabled() else t["textFaint"]))
             painter.drawEllipse(QPointF(hx, cy), 2.2, 2.2)
@@ -1028,12 +1004,11 @@ class _ParamSliderRow(QWidget):
 class _LivePreviewWorker(QThread):
     """Single persistent latest-wins worker for proxy preparation and live fusion."""
 
-    prepareProgress = pyqtSignal(int, int, int, str)  # (gen, done, total, stage)
-    prepareReady = pyqtSignal(int, int, int)     # (gen, width, height)
+    prepareProgress = pyqtSignal(int, int, int, str)
+    prepareReady = pyqtSignal(int, int, int)
     frameReady = pyqtSignal(int, object, object, float, int, int, str, bool)
-    # (request_id, bgr_image, depth_histogram, elapsed_ms, width, height, method, is_draft)
-    sourceReady = pyqtSignal(int, int, object)  # (generation, source index, unaligned frame)
-    failed = pyqtSignal(int, str)  # (gen, message)
+    sourceReady = pyqtSignal(int, int, object)
+    failed = pyqtSignal(int, str)
 
     def __init__(
         self,
@@ -1046,8 +1021,6 @@ class _LivePreviewWorker(QThread):
         self._cond = threading.Condition()
         self._stop_flag = False
         self._cancel_prepare = threading.Event()
-        # Each render receives its own monotonic cancel Event that is never
-        # cleared once set, so superseded worker-pool chunks cannot reset to False.
         self._active_render_cancel: Optional[threading.Event] = None
         self._pending_prepare: Optional[tuple[int, Optional[str], Callable[..., Any]]] = None
         self._pending_source = None
@@ -1137,7 +1110,7 @@ class _LivePreviewWorker(QThread):
                 except Exception:
                     pass
 
-    def run(self) -> None:  # noqa: D401
+    def run(self) -> None:
         try:
             while True:
                 with self._cond:
@@ -1183,7 +1156,6 @@ class _LivePreviewWorker(QThread):
                 return
 
             def _on_progress(*args):
-                # Support (done, total), (done, total, stage), or (stage, done, total).
                 done, total, stage = 0, 1, "load"
                 if len(args) == 2:
                     done, total = int(args[0]), max(1, int(args[1]))
@@ -1286,10 +1258,6 @@ class _LivePreviewWorker(QThread):
                     self.failed.emit(generation, msg)
 
 
-# ---------------------------------------------------------------------------
-# Thin adapters to core.live_preview (kept decoupled & resilient)
-# ---------------------------------------------------------------------------
-
 def _session_prepare(session, *, progress_callback, should_cancel):
     prepare_fn = getattr(session, "prepare", None)
     if callable(prepare_fn):
@@ -1320,7 +1288,7 @@ def _session_get_source_frame(session, index: int, *, aligned: bool = True) -> O
             try:
                 return getter(index, aligned=False)
             except TypeError:
-                return None  # Let dialog fall back to single-frame unaligned proxy decode.
+                return None
         try:
             return getter(index, aligned=True)
         except TypeError:
@@ -1398,7 +1366,7 @@ def _unpack_render_result(
 class LivePreviewDialog(QDialog):
     """Standalone interactive Live Color Preview window for OpenFocus A/B/C."""
 
-    parametersApplied = pyqtSignal(str, dict, object)  # (method, params, substack_range)
+    parametersApplied = pyqtSignal(str, dict, object)
     enqueue_requested = pyqtSignal(dict)
 
     def __init__(
@@ -1454,7 +1422,6 @@ class LivePreviewDialog(QDialog):
             supplied = (method_params or {}).get(mid) if method_params else None
             self._method_params[mid] = resolve_fusion_parameters(mid, supplied)
 
-        # Substack range (0-based inclusive).
         max_idx = self._frame_count - 1
         self._source_range = None
         if initial_substack is not None and self._frame_count >= 2:
@@ -1465,9 +1432,8 @@ class LivePreviewDialog(QDialog):
         else:
             self._substack_range = (0, max_idx)
 
-        # View state.
         self._preview_size = "medium"
-        self._view_mode = "fused"  # "fused" | "source"
+        self._view_mode = "fused"
         self._peeking_source = False
         self._split_compare = False
         self._show_aligned_source = True
@@ -1484,13 +1450,11 @@ class LivePreviewDialog(QDialog):
         self._session_ready: bool = False
         self._closing: bool = False
 
-        # Short settle timer triggers a crisp 100% full-proxy refine if the user pauses mid-drag.
         self._refine_timer = QTimer(self)
         self._refine_timer.setSingleShot(True)
         self._refine_timer.setInterval(140)
         self._refine_timer.timeout.connect(self._on_refine_timeout)
 
-        # Short debounce coalesces non-drag ticks (track click, wheel, spinbox, panel edits).
         self._param_debounce_timer = QTimer(self)
         self._param_debounce_timer.setSingleShot(True)
         self._param_debounce_timer.setInterval(40)
@@ -1510,7 +1474,6 @@ class LivePreviewDialog(QDialog):
         self._update_substack_ui()
         self._update_stack_browser_ui()
 
-        # Persistent single worker thread.
         self._worker = _LivePreviewWorker(self._create_session, parent=self)
         self._worker.prepareProgress.connect(self._on_prepare_progress)
         self._worker.finished.connect(lambda w=self._worker: _release_orphan_preview_worker(w))
@@ -1520,7 +1483,6 @@ class LivePreviewDialog(QDialog):
         self._worker.failed.connect(self._on_worker_failed)
         self._worker.start()
 
-        # Install event filter on dialog and canvas host for Space peek and overlay centering.
         self.installEventFilter(self)
         self.canvas_host.installEventFilter(self)
         changed = getattr(window_main, "source_revision_changed", None)
@@ -1625,10 +1587,6 @@ class LivePreviewDialog(QDialog):
             progress_cb=progress_cb,
         )
 
-    # ------------------------------------------------------------------
-    # UI Construction
-    # ------------------------------------------------------------------
-
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1638,7 +1596,6 @@ class LivePreviewDialog(QDialog):
         body.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"])
         body.setSpacing(SPACE["md"])
 
-        # === Left Main Preview Area ===
         left_col = QVBoxLayout()
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(SPACE["sm"])
@@ -1654,7 +1611,6 @@ class LivePreviewDialog(QDialog):
         self.canvas.zoomChanged.connect(self._on_zoom_changed)
         canvas_stack.addWidget(self.canvas, 1)
 
-        # Clean loading overlay card (positioned inside canvas_host during prepare).
         self.loading_overlay = QFrame(self.canvas_host)
         self.loading_overlay.setObjectName("livePreviewOverlay")
         ov_layout = QVBoxLayout(self.loading_overlay)
@@ -1673,7 +1629,6 @@ class LivePreviewDialog(QDialog):
 
         left_col.addWidget(self.canvas_host, 1)
 
-        # Subtle bottom-left status / size bar (wrapping flow prevents clipping at narrow widths).
         bottom_left = FlowPanel(self, h_spacing=SPACE["sm"], v_spacing=SPACE["xs"])
         bottom_left.setContentsMargins(2, 0, 2, 0)
 
@@ -1690,7 +1645,7 @@ class LivePreviewDialog(QDialog):
         self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         for key, label_key in PREVIEW_SIZE_PRESETS:
             self.combo_size.addItem(trans.t(label_key), key)
-        self.combo_size.setCurrentIndex(1)  # Medium
+        self.combo_size.setCurrentIndex(1)
         self.combo_size.currentIndexChanged.connect(self._on_preview_size_changed)
         size_lay.addWidget(self.combo_size, 0, Qt.AlignmentFlag.AlignVCenter)
         bottom_left.add(size_group)
@@ -1729,7 +1684,6 @@ class LivePreviewDialog(QDialog):
         self._preview_column = left_col
         body.addLayout(left_col, 1)
 
-        # === Right Control Sidebar ===
         self._sidebar_scroll = QScrollArea(self)
         self._sidebar_scroll.setWidgetResizable(True)
         self._sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1741,7 +1695,6 @@ class LivePreviewDialog(QDialog):
         side_lay.setContentsMargins(0, 0, 6, 0)
         side_lay.setSpacing(SPACE["sm"])
 
-        # Card 1: Fusion Method
         method_card, method_lay, self.lbl_method_title = self._make_card(
             trans.t("live_preview_section_method")
         )
@@ -1758,7 +1711,6 @@ class LivePreviewDialog(QDialog):
         self.method_group.buttonClicked.connect(self._on_method_radio_clicked)
         side_lay.addWidget(method_card)
 
-        # Card 2: Parameters (Radius / Smoothing / Feather)
         params_card, params_lay, self.lbl_params_title = self._make_card(
             trans.t("live_preview_section_params")
         )
@@ -1808,7 +1760,6 @@ class LivePreviewDialog(QDialog):
 
         side_lay.addWidget(params_card)
 
-        # Card 3: Stack Browser
         stack_card, stack_lay, self.lbl_stack_title = self._make_card(
             trans.t("live_preview_section_stack")
         )
@@ -1867,7 +1818,6 @@ class LivePreviewDialog(QDialog):
         stack_lay.addWidget(self.lbl_peek_hint)
         side_lay.addWidget(stack_card)
 
-        # Card 4: Depth Map Histogram + Substack Dual-Handle Range Slider
         hist_card, hist_lay, self.lbl_hist_title = self._make_card(
             trans.t("live_preview_section_histogram")
         )
@@ -1909,7 +1859,6 @@ class LivePreviewDialog(QDialog):
 
         outer.addLayout(body, 1)
 
-        # === Bottom Action Bar ([Close] left, [Apply Parameters] [Enqueue] [Apply & Render] right) ===
         footer = QWidget(self)
         footer.setObjectName("dialogButtonBar")
         footer_lay = QHBoxLayout(footer)
@@ -1975,10 +1924,6 @@ class LivePreviewDialog(QDialog):
         header.setObjectName("sectionLabel")
         lay.addWidget(header)
         return card, lay, header
-
-    # ------------------------------------------------------------------
-    # Theme & Localization
-    # ------------------------------------------------------------------
 
     def apply_theme(self, theme: str) -> None:
         self._theme = theme or "light"
@@ -2070,10 +2015,6 @@ class LivePreviewDialog(QDialog):
         self._update_stack_browser_ui()
         self._update_perf_badge()
 
-    # ------------------------------------------------------------------
-    # State Synchronization & Controls
-    # ------------------------------------------------------------------
-
     def current_method(self) -> str:
         return self._method
 
@@ -2106,7 +2047,6 @@ class LivePreviewDialog(QDialog):
 
         self.generic_params_panel.setVisible(False)
 
-        # Radius: applies to OpenFocus A and B; hidden on C.
         has_radius = "radius" in spec_by_key
         self.row_radius.setVisible(has_radius)
         if has_radius:
@@ -2114,7 +2054,6 @@ class LivePreviewDialog(QDialog):
             self.row_radius.set_range(int(p.minimum), int(p.maximum))
             self.row_radius.set_value(int(params.get("radius", p.default)))
 
-        # Smoothing: hidden on OpenFocus A (no-op), 0..34 on B, 0..14 on C.
         has_smoothing = (
             self._method != "openfocus_a" and "smoothing" in spec_by_key
         )
@@ -2124,7 +2063,6 @@ class LivePreviewDialog(QDialog):
             self.row_smoothing.set_range(int(p.minimum), int(p.maximum))
             self.row_smoothing.set_value(int(round(params.get("smoothing", p.default))))
 
-        # Feather: applies only to OpenFocus B.
         has_feather = "feather" in spec_by_key
         self.row_feather.setVisible(has_feather)
         if has_feather:
@@ -2206,10 +2144,6 @@ class LivePreviewDialog(QDialog):
         super().resizeEvent(event)
         self._position_loading_overlay()
 
-    # ------------------------------------------------------------------
-    # Worker Orchestration (Latest-Wins)
-    # ------------------------------------------------------------------
-
     def _start_prepare(self, size_key: str) -> None:
         self._param_debounce_timer.stop()
         self._refine_timer.stop()
@@ -2263,7 +2197,6 @@ class LivePreviewDialog(QDialog):
         self._param_debounce_timer.stop()
         self._refine_timer.stop()
         if was_dragging and self._session_ready and not self._closing:
-            # Immediately refine to crisp 100% proxy resolution on mouse release.
             self._submit_render(draft=False)
 
     def _on_refine_timeout(self) -> None:
@@ -2308,7 +2241,6 @@ class LivePreviewDialog(QDialog):
         is_draft: bool = False,
     ) -> None:
         if self._closing or request_id < self._request_seq:
-            # Drop stale frames if a newer request already superseded this one.
             return
         self._fused_pixmap = cv2_to_pixmap(bgr_image)
         self._last_elapsed_ms = float(elapsed_ms)
@@ -2333,10 +2265,6 @@ class LivePreviewDialog(QDialog):
             return
         self.loading_overlay.hide()
         self.lbl_status.setText(trans.t("live_preview_error").format(error=message))
-
-    # ------------------------------------------------------------------
-    # User Interaction Slots
-    # ------------------------------------------------------------------
 
     def _on_preview_size_changed(self, _index: int) -> None:
         size_key = self.combo_size.currentData()
@@ -2371,7 +2299,6 @@ class LivePreviewDialog(QDialog):
         if params.get(key) == value:
             return
         params[key] = value
-        # Return immediately to live fused view when user adjusts a fusion slider.
         if self._view_mode != "fused":
             self._view_mode = "fused"
             self._update_stack_browser_ui()
@@ -2453,7 +2380,6 @@ class LivePreviewDialog(QDialog):
         idx = max(0, min(int(index), self._frame_count - 1))
         self._browse_index = idx
         if self._split_compare and not temporary_peek:
-            # In split-compare mode, scrubbing source slices updates the right half live!
             self._refresh_split_source_pixmap()
             self._update_stack_browser_ui()
             return
@@ -2509,7 +2435,6 @@ class LivePreviewDialog(QDialog):
             return
         self._substack_range = new_range
         self._source_range = (self._source_indices[start_idx], self._source_indices[end_idx])
-        # Keep browsed slice clamped within the active substack for smooth comparison.
         if self._browse_index < start_idx:
             self._browse_index = start_idx
         elif self._browse_index > end_idx:
@@ -2536,10 +2461,6 @@ class LivePreviewDialog(QDialog):
         self._param_debounce_timer.stop()
         self._refine_timer.stop()
         self._submit_render(draft=False)
-
-    # ------------------------------------------------------------------
-    # Keyboard Shortcuts (A/B/C, ←/→, 0/1, Space peek, Esc close)
-    # ------------------------------------------------------------------
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if obj is self.canvas_host and event.type() == QEvent.Type.Resize:
@@ -2595,10 +2516,6 @@ class LivePreviewDialog(QDialog):
                     return True
         return super().eventFilter(obj, event)
 
-    # ------------------------------------------------------------------
-    # Apply Parameters / Enqueue / Apply & Render
-    # ------------------------------------------------------------------
-
     def _sync_to_main_window(self) -> None:
         window = self.window_main
         method = self._method
@@ -2611,7 +2528,6 @@ class LivePreviewDialog(QDialog):
             setter_p = getattr(window, "set_fusion_parameters", None)
             if callable(setter_p):
                 setter_p(method, params)
-            # Apply substack range to main window checked/excluded source frames.
             self._apply_substack_to_main_window(window)
             show_status = getattr(window, "_show_status_message", None)
             if callable(show_status):
@@ -2680,10 +2596,6 @@ class LivePreviewDialog(QDialog):
             start_render = getattr(rm, "start_render", None) if rm is not None else None
             if callable(start_render):
                 start_render()
-
-    # ------------------------------------------------------------------
-    # Shutdown & Memory Release
-    # ------------------------------------------------------------------
 
     def shutdown_running(self) -> bool:
         """Stop worker and release proxy memory; returns True if still winding down."""

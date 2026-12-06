@@ -1,4 +1,3 @@
-# dialogs/about.py
 """About and contact information dialogs."""
 
 import json
@@ -59,12 +58,8 @@ class EnvironmentInfoDialog(QDialog):
         else:
             self.resize(600, 500)
 
-        # Styling comes from the generated application stylesheet.
-
-
         layout = QVBoxLayout(self)
 
-        # 信息显示区
         self.text_edit = QTextEdit()
         self.text_edit.setToolTip(trans.t('env_subtitle'))
         self.text_edit.setReadOnly(True)
@@ -114,11 +109,10 @@ class EnvironmentInfoDialog(QDialog):
             info_lines.append(f"{key}: {value}")
         info_lines.append("")
 
-        # 检测 OpenCV
         info_lines.append("-" * 60)
         info_lines.append("OpenCV (cv2)")
         try:
-            import cv2 as cv_check  # noqa: F401
+            import cv2 as cv_check
 
             available["cv2"] = True
             info_lines.append(f"  ✓ {trans.t('env_installed').format(cv_check.__version__)}")
@@ -126,11 +120,10 @@ class EnvironmentInfoDialog(QDialog):
             info_lines.append(f"  {trans.t('env_not_installed')}: {exc}")
         info_lines.append("")
 
-        # 检测 NumPy
         info_lines.append("-" * 60)
         info_lines.append("NumPy")
         try:
-            import numpy as np_check  # noqa: F401
+            import numpy as np_check
 
             available["numpy"] = True
             info_lines.append(f"  ✓ {trans.t('env_installed').format(np_check.__version__)}")
@@ -138,18 +131,16 @@ class EnvironmentInfoDialog(QDialog):
             info_lines.append(f"  {trans.t('env_not_installed')}: {exc}")
         info_lines.append("")
 
-        # 检测 PyQt6
         info_lines.append("-" * 60)
         info_lines.append("PyQt6")
         try:
-            from PyQt6.QtCore import PYQT_VERSION_STR  # noqa: F401
+            from PyQt6.QtCore import PYQT_VERSION_STR
 
             info_lines.append(f"  ✓ {trans.t('env_installed').format(PYQT_VERSION_STR)}")
         except Exception as exc:
             info_lines.append(f"  {trans.t('env_not_installed')}: {exc}")
         info_lines.append("")
 
-        # StackMFF runtime and the provider actually selected by its probe.
         info_lines.append("-" * 60)
         info_lines.append('StackMFF / AI inference')
         try:
@@ -184,8 +175,6 @@ class EnvironmentInfoDialog(QDialog):
                     info_lines.append(f"  ✓ {trans.t('env_gpu_accel')} ({available['device']})")
             else:
                 if unadmitted:
-                    # The provider was verified; say why it is not used
-                    # instead of claiming no provider passed.
                     info_lines.append("  ⚠ " + trans.t('env_gpu_memory_unknown').format(
                         device=neural_runtime.display_name(unadmitted)))
                 else:
@@ -206,11 +195,10 @@ class EnvironmentInfoDialog(QDialog):
         info_lines.append('')
 
 
-        # 检测 DTCWT
         info_lines.append("-" * 60)
         info_lines.append("DTCWT (Dual-Tree Complex Wavelet Transform)")
         try:
-            import dtcwt  # noqa: F401
+            import dtcwt
 
             available["dtcwt"] = True
             info_lines.append(f"  ✓ {trans.t('env_installed').format(dtcwt.__version__)}")
@@ -218,11 +206,10 @@ class EnvironmentInfoDialog(QDialog):
             info_lines.append(f"  {trans.t('env_dtcwt_unavailable')}: {exc}")
         info_lines.append("")
 
-        # 检测 SciPy（DCT 的一致性中值滤波 + 深度图 DCT 度量所需）
         info_lines.append("-" * 60)
         info_lines.append("SciPy / DCT")
         try:
-            import scipy  # noqa: F401
+            import scipy
             available["scipy"] = True
 
             info_lines.append(f"  ✓ {trans.t('env_installed').format(scipy.__version__)}")
@@ -230,7 +217,6 @@ class EnvironmentInfoDialog(QDialog):
             info_lines.append(f"  {trans.t('env_not_installed')}: {exc}")
         info_lines.append("")
 
-        # 总结
         info_lines.append("=" * 60)
         info_lines.append(trans.t('env_summary'))
         info_lines.append("=" * 60)
@@ -365,7 +351,6 @@ class ContactInfoDialog(QDialog):
         self._contact_scroll.widget().installEventFilter(self)
         self._arrange_contact_cards()
 
-        # 居中显示
         if parent:
             self.move(
                 parent.x() + parent.width() // 2 - self.width() // 2,
@@ -502,7 +487,6 @@ class ContactInfoDialog(QDialog):
             self._contact_status.setText(trans.t('contact_details_empty'))
 
     def _add_detail(self, label, value):
-        # Long addresses and institution names must not set the cards' minimum width.
         policy = label.sizePolicy()
         policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
         label.setSizePolicy(policy)
@@ -515,15 +499,12 @@ class ContactInfoDialog(QDialog):
         return super().eventFilter(watched, event)
 
     def _arrange_contact_cards(self):
-        # Reserve the scrollbar width even before it appears. Reflowing can
-        # change the scroll range, but must not make the column count oscillate.
         scroll = self._contact_scroll
         available = scroll.maximumViewportSize().width() - scroll.verticalScrollBar().sizeHint().width()
         minimum_widths = []
         for index, card in enumerate(self._cards):
             minimum = card.minimumSizeHint().width()
             if index:
-                # QR labels can be hidden while downloading. Reserve their width.
                 margins = card.layout().contentsMargins()
                 minimum = max(minimum, self._QR_SIZE + margins.left() + margins.right()
                               + 2 * card.frameWidth())

@@ -1,7 +1,6 @@
 (() => {
   const $ = (sel, root = document) => root.querySelector(sel);
 
-  // Theme: system -> light -> dark
   const themeBtn = $('#theme');
   if (themeBtn && window.__theme && window.__themeMode) {
     themeBtn.addEventListener('click', () => {
@@ -12,8 +11,6 @@
     themeBtn.dataset.enhanced = '';
   }
 
-  // The navigation download follows the visitor's OS; the hero shows both
-  // desktop installers explicitly.
   const dlButtons = Array.from(document.querySelectorAll('[data-url-win]'));
   const applyDownload = () => {
     if (!dlButtons.length) return;
@@ -28,7 +25,6 @@
   };
   applyDownload();
 
-  // Copy every install command (pip, curl, PowerShell)
   document.querySelectorAll('.copy').forEach((copyBtn) => {
     const source = copyBtn.closest('.install')?.querySelector('code');
     copyBtn.addEventListener('click', async () => {
@@ -59,7 +55,6 @@
     });
   });
 
-  // Mobile navigation
   const nav = $('#nav');
   const menuBtn = $('#menu');
   const languagePicker = $('.langs');
@@ -86,7 +81,6 @@
     nav.dataset.enhanced = '';
   }
 
-  // Language menu
   if (languagePicker) {
     const summary = $('summary', languagePicker);
     const links = languagePicker.querySelectorAll('a[hreflang]');
@@ -110,7 +104,6 @@
     });
   }
 
-  // Hairline under the nav once the page scrolls
   if (nav) {
     const onScroll = () => nav.classList.toggle('scrolled', window.scrollY > 4);
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -156,7 +149,6 @@
           if (bytes !== asset.size) throw new Error('Incomplete download');
         },
       });
-      // pipeTo aborts the file on a stream error and waits for close on success.
       await response.body.pipeThrough(checked).pipeTo(writable);
     } catch (error) {
       transfer.abort();
@@ -222,7 +214,6 @@
     control.hidden = false;
   }
 
-  // Keep version labels and download cards on the current stable release.
   (async () => {
     const releaseTags = document.querySelectorAll('[data-release-tag]');
     if (!releaseTags.length) return;
@@ -272,7 +263,6 @@
     } catch {}
   })();
 
-  // Hydrate the Contributors Wall with the live synced dataset when present.
   (() => {
     const table = $('#contrib-table');
     const container = $('#contrib-rows');

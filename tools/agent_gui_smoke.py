@@ -65,14 +65,13 @@ class Smoke:
                                 "detail": detail})
             print(f"PASS {name}: {detail or ''}")
             return detail
-        except Exception as error:  # noqa: BLE001 - reported as a check
+        except Exception as error:
             self.checks.append({"check": name, "ok": False,
                                 "seconds": round(time.monotonic() - started, 2),
                                 "error": f"{type(error).__name__}: {error}"})
             print(f"FAIL {name}: {type(error).__name__}: {error}")
             raise
 
-    # --------------------------------------------------------------- helpers
     def windows(self):
         return self.call("dialog.list")["dialogs"]
 
@@ -122,7 +121,6 @@ class Smoke:
                     self.call("dialog.close", index=window["index"])
             time.sleep(0.1)
 
-    # ---------------------------------------------------------------- checks
     def startup(self):
         info = self.call("app.info")
         assert info["version"]
@@ -170,7 +168,6 @@ class Smoke:
         assert final["state"] == "done", final
         result = self.call("render.result")
         assert result["shape"][0] > 0
-        # The report crosses the render-process boundary with the result.
         performance = result["performance"]
         assert performance["outcome"] == "completed", performance
         assert performance["stages"]["render/fusion"]["total_ms"] > 0
@@ -339,8 +336,6 @@ class Smoke:
         self.call("project.save", path=str(path))
         self.call("stack.clear")
         assert self.call("stack.frames")["count"] == 0
-        # Loading the snapshot discards the cleared (unsaved) session: the
-        # open command requires explicit force for that.
         started = self.call("project.open", path=str(path), force=True)
         load_id = started["load_id"]
         assert load_id is not None, started
@@ -371,8 +366,6 @@ class Smoke:
                               control_id=control)["matches"][0]
             self.call("ui.set", path=match["path"], value=value)
         self.call("dialog.accept")
-        # A run that never started also answers "not busy"; require evidence
-        # that the batch began before waiting for it to finish.
         wait_for("batch.state",
                  lambda value: value.get("busy") or value.get("results") is not None,
                  timeout=60, discovery=self.session.discovery)
@@ -391,7 +384,6 @@ class Smoke:
         assert target.is_file() and target.stat().st_size > 1000
         return f"{target.stat().st_size} bytes"
 
-    # ------------------------------------------------------------------ run
     def run(self):
         self.check("startup/context", self.startup)
         self.check("stack load", self.load)
@@ -440,7 +432,7 @@ def main() -> int:
         smoke = Smoke(options.timeout, session)
         smoke.call("ping")
         checks = smoke.run()
-    except Exception as error:  # noqa: BLE001 - command-line report
+    except Exception as error:
         print(f"SMOKE FAILED: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
     finally:

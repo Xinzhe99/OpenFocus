@@ -11,7 +11,6 @@ REPO = "https://github.com/Xinzhe99/OpenFocus"
 ACCOUNT = "https://account.openfocus.top"
 MANUAL = {code: f"{REPO}/blob/main/docs/USER_MANUAL_{code.upper()}.md" for code in LANGUAGES}
 
-# Download endpoints resolve the newest complete release even without JavaScript.
 ORIGIN = os.environ.get("SITE_ORIGIN", "").strip().rstrip("/") or "https://openfocus.top"
 RELEASE = {
     "page": f"{REPO}/releases/latest",
