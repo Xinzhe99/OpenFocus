@@ -28,6 +28,7 @@ from typing import Callable, Optional, Tuple
 import cv2
 import numpy as np
 
+from core.opencv_video_validation import validate_opencv_video
 from utils.export_paths import publish_noreplace
 from utils.file_modes import apply_default_mode, apply_destination_mode
 from utils.layered_tiff import protect_sources, source_paths
@@ -78,7 +79,7 @@ class LightingSettings:
 class TurntableOptions:
     """Options for 3D turntable rotation video / animated GIF export."""
 
-    output_format: str = "mp4"       # "mp4" or "gif"
+    output_format: str = "mp4"       # "mp4", "avi", or "gif"
     width: int = 800
     height: int = 600
     frame_count: int = 48
@@ -968,8 +969,8 @@ def turntable_camera_angles(frame_index: int, options: TurntableOptions) -> Tupl
     return yaw, pitch
 
 
-def _open_video_writer(base_path: str, fps: int, size: Tuple[int, int]):
-    """Open an OpenCV VideoWriter with graceful codec/container fallback."""
+def _open_video_writer(base_path: str, fps: int, size: Tuple[int, int], *, strict_container: bool = False):
+    """Try same-container codecs first, with optional container fallback."""
     root, ext = os.path.splitext(base_path)
     ext_low = ext.lower()
     if ext_low == ".avi":
@@ -985,24 +986,33 @@ def _open_video_writer(base_path: str, fps: int, size: Tuple[int, int]):
             (".avi", "MJPG"),
             (".avi", "XVID"),
         ]
+    if strict_container:
+        candidates = [(ext, codec) for ext, codec in candidates if ext == ext_low]
     parent = os.path.dirname(os.path.abspath(base_path))
     for cand_ext, fourcc_str in candidates:
         fd, temp_path = tempfile.mkstemp(suffix=cand_ext, dir=parent or None)
         os.close(fd)
-        writer = cv2.VideoWriter(
-            temp_path,
-            cv2.VideoWriter_fourcc(*fourcc_str),
-            float(fps),
-            size,
-        )
-        if writer.isOpened():
-            final_path = base_path if cand_ext == ext_low else root + cand_ext
-            return writer, temp_path, final_path
-        writer.release()
+        writer = None
+        opened = False
         try:
-            os.remove(temp_path)
-        except OSError:
-            pass
+            writer = cv2.VideoWriter(temp_path, cv2.VideoWriter_fourcc(*fourcc_str), float(fps), size)
+            opened = writer.isOpened()
+            if opened:
+                final_path = base_path if cand_ext == ext_low else root + cand_ext
+                return writer, temp_path, final_path
+        except cv2.error:
+            continue
+        finally:
+            if not opened:
+                if writer is not None:
+                    writer.release()
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+    if strict_container:
+        codecs = "/".join(codec for _, codec in candidates)
+        raise RuntimeError(f"No OpenCV codec ({codecs}) is available for {ext_low[1:].upper()} turntable export.")
     raise RuntimeError("No supported OpenCV video codec (mp4v/avc1/MJPG/XVID) is available.")
 
 
@@ -1025,6 +1035,7 @@ def export_turntable_video(
     should_cancel: Optional[Callable[[], bool]] = None,
     max_workers: Optional[int] = None,
     protected_sources=(),
+    strict_container: bool = False,
 ) -> str:
     """Render and export a 3D turntable rotation animation as ``.mp4``/``.avi`` or ``.gif``.
 
@@ -1032,15 +1043,20 @@ def export_turntable_video(
     colors once, then renders frames in parallel across CPU cores while writing
     output frames in exact deterministic order.
 
-    Returns the actual file path written. A codec or GIF extension fallback
-    may create another path only if it is unoccupied and is not a source.
+    Returns the actual file path written. By default, a codec or GIF extension
+    fallback may create an unoccupied path. Set ``strict_container`` to require
+    the path extension and encoder to match ``options.output_format``.
     """
     if height_field is None:
         raise ValueError("Height field is required for 3D turntable export.")
 
     opts = (options or TurntableOptions()).normalized()
-    if should_cancel is not None and should_cancel():
-        raise Stereo3DExportCancelled("cancelled")
+
+    def check_cancelled():
+        if should_cancel is not None and should_cancel():
+            raise Stereo3DExportCancelled("cancelled")
+
+    check_cancelled()
 
     target = os.path.abspath(str(path))
     parent = os.path.dirname(target)
@@ -1050,7 +1066,12 @@ def export_turntable_video(
         os.makedirs(parent, exist_ok=True)
 
     ext = os.path.splitext(target)[1].lower()
+    requested_ext = "." + opts.output_format
+    if strict_container and ext != requested_ext:
+        raise ValueError(f"Turntable export path must end in {requested_ext} for the selected format.")
     is_gif = opts.output_format == "gif" or ext == ".gif"
+    if not is_gif and (opts.width % 2 or opts.height % 2):
+        raise ValueError("Video export requires an even width and height.")
 
     def check_destination(destination):
         protect_sources((destination,), sources)
@@ -1090,11 +1111,16 @@ def export_turntable_video(
         )
 
     workers = _default_turntable_workers(opts.frame_count, max_workers=max_workers)
+    # Render scratch includes the z-buffer and its dilation arrays as well as
+    # per-vertex projection data. Limit parallelism before allocating either.
+    frame_pixels = opts.width * opts.height
+    mesh_vertices = prepared.target_w * prepared.target_h
+    bytes_per_worker = 40 * frame_pixels + 64 * mesh_vertices
+    workers = min(workers, max(1, (384 * 1024**2) // bytes_per_worker))
     frame_count = opts.frame_count
 
     def _render_frame_rgb(idx: int) -> np.ndarray:
-        if should_cancel is not None and should_cancel():
-            raise Stereo3DExportCancelled("cancelled")
+        check_cancelled()
         yaw, pitch = turntable_camera_angles(idx, opts)
         rgb = render_heightfield(
             height_field,
@@ -1121,111 +1147,85 @@ def export_turntable_video(
             rgb = np.full((opts.height, opts.width, 3), opts.background_rgb, dtype=np.uint8)
         return rgb
 
-    if is_gif:
-        from PIL import Image
+    def write_frames(render, write):
+        def write_frame(idx, frame):
+            check_cancelled()
+            write(idx, frame)
+            if progress_callback is not None:
+                progress_callback(idx + 1, frame_count)
 
-        def _render_gif_frame(idx: int):
-            rgb = _render_frame_rgb(idx)
-            if should_cancel is not None and should_cancel():
-                raise Stereo3DExportCancelled("cancelled")
-            return Image.fromarray(rgb, mode="RGB").convert("P", palette=Image.ADAPTIVE, colors=256)
-
-        pil_frames = [None] * frame_count
-        if workers <= 1:
+        if workers == 1:
             for idx in range(frame_count):
-                if should_cancel is not None and should_cancel():
-                    raise Stereo3DExportCancelled("cancelled")
-                pil_frames[idx] = _render_gif_frame(idx)
-                if progress_callback is not None:
-                    progress_callback(idx + 1, frame_count)
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(_render_gif_frame, idx) for idx in range(frame_count)]
-                try:
-                    for idx, fut in enumerate(futures):
-                        if should_cancel is not None and should_cancel():
-                            raise Stereo3DExportCancelled("cancelled")
-                        pil_frames[idx] = fut.result()
-                        if progress_callback is not None:
-                            progress_callback(idx + 1, frame_count)
-                except Exception:
-                    for fut in futures:
-                        fut.cancel()
-                    raise
+                write_frame(idx, render(idx))
+            return
 
-        if should_cancel is not None and should_cancel():
-            raise Stereo3DExportCancelled("cancelled")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = {}
+            next_submit = 0
+            try:
+                for idx in range(frame_count):
+                    while next_submit < frame_count and len(pending) < 2 * workers:
+                        check_cancelled()
+                        pending[next_submit] = pool.submit(render, next_submit)
+                        next_submit += 1
+                    check_cancelled()
+                    write_frame(idx, pending.pop(idx).result())
+            finally:
+                for future in pending.values():
+                    future.cancel()
 
-        duration_ms = max(20, int(round(1000.0 / float(opts.fps))))
+    if is_gif:
+        from PIL import GifImagePlugin, Image
+
+        def render_gif_frame(idx):
+            rgb = _render_frame_rgb(idx)
+            check_cancelled()
+            with Image.fromarray(rgb) as image:
+                return image.quantize(colors=256)
+
+        duration_ms = max(20, int(round(1000.0 / opts.fps)))
         fd, temp_path = tempfile.mkstemp(suffix=".gif", dir=parent or None)
-        os.close(fd)
         try:
-            pil_frames[0].save(
-                temp_path,
-                format="GIF",
-                save_all=True,
-                append_images=pil_frames[1:],
-                duration=duration_ms,
-                loop=0,
-                optimize=False,
-            )
-            if should_cancel is not None and should_cancel():
-                raise Stereo3DExportCancelled("cancelled")
+            with os.fdopen(fd, "wb") as stream:
+                def write_gif_frame(idx, frame):
+                    # Each opaque frame covers the canvas and retains its own
+                    # palette. Full frame blocks also preserve duplicate frames.
+                    with frame:
+                        if idx == 0:
+                            header, _ = GifImagePlugin.getheader(frame, info={"loop": 0, "optimize": False})
+                            stream.writelines(header)
+                        stream.writelines(GifImagePlugin.getdata(
+                            frame, duration=duration_ms, include_color_table=idx > 0,
+                        ))
+
+                write_frames(render_gif_frame, write_gif_frame)
+                stream.write(b";")
+            check_cancelled()
             if publish(temp_path, gif_path):
                 temp_path = None
             return gif_path
         finally:
-            if temp_path and os.path.exists(temp_path):
+            if temp_path:
                 try:
                     os.remove(temp_path)
                 except OSError:
                     pass
 
-    # MP4 / AVI video export: render in bounded parallel batches and stream in exact order.
     def _render_bgr_frame(idx: int) -> np.ndarray:
         rgb = _render_frame_rgb(idx)
         return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
-    writer, temp_path, final_path = _open_video_writer(target, opts.fps, (opts.width, opts.height))
+    writer, temp_path, final_path = _open_video_writer(
+        target, opts.fps, (opts.width, opts.height), strict_container=strict_container,
+    )
     try:
         check_destination(final_path)
-        if workers <= 1:
-            for idx in range(frame_count):
-                if should_cancel is not None and should_cancel():
-                    raise Stereo3DExportCancelled("cancelled")
-                writer.write(_render_bgr_frame(idx))
-                if progress_callback is not None:
-                    progress_callback(idx + 1, frame_count)
-        else:
-            # Sliding window bounds peak RAM to ~2*workers frames while keeping all cores busy.
-            window = max(workers * 2, 8)
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                pending = {}
-                next_submit = 0
-                try:
-                    for idx in range(frame_count):
-                        while next_submit < frame_count and len(pending) < window:
-                            if should_cancel is not None and should_cancel():
-                                raise Stereo3DExportCancelled("cancelled")
-                            pending[next_submit] = pool.submit(_render_bgr_frame, next_submit)
-                            next_submit += 1
-                        if should_cancel is not None and should_cancel():
-                            raise Stereo3DExportCancelled("cancelled")
-                        bgr = pending.pop(idx).result()
-                        writer.write(bgr)
-                        if progress_callback is not None:
-                            progress_callback(idx + 1, frame_count)
-                except Exception:
-                    for fut in pending.values():
-                        fut.cancel()
-                    raise
+        write_frames(_render_bgr_frame, lambda _, frame: writer.write(frame))
 
         writer.release()
         writer = None
-        if should_cancel is not None and should_cancel():
-            raise Stereo3DExportCancelled("cancelled")
-        if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
-            raise RuntimeError("Video writer produced an empty file.")
+        validate_opencv_video(temp_path, (opts.width, opts.height), frame_count, check_cancel=check_cancelled)
+        check_cancelled()
         if publish(temp_path, final_path):
             temp_path = None
         return final_path

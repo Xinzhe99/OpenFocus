@@ -1515,6 +1515,72 @@ def test_watch_pause_finishes_active_job_and_holds_queue(qapp, tmp_path):
         dialog.close()
 
 
+def test_watch_language_switch_preserves_running_selection_and_existing_rows(qapp, tmp_path):
+    from unittest.mock import patch
+
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QSignalSpy
+    from core.algorithms import FUSION_DEFAULT, get_fusion, registration_algorithms
+    from dialogs.watch_folder import WatchFolderDialog
+    from ui.algorithm_combo import fusion_label, fusion_method_groups
+    from ui.context_help import IllustratedHelpDialog, resolve_help_target
+
+    old_lang = trans.current_lang
+    trans.set_language('en')
+    dialog = WatchFolderDialog()
+    try:
+        source = tmp_path / 'source'
+        source.mkdir()
+        dialog.watch_dir_edit.setText(str(source))
+        dialog.output_dir_edit.setText(str(tmp_path / 'output'))
+        for combo, default in ((dialog.fusion_combo, FUSION_DEFAULT), (dialog.align_combo, 'none')):
+            combo.setCurrentIndex(next(
+                index for index in range(combo.count())
+                if combo.itemData(index) not in (None, 'none', default)
+                and combo.model().item(index).isEnabled()
+            ))
+        methods = (dialog.fusion_combo.currentData(), dialog.align_combo.currentData())
+        alignment = next(spec for spec in registration_algorithms() if spec.id == methods[1])
+        changes = (QSignalSpy(dialog.fusion_combo.currentIndexChanged),
+                   QSignalSpy(dialog.align_combo.currentIndexChanged))
+        dialog.settle_spin.setValue(3.5)
+        dialog.btn_start.click()
+        snapshot = dialog.engine.config
+        dialog.engine.stack_detected.emit('stack', 7)
+        row = dialog.activity_table.rowCount() - 1
+        item = dialog.activity_table.item(row, 3)
+        for code, paused, count_label in [('es', False, '7 fotogramas'), ('ja', True, '7 フレーム')]:
+            if paused:
+                dialog.btn_pause.click()
+            with patch.object(dialog.engine, 'scan_once', wraps=dialog.engine.scan_once) as scan:
+                trans.set_language(code)
+                dialog.retranslate_ui()
+                scan.assert_not_called()
+            assert dialog.engine.is_running and dialog.engine.is_paused == paused
+            assert dialog.engine.config is snapshot
+            assert dialog.settle_spin.value() == 3.5
+            assert (dialog.fusion_combo.currentData(), dialog.align_combo.currentData()) == methods
+            assert item.text() == item.toolTip() == count_label
+            assert dialog.activity_table.item(row, 2).text() == trans.t('watch_folder_event_detected')
+            assert dialog.lbl_settle.toolTip() == dialog.settle_spin.toolTip() == trans.t('watch_folder_settle_hint')
+            _, topic = resolve_help_target(dialog.settle_spin)
+            assert topic == 'watch_settle'
+            help_dialog = IllustratedHelpDialog(topic, dialog)
+            assert trans.t('ctx_help_watch_settle_title') in help_dialog.windowTitle()
+            help_dialog.deleteLater()
+            assert dialog.fusion_combo.currentText() == fusion_label(get_fusion(methods[0]))
+            assert dialog.align_combo.currentText() == trans.t(alignment.label_key)
+            assert dialog.fusion_combo.itemText(1) == next(fusion_method_groups())[0]
+            for combo in (dialog.fusion_combo, dialog.align_combo):
+                assert not combo.isEnabled()
+                assert combo.itemData(combo.currentIndex(), Qt.ItemDataRole.ToolTipRole)
+        assert not any(len(spy) for spy in changes)
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        trans.set_language(old_lang)
+
+
 def test_new_i18n_keys_exist_in_all_12_languages():
     required_keys = (
         "output_template_label",
@@ -1539,3 +1605,29 @@ def test_new_i18n_keys_exist_in_all_12_languages():
         table = trans.translations[code]
         for key in required_keys:
             assert table.get(key), f"{code}: missing translation for {key}"
+
+
+def test_watch_and_mosaic_localization_placeholders_match_across_packs():
+    from string import Formatter
+
+    expected = {
+        'render_queue_frames_count': {'count'},
+        'watch_folder_files_written': {'count'},
+        'watch_folder_skipped_inputs': {'count'},
+        'watch_folder_settle_hint': set(),
+        'ctx_help_watch_settle_title': set(),
+        'ctx_help_watch_settle_body': set(),
+        'ctx_help_watch_settle_tips': set(),
+        'mosaic_source_decode_failed': {'path'},
+        'mosaic_mask_single_image': set(),
+        'mosaic_mask_native_dimensions': set(),
+        'mosaic_preview_creation_failed': set(),
+    }
+    english = trans.translations['en']
+    for code in trans.PACK_ORDER:
+        for key, fields in expected.items():
+            message = trans.translations[code][key]
+            placeholders = {name for _, name, _, _ in Formatter().parse(message) if name is not None}
+            assert message and placeholders == fields, (code, key)
+            if code != 'en' and key.startswith(('mosaic_', 'ctx_help_')):
+                assert message != english[key], (code, key)

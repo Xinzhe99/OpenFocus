@@ -37,6 +37,7 @@ import cv2
 import numpy as np
 
 from core.frame_storage import storage_directory
+from core.opencv_video_validation import validate_opencv_video
 from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -883,10 +884,14 @@ class _OpenCvVideoWriter:
         height: int,
         fps: float,
         spec: VideoFormatSpec,
+        *,
+        check_cancel: Callable[[], None] | None = None,
     ) -> None:
         self._writer: Optional[cv2.VideoWriter] = None
         self._overlay_frame: Optional[np.ndarray] = None
         self._written_frames = 0
+        self._size = (width, height)
+        self._check_cancel = check_cancel
         self.codec = ""
         self._stage_path = output_path
         self._final_temp_path = output_path
@@ -954,15 +959,7 @@ class _OpenCvVideoWriter:
         self._writer = None
         self._overlay_frame = None
 
-        capture = cv2.VideoCapture(self._stage_path)
-        try:
-            if not capture.isOpened() or not capture.read()[0]:
-                raise OSError("OpenCV produced an unreadable video file")
-            frame_count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
-            if frame_count > 0 and frame_count != self._written_frames:
-                raise OSError(f"OpenCV exported {frame_count:g} of {self._written_frames} frames")
-        finally:
-            capture.release()
+        validate_opencv_video(self._stage_path, self._size, self._written_frames, check_cancel=self._check_cancel)
 
         if self._ascii_staged and os.path.exists(self._stage_path):
             shutil.move(self._stage_path, self._final_temp_path)
@@ -1710,6 +1707,7 @@ def export_stack_video(
                 out_h,
                 timing.fps,
                 spec,
+                check_cancel=_check_cancel,
             )
 
         _emit_progress(0)

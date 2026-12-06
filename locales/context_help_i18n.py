@@ -1029,6 +1029,60 @@ _GIF_EXPORT_TOPICS: dict[str, tuple[str, str, str]] = {
 }
 
 
+_WATCH_SETTLE_TOPICS = {
+    "de": (
+        "Schreibverzögerung im Überwachungsordner",
+        "Wartet nach dem letzten Schreibvorgang so viele Sekunden, bevor Ausrichtung und Fusion beginnen. So werden unvollständige Aufnahmen nicht verarbeitet.",
+        "• Bei der Übertragung großer RAW-Serien über langsames WLAN oder Netzlaufwerke hilft eine längere Wartezeit.",
+    ),
+    "es": (
+        "Espera de escritura en la carpeta vigilada",
+        "Espera estos segundos tras la última escritura antes de alinear y fusionar, para no procesar capturas incompletas.",
+        "• Aumenta la espera al transferir ráfagas RAW grandes por una red Wi-Fi lenta o una unidad de red.",
+    ),
+    "fr": (
+        "Délai de stabilisation du dossier surveillé",
+        "Attend ce nombre de secondes après la dernière écriture avant de lancer l’alignement et la fusion afin d’éviter de traiter des images incomplètes.",
+        "• Augmentez ce délai si vous transférez de longues rafales RAW par Wi-Fi lent ou via un partage réseau.",
+    ),
+    "it": (
+        "Attesa di stabilizzazione della cartella monitorata",
+        "Attende questi secondi dopo l’ultima scrittura prima di avviare l’allineamento e la fusione, così da evitare l’elaborazione di scatti incompleti.",
+        "• Aumenta l’attesa per sequenze RAW lunghe trasferite tramite Wi-Fi lento o unità di rete.",
+    ),
+    "ja": (
+        "監視フォルダーの書き込み安定待機",
+        "最後の書き込みが止まってから指定秒数待機し、位置合わせと融合を開始します。書き込み途中の画像を処理しないための設定です。",
+        "• 低速な Wi-Fi やネットワーク共有で大量の RAW 画像を転送する場合は、待機時間を長くしてください。",
+    ),
+    "ko": (
+        "감시 폴더의 쓰기 안정화 지연",
+        "마지막 파일 쓰기가 멈춘 뒤 지정된 시간만큼 기다리고 정렬과 합성을 시작합니다. 전송이 끝나지 않은 사진을 처리하는 일을 방지합니다.",
+        "• 느린 Wi-Fi나 네트워크 공유를 통해 대량의 RAW 사진을 전송하는 경우 대기 시간을 늘리세요.",
+    ),
+    "nl": (
+        "Schrijfwachttijd voor bewaakte map",
+        "Wacht dit aantal seconden na de laatste schrijfactie voordat uitlijning en fusie beginnen, zodat onvolledige opnamen niet worden verwerkt.",
+        "• Verleng de wachttijd bij overdracht van grote RAW-reeksen via trage wifi of een netwerkshare.",
+    ),
+    "pl": (
+        "Opóźnienie zapisu w monitorowanym folderze",
+        "Po zakończeniu ostatniego zapisu odczekuje tyle sekund przed wyrównaniem i połączeniem, aby nie przetwarzać niekompletnych zdjęć.",
+        "• Zwiększ opóźnienie, gdy przesyłasz duże serie RAW przez wolne Wi-Fi lub udział sieciowy.",
+    ),
+    "pt": (
+        "Atraso de estabilização da pasta monitorada",
+        "Aguarda esse número de segundos após a última gravação para iniciar o alinhamento e a fusão, evitando processar imagens incompletas.",
+        "• Aumente o tempo de espera ao transferir sequências RAW grandes por Wi-Fi lento ou por uma unidade de rede.",
+    ),
+    "ru": (
+        "Задержка записи в отслеживаемой папке",
+        "После завершения последней записи ждёт указанное число секунд перед выравниванием и объединением, чтобы не обрабатывать недописанные снимки.",
+        "• Увеличьте задержку при передаче больших серий RAW по медленному Wi-Fi или через сетевую папку.",
+    ),
+}
+
+
 def _flatten_topics(lang: str, topics: dict[str, tuple[str, str, str]]) -> dict[str, str]:
     out = dict(_EXTRA_KEYS.get(lang, {}))
     for topic, (title, body, tips) in topics.items():
@@ -1041,7 +1095,8 @@ def _flatten_topics(lang: str, topics: dict[str, tuple[str, str, str]]) -> dict[
 CONTEXT_HELP_TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": _flatten_topics("en", _EN_TOPICS),
     "zh": _flatten_topics("zh", _ZH_TOPICS),
-    **{code: _flatten_topics(code, {"gif_export": topic}) for code, topic in _GIF_EXPORT_TOPICS.items()},
+    **{code: _flatten_topics(code, {"gif_export": topic, "watch_settle": _WATCH_SETTLE_TOPICS[code]})
+       for code, topic in _GIF_EXPORT_TOPICS.items()},
 }
 
 

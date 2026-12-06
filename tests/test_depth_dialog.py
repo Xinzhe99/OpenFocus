@@ -1020,6 +1020,168 @@ def test_depth_stereo_preview_and_export_readback(depth_dialog, monkeypatch, qap
     np.testing.assert_array_equal(colors[:, :preview.width() * 3].reshape(expected.shape), expected)
 
 
+@pytest.mark.parametrize('container,width,height,fps,frames,motion', [
+    ('mp4', 66, 64, 60, 12, 'orbit_pitch'),
+    ('avi', 68, 64, 55, 360, 'rock_25'),
+    ('gif', 65, 67, 50, 12, 'orbit_pitch'),
+])
+def test_depth_turntable_controls_and_export_readback(
+        depth_dialog, monkeypatch, qapp, tmp_path, container, width, height, fps, frames, motion):
+    from PIL import Image
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
+    from core import depth_map
+    from dialogs import depthmap as dm, stereo_3d_export as stereo
+    from locales import trans
+    from utils.file_dialogs import FileDialog, control_picker_context
+
+    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    monkeypatch.setattr(stereo, 'get_settings', lambda: depth_dialog.settings)
+    monkeypatch.setattr(dm, 'image_save_dir', lambda: str(tmp_path))
+    dialog, _ = depth_dialog()
+    _click_and_finish(qapp, dialog)
+    dialog.tabs.setCurrentIndex(1)
+    _wait(qapp, lambda: dialog._surface_height is not None and dialog.btn_export_turntable.isEnabled())
+    failures = []
+    opened = []
+    key = 'export/turntable/format'
+
+    def type_number(editor, text):
+        editor.setFocus()
+        editor.selectAll()
+        QTest.keyClicks(editor, str(text))
+
+    def edit_picker(action):
+        picker = qapp.activeModalWidget()
+        try:
+            assert isinstance(picker, FileDialog)
+            opened.append(('picker', action))
+            filename = picker.findChild(QLineEdit, 'fileNameEdit')
+            assert filename.text() == f'depth_turntable.{container}'
+            format_name = trans.t(f'depth_3d_video_format_{container}')
+            assert picker.nameFilters() == [f'{format_name} (*.{container})']
+            if action == 'cancel_destination':
+                QTest.keyClick(picker, Qt.Key.Key_Escape)
+                return
+            filename.setText('animation.png' if action == 'wrong_suffix' else 'animation')
+            buttons = picker.findChild(QDialogButtonBox)
+            buttons.button(QDialogButtonBox.StandardButton.Save).click()
+        except Exception as error:
+            failures.append(error)
+            if picker is not None:
+                picker.reject()
+
+    def edit_options(action):
+        modal = qapp.activeModalWidget()
+        try:
+            assert isinstance(modal, stereo.TurntableExportDialog)
+            opened.append(('options', action))
+            if action == 'reopen':
+                assert modal.format_combo.currentData() == container
+                assert modal.width_edit.text() == str(width)
+                assert modal.height_edit.text() == str(height)
+                assert modal.fps_spin.value() == fps
+                assert modal.frames_spin.value() == frames
+                assert modal.motion_combo.currentData() == motion
+                type_number(modal.width_edit, '100')
+                QTest.keyClick(modal, Qt.Key.Key_Escape)
+                return
+
+            assert modal.format_combo.currentData() == 'mp4'
+            assert modal.res_combo.currentData() == (800, 600)
+            assert modal.frames_spin.value() == 48
+            assert modal.fps_spin.value() == 24
+            assert not modal.width_edit.isVisible()
+            _select(modal.res_combo, None)
+            assert modal.width_edit.isVisible() and modal.height_edit.isVisible()
+            type_number(modal.width_edit, '4097')
+            assert not modal.ok_btn.isEnabled()
+            assert '4096' in modal.error_label.text()
+            QTest.keyClick(modal.width_edit, Qt.Key.Key_Return)
+            assert modal.isVisible()
+            modal.accept()
+            assert modal.isVisible()
+
+            type_number(modal.width_edit, '65')
+            assert not modal.ok_btn.isEnabled()
+            type_number(modal.height_edit, height)
+            type_number(modal.fps_spin.lineEdit(), '60')
+            _select(modal.format_combo, 'gif')
+            assert modal.fps_spin.value() == 60
+            assert '50' in modal.error_label.text()
+            assert '10' in modal.timing_label.text()
+            assert not modal.ok_btn.isEnabled()
+            QTest.keyClick(modal.fps_spin, Qt.Key.Key_Return)
+            assert modal.isVisible()
+            type_number(modal.fps_spin.lineEdit(), '50')
+            assert modal.ok_btn.isEnabled()
+            _select(modal.format_combo, container)
+            type_number(modal.width_edit, width)
+            type_number(modal.fps_spin.lineEdit(), fps)
+            modal.frames_spin.lineEdit().setFocus()
+            modal.frames_spin.lineEdit().selectAll()
+            QTest.keyClick(modal.frames_spin.lineEdit(), Qt.Key.Key_Backspace)
+            assert not modal.ok_btn.isEnabled()
+            QTest.keyClick(modal.frames_spin.lineEdit(), Qt.Key.Key_Return)
+            assert modal.isVisible() and not modal.ok_btn.isEnabled()
+            type_number(modal.frames_spin.lineEdit(), frames)
+            _select(modal.motion_combo, motion)
+            assert modal.ok_btn.isEnabled()
+            if action == 'cancel_options':
+                QTest.keyClick(modal, Qt.Key.Key_Escape)
+            elif action == 'save':
+                QTimer.singleShot(0, lambda: edit_picker(action))
+                QTest.keyClick(modal.frames_spin, Qt.Key.Key_Return)
+            else:
+                QTimer.singleShot(0, lambda: edit_picker(action))
+                QTest.mouseClick(modal.ok_btn, Qt.MouseButton.LeftButton)
+        except Exception as error:
+            failures.append(error)
+            if modal is not None:
+                modal.reject()
+
+    def run(action):
+        with control_picker_context():
+            QTimer.singleShot(0, lambda: edit_options(action))
+            dialog.btn_export_turntable.click()
+        if failures:
+            raise failures[0]
+        assert ('options', action) in opened
+        assert (('picker', action) in opened) == (action not in ('cancel_options', 'reopen'))
+
+    for action in ('cancel_options', 'cancel_destination', 'wrong_suffix'):
+        run(action)
+        assert dialog._export_worker is None
+        assert depth_dialog.settings.value(key) is None
+    assert f'.{container}' in dialog.status_lbl.text()
+    assert not list(tmp_path.glob('animation.*'))
+    run('save')
+    _wait(qapp, lambda: dialog._export_worker is None, 5000)
+    path, = tmp_path.glob('animation.*')
+    assert path.suffix == f'.{container}'
+    if container == 'gif':
+        with Image.open(path) as image:
+            assert image.format == 'GIF'
+            assert (image.size, image.n_frames, image.info['duration']) == ((width, height), frames, 20)
+    else:
+        with path.open('rb') as stream:
+            header = stream.read(12)
+        assert (header[4:8] == b'ftyp' if container == 'mp4' else header[8:12] == b'AVI ')
+        video = cv2.VideoCapture(str(path))
+        try:
+            ok, pixels = video.read()
+            assert ok and pixels.shape[:2] == (height, width)
+            assert video.get(cv2.CAP_PROP_FRAME_COUNT) == frames
+            assert video.get(cv2.CAP_PROP_FPS) == pytest.approx(fps)
+        finally:
+            video.release()
+    assert depth_dialog.settings.value(key) == container
+    run('reopen')
+    run('reopen')
+    depth_dialog.settings.sync()
+
+
 def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, tmp_path):
     """DM-A14: real exporter cancellation preserves an existing file group."""
     from core import depth_map

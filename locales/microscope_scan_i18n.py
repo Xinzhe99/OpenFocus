@@ -2,6 +2,10 @@
 
 MICROSCOPE_SCAN_TRANSLATIONS = {
     'en': {
+        'mosaic_source_decode_failed': 'Could not decode source: {path}',
+        'mosaic_preview_creation_failed': 'Could not create the stitching preview.',
+        'mosaic_mask_single_image': 'A source mask must contain exactly one image.',
+        'mosaic_mask_native_dimensions': 'Mask dimensions must match the native source dimensions.',
         'microscope_scan': 'Import Microscope Scan…',
         'microscope_open_csv': 'Open Microscope Scan CSV',
         'microscope_csv_filter': 'Scan coordinates (*.csv)',
@@ -61,6 +65,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'Remove all scan views to return to ordinary image stitching.'),
     },
     'zh': {
+        'mosaic_source_decode_failed': '无法解码源图像：{path}',
+        'mosaic_preview_creation_failed': '无法创建拼接预览。',
+        'mosaic_mask_single_image': '源掩膜必须只包含一张图像。',
+        'mosaic_mask_native_dimensions': '掩膜尺寸必须与源图像的原始尺寸一致。',
         'microscope_scan': '导入显微扫描…',
         'microscope_open_csv': '打开显微扫描 CSV',
         'microscope_csv_filter': '扫描坐标 (*.csv)',
@@ -116,6 +124,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             '保存为 TIFF 可保留 X 和 Y 像素尺寸及输出的物理原点。移除所有扫描视野即可返回普通图像拼接。'),
     },
     'de': {
+        'mosaic_source_decode_failed': 'Quellbild konnte nicht dekodiert werden: {path}',
+        'mosaic_preview_creation_failed': 'Die Vorschau der Bildmontage konnte nicht erstellt werden.',
+        'mosaic_mask_single_image': 'Eine Quellmaske muss genau ein Bild enthalten.',
+        'mosaic_mask_native_dimensions': 'Die Maske muss dieselben Abmessungen wie das Originalbild haben.',
         'microscope_scan': 'Mikroskopscan importieren…',
         'microscope_open_csv': 'CSV-Datei für Mikroskopscan öffnen',
         'microscope_csv_filter': 'Scankoordinaten (*.csv)',
@@ -176,6 +188,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'des Ausgabebildes zu erhalten. Entfernen Sie alle Scan-Bildfelder, um wieder gewöhnliche Bilder zusammenzufügen.'),
     },
     'es': {
+        'mosaic_source_decode_failed': 'No se pudo decodificar la imagen de origen: {path}',
+        'mosaic_preview_creation_failed': 'No se pudo crear la vista previa del mosaico.',
+        'mosaic_mask_single_image': 'La máscara de origen debe contener una sola imagen.',
+        'mosaic_mask_native_dimensions': 'La máscara debe tener las mismas dimensiones que la imagen original.',
         'microscope_scan': 'Importar escaneo de microscopio…',
         'microscope_open_csv': 'Abrir CSV del escaneo de microscopio',
         'microscope_csv_filter': 'Coordenadas de escaneo (*.csv)',
@@ -236,6 +252,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'imagen de salida. Quite todos los campos del escaneo para volver a la unión normal de imágenes.'),
     },
     'fr': {
+        'mosaic_source_decode_failed': 'Impossible de décoder l’image source : {path}',
+        'mosaic_preview_creation_failed': 'Impossible de créer l’aperçu de l’assemblage.',
+        'mosaic_mask_single_image': 'Un masque source doit contenir une seule image.',
+        'mosaic_mask_native_dimensions': 'Le masque doit avoir les mêmes dimensions que l’image d’origine.',
         'microscope_scan': 'Importer un balayage microscopique…',
         'microscope_open_csv': 'Ouvrir le CSV du balayage microscopique',
         'microscope_csv_filter': 'Coordonnées du balayage (*.csv)',
@@ -296,6 +316,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'physique de l’image de sortie. Retirez tous les champs du balayage pour revenir à l’assemblage d’images ordinaire.'),
     },
     'it': {
+        'mosaic_source_decode_failed': 'Impossibile decodificare l’immagine sorgente: {path}',
+        'mosaic_preview_creation_failed': 'Impossibile creare l’anteprima del mosaico.',
+        'mosaic_mask_single_image': 'Una maschera sorgente deve contenere una sola immagine.',
+        'mosaic_mask_native_dimensions': 'La maschera deve avere le stesse dimensioni dell’immagine originale.',
         'microscope_scan': 'Importa scansione al microscopio…',
         'microscope_open_csv': 'Apri il CSV della scansione al microscopio',
         'microscope_csv_filter': 'Coordinate della scansione (*.csv)',
@@ -356,6 +380,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'dell’immagine di uscita. Rimuovi tutti i campi della scansione per tornare alla normale unione di immagini.'),
     },
     'ja': {
+        'mosaic_source_decode_failed': '元画像をデコードできませんでした：{path}',
+        'mosaic_preview_creation_failed': 'スティッチングのプレビューを作成できませんでした。',
+        'mosaic_mask_single_image': '元画像のマスクには画像が1枚だけ必要です。',
+        'mosaic_mask_native_dimensions': 'マスクの寸法は元画像の原寸と一致する必要があります。',
         'microscope_scan': '顕微鏡スキャンをインポート…',
         'microscope_open_csv': '顕微鏡スキャンの CSV を開く',
         'microscope_csv_filter': 'スキャン座標 (*.csv)',
@@ -413,6 +441,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             '削除すると、通常の画像合成に戻ります。'),
     },
     'ko': {
+        'mosaic_source_decode_failed': '원본 이미지를 디코딩하지 못했습니다: {path}',
+        'mosaic_preview_creation_failed': '스티칭 미리보기를 만들지 못했습니다.',
+        'mosaic_mask_single_image': '원본 마스크에는 이미지가 한 장만 있어야 합니다.',
+        'mosaic_mask_native_dimensions': '마스크 크기는 원본 이미지의 실제 크기와 일치해야 합니다.',
         'microscope_scan': '현미경 스캔 가져오기…',
         'microscope_open_csv': '현미경 스캔 CSV 열기',
         'microscope_csv_filter': '스캔 좌표 (*.csv)',
@@ -470,6 +502,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             '물리적 원점을 유지하려면 TIFF로 저장하세요. 스캔 시야를 모두 제거하면 일반 이미지 이어 붙이기로 돌아갑니다.'),
     },
     'nl': {
+        'mosaic_source_decode_failed': 'Kan de bronafbeelding niet decoderen: {path}',
+        'mosaic_preview_creation_failed': 'Kan het mozaïekvoorbeeld niet maken.',
+        'mosaic_mask_single_image': 'Een bronmasker moet precies één afbeelding bevatten.',
+        'mosaic_mask_native_dimensions': 'Het masker moet dezelfde afmetingen hebben als de oorspronkelijke afbeelding.',
         'microscope_scan': 'Microscoopscan importeren…',
         'microscope_open_csv': 'CSV van microscoopscan openen',
         'microscope_csv_filter': 'Scancoördinaten (*.csv)',
@@ -530,6 +566,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'uitvoerbeeld te behouden. Verwijder alle scanbeeldvelden om weer op de gewone manier afbeeldingen samen te voegen.'),
     },
     'pl': {
+        'mosaic_source_decode_failed': 'Nie można zdekodować obrazu źródłowego: {path}',
+        'mosaic_preview_creation_failed': 'Nie można utworzyć podglądu mozaiki.',
+        'mosaic_mask_single_image': 'Maska źródłowa musi zawierać dokładnie jeden obraz.',
+        'mosaic_mask_native_dimensions': 'Wymiary maski muszą odpowiadać oryginalnym wymiarom obrazu źródłowego.',
         'microscope_scan': 'Importuj skan mikroskopowy…',
         'microscope_open_csv': 'Otwórz CSV skanu mikroskopowego',
         'microscope_csv_filter': 'Współrzędne skanu (*.csv)',
@@ -590,6 +630,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'fizyczny początek układu współrzędnych obrazu wynikowego. Usuń wszystkie pola skanu, aby wrócić do zwykłego łączenia obrazów.'),
     },
     'pt': {
+        'mosaic_source_decode_failed': 'Não foi possível decodificar a imagem de origem: {path}',
+        'mosaic_preview_creation_failed': 'Não foi possível criar a prévia do mosaico.',
+        'mosaic_mask_single_image': 'Uma máscara de origem deve conter exatamente uma imagem.',
+        'mosaic_mask_native_dimensions': 'A máscara deve ter as mesmas dimensões da imagem original.',
         'microscope_scan': 'Importar varredura de microscópio…',
         'microscope_open_csv': 'Abrir CSV da varredura de microscópio',
         'microscope_csv_filter': 'Coordenadas da varredura (*.csv)',
@@ -650,6 +694,10 @@ MICROSCOPE_SCAN_TRANSLATIONS = {
             'de saída. Remova todos os campos da varredura para voltar à união comum de imagens.'),
     },
     'ru': {
+        'mosaic_source_decode_failed': 'Не удалось декодировать исходное изображение: {path}',
+        'mosaic_preview_creation_failed': 'Не удалось создать предпросмотр сшивки.',
+        'mosaic_mask_single_image': 'Маска источника должна содержать ровно одно изображение.',
+        'mosaic_mask_native_dimensions': 'Размеры маски должны совпадать с исходными размерами изображения.',
         'microscope_scan': 'Импортировать скан микроскопа…',
         'microscope_open_csv': 'Открыть CSV скана микроскопа',
         'microscope_csv_filter': 'Координаты скана (*.csv)',

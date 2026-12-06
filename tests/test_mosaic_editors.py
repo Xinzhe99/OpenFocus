@@ -266,6 +266,40 @@ def test_imported_mask_file_is_preserved_when_selected_as_export(qapp, tmp_path,
         qapp.processEvents()
 
 
+def test_importing_wrong_size_mask_reports_localized_dimensions(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtTest import QSignalSpy
+    from PyQt6.QtWidgets import QMessageBox, QWidget
+    from core.mosaic import make_frame
+    from dialogs.mosaic import MosaicDialog
+    from locales import trans
+    from utils.image_utils import imwrite_auto
+
+    old_lang = trans.current_lang
+    trans.set_language('fr')
+    parent = QWidget()
+    dialog = MosaicDialog(parent)
+    frame = make_frame('source', np.full((48, 64, 3), 160, np.uint8))
+    dialog._append_frames([frame])
+    editor = MosaicMaskDialog(frame.preview, frame.image.shape[:2], parent=dialog)
+    path = tmp_path / 'wrong-size.png'
+    assert imwrite_auto(str(path), np.full((32, 64), 255, np.uint8))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args[2]))
+    try:
+        dialog._import_mask(str(path), frame, editor)
+        finished = QSignalSpy(dialog.worker.finished)
+        assert len(finished) or finished.wait(5000)
+        assert dialog.worker is None
+        assert len(warnings) == 1
+        assert 'Le masque doit avoir les mêmes dimensions que l’image d’origine.' in warnings[0]
+        assert dialog._mask_imported is None
+    finally:
+        editor.close()
+        dialog.close()
+        parent.deleteLater()
+        trans.set_language(old_lang)
+
+
 def test_invalid_camera_reports_error_and_control_points_can_reopen(qapp, monkeypatch):
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QMessageBox, QWidget
