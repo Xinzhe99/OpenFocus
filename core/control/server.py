@@ -40,6 +40,15 @@ from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 
 _log = get_logger(__name__)
 MAX_MOUSE_STEPS = 1024
+# Observe action dispatch without generating events for status polling or discovery.
+_TELEMETRY_ACTIONS = frozenset({
+    "stack.load", "stack.clear", "stack.include", "method.set", "align.set",
+    "option.set", "render.start", "render.cancel", "output.select", "output.display",
+    "output.export", "output.delete", "project.save", "project.open", "dialog.open",
+    "dialog.close", "dialog.accept", "dialog.reject", "dialog.file", "dialog.color",
+    "batch.cancel", "ui.trigger", "ui.click", "ui.set", "ui.mouse", "ui.key", "ui.type",
+    "ui.menu",
+})
 # QLocalSocket reserves two bytes in sun_path on Linux and one on macOS.
 _UNIX_SOCKET_PATH_MAX = 106 if sys.platform == 'linux' else 103
 
@@ -693,8 +702,15 @@ class ControlServer(QObject):
             if command != 'ping' and access is not None and not access.workspace_available():
                 raise ControlError('account_required', access.sign_in_message())
             from utils.file_dialogs import control_picker_context
-            with control_picker_context():
-                result = handler(args)
+            outcome = "failed"
+            try:
+                with control_picker_context():
+                    result = handler(args)
+                outcome = "success"
+            finally:
+                if command in _TELEMETRY_ACTIONS:
+                    from utils.feature_telemetry import record_feature_event
+                    record_feature_event(feature="other", outcome=outcome, source="control")
             if isinstance(result, _DeferredResponse):
                 result.request_id = request_id
                 result.started = started

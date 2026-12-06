@@ -1654,6 +1654,14 @@ class _AutoBackgroundDialog(QDialog):
         self.worker = None
         self.status = worker.status
         worker.deleteLater()
+        from utils.feature_telemetry import record_feature_event
+
+        if worker.error or worker.status in ("unsupported", "oversize", "record_limit"):
+            record_feature_event(feature="auto_background", outcome="failed", source="gui")
+        elif worker.status in ("committed", "empty"):
+            record_feature_event(feature="auto_background", outcome="success", source="gui")
+        else:
+            record_feature_event(feature="auto_background", outcome="cancelled", source="gui")
         if worker.error:
             self.progress_box.hide()
             self.options_scroll.show()

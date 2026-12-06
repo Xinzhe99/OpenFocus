@@ -2559,6 +2559,8 @@ class LivePreviewDialog(QDialog):
         if not self.btn_apply.isEnabled():
             return
         self._sync_to_main_window()
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="live_preview", outcome="success", source="gui")
         self.lbl_status.setText(trans.t("live_preview_applied_status"))
 
     def _on_enqueue_render(self) -> None:
@@ -2589,6 +2591,8 @@ class LivePreviewDialog(QDialog):
         if not self.btn_apply_render.isEnabled():
             return
         self._sync_to_main_window()
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="live_preview", outcome="success", source="gui")
         window = self.window_main
         self.accept()
         if window is not None:

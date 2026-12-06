@@ -1093,11 +1093,12 @@ def validate_project_for_open(window, path):
 
 
 def apply_project(window, state: Dict[str, Any],
-                  on_loaded=None, on_error=None, *, crash_restore=False) -> None:
+                  on_loaded=None, on_error=None, *, on_finished=None, crash_restore=False) -> None:
     """Load the project's sources and restore settings/labels/index.
 
     `on_loaded` runs only after lazy frames and their settings are installed;
     asynchronous failures reach `on_error` before replacing the current stack.
+    `on_finished` receives the loader's terminal error or None after installation.
     """
     sources: List[str] = state.get("resolved_sources") or state["sources"]
 
@@ -1131,6 +1132,7 @@ def apply_project(window, state: Dict[str, Any],
         prepare_options=prepare,
         on_error=on_error,
         on_success=installed,
+        on_finished=on_finished,
     )
 
 

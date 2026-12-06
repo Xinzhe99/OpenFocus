@@ -966,7 +966,7 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(
     destination = tmp_path / f'checked.{ext}'
     monkeypatch.setattr(manager, 'generate_default_filename', lambda: 'stack')
     monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', lambda *a: (str(destination), ''))
-    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a: None)
+    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a, **k: None)
     monkeypatch.setattr(export_manager, 'show_error_box', lambda _parent, *args: pytest.fail(str(args)))
     monkeypatch.setattr(export_manager, 'show_message_box', lambda _parent, *args: pytest.fail(str(args)))
     burned_text = {}

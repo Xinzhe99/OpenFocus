@@ -140,6 +140,8 @@ class SharpnessCurveWidget(QWidget):
         )
         if not path:
             return
+        from utils.feature_telemetry import record_feature_event
+
         started = time.perf_counter()
         target_path = os.path.abspath(path)
         target_dir = os.path.dirname(target_path) or "."
@@ -170,8 +172,10 @@ class SharpnessCurveWidget(QWidget):
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+            record_feature_event(feature="sharpness_curve", outcome="failed", source="gui", error_code=exc)
             show_error_box(self, trans.t("msg_save_failed_title"), str(exc))
             return
+        record_feature_event(feature="sharpness_curve", outcome="success", source="gui")
         set_last_dialog_dir(target_path)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         report_export_saved(self.window(), (target_path,), elapsed_ms=elapsed_ms)

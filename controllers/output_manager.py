@@ -2259,6 +2259,11 @@ class OutputManager:
         def completed(success, message):
             if _window_unavailable(self.window):
                 return
+            from utils.feature_telemetry import record_feature_event
+
+            outcome = "success" if success else "failed" if message else "cancelled"
+            record_feature_event(feature="export_image", outcome=outcome, source="gui",
+                                 error_code="io_error" if outcome == "failed" else None)
             if success:
                 if original is not None:
                     self._mark_record_exported(original, record.image, path, state)
@@ -2343,7 +2348,14 @@ class OutputManager:
                 self.start_linear_dng_export(record, original, file_path, labels)
                 return
             started = monotonic()
-            self._write_record(record, file_path, labels, float32_tiff=(selected_filter == tiff32_filter))
+            from utils.feature_telemetry import record_feature_event
+
+            try:
+                self._write_record(record, file_path, labels, float32_tiff=(selected_filter == tiff32_filter))
+            except Exception as exc:
+                record_feature_event(feature="export_image", outcome="failed", source="gui", error_code=exc)
+                raise
+            record_feature_event(feature="export_image", outcome="success", source="gui")
             self._mark_record_exported(original, record.image, file_path, self._annotation_state(record, labels))
             from utils.output_share import notify_saved_path
             notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))

@@ -2109,7 +2109,7 @@ class LabelManager:
         unchanged = original is not None and original.to_dict() == label.to_dict()
         self._ok_button.setEnabled(not error or unchanged)
 
-    def _replace_labels(self, draft) -> bool:
+    def _replace_labels(self, draft, *, applying=False) -> bool:
         if draft.to_dict() == self._labels.to_dict():
             return True
         previous = self.export_state()
@@ -2119,6 +2119,9 @@ class LabelManager:
         self._labels = draft.copy()
         self._after_model_change()
         self._refresh_canvases()
+        if applying:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="label", outcome="success", source="gui")
         window.statusBar().showMessage(trans.t('msg_config_saved_text'), 6000)
         return True
 
@@ -2139,7 +2142,7 @@ class LabelManager:
                 self._reload_dialog_list(label.label_id)
                 self._set_dialog_error(error)
                 return False
-        return self._replace_labels(LabelSet(retained))
+        return self._replace_labels(LabelSet(retained), applying=True)
 
     def _refresh_canvases(self) -> None:
         window = self.window
@@ -2176,7 +2179,7 @@ class LabelManager:
         label.enabled = True
         draft = self._labels.copy()
         draft.add(label)
-        self._replace_labels(draft)
+        self._replace_labels(draft, applying=True)
 
     def _sync_background_color_control(self) -> None:
         """Grey out the background swatch while the label is transparent.

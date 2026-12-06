@@ -26,6 +26,21 @@ _ALLOWED_EVENT_KEYS = frozenset({
 })
 
 
+def test_v2_catalog_matches_backend():
+    assert ft.ALLOWED_FEATURES == {
+        "fusion", "align", "crop_only", "compare_all", "flat_field",
+        "live_preview", "wipe_compare", "retouch", "auto_background", "raw_develop",
+        "roi", "crop", "label", "scale_bar", "watermark", "exposure_match", "sharpness_curve",
+        "depth_map", "depth_measurement", "stitch",
+        "import", "demo_stack", "project_save", "project_open", "render_queue",
+        "render_substacks", "batch", "batch_converter", "watch_folder",
+        "export", "export_image", "export_layered_tiff", "export_video", "export_gif",
+        "export_turntable", "export_stereo_3d", "export_html_3d", "export_html_anim",
+        "export_mesh_3d", "other",
+    }
+    assert ft.ALLOWED_SOURCES == {"gui", "cli", "batch", "watch", "control"}
+
+
 def assert_backend_contract(payload: dict) -> None:
     """Strictly mirror openfocus-cloud account/feature_telemetry.js validation."""
     raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -581,7 +596,7 @@ def _flush_recorded() -> None:
     ft.get_feature_telemetry().flush_sync(timeout=2.0)
 
 
-def test_instrumentation_render_manager_fusion_align_crop_cancel_and_compare(qapp, monkeypatch):
+def test_instrumentation_render_manager_fusion_align_roi_exposure_cancel_and_compare(qapp, monkeypatch):
     from controllers.render_manager import RenderManager
 
     recorded = _capture_events(monkeypatch)
@@ -603,6 +618,7 @@ def test_instrumentation_render_manager_fusion_align_crop_cancel_and_compare(qap
             "preview": False,
             "roi": True,
             "roi_mode": "crop",
+            "parameters": {"exposure_match": True},
             "started_at": time.monotonic() - 0.5,
         },
         outcome="success",
@@ -634,7 +650,7 @@ def test_instrumentation_render_manager_fusion_align_crop_cancel_and_compare(qap
 
     _flush_recorded()
     by_feat = {e["feature"]: e for e in recorded}
-    assert set(by_feat.keys()) == {"fusion", "crop", "align", "compare_all"}
+    assert set(by_feat.keys()) == {"fusion", "roi", "exposure_match", "align", "compare_all"}
     assert by_feat["fusion"]["fusion_method"] == "stackmffv4"
     assert by_feat["fusion"]["align_method"] == "homography"
     assert by_feat["fusion"]["compute_backend"] == "cuda"
@@ -652,7 +668,7 @@ def test_instrumentation_render_manager_fusion_align_crop_cancel_and_compare(qap
 def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     from controllers.batch_manager import BatchManager
     from controllers.export_manager import ExportManager
-    from core.watch_folder import FolderMonitorEngine, StackCandidate, WatchFolderConfig, _WatchRenderWorker
+    from core.watch_folder import FolderMonitorEngine, StackCandidate, WatchFolderConfig, _WatchJob, _WatchRenderWorker
 
     recorded = _capture_events(monkeypatch)
 
@@ -684,13 +700,21 @@ def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
         file_paths=("/no/watch/1.png", "/no/watch/2.png"),
         signature="sig1",
     )
-    fake_worker = _WatchRenderWorker(cand, engine._config, lambda *_: "/no/out/stack1.png")
-    engine._active_worker = fake_worker
-    monkeypatch.setattr(engine, "sender", lambda: fake_worker)
+    job = _WatchJob(cand, engine._config, engine._folder_pair)
+    engine._retry_jobs_by_pair[job.folder_pair] = {}
+    engine._ledger_key = (None, "")
     monkeypatch.setattr(engine, "_save_ledger", lambda _path: None)
-    fake_worker.completed.connect(engine._on_worker_completed)
-    fake_worker.run()
-    engine._on_worker_failed(cand, "CANCELLED")
+
+    def cancel(*_args):
+        raise InterruptedError
+
+    for render in (lambda *_: "/no/out/stack1.png", cancel):
+        worker = _WatchRenderWorker(job, render, parent=engine)
+        engine._active_worker = worker
+        worker.run()
+        engine._record_worker_completion(worker)
+        worker.deleteLater()
+    engine._active_worker = None
 
     # ExportManager GIF success (verifying elapsed runtime, NOT per-frame delay) & video cancelled
     em = ExportManager(_DummyWin())
@@ -711,17 +735,17 @@ def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     assert ("batch", "cancelled", "batch", None) in features
     assert ("watch_folder", "success", "watch", None) in features
     assert ("watch_folder", "cancelled", "watch", None) in features
-    assert ("export", "success", "gui", None) in features
-    assert ("export", "cancelled", "gui", None) in features
-    assert ("export", "failed", "gui", "io_error") in features
-    gif_success = next(e for e in recorded if e["feature"] == "export" and e["outcome"] == "success")
+    assert ("export_gif", "success", "gui", None) in features
+    assert ("export_gif", "cancelled", "gui", None) in features
+    assert ("export_gif", "failed", "gui", "io_error") in features
+    gif_success = next(e for e in recorded if e["feature"] == "export_gif" and e["outcome"] == "success")
     assert gif_success["duration_ms"] is not None and gif_success["duration_ms"] >= 3000
     gif_cancelled = next(
         e for e in recorded
-        if e["feature"] == "export" and e["outcome"] == "cancelled" and e["duration_ms"] is not None
+        if e["feature"] == "export_gif" and e["outcome"] == "cancelled" and e["duration_ms"] is not None
     )
     assert gif_cancelled["duration_ms"] >= 1000
-    gif_failed = next(e for e in recorded if e["feature"] == "export" and e["outcome"] == "failed")
+    gif_failed = next(e for e in recorded if e["feature"] == "export_gif" and e["outcome"] == "failed")
     assert gif_failed["duration_ms"] is not None and gif_failed["duration_ms"] >= 500
     for b in ft.build_batches(recorded, app_version="2.1.3", platform_name="windows"):
         assert_backend_contract(b)
@@ -905,7 +929,7 @@ def test_instrumentation_retouch_flat_field_depth_stitch_and_import(qapp, tmp_pa
     assert ("retouch", "success") in feats
     assert ("flat_field", "failed") in feats
     assert ("depth_map", "cancelled") in feats
-    assert ("export", "success") in feats
+    assert ("export_image", "success") in feats
     assert ("stitch", "success") in feats
     assert any(e["feature"] == "import" for e in recorded)
     for b in ft.build_batches(recorded, app_version="2.1.3", platform_name="windows"):
@@ -1550,3 +1574,178 @@ def test_headless_system_scope_ini_fallback_and_precedence(tmp_path, monkeypatch
     monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(isolated))
     monkeypatch.setattr(ft.sys, "platform", "win32")
     assert ft._read_enabled_from_ini_candidates() is True
+
+
+def test_default_flush_cadence_and_has_pending(monkeypatch):
+    timers = []
+
+    class Timer:
+        def __init__(self, interval, callback):
+            self.interval = interval
+            self.callback = callback
+            self.cancelled = False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            self.cancelled = True
+
+    monkeypatch.setattr(ft.threading, "Timer", Timer)
+    reporter = ft.FeatureTelemetry()
+    reporter.set_enabled(True)
+    flushes = []
+    monkeypatch.setattr(reporter, "flush_async", lambda: flushes.append(reporter.pending_count()))
+
+    assert ft.TELEMETRY_FLUSH_THRESHOLD == 8
+    assert ft.TELEMETRY_FLUSH_INTERVAL_SECONDS == 60.0
+    assert not reporter.has_pending()
+    for feature in sorted(ft.ALLOWED_FEATURES)[:7]:
+        assert reporter.record(feature=feature, outcome="success")
+    assert reporter.has_pending()
+    assert len(timers) == 1
+    assert timers[0].interval == 60.0
+    assert flushes == []
+    timers[0].callback()
+    assert flushes == [7]
+    assert reporter.record(feature="wipe_compare", outcome="success")
+    assert flushes == [7, 8]
+    monkeypatch.setenv(ft.DISABLE_ENV_VAR, "1")
+    assert not reporter.has_pending()
+    reporter.set_enabled(False)
+    assert not reporter.has_pending()
+
+
+def test_gui_flush_timer_lifecycle(qapp, tmp_path, monkeypatch):
+    from tests.test_control_channel import _new_main_window
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    timer = window._feature_telemetry_timer
+    telemetry = ft.get_feature_telemetry()
+    flushes = []
+    monkeypatch.setattr(telemetry, "flush_async", lambda: flushes.append(True))
+    try:
+        assert timer.parent() is window and timer.isActive()
+        assert timer.interval() == 60_000
+
+        telemetry.set_enabled(False)
+        with monkeypatch.context() as opt_out:
+            def unexpected():
+                pytest.fail("Disabled timer must skip the telemetry buffer")
+
+            opt_out.setattr(telemetry, "has_pending", unexpected)
+            timer.timeout.emit()
+        assert flushes == []
+
+        telemetry.set_enabled(True)
+        timer.timeout.emit()
+        assert flushes == []
+        assert telemetry.record(feature="wipe_compare", outcome="success")
+        timer.timeout.emit()
+        assert flushes == [True]
+
+        telemetry.set_enabled(False)
+        shutdown = window.usage_analytics.shutdown
+
+        def check_shutdown():
+            assert not timer.isActive()
+            shutdown()
+
+        monkeypatch.setattr(window.usage_analytics, "shutdown", check_shutdown)
+        window._force_quit = True
+        assert window.close()
+    finally:
+        window._force_quit = True
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_cli_export_telemetry_reports_once_per_write(tmp_path, monkeypatch):
+    from core.cli import _save
+    from utils import image_utils
+
+    recorded = _capture_events(monkeypatch)
+    img = np.zeros((8, 8, 3), dtype=np.uint8)
+    _save(str(tmp_path / "saved.png"), img)
+    with pytest.raises(KeyboardInterrupt):
+        _save(str(tmp_path / "cancelled.png"), img, should_cancel=lambda: True)
+    monkeypatch.setattr(image_utils, "imwrite_auto", lambda *args, **kwargs: False)
+    with pytest.raises(RuntimeError):
+        _save(str(tmp_path / "private-name.png"), img)
+    _flush_recorded()
+
+    assert {(event["feature"], event["source"], event["outcome"], event["count"]) for event in recorded} == {
+        ("export_image", "cli", outcome, 1) for outcome in ("success", "cancelled", "failed")
+    }
+    assert "private-name" not in json.dumps(recorded)
+
+
+def test_control_action_telemetry_skips_polling_and_unauthorized_requests(monkeypatch):
+    from types import SimpleNamespace
+    from core.control.server import ControlServer
+
+    recorded = _capture_events(monkeypatch)
+    host = SimpleNamespace(
+        window=SimpleNamespace(),
+        _cmd_project_save=lambda args: {"saved": True},
+        _cmd_ping=lambda args: {},
+    )
+    for command, token in (("ping", "valid"), ("project.save", "ignored"), ("project.save", "valid")):
+        ControlServer.handle_line(host, json.dumps({
+            "id": "private-id", "cmd": command, "token": token, "args": {"path": "private-path"},
+        }), token="valid")
+    _flush_recorded()
+
+    assert [(event["feature"], event["source"], event["outcome"], event["count"]) for event in recorded] == [
+        ("other", "control", "success", 1),
+    ]
+    assert "private-" not in json.dumps(recorded)
+
+
+@pytest.mark.parametrize(("status", "outcome"), [("error", "failed"), ("cancelled", "cancelled")])
+def test_queued_render_records_terminal_outcome_once(qapp, monkeypatch, status, outcome):
+    from core.render_queue import RenderQueueItem, RenderQueueManager
+
+    recorded = _capture_events(monkeypatch)
+    queue = RenderQueueManager(runner=lambda _item: status)
+    item = RenderQueueItem(method="openfocus_b", align_method="none")
+    queue.enqueue(item)
+    queue.notify_job_cancelled(item.job_id)
+    queue.notify_job_failed(item.job_id, "private path")
+    _flush_recorded()
+
+    assert [(event["feature"], event["outcome"], event["count"]) for event in recorded] == [
+        ("render_queue", outcome, 1),
+    ]
+
+
+def test_project_open_waits_for_installed_state_and_save_omits_path(qapp, monkeypatch):
+    from types import SimpleNamespace
+    from main import OpenFocus
+    from utils import project_file
+
+    recorded = _capture_events(monkeypatch)
+    callbacks = {}
+    host = SimpleNamespace(
+        project_path="private.ofproj",
+        _clear_project_dirty=lambda: None,
+        add_recent_project=lambda _path: None,
+        _show_status_message=lambda *args: None,
+    )
+    monkeypatch.setattr(project_file, "validate_project_for_open", lambda *_args: (True, None, {}))
+    monkeypatch.setattr(project_file, "apply_project", lambda *args, **kwargs: callbacks.update(kwargs))
+    monkeypatch.setattr(project_file, "save_project", lambda *_args: (True, None))
+
+    OpenFocus._load_project_path(host, host.project_path)
+    assert not ft.get_feature_telemetry().has_pending()
+    callbacks["on_loaded"]()
+    callbacks["on_finished"](None)
+    OpenFocus.save_project_dialog(host)
+    _flush_recorded()
+
+    assert {(event["feature"], event["outcome"], event["count"]) for event in recorded} == {
+        ("project_open", "success", 1), ("project_save", "success", 1),
+    }
+    assert "private.ofproj" not in json.dumps(recorded)

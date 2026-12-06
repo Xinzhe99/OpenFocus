@@ -428,6 +428,8 @@ class RenderQueueManager(QObject):
         item.roi_snapshot = None
         if self._active_job_id == job_id:
             self._active_job_id = None
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="render_queue", outcome="success", source="gui")
         self.job_completed.emit(job_id, item)
         self.queue_changed.emit()
         self._after_job_ended()
@@ -445,6 +447,8 @@ class RenderQueueManager(QObject):
         item.roi_snapshot = None
         if self._active_job_id == job_id:
             self._active_job_id = None
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="render_queue", outcome="failed", source="gui")
         self.job_failed.emit(job_id, item.error_message)
         self.queue_changed.emit()
         self._after_job_ended()
@@ -461,6 +465,8 @@ class RenderQueueManager(QObject):
         item.roi_snapshot = None
         if self._active_job_id == job_id:
             self._active_job_id = None
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="render_queue", outcome="cancelled", source="gui")
         self.job_cancelled.emit(job_id)
         self.queue_changed.emit()
         self._after_job_ended()
