@@ -904,6 +904,61 @@ def test_depth_obj_uses_the_resolved_preview_texture(depth_dialog, monkeypatch, 
     _wait(qapp, lambda: dialog.btn_save_3d.isEnabled())
 
 
+def test_depth_stl_save_picker_persists_confirmed_filter(depth_dialog, monkeypatch, qapp, tmp_path):
+    import struct
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
+    from core import depth_map
+    from utils.file_dialogs import FileDialog, control_picker_context
+
+    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    dialog, _ = depth_dialog()
+    _click_and_finish(qapp, dialog)
+    target = tmp_path / 'mesh-output'
+    target.mkdir()
+    settings = depth_dialog.settings
+    key = 'depthmap/mesh_export_format'
+    obj, stl = 'Wavefront OBJ (*.obj)', 'STL (*.stl)'
+    observed = []
+
+    def operate_picker(save):
+        picker = qapp.activeModalWidget()
+        if not isinstance(picker, FileDialog):
+            observed.append(None)
+            if picker is not None:
+                picker.reject()
+            return
+        observed.append((picker.nameFilters(), picker.selectedNameFilter()))
+        picker.selectNameFilter(stl)
+        if not save:
+            picker.reject()
+            return
+        picker.setDirectory(str(target))
+        picker.findChild(QLineEdit, 'fileNameEdit').setText('模型')
+        picker.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+
+    def open_picker(save):
+        with control_picker_context():
+            QTimer.singleShot(0, lambda: operate_picker(save))
+            dialog.btn_save_3d.click()
+
+    open_picker(False)
+    assert settings.value(key) is None
+    open_picker(True)
+    _wait(qapp, lambda: dialog._export_worker is None)
+    assert settings.value(key) == 'stl'
+    path, = target.iterdir()
+    assert path.name == '模型.stl'
+    height, width = dialog._mesh_height.shape
+    with path.open('rb') as stream:
+        header, faces = struct.unpack('<80sI', stream.read(84))
+    assert header.startswith(b'OpenFocus')
+    assert faces == 2 * (height - 1) * (width - 1)
+    assert path.stat().st_size == 84 + 50 * faces
+    open_picker(False)
+    assert observed == [([obj, stl], obj), ([obj, stl], obj), ([obj, stl], stl)]
+
+
 def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, tmp_path):
     """DM-A14: real exporter cancellation preserves an existing file group."""
     from core import depth_map
