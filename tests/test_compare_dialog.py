@@ -1696,6 +1696,7 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
         host, method, f'Workspace {method}', expected, alignment_options=(),
     )
     saved.context.parameters['exposure_reference_index'] = 0
+    saved.elapsed_seconds = 1.25
     if method == 'openfocus_b':
         index = np.full(expected.shape[:2], 0.25, dtype=np.float32)
         index.flags.writeable = False
@@ -1735,6 +1736,7 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
         dialog._adopt_output()
         assert len(records) == 1
         np.testing.assert_array_equal(records[0].image, expected)
+        assert records[0].elapsed_seconds == 1.25
         retained = records[0].context.rendered_depth
         if method == 'openfocus_b':
             assert retained.index is saved.context.rendered_depth.index

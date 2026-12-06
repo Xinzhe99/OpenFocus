@@ -2803,7 +2803,6 @@ class RenderManager:
                 if getattr(window, "wipe_active", False):
                     window.refresh_wipe_controls()
 
-                window.result_control_bar.setVisible(False)
                 window.result_slider.setEnabled(False)
                 window.current_result_index = -1
                 window.add_label_action.setEnabled(True)
@@ -2864,6 +2863,7 @@ class RenderManager:
                         window.aligned_stack_dir = None
                         window.output_list.clearSelection()
                         window.output_list.setCurrentRow(-1)
+                        window.lbl_result_info.setText("")
                         window.result_control_bar.setVisible(False)
                         logger.info("Preview registration completed (not added to output history)")
                     else:
@@ -2956,6 +2956,9 @@ class RenderManager:
                 result_info.update(elapsed_seconds=round(total_time, 3),
                                    dispatch_display_seconds=round(dispatch_time, 3),
                                    alignment_reuse=reuse)
+            if output_record is not None:
+                output_record.elapsed_seconds = total_time
+                window.output_manager.refresh_result_info()
 
             info_lines = [trans.t('info_total_time').format(total_time)]
             completion_notice = ''
