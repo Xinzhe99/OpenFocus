@@ -236,6 +236,8 @@ def test_profile_round_trip_preserves_privacy_and_cancel(settings_host, qapp, tm
      'settings_profile_invalid_field', 'reg_downscale_width'),
     (b'{"version":1,"settings":{"tile_block_size":64,"tile_overlap":33}}',
      'settings_profile_invalid_field', 'tile_overlap'),
+    (b'{"version":1,"settings":{"ecc_epsilon":1' + b'0' * 400 + b'}}',
+     'settings_profile_invalid_field', 'ecc_epsilon'),
     (b'{"version":1,"settings":{"output_filename_template":"D:/work/[DATE]"}}',
      'settings_profile_invalid_field', 'output_filename_template'),
     (b'{"version":1,"settings":{"device_identity":"ignored"}}', 'settings_profile_empty', ''),

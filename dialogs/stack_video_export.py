@@ -568,6 +568,7 @@ class StackVideoExportDialog(QDialog):
         if self._backend_probe is not None:
             self._backend_probe.cancel()
             self._backend_probe = None
+        self._probe_signals.clear()
 
     def _start_backend_probe(self) -> None:
         self._stop_backend_probe()

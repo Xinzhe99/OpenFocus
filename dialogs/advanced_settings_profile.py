@@ -25,7 +25,7 @@ def _float_in(minimum, maximum):
     return lambda value: (
         isinstance(value, (int, float))
         and type(value) is not bool
-        and minimum <= float(value) <= maximum
+        and minimum <= value <= maximum
     )
 
 
