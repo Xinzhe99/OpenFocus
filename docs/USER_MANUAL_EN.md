@@ -474,10 +474,12 @@ without your own images. Also handy for verifying an installation.
 
 ### Sharpness Curve
 
-A small curve above the source navigation slider shows the per-frame
-sharpness (normalized). Out-of-focus frames appear as dips marked with a
-red dot. Click anywhere on the curve to jump to that frame; hovering
-shows the frame number.
+A small curve above the source navigation slider shows relative sharpness for
+included frames. Hover for the source row, filename and sharpness score, or
+click to jump to the frame. In stacks with at least four included frames, red
+dots mark scores below the threshold, which defaults to 35% of the peak.
+Right-click the curve to adjust the threshold for the current session or export
+the plotted scores and source-frame identities to CSV.
 
 ### Multi-page TIFF Stacks
 
