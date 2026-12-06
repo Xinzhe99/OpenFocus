@@ -679,7 +679,7 @@ ZH = {
     "result_zoom_in": "放大结果",
     "result_zoom_out": "缩小结果",
     "result_zoom_slider": "连续调节结果缩放倍率",
-    "result_zoom_level": "结果缩放：相对适应窗口 {zoom}",
+    "result_zoom_level": "结果缩放：{zoom}",
     "result_zoom_empty": "没有可缩放的结果",
     "btn_roi_hint": "选择感兴趣区域（ROI）进行预览",
     "msg_update_needs_elevation": "安装目录需要管理员权限才能写入。请改为在发布页下载安装包更新。",

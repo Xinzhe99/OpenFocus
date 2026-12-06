@@ -63,6 +63,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Turntable and interactive HTML exports open with the same orientation.
 
 ### Fixed
+- The result zoom button, tooltip, and screen reader label all report the same
+  image-pixel percentage, including on high-DPI displays.
 - Batch processing and Watch Folder use the selected exposure reference position
   in each stack. The CLI accepts `--exposure-reference-frame`.
 - GIF, multi-page TIFF, processed input export, and live preview respect the

@@ -650,7 +650,7 @@ PACK = {
     "result_zoom_in": "Ampliar resultado",
     "result_zoom_out": "Reduzir resultado",
     "result_zoom_slider": "Ajustar ampliação do resultado",
-    "result_zoom_level": "Zoom do resultado: {zoom} em relação ao ajuste à janela",
+    "result_zoom_level": "Zoom do resultado: {zoom}",
     "result_zoom_empty": "Nenhum resultado para ampliar ou reduzir",
     "btn_roi_hint": "Selecionar região de interesse para prévia",
     "msg_update_needs_elevation": "A pasta de instalação não é gravável sem direitos de administrador. Atualize pelo instalador da página de lançamentos.",
