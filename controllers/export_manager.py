@@ -1606,11 +1606,10 @@ class ExportManager:
         labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(
             window, target_type, record, checked_indices)
 
-        duration_dialog = _resolve_lazy('DurationDialog')(window)
-        if not duration_dialog.exec():
+        gif_dialog = _resolve_lazy('DurationDialog')(window)
+        if not gif_dialog.exec():
             return
 
-        duration_ms = duration_dialog.get_duration()
         default_filename = self.generate_default_filename() + ".gif"
         from utils.settings_store import image_save_default, remember_image_save
         file_path, _ = FileDialog.getSaveFileName(
@@ -1619,8 +1618,6 @@ class ExportManager:
             image_save_default(default_filename),
             "GIF Files (*.gif);;All Files (*)",
         )
-        if file_path:
-            remember_image_save(file_path)
 
         if not file_path or self.gif_worker is not None or _window_unavailable(window):
             return
@@ -1634,6 +1631,11 @@ class ExportManager:
             show_error_box(window, trans.t('msg_save_failed_title'), trans.t('msg_save_failed_text'), str(exc))
             return
 
+        duration_ms = gif_dialog.get_duration()
+        resolution = gif_dialog.get_resolution()
+        remember_image_save(file_path)
+        gif_dialog.save_preferences()
+
         from utils.frame_pixels import _PixelProgress
         self.gif_progress_dialog = _PixelProgress(
             window, trans.t('msg_gif_saving_text'), cancellable=True)
@@ -1646,7 +1648,7 @@ class ExportManager:
         self.gif_worker = _resolve_lazy('GifSaverWorker')(
             images_to_save, file_path, duration_sec, labels,
             target_type, scale_cfg=scale_cfg, watermark_cfg=wm_cfg,
-            linear_dng_metadata=metadata, watermark_context=wm_context)
+            linear_dng_metadata=metadata, watermark_context=wm_context, resolution=resolution)
         self.gif_worker.finished_signal.connect(
             lambda success, msg: self.on_gif_saved(success, msg, duration_ms)
         )
