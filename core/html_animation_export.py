@@ -55,6 +55,7 @@ class HtmlAnimationOptions:
     show_footer: bool = True
     theme: str = "auto"  # "auto", "dark", "light"
     language: str = "en"
+    frame_range: tuple[int, int] | None = None  # Zero-based, end exclusive.
 
     def normalized(self) -> "HtmlAnimationOptions":
         fmt = str(self.image_format or "webp").strip().lower()
@@ -85,6 +86,7 @@ class HtmlAnimationOptions:
             show_footer=bool(self.show_footer),
             theme=theme,
             language=normalize_viewer_lang(self.language),
+            frame_range=self.frame_range,
         )
 
 
@@ -212,6 +214,13 @@ def encode_frame_data_uri(
     Returns ``(data_uri, width, height)``. Falls back to JPEG if WebP encoding
     is unavailable in the local OpenCV and Pillow builds.
     """
+    encoded, mime, w, h = _encode_frame(frame, max_width, quality, image_format,
+                                        linear_dng_metadata, should_cancel)
+    b64 = base64.b64encode(encoded).decode("ascii")
+    return f"data:{mime};base64,{b64}", w, h
+
+
+def _encode_frame(frame, max_width, quality, image_format, linear_dng_metadata, should_cancel):
     max_w = int(max_width)
     bgr = _resize_for_web(
         _to_bgr_uint8(
@@ -262,9 +271,7 @@ def encode_frame_data_uri(
             Image.fromarray(rgb).save(bio, format="JPEG", quality=q)
             encoded_bytes = bio.getvalue()
 
-    del bgr
-    b64 = base64.b64encode(encoded_bytes).decode("ascii")
-    return f"data:{mime};base64,{b64}", w, h
+    return encoded_bytes, mime, w, h
 
 
 def _safe_json_for_script(obj) -> str:
@@ -319,6 +326,78 @@ def _frame_encoding_bytes(frame, opts, develop):
     return 4 * 1024 ** 2 + resolution_bytes + conversion_bytes + codec_bytes + develop_bytes
 
 
+def _frame_indices(count, opts):
+    start, stop = opts.frame_range if opts.frame_range is not None else (0, count)
+    if not 0 <= start < stop <= count:
+        raise ValueError("HTML export requires a non-empty range within the focus stack.")
+    return range(start, stop)
+
+
+def _label_json(labels, index):
+    label = labels[index] if labels is not None and index < len(labels) else None
+    return _safe_json_for_script(str(label) if label else f"Plane {index + 1}")
+
+
+def _settings_json(opts, width, height):
+    return _safe_json_for_script({
+        "fps": opts.fps,
+        "pingPong": opts.ping_pong,
+        "autoplay": opts.autoplay,
+        "width": width,
+        "height": height,
+        "theme": opts.theme,
+        "lang": opts.language,
+        "langNames": VIEWER_LANG_NAMES,
+        "i18n": HTML_ANIM_VIEWER_I18N,
+    })
+
+
+def estimate_html_animation_size(frames, *, labels=None, fused_image=None, options=None,
+                                 should_cancel=None, linear_dng_metadata=None) -> int:
+    """Estimate UTF-8 output size with at most 13 focus frames and one comparison frame."""
+    from core.resource_policy import probe_memory, require_memory
+    from core.source_frames import without_source_cache_growth
+
+    opts = (options or HtmlAnimationOptions()).normalized()
+    indices = _frame_indices(len(frames), opts)
+    include_fused = opts.include_fused_frame and fused_image is not None
+    snapshot = probe_memory()
+
+    def measure(frame):
+        if should_cancel is not None and should_cancel():
+            raise HtmlAnimationExportCancelled("cancelled")
+        require_memory(_frame_encoding_bytes(frame, opts, linear_dng_metadata is not None), snapshot)
+        with without_source_cache_growth():
+            encoded, mime, width, height = _encode_frame(
+                frame, opts.max_width, opts.quality, opts.image_format, linear_dng_metadata, should_cancel)
+        uri_size = len(f"data:{mime};base64,") + 4 * ((len(encoded) + 2) // 3)
+        return uri_size, width, height
+
+    first = indices.start
+    size, width, height = measure(frames[first])
+    size += len(_label_json(labels, first))
+    remaining = len(indices) - 1
+    # Use the first frame for the template dimensions, then sample the middle
+    # of each stratum across the remaining range.
+    samples = min(remaining, 12)
+    for sample in range(samples):
+        lo = first + 1 + sample * remaining // samples
+        hi = first + 1 + (sample + 1) * remaining // samples
+        index = (lo + hi - 1) // 2
+        uri_size, _, _ = measure(frames[index])
+        size += (hi - lo) * (uri_size + len(_label_json(labels, index)))
+
+    prefix, suffix = _animation_template(opts, len(indices), width, height, include_fused)
+    size += len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
+    size += len('{"frames":[') + len(indices) * len('{"src":"","label":}') + remaining
+    if include_fused:
+        uri_size, _, _ = measure(fused_image)
+        size += len('],"fused":{"src":""}') + uri_size
+    else:
+        size += len('],"fused":null')
+    return size + len(_settings_json(opts, width, height))
+
+
 def _ordered_encodings(frames, encode, workers, check_cancel):
     if workers == 1:
         for frame in frames:
@@ -353,15 +432,17 @@ def _write_html_animation(handle, frames, labels, fused_image, options, progress
 
     if frames is not None and not hasattr(frames, "__len__"):
         frames = tuple(frames)
-    n_frames = len(frames) if frames is not None else 0
-    if not n_frames:
-        raise ValueError("At least one focus-stack frame is required for HTML export.")
     check_cancel()
     opts = (options or HtmlAnimationOptions()).normalized()
+    indices = _frame_indices(len(frames) if frames is not None else 0, opts)
+    n_frames = len(indices)
+
+    def selected_frames():
+        return (frames[index] for index in indices) if opts.frame_range is not None else iter(frames)
     extras = (fused_image,) if opts.include_fused_frame and fused_image is not None else ()
     total_steps = n_frames + len(extras)
     per_frame_bytes = 0
-    for frame in chain(frames, extras):
+    for frame in chain(selected_frames(), extras):
         check_cancel()
         per_frame_bytes = max(per_frame_bytes, _frame_encoding_bytes(frame, opts, linear_dng_metadata is not None))
     snapshot = probe_memory()
@@ -386,7 +467,7 @@ def _write_html_animation(handle, frames, labels, fused_image, options, progress
                 image_format=opts.image_format, linear_dng_metadata=linear_dng_metadata,
                 should_cancel=should_cancel)
 
-    with closing(_ordered_encodings(chain(frames, extras), encode, workers, check_cancel)) as encodings:
+    with closing(_ordered_encodings(chain(selected_frames(), extras), encode, workers, check_cancel)) as encodings:
         for index, (uri, frame_width, frame_height) in enumerate(encodings):
             check_cancel()
             if index == 0:
@@ -401,34 +482,23 @@ def _write_html_animation(handle, frames, labels, fused_image, options, progress
             else:
                 if index:
                     write(',')
-                label = (str(labels[index]) if labels is not None and index < len(labels) and labels[index]
-                         else f"Plane {index + 1}")
+                label_json = _label_json(labels, indices[index])
                 write('{"src":"')
                 write(uri)
-                write('","label":' + _safe_json_for_script(label) + '}')
+                write('","label":' + label_json + '}')
             del uri
             if progress_callback is not None:
                 progress_callback(index + 1, total_steps)
     check_cancel()
     if not extras:
         write('],"fused":null')
-    settings = {
-        "fps": opts.fps,
-        "pingPong": opts.ping_pong,
-        "autoplay": opts.autoplay,
-        "width": width,
-        "height": height,
-        "theme": opts.theme,
-        "lang": opts.language,
-        "langNames": VIEWER_LANG_NAMES,
-        "i18n": HTML_ANIM_VIEWER_I18N,
-    }
-    write(',' + _safe_json_for_script(settings)[1:])
+    write(',' + _settings_json(opts, width, height)[1:])
     write(suffix)
 
 
 def _animation_template(opts, n_frames, width, height, include_fused):
     safe_title = html.escape(opts.title)
+    strings = HTML_ANIM_VIEWER_I18N[opts.language]
 
     fps_choices = sorted({4, 8, 10, 15, 24, 30, int(round(opts.fps))})
     fps_options_html = "\n".join(
@@ -701,20 +771,20 @@ def _animation_template(opts, n_frames, width, height, include_fused):
       <h1 class="title">{safe_title}</h1>
       <div class="header-meta">
         <span id="metaDims">{width}&times;{height} &middot; {n_frames} frames</span>
-        <select id="selLang" class="select" aria-label="Language" data-i18n-title="langTip"></select>
+        <select id="selLang" class="select" aria-label="{html.escape(strings['langTip'])}" data-i18n-aria="langTip" data-i18n-title="langTip"></select>
         <button id="btnTheme" class="btn" type="button" data-i18n="themeBtn" data-i18n-title="themeTitle" title="Toggle light/dark theme">Theme</button>
       </div>
     </header>
 
-    <section id="stage" class="stage-wrap" aria-label="Interactive focus stack viewer">
-      <canvas id="viewerCanvas" class="stage-canvas" width="{max(1, width)}" height="{max(1, height)}" aria-label="Focus stack frame"></canvas>
+    <section id="stage" class="stage-wrap" aria-label="{html.escape(strings['viewerAria'])}" data-i18n-aria="viewerAria">
+      <canvas id="viewerCanvas" class="stage-canvas" width="{max(1, width)}" height="{max(1, height)}" aria-label="{html.escape(strings['frameAria'])}" data-i18n-aria="frameAria"></canvas>
       <div id="frameBadge" class="badge hud">1 / {n_frames}</div>
       <div id="dragHint" class="hint-pill hud" data-i18n="hintDefault">&larr; Drag or wheel to focus &middot; M or Right-Click for Loupe &rarr;</div>
     </section>
 
-    <section class="controls" aria-label="Playback controls">
+    <section class="controls" aria-label="{html.escape(strings['controlsAria'])}" data-i18n-aria="controlsAria">
       <div class="scrubber-row">
-        <input id="scrubber" class="scrubber" type="range" min="0" max="{n_frames - 1}" value="0" step="1" aria-label="Focus plane slider">
+        <input id="scrubber" class="scrubber" type="range" min="0" max="{n_frames - 1}" value="0" step="1" aria-label="{html.escape(strings['sliderAria'])}" data-i18n-aria="sliderAria">
         <span id="frameCounter" class="counter">1 / {n_frames}</span>
       </div>
       <div class="toolbar">
@@ -727,7 +797,7 @@ def _animation_template(opts, n_frames, width, height, include_fused):
           <button id="btnLoupe" class="btn" type="button" data-i18n="loupeBtn" data-i18n-title="loupeTitle" title="Toggle Magnifier Loupe (M) or hold Right-Click / Alt (Wheel: zoom, Ctrl+Wheel or [ ]: size, Shift+Wheel: focus)" aria-pressed="false">Loupe</button>
           <button id="btnLoupeShape" class="btn" type="button" data-i18n-title="loupeShapeTitle" title="Toggle Square / Circle Loupe (L)" hidden>Square</button>
           <button id="btnMode" class="btn" type="button" data-i18n-title="modeTitle" title="Toggle Ping-Pong / Loop playback">Ping-Pong</button>
-          <select id="fpsSelect" class="select" aria-label="Playback speed (FPS)" data-i18n-title="fpsAria">
+          <select id="fpsSelect" class="select" aria-label="{html.escape(strings['fpsAria'])}" data-i18n-aria="fpsAria" data-i18n-title="fpsAria">
 {fps_options_html}
           </select>
 {fused_btn_html}        </div>
@@ -807,7 +877,10 @@ def _animation_template(opts, n_frames, width, height, include_fused):
       for (var j = 0; j < tips.length; j++) {{
         tips[j].title = t(tips[j].getAttribute("data-i18n-title"));
       }}
-      if (fpsSelect) fpsSelect.setAttribute("aria-label", t("fpsAria"));
+      var labels = document.querySelectorAll("[data-i18n-aria]");
+      for (var a = 0; a < labels.length; a++) {{
+        labels[a].setAttribute("aria-label", t(labels[a].getAttribute("data-i18n-aria")));
+      }}
       updateModeButton();
       updateLoupeUi();
       setPlaying(playing);

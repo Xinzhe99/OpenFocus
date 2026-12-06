@@ -1786,12 +1786,99 @@ def test_retouch_filmstrip_fits_64px_thumbnails_labels_and_scrollbar(qapp):
         assert dlg.btn_prev.width() >= 32
         assert dlg.btn_next.width() >= 32
         for row in range(dlg.frame_list.count()):
-            hint = dlg.frame_list.item(row).sizeHint()
-            assert hint.height() >= 64 + dlg.frame_list.fontMetrics().height() + 8
+            assert dlg.frame_list.sizeHintForRow(row) >= 64 + dlg.frame_list.fontMetrics().height() + 8
     finally:
         dlg._allow_close = True
         dlg.close()
         dlg.deleteLater()
+
+
+def test_filmstrip_wheel_resizes_captured_detail_and_saves_preference(qapp, tmp_path, monkeypatch):
+    from time import monotonic
+
+    from PyQt6.QtCore import QPoint, QPointF, QSettings, QSize, Qt
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtTest import QTest
+
+    from controllers.output_manager import OutputRecord
+    from dialogs.retouch import RetouchDialog
+    from utils import retouch, settings_store
+
+    path = str(tmp_path / 'filmstrip.ini')
+    settings = QSettings(path, QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    pixels = np.empty((224, 224, 3), np.uint8)
+    pixels[:, 0::4] = pixels[:, 1::4] = (15, 30, 235)
+    pixels[:, 2::4] = pixels[:, 3::4] = (245, 30, 20)
+    frames = [pixels] * 8
+    monkeypatch.setattr(retouch, '_NAVIGATION_PREVIEW_BYTES', len(frames) * 64 * 64 * 3)
+    record = OutputRecord.create(pixels, 'filmstrip.png', context=_context(frames, pixels))
+
+    def open_dialog():
+        dialog = RetouchDialog(None, record=record, apply_callback=lambda *_: (True, ''))
+        dialog.show()
+        _wait_for_source(qapp, dialog)
+        return dialog
+
+    def close_dialog(dialog):
+        dialog._allow_close = True
+        dialog.close()
+        qapp.processEvents()
+
+    dialog = open_dialog()
+    try:
+        view = dialog.frame_list
+        assert view.iconSize().width() == 64
+        assert dialog.doc.source_navigation_previews[0].shape == (64, 64, 3)
+        dialog._next_frame()
+        _wait_for_source(qapp, dialog)
+        position = view.visualItemRect(view.item(1)).center()
+        viewport = view.viewport()
+
+        def wheel(delta, modifiers):
+            event = QWheelEvent(QPointF(position), QPointF(viewport.mapToGlobal(position)),
+                                QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+                                modifiers, Qt.ScrollPhase.NoScrollPhase, False)
+            qapp.sendEvent(viewport, event)
+            qapp.processEvents()
+
+        wheel(120, Qt.KeyboardModifier.NoModifier)
+        assert view.iconSize().width() == 64
+        wheel(360, Qt.KeyboardModifier.ControlModifier)
+        wheel(120, Qt.KeyboardModifier.ControlModifier)
+        assert view.iconSize() == QSize(112, 112)
+        assert dialog.doc.frame_index == view.currentRow() == 1
+        assert view.visualItemRect(view.item(1)).height() <= viewport.height()
+        dpr = viewport.devicePixelRatioF()
+        delegate = view.itemDelegate()
+        deadline = monotonic() + 4
+        while not (1 in delegate._icons and delegate._icons[1][2]) and monotonic() < deadline:
+            QTest.qWait(10)
+        icon = delegate._icons[1][0]
+        image = icon.pixmap(QSize(112, 112), dpr).toImage()
+        assert image.width() >= round(112 * min(dpr, 2))
+        reds = [image.pixelColor(x, image.height() // 2).red() for x in range(8, 40)]
+        assert min(reds) < 40 and max(reds) > 200
+        qapp.setActiveWindow(dialog)
+        dialog.source_canvas.setFocus()
+        qapp.processEvents()
+        assert dialog.source_canvas.hasFocus()
+        QTest.keyClick(dialog.source_canvas, Qt.Key.Key_Period)
+        _wait_for_source(qapp, dialog)
+        assert dialog.doc.frame_index == 2
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=view.visualItemRect(view.item(1)).center())
+        _wait_for_source(qapp, dialog)
+        assert dialog.doc.frame_index == 1
+    finally:
+        close_dialog(dialog)
+
+    settings.sync()
+    monkeypatch.setattr(settings_store, '_settings_singleton', QSettings(path, QSettings.Format.IniFormat))
+    reopened = open_dialog()
+    try:
+        assert reopened.frame_list.iconSize() == QSize(112, 112)
+    finally:
+        close_dialog(reopened)
 
 
 def test_sharpness_worker_uses_bounded_preview_and_emits_progress(qapp, monkeypatch, tmp_path):

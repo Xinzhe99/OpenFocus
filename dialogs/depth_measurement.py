@@ -5,19 +5,23 @@ import os
 import tempfile
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform
-from PyQt6.QtWidgets import QLabel, QSizePolicy, QStyle, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QWidget
 
 from core.depth_measurement import DepthProfile
 from locales.depth_measurement_i18n import measurement_text
+from ui.context_help import register_help_target
 from utils.file_modes import apply_destination_mode
 from utils.layered_tiff import protect_sources
 from utils.platform_utils import configure_native_worker_stack
+from widgets.flow_layout import FlowPanel
+from widgets.stepper import StepperSpinBox
 
 
 class DepthMeasurementCanvas(QLabel):
     selection_changed = pyqtSignal(str, object)
+    coordinates_changed = pyqtSignal(int, object)
 
     def __init__(self, text):
         super().__init__(text)
@@ -37,7 +41,13 @@ class DepthMeasurementCanvas(QLabel):
         self.update()
 
     def has_selection(self):
-        return self._mode is not None or bool(self._selections)
+        return self._mode is not None
+
+    def has_reference_region(self):
+        return self._mode == 'step' and bool(self._selections)
+
+    def _selecting(self):
+        return self._mode is not None and len(self._selections) < (1 if self._mode == 'profile' else 2)
 
     def clear_selection(self):
         self._mode = None
@@ -58,11 +68,12 @@ class DepthMeasurementCanvas(QLabel):
         return max(0, min(width - 1, x)), max(0, min(height - 1, y))
 
     def mousePressEvent(self, event):
-        if self._mode is not None and event.button() == Qt.MouseButton.LeftButton:
+        if self._selecting() and event.button() == Qt.MouseButton.LeftButton:
             image = self.image_rect()
             if not image.isEmpty() and image.contains(event.position()):
                 point = self._pixel(event.position(), image)
                 self._drag = (point, point)
+                self.coordinates_changed.emit(len(self._selections), self._drag)
                 self.update()
                 event.accept()
                 return
@@ -73,6 +84,7 @@ class DepthMeasurementCanvas(QLabel):
             image = self.image_rect()
             if not image.isEmpty():
                 self._drag = (self._drag[0], self._pixel(event.position(), image))
+                self.coordinates_changed.emit(len(self._selections), self._drag)
                 self.update()
             event.accept()
             return
@@ -84,25 +96,30 @@ class DepthMeasurementCanvas(QLabel):
         ex, ey = end
         return min(x, ex), min(y, ey), abs(ex - x) + 1, abs(ey - y) + 1
 
+    def set_selection(self, index, start, end):
+        if self._mode is None or self._shape is None or index > len(self._selections):
+            return
+        height, width = self._shape
+        points = tuple((max(0, min(width - 1, x)), max(0, min(height - 1, y)))
+                       for x, y in (start, end))
+        self.coordinates_changed.emit(index, points)
+        if self._mode == 'profile' and points[0] == points[1]:
+            return
+        self._selections[index:index + 1] = [points]
+        if not self._selecting():
+            self.unsetCursor()
+        self.update()
+        selection = (points if self._mode == 'profile' else
+                     tuple(self._rectangle(*corners) for corners in self._selections))
+        self.selection_changed.emit(self._mode, selection)
+
     def mouseReleaseEvent(self, event):
         if self._drag is not None and event.button() == Qt.MouseButton.LeftButton:
             start, _ = self._drag
             self._drag = None
             image = self.image_rect()
             if not image.isEmpty():
-                end = self._pixel(event.position(), image)
-                mode = self._mode
-                if mode == 'profile' and start != end:
-                    self._selections.append((mode, (start, end)))
-                    self._mode = None
-                    self.unsetCursor()
-                    self.selection_changed.emit(mode, (start, end))
-                elif mode == 'step':
-                    self._selections.append((mode, self._rectangle(start, end)))
-                    if len(self._selections) == 2:
-                        self._mode = None
-                        self.unsetCursor()
-                    self.selection_changed.emit(mode, tuple(value for _, value in self._selections))
+                self.set_selection(len(self._selections), start, self._pixel(event.position(), image))
             self.update()
             event.accept()
             return
@@ -125,19 +142,18 @@ class DepthMeasurementCanvas(QLabel):
         painter.setClipRect(image)
         selections = self._selections.copy()
         if self._drag is not None:
-            shape = self._drag if self._mode == 'profile' else self._rectangle(*self._drag)
-            selections.append((self._mode, shape))
-        for i, (kind, shape) in enumerate(selections):
+            selections.append(self._drag)
+        for i, points in enumerate(selections):
             pen_style = Qt.PenStyle.SolidLine if i == 0 else Qt.PenStyle.DashLine
             painter.setPen(QPen(QColor(colors['inspectionCanvas']), 4, pen_style))
-            if kind == 'profile':
+            if self._mode == 'profile':
                 first, last = (QPointF(image.x() + (x + 0.5) * sx, image.y() + (y + 0.5) * sy)
-                               for x, y in shape)
+                               for x, y in points)
                 painter.drawLine(first, last)
                 painter.setPen(QPen(QColor(colors['accent']), 2))
                 painter.drawLine(first, last)
             else:
-                x, y, w, h = shape
+                x, y, w, h = self._rectangle(*points)
                 rect = QRectF(image.x() + x * sx, image.y() + y * sy, w * sx, h * sy)
                 painter.drawRect(rect)
                 painter.setPen(QPen(QColor(colors['accent']), 2, pen_style))
@@ -147,6 +163,72 @@ class DepthMeasurementCanvas(QLabel):
                 painter.setPen(QColor(colors['textOnAccent']))
                 painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, 'AB'[i])
         painter.end()
+
+
+class DepthMeasurementCoordinates(FlowPanel):
+    applied = pyqtSignal(int, object, object)
+
+    def __init__(self, index):
+        super().__init__(h_spacing=6, v_spacing=4)
+        self._index = index
+        self._profile = False
+        self._region = QLabel('AB'[index])
+        self.add(self._region)
+        self._fields = []
+        tip = measurement_text('coordinate_tip')
+        for axis in ('X1', 'Y1', 'X2', 'Y2'):
+            label = QLabel(axis)
+            field = StepperSpinBox()
+            field.setProperty('compactSpin', True)
+            field.setToolTip(tip)
+            field.valueChanged.connect(self._update_apply)
+            register_help_target(field, 'widget_tip')
+            label.setBuddy(field)
+            self._fields.append((axis, field))
+            control = QWidget()
+            row = QHBoxLayout(control)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            row.addWidget(label)
+            row.addWidget(field)
+            self.add(control)
+        self._apply = QPushButton(measurement_text('use_coordinates'))
+        self._apply.setObjectName('secondaryButton')
+        self._apply.setAutoDefault(False)
+        self._apply.setToolTip(tip)
+        self._apply.clicked.connect(self._submit)
+        register_help_target(self._apply, 'widget_tip')
+        self.add(self._apply)
+        self.hide()
+
+    def begin(self, mode, shape):
+        self._profile = mode == 'profile'
+        self._region.setVisible(not self._profile)
+        height, width = shape
+        for (axis, field), maximum in zip(self._fields, (width - 1, height - 1) * 2):
+            with QSignalBlocker(field):
+                field.setMaximum(maximum)
+                field.setValue(0)
+            field.setAccessibleName(axis if self._profile else f'{self._region.text()} {axis}')
+        self._update_apply()
+
+    def set_points(self, points):
+        (x1, y1), (x2, y2) = points
+        for (_, field), value in zip(self._fields, (x1, y1, x2, y2)):
+            with QSignalBlocker(field):
+                field.setValue(value)
+        self._update_apply()
+
+    def _points(self):
+        x1, y1, x2, y2 = (int(field.value()) for _, field in self._fields)
+        return (x1, y1), (x2, y2)
+
+    def _update_apply(self):
+        start, end = self._points()
+        self._apply.setEnabled(not self._profile or start != end)
+
+    def _submit(self):
+        self.applied.emit(self._index, *self._points())
 
 
 class DepthProfilePlot(QWidget):

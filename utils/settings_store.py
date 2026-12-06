@@ -57,6 +57,7 @@ LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
 _WIPE_DIVIDER_KEY = 'ui/wipe_divider_ratio'
+RETOUCH_FILMSTRIP_SIZE_KEY = 'retouch/filmstrip_size'
 _MAGNIFIER_KEYS = {
     'source': ('ui/source_magnifier_size', 'ui/source_magnifier_zoom'),
     'result': ('ui/result_magnifier_size', 'ui/result_magnifier_zoom'),
@@ -101,6 +102,7 @@ _PERSISTED_FIELDS = {
     "align_cache_enabled": ("rendering/align_cache_enabled", True, "bool"),
     "output_name_prefix": ("export/name_prefix", "", "str"),
     "strip_exif_on_export": ("export/strip_exif_on_export", False, "bool"),
+    "export_copy_path": ("export/copy_path", "default", "str"),
     "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, "bool"),
     "output_filename_template": ("export/filename_template", "", "str"),
     "render_complete_sound": ("ui/render_complete_sound", True, "bool"),
@@ -562,6 +564,7 @@ def restore_default_settings(window) -> None:
                  DRAG_FORMAT_KEY, CONVERTER_FORMAT_KEY,
                  AI_CPU_WARNING_DISMISSED_KEY,
                  _WIPE_DIVIDER_KEY,
+                 RETOUCH_FILMSTRIP_SIZE_KEY,
                  'fusion/ai_mode', 'fusion/dtcwt_levels',
                  'fusion/ofb_depth_smoothing', 'fusion/of_blend_smoothing',
                  'retouch/auto_bg_mode', 'retouch/auto_bg_clean',

@@ -311,7 +311,7 @@ import ui.styles  # noqa: E402  (import order, see above)
 from PyQt6.QtCore import QRectF  # noqa: E402
 from PyQt6.QtGui import QAction  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
-    QComboBox, QListWidget, QPushButton, QRadioButton, QSlider, QWidget,
+    QComboBox, QLabel, QListWidget, QPushButton, QRadioButton, QSlider, QWidget,
 )
 
 from locales import trans  # noqa: E402
@@ -503,6 +503,7 @@ def _render_window(frames):
     w.registration_parameter_panel = QWidget()
     w.result_slider = QSlider()
     w.result_control_bar = QWidget()
+    w.lbl_result_info = QLabel()
     w.add_label_action = QAction()
     w.output_list = QListWidget()
     w.lbl_result_img = _StubResultView()

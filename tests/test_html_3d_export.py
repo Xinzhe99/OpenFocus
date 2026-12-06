@@ -21,6 +21,7 @@ from core.html_3d_export import (
     build_html_3d_viewer,
     encode_heightfield_png_data_uri,
     encode_lut_hex,
+    estimate_html_3d_size,
     export_html_3d,
 )
 from core.stereo_3d_export import LightingSettings, RENDER_MODES
@@ -171,6 +172,51 @@ def test_export_html_3d_atomic_guards_and_cancellation(tmp_path):
         )
     assert not cancel_target.exists()
     assert not list(tmp_path.glob(".openfocus-html3d-*"))
+
+
+@pytest.mark.parametrize("with_texture", [False, True])
+def test_html_3d_estimate_matches_small_published_file(tmp_path, with_texture):
+    z, tex = _surface(120, 160, with_nans=True)
+    texture = tex if with_texture else None
+    options = Html3DOptions(max_grid_size=96, title="交互式深度图", language="zh")
+    grid_w, grid_h, estimated = estimate_html_3d_size(z, texture, options=options)
+    path = tmp_path / "viewer.html"
+    stats = export_html_3d(str(path), z, texture, options=options)
+
+    assert (grid_w, grid_h) == (96, 72)
+    assert (grid_w, grid_h) == (stats["grid_w"], stats["grid_h"])
+    assert estimated == stats["html_bytes"] == path.stat().st_size
+
+
+def test_html_3d_estimate_samples_large_texture_at_output_scale():
+    z, _ = _surface(with_nans=True)
+    texture = np.random.default_rng(85).integers(0, 256, (1200, 1800, 3), dtype=np.uint8)
+    options = Html3DOptions(max_texture_width=0, image_format="jpeg", quality=80)
+    _, _, estimated = estimate_html_3d_size(z, texture, options=options)
+    _, stats = build_html_3d_viewer(z, texture, options=options)
+
+    assert estimated == pytest.approx(stats["html_bytes"], rel=0.10)
+
+
+def test_html_3d_estimate_memory_failure_falls_back_to_grid(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QPushButton
+    from dialogs import html_3d_export
+    from tests.test_depth_dialog import _wait
+
+    def fail_estimate(*args, **kwargs):
+        raise MemoryError('texture encoding exceeded memory')
+
+    monkeypatch.setattr(html_3d_export, 'estimate_html_3d_size', fail_estimate)
+    height, texture = _surface(48, 64)
+    dialog = html_3d_export.Html3DExportDialog(height=height, texture=texture)
+    try:
+        dialog.show()
+        _wait(qapp, lambda: '64 × 48' in dialog.lbl_mesh_estimate.text(), timeout=3000)
+        assert '≈' not in dialog.lbl_mesh_estimate.text()
+        assert dialog.findChild(QPushButton, 'primaryButton').isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_html_3d_export_performance_and_compact_size():
