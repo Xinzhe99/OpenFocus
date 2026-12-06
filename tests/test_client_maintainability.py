@@ -12,7 +12,7 @@ pytest.importorskip("PyQt6")
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QMessageBox, QSlider, QWidget
+from PyQt6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QMessageBox, QSlider, QWidget
 
 from controllers.export_manager import ExportManager, _window_unavailable
 from controllers.output_manager import OutputManager, OutputRecord
@@ -372,6 +372,8 @@ def test_output_manager_atomic_publish_rollback_and_multidelete_wipe_sync(qapp, 
     window.output_label = SimpleNamespace(setText=lambda *_: None)
     window.lbl_result_img = FakeView()
     window.result_control_bar = SimpleNamespace(setVisible=lambda *_: None)
+    window.lbl_result_info = QLabel(window)
+    window.result_slider = QWidget(window)
     window.fusion_results = []
     window.fusion_result = None
     window.wipe_active = True

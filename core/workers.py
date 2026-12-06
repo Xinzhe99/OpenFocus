@@ -2,7 +2,7 @@ from typing import Optional
 
 from functools import partial
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from PyQt6.QtCore import QThread, pyqtSignal
 import time
 import os
@@ -177,7 +177,7 @@ class StackLoadWorker(QThread):
 
     def __init__(self, loader, folder=None, video=None, filepaths=None, scale=1.0,
                  thread_count: int = 0, resource_preference: str = "balanced", exclude_paths=(),
-                 linear_raw=False, expected_metadata=None):
+                 linear_raw=False, expected_metadata=None, filter_append_paths=None):
         super().__init__()
         configure_native_worker_stack(self)
         self.loader = loader
@@ -190,6 +190,9 @@ class StackLoadWorker(QThread):
         self.exclude_paths = tuple(path for path in exclude_paths if path)
         self.linear_raw = linear_raw
         self.expected_metadata = expected_metadata
+        self.filter_append_paths = filter_append_paths
+        self.duplicate_sources = 0
+        self.duplicates_only = False
         self.linear_dng_metadata = None
         self.source_icc_profiles = ()
         self.prepare_result = None
@@ -217,6 +220,11 @@ class StackLoadWorker(QThread):
             else:
                 setattr(self.loader, name, value)
         self._previous_loader_state.clear()
+
+    def _filter_folder_append_paths(self, paths):
+        paths, self.duplicate_sources = self.filter_append_paths(paths)
+        self.duplicates_only = bool(self.duplicate_sources and not paths)
+        return paths
 
     def run(self):
         from core.image_loader import SourceExifTooLarge
@@ -258,13 +266,20 @@ class StackLoadWorker(QThread):
                             paths = list(self.filepaths or ([self.video] if self.video else []))
                         paths = [path for path in paths if not any(
                             same_path(path, excluded) for excluded in self.exclude_paths)]
-                        ok, msg, imgs, names = self.loader.load_linear_raw_stack(
-                            paths, scale_factor=self.scale, thread_count=self.thread_count,
-                            resource_preference=self.resource_preference,
-                            expected_metadata=self.expected_metadata)
+                        if self.filter_append_paths is not None:
+                            paths = self._filter_folder_append_paths(paths)
+                        if self.duplicates_only:
+                            ok, msg, imgs, names = False, '', [], []
+                        else:
+                            ok, msg, imgs, names = self.loader.load_linear_raw_stack(
+                                paths, scale_factor=self.scale, thread_count=self.thread_count,
+                                resource_preference=self.resource_preference,
+                                expected_metadata=self.expected_metadata)
                         if ok:
                             self.linear_dng_metadata = self.loader.linear_dng_metadata
                     elif self.folder:
+                        if self.filter_append_paths is not None:
+                            options['filter_paths'] = self._filter_folder_append_paths
                         ok, msg, imgs, names = self.loader.load_from_folder(
                             self.folder, scale_factor=self.scale, exclude_paths=self.exclude_paths, **options)
                     elif self.video:
@@ -285,7 +300,7 @@ class StackLoadWorker(QThread):
                     # Only a successful image load publishes a fresh failure count.
                     image_load = bool(self.folder) or not self.video
                     failed_count = getattr(self.loader, 'failed_count', 0) if image_load and ok else 0
-                    if not ok or failed_count:
+                    if (not ok or failed_count) and not self.duplicates_only:
                         if self.is_cancelled or msg == 'CANCELLED':
                             operation.cancel()
                         else:
@@ -1878,6 +1893,19 @@ class AdaptiveSplitWorker(QThread):
             self.progress.emit(done, total)
 
 
+@dataclass(frozen=True)
+class _BatchRetryTask:
+    name: str
+    data: object
+    paths: tuple[str, ...]
+    directory: bool = False
+    split_source: str = ''
+
+    def is_available(self) -> bool:
+        exists = os.path.isdir if self.directory else os.path.isfile
+        return bool(self.paths) and all(exists(path) for path in self.paths)
+
+
 class BatchWorker(QThread):
     """批处理工作线程"""
 
@@ -1891,11 +1919,15 @@ class BatchWorker(QThread):
                  import_mode="multiple_folders", split_method=None, split_param=None,
                  single_folder_images_with_times=None, use_gpu: bool = True,
                  exposure_match: bool = False, resource_preference="balanced",
-                 runtime_settings=None, registration_parameters=None):
+                 runtime_settings=None, registration_parameters=None, *,
+                 retry_tasks=None, previous_artifacts=()):
         super().__init__()
         configure_native_worker_stack(self)
         self.resource_preference = resource_preference
         self.folder_paths = list(folder_paths)
+        self._retry_tasks = retry_tasks
+        if retry_tasks is not None and import_mode == 'multiple_folders':
+            self.folder_paths = [task.data for task in retry_tasks]
         self.output_type = output_type
         self.output_path = output_path
         settings = processing_settings or {}
@@ -1907,6 +1939,8 @@ class BatchWorker(QThread):
             self.processing_settings.get('flat_field_path', ''),
             self.processing_settings.get('defect_mask_path', ''),
         ))
+        for path in previous_artifacts:
+            self._excluded_frame_paths.add(path)
         self._strip_exif = bool(self.processing_settings.get('strip_exif', False))
         self.written_paths = []
         self.aligned_stacks = []
@@ -2052,6 +2086,7 @@ class BatchWorker(QThread):
         ome_reader_path = None
         listing_errors = {}
         video_session = None
+        missing_groups = {}
 
         def _task_name_for(path):
             if os.path.isfile(path) and is_video_file(path):
@@ -2085,20 +2120,45 @@ class BatchWorker(QThread):
                 if ome:
                     from core.ome_tiff import inspect_ome_tiff, OmeGroup
                     from tifffile import TiffFile
+                    retry_by_source = None
+                    if self._retry_tasks is not None:
+                        retry_by_source = {}
+                        for retry in self._retry_tasks:
+                            groups = retry_by_source.setdefault(retry.paths[0], [])
+                            if isinstance(retry.data, OmeGroup):
+                                groups.append(retry.data)
                     from locales import trans
                     output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
                     if output_format not in ('png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff'):
                         raise ValueError(trans.t('batch_ome_format_error'))
                     tasks = []
-                    for path in self.folder_paths:
+                    for path in self.folder_paths if retry_by_source is None else retry_by_source:
+                        requested = retry_by_source[path] if retry_by_source is not None else ()
                         try:
                             series = inspect_ome_tiff(path, lambda: self.is_cancelled)
-                            tasks.extend((group.name, group) for item in series for group in item.groups())
+                            groups = (group for item in series for group in item.groups())
+                            if requested:
+                                selected = {group.name for group in requested}
+                                by_name = {group.name: group for group in groups if group.name in selected}
+                                for group in requested:
+                                    refreshed = by_name.get(group.name)
+                                    if refreshed is None:
+                                        missing_groups[path, group.name] = KeyError(group.name)
+                                    tasks.append((group.name, refreshed or group))
+                            else:
+                                tasks.extend((group.name, group) for group in groups)
                         except RegistrationCancelled:
                             break
                         except Exception as exc:
                             listing_errors[path] = exc
-                            tasks.append((os.path.basename(path), path))
+                            if requested:
+                                tasks.extend((group.name, group) for group in requested)
+                            else:
+                                tasks.append((os.path.basename(path), path))
+                elif self._retry_tasks is not None:
+                    tasks = [(task.name, task.data) for task in self._retry_tasks]
+                    if split:
+                        source = self._retry_tasks[0].split_source
                 elif split:
                     stacks = self._split_images_for_processing()
                     source = os.path.dirname(stacks[0][0][0]) if stacks and stacks[0] else ''
@@ -2106,9 +2166,10 @@ class BatchWorker(QThread):
                              for i, stack in enumerate(stacks)]
                 else:
                     tasks = [(_task_name_for(path), path) for path in self.folder_paths]
-                if not ome:
+                if not ome and not (split and self._retry_tasks is not None):
                     self._refuse_earlier_result_as_input(stacks if split else None, listing_errors)
                 total = len(tasks)
+                retry_tasks = []
                 for index, (name, data) in enumerate(tasks):
                     task = {'name': name, 'status': 'not_started', 'artifacts': [], 'failures': []}
                     self.task_results.append(task)
@@ -2124,8 +2185,10 @@ class BatchWorker(QThread):
                     with log_operation("batch_folder", task_name=name, folder=source_path,
                                        index=index, total=total) as folder_operation:
                         try:
-                            if not split and group is None and source_path in listing_errors:
+                            if not split and source_path in listing_errors:
                                 raise listing_errors[source_path]
+                            if group is not None and (source_path, name) in missing_groups:
+                                raise missing_groups[source_path, name]
                             with heavy_job(lambda: self.is_cancelled), scratch_directory(separate=True):
                                 if split:
                                     output_format = self.processing_settings.get('format', 'png').lstrip('.').lower()
@@ -2164,6 +2227,15 @@ class BatchWorker(QThread):
                             task['error'] = str(exc)
                             if isinstance(exc, RejectedAlignmentFrame) and exc.source_name:
                                 task['error'] += f'\n{exc.source_name}'
+                            if split:
+                                if data and all(item[0] for item in data):
+                                    paths = tuple(dict.fromkeys(item[0] for item in data))
+                                    retry_tasks.append(_BatchRetryTask(name, data, paths, split_source=source))
+                            else:
+                                directory = not ome and (
+                                    not is_video_file(source_path) or os.path.isdir(source_path)
+                                )
+                                retry_tasks.append(_BatchRetryTask(name, data, (source_path,), directory))
                     self.progress_updated.emit(index + 1, total, trans_batch_progress(index + 1, total, name))
                 counts = _count_task_states(self.task_results, total)
                 if counts['failed'] or counts['partial']:
@@ -2176,6 +2248,7 @@ class BatchWorker(QThread):
                     'cancelled': self.is_cancelled, 'outputs': list(self.written_paths),
                     'aligned_stacks': [item for item in self.aligned_stacks if item['files']],
                     'watermark_outputs': bool(self._stack_watermark('output')),
+                    'retry_tasks': retry_tasks if not self.is_cancelled else [],
                     'tasks': list(self.task_results), 'counts': counts})
             except Exception as exc:
                 operation.fail()
@@ -2907,7 +2980,8 @@ class GifSaverWorker(QThread):
     finished_signal = pyqtSignal(bool, str)  # success, message
 
     def __init__(self, images, file_path, duration_sec, label_manager, target_type, scale_cfg=None,
-                 linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None):
+                 linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None,
+                 resolution='original'):
         super().__init__()
         configure_native_worker_stack(self)
         self.images = tuple(images)
@@ -2919,6 +2993,7 @@ class GifSaverWorker(QThread):
         self.watermark_cfg = watermark_cfg
         self.watermark_context = watermark_context
         self.linear_dng_metadata = linear_dng_metadata
+        self.resolution = resolution
         self.is_cancelled = False
 
     def cancel(self):
@@ -2927,11 +3002,16 @@ class GifSaverWorker(QThread):
     def run(self):
         import tempfile
         from PIL import Image, GifImagePlugin
+        from core.source_frames import without_source_cache_growth
+        from core.stack_video_export import RESOLUTION_PRESETS
+
         temporary = None
         with log_operation("gif_save", file_path=self.file_path, duration_sec=self.duration_sec,
                            target_type=self.target_type, scale_cfg=self.scale_cfg,
+                           resolution=self.resolution,
                            **frame_details(self.images)) as operation:
             try:
+                max_edge = RESOLUTION_PRESETS[self.resolution]
                 if not self.images:
                     raise ValueError('Cannot save a GIF without frames')
                 duration_ms = round(self.duration_sec * 1000)
@@ -2941,7 +3021,7 @@ class GifSaverWorker(QThread):
                 # Keep Pillow's header and frame blocks intact: imageio's legacy
                 # writer assumes a 256-color table even when Pillow emits fewer.
                 # getdata encodes only the current frame, unlike save_all.
-                with open(temporary, 'wb') as writer:
+                with without_source_cache_growth(), open(temporary, 'wb') as writer:
                     for index, frame in enumerate(self.images):
                         if self.is_cancelled:
                             raise RegistrationCancelled()
@@ -2970,6 +3050,13 @@ class GifSaverWorker(QThread):
                             except watermark.WatermarkCancelled as exc:
                                 raise RegistrationCancelled() from exc
                         image = to_display_uint8(image)
+                        if max_edge:
+                            height, width = image.shape[:2]
+                            long_edge = max(width, height)
+                            if long_edge > max_edge:
+                                ratio = max_edge / long_edge
+                                size = (max(1, round(width * ratio)), max(1, round(height * ratio)))
+                                image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
                         if image.ndim == 2:
                             image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
                         elif image.shape[2] == 3:

@@ -1599,6 +1599,7 @@ class SourceFrame:
     _tiff_strip_bytes: int = 0
     _raw_kind: str = ""
     _raw_develop_dirty: bool = False
+    _raw_develop_override: object = None
 
     def __post_init__(self):
         path = _source_lifetime_key(self.path)
@@ -1651,7 +1652,8 @@ class SourceFrame:
         # Native gray and display BGR layouts retain independent cached buffers.
         return (self.path, self.page, self.fingerprint, self.scale,
                 tuple(tuple(sorted(op.items())) for op in self.transforms),
-                self.linear_metadata, tuple(self.shape))
+                self.linear_metadata, tuple(self.shape),
+                tuple(vars(self._raw_develop_override).items()) if self._raw_develop_override else None)
 
     def cached_pixels(self):
         """Borrow decoded working pixels if present, without starting a decode."""
@@ -1739,7 +1741,8 @@ class SourceFrame:
                 if is_raw_source(self.path):
                     image = decode_image(self.path, allow_transparent_png=True,
                                          scale_factor=self.scale,
-                                         raw_develop_settings=_active_raw_develop_settings())
+                                         raw_develop_settings=(self._raw_develop_override
+                                                               or _active_raw_develop_settings()))
                     scaled_at_decode = 0 < self.scale <= 1
                 else:
                     from core.image_loader import decode_tiff_page
@@ -1750,7 +1753,8 @@ class SourceFrame:
                 if is_raw_source(self.path):
                     image = decode_image(self.path, allow_transparent_png=True,
                                          scale_factor=self.scale,
-                                         raw_develop_settings=_active_raw_develop_settings())
+                                         raw_develop_settings=(self._raw_develop_override
+                                                               or _active_raw_develop_settings()))
                     scaled_at_decode = 0 < self.scale <= 1
                 elif is_scaled_jpeg(self.path, self.scale):
                     # Reduced before its EXIF orientation, by this job's resizer.
@@ -3501,8 +3505,11 @@ def _tiff_embedded_preview(page, candidates, should_cancel):
 
 def _tiff_scan_entries(pages, page_index, header_only, should_cancel):
     """Scan physical pages lazily, with lookahead for attached previews."""
-    if page_index is not None and page_index < -1:
+    selected = page_index if isinstance(page_index, frozenset) else None
+    if ((selected is not None and not selected)
+            or (selected is None and page_index is not None and page_index < -1)):
         return
+    last_selected = max(selected) if selected is not None else page_index
     entries = enumerate(pages)
 
     def next_entry():
@@ -3512,7 +3519,8 @@ def _tiff_scan_entries(pages, page_index, header_only, should_cancel):
     entry = next_entry()
     while entry is not None:
         index, page = entry
-        if not getattr(page, 'is_reduced', False) and page_index in (None, -1, index):
+        include = index in selected if selected is not None else page_index in (None, -1, index)
+        if include and not getattr(page, 'is_reduced', False):
             following = []
             if not header_only:
                 entry = next_entry()
@@ -3520,11 +3528,11 @@ def _tiff_scan_entries(pages, page_index, header_only, should_cancel):
                     following.append(entry[1])
                     entry = next_entry()
             yield index, page, following
-            if page_index is not None:
+            if index == last_selected or page_index == -1:
                 return
             if not header_only:
                 continue
-        elif index == page_index:
+        elif index == last_selected:
             return
         entry = next_entry()
 
@@ -3638,7 +3646,7 @@ def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_canc
 
 def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=None, should_cancel=None,
                 metadata_out=None, px_size_out=None, profiles_out=None):
-    """Read headers and bounded previews; linear RAW calibration may unpack the sensor."""
+    """Read headers and bounded previews. A frozenset can select physical TIFF pages."""
     from contextlib import nullcontext
     from core.image_loader import is_raw_source
     from utils.linear_dng import is_dng_file

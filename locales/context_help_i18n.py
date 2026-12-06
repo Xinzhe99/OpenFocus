@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 _EN_TOPICS: dict[str, tuple[str, str, str]] = {
+    "gif_export": (
+        "Save as GIF",
+        "Create a looping animation using the checked frames from the input or registered stack.",
+        "• Duration sets how long each frame is shown.|• Resolution limits the longest edge and preserves the aspect ratio. Smaller frames keep their size.",
+    ),
     "overview": (
         "Interactive Context Help",
         "Drag the ? handle in the top-right corner onto any panel, button, or parameter — or hold the H key anywhere in OpenFocus and click — to open an illustrated explanation without triggering the control.",
@@ -470,6 +475,11 @@ _EN_TOPICS: dict[str, tuple[str, str, str]] = {
 }
 
 _ZH_TOPICS: dict[str, tuple[str, str, str]] = {
+    "gif_export": (
+        "另存为 GIF",
+        "使用输入图像栈或配准图像栈中已勾选的帧制作循环动画。",
+        "• 时长设置每帧的显示时间。|• 分辨率限制长边并保持宽高比。较小的帧保持原尺寸。",
+    ),
     "overview": (
         "交互式图文帮助",
         "你可以按住右上角的“?”按钮拖动到界面任意区域、按钮或参数上查看说明；也可以在软件任意界面（包括弹窗里）按住 H 键并点击目标功能区，不会误触发原按钮功能。",
@@ -965,8 +975,62 @@ _EXTRA_KEYS: dict[str, dict[str, str]] = {
 }
 
 
+_GIF_EXPORT_TOPICS: dict[str, tuple[str, str, str]] = {
+    "es": (
+        "Guardar como GIF",
+        "Crea una animación en bucle con los fotogramas marcados de la pila de entrada o de la pila alineada.",
+        "• La duración indica cuánto tiempo se muestra cada fotograma.|• La resolución limita el lado más largo y conserva la relación de aspecto. Los fotogramas más pequeños conservan su tamaño.",
+    ),
+    "de": (
+        "Als GIF speichern",
+        "Erstellt eine Endlosanimation aus den markierten Bildern des Eingabe- oder ausgerichteten Stapels.",
+        "• Die Dauer bestimmt, wie lange jedes Bild angezeigt wird.|• Die Auflösung begrenzt die längste Kante und erhält das Seitenverhältnis. Kleinere Bilder behalten ihre Größe.",
+    ),
+    "fr": (
+        "Enregistrer en GIF",
+        "Crée une animation en boucle à partir des images cochées de la pile d’entrée ou de la pile alignée.",
+        "• La durée détermine le temps d’affichage de chaque image.|• La résolution limite le côté le plus long et conserve les proportions. Les images plus petites gardent leur taille.",
+    ),
+    "ru": (
+        "Сохранить как GIF",
+        "Создаёт зацикленную анимацию из отмеченных кадров исходного или выровненного стека.",
+        "• Длительность задаёт время показа каждого кадра.|• Разрешение ограничивает длинную сторону и сохраняет пропорции. Меньшие кадры сохраняют свой размер.",
+    ),
+    "ko": (
+        "GIF로 저장",
+        "입력 스택 또는 정렬된 스택에서 선택한 프레임으로 반복 애니메이션을 만듭니다.",
+        "• 재생 시간은 각 프레임이 표시되는 시간을 설정합니다.|• 해상도는 긴 변의 길이를 제한하고 가로세로 비율을 유지합니다. 더 작은 프레임은 원래 크기를 유지합니다.",
+    ),
+    "pt": (
+        "Salvar como GIF",
+        "Cria uma animação em loop com os quadros marcados da pilha de entrada ou da pilha alinhada.",
+        "• A duração define por quanto tempo cada quadro é exibido.|• A resolução limita o lado mais longo e preserva a proporção. Quadros menores mantêm seu tamanho.",
+    ),
+    "it": (
+        "Salva come GIF",
+        "Crea un’animazione in loop dai fotogrammi selezionati della pila di origine o della pila allineata.",
+        "• La durata indica per quanto tempo viene mostrato ogni fotogramma.|• La risoluzione limita il lato più lungo e mantiene le proporzioni. I fotogrammi più piccoli mantengono le loro dimensioni.",
+    ),
+    "nl": (
+        "Opslaan als GIF",
+        "Maakt een herhalende animatie van de aangevinkte beelden uit de invoerstack of de uitgelijnde stack.",
+        "• De duur bepaalt hoe lang elk beeld wordt weergegeven.|• De resolutie begrenst de langste zijde en behoudt de beeldverhouding. Kleinere beelden behouden hun formaat.",
+    ),
+    "pl": (
+        "Zapisz jako GIF",
+        "Tworzy zapętloną animację z zaznaczonych klatek stosu wejściowego lub wyrównanego.",
+        "• Czas trwania określa, jak długo wyświetlana jest każda klatka.|• Rozdzielczość ogranicza dłuższy bok i zachowuje proporcje. Mniejsze klatki zachowują swój rozmiar.",
+    ),
+    "ja": (
+        "GIF として保存",
+        "入力スタックまたは位置合わせ済みスタックでチェックしたフレームを使ってループアニメーションを作成します。",
+        "• フレーム時間は各フレームの表示時間です。|• 解像度は長辺の上限を指定し、縦横比を保ちます。上限より小さいフレームは元のサイズを維持します。",
+    ),
+}
+
+
 def _flatten_topics(lang: str, topics: dict[str, tuple[str, str, str]]) -> dict[str, str]:
-    out = dict(_EXTRA_KEYS[lang])
+    out = dict(_EXTRA_KEYS.get(lang, {}))
     for topic, (title, body, tips) in topics.items():
         out[f"ctx_help_{topic}_title"] = title
         out[f"ctx_help_{topic}_body"] = body
@@ -977,6 +1041,7 @@ def _flatten_topics(lang: str, topics: dict[str, tuple[str, str, str]]) -> dict[
 CONTEXT_HELP_TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": _flatten_topics("en", _EN_TOPICS),
     "zh": _flatten_topics("zh", _ZH_TOPICS),
+    **{code: _flatten_topics(code, {"gif_export": topic}) for code, topic in _GIF_EXPORT_TOPICS.items()},
 }
 
 

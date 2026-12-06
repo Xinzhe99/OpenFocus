@@ -60,10 +60,10 @@ from PyQt6.QtWidgets import (
 
 from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
 from locales import trans
+from ui import styles
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
-from ui.styles import CURRENT_THEME, build_stylesheet
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
+from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from utils.image_utils import cv2_to_pixmap
 from utils.platform_utils import configure_native_worker_stack
 from widgets.stepper import StepperSpinBox
@@ -1437,7 +1437,7 @@ class LivePreviewDialog(QDialog):
         self._cached_transforms = list(cached_transforms) if cached_transforms is not None else None
         self._aligned_frames = list(aligned_frames) if aligned_frames is not None else None
         self._unaligned_cache: tuple[Optional[tuple[int, int]], Optional[np.ndarray]] = (None, None)
-        self._theme = theme or getattr(window_main, "ui_theme", None) or CURRENT_THEME
+        self._theme = theme or getattr(window_main, "ui_theme", None) or styles.CURRENT_THEME
         self._custom_session_factory = session_factory
 
         self._method_entries = _registered_live_preview_entries()
@@ -1682,7 +1682,6 @@ class LivePreviewDialog(QDialog):
 
         self.combo_size = QComboBox(self)
         self.combo_size.setProperty("controlId", "live_preview_size")
-        self.combo_size.setMinimumWidth(92)
         for key, label_key in PREVIEW_SIZE_PRESETS:
             self.combo_size.addItem(trans.t(label_key), key)
         self.combo_size.setCurrentIndex(1)  # Medium
@@ -1720,14 +1719,15 @@ class LivePreviewDialog(QDialog):
         bottom_left.addWidget(self.lbl_perf_badge)
 
         left_col.addLayout(bottom_left)
+        self._preview_toolbar = bottom_left
+        self._preview_column = left_col
         body.addLayout(left_col, 1)
 
-        # === Right Control Sidebar (~324px wide, clean cards) ===
-        sidebar_scroll = QScrollArea(self)
-        sidebar_scroll.setWidgetResizable(True)
-        sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        sidebar_scroll.setFixedWidth(324)
+        # === Right Control Sidebar ===
+        self._sidebar_scroll = QScrollArea(self)
+        self._sidebar_scroll.setWidgetResizable(True)
+        self._sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         sidebar = QWidget()
         sidebar.setMinimumWidth(0)
@@ -1891,7 +1891,6 @@ class LivePreviewDialog(QDialog):
         self.btn_reset_substack = QPushButton(trans.t("live_preview_substack_reset"), hist_card)
         self.btn_reset_substack.setObjectName("secondaryButton")
         self.btn_reset_substack.setProperty("controlId", "live_preview_substack_reset")
-        self.btn_reset_substack.setFixedHeight(24)
         self.btn_reset_substack.clicked.connect(self._reset_substack_range)
         substack_row.addWidget(self.btn_reset_substack)
         hist_lay.addLayout(substack_row)
@@ -1899,8 +1898,8 @@ class LivePreviewDialog(QDialog):
         side_lay.addWidget(hist_card)
         side_lay.addStretch(1)
 
-        sidebar_scroll.setWidget(sidebar)
-        body.addWidget(sidebar_scroll, 0)
+        self._sidebar_scroll.setWidget(sidebar)
+        body.addWidget(self._sidebar_scroll, 0)
 
         outer.addLayout(body, 1)
 
@@ -1978,7 +1977,9 @@ class LivePreviewDialog(QDialog):
     def apply_theme(self, theme: str) -> None:
         self._theme = theme or "light"
         t = palette(self._theme)
-        base_qss = build_stylesheet(self._theme)
+        points = styles.CURRENT_FONT_SIZE
+        f = ui_font_sizes(points)
+        base_qss = styles.build_stylesheet(self._theme, font_size=points)
         extra_qss = f"""
         QFrame#livePreviewOverlay {{
             background-color: {t['surface']};
@@ -1991,7 +1992,7 @@ class LivePreviewDialog(QDialog):
             border: 1px solid {t['border']};
             border-radius: {RADIUS['sm']}px;
             padding: 3px 9px;
-            font-size: {FONT['caption'] + 1}pt;
+            font-size: {f['caption'] + 1}pt;
             font-weight: {WEIGHT['medium']};
         }}
         QPushButton#livePreviewModeBtn:checked {{
@@ -2007,6 +2008,24 @@ class LivePreviewDialog(QDialog):
         self.substack_slider.set_theme(self._theme)
         for spin in self.findChildren(StepperSpinBox):
             spin.reapply_theme()
+
+        reset_height = 24
+        sidebar_width = 324
+        size_width = 92
+        if points > FONT['body']:
+            self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            size_width = max(size_width, self.combo_size.sizeHint().width() + SPACE['xs'])
+            reset_height = max(reset_height, self.btn_reset_substack.sizeHint().height())
+            controls_width = self._sidebar_scroll.widget().minimumSizeHint().width()
+            scrollbar_width = self._sidebar_scroll.verticalScrollBar().sizeHint().width()
+            sidebar_width = max(sidebar_width, controls_width + scrollbar_width)
+            self._preview_column.addWidget(self.lbl_perf_badge, alignment=Qt.AlignmentFlag.AlignRight)
+        else:
+            self.combo_size.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow)
+            self._preview_toolbar.addWidget(self.lbl_perf_badge)
+        self.combo_size.setMinimumWidth(size_width)
+        self.btn_reset_substack.setFixedHeight(reset_height)
+        self._sidebar_scroll.setFixedWidth(sidebar_width)
 
     def retranslate(self) -> None:
         self.setWindowTitle(trans.t("live_preview_title"))

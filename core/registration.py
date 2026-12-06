@@ -2341,7 +2341,8 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                     progress_callback=None, alignment_roi=None,
                     max_shift_x_ratio=None, max_shift_y_ratio=None,
                     max_rotation_deg=None, max_scale_change=None,
-                    auto_crop=True, interpolation='lanczos', recovery_report=None):
+                    auto_crop=True, interpolation='lanczos', recovery_report=None,
+                    iterations=50, epsilon=1e-4):
     """
     基于 ECC (增强相关系数) 的高精度图像栈对齐算法
     适用于：显微摄影、微距摄影中伴随呼吸效应的图像栈
@@ -2377,9 +2378,7 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
     warp_mode = cv2.MOTION_HOMOGRAPHY 
     
     # ECC 终止条件
-    number_of_iterations = 50
-    termination_eps = 1e-4
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, number_of_iterations, termination_eps)
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iterations, epsilon)
     ecc_native = None
     use_pyr_reuse = False
     pyr_builder = None
@@ -2556,16 +2555,16 @@ def _align_ecc_impl(input_source, output_path=None, img_filenames=None, downscal
                 cc, warp_matrix = pyr_solver(
                     prev_gray,
                     curr_gray,
-                    max_iter=number_of_iterations,
-                    eps=termination_eps,
+                    max_iter=iterations,
+                    eps=epsilon,
                     num_threads=max_workers if len(images) == 2 else 1,
                 )
             elif ecc_native is not None:
                 cc, warp_matrix = ecc_native(
                     prev_gray,
                     curr_gray,
-                    max_iter=number_of_iterations,
-                    eps=termination_eps,
+                    max_iter=iterations,
+                    eps=epsilon,
                 )
             if cc is None or warp_matrix is None:
                 _check_cancel(should_cancel)
@@ -3343,7 +3342,8 @@ class ImageRegistration:
                     progress_callback=None,
                     max_shift_x_ratio=None, max_shift_y_ratio=None,
                     max_rotation_deg=None, max_scale_change=None,
-                    auto_crop=True, interpolation='lanczos') -> List[np.ndarray]:
+                    auto_crop=True, interpolation='lanczos', iterations=50,
+                    epsilon=1e-4) -> List[np.ndarray]:
         """
         ECC对齐配准（高精度、亚像素级）
         
@@ -3369,7 +3369,8 @@ class ImageRegistration:
                     max_shift_x_ratio=max_shift_x_ratio, max_shift_y_ratio=max_shift_y_ratio,
                     max_rotation_deg=max_rotation_deg, max_scale_change=max_scale_change,
                     auto_crop=auto_crop, interpolation=interpolation,
-                    recovery_report=self.ecc_recovery_report)
+                    recovery_report=self.ecc_recovery_report, iterations=iterations,
+                    epsilon=epsilon)
         except RejectedAlignmentFrame as error:
             # Pair estimation may run on a pool thread. Record it in the caller's report.
             _report_alignment(error.frame_index, 'ecc', 'failed', reason=error.reason,

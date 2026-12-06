@@ -686,11 +686,11 @@ def test_depth_overlay_develops_texture_with_the_pixels_own_metadata(depth_dialo
     dialog._map_valid_mask = None
     dialog.overlay_chk.blockSignals(True)
     dialog.overlay_chk.setChecked(False)
-    colored = dialog._colorized_full()
+    colored = dialog._stereo_source_texture()()
     dialog.overlay_chk.setChecked(True)
     dialog.opacity_spin.blockSignals(True)
     dialog.opacity_spin.setValue(0.5)
-    out = dialog._colorized_full()
+    out = dialog._stereo_source_texture()()
     base = to_display_uint8(develop_linear(image, record_meta)).astype(np.float32)
     expected = np.clip(base * 0.5 + colored.astype(np.float32) * 0.5,
                        0, 255).astype(np.uint8)
@@ -710,14 +710,14 @@ def test_depth_overlay_develops_texture_with_the_pixels_own_metadata(depth_dialo
     dialog2._map_valid_mask = None
     dialog2.overlay_chk.blockSignals(True)
     dialog2.overlay_chk.setChecked(False)
-    colored2 = dialog2._colorized_full()
+    colored2 = dialog2._stereo_source_texture()()
     dialog2.overlay_chk.setChecked(True)
     dialog2.opacity_spin.blockSignals(True)
     dialog2.opacity_spin.setValue(0.5)
     base2 = to_display_uint8(image).astype(np.float32)
     expected2 = np.clip(base2 * 0.5 + colored2.astype(np.float32) * 0.5,
                         0, 255).astype(np.uint8)
-    np.testing.assert_array_equal(dialog2._colorized_full(), expected2)
+    np.testing.assert_array_equal(dialog2._stereo_source_texture()(), expected2)
 
 
 @pytest.mark.parametrize("method,reverse", [("dct", False), ("openfocus_b", True), ("openfocus_c", True)])
@@ -753,6 +753,7 @@ def test_depth_automatic_texture_uses_completed_source_frame(depth_dialog, monke
 
 def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch, qapp):
     """DM-A11: 2D controls cannot recolor an automatic photograph."""
+    from dialogs.depthmap import _depth_color_pixels
     from core import depth_map
     calls = []
 
@@ -765,22 +766,26 @@ def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch
     output = frames[0].copy()
     dialog, _ = depth_dialog("dct", frames, output, _output_context(frames, output))
     _click_and_finish(qapp, dialog)
+
+    def colorized():
+        return _depth_color_pixels(dialog._index01, dialog._map_valid_mask, dialog._color_options())
+
     texture = dialog._mesh_texture.copy()
     _select(dialog.map_combo, "gray")
     dialog.gamma_spin.setValue(1)
-    colored = dialog._colorized_full().copy()
+    colored = colorized()
     _select(dialog.map_combo, "jet")
     dialog.gamma_spin.setValue(2)
-    assert np.mean(np.abs(dialog._colorized_full().astype(float) - colored)) > 10
+    assert np.mean(np.abs(colorized().astype(float) - colored)) > 10
     np.testing.assert_array_equal(dialog._mesh_texture, texture)
     dialog.invert_chk.setChecked(not dialog.invert_chk.isChecked())
     dialog.smooth_spin.setValue(2)
     np.testing.assert_array_equal(dialog._mesh_texture, texture)
-    plain = dialog._colorized_full().copy()
+    plain = colorized()
     dialog.overlay_chk.setChecked(True)
     dialog.opacity_spin.setValue(0.25)
     expected_overlay = (texture.astype(np.float32) * 0.75 + plain.astype(np.float32) * 0.25).astype(np.uint8)
-    np.testing.assert_array_equal(dialog._colorized_full(), expected_overlay)
+    np.testing.assert_array_equal(colorized(), expected_overlay)
     np.testing.assert_array_equal(dialog._mesh_texture, texture)
     dialog.overlay_chk.setChecked(False)
     _select(dialog.texture_combo, "color")
@@ -791,7 +796,7 @@ def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch
     _wait(qapp, lambda: dialog._visual_ready_revision == dialog._visual_revision)
     assert np.mean(np.abs(dialog._mesh_texture.astype(float) - pseudocolor)) > 10
     dialog.overlay_chk.setChecked(False)
-    np.testing.assert_array_equal(dialog._mesh_texture, dialog._colorized_full())
+    np.testing.assert_array_equal(dialog._mesh_texture, colorized())
     assert calls == ["dct"]
 
 
@@ -957,6 +962,62 @@ def test_depth_stl_save_picker_persists_confirmed_filter(depth_dialog, monkeypat
     assert path.stat().st_size == 84 + 50 * faces
     open_picker(False)
     assert observed == [([obj, stl], obj), ([obj, stl], obj), ([obj, stl], stl)]
+
+
+@pytest.mark.parametrize('pair', [False, True])
+def test_depth_stereo_preview_and_export_readback(depth_dialog, monkeypatch, qapp, tmp_path, pair):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QPushButton
+    from core import depth_map
+    from dialogs import stereo_3d_export as stereo
+    from locales import trans
+    from utils.file_dialogs import FileDialog
+
+    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    monkeypatch.setattr(stereo, 'get_settings', lambda: depth_dialog.settings)
+    dialog, _ = depth_dialog()
+    _click_and_finish(qapp, dialog)
+    cls = stereo.StereoPairExportDialog if pair else stereo.AnaglyphExportDialog
+    target = tmp_path / '立体-é.png'
+    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *args: (str(target), ''))
+    previews = []
+    settings = []
+    failures = []
+
+    def edit_stereo():
+        modal = qapp.activeModalWidget()
+        try:
+            assert isinstance(modal, cls)
+            _wait(qapp, lambda: modal.preview.pixmap() is not None and not modal.preview.pixmap().isNull(), 3000)
+            initial = modal.preview.pixmap().cacheKey()
+            QTest.keyClick(modal.mode_combo, Qt.Key.Key_End)
+            QTest.keyClick(modal.sep_slider, Qt.Key.Key_End)
+            QTest.keyClick(modal.conv_spin, Qt.Key.Key_Up)
+            _wait(qapp, lambda: modal.preview.pixmap().cacheKey() != initial, 3000)
+            previews.append(modal.preview.pixmap().toImage().convertToFormat(QImage.Format.Format_BGR888))
+            settings.append(modal.options())
+            ok = next(b for b in modal.findChildren(QPushButton) if b.text() == trans.t('btn_ok'))
+            QTest.mouseClick(ok, Qt.MouseButton.LeftButton)
+        except Exception as error:
+            failures.append(error)
+            if modal is not None:
+                modal.reject()
+
+    QTimer.singleShot(0, edit_stereo)
+    (dialog.btn_export_stereo_pair if pair else dialog.btn_export_anaglyph).click()
+    if failures:
+        raise failures[0]
+    _wait(qapp, lambda: dialog._export_worker is None, 3000)
+    pixels = cv2.imdecode(np.fromfile(target, dtype=np.uint8), cv2.IMREAD_COLOR)
+    expected = cls.render(dialog._mesh_texture, dialog._index01, **settings[0])
+    np.testing.assert_array_equal(pixels, expected)
+    preview = previews[0]
+    view = preview.constBits()
+    view.setsize(preview.sizeInBytes())
+    colors = np.frombuffer(view, np.uint8).reshape(preview.height(), preview.bytesPerLine())
+    np.testing.assert_array_equal(colors[:, :preview.width() * 3].reshape(expected.shape), expected)
 
 
 def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, tmp_path):
