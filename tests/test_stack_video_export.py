@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -515,14 +516,8 @@ def test_webm_falls_back_to_libvpx_when_vp9_missing(tmp_path, monkeypatch):
     if sve.find_ffmpeg_exe() is None:
         pytest.skip("FFmpeg executable not available")
     frames = _solid_stack(3, h=64, w=96)
-    orig_probe = sve._ffmpeg_has_encoder
-
-    def fake_probe(exe, enc):
-        if enc == "libvpx-vp9":
-            return False
-        return orig_probe(exe, enc)
-
-    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", fake_probe)
+    original_probe = sve._ffmpeg_video_encoders
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: original_probe(exe) - {"libvpx-vp9"})
     out = tmp_path / "vp8_fallback.webm"
     res = export_stack_video(frames, str(out), VideoExportOptions(fps=10.0, container="webm"))
     assert res.backend == "ffmpeg"
@@ -603,10 +598,29 @@ def test_tight_process_budget_and_low_disk_refusal_before_decode(tmp_path, monke
 # GUI tests: StackVideoExportDialog, VideoSaverWorker, ExportManager, Menus
 # ---------------------------------------------------------------------------
 
-def test_stack_video_export_dialog_gui_presets_summary_persistence_and_themes(qapp, tmp_path):
+def _wait_for_qt(predicate):
+    from PyQt6.QtTest import QTest
+
+    deadline = time.monotonic() + 5.0
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+def _wait_for_video_encoders(dialog):
+    from locales import trans
+
+    checking = trans.t("video_export_checking_encoders")
+    _wait_for_qt(lambda: dialog.fallback_notice_label.text() != checking)
+
+
+def test_stack_video_export_dialog_gui_presets_summary_persistence_and_themes(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QSettings
     from dialogs.stack_video_export import StackVideoExportDialog
     from ui import styles as ui_styles
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "ffmpeg")
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: frozenset(sve._CODEC_ENCODERS.values()))
 
     ini_path = str(tmp_path / "video_prefs.ini")
     settings = QSettings(ini_path, QSettings.Format.IniFormat)
@@ -653,6 +667,8 @@ def test_stack_video_export_dialog_gui_presets_summary_persistence_and_themes(qa
 
         # Switch format to WebM and quality to High and accept -> persists to QSettings
         dlg.format_combo.setCurrentIndex(dlg.format_combo.findData("webm"))
+        dlg.show()
+        _wait_for_video_encoders(dlg)
         dlg.quality_combo.setCurrentIndex(dlg.quality_combo.findData("high"))
         dlg.accept()
 
@@ -722,6 +738,8 @@ def test_custom_video_long_edge_matches_summary_and_export(qapp, tmp_path, sourc
         assert dialog.output_dimensions()[:2] == expected
         assert str(expected[0]) in dialog.output_summary_label.text()
         assert str(expected[1]) in dialog.output_summary_label.text()
+        dialog.show()
+        _wait_for_video_encoders(dialog)
         dialog.export_btn.click()
         assert dialog.result() == QDialog.DialogCode.Accepted
         opts = dialog.options()
@@ -1120,7 +1138,7 @@ def test_cancel_terminates_ffmpeg_during_close_finalization(tmp_path, monkeypatc
         return proc
 
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
-    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx264")
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: frozenset({"libx264"}))
     monkeypatch.setattr(sve.subprocess, "Popen", slow_finalize)
     frames = [np.full((16, 16, 3), 120, dtype=np.uint8)]
 
@@ -1177,7 +1195,7 @@ def test_cancel_breaks_blocked_ffmpeg_stdin_write(tmp_path, monkeypatch):
         return proc
 
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: sentinel)
-    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx264")
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: frozenset({"libx264"}))
     monkeypatch.setattr(sve.subprocess, "Popen", stalled_reader)
     # 512x512x3 = 768 KiB/frame — far larger than the OS pipe buffer (~4–64 KiB).
     frames = [np.full((512, 512, 3), 90, dtype=np.uint8) for _ in range(4)]
@@ -1265,7 +1283,8 @@ def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp
 
     # 1. With FFmpeg available
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "/usr/bin/ffmpeg")
-    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx264")
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: frozenset({"libx264"}))
+    monkeypatch.setattr(sve, "_opencv_video_available", lambda container: True)
     assert sve.has_ffmpeg_backend() is True
     dlg_ff = StackVideoExportDialog(
         target_type="registered",
@@ -1274,6 +1293,8 @@ def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp
         settings=settings,
     )
     try:
+        dlg_ff.show()
+        _wait_for_video_encoders(dlg_ff)
         ff_labels = [dlg_ff.format_combo.itemText(i) for i in range(dlg_ff.format_combo.count())]
         assert any("H.264" in lbl for lbl in ff_labels)
         assert dlg_ff.quality_combo.isEnabled() is True
@@ -1292,6 +1313,8 @@ def test_dialog_truthful_labels_and_quality_state_for_ffmpeg_vs_opencv(qapp, tmp
         settings=settings,
     )
     try:
+        dlg_cv.show()
+        _wait_for_video_encoders(dlg_cv)
         cv_labels = [dlg_cv.format_combo.itemText(i) for i in range(dlg_cv.format_combo.count())]
         assert not any("H.264" in lbl for lbl in cv_labels)
         assert not any("VP9" in lbl for lbl in cv_labels)
@@ -1410,6 +1433,7 @@ def test_video_dialog_updates_filtered_summary_and_restores_playback_options(qap
     from dialogs.stack_video_export import StackVideoExportDialog
 
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: None)
+    monkeypatch.setattr(sve, "_opencv_video_available", lambda container: container == "mp4")
     settings = QSettings(str(tmp_path / "sequence.ini"), QSettings.Format.IniFormat)
     kwargs = dict(target_type="input", frame_count=8, source_size=(320, 240),
                   checked_frame_count=6, checked_source_size=(191, 123), settings=settings)
@@ -1431,6 +1455,8 @@ def test_video_dialog_updates_filtered_summary_and_restores_playback_options(qap
         assert dlg.effective_frames() == 16
         assert dlg.duration_seconds() == pytest.approx(4.0)
         options = dlg.options()
+        dlg.show()
+        _wait_for_video_encoders(dlg)
         dlg.accept()
     finally:
         dlg.close()
@@ -1439,6 +1465,8 @@ def test_video_dialog_updates_filtered_summary_and_restores_playback_options(qap
     try:
         assert reopened.options() == options
         assert not empty.export_btn.isEnabled()
+        empty.show()
+        _wait_for_video_encoders(empty)
         empty.skip_unchecked_check.click()
         assert empty.export_btn.isEnabled() and empty.effective_frames() > 0
     finally:
@@ -1556,10 +1584,12 @@ def test_partial_ffmpeg_uses_supported_choices_and_preserves_explicit_requests(q
     from dialogs.stack_video_export import StackVideoExportDialog
 
     monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: "ffmpeg")
-    monkeypatch.setattr(sve, "_ffmpeg_has_encoder", lambda exe, encoder: encoder == "libx265")
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: frozenset({"libx265"}))
     dlg = StackVideoExportDialog(frame_count=2, source_size=(96, 64),
                                  settings=QSettings(str(tmp_path / "partial.ini"), QSettings.Format.IniFormat))
     try:
+        dlg.show()
+        _wait_for_video_encoders(dlg)
         assert "OpenCV" in dlg.format_combo.currentText()
         assert not dlg.quality_combo.isEnabled()
         dlg.codec_combo.setCurrentIndex(dlg.codec_combo.findData("hevc"))
@@ -1577,6 +1607,177 @@ def test_partial_ffmpeg_uses_supported_choices_and_preserves_explicit_requests(q
     with pytest.raises(RuntimeError):
         export_stack_video(frames, dest, VideoExportOptions(codec="h264"))
     assert dest.read_bytes() == before
+
+
+@pytest.mark.parametrize(("executable", "encoders", "opencv", "enabled", "reason"), [
+    (None, (), True, {"auto"}, "video_export_codec_ffmpeg_missing"),
+    ("ffmpeg", ("libx265",), False, {"hevc"}, "video_export_codec_encoder_missing"),
+    ("ffmpeg", ("libx264", "libx265", "libx264rgb"), True, {"auto", "h264", "hevc", "h264_lossless"}, None),
+])
+def test_dialog_codec_availability(qapp, tmp_path, monkeypatch, executable, encoders, opencv, enabled, reason):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QDialog
+    from dialogs.stack_video_export import StackVideoExportDialog
+    from locales import trans
+
+    monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: executable)
+    monkeypatch.setattr(sve, "_ffmpeg_video_encoders", lambda exe: frozenset(encoders))
+    monkeypatch.setattr(sve, "_opencv_video_available", lambda container: opencv)
+    settings = QSettings(str(tmp_path / "choices.ini"), QSettings.Format.IniFormat)
+    dialog = StackVideoExportDialog(frame_count=2, settings=settings)
+    combo = dialog.codec_combo
+    try:
+        assert not dialog.export_btn.isEnabled()
+        dialog.accept()
+        assert dialog.result() == QDialog.DialogCode.Rejected
+        assert not settings.contains("export/video_codec")
+        dialog.show()
+        _wait_for_video_encoders(dialog)
+        assert [combo.itemData(i) for i in range(combo.count())] == ["auto", "h264", "hevc", "h264_lossless"]
+        for index in range(combo.count()):
+            codec = combo.itemData(index)
+            item = combo.model().item(index)
+            assert item.isEnabled() == item.isSelectable() == (codec in enabled)
+            if codec not in enabled:
+                key = "video_export_auto_unavailable" if codec == "auto" else reason
+                assert trans.t(key) in item.text()
+
+        invalid = "auto" if "auto" not in enabled else "h264" if "h264" not in enabled else None
+        if invalid is not None:
+            combo.setCurrentIndex(combo.findData(invalid))
+            assert not dialog.export_btn.isEnabled()
+            dialog.accept()
+            dialog.done(QDialog.DialogCode.Accepted)
+            assert dialog.isVisible()
+            assert not settings.contains("export/video_codec")
+
+        valid = "auto" if "auto" in enabled else "hevc"
+        combo.setCurrentIndex(combo.findData(valid))
+        dialog.export_btn.click()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert settings.value("export/video_codec") == valid
+    finally:
+        dialog.close()
+
+
+def test_dialog_refreshes_effective_ffmpeg_build_and_preserves_selection(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs import video_ffmpeg
+    from dialogs.stack_video_export import StackVideoExportDialog
+    from utils import video_ffmpeg as ffmpeg_config
+
+    first = tmp_path / "first-ffmpeg.exe"
+    second = tmp_path / "second-ffmpeg.exe"
+    config = tmp_path / "executable.txt"
+    first.write_text("libx264 libx265 libx264rgb", encoding="utf-8")
+    second.write_text("libx265", encoding="utf-8")
+    config.write_text(str(first), encoding="utf-8")
+    monkeypatch.setattr(ffmpeg_config, "_storage", lambda: tmp_path)
+    monkeypatch.setattr(ffmpeg_config, "_is_executable", Path.is_file)
+    monkeypatch.setattr(sve, "_opencv_video_available", lambda container: False)
+    gui_thread = threading.get_ident()
+    probes = []
+
+    def run(args, **kwargs):
+        assert threading.get_ident() != gui_thread
+        path = Path(args[0])
+        probes.append(path)
+        stdout = "\n".join(f" V..... {enc}" for enc in path.read_text(encoding="utf-8").split())
+        return SimpleNamespace(returncode=0, stdout=stdout)
+
+    def choose(_parent):
+        config.write_text(str(second), encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(sve.subprocess, "run", run)
+    monkeypatch.setattr(video_ffmpeg, "choose_video_ffmpeg", choose)
+    settings = QSettings(str(tmp_path / "refresh.ini"), QSettings.Format.IniFormat)
+    dialog = StackVideoExportDialog(frame_count=2, settings=settings)
+    combo = dialog.codec_combo
+    try:
+        dialog.show()
+        _wait_for_video_encoders(dialog)
+        combo.setCurrentIndex(combo.findData("hevc"))
+        dialog.ffmpeg_settings_button.click()
+        assert not dialog.export_btn.isEnabled()
+        _wait_for_video_encoders(dialog)
+        assert combo.currentData() == "hevc"
+        assert not combo.model().item(combo.findData("auto")).isEnabled()
+        dialog.fps_spin.setValue(24)
+        assert probes == [first, second]
+
+        second.write_text("libx264 libx264rgb", encoding="utf-8")
+        dialog.ffmpeg_settings_button.click()
+        _wait_for_video_encoders(dialog)
+        assert combo.currentData() == "auto"
+        assert not combo.model().item(combo.findData("hevc")).isEnabled()
+        assert probes == [first, second, second]
+
+        dialog.close()
+        dialog.show()
+        _wait_for_video_encoders(dialog)
+        assert dialog.export_btn.isEnabled()
+        assert probes == [first, second, second]
+    finally:
+        dialog.close()
+
+
+def test_closed_video_dialog_discards_probe_after_reopening(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.stack_video_export import StackVideoExportDialog
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def probe(**kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5.0)
+            return sve.VideoEncoderCapabilities(False, frozenset(), frozenset())
+        return sve.VideoEncoderCapabilities(True, frozenset({"libx264"}), frozenset())
+
+    monkeypatch.setattr(sve, "probe_video_encoder_capabilities", probe)
+    settings = QSettings(str(tmp_path / "reopen.ini"), QSettings.Format.IniFormat)
+    dialog = StackVideoExportDialog(frame_count=2, settings=settings)
+    try:
+        dialog.show()
+        _wait_for_qt(entered.is_set)
+        stale = dialog._backend_probe
+        dialog.accept()
+        assert dialog.isVisible()
+        assert not settings.contains("export/video_codec")
+        dialog.close()
+        dialog.show()
+        _wait_for_video_encoders(dialog)
+        assert dialog.export_btn.isEnabled()
+        release.set()
+        stale.result(timeout=2)
+        qapp.processEvents()
+        assert dialog.options().codec == "auto"
+        assert dialog.export_btn.isEnabled()
+    finally:
+        release.set()
+        dialog.close()
+
+
+def test_opencv_encoder_probe_checks_the_local_writer(tmp_path, monkeypatch):
+    monkeypatch.setattr(sve, "storage_directory", lambda: str(tmp_path))
+    opened = []
+
+    def refuse(path, fourcc, fps, size):
+        opened.append((Path(path), fourcc))
+        return SimpleNamespace(isOpened=lambda: False, release=lambda: None)
+
+    monkeypatch.setattr(sve.cv2, "VideoWriter", refuse)
+    sve._probe_opencv_video.cache_clear()
+    try:
+        assert not sve._opencv_video_available("mp4")
+        expected = [cv2.VideoWriter_fourcc(*code) for code in sve.VIDEO_FORMAT_SPECS["mp4"].cv2_fourccs]
+        assert [fourcc for path, fourcc in opened] == expected
+        assert all(path.suffix == ".mp4" and path.parent.parent == tmp_path
+                   and not path.parent.exists() for path, _ in opened)
+    finally:
+        sve._probe_opencv_video.cache_clear()
 
 
 @pytest.mark.parametrize(("seconds", "fps"), [(0.01, 120.0), (20.0, 0.5)])

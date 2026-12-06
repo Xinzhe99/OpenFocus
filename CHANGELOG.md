@@ -59,6 +59,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rotate the desktop 3D depth surface through every angle. Pan with the middle
   mouse button or Shift+drag. The dialog remembers the view, detail, and lights.
   Turntable and interactive HTML exports open with the same orientation.
+- Stack video export shows why compatible codecs are unavailable and refreshes
+  the list when you change FFmpeg settings.
 
 ### Fixed
 - Batch processing and Watch Folder use the selected exposure reference position
