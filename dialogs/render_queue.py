@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -17,7 +18,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.algorithms import get_registration
+from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
 from core.render_queue import (
     FINISHED_STATUSES,
     RenderQueueItem,
@@ -31,6 +32,7 @@ from core.render_queue import (
 from locales import trans
 from ui import styles
 from ui.context_help import register_help_target
+from utils import style_message_box
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 
@@ -48,6 +50,10 @@ def _status_pill_spec(item: RenderQueueItem) -> tuple[str, str]:
         return trans.t("render_queue_status_failed"), "failed"
     if item.status == STATUS_CANCELLED:
         return trans.t("render_queue_status_cancelled"), "cancelled"
+    if item.checking_source:
+        return trans.t('render_queue_checking_sources'), 'queued'
+    if item.source_issue:
+        return trans.t('render_queue_blocked'), 'failed'
     return trans.t("render_queue_status_queued"), "queued"
 
 
@@ -55,9 +61,17 @@ def _item_subtitle(item: RenderQueueItem) -> str:
     """Secondary summary line showing alignment, options, result name, or error."""
     if item.status == STATUS_FAILED and item.error_message:
         return item.error_message
+    if item.status == STATUS_QUEUED and item.source_issue:
+        code, path = item.source_issue
+        message = trans.t(f'render_queue_source_{code}')
+        return f'{message}\n{path}' if path else message
 
     parts = []
-    if item.align_method and item.align_method != "none":
+    if item.status == STATUS_QUEUED and item.session_only:
+        parts.append(trans.t('render_queue_session_only'))
+    if item.align_method == CROP_ONLY_ALIGNMENT:
+        align_label = trans.t('action_center_crop_stack')
+    elif item.align_method and item.align_method != 'none':
         try:
             align_label = trans.t(get_registration(item.align_method).label_key)
         except Exception:
@@ -99,6 +113,9 @@ class _QueueItemCard(QFrame):
         on_cancel,
         on_remove,
         on_view_result,
+        on_reconfirm,
+        on_discard,
+        source_check_active: bool,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
@@ -115,7 +132,8 @@ class _QueueItemCard(QFrame):
         top_row = QHBoxLayout()
         top_row.setSpacing(SPACE["sm"])
 
-        self.title_label = QLabel(item.label)
+        self.title_label = QLabel(item.label or trans.t('render_queue_saved_job'))
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.title_label.setObjectName("queueCardTitle")
         self.title_label.setWordWrap(True)
         self.title_label.setSizePolicy(
@@ -136,8 +154,9 @@ class _QueueItemCard(QFrame):
         # Subtitle: alignment / options / output filename / error
         subtitle_text = _item_subtitle(item)
         self.subtitle_label = QLabel(subtitle_text)
+        self.subtitle_label.setTextFormat(Qt.TextFormat.PlainText)
         self.subtitle_label.setObjectName(
-            "queueCardError" if item.status == STATUS_FAILED else "queueCardSubtitle"
+            'queueCardError' if item.status == STATUS_FAILED or item.source_issue else 'queueCardSubtitle'
         )
         self.subtitle_label.setWordWrap(True)
         root.addWidget(self.subtitle_label)
@@ -177,6 +196,7 @@ class _QueueItemCard(QFrame):
         self.btn_cancel: Optional[QPushButton] = None
         self.btn_remove: Optional[QPushButton] = None
         self.btn_view: Optional[QPushButton] = None
+        self.btn_reconfirm: Optional[QPushButton] = None
 
         if item.status == STATUS_QUEUED:
             self.btn_up = QPushButton("↑")
@@ -195,10 +215,22 @@ class _QueueItemCard(QFrame):
             self.btn_down.clicked.connect(lambda: on_move_down(item.job_id))
             actions_row.addWidget(self.btn_down)
 
-            self.btn_cancel = QPushButton(trans.t("render_queue_cancel"))
-            self.btn_cancel.setObjectName("queueRowButton")
-            self.btn_cancel.clicked.connect(lambda: on_cancel(item.job_id))
-            actions_row.addWidget(self.btn_cancel)
+            if item.source_issue and item.source_issue[0] in ('missing', 'changed', 'unreadable'):
+                self.btn_reconfirm = QPushButton(trans.t('render_queue_reconfirm'))
+                self.btn_reconfirm.setObjectName('queueRowButton')
+                self.btn_reconfirm.setEnabled(not source_check_active)
+                self.btn_reconfirm.clicked.connect(lambda: on_reconfirm(item.job_id))
+                actions_row.addWidget(self.btn_reconfirm)
+            if item.source_issue:
+                self.btn_remove = QPushButton(trans.t('render_queue_discard'))
+                self.btn_remove.setObjectName('queueRowDangerButton')
+                self.btn_remove.clicked.connect(lambda: on_discard(item.job_id))
+                actions_row.addWidget(self.btn_remove)
+            else:
+                self.btn_cancel = QPushButton(trans.t('render_queue_cancel'))
+                self.btn_cancel.setObjectName('queueRowButton')
+                self.btn_cancel.clicked.connect(lambda: on_cancel(item.job_id))
+                actions_row.addWidget(self.btn_cancel)
         elif item.status == STATUS_RUNNING:
             self.btn_cancel = QPushButton(trans.t("render_queue_cancel"))
             self.btn_cancel.setObjectName("queueRowDangerButton")
@@ -471,6 +503,7 @@ class RenderQueueDialog(QDialog):
         parent: Optional[QWidget] = None,
         *,
         theme: Optional[str] = None,
+        store=None,
     ):
         super().__init__(parent)
         self.setModal(False)
@@ -480,6 +513,7 @@ class RenderQueueDialog(QDialog):
         self.resize(740, 500)
 
         self._queue = queue
+        self._store = store
         self._cards: dict[str, _QueueItemCard] = {}
         self._theme = self._resolve_theme(theme)
 
@@ -592,6 +626,10 @@ class RenderQueueDialog(QDialog):
         self.btn_pause_resume.setText(
             trans.t("render_queue_resume") if paused else trans.t("render_queue_pause")
         )
+        self.btn_pause_resume.setEnabled(not self._queue.restoring and (not paused or self._queue.can_resume()))
+        self.btn_pause_resume.setToolTip(
+            trans.t('render_queue_blocked_resume') if paused and not self._queue.can_resume() else '')
+        self.btn_enqueue_current.setEnabled(not (self._store and self._store.blocked_storage))
         has_finished = any(it.status in FINISHED_STATUSES for it in items)
         self.btn_clear_finished.setEnabled(has_finished)
 
@@ -606,6 +644,10 @@ class RenderQueueDialog(QDialog):
             )
             if paused:
                 summary = f"{trans.t('render_queue_summary_paused')} · {summary}"
+        if self._queue.restoring:
+            summary = trans.t('render_queue_restoring')
+        elif self._store is not None and self._store.write_error:
+            summary = trans.t('render_queue_save_error')
         self.lbl_summary.setText(summary)
 
         self._cards.clear()
@@ -640,6 +682,7 @@ class RenderQueueDialog(QDialog):
         queued_ids = [it.job_id for it in items if it.status == STATUS_QUEUED]
         first_queued = queued_ids[0] if queued_ids else None
         last_queued = queued_ids[-1] if queued_ids else None
+        source_check_active = any(item.checking_source for item in items)
 
         for item in items:
             card = _QueueItemCard(
@@ -651,6 +694,9 @@ class RenderQueueDialog(QDialog):
                 on_cancel=self._queue.cancel_job,
                 on_remove=self._queue.remove_job,
                 on_view_result=self._on_view_result,
+                on_reconfirm=self._on_reconfirm,
+                on_discard=self._on_discard,
+                source_check_active=source_check_active,
                 parent=self._list_container,
             )
             self._cards[item.job_id] = card
@@ -675,6 +721,32 @@ class RenderQueueDialog(QDialog):
             self._queue.resume()
         else:
             self._queue.pause()
+
+    def _confirm_job_action(self, job_id, key, button_key, role):
+        item = self._queue.get_job(job_id)
+        if item is None:
+            return False
+        box = style_message_box(QMessageBox(self))
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(trans.t('render_queue_title'))
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(trans.t(key))
+        box.setInformativeText(item.label)
+        proceed = box.addButton(trans.t(button_key), role)
+        cancel = box.addButton(trans.t('btn_cancel_generic'), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is proceed
+
+    def _on_reconfirm(self, job_id):
+        if self._store is not None and self._confirm_job_action(
+                job_id, 'render_queue_confirm_sources', 'render_queue_reconfirm', QMessageBox.ButtonRole.AcceptRole):
+            self._store.reconfirm(job_id)
+
+    def _on_discard(self, job_id):
+        if self._confirm_job_action(job_id, 'render_queue_confirm_discard', 'render_queue_discard',
+                                    QMessageBox.ButtonRole.DestructiveRole):
+            self._queue.remove_job(job_id)
 
     def _on_clear_finished(self) -> None:
         self._queue.clear_finished()

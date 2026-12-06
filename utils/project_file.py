@@ -188,13 +188,13 @@ def template_from_state(state):
     return validate_template_settings({key: settings[key] for key in TEMPLATE_SETTINGS if key in settings})
 
 
-def atomic_json_write(path, data, *, should_cancel=None):
+def atomic_json_write(path, data, *, should_cancel=None, indent=2):
     """Write JSON beside its destination and replace it only after success."""
     _check_project_cancel(should_cancel)
     fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            json.dump(data, stream, ensure_ascii=False, indent=indent, allow_nan=False)
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())

@@ -769,7 +769,7 @@ def checked_export_stack(qapp, tmp_path, monkeypatch):
 
     monkeypatch.setattr(LabelAdder, 'add_label_to_image', mark)
     errors = []
-    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a: None)
+    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a, **kw: None)
     monkeypatch.setattr(export_manager, 'show_error_box', lambda *a: errors.append(a[1:]))
     monkeypatch.setattr(export_manager, 'show_message_box', lambda *a: errors.append(a[1:]))
     yield window

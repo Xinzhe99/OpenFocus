@@ -568,3 +568,174 @@ def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeyp
         assert not window._render_queue_dialog.isModal()
     finally:
         _destroy_main_window(qapp, window)
+
+
+def test_pending_queue_restores_order_settings_and_tiff_pages(qapp, tmp_path):
+    import tifffile
+
+    from controllers.render_queue_store import FrameReference, QueueSource, RenderQueueStore
+    from core.source_frames import resolve_frame, scan_source
+    from tests.test_control_channel import wait_until
+
+    path = tmp_path / 'source.tif'
+    samples = [np.arange(48, dtype=np.uint8).reshape(4, 4, 3) + offset for offset in (0, 50, 100)]
+    with tifffile.TiffWriter(path) as output:
+        for pixels in samples:
+            output.write(pixels, photometric='rgb')
+    frames = scan_source(path, header_only=True)
+    chosen = (2, 0)
+    source = QueueSource(tuple(FrameReference(frame.path, frame.page, f'page-{frame.page}',
+                                              frame.scale, ({'operation': 'flip', 'code': 1},),
+                                              frame.fingerprint)
+                               for frame in (frames[i] for i in chosen)),
+                         1.0, 1.25, 1.25, False, str(tmp_path / 'source.ofproj'))
+    options = {'reverse_order': True, 'exposure_reference_index': 2, 'alignment_roi': (0, 0, 4, 4)}
+    snapshot_path = tmp_path / 'profile' / 'render-queue.json'
+    queue = RenderQueueManager(runner=lambda item: 'started')
+    store = RenderQueueStore(queue, snapshot_path)
+    assert wait_until(lambda: not queue.restoring)
+    running = queue.enqueue(RenderQueueItem())
+    first = queue.enqueue(RenderQueueItem(label='First', frame_indices=chosen, align_method='none',
+                                          method_params={'radius': 5}, options=options, source_reference=source))
+    second = queue.enqueue(RenderQueueItem(label='Second', frame_indices=chosen, align_method='ecc',
+                                           align_params={'interpolation': 'lanczos'}, source_reference=source))
+    cancelled = queue.enqueue(RenderQueueItem(frame_indices=chosen, source_reference=source))
+    assert queue.cancel_job(cancelled)
+    assert queue.move_job(second, -1)
+    assert wait_until(lambda: not store.flush())
+
+    launched = []
+
+    def render(item):
+        launched.append((item.job_id, item.resolved_source.names,
+                         [resolve_frame(frame) for frame in item.resolved_source.frames]))
+        return 'started'
+
+    restored = RenderQueueManager(runner=render)
+    restored_store = RenderQueueStore(restored, snapshot_path)
+    restored.resume()
+    assert wait_until(lambda: not restored.restoring)
+    assert restored.is_paused() and not launched
+    assert [item.job_id for item in restored.items()] == [second, first]
+    assert restored.get_job(running) is None and restored.get_job(cancelled) is None
+    assert restored.get_job(first).frame_indices == chosen
+    assert restored.get_job(first).options == options
+    assert restored.get_job(first).method_params == {'radius': 5}
+    assert restored.get_job(second).align_params == {'interpolation': 'lanczos'}
+    assert restored.get_job(first).source_reference.project == source.project
+
+    restored.resume()
+    assert wait_until(lambda: bool(launched))
+    job_id, names, pixels = launched[0]
+    assert job_id == second and names == ('page-2', 'page-0')
+    for row, actual in zip(chosen, pixels):
+        np.testing.assert_array_equal(actual, samples[row][:, ::-1, ::-1])
+    restored.notify_job_completed(second)
+    assert wait_until(lambda: len(launched) == 2)
+    assert launched[1][0] == first
+    assert wait_until(lambda: not restored_store.flush())
+    assert not snapshot_path.exists()
+
+
+def test_changed_and_missing_restore_requires_confirmed_queue_actions(qapp, tmp_path):
+    import os
+
+    from PIL import Image
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from controllers.render_queue_store import FrameReference, QueueSource, RenderQueueStore
+    from core.source_frames import scan_source
+    from tests.test_control_channel import wait_until
+
+    paths = [tmp_path / f'{index}.png' for index in range(3)]
+    for index, path in enumerate(paths):
+        Image.new('RGB', (8, 8), (index * 25, 50, 100)).save(path)
+    refs = []
+    for path in paths:
+        frame, = scan_source(path, header_only=True)
+        refs.append(FrameReference(frame.path, frame.page, path.name, frame.scale, (), frame.fingerprint))
+    path = tmp_path / 'render-queue.json'
+    old = RenderQueueManager()
+    old_store = RenderQueueStore(old, path)
+    assert wait_until(lambda: not old.restoring)
+    missing = old.enqueue(RenderQueueItem(frame_indices=(0, 1),
+                                            source_reference=QueueSource((refs[0], refs[1]), 1.0, None, None, False, None)))
+    changed = old.enqueue(RenderQueueItem(frame_indices=(1, 2),
+                                            source_reference=QueueSource((refs[1], refs[2]), 1.0, None, None, False, None)))
+    assert wait_until(lambda: not old_store.flush())
+    paths[0].unlink()
+    stamp = paths[2].stat()
+    os.utime(paths[2], ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+
+    launched = []
+    queue = RenderQueueManager(runner=lambda item: launched.append(item.job_id) or 'started')
+    store = RenderQueueStore(queue, path)
+    dialog = RenderQueueDialog(queue, store=store)
+    dialog.show()
+    try:
+        assert wait_until(lambda: not queue.restoring)
+        assert queue.is_paused() and not launched
+        assert not dialog.btn_pause_resume.isEnabled()
+        assert str(paths[0]) in dialog.card_for(missing).subtitle_label.text()
+        assert trans.t('render_queue_source_changed') in dialog.card_for(changed).subtitle_label.text()
+
+        def click_with_confirmation(button, role):
+            def answer():
+                box = QApplication.activeModalWidget()
+                assert isinstance(box, QMessageBox)
+                next(option for option in box.buttons() if box.buttonRole(option) == role).click()
+
+            QTimer.singleShot(0, answer)
+            button.click()
+
+        click_with_confirmation(dialog.card_for(missing).btn_remove, QMessageBox.ButtonRole.RejectRole)
+        assert queue.get_job(missing).source_issue == ('missing', str(paths[0]))
+        click_with_confirmation(dialog.card_for(missing).btn_remove, QMessageBox.ButtonRole.DestructiveRole)
+        assert queue.get_job(missing) is None
+        click_with_confirmation(dialog.card_for(changed).btn_reconfirm, QMessageBox.ButtonRole.AcceptRole)
+        assert wait_until(lambda: queue.get_job(changed).source_issue is None)
+        assert queue.is_paused() and not launched
+        assert wait_until(lambda: not store.flush())
+
+        restarted = RenderQueueManager(runner=lambda item: launched.append(item.job_id) or 'started')
+        restarted_store = RenderQueueStore(restarted, path)
+        assert wait_until(lambda: not restarted.restoring)
+        assert [item.job_id for item in restarted.items()] == [changed]
+        assert restarted.get_job(changed).source_issue is None
+        assert restarted.is_paused() and not launched
+        # A file may change again after startup validation while the queue is paused.
+        os.utime(paths[2], ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 4_000_000_000))
+        restarted.resume()
+        assert wait_until(lambda: restarted.get_job(changed).source_issue is not None)
+        assert restarted.get_job(changed).source_issue == ('changed', str(paths[2]))
+        assert restarted.is_paused() and not launched
+        restarted_store.reconfirm(changed)
+        assert wait_until(lambda: restarted.get_job(changed).source_issue is None)
+        restarted.resume()
+        assert wait_until(lambda: launched == [changed])
+        assert wait_until(lambda: not restarted_store.flush())
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_incompatible_queue_snapshot_stays_on_disk_until_discarded(qapp, tmp_path):
+    from controllers.render_queue_store import RenderQueueStore
+    from tests.test_control_channel import wait_until
+
+    path = tmp_path / 'render-queue.json'
+    future = b'{"version": 2, "jobs": [{"id": "upgrade-first"}]}'
+    path.write_bytes(future)
+    queue = RenderQueueManager(runner=lambda item: pytest.fail('Invalid queue was run'))
+    store = RenderQueueStore(queue, path)
+    assert wait_until(lambda: not queue.restoring)
+    queue.resume()
+    assert store.blocked_storage and queue.is_paused()
+    job, = queue.items()
+    assert job.source_issue == ('incompatible', str(path))
+    assert path.read_bytes() == future
+    assert queue.remove_job(job.job_id)
+    assert wait_until(lambda: not store.flush())
+    assert not path.exists()

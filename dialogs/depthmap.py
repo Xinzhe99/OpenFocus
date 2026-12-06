@@ -11,7 +11,7 @@ from functools import partial
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, QThread, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QLocale, QPointF, QRectF, QSignalBlocker, QSize, QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from utils.design_tokens import SPACE, palette
 from utils.file_dialogs import FileDialog
@@ -575,10 +575,14 @@ class Stereo3DExportWorker(QThread):
             if self.isInterruptionRequested():
                 self.failed.emit("cancelled")
                 return
+            texture = self.texture() if callable(self.texture) else self.texture
+            if self.isInterruptionRequested():
+                self.failed.emit("cancelled")
+                return
             if self.kind == "anaglyph":
-                pixels = render_anaglyph(self.texture, self.depth_index, **self.options)
+                pixels = render_anaglyph(texture, self.depth_index, **self.options)
             else:
-                pixels = render_stereo_pair(self.texture, self.depth_index, **self.options)
+                pixels = render_stereo_pair(texture, self.depth_index, **self.options)
             if self.isInterruptionRequested():
                 self.failed.emit("cancelled")
                 return
@@ -796,6 +800,20 @@ def _depth_color_pixels(index, mask, options, values=None):
     if mask is not None:
         out[~mask] = base_f[~mask]
     return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _stereo_color_texture(index, mask, options, size=None):
+    if size is not None and size != (index.shape[1], index.shape[0]):
+        width, height = size
+        h, w = index.shape
+        grid = np.ix_(np.arange(height) * h // height, np.arange(width) * w // width)
+        index = index[grid]
+        if mask is not None:
+            mask = mask[grid]
+        overlay = options['overlay']
+        if overlay is not None:
+            options = {**options, 'overlay': overlay[grid] if overlay.shape[:2] == (h, w) else None}
+    return _depth_color_pixels(index, mask, options)
 
 
 class DepthImageExportWorker(QThread):
@@ -2841,9 +2859,6 @@ class DepthMapDialog(QDialog):
         return getattr(self, "_current_linear_dng_metadata", None)
 
     # ------------------------------------------------------------------
-    def _colorized_full(self):
-        return _depth_color_pixels(self._index01, self._map_valid_mask, self._color_options())
-
     def _refresh_preview(self):
         if self._closing:
             return
@@ -3242,9 +3257,9 @@ class DepthMapDialog(QDialog):
     def _stereo_source_texture(self):
         if self._mesh_texture is not None:
             return self._mesh_texture
-        return self._colorized_full()
+        return partial(_stereo_color_texture, self._index01, self._map_valid_mask, self._color_options())
 
-    def _start_stereo_export(self, kind: str, title_key: str, default_stem: str, options: dict):
+    def _start_stereo_export(self, kind: str, title_key: str, default_stem: str, options: dict, source):
         if not self._require_current_map() or self._export_worker is not None:
             return
         start_dir = image_save_dir()
@@ -3253,16 +3268,16 @@ class DepthMapDialog(QDialog):
             self, trans.t(title_key), default,
             "PNG (*.png);;JPEG (*.jpg);;TIFF (*.tif *.tiff);;BMP (*.bmp)",
         )
-        if not path or not self._require_current_map():
+        texture, depth = source
+        if not path or not self._require_current_map() or depth is not self._index01:
             return
         try:
             self._safe_export_paths([path])
         except (ValueError, OSError) as exc:
             self.status_lbl.setText(str(exc))
             return
-        texture = self._stereo_source_texture()
         worker = Stereo3DExportWorker(
-            path, texture, self._index01, kind, options,
+            path, texture, depth, kind, options,
             source_paths=self._export_source_paths(), parent=self,
         )
         self._export_worker = worker
@@ -3289,19 +3304,25 @@ class DepthMapDialog(QDialog):
         if not self._require_current_map() or self._export_worker is not None:
             return
         from dialogs.stereo_3d_export import AnaglyphExportDialog
-        dlg = AnaglyphExportDialog(self, default_invert=self.invert_chk.isChecked())
-        if not dlg.exec():
-            return
-        self._start_stereo_export("anaglyph", "depth_3d_anaglyph_title", "depth_anaglyph_3d", dlg.options())
+        source = self._stereo_source_texture(), self._index01
+        dlg = AnaglyphExportDialog(self, default_invert=self.invert_chk.isChecked(), preview_source=source)
+        accepted = dlg.exec()
+        options = dlg.options()
+        dlg.deleteLater()
+        if accepted:
+            self._start_stereo_export("anaglyph", "depth_3d_anaglyph_title", "depth_anaglyph_3d", options, source)
 
     def _export_stereo_pair(self):
         if not self._require_current_map() or self._export_worker is not None:
             return
         from dialogs.stereo_3d_export import StereoPairExportDialog
-        dlg = StereoPairExportDialog(self, default_invert=self.invert_chk.isChecked())
-        if not dlg.exec():
-            return
-        self._start_stereo_export("stereo_pair", "depth_3d_stereo_pair_title", "depth_stereo_pair", dlg.options())
+        source = self._stereo_source_texture(), self._index01
+        dlg = StereoPairExportDialog(self, default_invert=self.invert_chk.isChecked(), preview_source=source)
+        accepted = dlg.exec()
+        options = dlg.options()
+        dlg.deleteLater()
+        if accepted:
+            self._start_stereo_export("stereo_pair", "depth_3d_stereo_pair_title", "depth_stereo_pair", options, source)
 
     def _turntable_progress(self, i: int, n: int, worker):
         if not self._closing and worker is self._export_worker and not self._cancelling:
@@ -3406,8 +3427,9 @@ class DepthMapDialog(QDialog):
         default_theme = "light" if ui_theme == "light" else "dark"
         dlg = Html3DExportDialog(
             self,
-            source_shape=self._surface_height.shape[:2],
-            has_texture=self._surface_texture is not None,
+            height=self._surface_height,
+            texture=self._surface_texture,
+            extent=self._surface_extent,
             default_render_mode=self.surface.render_mode(),
         )
         theme_idx = dlg.theme_combo.findData(default_theme)
@@ -3494,7 +3516,11 @@ class DepthMapDialog(QDialog):
         outcome, self._export_outcome = self._export_outcome, None
         from utils.feature_telemetry import record_feature_event
         if outcome is not None and outcome[0]:
-            self.status_lbl.setText(trans.t("depth_saved").format(path="\n".join(outcome[1]["files"])))
+            info = outcome[1]
+            message = trans.t("depth_saved").format(path="\n".join(info["files"]))
+            if isinstance(worker, Html3DExportWorker):
+                message += f" · {QLocale().toString(info['html_bytes'])} B"
+            self.status_lbl.setText(message)
             record_feature_event(feature="export", outcome="success", source="gui")
         elif outcome is not None and outcome[1] == "cancelled":
             self.status_lbl.setText(trans.t("depth_cancelled"))
