@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import time
 from types import MappingProxyType
@@ -79,6 +80,7 @@ class WatchFolderConfig:
     sensor_denoise: bool = False
     auto_defect_repair: bool = False
     exposure_reference_index: Optional[int] = None
+    expected_frames: int = 0
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,7 @@ def _list_stack_files(
     *,
     excluded_paths: AbstractSet[str] = frozenset(),
     retained_paths: frozenset[str] = frozenset(),
+    ignore_hidden: bool = False,
 ) -> tuple[list[CaptureFile], bool, list[CaptureFile], list[CaptureFile]]:
     """Return incoming and claimed entries, plus the names of unfinished files.
 
@@ -173,6 +176,9 @@ def _list_stack_files(
             if not excluded:
                 writing = True
                 pending.append((name, full, 0, 0))
+            continue
+        if (ignore_hidden and not excluded
+                and getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_HIDDEN):
             continue
         entry = (name, full, int(st.st_size), int(st.st_mtime_ns))
         if excluded:
@@ -478,6 +484,7 @@ class FolderMonitorEngine(QObject):
     retry_changed = pyqtSignal()
     log_message = pyqtSignal(str, str)
     status_changed = pyqtSignal(str)
+    waiting_frames_changed = pyqtSignal(int)
 
     def __init__(
         self,
@@ -496,6 +503,7 @@ class FolderMonitorEngine(QObject):
         self._running = False
         self._paused = False
         self._status = "idle"
+        self._waiting_frames = 0
         self._processed_count = 0
 
         self._watcher = QFileSystemWatcher(self)
@@ -539,6 +547,11 @@ class FolderMonitorEngine(QObject):
         return self._status
 
     @property
+    def waiting_frames(self) -> int:
+        """Stable frame count of the closest underfilled incoming stack, or zero."""
+        return self._waiting_frames
+
+    @property
     def processed_count(self) -> int:
         return self._processed_count
 
@@ -563,6 +576,11 @@ class FolderMonitorEngine(QObject):
         if state != self._status:
             self._status = state
             self.status_changed.emit(state)
+
+    def _set_waiting_frames(self, count: int) -> None:
+        if count != self._waiting_frames:
+            self._waiting_frames = count
+            self.waiting_frames_changed.emit(count)
 
     def _load_session(self) -> None:
         config = self._config
@@ -679,6 +697,7 @@ class FolderMonitorEngine(QObject):
             settle_seconds=max(0.0, float(config.settle_seconds)),
             poll_interval_ms=max(100, int(config.poll_interval_ms)),
             min_frames=max(1, int(config.min_frames)),
+            expected_frames=max(0, int(config.expected_frames)),
             filename_template=config.filename_template or "",
             output_name_prefix=config.output_name_prefix or "",
             play_sound=bool(config.play_sound),
@@ -719,6 +738,7 @@ class FolderMonitorEngine(QObject):
         self._paused = True
         self._capture.pause()
         self._set_status("paused")
+        self._set_waiting_frames(0)
         self.paused_changed.emit(True)
         self.log_message.emit("warning", "Monitoring paused")
 
@@ -755,6 +775,7 @@ class FolderMonitorEngine(QObject):
             self._retiring_workers.add(worker)
 
         self._set_status("idle")
+        self._set_waiting_frames(0)
         self.stopped.emit()
         self.log_message.emit("info", "Monitoring stopped")
 
@@ -806,10 +827,15 @@ class FolderMonitorEngine(QObject):
             return []
         if not os.path.isdir(cfg.watch_dir):
             self._capture.update([], self._clock(), 0.0)
+            self._set_waiting_frames(0)
             return []
 
         clock = self._clock() if now is None else float(now)
         output_real = os.path.normcase(os.path.realpath(cfg.output_dir))
+        expect_frames = cfg.expected_frames > 0
+        admission_frames = max(cfg.min_frames, cfg.expected_frames)
+        observed_frames = 1 if expect_frames else cfg.min_frames
+        waiting_frames = 0
 
         active_ids: set[str] = set()
         subdirs_to_watch: list[str] = []
@@ -820,6 +846,7 @@ class FolderMonitorEngine(QObject):
             root_names = sorted(os.listdir(cfg.watch_dir), key=natural_sort_key)
         except OSError:
             self._capture.update([], clock, 0.0)
+            self._set_waiting_frames(0)
             return []
 
         # 1. Inspect child subdirectories as individual stacks.
@@ -834,39 +861,43 @@ class FolderMonitorEngine(QObject):
                 continue
             subdirs_to_watch.append(sub_path)
             stack_id = f"dir:{name}"
-            entries, writing, _, pending = _list_stack_files(sub_path)
+            retry_job = self._retry_jobs.get(stack_id)
+            entries, writing, _, pending = _list_stack_files(
+                sub_path, ignore_hidden=expect_frames and retry_job is None,
+            )
             sig = _snapshot_digest(entries) if entries else ""
             already_submitted = self._processed_stacks.get(stack_id) == sig
             if (entries or pending) and (pending or not already_submitted or self._capture.tracks(stack_id)):
                 capture_groups.append(CaptureGroup(stack_id, name, _capture_files(entries, pending),
                                                    already_submitted and not pending))
-            retry_job = self._retry_jobs.get(stack_id)
             if retry_job is not None:
                 if retry_job in self._retry_requests and len(entries) >= cfg.min_frames:
                     active_ids.add(stack_id)
                     self._scan_retry(retry_job, entries, writing, clock, enqueued)
                 continue
-            if len(entries) < cfg.min_frames:
+            count = len(entries)
+            if count < observed_frames:
                 self._pending_stability.pop(stack_id, None)
                 continue
             active_ids.add(stack_id)
             if already_submitted or stack_id in self._in_flight_ids:
                 self._pending_stability.pop(stack_id, None)
                 continue
-            if writing:
-                self._pending_stability[stack_id] = (sig, clock)
+            if not self._is_admission_stable(stack_id, sig, writing, clock):
                 continue
-            if self._is_stabilized(stack_id, sig, clock, cfg.settle_seconds):
-                candidate = StackCandidate(
-                    stack_id=stack_id,
-                    name=name,
-                    source_dir=sub_path,
-                    file_paths=tuple(item[1] for item in entries),
-                    signature=sig,
-                    is_root_batch=False,
-                )
-                self._enqueue_candidate(candidate)
-                enqueued.append(candidate)
+            if count < admission_frames:
+                waiting_frames = max(waiting_frames, count)
+                continue
+            candidate = StackCandidate(
+                stack_id=stack_id,
+                name=name,
+                source_dir=sub_path,
+                file_paths=tuple(item[1] for item in entries),
+                signature=sig,
+                is_root_batch=False,
+            )
+            self._enqueue_candidate(candidate)
+            enqueued.append(candidate)
 
         # 2. Inspect loose incoming images directly inside watch_dir.
         root_retries = [job for job in self._retry_requests if job.candidate.is_root_batch]
@@ -877,6 +908,7 @@ class FolderMonitorEngine(QObject):
             cfg.watch_dir,
             excluded_paths=self._processed_root_files | self._claimed_root_files,
             retained_paths=retained_paths,
+            ignore_hidden=expect_frames,
         )
         if root_retries:
             by_name = {os.path.normcase(entry[0]): entry for entry in previous_root}
@@ -903,13 +935,14 @@ class FolderMonitorEngine(QObject):
             batch_name = f"{root_base}_batch_{capture_index:03d}"
             capture_groups.append(CaptureGroup(f"capture:{capture_index}", batch_name,
                                                current_root or previous_root, not current_root))
-        if len(root_entries) >= cfg.min_frames:
+        root_count = len(root_entries)
+        if root_count >= observed_frames:
             active_ids.add(root_id)
             sig = _snapshot_digest(root_entries)
-            if root_id not in self._in_flight_ids and self._processed_stacks.get(root_id) != sig:
-                if root_writing:
-                    self._pending_stability[root_id] = (sig, clock)
-                elif self._is_stabilized(root_id, sig, clock, cfg.settle_seconds):
+            if self._is_admission_stable(root_id, sig, root_writing, clock):
+                if root_count < admission_frames:
+                    waiting_frames = max(waiting_frames, root_count)
+                else:
                     self._root_batch_index = capture_index
                     candidate = StackCandidate(
                         stack_id=f"root:{sig[:12]}",
@@ -940,6 +973,7 @@ class FolderMonitorEngine(QObject):
         self._capture.update(capture_groups, clock, max(0.25, cfg.settle_seconds))
         if self._queue:
             self._drain_queue()
+        self._set_waiting_frames(waiting_frames)
         return enqueued
 
     def _scan_retry(self, job: _WatchJob, entries: list[CaptureFile], writing: bool,
@@ -960,6 +994,17 @@ class FolderMonitorEngine(QObject):
             self._in_flight_ids.add(stack_id)
             self._queue.append(job)
             enqueued.append(job.candidate)
+
+    def _is_admission_stable(self, stack_id: str, signature: str, writing: bool,
+                             clock: float) -> bool:
+        cfg = self._config
+        if not writing:
+            return self._is_stabilized(stack_id, signature, clock, cfg.settle_seconds)
+        if cfg.expected_frames:
+            self._pending_stability.pop(stack_id, None)
+        else:
+            self._pending_stability[stack_id] = (signature, clock)
+        return False
 
     def _is_stabilized(
         self, stack_id: str, signature: str, now: float, settle_seconds: float
