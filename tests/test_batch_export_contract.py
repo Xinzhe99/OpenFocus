@@ -592,16 +592,109 @@ def checked_export_stack(qapp, tmp_path, monkeypatch):
     assert not errors
 
 
+@pytest.fixture
+def gif_export_settings(tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / 'gif-settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    return settings
+
+
+@pytest.mark.parametrize('cancel_in_picker', [False, True])
+def test_gif_cancel_preserves_saved_options_and_image_folder(
+        qapp, tmp_path, checked_export_stack, gif_export_settings, cancel_in_picker):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialogButtonBox
+    from utils.file_dialogs import FileDialog, control_picker_context
+    from utils.settings_store import LAST_IMAGE_SAVE_DIR_KEY
+
+    settings = gif_export_settings
+    settings.setValue('export/gif_duration_ms', 750)
+    settings.setValue('export/gif_resolution', '1080p')
+    settings.setValue(LAST_IMAGE_SAVE_DIR_KEY, str(tmp_path))
+    settings.sync()
+    original = {key: settings.value(key) for key in settings.allKeys()}
+    seen = []
+
+    def dismiss_picker():
+        picker = qapp.activeModalWidget()
+        seen.append(type(picker))
+        buttons = picker.findChild(QDialogButtonBox)
+        QTest.mouseClick(buttons.button(QDialogButtonBox.StandardButton.Cancel), Qt.MouseButton.LeftButton)
+
+    def change_options():
+        dialog = qapp.activeModalWidget()
+        seen.append((dialog.get_duration(), dialog.get_resolution()))
+        dialog.duration_spinbox.setValue(200)
+        dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData('720p'))
+        if cancel_in_picker:
+            QTimer.singleShot(0, dismiss_picker)
+        QTest.mouseClick(dialog.ok_button if cancel_in_picker else dialog.cancel_button,
+                         Qt.MouseButton.LeftButton)
+
+    QTimer.singleShot(0, change_options)
+    manager = checked_export_stack.export_manager
+    with control_picker_context():
+        manager.save_as_gif('input')
+
+    assert seen == ([(750, '1080p'), FileDialog] if cancel_in_picker else [(750, '1080p')])
+    assert manager.gif_worker is None
+    assert {key: settings.value(key) for key in settings.allKeys()} == original
+
+
+def test_gif_dialog_falls_back_from_invalid_preferences(qapp, gif_export_settings):
+    from dialogs.settings import DurationDialog
+
+    settings = gif_export_settings
+    settings.setValue('export/gif_duration_ms', 'invalid')
+    settings.setValue('export/gif_resolution', 'custom')
+    dialog = DurationDialog()
+    assert (dialog.get_duration(), dialog.get_resolution()) == (500, 'original')
+    assert settings.value('export/gif_duration_ms') == 'invalid'
+    assert settings.value('export/gif_resolution') == 'custom'
+
+
 @pytest.mark.parametrize(('target', 'values'), [('input', [20, 140]), ('registered', [140, 20])])
 def test_gif_skips_unchecked_frames_and_keeps_frame_labels(
-        qapp, tmp_path, monkeypatch, checked_export_stack, target, values):
+        qapp, tmp_path, monkeypatch, checked_export_stack, gif_export_settings, target, values):
     from PIL import Image, ImageSequence
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
     from controllers import export_manager
+    from dialogs.settings import DurationDialog
+    from ui.context_help import resolve_help_target
+    from utils import settings_store
+
+    window = checked_export_stack
+    window.raw_images = tuple(np.full((1002, 1601, 3), int(frame[0, 0, 0]), np.uint8)
+                              for frame in window.raw_images)
+    window.registration_results = tuple(window.raw_images[i] for i in (1, 2, 0))
 
     destination = tmp_path / 'checked.gif'
-    duration = SimpleNamespace(exec=lambda: True, get_duration=lambda: 120)
-    monkeypatch.setattr(export_manager, 'DurationDialog', lambda _window: duration)
-    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', lambda *a: (str(destination), ''))
+    remembered = []
+    remember = settings_store.remember_image_save
+
+    def remember_destination(path):
+        remembered.append(path)
+        remember(path)
+
+    seen = []
+
+    def accept_options():
+        dialog = qapp.activeModalWidget()
+        seen.append((dialog.get_duration(), dialog.get_resolution(),
+                     resolve_help_target(dialog.resolution_combo)[1]))
+        dialog.duration_spinbox.setValue(120)
+        dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData('720p'))
+        QTest.mouseClick(dialog.ok_button, Qt.MouseButton.LeftButton)
+
+    monkeypatch.setattr(settings_store, 'remember_image_save', remember_destination)
+    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName',
+                        lambda *a: (str(destination.with_suffix('.png')), ''))
+    QTimer.singleShot(0, accept_options)
 
     manager = checked_export_stack.export_manager
     manager.save_as_gif(target)
@@ -612,7 +705,12 @@ def test_gif_skips_unchecked_frames_and_keeps_frame_labels(
         worker.wait()
         pytest.fail('GIF export did not finish')
     qapp.processEvents()
+    assert seen == [(500, 'original', 'gif_export')]
+    assert remembered == [str(destination)]
+    reopened = DurationDialog(window)
+    assert (reopened.get_duration(), reopened.get_resolution()) == (120, '720p')
     with Image.open(destination) as saved:
+        assert saved.size == (1280, 801)
         decoded = []
         for frame in ImageSequence.Iterator(saved):
             with frame.convert('RGB') as rgb:
@@ -643,15 +741,18 @@ def test_multipage_tiff_skips_unchecked_frames_and_keeps_page_metadata(
 
 @pytest.mark.parametrize('target', ['input', 'registered'])
 @pytest.mark.parametrize('ext', ['tif', 'gif', 'avi'])
-def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path, monkeypatch, target, ext):
-    from PIL import Image
+def test_stack_exports_burn_macros_for_the_exported_source_frames(
+        qapp, tmp_path, monkeypatch, gif_export_settings, target, ext):
+    from PIL import Image, ImageSequence
+    from PyQt6.QtCore import QTimer
     from controllers import export_manager
     from controllers.label_manager import LabelManager
     from core.stack_video_export import VideoExportOptions
     from utils import watermark
 
     window = host(qapp)
-    window.raw_images = tuple(np.full((150, 220, 3), level, np.uint8) for level in (40, 80, 120))
+    shape = (800, 1408, 3) if ext == 'gif' else (150, 220, 3)
+    window.raw_images = tuple(np.full(shape, level, np.uint8) for level in (40, 80, 120))
     window.image_filenames = ['20261203T133634.tif', '20261203T140302.tif', '20261203T141202.tif']
     exif = Image.Exif()
     exif[306] = '2026:11:27 08:00:00'
@@ -697,8 +798,13 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path
         if ext == 'tif':
             manager.save_stack_as_multipage_tiff(target)
         elif ext == 'gif':
-            duration = SimpleNamespace(exec=lambda: True, get_duration=lambda: 120)
-            monkeypatch.setattr(export_manager, 'DurationDialog', lambda _window: duration)
+            def accept_gif_options():
+                dialog = qapp.activeModalWidget()
+                dialog.duration_spinbox.setValue(120)
+                dialog.resolution_combo.setCurrentIndex(dialog.resolution_combo.findData('720p'))
+                dialog.ok_button.click()
+
+            QTimer.singleShot(0, accept_gif_options)
             manager.save_as_gif(target)
             worker = manager.gif_worker
         else:
@@ -711,6 +817,12 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path
             assert worker.wait(5000), 'Stack export did not finish'
             qapp.processEvents()
         assert destination.stat().st_size > 0
+        if ext == 'gif':
+            with Image.open(destination) as saved:
+                assert saved.size == (1280, 727)
+                frames = [(frame.convert('RGB').getpixel((0, 0))[0], frame.info['duration'])
+                          for frame in ImageSequence.Iterator(saved)]
+            assert frames == ([(40, 120), (120, 120)] if target == 'input' else [(120, 120), (40, 120)])
         first, last = ('1', '3') if target == 'input' else ('3', '1')
         assert burned_text == {
             40: f'20261203T133634.tif | 20261127 13:36 | {first}',
