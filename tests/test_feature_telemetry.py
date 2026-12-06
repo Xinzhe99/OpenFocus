@@ -94,9 +94,10 @@ def assert_backend_contract(payload: dict) -> None:
 @pytest.fixture(autouse=True)
 def _clean_telemetry_singleton(monkeypatch):
     """Ensure every test in this module starts clean and never hits the network."""
+    original_send = ft._send
     monkeypatch.setattr(ft, "_send", lambda payload, **kwargs: False)
     ft.get_feature_telemetry().reset(enabled=False)
-    yield
+    yield original_send
     ft.get_feature_telemetry().reset(enabled=False)
 
 
@@ -1211,6 +1212,88 @@ def test_429_retry_after_and_503_cooldown_suppress_subsequent_flushes(monkeypatc
     reporter.record(feature="export", outcome="success")
     assert reporter.flush_sync(timeout=2.0) is True
     assert attempts == 3
+
+
+@pytest.mark.parametrize("result", ["success", "revoked", "429", "503", "failure", "shutdown"])
+def test_flush_completion_with_threshold_buffered(monkeypatch, _clean_telemetry_singleton, result):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    attempts = []
+    now = [1000.0]
+
+    class OkResponse:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def read(self, n=-1):
+            return b'{"ok":true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open_url(opener_fn, request, *, timeout):
+        attempts.append(len(json.loads(request.data)["events"]))
+        if len(attempts) == 1:
+            first_started.set()
+            if not release_first.wait(5.0):
+                raise TimeoutError("test did not release first flush")
+            if result in ("429", "503"):
+                raise urllib.error.HTTPError(
+                    request.full_url, int(result), "Back off", {"Retry-After": "600"}, None,
+                )
+            if result == "failure":
+                raise OSError("transport failed")
+        else:
+            second_started.set()
+        return OkResponse()
+
+    monkeypatch.setattr(ft, "open_url", fake_open_url)
+    monkeypatch.setattr(ft, "_send", _clean_telemetry_singleton)
+    reporter = ft.FeatureTelemetry(
+        enabled=True, clock=lambda: now[0], platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    threshold = ft.TELEMETRY_FLUSH_THRESHOLD
+    reporter.record(feature="export", outcome="success")
+    first = reporter.flush_async()
+    assert first is not None
+    try:
+        assert first_started.wait(5.0)
+        for i in range(threshold):
+            assert reporter.record(feature="fusion", outcome="success",
+                                   image_width=100 + i, image_height=200)
+        assert reporter.pending_count() == threshold
+
+        if result == "revoked":
+            reporter.set_enabled(False)
+        elif result == "shutdown":
+            reporter.shutdown(timeout=0.0)
+
+        release_first.set()
+        first.join(5.0)
+        assert not first.is_alive()
+        if result == "success":
+            assert second_started.wait(5.0)
+            assert reporter.flush_sync(timeout=5.0)
+            assert attempts == [1, threshold]
+            assert reporter.pending_count() == 0
+        else:
+            assert attempts == [1]
+            assert reporter.pending_count() == (0 if result in ("revoked", "shutdown") else threshold)
+            if result in ("429", "503"):
+                assert reporter.flush_async() is None
+                assert attempts == [1]
+                now[0] += 901.0
+                assert reporter.flush_sync(timeout=5.0)
+                assert attempts == [1, threshold]
+    finally:
+        reporter.set_enabled(False)
+        release_first.set()
+        first.join(5.0)
 
 
 def test_env_disable_telemetry_blocks_in_process_and_cli_subprocess(tmp_path, monkeypatch):

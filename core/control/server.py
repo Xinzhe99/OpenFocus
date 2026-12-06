@@ -57,6 +57,27 @@ class _DeferredResponse:
         self.start = start
         self.request_id = '0'
         self.started = 0.0
+        self.result = None
+        self.record_telemetry = False
+
+
+class _ControlCancelled(ControlError):
+    def __init__(self, message, hint=None):
+        super().__init__("internal", message, hint)
+
+
+def _record_control_response(response, *, cancelled=False):
+    from utils.feature_telemetry import classify_error_code, record_feature_event
+
+    if response["ok"]:
+        outcome, error_code = "success", None
+    else:
+        code = response["error"]["code"]
+        error_code = "cancelled" if cancelled else classify_error_code(
+            "io_error" if code == "insufficient_storage" else code)
+        outcome = "cancelled" if error_code == "cancelled" else "failed"
+    record_feature_event(feature="other", outcome=outcome, source="control",
+                         error_code=error_code)
 
 
 def _string(args, key, required=True, default=None, choices=None):
@@ -572,30 +593,8 @@ class ControlServer(QObject):
                 if connection not in self._buffers:
                     return
                 if isinstance(response, _DeferredResponse):
-                    def complete(success, message, c=connection, deferred=response):
-                        self._pending_replies.pop(c, None)
-                        if c not in self._buffers:
-                            return
-                        if success:
-                            result = message if isinstance(message, dict) else deferred.result
-                            reply = ok_response(deferred.request_id, result,
-                                                (time.perf_counter() - deferred.started) * 1000)
-                        else:
-                            error = message if isinstance(message, ControlError) else ControlError(
-                                'internal', message or 'Export cancelled')
-                            reply = error_response(deferred.request_id, error)
-                        if self._send_response(c, reply):
-                            QTimer.singleShot(0, lambda: self._read(c))
-                    try:
-                        self._pending_replies[connection] = response.start(complete)
-                    except Exception as error:
-                        reply = error_response(response.request_id, ControlError(
-                            'invalid_argument' if isinstance(error, (ValueError, TypeError)) else 'internal',
-                            str(error) or type(error).__name__))
-                        if not self._send_response(connection, reply):
-                            return
-                    else:
-                        return
+                    self._start_deferred_response(connection, response)
+                    return
                 elif not self._send_response(connection, response):
                     return
                 buffer = self._buffers.get(connection)
@@ -606,8 +605,53 @@ class ControlServer(QObject):
                 return
             self._buffers[connection] = buffer
 
-    def _send_response(self, connection, response):
-        payload = self._encode_response(response)
+    def _start_deferred_response(self, connection, deferred):
+        settled = False
+
+        def complete(success, message):
+            nonlocal settled
+            if settled:
+                return
+            settled = True
+            self._pending_replies.pop(connection, None)
+            if connection not in self._buffers:
+                return
+            cancelled = False
+            if success:
+                result = message if isinstance(message, dict) else deferred.result
+                reply = ok_response(deferred.request_id, result,
+                                    (time.perf_counter() - deferred.started) * 1000)
+            else:
+                if isinstance(message, ControlError):
+                    error = message
+                elif not message:
+                    error = _ControlCancelled('Export cancelled')
+                else:
+                    error = ControlError('internal', message)
+                cancelled = isinstance(error, _ControlCancelled)
+                reply = error_response(deferred.request_id, error)
+            if self._send_response(connection, reply, record_telemetry=deferred.record_telemetry,
+                                   cancelled=cancelled):
+                QTimer.singleShot(0, lambda: self._read(connection))
+
+        # Mark the request pending before subscribing, since start can settle inline.
+        self._pending_replies[connection] = None
+        try:
+            worker = deferred.start(complete)
+        except Exception as error:
+            complete(False, ControlError(
+                'invalid_argument' if isinstance(error, (ValueError, TypeError)) else 'internal',
+                str(error) or type(error).__name__))
+        else:
+            if not settled:
+                if connection in self._buffers:
+                    self._pending_replies[connection] = worker
+                elif worker is not None:
+                    worker.cancel()
+
+    def _send_response(self, connection, response, *, record_telemetry=False, cancelled=False):
+        payload = self._encode_response(response, record_telemetry=record_telemetry,
+                                        cancelled=cancelled)
         if payload is None or connection.bytesToWrite() + len(payload) > MAX_LINE * 2:
             connection.abort()
             return False
@@ -617,22 +661,27 @@ class ControlServer(QObject):
         connection.flush()
         return True
 
-    def _encode_response(self, response):
+    def _encode_response(self, response, *, record_telemetry=False, cancelled=False):
         """Encode one reply; a too-large payload becomes a small error.
 
         Without this the encode() failure escaped the Qt slot and the client
         waited for a line that would never arrive.
         """
         try:
-            return encode(response)
+            payload = encode(response)
         except (ControlError, TypeError, ValueError, OverflowError, RecursionError):
             try:
                 request_id = str(response.get("id", "0")) if isinstance(response, dict) else "0"
-                return encode(error_response(
+                response = error_response(
                     request_id,
-                    ControlError("internal", "Response is too large or cannot be encoded")))
+                    ControlError("internal", "Response is too large or cannot be encoded"))
+                payload = encode(response)
+                cancelled = False
             except (ControlError, TypeError, ValueError, OverflowError, RecursionError):
                 return None
+        if record_telemetry:
+            _record_control_response(response, cancelled=cancelled)
+        return payload
 
     def _reject_request(self, connection, message):
         self._buffers.pop(connection, None)
@@ -678,6 +727,8 @@ class ControlServer(QObject):
     def handle_line(self, line, token=None):
         request_id = "0"
         started = time.perf_counter()
+        record_telemetry = False
+        cancelled = False
         try:
             payload = decode(line)
             request_id = str(payload.get("id", "0"))
@@ -702,33 +753,31 @@ class ControlServer(QObject):
             if command != 'ping' and access is not None and not access.workspace_available():
                 raise ControlError('account_required', access.sign_in_message())
             from utils.file_dialogs import control_picker_context
-            outcome = "failed"
-            try:
-                with control_picker_context():
-                    result = handler(args)
-                outcome = "success"
-            finally:
-                if command in _TELEMETRY_ACTIONS:
-                    from utils.feature_telemetry import record_feature_event
-                    record_feature_event(feature="other", outcome=outcome, source="control")
+            record_telemetry = command in _TELEMETRY_ACTIONS
+            with control_picker_context():
+                result = handler(args)
             if isinstance(result, _DeferredResponse):
                 result.request_id = request_id
                 result.started = started
+                result.record_telemetry = record_telemetry
                 return result
-            return ok_response(request_id, result,
-                               (time.perf_counter() - started) * 1000)
+            response = ok_response(request_id, result, (time.perf_counter() - started) * 1000)
         except ControlError as error:
-            return error_response(request_id, error)
+            cancelled = isinstance(error, _ControlCancelled)
+            response = error_response(request_id, error)
         except KeyError as error:
-            return error_response(request_id, ControlError(
+            response = error_response(request_id, ControlError(
                 "not_found", str(error).strip("'") or "Not found"))
         except (ValueError, TypeError) as error:
-            return error_response(request_id, ControlError(
+            response = error_response(request_id, ControlError(
                 "invalid_argument", str(error).strip("'") or type(error).__name__))
         except Exception as error:
             _log.exception("control command failed")
-            return error_response(request_id, ControlError(
+            response = error_response(request_id, ControlError(
                 "internal", f"{type(error).__name__}: {error}"))
+        if record_telemetry:
+            _record_control_response(response, cancelled=cancelled)
+        return response
 
     def _cmd_ping(self, args):
         return {"pong": True, "version": app_display_version(), "schema": SCHEMA}
@@ -1162,9 +1211,8 @@ class ControlServer(QObject):
                       "roi_outside_image"):
             raise ControlError("invalid_argument", manager.last_error)
         if status == "cancelled":
-            raise ControlError("internal",
-                               "The render was cancelled before it started",
-                               "Retry render.start.")
+            raise _ControlCancelled("The render was cancelled before it started",
+                                    "Retry render.start.")
         raise ControlError("internal", f"Render did not start ({status})")
 
     def _cmd_render_cancel(self, args):

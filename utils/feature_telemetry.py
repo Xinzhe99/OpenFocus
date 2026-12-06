@@ -1444,7 +1444,7 @@ class FeatureTelemetry:
             return None
         timer_to_cancel: threading.Timer | None = None
         with self._lock:
-            if not self._enabled or not self._buffer:
+            if self._closed or not self._enabled or not self._buffer:
                 return None
             if self._cooldown_remaining_locked() > 0.0:
                 self._arm_timer_locked()
@@ -1458,16 +1458,26 @@ class FeatureTelemetry:
             self._active_cancel = cancel_event
 
             def run() -> None:
+                sent = False
                 try:
-                    self._send_batches(events, generation, cancel_event=cancel_event)
+                    sent = self._send_batches(events, generation, cancel_event=cancel_event)
                 finally:
+                    continue_flush = False
                     with self._lock:
                         if self._flush_thread is threading.current_thread():
                             self._flush_thread = None
                             if self._active_cancel is cancel_event:
                                 self._active_cancel = None
-                        if self._buffer and self._enabled and not self._closed:
-                            self._arm_timer_locked()
+                            if self._buffer and self._enabled and not self._closed:
+                                continue_flush = (
+                                    sent
+                                    and len(self._buffer) >= self._flush_threshold
+                                    and self._cooldown_remaining_locked() <= 0.0
+                                )
+                                if not continue_flush:
+                                    self._arm_timer_locked()
+                    if continue_flush:
+                        self.flush_async()
 
             thread = threading.Thread(
                 target=run, daemon=True, name="feature-telemetry-flush"
