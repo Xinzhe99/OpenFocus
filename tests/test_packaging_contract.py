@@ -135,7 +135,6 @@ def test_frozen_resource_manifest_covers_runtime_files():
     expected = {
         'LICENSE', 'packaging/runtime_resources.json', 'docs/THIRD_PARTY_NOTICES.md',
         'assets/OpenFocus.ico', 'assets/OpenFocus.png',
-        *(f'assets/demo_stack/demo_{n:02d}.jpg' for n in range(1, 7)),
         *(f'docs/USER_MANUAL_{lang}.md' for lang in
           ('DE', 'EN', 'ES', 'FR', 'IT', 'JA', 'KO', 'NL', 'PL', 'PT', 'RU', 'ZH')),
         *(f'weights/{model}.onnx' for model in
@@ -148,6 +147,7 @@ def test_frozen_resource_manifest_covers_runtime_files():
         *(f'core/models/stackmff_v{version}/network.py' for version in (1, 2, 3)),
     }
     assert expected <= included
+    assert not any(path.startswith('assets/demo_stack/') for path in included)
     assert {path.relative_to(ROOT).as_posix() for path in (ROOT / 'assets').glob('*.svg')} <= included
     assert {'assets/launch.mp4', 'assets/readme/**', 'assets/Examples/**',
             'docs/ux-specs/**', 'ui/*.py', 'imageio_ffmpeg/**',

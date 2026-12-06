@@ -50,7 +50,7 @@ class Sweep:
         self.timeout = timeout
         self.session = session
         self.work = Path(tempfile.mkdtemp(prefix="openfocus_sweep_"))
-        self.demo = ROOT / "assets" / "demo_stack"
+        self.demo = ROOT / "tests" / "golden" / "offline_stack"
         self.video = self._make_video()
         self.project = self.work / "source.ofproj"
         self.save_dir = self.work / "actions"
@@ -119,7 +119,7 @@ class Sweep:
         if key == "action_open_folder":
             path = self.demo
         elif key in ("action_open_frames", "standalone_retouch_action"):
-            path = self.demo / "demo_01.jpg"
+            path = self.demo / "frame_01.jpg"
         elif key == "action_open_video":
             path = self.video
         elif key in ("menu_open_project", "menu_open_template"):

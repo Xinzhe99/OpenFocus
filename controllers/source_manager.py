@@ -591,7 +591,8 @@ class SourceManager(QObject):
                            accept_event=None, prepare_options=None, on_error=None,
                            linear_raw=False, on_finished=None, crash_restore=False,
                            non_interactive: bool = False, skipped_drop_items: int = 0,
-                           required_frame_paths=(), duplicate_sources: int | None = None) -> None:
+                           required_frame_paths=(), duplicate_sources: int | None = None,
+                           demo: bool = False) -> None:
         """Run the loader on a background thread and apply results on the
         UI thread when it finishes."""
         window = self.window
@@ -708,22 +709,22 @@ class SourceManager(QObject):
                 show_warning_box(window, trans.t("msg_load_failed"), message)
             return True
 
-        folder_filter = {}
+        worker_options = {'demo': True} if demo else {}
         if append and folder:
             from functools import partial
-            folder_filter["filter_append_paths"] = partial(
+            worker_options["filter_append_paths"] = partial(
                 self._new_append_paths, existing=self._append_source_paths())
 
         self._load_worker = _resolve_lazy('StackLoadWorker')(
             window.image_loader, folder=folder, video=video,
             filepaths=filepaths, scale=scale,
             thread_count=getattr(window, "thread_count", 0),
-            exclude_paths=([window.defect_mask_path] if prepare_options is None
+            exclude_paths=([window.defect_mask_path] if not demo and prepare_options is None
                            and getattr(window, 'defect_mask_path', '') else []),
             resource_preference=getattr(window, "resource_preference", "balanced"),
             linear_raw=linear_raw,
             expected_metadata=current_metadata if append and window.raw_images else None,
-            **folder_filter,
+            **worker_options,
         )
         self._load_worker._load_applied = False
         self._load_accept_event = accept_event
@@ -746,7 +747,7 @@ class SourceManager(QObject):
                 self._finish_load_worker(worker)
 
         def on_done(ok: bool, message: str, images, filenames) -> None:
-            nonlocal result_error, result_handled
+            nonlocal folder, result_error, result_handled
             accepted = False
             previous_window_state = None
             previous_baseline = None
@@ -772,16 +773,24 @@ class SourceManager(QObject):
                     return
                 if reject_changed_append():
                     return
-                if required_frame_paths:
+                required_paths = worker.filepaths if demo else required_frame_paths
+                if required_paths:
                     loaded = set(window.image_loader.image_paths)
-                    missing_path = next((path for path in required_frame_paths if path not in loaded), None)
+                    missing_path = next((path for path in required_paths if path not in loaded), None)
                     if missing_path is not None:
-                        result_error = trans.t("msg_recent_frame_set_unavailable")
+                        result_error = trans.t("msg_demo_download_failed" if demo else
+                                               "msg_recent_frame_set_unavailable")
                         if on_error is not None:
                             on_error(result_error)
                         else:
                             show_warning_box(window, trans.t("msg_load_failed"), result_error, missing_path)
                         return
+                if demo:
+                    if (getattr(window, "_close_confirmation_active", False)
+                            or not window._confirm_discard_project_changes("msg_discard_unsaved_project_demo")
+                            or not load_is_current()):
+                        return
+                    folder = os.path.dirname(worker.filepaths[0])
                 load_options = (worker.prepared_options if crash_restore else
                                 self._build_load_options(images, filenames, scale))
                 if append and window.raw_images and working_scale != scale:
@@ -990,6 +999,8 @@ class SourceManager(QObject):
                 self._build_load_options(images, names, scale), lambda: worker.is_cancelled)
             worker.preparing.connect(self._show_restore_progress)
         worker.progress.connect(self._on_load_progress)
+        if demo:
+            worker.demo_download_progress.connect(self._on_demo_download_progress)
         worker.finished_load.connect(on_done)
         worker.finished.connect(on_thread_finished)
         self._show_load_status()
@@ -1159,6 +1170,13 @@ class SourceManager(QObject):
             show_waiting(self._load_progress_bar)
             text = f"{text} ({done})"
         self._load_status_label.setText(text)
+
+    def _on_demo_download_progress(self, done: int, total: int) -> None:
+        worker = self.sender()
+        if worker is not None and worker is self._load_worker and not worker.is_cancelled:
+            self._load_progress_bar.setRange(0, total)
+            self._load_progress_bar.setValue(done)
+            self._load_status_label.setText(trans.t("msg_demo_downloading"))
 
     def cancel_load(self) -> None:
         worker = getattr(self, "_load_worker", None)

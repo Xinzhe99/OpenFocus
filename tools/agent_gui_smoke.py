@@ -51,7 +51,7 @@ class Smoke:
         self.session = session
         self.checks: list[dict] = []
         self.work = Path(tempfile.mkdtemp(prefix="openfocus_agent_"))
-        self.demo = ROOT / "assets" / "demo_stack"
+        self.demo = ROOT / "tests" / "golden" / "offline_stack"
 
     def call(self, command, **args):
         return self.session.call(command, args, timeout=self.timeout)

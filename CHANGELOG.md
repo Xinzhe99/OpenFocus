@@ -38,6 +38,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `OPENFOCUS_DISABLE_TELEMETRY` switch for a single process.
 
 ### Changed
+- **Load Demo Stack** downloads 29 photographs at 2048 × 1536 on first use
+  and keeps them for offline use. The example photographs are credited to
+  ©悦悦GAKU.
 - When only part of an image drop is imported, the status bar reports how many
   dropped items were skipped.
 - Frame review findings appear with image and camera details when hovering

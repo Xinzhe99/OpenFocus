@@ -66,7 +66,7 @@ def sweep(tmp_path):
     obj.timeout = 1
     obj.demo = tmp_path / "demo"
     obj.demo.mkdir()
-    (obj.demo / "demo_01.jpg").write_bytes(b"frame")
+    (obj.demo / "frame_01.jpg").write_bytes(b"frame")
     obj.video = tmp_path / "clip.avi"
     obj.video.write_bytes(b"video")
     obj.project = tmp_path / "source.ofproj"
@@ -87,14 +87,14 @@ def sweep(tmp_path):
     ("menu_open_template", "project"),
 ])
 def test_sweep_open_uses_existing_fixture_or_cancels(sweep, key, source):
-    path = {"demo": sweep.demo, "frame": sweep.demo / "demo_01.jpg",
+    path = {"demo": sweep.demo, "frame": sweep.demo / "frame_01.jpg",
             "video": sweep.video, "project": sweep.project}[source]
     sweep.answer_file({"index": 3}, key)
     assert sweep.calls.pop() == ("dialog.file", {"index": 3, "path": str(path)})
     if path.is_file():
         path.unlink()
     else:
-        (path / "demo_01.jpg").unlink()
+        (path / "frame_01.jpg").unlink()
         path.rmdir()
     sweep.answer_file({"index": 3}, key)
     assert sweep.calls.pop() == ("dialog.file", {"index": 3, "cancel": True})

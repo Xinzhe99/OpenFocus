@@ -87,7 +87,7 @@ Dopo l'installazione, avvia OpenFocus in uno dei seguenti modi:
 3. **Linux (x86-64)**: estrai l'archivio desktop ed esegui `OpenFocus/OpenFocus` nella cartella estratta
 4. **Sorgente Python**: esegui `pip install -r requirements.txt`, poi `python main.py` nell'ambiente attivato
 
-Il primo avvio apre la finestra di benvenuto, dove puoi scegliere il tema e caricare lo stack demo incluso. Un profilo nuovo usa il tema chiaro per impostazione predefinita; la scelta viene ricordata.
+Il primo avvio apre la finestra di benvenuto, dove puoi scegliere il tema e caricare lo stack demo. Un profilo nuovo usa il tema chiaro per impostazione predefinita; la scelta viene ricordata.
 
 ### Flusso di lavoro rapido
 
@@ -192,7 +192,7 @@ Un modello di elaborazione contiene impostazioni, mai percorsi sorgente. **File 
 
 ### Stack demo
 
-La finestra di benvenuto offre **Carica stack demo**: sei foto di esempio incluse, provenienti da un vero stack di messa a fuoco, per provare subito il flusso completo senza immagini proprie. Utile anche per verificare un'installazione.
+**Carica stack demo** scarica 29 foto di una sequenza di messa a fuoco a 2048 × 1536 al primo utilizzo. In seguito le foto sono disponibili anche offline.
 
 ### Curva di nitidezza
 

@@ -1171,6 +1171,14 @@ export default {
       return handleVersionedDownload(request, env, ctx);
     }
 
+    if (url.pathname === "/download/demo-stack/v1.zip") {
+      if (method !== "GET" && method !== "HEAD") {
+        return textResponse("Method Not Allowed", 405, { Allow: "GET, HEAD" }, method);
+      }
+      const response = await r2Download(request, env, "openfocus-demo/demo-stack-v1.zip", "openfocus-demo-stack-v1.zip");
+      return response || textResponse("The demo stack is unavailable; retry the download.", 503, { "Retry-After": "60" }, method);
+    }
+
     if (url.pathname === "/api/latest") {
       if (method !== "GET" && method !== "HEAD") {
         return textResponse("Method Not Allowed", 405, { Allow: "GET, HEAD" }, method);

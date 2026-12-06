@@ -236,7 +236,7 @@ def _exercise_planar_lzw(executable: Path, environment: dict, root: Path) -> Non
 
 
 def _exercise(executable: Path, environment: dict, root: Path,
-              shape: tuple, resources: Path, *, headless_wayland: bool) -> None:
+              shape: tuple, *, headless_wayland: bool) -> None:
     if not _call(executable, environment, "ping").get("pong"):
         raise RuntimeError("Packaged agent control did not answer ping")
     context = _call(executable, environment, "ui.context")
@@ -246,10 +246,10 @@ def _exercise(executable: Path, environment: dict, root: Path,
             f"{json.dumps(context, ensure_ascii=False)}"
         )
     _exercise_languages(executable, environment)
-    demo = resources / "assets" / "demo_stack"
-    loaded_demo = _call(executable, environment, "stack.load", "--folder", str(demo), "--wait")
-    if loaded_demo.get("count") != 6:
-        raise RuntimeError("Packaged desktop did not load the six demo frames")
+    stack = ROOT / "tests" / "golden" / "offline_stack"
+    loaded_stack = _call(executable, environment, "stack.load", "--folder", str(stack), "--wait")
+    if loaded_stack.get("count") != 6 or loaded_stack.get("dtype") != "uint8":
+        raise RuntimeError("Packaged desktop did not load the six JPEG fixture frames")
     _exercise_codecs(executable, environment, root)
     _exercise_planar_lzw(executable, environment, root)
     loaded = _call(
@@ -398,6 +398,8 @@ def run(executable: Path, resources: Path | None = None, *, headless_wayland: bo
     resources = resources.resolve()
     if not executable.is_file():
         raise FileNotFoundError(executable)
+    if not (resources / "packaging" / "runtime_resources.json").is_file():
+        raise FileNotFoundError(resources / "packaging" / "runtime_resources.json")
     marker = executable.parent / "OpenFocus.portable"
     data_dir = executable.parent / "OpenFocusData"
     if data_dir.exists():
@@ -450,7 +452,7 @@ def run(executable: Path, resources: Path | None = None, *, headless_wayland: bo
                                        stdout=subprocess.DEVNULL)
             try:
                 _wait_for_control(process, root / "control.json")
-                _exercise(executable, environment, root, shape, resources,
+                _exercise(executable, environment, root, shape,
                           headless_wayland=headless_wayland)
             except BaseException:
                 print(f"Desktop exit status: {process.poll()}", file=sys.stderr)

@@ -87,7 +87,7 @@ Após a instalação, inicie o OpenFocus de uma destas formas:
 3. **Linux (x86-64)**: extraia o arquivo desktop e execute `OpenFocus/OpenFocus` na pasta extraída
 4. **Código-fonte Python**: execute `pip install -r requirements.txt` e depois `python main.py` no ambiente ativado
 
-A primeira inicialização abre a janela de boas-vindas, onde você pode escolher o tema e carregar a pilha de demonstração incluída. Um perfil novo usa o tema claro por padrão; a escolha é lembrada.
+A primeira inicialização abre a janela de boas-vindas, onde você pode escolher o tema e carregar a pilha de demonstração. Um perfil novo usa o tema claro por padrão; a escolha é lembrada.
 
 ### Fluxo de início rápido
 
@@ -192,7 +192,7 @@ Um modelo de processamento contém configurações, nunca caminhos de origem. **
 
 ### Pilha de demonstração
 
-A janela de boas-vindas oferece **Carregar pilha de demonstração**: seis fotos de exemplo incluídas, de uma pilha de foco real, para testar imediatamente o fluxo completo sem imagens próprias. Também é útil para verificar uma instalação.
+**Carregar pilha de demonstração** baixa 29 fotos de uma sequência de foco a 2048 × 1536 no primeiro uso. Depois, as fotos ficam disponíveis offline.
 
 ### Curva de nitidez
 

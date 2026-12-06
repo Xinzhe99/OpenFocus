@@ -116,7 +116,7 @@ Nach der Installation starten Sie OpenFocus so:
 2. **macOS**: `OpenFocus.app` aus dem Ordner „Programme“ öffnen
 3. **Python-Quellcode**: `pip install -r requirements.txt` ausführen und anschließend `python main.py` in der aktivierten Umgebung starten
 
-Der erste Start öffnet den Willkommensdialog, in dem Sie das Design wählen und den mitgelieferten Demo-Stapel laden können. Ein frisches Profil verwendet standardmäßig das helle Design; die Auswahl wird gespeichert.
+Der erste Start öffnet den Willkommensdialog, in dem Sie das Design wählen und den Demo-Stack laden können. Ein frisches Profil verwendet standardmäßig das helle Design; die Auswahl wird gespeichert.
 
 ### Schnellstart-Ablauf
 
@@ -220,7 +220,7 @@ Eine Verarbeitungsvorlage enthält Einstellungen, niemals Quellpfade. **Datei �
 
 ### Demo-Stack
 
-Der Willkommensdialog bietet **Demo-Stack laden**: sechs mitgelieferte Beispielfotos aus einem echten Fokus-Stack, damit der komplette Ablauf sofort ohne eigene Bilder ausprobiert werden kann. Auch praktisch, um eine Installation zu prüfen.
+**Demo-Stack laden** lädt beim ersten Mal 29 Fotos einer Fokusreihe mit 2048 × 1536 Pixeln herunter. Danach stehen die Bilder auch offline zur Verfügung.
 
 ### Schärfekurve
 

@@ -157,7 +157,7 @@ online again. To use an existing browser account, choose the browser sign-in
 button on the account screen. Browser and desktop sessions are separate, so
 signing out here does not sign out the browser.
 
-On the welcome screen, choose **Load Demo Stack** to try the bundled photos, or
+On the welcome screen, choose **Load Demo Stack** to download sample photos, or
 **Open workspace** to start with your own. Expand **Settings** to change the
 theme or opt in to beta updates. A fresh profile uses the light theme.
 
@@ -468,9 +468,8 @@ do include a defect-mask path plus a fingerprint.
 
 ### Demo Stack
 
-The welcome dialog offers **Load Demo Stack**: six bundled sample photos
-from a real focus stack, so you can try the full workflow immediately
-without your own images. Also handy for verifying an installation.
+**Load Demo Stack** in the welcome dialog downloads 29 focus-stack photographs
+at 2048 × 1536 on first use. The downloaded frames are available offline.
 
 ### Sharpness Curve
 
