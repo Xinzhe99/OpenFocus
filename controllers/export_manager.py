@@ -564,7 +564,9 @@ class ExportManager:
         if row < 0 or row >= len(results):
             return None
         item = lst.item(row)
-        name = item.text() if item is not None else ""
+        manager = getattr(window, 'output_manager', None)
+        record = manager.record_for_item(item) if manager is not None else None
+        name = record.label if record is not None else item.text() if item is not None else ''
         return results[row], self.filename_from_label(name)
 
     @staticmethod
