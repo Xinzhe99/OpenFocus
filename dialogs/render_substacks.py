@@ -103,8 +103,9 @@ class RenderSubstacksDialog(QDialog):
         if pipeline_busy is not None:
             timer = QTimer(self, interval=100)
             timer.timeout.connect(self._sync_actions)
+            self.finished.connect(timer.stop)
             timer.start()
-        self.resize(500, 490)
+        self.adjustSize()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -216,6 +217,7 @@ class RenderSubstacksDialog(QDialog):
         btn_row.addWidget(self.btn_render)
         root.addLayout(btn_row)
         self._busy_hint = QLabel()
+        self._busy_hint.setObjectName("mutedLabel")
         self._busy_hint.setWordWrap(True)
         root.insertWidget(root.count() - 1, self._busy_hint)
 
@@ -356,9 +358,6 @@ class RenderSubstacksDialog(QDialog):
                 color: {t["text"]};
                 font-size: {f['title']}pt;
                 font-weight: {WEIGHT["semibold"]};
-            }}
-            QLabel#mutedLabel {{
-                color: {t["textMuted"]};
             }}
             QFrame#substackDivider {{
                 color: {t["border"]};

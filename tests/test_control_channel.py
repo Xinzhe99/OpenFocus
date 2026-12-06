@@ -2308,19 +2308,45 @@ def test_render_start_refuses_an_roi_outside_the_image(server, control_window, m
         control_window.roi_aligned_images = []
 
 
+def test_roi_coordinate_dialog_discards_edits_for_a_replaced_selection(control_window, monkeypatch):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtWidgets import QDialog
+    from ui.image_panels import ROICoordinatesDialog
+
+    window = control_window
+    old_frame = np.full((120, 160, 3), 90, dtype=np.uint8)
+    new_frame = np.full_like(old_frame, 170)
+    window.roi_aligned_images = [old_frame, old_frame]
+    window._activate_roi_selection({'rect': (10, 12, 40, 42)})
+    expected = QRectF(19, 21, 70, 72)
+
+    def replace_selection(dialog):
+        window.toggle_roi_mode(False)
+        window.roi_aligned_images = [new_frame, new_frame]
+        window._activate_roi_selection({'rect': expected.getRect()})
+        dialog.spin_x.setValue(55)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ROICoordinatesDialog, 'exec', replace_selection)
+    assert not window.show_roi_coordinates_dialog()
+    assert window.lbl_result_img.get_roi_rect() == expected
+
+
 def test_project_roi_coordinates_follow_canvas_and_stack_history(control_window, tmp_path, monkeypatch):
     import cv2
     from PyQt6.QtCore import QPointF, QRectF, QTimer
     from PyQt6.QtWidgets import QSpinBox
     from controllers import transform_manager
     from dialogs.settings import DownsampleDialog
+    from ui.image_panels import ROICoordinatesDialog
     from utils.file_dialogs import FileDialog
     from utils.project_file import save_project
 
     window = control_window
     manager = window.source_manager
     canvas = window.lbl_result_img
-    fields = [window.findChild(QSpinBox, f'roiCoordinate{label}') for label in 'XYWH']
+    assert not hasattr(window, 'roi_coordinate_controls')
+    assert not any(window.findChild(QSpinBox, f'roiCoordinate{label}') for label in 'XYWH')
 
     def load_stack(prefix):
         paths = [str(tmp_path / f'{prefix}-{index}.png') for index in range(3)]
@@ -2332,13 +2358,10 @@ def test_project_roi_coordinates_follow_canvas_and_stack_history(control_window,
 
     def assert_roi(expected):
         assert canvas.get_roi_rect() == QRectF(*expected)
-        assert [field.value() for field in fields] == expected
-        assert all(field.isVisible() for field in fields)
         assert window.btn_preview_roi.isChecked() and window.roi_mode_active
 
     def assert_no_roi():
         assert canvas.get_roi_rect() is None
-        assert not any(field.isVisible() for field in fields)
         assert not window.btn_preview_roi.isChecked() and not window.roi_mode_active
 
     load_stack('first')
@@ -2351,15 +2374,35 @@ def test_project_roi_coordinates_follow_canvas_and_stack_history(control_window,
     QTest.mouseMove(canvas, pos=end)
     QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
     dragged = list(map(int, canvas.get_roi_rect().getRect()))
-    assert [field.value() for field in fields] == dragged
     assert abs(dragged[0] - 32) <= 2 and abs(dragged[2] - 136) <= 2
 
     expected = [37, 29, 109, 83]
-    for field, value in zip(fields, expected):
-        field.setFocus()
-        field.selectAll()
-        QTest.keyClicks(field, str(value))
-        QTest.keyClick(field, Qt.Key.Key_Return)
+    observed_initial = []
+
+    def edit_roi_dialog():
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, ROICoordinatesDialog)
+        observed_initial.extend(
+            int(round(spin.value()))
+            for spin in (dialog.spin_x, dialog.spin_y, dialog.spin_w, dialog.spin_h)
+        )
+        for spin, value in zip((dialog.spin_x, dialog.spin_y, dialog.spin_w, dialog.spin_h), expected):
+            spin.setValue(value)
+        dialog.accept()
+
+    roi_menu = window.build_roi_context_menu()
+    assert roi_menu is not None
+    try:
+        edit_action = next(
+            act for act in roi_menu.actions()
+            if act.objectName() == 'action_edit_roi_coordinates'
+        )
+        assert edit_action.isEnabled()
+        QTimer.singleShot(0, edit_roi_dialog)
+        edit_action.trigger()
+    finally:
+        roi_menu.deleteLater()
+    assert observed_initial == dragged
     assert_roi(expected)
 
     project = tmp_path / 'selection.ofproj'

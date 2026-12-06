@@ -132,6 +132,8 @@ def test_usage_disclosure_and_switch_exist_in_every_language():
         table = trans.translations[code]
         assert table.get('usage_enabled'), code
         assert table.get('usage_disclosure'), code
+        assert table.get('action_edit_roi_coordinates'), code
+        assert table.get('roi_coordinates_dialog_title'), code
         assert 'usage_opt_in' not in table, code
 
 

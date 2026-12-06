@@ -21,11 +21,13 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProxyStyle,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +44,15 @@ from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
 
 PREVIEW_DEBOUNCE_MS = 25
+
+
+class _CancelPrimaryButtonBoxStyle(QProxyStyle):
+    """Force [Cancel] [Primary] right-aligned order on QDialogButtonBox across platforms."""
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802
+        if hint == QStyle.StyleHint.SH_DialogButtonLayout:
+            return QDialogButtonBox.ButtonLayout.GnomeLayout.value
+        return super().styleHint(hint, option, widget, returnData)
 
 
 class WatermarkDialog(QDialog):
@@ -117,27 +128,25 @@ class WatermarkDialog(QDialog):
         text_form.addRow(trans.t("watermark_copyright_position"), self.copyright_position_combo)
 
         targets = self._group(form_col, "watermark_section_targets")
+        targets_box = targets.parentWidget()
+        targets_tip = "\n".join((
+            trans.t("watermark_target_hint"),
+            trans.t("watermark_export_hint"),
+            trans.t("watermark_derived_exports_hint"),
+        ))
+        if targets_box is not None:
+            targets_box.setToolTip(targets_tip)
+            register_help_target(targets_box, "watermark")
         self.target_checks = {}
         for target, key in (("source", "watermark_target_source"),
                             ("registered", "watermark_target_registered"),
                             ("output", "watermark_target_output")):
             check = QCheckBox(trans.t(key))
             check.setAccessibleName(trans.t(key))
+            check.setToolTip(targets_tip)
             check.toggled.connect(self._schedule_preview)
             self.target_checks[target] = check
             targets.addRow(check)
-        hint = QLabel(trans.t("watermark_target_hint"))
-        hint.setObjectName("mutedLabel")
-        hint.setWordWrap(True)
-        targets.addRow(hint)
-        self.export_hint = QLabel(trans.t("watermark_export_hint"))
-        self.export_hint.setObjectName("mutedLabel")
-        self.export_hint.setWordWrap(True)
-        targets.addRow(self.export_hint)
-        derived_hint = QLabel(trans.t("watermark_derived_exports_hint"))
-        derived_hint.setObjectName("mutedLabel")
-        derived_hint.setWordWrap(True)
-        targets.addRow(derived_hint)
 
         appearance = self._group(form_col, "watermark_section_appearance")
 
@@ -284,6 +293,9 @@ class WatermarkDialog(QDialog):
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        box_style = _CancelPrimaryButtonBoxStyle()
+        box_style.setParent(buttons)
+        buttons.setStyle(box_style)
         buttons.setObjectName("dialogButtonBar")
         buttons.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         buttons.setContentsMargins(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"])
@@ -291,7 +303,9 @@ class WatermarkDialog(QDialog):
         self._ok_button.setText(trans.t("label_apply_close"))
         self._ok_button.setObjectName("primaryButton")
         self._ok_button.setDefault(True)
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(trans.t("btn_cancel"))
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        cancel_btn.setText(trans.t("btn_cancel"))
+        cancel_btn.setObjectName("secondaryButton")
         buttons.accepted.connect(self._save_and_accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)

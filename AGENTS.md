@@ -24,4 +24,5 @@ See [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) and [CONTRIBUTING.md](CONTRIBUTIN
 - Never add static inline explanatory subtitles, helper paragraphs, or footnotes under controls; use `setToolTip` + `register_help_target` (`locales/context_help_i18n.py`) and reserve inline muted labels for live dynamic state.
 - Separate observations from root causes, preserve diagnostics, and verify the real user path (rendered GUI, accelerator execution/fallback, race/cancel boundaries).
 - Tie async callbacks and timers to owner/state lifetime, ignore stale completions, and enforce feature/access gates consistently across GUI, batch, and control channel.
+- **Cross-feature integration**: Never add or modify a feature in isolation—audit and update every connected workflow and surface (live preview, wipe/method compare, ROI, crop-only, project save/restore, undo/redo, render queue, batch, watch folder, retouch, CLI, control channel, settings reset/profiles, and all locales) so state and behavior stay consistent end-to-end.
 - Land focused behavioral diffs onto `main` with zero unrelated formatting or line-ending churn.

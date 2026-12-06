@@ -263,18 +263,22 @@ class BatchConverterDialog(QDialog):
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         row = QHBoxLayout()
+        close = QPushButton(trans.t('btn_close'))
+        close.setObjectName('secondaryButton')
+        row.addWidget(close)
         row.addStretch(1)
+        self.retry = QPushButton(trans.t('converter_retry_failed'))
+        self.retry.setObjectName('secondaryButton')
+        self.retry.setToolTip(trans.t('converter_retry_original_settings'))
+        self.retry.hide()
+        self.cancel = QPushButton(trans.t('btn_cancel'))
+        self.cancel.setObjectName('secondaryButton')
+        self.cancel.setEnabled(False)
         self.start = QPushButton(trans.t('converter_start'))
         self.start.setObjectName('primaryButton')
-        self.retry = QPushButton(trans.t('converter_retry_failed'))
-        self.retry.setToolTip(trans.t('converter_retry_original_settings'))
-        self.cancel = QPushButton(trans.t('btn_cancel'))
-        self.cancel.setEnabled(False)
-        close = QPushButton(trans.t('btn_close'))
-        row.addWidget(self.start)
         row.addWidget(self.retry)
         row.addWidget(self.cancel)
-        row.addWidget(close)
+        row.addWidget(self.start)
         layout.addLayout(row)
         self.controls = (self.add_files, self.add_folder, self.output_mode, self.directory,
                          self.browse, self.format, self.output_size, self.percent, self.start)
@@ -471,6 +475,7 @@ class BatchConverterDialog(QDialog):
                 can_start = False
         self.start.setEnabled(editable and bool(pending_source) and can_start and not all_unchanged)
         self.retry.setEnabled(editable and bool(self._failures))
+        self.retry.setVisible(bool(self._failures))
         self.queue_count.setText(trans.t('converter_queue_count').format(count=len(self.sources)))
         self.empty_hint.setVisible(not self.sources)
         self.empty_hint.setGeometry(self.list.viewport().rect())
@@ -776,10 +781,11 @@ class BatchConverterDialog(QDialog):
         if self._close_pending:
             self.close()
 
-    @staticmethod
-    def _thumbnail_icon(image):
+    def _thumbnail_icon(self, image):
+        from ui import styles as ui_styles
+        from utils.design_tokens import palette
         canvas = QPixmap(96, 72)
-        canvas.fill(QColor('#30343b'))
+        canvas.fill(QColor(palette(ui_styles.widget_theme(self))['surfaceSunken']))
         if not image.isNull():
             preview = QPixmap.fromImage(image).scaled(96, 72, Qt.AspectRatioMode.KeepAspectRatio,
                                                     Qt.TransformationMode.SmoothTransformation)
