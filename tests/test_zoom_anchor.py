@@ -275,6 +275,52 @@ sip.delete(second.widget)
 
 
 class TestResultZoomBar:
+    @pytest.mark.parametrize("dpr", [1.0, 2.0])
+    def test_readout_uses_actual_source_pixels(self, qapp, monkeypatch, dpr):
+        from locales import trans
+        from ui.image_panels import _ResultZoomBar, create_result_panel
+
+        panel = create_result_panel()
+        label = panel.image_label
+        bar = panel.widget.findChild(_ResultZoomBar)
+        readout = bar._zoom_level
+        monkeypatch.setattr(label, "devicePixelRatioF", lambda: dpr)
+
+        def assert_readout(expected):
+            assert readout.text() == expected
+            assert readout.toolTip() == trans.t("result_zoom_level").format(zoom=expected)
+            assert readout.accessibleName() == readout.toolTip()
+
+        try:
+            panel.widget.resize(640, 480)
+            panel.widget.show()
+            qapp.processEvents()
+
+            preview = QPixmap(800, 600)
+            preview.fill(Qt.GlobalColor.black)
+            label.set_display_pixmap(preview, source_size=(3200, 2400))
+            qapp.processEvents()
+            fit_scale = min(label.width() / 3200, label.height() / 2400)
+            fit_percent = f"{fit_scale * dpr * 100:.0f}%"
+            assert bar._zoom_fit.isChecked()
+            assert_readout(fit_percent)
+
+            readout.click()
+            assert bar._zoom_100.isChecked()
+            assert_readout("100%")
+
+            readout.click()
+            assert bar._zoom_fit.isChecked()
+            assert_readout(fit_percent)
+
+            label.clear()
+            assert not readout.isEnabled()
+            assert readout.text() == "—"
+            assert readout.toolTip() == trans.t("result_zoom_empty")
+            assert readout.accessibleName() == readout.toolTip()
+        finally:
+            panel.widget.close()
+
     def test_100_percent_fit_slider_and_theme(self, qapp):
         from ui.image_panels import _ResultZoomBar, apply_panel_theme, create_result_panel
 

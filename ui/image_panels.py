@@ -461,13 +461,10 @@ class _ResultZoomBar(QWidget):
 
         if available:
             pct_str = f"{actual_pct:.0f}%"
+            description = trans.t('result_zoom_level').format(zoom=pct_str)
             self._zoom_level.setText(pct_str)
-            self._zoom_level.setToolTip(
-                trans.t('result_zoom_level').format(zoom=f"{zoom:.2f}× ({pct_str})")
-            )
-            self._zoom_level.setAccessibleName(
-                trans.t('result_zoom_level').format(zoom=f"{zoom:.2f}×")
-            )
+            self._zoom_level.setToolTip(description)
+            self._zoom_level.setAccessibleName(description)
         else:
             self._zoom_level.setText("—")
             self._zoom_level.setToolTip(trans.t('result_zoom_empty'))

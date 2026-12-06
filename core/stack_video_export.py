@@ -36,6 +36,7 @@ from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 import cv2
 import numpy as np
 
+from core.frame_storage import storage_directory
 from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -155,6 +156,15 @@ _CODEC_ENCODERS = {
 _CODEC_CRF_LIMITS = {"h264": 51, "hevc": 51, "vp9": 63, "vp8": 63}
 
 
+def compatible_video_codecs(container: str) -> tuple[str, ...]:
+    """List the explicit encoders offered for a container, regardless of availability."""
+    return _CONTAINER_CODECS[container]
+
+
+def _codecs_for_encoders(container: str, encoders: frozenset[str]) -> tuple[str, ...]:
+    return tuple(codec for codec in compatible_video_codecs(container) if _CODEC_ENCODERS[codec] in encoders)
+
+
 def video_codec_crf_limit(container: str, codec: str) -> Optional[int]:
     codecs = _CONTAINER_CODECS[container]
     if codec == "auto":
@@ -164,10 +174,8 @@ def video_codec_crf_limit(container: str, codec: str) -> Optional[int]:
 
 def available_video_codecs(container: str, *, ffmpeg_exe: Optional[str]) -> tuple[str, ...]:
     """Return the default and supported explicit encoder choices for a container."""
-    return ("auto", *(
-        codec for codec in _CONTAINER_CODECS[container]
-        if ffmpeg_exe and _ffmpeg_has_encoder(ffmpeg_exe, _CODEC_ENCODERS[codec])
-    ))
+    encoders = _ffmpeg_video_encoders(ffmpeg_exe) if ffmpeg_exe else frozenset()
+    return ("auto", *_codecs_for_encoders(container, encoders))
 
 
 def _bounded_number(value, low, high, default):
@@ -184,6 +192,28 @@ def auto_video_codec(container: str, choices: Sequence[str]) -> Optional[str]:
     if default in choices:
         return default
     return "vp8" if container == "webm" and "vp8" in choices else None
+
+
+@dataclass(frozen=True)
+class VideoEncoderCapabilities:
+    has_ffmpeg: bool
+    ffmpeg_encoders: frozenset[str]
+    opencv_containers: frozenset[str]
+
+    def ffmpeg_codecs(self, container: str) -> tuple[str, ...]:
+        return _codecs_for_encoders(container, self.ffmpeg_encoders)
+
+
+def probe_video_encoder_capabilities(*, prefer_ffmpeg: bool = True) -> VideoEncoderCapabilities:
+    """Discover the effective executable and test Auto's local fallback off the UI thread."""
+    executable = find_ffmpeg_exe() if prefer_ffmpeg else None
+    encoders = _ffmpeg_video_encoders(executable) if executable else frozenset()
+    fallback_containers = frozenset(
+        container for container in VIDEO_FORMAT_ORDER
+        if auto_video_codec(container, _codecs_for_encoders(container, encoders)) is None
+        and _opencv_video_available(container)
+    )
+    return VideoEncoderCapabilities(executable is not None, encoders, fallback_containers)
 
 
 class VideoExportCancelled(Exception):
@@ -505,36 +535,39 @@ def _subprocess_creationflags() -> int:
     return 0
 
 
-@lru_cache(maxsize=8)
 def _ffmpeg_video_encoders(ffmpeg_exe: str) -> frozenset[str]:
-    from utils.video_ffmpeg import ffmpeg_subprocess_env
-
+    path = os.path.abspath(ffmpeg_exe)
     try:
-        proc = subprocess.run(
-            [ffmpeg_exe, "-hide_banner", "-encoders"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=3,
-            creationflags=_subprocess_creationflags(),
-            env=ffmpeg_subprocess_env(),
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        stat = os.stat(path)
+        identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return _probe_ffmpeg_video_encoders(path, identity)
+    except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("FFmpeg encoder probe failed: %s", exc)
         return frozenset()
-    if proc.returncode != 0:
-        return frozenset()
+
+
+@lru_cache(maxsize=8)
+def _probe_ffmpeg_video_encoders(ffmpeg_exe: str, _identity: tuple[int, ...]) -> frozenset[str]:
+    from utils.video_ffmpeg import ffmpeg_subprocess_env
+
+    proc = subprocess.run(
+        [ffmpeg_exe, "-nostdin", "-hide_banner", "-encoders"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=3,
+        check=True,
+        creationflags=_subprocess_creationflags(),
+        env=ffmpeg_subprocess_env(),
+    )
     return frozenset(
         fields[1] for line in proc.stdout.splitlines()
         if len(fields := line.split(maxsplit=2)) >= 2
         and len(fields[0]) == 6 and fields[0][0] == "V" and fields[1] != "="
     )
-
-
-def _ffmpeg_has_encoder(ffmpeg_exe: str, encoder: str) -> bool:
-    return encoder in _ffmpeg_video_encoders(ffmpeg_exe)
 
 
 def _format_fps_arg(fps: float) -> str:
@@ -867,6 +900,7 @@ class _OpenCvVideoWriter:
             fd, ascii_tmp = tempfile.mkstemp(
                 suffix=spec.extension,
                 prefix="openfocus-cv2-",
+                dir=storage_directory(),
             )
             os.close(fd)
             writer = self._try_open(ascii_tmp, width, height, fps, spec)
@@ -944,6 +978,30 @@ class _OpenCvVideoWriter:
             except OSError as exc:
                 logger.debug("Cleanup of staged cv2 file failed: %s", exc)
             self._ascii_staged = False
+
+
+def _opencv_video_available(container: str) -> bool:
+    try:
+        return _probe_opencv_video(container, storage_directory())
+    except (cv2.error, OSError, RuntimeError) as exc:
+        logger.debug("OpenCV video capability check failed for %s: %s", container, exc)
+        return False
+
+
+@lru_cache(maxsize=len(VIDEO_FORMAT_ORDER))
+def _probe_opencv_video(container: str, directory: str) -> bool:
+    """Cache successful readback checks so transient failures can be retried."""
+    spec = VIDEO_FORMAT_SPECS[container]
+    with tempfile.TemporaryDirectory(prefix="openfocus-video-probe-", dir=directory) as folder:
+        path = os.path.join(folder, f"probe{spec.extension}")
+        writer = _OpenCvVideoWriter(path, 32, 32, DEFAULT_FPS, spec)
+        try:
+            # Use the export writer and its readback check to verify a real native backend.
+            writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
+            writer.close()
+            return True
+        finally:
+            writer.abort()
 
 
 def _frame_has_labels(label_manager: Any, target_type: str, source_index: int) -> bool:

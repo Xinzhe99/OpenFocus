@@ -14,6 +14,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   files can show just one kind for range selection.
 - **File → Open Video** remembers the last accepted file type filter across
   restarts and language changes.
+- **Ctrl+I** inverts the selected rows in the source list. The list tooltip
+  shows the shortcuts for inverting and removing selected frames.
 - **Match Frame Sizes (Crop Only)** in the Registration selector center-crops
   the checked frames to a shared size for export as an image stack or video.
 - Stack video export can skip unchecked frames, take every Nth frame, fit a
@@ -50,6 +52,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
+- Auto background reports disk storage, on-demand decoding, and a switch from
+  GPU to CPU when they occur. Memory errors include recovery guidance.
 - Linear RAW decoding demosaics Bayer frames with a native AHD kernel that
   produces exactly the samples LibRaw's AHD develop produces, in about a third
   of the time on one thread (0.28 s instead of 0.91 s for a 20-megapixel
@@ -61,8 +65,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rotate the desktop 3D depth surface through every angle. Pan with the middle
   mouse button or Shift+drag. The dialog remembers the view, detail, and lights.
   Turntable and interactive HTML exports open with the same orientation.
+- Stack video export shows why compatible codecs are unavailable and refreshes
+  the list when you change FFmpeg settings.
 
 ### Fixed
+- The result zoom button, tooltip, and screen reader label all report the same
+  image-pixel percentage, including on high-DPI displays.
 - Batch processing and Watch Folder use the selected exposure reference position
   in each stack. The CLI accepts `--exposure-reference-frame`.
 - GIF, multi-page TIFF, processed input export, and live preview respect the

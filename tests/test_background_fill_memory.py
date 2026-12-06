@@ -129,19 +129,44 @@ def preservation_scene():
             fused[::2, ::2, :][:, ::-1], subject[::2, ::2][:, ::-1])
 
 
-def test_deep_stack_keeps_pixels_and_diagnostics_with_disk_backed_focus(preservation_scene, tmp_path):
-    from core.frame_storage import scratch_directory
+@pytest.mark.parametrize('energy_scratch_fails', [False, True])
+def test_deep_stack_keeps_pixels_and_diagnostics_with_disk_backed_focus(
+    preservation_scene, tmp_path, monkeypatch, energy_scratch_fails,
+):
+    from core import frame_storage
     from core.resource_policy import ProcessBudget, process_budget
 
     frames, fused, _ = preservation_scene
     frames = [frame for frame in frames for _ in range(10)]
-    expected = bf.replace_background(frames, fused)
+    notices = []
+    expected = bf.replace_background(frames, fused, resource_notice=notices.append)
+    assert notices == []
     # Enough headroom for the colour passes, but not for holding those
     # passes and the 70-frame focus analysis entirely in memory.
     limit = 14 * 1024**2
+    expected_notices = ['disk_focus']
+    if energy_scratch_fails:
+        from core import _background_focus_gpu as gpu
+
+        create_frame = frame_storage.create_frame
+        scratch_available = True
+        monkeypatch.setattr(bf, '_GPU_FOCUS_MIN_BYTES', 0)
+        monkeypatch.setattr(gpu, 'device_available', lambda: True)
+
+        def create_with_room_for_one_table(shape, dtype):
+            nonlocal scratch_available
+            if not scratch_available:
+                size = int(np.prod(shape)) * np.dtype(dtype).itemsize
+                raise frame_storage.ScratchSpaceError(str(tmp_path), size, 0)
+            scratch_available = False
+            return create_frame(shape, dtype)
+
+        monkeypatch.setattr(frame_storage, 'create_frame', create_with_room_for_one_table)
+        expected_notices.append('cpu_focus')
     with process_budget(ProcessBudget(comfortable_ram=limit, maximum_ram=limit)):
-        with scratch_directory(separate=True, explicit_directory=str(tmp_path)):
-            actual = bf.replace_background(frames, fused)
+        with frame_storage.scratch_directory(separate=True, explicit_directory=str(tmp_path)):
+            actual = bf.replace_background(frames, fused, resource_notice=notices.append)
+    assert notices == expected_notices
 
     assert actual.changed and actual.background_frame == expected.background_frame
     np.testing.assert_array_equal(actual.image, expected.image)
@@ -149,6 +174,81 @@ def test_deep_stack_keeps_pixels_and_diagnostics_with_disk_backed_focus(preserva
             actual.missing.layers(), expected.missing.layers(), strict=True):
         np.testing.assert_array_equal(actual_mask, expected_mask)
     assert not list(tmp_path.glob('openfocus-frame-*.bin'))
+
+
+@pytest.mark.parametrize('mode', ['disk', 'on_demand', 'cpu_fallback', 'memory_error'])
+def test_retouch_background_reports_resource_path(qapp, tmp_path, monkeypatch, preservation_scene, mode):
+    from time import monotonic
+
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QMessageBox
+
+    from core import _background_focus_gpu as gpu
+    from core import frame_storage, source_frames
+    from core.render_context import build_render_context
+    from core.resource_policy import ProcessBudget, process_budget
+    from dialogs.retouch import _AutoBackgroundDialog
+    from locales import trans
+    from utils import settings_store
+    from utils.retouch import RetouchDocument
+
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    settings.setValue('rendering/use_gpu', mode == 'cpu_fallback')
+    settings.setValue('rendering/thread_count', 1)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    monkeypatch.setattr(frame_storage, '_storage_directory', str(tmp_path))
+    errors = []
+    monkeypatch.setattr(QMessageBox, 'critical', lambda _parent, _title, detail: errors.append(detail))
+
+    frames, fused, _ = preservation_scene
+    limit = 512 * 1024**2
+    if mode == 'disk':
+        frames = frames * 10
+        limit = 14 * 1024**2
+    elif mode == 'on_demand':
+        frames = [source_frames.ProcessedFrame(frame, np.copy, frame.shape, frame.dtype,
+                                               scratch_bytes=frame.nbytes) for frame in frames]
+        monkeypatch.setattr(frame_storage, '_space', lambda _directory: (0, 0, 0))
+    elif mode == 'cpu_fallback':
+        monkeypatch.setattr(bf, '_GPU_FOCUS_MIN_BYTES', 0)
+        monkeypatch.setattr(gpu, 'device_available', lambda: True)
+        monkeypatch.setattr(gpu, 'reduce_focus', lambda *args: None)
+    else:
+        limit = 1
+
+    context = build_render_context(frames, fused, algorithm='openfocus_a')
+    document = RetouchDocument(fused, context)
+    dialog = _AutoBackgroundDialog(document)
+    dialog.show()
+    try:
+        with process_budget(ProcessBudget(comfortable_ram=limit, maximum_ram=limit)):
+            dialog.run_button.click()
+            deadline = monotonic() + 8
+            while dialog.worker is not None and monotonic() < deadline:
+                QTest.qWait(10)
+            assert dialog.worker is None
+        if mode == 'memory_error':
+            assert len(errors) == 1
+            assert trans.t('retouch_auto_bg_memory_help') in errors[0]
+            assert dialog.run_button.text() == trans.t('btn_retry')
+            np.testing.assert_array_equal(document.working, fused)
+            assert not document.can_undo
+        else:
+            key = {
+                'disk': 'retouch_auto_bg_disk_focus',
+                'on_demand': 'retouch_auto_bg_on_demand',
+                'cpu_fallback': 'render_gpu_cpu_fallback',
+            }[mode]
+            assert dialog.resource_notice_label.text() == trans.t(key)
+            assert not errors and document.can_undo
+    finally:
+        if dialog.worker is not None:
+            dialog.worker.requestInterruption()
+            dialog.worker.wait()
+            qapp.processEvents()
+        dialog.close()
+        dialog.deleteLater()
 
 
 @pytest.fixture(scope="module")
@@ -186,9 +286,11 @@ def test_gpu_focus_without_a_device_is_admitted_for_cpu_stripes(deep_cpu_scene, 
     # RAM for the CPU focus stripes but not for a full energy stack, and no
     # scratch space to move the focus tables to.
     monkeypatch.setattr(frame_storage, "require_disk_space", no_scratch)
+    notices = []
     with process_budget(ProcessBudget(comfortable_ram=stripes, maximum_ram=stripes)):
-        actual = bf.replace_background(frames, fused)
+        actual = bf.replace_background(frames, fused, resource_notice=notices.append)
 
+    assert notices == []
     _assert_same_result(actual, expected)
 
 
@@ -212,12 +314,14 @@ def test_gpu_focus_declined_after_admission_reduces_energies_on_cpu(deep_cpu_sce
     # The device declines only after the full energy stack exists, so the
     # admitted RAM must hold it beside the gray stack.
     limit = bf.background_working_set_bytes(height, width, len(frames), use_gpu=True)
+    notices = []
     with process_budget(ProcessBudget(comfortable_ram=limit, maximum_ram=limit)):
-        actual = bf.replace_background(frames, fused)
+        actual = bf.replace_background(frames, fused, resource_notice=notices.append)
 
     assert (f"Background working set: {limit} admitted RAM bytes, 0 focus table scratch bytes"
             in caplog.text)
     assert offered == [(len(frames), height // 2, width // 2)]
+    assert notices == ['cpu_focus']
     _assert_same_result(actual, expected)
 
 
