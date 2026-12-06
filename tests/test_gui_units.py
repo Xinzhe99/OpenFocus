@@ -115,6 +115,108 @@ def test_recent_files_cap(qapp, clean_settings):
     assert len(w.recent_files) == MAX_RECENT_FILES
 
 
+def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path, monkeypatch):
+    from controllers import source_manager
+    from locales import trans
+    from main import OpenFocus
+    from tests.test_control_channel import wait_until
+    from utils import recovery, settings_store
+    from utils.file_dialogs import FileDialog
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    first = str(tmp_path / "frame2.png")
+    last = str(other_dir / "frame10.png")
+    sibling = str(tmp_path / "sibling.png")
+    video = str(tmp_path / "recording.mp4")
+    (tmp_path / "recording.mp4").touch()
+    for path in (first, last, sibling):
+        assert cv2.imwrite(path, np.zeros((24, 32, 3), dtype=np.uint8))
+
+    settings = settings_store.get_settings()
+    settings.setValue(settings_store.RECENT_FILES_KEY, [sibling, str(other_dir), video])
+    settings.setValue("ui/ask_load_scale", False)
+    settings.setValue("ui/first_run_done", True)
+    settings.setValue("usage/enabled", False)
+    monkeypatch.setattr(recovery, "_base_dir", lambda: str(tmp_path / "recovery"))
+    monkeypatch.setattr(FileDialog, "getOpenFileNames", lambda *args: ([last, first], ""))
+    window = OpenFocus()
+    manager = window.source_manager
+    warnings = []
+    monkeypatch.setattr(source_manager, "show_warning_box", lambda *args: warnings.append(args[1:]))
+    menu = window.ui_objs["menu_recent"]
+    window.show()
+    try:
+        dispatches = []
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "load_image_stack", lambda path: dispatches.append(("folder", path)))
+            patch.setattr(manager, "load_video_stack", lambda path: dispatches.append(("video", path)))
+            menu.actions()[1].trigger()
+            menu.actions()[2].trigger()
+        assert dispatches == [("folder", str(other_dir)), ("video", video)]
+
+        window.ui_objs["action_open_frames"].trigger()
+        assert wait_until(lambda: manager._load_worker is None)
+        assert window.image_source_paths == [first, last]
+        assert not warnings
+        settings.sync()
+        settings_store.reset_settings_singleton()
+        settings_store.load_window_settings(window)
+        assert window.recent_files[1:] == [sibling, str(other_dir), video]
+        window.rebuild_recent_menu()
+
+        menu.actions()[1].trigger()
+        assert wait_until(lambda: manager._load_worker is None)
+        assert window.image_source_paths == [sibling]
+        assert window.image_filenames == ["sibling.png"]
+        monkeypatch.setattr(manager, "_choose_raw_import_mode", lambda *args, **kwargs: pytest.fail("Mode prompted on replay"))
+        menu.actions()[1].trigger()
+        assert wait_until(lambda: manager._load_worker is None)
+        assert window.image_source_paths == [first, last]
+        assert not warnings
+
+        menu.actions()[1].trigger()
+        assert wait_until(lambda: manager._load_worker is None)
+        assert window.image_source_paths == [sibling]
+        old_stack = window.raw_images
+        os.remove(last)
+        menu.actions()[1].trigger()
+        assert manager._load_worker is None
+        assert window.raw_images is old_stack
+        assert warnings[-1] == (trans.t("msg_recent_missing_title"),
+                                trans.t("msg_recent_frame_set_unavailable"), last)
+
+        # An existing file can still fail to decode. A replay must never publish
+        # the subset that happened to load or replace the recorded selection.
+        with open(last, "wb") as broken:
+            broken.write(b"invalid PNG data")
+        menu.actions()[1].trigger()
+        assert wait_until(lambda: manager._load_worker is None)
+        assert window.raw_images is old_stack
+        assert window.recent_files[1]["paths"] == [first, last]
+        assert warnings[-1] == (trans.t("msg_load_failed"),
+                                trans.t("msg_recent_frame_set_unavailable"), last)
+        # Legacy entries should also survive a failed reopening.
+        old_recent = list(window.recent_files)
+        os.remove(last)
+        os.rmdir(other_dir)
+        monkeypatch.setattr("main.show_warning_box", lambda *args: warnings.append(args[1:]))
+        menu.actions()[2].trigger()
+        assert manager._load_worker is None
+        assert window.raw_images is old_stack
+        assert window.recent_files == old_recent
+        settings_store.load_window_settings(window)
+        assert window.recent_files == old_recent
+        menu.actions()[-1].trigger()
+        settings_store.load_window_settings(window)
+        assert window.recent_files == []
+    finally:
+        window._force_quit = True
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
 def test_wipe_widget_paint_and_interactions(qapp):
     from PyQt6.QtGui import QColor, QPixmap
     from widgets.wipe_compare import WipeCompareWidget
@@ -187,7 +289,7 @@ import ui.styles  # noqa: E402  (import order, see above)
 from PyQt6.QtCore import QRectF  # noqa: E402
 from PyQt6.QtGui import QAction  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
-    QComboBox, QListWidget, QPushButton, QRadioButton, QSlider, QWidget,
+    QComboBox, QLabel, QListWidget, QPushButton, QRadioButton, QSlider, QWidget,
 )
 
 from locales import trans  # noqa: E402
@@ -379,6 +481,7 @@ def _render_window(frames):
     w.registration_parameter_panel = QWidget()
     w.result_slider = QSlider()
     w.result_control_bar = QWidget()
+    w.lbl_result_info = QLabel()
     w.add_label_action = QAction()
     w.output_list = QListWidget()
     w.lbl_result_img = _StubResultView()

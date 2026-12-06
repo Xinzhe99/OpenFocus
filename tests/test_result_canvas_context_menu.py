@@ -7,9 +7,11 @@ import pytest
 pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QContextMenuEvent, QMouseEvent, QPixmap
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QWidget
 
 from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
+from core.algorithms import get_fusion
 from locales import trans
 from ui.image_panels import create_result_panel, create_source_panel
 
@@ -279,3 +281,92 @@ def test_result_canvas_context_menu_appends_gallery_only_when_enabled(qapp):
             host.close()
             host.deleteLater()
             qapp.processEvents()
+
+
+def test_result_line_follows_history_through_zoom_compare_and_empty(qapp):
+    host = _DummyHost()
+    panel = host.panel
+    manager = host.output_manager
+    host.lbl_result_info = panel.info_label
+    host.result_control_bar = panel.control_bar
+    host.result_slider = panel.slider
+    host.enable_ui_icc_preview = False
+    host.label_manager = SimpleNamespace(
+        _labels=SimpleNamespace(any_enabled=lambda _target: False),
+        display_bgr_image=lambda _target, pixels, *_args, **_kwargs: pixels,
+    )
+    shared = np.zeros((42, 86, 3), dtype=np.uint8)
+    recent = OutputRecord.create(shared, 'Recent', context=SimpleNamespace(algorithm='openfocus_b'))
+    recent.elapsed_seconds = 2.75
+    older = OutputRecord.create(shared, 'Older', context=SimpleNamespace(algorithm='openfocus_b'))
+    older.elapsed_seconds = 8.5
+    legacy = np.zeros((23, 61, 3), dtype=np.uint8)
+    aligned = OutputRecord.create(None, 'Alignment', kind='aligned')
+    for label, record in [('Recent', recent), ('Older', older), ('Legacy', None), ('Alignment', aligned)]:
+        item = QListWidgetItem(label)
+        if record is not None:
+            item.setData(OUTPUT_RECORD_ROLE, record)
+        host.output_list.addItem(item)
+    host.fusion_results = [shared, shared, legacy, None]
+    host.output_list.currentRowChanged.connect(manager.display_current_output_row)
+    panel.widget.resize(650, 440)
+    panel.widget.show()
+    previous_lang = trans.current_lang
+
+    try:
+        host.output_list.setCurrentRow(0)
+        qapp.processEvents()
+        assert panel.info_label.isVisible()
+        assert panel.slider.isHidden()
+        assert panel.info_label.full_text().endswith(trans.t('info_total_time').format(2.75))
+        panel.image_label.set_view_zoom(2.0)
+        assert trans.t('status_res_fmt').format(86, 42) in panel.info_label.full_text()
+
+        QTest.keyClick(host.output_list, Qt.Key.Key_Down)
+        assert host.output_list.currentRow() == 1
+        assert panel.info_label.full_text().endswith(trans.t('info_total_time').format(8.5))
+        assert manager._displayed_output_item() is host.output_list.item(1)
+        panel.view_stack.setCurrentIndex(1)
+        assert not panel.info_label.isVisible()
+        panel.view_stack.setCurrentIndex(0)
+        assert panel.info_label.isVisible()
+
+        method_key = get_fusion('openfocus_b').label_key
+        for lang in trans.PACK_ORDER:
+            trans.current_lang = lang
+            manager.refresh_result_info()
+            assert panel.info_label.full_text() == ' · '.join((
+                trans.t('info_fusion_method').format(trans.t(method_key)),
+                trans.t('status_res_fmt').format(86, 42),
+                trans.t('info_total_time').format(8.5),
+            ))
+
+        QTest.keyClick(host.output_list, Qt.Key.Key_Down)
+        assert panel.info_label.full_text() == trans.t('status_res_fmt').format(61, 23)
+        aligned.aligned_frames = (legacy, legacy.copy())
+        aligned.aligned_names = ('first', 'second')
+        for index, frame in enumerate(aligned.aligned_frames):
+            manager._remember_registration_preview(
+                manager._registration_cache_key(index, frame, aligned), frame, frame, True)
+        panel.slider.valueChanged.connect(manager.show_registration_result)
+        QTest.keyClick(host.output_list, Qt.Key.Key_Down)
+        assert panel.info_label.full_text() == '1 / 2'
+        assert panel.slider.isVisible() and panel.slider.isEnabled()
+        panel.slider.setValue(1)
+        assert panel.info_label.full_text() == '2 / 2'
+
+        QTest.keyClick(host.output_list, Qt.Key.Key_Up)
+        assert panel.info_label.full_text() == trans.t('status_res_fmt').format(61, 23)
+        host.output_list.clear()
+        host.fusion_results.clear()
+        manager._sync_output_selection_after_removal(0)
+        assert panel.info_label.full_text() == ''
+        assert not panel.info_label.isVisible()
+        assert manager.build_result_canvas_context_menu() is None
+    finally:
+        trans.current_lang = previous_lang
+        panel.widget.close()
+        panel.widget.deleteLater()
+        host.close()
+        host.deleteLater()
+        qapp.processEvents()

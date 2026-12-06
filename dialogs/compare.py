@@ -1977,6 +1977,8 @@ class CompareDialog(QDialog):
             record = OutputRecord.create(
                 image, label, context=context, kind="compare", exported=False,
                 fusion_details=entry.get('fusion_details'))
+            if reused is not None:
+                record.elapsed_seconds = reused.elapsed_seconds
             window.output_manager.publish_compare_output(record)
             self._published = True
         except Exception as exc:

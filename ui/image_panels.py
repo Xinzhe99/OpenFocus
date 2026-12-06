@@ -1,14 +1,16 @@
 from dataclasses import dataclass
 import math
 
-from PyQt6.QtCore import QEvent, QPointF, QRect, QSignalBlocker, QSize, QTimer, Qt
-from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt
+from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QStyle,
@@ -206,7 +208,74 @@ class ResultPanel:
     chk_wipe_follow_right: QCheckBox
     slider_wipe_right: QSlider
     lbl_wipe_right_index: QLabel
+    roi_controls: "_ROICoordinates"
     gallery_showcase_page: object = None
+
+
+class _ROICoordinates(QWidget):
+    """Edit the canvas selection in the aligned frame's native pixels."""
+
+    def __init__(self, canvas):
+        super().__init__()
+        self.setObjectName("panelControlBar")
+        self._canvas = canvas
+        self._size = (0, 0)
+        self._inputs = []
+        layout = QGridLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setHorizontalSpacing(6)
+        layout.setColumnStretch(1, 1)
+        layout.setColumnStretch(3, 1)
+        for index, label in enumerate(('X', 'Y', 'W', 'H')):
+            field = QSpinBox()
+            field.setObjectName(f'roiCoordinate{label}')
+            field.setKeyboardTracking(False)
+            field.valueChanged.connect(self._apply)
+            caption = QLabel(label)
+            caption.setBuddy(field)
+            row, column = divmod(index, 2)
+            layout.addWidget(caption, row, 2 * column)
+            layout.addWidget(field, row, 2 * column + 1)
+            register_help_target(field, 'result_canvas')
+            self._inputs.append(field)
+        canvas.roiChanged.connect(self._sync)
+        canvas.roiDeleted.connect(self._sync)
+        trans.languageChanged.connect(self._retranslate)
+        self._retranslate()
+        self.hide()
+
+    def _retranslate(self):
+        for field, key in zip(self._inputs, ('x', 'y', 'width', 'height')):
+            label = trans.t(f'roi_input_{key}')
+            field.setAccessibleName(label)
+            field.setToolTip(label)
+
+    def show_for_frame(self, width, height):
+        self._size = width, height
+        self._sync()
+
+    def _sync(self, *_args):
+        self.setVisible(self._canvas.roi_mode)
+        if not self._canvas.roi_mode:
+            return
+        width, height = self._size
+        rect = self._canvas.get_roi_rect()
+        values = tuple(map(int, rect.getRect())) if rect is not None else (-1, -1, -1, -1)
+        for index, (field, value, maximum) in enumerate(zip(
+                self._inputs, values, (width - 1, height - 1, width, height))):
+            with QSignalBlocker(field):
+                field.setSpecialValueText('—' if rect is None else '')
+                field.setRange(-1 if rect is None else int(index >= 2), maximum)
+                field.setValue(value)
+
+    def _apply(self, _value):
+        width, height = self._size
+        x, y, w, h = (field.value() for field in self._inputs)
+        x, y = max(0, x), max(0, y)
+        w = min(w, width - x) if w > 0 else width - x
+        h = min(h, height - y) if h > 0 else height - y
+        if not self._canvas.set_roi_rect(QRectF(x, y, w, h), edited=True):
+            self._sync()
 
 
 class _LiveFusionPreviewPage(QWidget):
@@ -315,9 +384,15 @@ class _ResultZoomBar(QWidget):
 
     _SLIDER_MAX = 1000
 
-    def __init__(self, image_label):
+    def __init__(self, image_label, *, panel="result"):
         super().__init__()
         self._image_label = image_label
+        self._zoom_prefix = f"{panel}_zoom"
+        image_label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._actual_pixels_shortcut = QShortcut(QKeySequence("Ctrl+1"), image_label)
+        self._actual_pixels_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self._actual_pixels_shortcut.setAutoRepeat(False)
+        self._actual_pixels_shortcut.activated.connect(self._on_zoom_100)
         self._theme = "light"
         self.setObjectName("panelControlBar")
         layout = QHBoxLayout(self)
@@ -328,32 +403,32 @@ class _ResultZoomBar(QWidget):
         self._zoom_100 = QPushButton("1:1")
         self._zoom_100.setObjectName("zoomBarButton")
         self._zoom_100.setCheckable(True)
-        self._zoom_100.setProperty("controlId", "result_zoom_100")
+        self._zoom_100.setProperty("controlId", f"{self._zoom_prefix}_100")
 
         self._zoom_fit = QPushButton()
         self._zoom_fit.setObjectName("zoomBarButton")
         self._zoom_fit.setCheckable(True)
         self._zoom_fit.setIconSize(QSize(14, 14))
-        self._zoom_fit.setProperty("controlId", "result_zoom_fit")
+        self._zoom_fit.setProperty("controlId", f"{self._zoom_prefix}_fit")
 
         self._zoom_out = QPushButton("−")
         self._zoom_out.setObjectName("zoomBarButton")
-        self._zoom_out.setProperty("controlId", "result_zoom_out")
+        self._zoom_out.setProperty("controlId", f"{self._zoom_prefix}_out")
 
         self._zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self._zoom_slider.setObjectName("resultZoomSlider")
         self._zoom_slider.setRange(0, self._SLIDER_MAX)
         self._zoom_slider.setFixedWidth(136)
-        self._zoom_slider.setProperty("controlId", "result_zoom_slider")
+        self._zoom_slider.setProperty("controlId", f"{self._zoom_prefix}_slider")
 
         self._zoom_in = QPushButton("+")
         self._zoom_in.setObjectName("zoomBarButton")
-        self._zoom_in.setProperty("controlId", "result_zoom_in")
+        self._zoom_in.setProperty("controlId", f"{self._zoom_prefix}_in")
 
         self._zoom_level = QPushButton()
         self._zoom_level.setObjectName("zoomReadoutButton")
         self._zoom_level.setFlat(True)
-        self._zoom_level.setProperty("controlId", "result_zoom_readout")
+        self._zoom_level.setProperty("controlId", f"{self._zoom_prefix}_readout")
 
         layout.addWidget(self._zoom_100)
         layout.addWidget(self._zoom_fit)
@@ -442,6 +517,7 @@ class _ResultZoomBar(QWidget):
             else zoom * 100.0
         )
         self._zoom_100.setEnabled(available)
+        self._actual_pixels_shortcut.setEnabled(available)
         self._zoom_fit.setEnabled(available)
         self._zoom_out.setEnabled(available and zoom > minimum)
         self._zoom_in.setEnabled(available and zoom < maximum)
@@ -461,25 +537,28 @@ class _ResultZoomBar(QWidget):
 
         if available:
             pct_str = f"{actual_pct:.0f}%"
-            description = trans.t('result_zoom_level').format(zoom=pct_str)
+            description = trans.t(f"{self._zoom_prefix}_level").format(zoom=pct_str)
             self._zoom_level.setText(pct_str)
             self._zoom_level.setToolTip(description)
             self._zoom_level.setAccessibleName(description)
         else:
             self._zoom_level.setText("—")
-            self._zoom_level.setToolTip(trans.t('result_zoom_empty'))
-            self._zoom_level.setAccessibleName(trans.t('result_zoom_empty'))
+            description = trans.t(f"{self._zoom_prefix}_empty")
+            self._zoom_level.setToolTip(description)
+            self._zoom_level.setAccessibleName(description)
 
     def _translate_controls(self):
         for button, key in (
             (self._zoom_100, 'result_zoom_100'),
             (self._zoom_fit, 'result_zoom_fit'),
-            (self._zoom_out, 'result_zoom_out'),
-            (self._zoom_slider, 'result_zoom_slider'),
-            (self._zoom_in, 'result_zoom_in'),
+            (self._zoom_out, f"{self._zoom_prefix}_out"),
+            (self._zoom_slider, f"{self._zoom_prefix}_slider"),
+            (self._zoom_in, f"{self._zoom_prefix}_in"),
         ):
             button.setToolTip(trans.t(key))
             button.setAccessibleName(trans.t(key))
+        shortcut = self._actual_pixels_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
+        self._zoom_100.setToolTip(f"{self._zoom_100.toolTip()} · {shortcut}")
         self._update_controls()
 
 
@@ -706,6 +785,8 @@ def create_source_panel() -> SourcePanel:
     layout.addWidget(title_bar)
     layout.addWidget(fusion_mask_editor)
     layout.addWidget(image_label, 1)
+    zoom_bar = _ResultZoomBar(image_label, panel="source")
+    layout.addWidget(zoom_bar)
     layout.addWidget(sharpness_curve)
     layout.addWidget(control_bar)
 
@@ -713,6 +794,7 @@ def create_source_panel() -> SourcePanel:
     register_help_target(clear_align_area_btn, "align_area")
     register_help_target(show_aligned_btn, "align_preview")
     register_help_target(image_label, "source_canvas")
+    register_help_target(zoom_bar, "source_canvas")
     register_help_target(control_bar, "source_canvas")
     register_help_target(sharpness_curve, "sharpness_curve")
 
@@ -776,23 +858,19 @@ def create_result_panel() -> ResultPanel:
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
-    # 42 px squeezed the navigation slider down to a 2 px sliver: the groove
-    # plus the handle's negative margin need ~26 px of its own once the 14 px
-    # handle hangs over a 4 px groove. 52 px leaves that space and still fits
-    # the 26 px ROI chip.
-    control_bar.setFixedHeight(52)
-
+    control_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
     control_layout = QHBoxLayout(control_bar)
     control_layout.setContentsMargins(12, 0, 12, 0)
     control_layout.setSpacing(8)
 
-    info_label = QLabel("-- / --")
+    info_label = ElidingLabel("")
     info_label.setObjectName("mutedLabel")
     info_label.setMinimumWidth(64)
-    info_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+    info_label.setMinimumHeight(24)
     info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setMinimumHeight(52)
     slider.setRange(0, 0)
     slider.setEnabled(False)
 
@@ -859,6 +937,9 @@ def create_result_panel() -> ResultPanel:
     result_page_layout.setSpacing(0)
     result_page_layout.addWidget(image_label, 1)
     result_page_layout.addWidget(zoom_bar)
+    roi_controls = _ROICoordinates(image_label)
+    result_page_layout.addWidget(roi_controls)
+    result_page_layout.addWidget(control_bar)
 
     view_stack = QStackedWidget()
     view_stack.addWidget(result_page)  # index 0: normal result view
@@ -868,7 +949,6 @@ def create_result_panel() -> ResultPanel:
 
     layout.addWidget(title_bar)
     layout.addWidget(view_stack, 1)
-    layout.addWidget(control_bar)
 
     register_help_target(wipe_btn, "wipe_compare")
     register_help_target(wipe_widget, "wipe_compare")
@@ -894,4 +974,5 @@ def create_result_panel() -> ResultPanel:
         chk_wipe_follow_right=chk_follow_right,
         slider_wipe_right=slider_wipe_right,
         lbl_wipe_right_index=lbl_right_idx,
+        roi_controls=roi_controls,
     )

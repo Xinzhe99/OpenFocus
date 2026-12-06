@@ -501,7 +501,7 @@ def test_layered_psd_keeps_frozen_annotations_and_editable_sources(qapp, monkeyp
     monkeypatch.setattr('controllers.export_manager.FileDialog.getSaveFileName',
                         lambda *a: (str(path), trans.t('layered_psd_filter')))
     monkeypatch.setattr('controllers.export_manager.show_error_box', lambda *a: errors.append(a))
-    monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *a: None)
+    monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *a, **kw: None)
     start_worker = LayeredPsdWorker.start
     monkeypatch.setattr(LayeredPsdWorker, 'start', lambda _: None)
     if route == 'save_as':

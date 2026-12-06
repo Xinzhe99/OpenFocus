@@ -334,6 +334,7 @@ def test_batch_picker_text_uses_current_language(qapp, monkeypatch):
 
 @pytest.mark.parametrize("cancel_at", [None, "picker", "raw", "scale"])
 def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeypatch, cancel_at):
+    from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QWidget
     from controllers.source_manager import SourceManager
     from utils import settings_store
@@ -343,6 +344,8 @@ def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeyp
     manager = SourceManager(window)
     paths = [str(tmp_path / "frame10.dng"), str(tmp_path / "frame2.dng")]
     saved, modes, scales, loads, picker = [], [], [], [], []
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, "get_settings", lambda: settings)
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
     monkeypatch.setattr(settings_store, "set_last_dialog_dir", saved.append)
 
@@ -365,8 +368,17 @@ def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeyp
         if cancel_at != "picker":
             assert modes == [(paths[::-1], False)]
         assert bool(scales) == (cancel_at in (None, "scale"))
-        assert loads == ([dict(filepaths=paths[::-1], scale=0.5, append=False,
-                               linear_raw=True)] if cancel_at is None else [])
+        if cancel_at is None:
+            assert len(loads) == 1
+            on_success = loads[0].pop("on_success")
+            assert loads == [dict(filepaths=paths[::-1], scale=0.5, append=False,
+                                  linear_raw=True, required_frame_paths=())]
+            assert not getattr(window, "recent_files", [])
+            window.image_source_paths = paths[::-1]
+            on_success()
+            assert window.recent_files == [{"paths": paths[::-1], "linear_raw": True}]
+        else:
+            assert not loads
     finally:
         window.close()
         window.deleteLater()
@@ -412,22 +424,39 @@ def test_open_frames_picker_navigates_typed_directory(qapp, tmp_path, monkeypatc
         qapp.processEvents()
 
 
-def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch):
-    from utils import file_dialogs
-    monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
+@pytest.mark.parametrize("has_frame", [True, False])
+def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch, has_frame):
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QLineEdit, QWidget
+    from PyQt6.QtWidgets import QLabel, QLineEdit, QWidget
+    from PIL import Image
     from controllers.source_manager import SourceManager
-    from utils import settings_store
+    from core.image_loader import ImageStackLoader
+    from core.workers import StackLoadWorker
+    from locales import trans
+    from utils import file_dialogs, settings_store
+
+    monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
 
     target = tmp_path / "stack 文件夹"
     target.mkdir()
+    (target / "child").mkdir()
+    if has_frame:
+        Image.new("RGB", (8, 8)).save(target / "child" / "frame.png")
+    (target / "ignored.txt").touch()
     saved, loaded, seen, invalid, errors = [], [], [], [], []
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
     monkeypatch.setattr(settings_store, "set_last_dialog_dir", saved.append)
     window = QWidget()
     manager = SourceManager(window)
-    monkeypatch.setattr(manager, "load_image_stack", loaded.append)
+    window.ask_load_scale = False
+    window.load_scale_default = 1.0
+
+    def load(**kwargs):
+        worker = StackLoadWorker(ImageStackLoader(), folder=kwargs["folder"], scale=kwargs["scale"])
+        worker.finished_load.connect(lambda *result: loaded.append(result))
+        worker.run()
+
+    monkeypatch.setattr(manager, "_start_load_worker", load)
 
     def choose():
         dialog = qapp.activeModalWidget()
@@ -439,6 +468,13 @@ def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch
             line.setText(f'"{target}"')
             QTest.keyClick(line, Qt.Key.Key_Return)
             seen.append((dialog.isVisible(), dialog.directory().absolutePath()))
+            dialog.accept()
+            assert dialog.isVisible()
+            summary = dialog.findChild(QLabel, "mutedLabel").text()
+            assert trans.t("single_stack_folder_count").format(count=0) in summary
+            assert trans.t("single_stack_folder_nested") in summary
+            line.setText(str(target / "child"))
+            QTest.keyClick(line, Qt.Key.Key_Return)
             dialog.accept()
         except Exception as exc:
             errors.append(exc)
@@ -453,8 +489,16 @@ def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch
         assert invalid[0][1] == str(tmp_path / "missing")
         assert seen[0][0], "Enter should navigate without closing the picker"
         assert os.path.normcase(os.path.normpath(seen[0][1])) == os.path.normcase(str(target))
-        assert [os.path.normcase(os.path.normpath(path)) for path in saved] == [os.path.normcase(str(target))]
-        assert loaded == saved
+        assert [os.path.normcase(os.path.normpath(path)) for path in saved] == [
+            os.path.normcase(str(target / "child"))
+        ]
+        (ok, message, frames, names), = loaded
+        if has_frame:
+            assert ok and names == ["frame.png"]
+            assert frames[0].shape == (8, 8, 3)
+        else:
+            assert not ok and not names
+            assert message == "No supported image files found in the folder"
     finally:
         window.close()
         window.deleteLater()
@@ -876,6 +920,41 @@ def test_folder_thumbnail_queue_survives_active_import(qapp, monkeypatch):
         qapp.processEvents()
 
 
+def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox, QWidget
+    from controllers.source_manager import SourceManager
+    from locales import trans
+    from utils import file_dialogs, settings_store
+
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "frame.png").touch()
+    monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
+    shown = []
+    window = QWidget()
+    manager = SourceManager(window)
+    monkeypatch.setattr(manager, "load_image_stack", lambda *a, **kw: pytest.fail("nested stack imported"))
+
+    def inspect_message():
+        dialog = qapp.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            shown.append((dialog.text(), dialog.informativeText()))
+            dialog.accept()
+
+    def select_native(parent, caption, directory, multiple):
+        assert parent is window and caption == trans.t("single_stack_folder_title")
+        assert directory == str(tmp_path) and not multiple
+        QTimer.singleShot(0, inspect_message)
+        return [str(tmp_path)]
+
+    monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: True)
+    monkeypatch.setattr(file_dialogs, "_native_folder_paths", select_native)
+    manager.prompt_and_load_stack()
+    window.deleteLater()
+    assert shown == [(trans.t("single_stack_folder_count").format(count=0),
+                      trans.t("single_stack_folder_nested"))]
+
+
 def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, monkeypatch):
     from locales import trans
     from dialogs.batch import FolderImportDialog
@@ -885,6 +964,9 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
         "import_folder_summary_images_and_subfolders",
         "import_folder_summary_subfolders_only",
         "import_folder_summary_empty",
+        "single_stack_folder_title",
+        "single_stack_folder_count",
+        "single_stack_folder_nested",
     )
     assert len(trans.PACK_ORDER) == 12
     for code in trans.PACK_ORDER:
@@ -907,7 +989,7 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
         assert dlg_direct.image_count == 2
         assert dlg_direct.subfolder_count == 0
         assert not dlg_direct.summary_label.isHidden()
-        assert dlg_direct.summary_label.text() == "检测到 2 张图片"
+        assert dlg_direct.summary_label.text() == trans.t("single_stack_folder_count").format(count=2)
     finally:
         dlg_direct.close()
         dlg_direct.deleteLater()
@@ -925,6 +1007,8 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     try:
         assert dlg_mixed.image_count == 1
         assert dlg_mixed.subfolder_count == 2
+        assert dlg_mixed.summary_label.text() == trans.t("single_stack_folder_count").format(count=1)
+        dlg_mixed.rb_batch.setChecked(True)
         assert dlg_mixed.summary_label.text() == "Found 1 images · 2 subfolders"
     finally:
         dlg_mixed.close()
@@ -940,6 +1024,12 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     try:
         assert dlg_sub.image_count == 0
         assert dlg_sub.subfolder_count == 1
+        assert dlg_sub.summary_label.text() == (
+            trans.t("single_stack_folder_count").format(count=0) + "\n" + trans.t("single_stack_folder_nested")
+        )
+        assert not dlg_sub.ok_button.isEnabled()
+        dlg_sub.rb_batch.setChecked(True)
+        assert dlg_sub.ok_button.isEnabled()
         assert dlg_sub.summary_label.text() == "当前目录无图片 · 含 1 个子文件夹"
     finally:
         dlg_sub.close()
@@ -952,6 +1042,9 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     try:
         assert dlg_empty.image_count == 0
         assert dlg_empty.subfolder_count == 0
+        assert dlg_empty.summary_label.text() == trans.t("single_stack_folder_count").format(count=0)
+        assert dlg_empty.ok_button.isEnabled()
+        dlg_empty.rb_batch.setChecked(True)
         assert dlg_empty.summary_label.text() == "当前目录未检测到支持的图片"
     finally:
         dlg_empty.close()

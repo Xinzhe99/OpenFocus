@@ -56,6 +56,7 @@ LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
 _WIPE_DIVIDER_KEY = 'ui/wipe_divider_ratio'
+RETOUCH_FILMSTRIP_SIZE_KEY = 'retouch/filmstrip_size'
 _MAGNIFIER_KEYS = {
     'source': ('ui/source_magnifier_size', 'ui/source_magnifier_zoom'),
     'result': ('ui/result_magnifier_size', 'ui/result_magnifier_zoom'),
@@ -100,6 +101,7 @@ _PERSISTED_FIELDS = {
     "align_cache_enabled": ("rendering/align_cache_enabled", True, "bool"),
     "output_name_prefix": ("export/name_prefix", "", "str"),
     "strip_exif_on_export": ("export/strip_exif_on_export", False, "bool"),
+    "export_copy_path": ("export/copy_path", "default", "str"),
     "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, "bool"),
     "output_filename_template": ("export/filename_template", "", "str"),
     "render_complete_sound": ("ui/render_complete_sound", True, "bool"),
@@ -475,7 +477,7 @@ def load_window_settings(window) -> None:
     raw_recent = settings.value(RECENT_FILES_KEY, []) or []
     if not isinstance(raw_recent, list):
         raw_recent = [raw_recent]
-    window.recent_files = [str(p) for p in raw_recent][:MAX_RECENT_FILES]
+    window.recent_files = [entry for entry in raw_recent if _valid_recent_file(entry)][:MAX_RECENT_FILES]
 
     raw_projects = settings.value(RECENT_PROJECTS_KEY, []) or []
     if not isinstance(raw_projects, list):
@@ -561,6 +563,7 @@ def restore_default_settings(window) -> None:
                  DRAG_FORMAT_KEY, CONVERTER_FORMAT_KEY,
                  AI_CPU_WARNING_DISMISSED_KEY,
                  _WIPE_DIVIDER_KEY,
+                 RETOUCH_FILMSTRIP_SIZE_KEY,
                  'fusion/ai_mode', 'fusion/dtcwt_levels',
                  'fusion/ofb_depth_smoothing', 'fusion/of_blend_smoothing',
                  'retouch/auto_bg_mode', 'retouch/auto_bg_clean',
@@ -895,13 +898,34 @@ def load_drag_export_format(window) -> None:
     window.drag_export_format = fmt if fmt in (".jpg", ".png", ".webp", ".tif") else ".jpg"
 
 
+def _valid_recent_file(entry) -> bool:
+    if isinstance(entry, str):
+        return bool(entry)
+    if not isinstance(entry, dict) or not isinstance(entry.get("linear_raw"), bool):
+        return False
+    paths = entry.get("paths")
+    return isinstance(paths, list) and bool(paths) and all(isinstance(p, str) and p for p in paths)
+
+
 def add_recent_file(window, path: str) -> None:
-    """Track a successfully opened stack; dedupe, cap and persist immediately."""
-    path = os.path.abspath(path)
-    recent = list(getattr(window, "recent_files", []))
-    if path in recent:
-        recent.remove(path)
-    recent.insert(0, path)
+    """Track a successfully opened folder or video."""
+    _prepend_recent_file(window, os.path.abspath(path))
+
+
+def add_recent_frame_set(window, paths, *, linear_raw: bool) -> None:
+    """Track an ordered file selection and the import mode used to open it."""
+    paths = [os.path.abspath(path) for path in paths]
+    if paths:
+        _prepend_recent_file(window, {"paths": paths, "linear_raw": linear_raw})
+
+
+def _prepend_recent_file(window, entry) -> None:
+    def paths_for(row):
+        return [row] if isinstance(row, str) else row["paths"]
+
+    paths = paths_for(entry)
+    recent = [entry]
+    recent.extend(row for row in getattr(window, "recent_files", []) if paths_for(row) != paths)
     window.recent_files = recent[:MAX_RECENT_FILES]
     get_settings().setValue(RECENT_FILES_KEY, list(window.recent_files))
     if hasattr(window, "rebuild_recent_menu"):
