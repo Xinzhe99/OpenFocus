@@ -592,3 +592,36 @@ def test_deep_curve_hover_uses_indexing_and_export_streams_rows(qapp, monkeypatc
             assert row['source_frame_id'] == sources[index][1]
         assert index == count - 1
     curve.close()
+
+
+@pytest.mark.parametrize('failure', ['encode', 'replace'])
+def test_failed_curve_export_preserves_previous_csv_and_removes_stage(qapp, monkeypatch, tmp_path, failure):
+    from widgets import sharpness_curve
+
+    path = tmp_path / 'curve.csv'
+    original = b'previous export\n'
+    path.write_bytes(original)
+    name = 'input\udcff.tif' if failure == 'encode' else 'input.tif'
+    curve = SharpnessCurveWidget()
+    curve.set_data([1.0, 2.0], sources=[(name, 'first'), ('next.tif', 'second')])
+    errors = []
+    reports = []
+    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *_: (str(path), ''))
+    monkeypatch.setattr(sharpness_curve, 'show_error_box', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(sharpness_curve, 'report_export_saved', lambda *args, **kwargs: reports.append(args))
+    if failure == 'replace':
+        replace = sharpness_curve.os.replace
+
+        def fail_replace(source, destination):
+            if destination == str(path):
+                raise PermissionError('Destination is locked')
+            return replace(source, destination)
+
+        monkeypatch.setattr(sharpness_curve.os, 'replace', fail_replace)
+    try:
+        curve._export_csv()
+        assert errors and not reports
+        assert path.read_bytes() == original
+        assert list(tmp_path.iterdir()) == [path]
+    finally:
+        curve.close()

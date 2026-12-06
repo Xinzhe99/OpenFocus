@@ -5125,17 +5125,18 @@ class OpenFocus(QMainWindow):
     def show_roi_coordinates_dialog(self) -> bool:
         """Edit the active ROI rectangle numerically on demand."""
         lbl_result = getattr(self, "lbl_result_img", None)
+        roi_frames = getattr(self, "roi_aligned_images", None)
         if (
             lbl_result is None
             or not getattr(self, "roi_mode_active", False)
             or not getattr(lbl_result, "roi_mode", False)
-            or not getattr(self, "roi_aligned_images", None)
+            or not roi_frames
             or self.render_manager.is_pipeline_busy()
         ):
             return False
         from ui.image_panels import ROICoordinatesDialog
 
-        height, width = self.roi_aligned_images[0].shape[:2]
+        height, width = roi_frames[0].shape[:2]
         dialog = ROICoordinatesDialog(
             width, height, lbl_result.get_roi_rect(), parent=self
         )
@@ -5145,6 +5146,7 @@ class OpenFocus(QMainWindow):
             if (
                 not getattr(self, "roi_mode_active", False)
                 or not getattr(lbl_result, "roi_mode", False)
+                or self.roi_aligned_images is not roi_frames
                 or self.render_manager.is_pipeline_busy()
             ):
                 return False

@@ -2,10 +2,9 @@ from dataclasses import dataclass
 import math
 from typing import Optional
 
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt
 from PyQt6.QtGui import (
     QColor,
-    QContextMenuEvent,
     QIcon,
     QImage,
     QKeySequence,
@@ -223,21 +222,6 @@ class ResultPanel:
     slider_wipe_right: QSlider
     lbl_wipe_right_index: QLabel
     gallery_showcase_page: object = None
-
-
-class _ROIContextMenuFilter(QObject):
-    """Allow right-clicking inside an active ROI rectangle to open the ROI menu."""
-
-    def eventFilter(self, watched, event):
-        if (
-            event.type() == QEvent.Type.ContextMenu
-            and event.reason() == QContextMenuEvent.Reason.Mouse
-            and getattr(watched, "roi_mode", False)
-        ):
-            rect = watched.get_roi_rect()
-            if rect is not None and watched._roi_in_widget(rect).contains(QPointF(event.pos())):
-                watched._suppress_mouse_context_menu = False
-        return False
 
 
 class ROICoordinatesDialog(QDialog):
@@ -938,8 +922,6 @@ def create_result_panel() -> ResultPanel:
     # translation must re-break rather than be clipped.
     image_label.setWordWrap(True)
     image_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-    roi_context_filter = _ROIContextMenuFilter(image_label)
-    image_label.installEventFilter(roi_context_filter)
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")

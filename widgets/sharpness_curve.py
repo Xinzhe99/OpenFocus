@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from locales import trans
 from utils.file_dialogs import FileDialog
+from utils.file_modes import apply_destination_mode
 from utils.output_share import report_export_saved
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 from utils.ui_utils import show_error_box
@@ -160,10 +161,10 @@ class SharpnessCurveWidget(QWidget):
                 for index, (row, value) in enumerate(zip(rows, values)):
                     name, frame_id = sources[index] if sources is not None else ("", "")
                     writer.writerow((row + 1, name, frame_id, value, percent, int(value < cutoff)))
-                stream.flush()
+            apply_destination_mode(tmp_path, target_path)
             os.replace(tmp_path, target_path)
             tmp_path = None
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             if tmp_path is not None:
                 try:
                     os.unlink(tmp_path)

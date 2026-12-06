@@ -372,7 +372,8 @@ def test_result_line_follows_history_through_zoom_compare_and_empty(qapp):
         qapp.processEvents()
 
 
-def test_roi_inside_right_click_emits_context_menu_and_dialog_enforces_bounds(qapp):
+@pytest.mark.parametrize('with_selection', [False, True])
+def test_roi_inside_right_click_emits_context_menu_and_dialog_enforces_bounds(qapp, with_selection):
     from ui.image_panels import ROICoordinatesDialog, _ResultZoomBar
     from widgets.stepper import StepperSpinBox
 
@@ -398,7 +399,8 @@ def test_roi_inside_right_click_emits_context_menu_and_dialog_enforces_bounds(qa
         canvas.roiModeExitRequested.connect(lambda: roi_exited.append(True))
 
         canvas.roi_mode = True
-        canvas.set_roi_rect(QRectF(80, 60, 120, 100))
+        if with_selection:
+            canvas.set_roi_rect(QRectF(80, 60, 120, 100))
         inside = canvas._map_from_base(QPointF(140, 110)).toPoint()
         pos = (inside.x(), inside.y())
         _mouse(canvas, QEvent.Type.MouseButtonPress, pos,

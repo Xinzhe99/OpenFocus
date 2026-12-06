@@ -2308,6 +2308,30 @@ def test_render_start_refuses_an_roi_outside_the_image(server, control_window, m
         control_window.roi_aligned_images = []
 
 
+def test_roi_coordinate_dialog_discards_edits_for_a_replaced_selection(control_window, monkeypatch):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtWidgets import QDialog
+    from ui.image_panels import ROICoordinatesDialog
+
+    window = control_window
+    old_frame = np.full((120, 160, 3), 90, dtype=np.uint8)
+    new_frame = np.full_like(old_frame, 170)
+    window.roi_aligned_images = [old_frame, old_frame]
+    window._activate_roi_selection({'rect': (10, 12, 40, 42)})
+    expected = QRectF(19, 21, 70, 72)
+
+    def replace_selection(dialog):
+        window.toggle_roi_mode(False)
+        window.roi_aligned_images = [new_frame, new_frame]
+        window._activate_roi_selection({'rect': expected.getRect()})
+        dialog.spin_x.setValue(55)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ROICoordinatesDialog, 'exec', replace_selection)
+    assert not window.show_roi_coordinates_dialog()
+    assert window.lbl_result_img.get_roi_rect() == expected
+
+
 def test_project_roi_coordinates_follow_canvas_and_stack_history(control_window, tmp_path, monkeypatch):
     import cv2
     from PyQt6.QtCore import QPointF, QRectF, QTimer
