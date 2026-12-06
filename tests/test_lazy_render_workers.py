@@ -558,8 +558,8 @@ def test_gfg_depth_streams_decisions_without_retaining_activity_stack(monkeypatc
     np.testing.assert_array_equal(result, np.full(shape, 2, np.int32))
 
 
-@pytest.mark.parametrize('duration', [.12, .25])
-def test_gif_exports_original_dimensions_and_duration(tmp_path, monkeypatch, duration):
+@pytest.mark.parametrize(('duration', 'resolution'), [(.12, 'original'), (.25, '4k')])
+def test_gif_exports_small_frames_without_upscaling(tmp_path, monkeypatch, duration, resolution):
     from PIL import Image, GifImagePlugin
     colors = [(20, 40, 60), (70, 90, 110), (70, 90, 110), (20, 40, 60)]
     frames = [_source(tmp_path, f'{index}.png', value=color)[0]
@@ -572,10 +572,11 @@ def test_gif_exports_original_dimensions_and_duration(tmp_path, monkeypatch, dur
         return encode(*args, **kwargs)
     monkeypatch.setattr(GifImagePlugin, 'getdata', encode_before_publish)
     outcomes = []
-    worker = workers.GifSaverWorker(frames, str(target), duration, None, 'raw')
+    worker = workers.GifSaverWorker(frames, str(target), duration, None, 'raw', resolution=resolution)
     worker.finished_signal.connect(lambda *args: outcomes.append(args))
     worker.run()
     assert outcomes == [(True, str(target))]
+    assert all(frame.cached_pixels() is None for frame in frames)
     with Image.open(target) as gif:
         assert gif.size == (56, 40) and gif.n_frames == len(frames)
         assert gif.info['loop'] == 0

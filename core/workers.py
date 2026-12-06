@@ -2965,7 +2965,8 @@ class GifSaverWorker(QThread):
     finished_signal = pyqtSignal(bool, str)  # success, message
 
     def __init__(self, images, file_path, duration_sec, label_manager, target_type, scale_cfg=None,
-                 linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None):
+                 linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None,
+                 resolution='original'):
         super().__init__()
         configure_native_worker_stack(self)
         self.images = tuple(images)
@@ -2977,6 +2978,7 @@ class GifSaverWorker(QThread):
         self.watermark_cfg = watermark_cfg
         self.watermark_context = watermark_context
         self.linear_dng_metadata = linear_dng_metadata
+        self.resolution = resolution
         self.is_cancelled = False
 
     def cancel(self):
@@ -2985,11 +2987,16 @@ class GifSaverWorker(QThread):
     def run(self):
         import tempfile
         from PIL import Image, GifImagePlugin
+        from core.source_frames import without_source_cache_growth
+        from core.stack_video_export import RESOLUTION_PRESETS
+
         temporary = None
         with log_operation("gif_save", file_path=self.file_path, duration_sec=self.duration_sec,
                            target_type=self.target_type, scale_cfg=self.scale_cfg,
+                           resolution=self.resolution,
                            **frame_details(self.images)) as operation:
             try:
+                max_edge = RESOLUTION_PRESETS[self.resolution]
                 if not self.images:
                     raise ValueError('Cannot save a GIF without frames')
                 duration_ms = round(self.duration_sec * 1000)
@@ -2999,7 +3006,7 @@ class GifSaverWorker(QThread):
                 # Keep Pillow's header and frame blocks intact: imageio's legacy
                 # writer assumes a 256-color table even when Pillow emits fewer.
                 # getdata encodes only the current frame, unlike save_all.
-                with open(temporary, 'wb') as writer:
+                with without_source_cache_growth(), open(temporary, 'wb') as writer:
                     for index, frame in enumerate(self.images):
                         if self.is_cancelled:
                             raise RegistrationCancelled()
@@ -3028,6 +3035,13 @@ class GifSaverWorker(QThread):
                             except watermark.WatermarkCancelled as exc:
                                 raise RegistrationCancelled() from exc
                         image = to_display_uint8(image)
+                        if max_edge:
+                            height, width = image.shape[:2]
+                            long_edge = max(width, height)
+                            if long_edge > max_edge:
+                                ratio = max_edge / long_edge
+                                size = (max(1, round(width * ratio)), max(1, round(height * ratio)))
+                                image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
                         if image.ndim == 2:
                             image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
                         elif image.shape[2] == 3:
