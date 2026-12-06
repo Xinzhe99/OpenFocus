@@ -652,6 +652,8 @@ PACK = {
     "result_zoom_slider": "Płynnie dostosuj powiększenie wyniku",
     "result_zoom_level": "Powiększenie wyniku: {zoom}",
     "result_zoom_empty": "Brak wyniku do powiększenia lub pomniejszenia",
+    "source_zoom_in": "Powiększ obraz źródłowy",
+    "source_zoom_out": "Pomniejsz obraz źródłowy",
     "source_zoom_slider": "Dostosuj powiększenie obrazu źródłowego",
     "source_zoom_level": "Powiększenie obrazu źródłowego: {zoom}",
     "source_zoom_empty": "Brak obrazu źródłowego do powiększenia lub pomniejszenia",

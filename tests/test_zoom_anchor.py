@@ -285,6 +285,11 @@ class TestCanvasZoomBar:
         label = panel.image_label
         bar = panel.widget.findChild(_ResultZoomBar)
         readout = bar._zoom_level
+        for direction, button in (("in", bar._zoom_in), ("out", bar._zoom_out)):
+            key = f"{panel_name}_zoom_{direction}"
+            expected = trans.t(key)
+            assert expected != key
+            assert button.toolTip() == button.accessibleName() == expected
         monkeypatch.setattr(label, "devicePixelRatioF", lambda: dpr)
 
         def assert_readout(expected):

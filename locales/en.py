@@ -685,6 +685,8 @@ EN = {
     "result_zoom_slider": "Adjust result magnification",
     "result_zoom_level": "Result zoom: {zoom}",
     "result_zoom_empty": "No result to zoom",
+    "source_zoom_in": "Zoom in on source image",
+    "source_zoom_out": "Zoom out of source image",
     "source_zoom_slider": "Adjust source magnification",
     "source_zoom_level": "Source zoom: {zoom}",
     "source_zoom_empty": "No source image to zoom",

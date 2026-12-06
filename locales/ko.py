@@ -652,6 +652,8 @@ PACK = {
     "result_zoom_slider": "결과 배율 연속 조절",
     "result_zoom_level": "결과 배율: {zoom}",
     "result_zoom_empty": "확대하거나 축소할 결과가 없습니다",
+    "source_zoom_in": "소스 이미지 확대",
+    "source_zoom_out": "소스 이미지 축소",
     "source_zoom_slider": "소스 이미지 배율 연속 조절",
     "source_zoom_level": "소스 이미지 배율: {zoom}",
     "source_zoom_empty": "확대하거나 축소할 소스 이미지가 없습니다",

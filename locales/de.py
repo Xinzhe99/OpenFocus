@@ -652,6 +652,8 @@ PACK = {
     "result_zoom_slider": "Ergebnisvergrößerung stufenlos anpassen",
     "result_zoom_level": "Ergebniszoom: {zoom}",
     "result_zoom_empty": "Kein Ergebnis zum Zoomen vorhanden",
+    "source_zoom_in": "Quellbild vergrößern",
+    "source_zoom_out": "Quellbild verkleinern",
     "source_zoom_slider": "Vergrößerung des Quellbilds stufenlos anpassen",
     "source_zoom_level": "Quellbildzoom: {zoom}",
     "source_zoom_empty": "Kein Quellbild zum Zoomen vorhanden",

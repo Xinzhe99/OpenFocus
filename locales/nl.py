@@ -652,6 +652,8 @@ PACK = {
     "result_zoom_slider": "Resultaatvergroting continu aanpassen",
     "result_zoom_level": "Resultaatzoom: {zoom}",
     "result_zoom_empty": "Geen resultaat om te vergroten of verkleinen",
+    "source_zoom_in": "Bronafbeelding vergroten",
+    "source_zoom_out": "Bronafbeelding verkleinen",
     "source_zoom_slider": "Vergroting van bronafbeelding aanpassen",
     "source_zoom_level": "Zoom van bronafbeelding: {zoom}",
     "source_zoom_empty": "Geen bronafbeelding om te vergroten of verkleinen",

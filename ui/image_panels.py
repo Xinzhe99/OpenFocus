@@ -482,9 +482,9 @@ class _ResultZoomBar(QWidget):
         for button, key in (
             (self._zoom_100, 'result_zoom_100'),
             (self._zoom_fit, 'result_zoom_fit'),
-            (self._zoom_out, 'result_zoom_out'),
+            (self._zoom_out, f"{self._zoom_prefix}_out"),
             (self._zoom_slider, f"{self._zoom_prefix}_slider"),
-            (self._zoom_in, 'result_zoom_in'),
+            (self._zoom_in, f"{self._zoom_prefix}_in"),
         ):
             button.setToolTip(trans.t(key))
             button.setAccessibleName(trans.t(key))
