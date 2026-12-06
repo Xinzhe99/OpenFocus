@@ -55,6 +55,8 @@ SETTINGS_VIDEO_QUALITY_MODE_KEY = "export/video_quality_mode"
 SETTINGS_VIDEO_RESOLUTION_KEY = "export/video_resolution"
 SETTINGS_VIDEO_PLAYBACK_KEY = "export/video_playback_mode"
 
+_CUSTOM_MAX_EDGE = 8192
+
 _QUALITY_KEYS = {
     "high": "video_quality_high",
     "balanced": "video_quality_balanced",
@@ -299,8 +301,17 @@ class StackVideoExportDialog(QDialog):
         self.resolution_combo = QComboBox(self)
         for res_id in RESOLUTION_ORDER:
             self.resolution_combo.addItem(trans.t(_RESOLUTION_KEYS[res_id]), res_id)
+        self.resolution_combo.addItem(trans.t("video_res_custom"), "custom")
         self.resolution_combo.setToolTip(trans.t("video_export_resolution_hint"))
         form.addRow(trans.t("video_export_resolution_label"), self.resolution_combo)
+        self.max_edge_spin = _spin_box(self, 2, _CUSTOM_MAX_EDGE, "video_export_custom_resolution_hint")
+        self.max_edge_spin.setSingleStep(2)
+        long_edge_label = trans.t("video_export_long_edge")
+        self.max_edge_spin.setAccessibleName(long_edge_label)
+        form.addRow(long_edge_label, self.max_edge_spin)
+
+        def update_custom_size_row():
+            form.setRowVisible(self.max_edge_spin, self.resolution_combo.currentData() == "custom")
 
         # Playback Mode
         self.playback_combo = QComboBox(self)
@@ -334,6 +345,7 @@ class StackVideoExportDialog(QDialog):
             ("export/video_last_hold", self.last_hold_spin, 0.0),
             ("export/video_custom_crf", self.crf_spin, 20),
             ("export/video_bitrate_kbps", self.bitrate_spin, 5000),
+            ("export/video_max_edge", self.max_edge_spin, 1920),
         )
         self._check_preferences = (
             ("export/video_skip_unchecked", self.skip_unchecked_check, True),
@@ -358,6 +370,7 @@ class StackVideoExportDialog(QDialog):
         layout.addLayout(btn_row)
 
         self._load_preferences()
+        update_custom_size_row()
 
         self.fps_spin.valueChanged.connect(self._on_fps_changed)
         self.format_combo.currentIndexChanged.connect(self._refresh_codecs)
@@ -366,12 +379,14 @@ class StackVideoExportDialog(QDialog):
         self.quality_mode_combo.currentIndexChanged.connect(self._update_quality_controls)
         self.custom_quality_button.toggled.connect(self._update_quality_controls)
         self.quality_combo.currentIndexChanged.connect(self._update_summary)
+        self.resolution_combo.currentIndexChanged.connect(update_custom_size_row)
         self.resolution_combo.currentIndexChanged.connect(self._update_summary)
         self.playback_combo.currentIndexChanged.connect(self._update_summary)
         self.skip_unchecked_check.toggled.connect(self._update_summary)
         for spin in (
             self.duration_spin, self.stride_spin, self.loops_spin, self.first_hold_spin, self.last_hold_spin,
             self.crf_spin, self.bitrate_spin,
+            self.max_edge_spin,
         ):
             spin.valueChanged.connect(self._update_summary)
 
@@ -462,7 +477,7 @@ class StackVideoExportDialog(QDialog):
         settings.setValue(SETTINGS_VIDEO_FPS_KEY, opts.fps)
         settings.setValue(SETTINGS_VIDEO_CONTAINER_KEY, opts.container)
         settings.setValue(SETTINGS_VIDEO_QUALITY_KEY, opts.quality)
-        settings.setValue(SETTINGS_VIDEO_RESOLUTION_KEY, opts.resolution)
+        settings.setValue(SETTINGS_VIDEO_RESOLUTION_KEY, self.resolution_combo.currentData())
         settings.setValue(SETTINGS_VIDEO_PLAYBACK_KEY, opts.playback_mode)
         settings.setValue(SETTINGS_VIDEO_CODEC_KEY, opts.codec)
         settings.setValue(SETTINGS_VIDEO_TIMING_KEY, self.timing_mode_combo.currentData())
@@ -584,12 +599,19 @@ class StackVideoExportDialog(QDialog):
             return None
         return self._checked_source_size if self.skip_unchecked_check.isChecked() else self._source_size
 
+    def _resolution_settings(self) -> tuple[str, int | None]:
+        resolution = str(self.resolution_combo.currentData() or "original")
+        if resolution == "custom":
+            limit = self.max_edge_spin.value()
+            return "original", limit - limit % 2
+        return resolution, None
+
     def output_dimensions(self) -> Optional[tuple[int, int, bool]]:
         source_size = self._selected_source_size()
         if source_size is None:
             return None
-        res_id = str(self.resolution_combo.currentData() or "original")
-        return compute_output_dimensions(*source_size, res_id)
+        resolution, max_edge = self._resolution_settings()
+        return compute_output_dimensions(*source_size, resolution, max_edge=max_edge)
 
     def effective_frames(self) -> int:
         return stack_video_export.plan_video_timing(self._eligible_count(), self.options()).frame_count
@@ -658,11 +680,13 @@ class StackVideoExportDialog(QDialog):
 
     def options(self) -> VideoExportOptions:
         quality_mode = self.quality_mode_combo.currentData() if self.custom_quality_button.isEnabled() else "preset"
+        resolution, max_edge = self._resolution_settings()
         return VideoExportOptions(
             fps=float(self.fps_spin.value()),
             container=str(self.format_combo.currentData() or "mp4"),
             quality=str(self.quality_combo.currentData() or "balanced"),
-            resolution=str(self.resolution_combo.currentData() or "original"),
+            resolution=resolution,
+            max_edge=max_edge,
             playback_mode=str(self.playback_combo.currentData() or "forward"),
             skip_unchecked=self.skip_unchecked_check.isChecked(),
             stride=self.stride_spin.value(),
