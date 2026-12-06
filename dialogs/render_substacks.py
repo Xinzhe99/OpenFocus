@@ -37,7 +37,7 @@ from core.substack_utils import (
 from locales import trans
 from ui.context_help import register_help_target
 from ui import styles as ui_styles
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
+from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 
 class RenderSubstacksDialog(QDialog):
@@ -86,7 +86,6 @@ class RenderSubstacksDialog(QDialog):
         self.retranslate()
         self.apply_theme(self._theme)
         self._update_preview()
-        self.setMinimumWidth(460)
         self.resize(500, 490)
 
     def _build_ui(self) -> None:
@@ -301,6 +300,7 @@ class RenderSubstacksDialog(QDialog):
         """Apply Light / Dark / Gray tokens from ``utils.design_tokens``."""
         self._theme = theme if theme in ("light", "dark", "gray") else "light"
         t = palette(self._theme)
+        f = ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
         self.setStyleSheet(
             f"""
             QDialog#renderSubstacksDialog {{
@@ -309,7 +309,7 @@ class RenderSubstacksDialog(QDialog):
             }}
             QLabel#substackDialogTitle {{
                 color: {t["text"]};
-                font-size: {FONT["title"]}pt;
+                font-size: {f['title']}pt;
                 font-weight: {WEIGHT["semibold"]};
             }}
             QLabel#mutedLabel {{
@@ -343,6 +343,12 @@ class RenderSubstacksDialog(QDialog):
             }}
             """
         )
+        minimum_width = 460
+        if f['body'] > FONT['body']:
+            margins = self.layout().contentsMargins()
+            checkbox_width = self.chk_auto_restack.sizeHint().width()
+            minimum_width = max(minimum_width, checkbox_width + margins.left() + margins.right())
+        self.setMinimumWidth(minimum_width)
 
     # ------------------------------------------------------------------
     # Public configuration accessors

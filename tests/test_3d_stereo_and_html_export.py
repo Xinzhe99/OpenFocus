@@ -152,6 +152,160 @@ def test_html_animation_export_cancellation():
         )
 
 
+def test_html_animation_selected_planes_match_payload_and_size(tmp_path):
+    import json
+
+    from core.html_animation_export import encode_frame_data_uri, estimate_html_animation_size
+
+    frames = _synthetic_stack(n=6)
+    labels = ["First", "Deuxième", "</script>", ""]
+    opts = HtmlAnimationOptions(max_width=80, image_format="jpeg", quality=77, fps=19,
+                                frame_range=(1, 5), title="Vue rapprochée", language="fr",
+                                include_fused_frame=True)
+    steps = []
+    path = tmp_path / "range.html"
+    export_html_animation(path, frames, labels=labels, fused_image=frames[0], options=opts,
+                          progress_callback=lambda i, n: steps.append((i, n)))
+    html = path.read_text("utf-8")
+    payload = json.loads(re.search(r"var DATA = (\{.*?\});", html).group(1))
+    assert [frame["label"] for frame in payload["frames"]] == ["Deuxième", "</script>", "Plane 4", "Plane 5"]
+    expected_uris = [encode_frame_data_uri(frame, max_width=80, quality=77, image_format="jpeg")[0]
+                     for frame in frames[1:5]]
+    assert [frame["src"] for frame in payload["frames"]] == expected_uris
+    assert payload["fused"]["src"] not in expected_uris
+    assert payload["fps"] == 19
+    assert re.search(r'id="scrubber"[^>]+min="0" max="3"[^>]+aria-label="Curseur du plan de mise au point"', html)
+    assert steps == [(i, 5) for i in range(1, 6)]
+    assert estimate_html_animation_size(frames, labels=labels, fused_image=frames[0], options=opts) == path.stat().st_size
+
+
+def test_html_animation_long_size_sample_is_bounded(tmp_path, monkeypatch):
+    from core import html_animation_export as exporter
+
+    frames = _synthetic_stack(n=93, h=120, w=180)
+    options = HtmlAnimationOptions(frame_range=(5, 89), quality=91)
+    path = tmp_path / "long.html"
+    export_html_animation(path, frames, options=options, max_workers=2)
+
+    encode_frame = exporter._encode_frame
+    sampled = []
+
+    def track(frame, *args):
+        sampled.append(frame)
+        return encode_frame(frame, *args)
+
+    monkeypatch.setattr(exporter, "_encode_frame", track)
+    estimate = exporter.estimate_html_animation_size(frames, options=options)
+    actual = path.stat().st_size
+    assert abs(estimate - actual) <= actual * 0.30
+    assert 1 < len(sampled) <= 13
+    assert all(any(frame is selected for selected in frames[5:89]) for frame in sampled)
+
+
+def test_html_animation_cancelled_range_preserves_destination(tmp_path):
+    path = tmp_path / "existing.html"
+    path.write_text("existing viewer", encoding="utf-8")
+    steps = []
+    with pytest.raises(HtmlAnimationExportCancelled):
+        export_html_animation(path, _synthetic_stack(n=6), options=HtmlAnimationOptions(frame_range=(2, 5)),
+                              progress_callback=lambda i, n: steps.append((i, n)),
+                              should_cancel=lambda: bool(steps), max_workers=1)
+    assert steps == [(1, 3)]
+    assert path.read_text("utf-8") == "existing viewer"
+    assert set(tmp_path.iterdir()) == {path}
+
+
+def test_html_animation_dialog_range_and_accepted_settings(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs import html_animation
+
+    settings_path = str(tmp_path / "viewer.ini")
+
+    def open_settings():
+        return QSettings(settings_path, QSettings.Format.IniFormat)
+
+    monkeypatch.setattr(html_animation, "get_settings", open_settings)
+    frames = _synthetic_stack(n=6)
+    sources = {"registered": (frames[:4], (), None), "input": (frames, (), None)}
+    dlg = html_animation.HtmlAnimationDialog(sources=sources)
+    defaults = dlg.options()
+    assert (defaults.max_width, defaults.quality, defaults.fps, defaults.frame_range) == (1280, 85, 10, (0, 4))
+    dlg.first_frame.setValue(2)
+    dlg.last_frame.setValue(3)
+    assert dlg.options().frame_range == (1, 3)
+    dlg.source_combo.setCurrentIndex(dlg.source_combo.findData("input"))
+    assert dlg.options().frame_range == (0, 6)
+    dlg.last_frame.setValue(2)
+    dlg.first_frame.setValue(5)
+    assert dlg.options().frame_range == (4, 5)
+    dlg.width_combo.setCurrentIndex(dlg.width_combo.findData(0))
+    dlg.quality_slider.setValue(92)
+    dlg.fps_spin.setValue(24)
+    dlg.accept()
+
+    reopened = html_animation.HtmlAnimationDialog(sources=sources)
+    saved = reopened.options()
+    assert (saved.max_width, saved.quality, saved.fps, saved.frame_range) == (0, 92, 24, (0, 4))
+    reopened.fps_spin.setValue(14)
+    reopened.reject()
+    assert open_settings().value("html_animation/fps", type=int) == 24
+
+
+def test_html_animation_dialog_discards_obsolete_estimates(qapp, monkeypatch):
+    from threading import Event
+    from time import monotonic
+
+    from PyQt6.QtCore import QLocale
+    from PyQt6.QtTest import QTest
+    from dialogs import html_animation
+    from locales import trans
+
+    started, release = Event(), Event()
+    cancelled = []
+
+    def wait_for(predicate):
+        deadline = monotonic() + 2
+        while not predicate() and monotonic() < deadline:
+            QTest.qWait(10)
+        assert predicate()
+
+    def estimate(_frames, *, options, should_cancel, **_):
+        if options.frame_range == (0, 4):
+            cancelled.append(should_cancel)
+            started.set()
+            assert release.wait(2)
+        return 4200 if options.frame_range == (0, 4) else 8200
+
+    monkeypatch.setattr(html_animation, "estimate_html_animation_size", estimate)
+    dlg = html_animation.HtmlAnimationDialog(sources={"input": (_synthetic_stack(n=4), (), None)})
+    dlg.show()
+    try:
+        for close in (False, True):
+            started.clear()
+            release.clear()
+            dlg.last_frame.setValue(4)
+            wait_for(started.is_set)
+            obsolete = dlg._estimate
+            if close:
+                dlg.close()
+            else:
+                dlg.last_frame.setValue(2)
+            current_text = dlg.size_estimate.text()
+            assert cancelled[-1]()
+            release.set()
+            obsolete.result(timeout=2)
+            if close:
+                qapp.processEvents()
+                assert dlg.size_estimate.text() == current_text
+            else:
+                size = QLocale(trans.current_lang).formattedDataSize(8200, 1)
+                text = trans.t("html_anim_estimated_size").format(size=size)
+                wait_for(lambda: dlg.size_estimate.text() == text)
+    finally:
+        release.set()
+        dlg.close()
+
+
 # ---------------------------------------------------------------------------
 # 2. Stereoscopic 3D Synthesis: Anaglyph & Side-by-Side Stereo Pair
 # ---------------------------------------------------------------------------

@@ -490,6 +490,10 @@ _PERSPECTIVE_ALIGN_PARAMS = (
     _ALIGN_SHIFT_X, _ALIGN_SHIFT_Y, _ALIGN_MAX_ROT, _ALIGN_MAX_SCALE,
     _ALIGN_AUTO_CROP, _ALIGN_INTERP, _ALIGN_FAILURE,
 )
+_ECC_CONVERGENCE_PARAMS = (
+    ParameterSpec('iterations', 'label_ecc_iterations', 50, 1, 1000),
+    ParameterSpec('epsilon', 'label_ecc_epsilon', 1e-4, 1e-8, 1e-2, 1e-5, 8),
+)
 _FUSION_CLASS = 'core.multi_focus_fusion:MultiFocusFusion.'
 
 FUSION_DEFAULT = 'openfocus_b'
@@ -526,6 +530,6 @@ register_fusion(FusionAlgorithm('dct', 'radio_dct', 'DCT', 'DCT', _FUSION_CLASS 
 register_fusion(FusionAlgorithm('dtcwt', 'radio_dtcwt', 'DTCWT', 'DTCWT', _FUSION_CLASS + '_fuse_dtcwt', (_LEVELS,), DepthSpec(_ADAPTER + 'depth_dtcwt', (_LEVELS,), streaming_sources=True), environment=_FUSION_CLASS + '_validate_transform_environment', hint_key='radio_dtcwt_hint', resource_estimator=_ADAPTER + 'dtcwt_resources', parallel_frames=True, ordered_plan=True, roi=_ADAPTER + 'roi_dtcwt', promotes_color=True, tile_decider=_ADAPTER + 'dtcwt_needs_tiles', category='transform', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, tile_threshold_configurable=False))
 register_registration(RegistrationAlgorithm('none', 'check_align_none', '', hint_key='check_align_none_hint', experimental=False))
 register_registration(RegistrationAlgorithm('homography', 'check_align_homography', 'Homography', _ADAPTER + 'registration_homography', _PERSPECTIVE_ALIGN_PARAMS, hint_key='check_align_homography_hint'))
-register_registration(RegistrationAlgorithm('ecc', 'check_align_ecc', 'ECC', _ADAPTER + 'registration_ecc', _PERSPECTIVE_ALIGN_PARAMS, hint_key='check_align_ecc_hint', experimental=False))
+register_registration(RegistrationAlgorithm('ecc', 'check_align_ecc', 'ECC', _ADAPTER + 'registration_ecc', _PERSPECTIVE_ALIGN_PARAMS + _ECC_CONVERGENCE_PARAMS, hint_key='check_align_ecc_hint', experimental=False))
 register_registration(RegistrationAlgorithm('openfocus', 'check_align_of', 'OpenFocusAlign', _ADAPTER + 'registration_openfocus', (_OPENFOCUS_SHIFT_X, _OPENFOCUS_SHIFT_Y, ParameterSpec('rotation', 'label_align_rotation', 0., 0, 180, .1, 2, hint_key='align_rotation_hint'), ParameterSpec('magnification', 'label_align_magnification', 5., 0, 99, .1, 2, hint_key='align_magnification_hint'), _ALIGN_AUTO_CROP, _ALIGN_INTERP, _ALIGN_FAILURE, ParameterSpec('reference_frame', 'label_align_reference_frame', 1, 1, 1000000, hint_key='align_reference_frame_hint')), hint_key='check_align_of_hint'))
 register_registration(RegistrationAlgorithm('both', 'check_align_both', 'Homography_ECC', steps=('homography', 'ecc'), hint_key='check_align_both_hint'))

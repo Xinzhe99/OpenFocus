@@ -56,7 +56,7 @@ def _navigation_edge(frames):
     return min(PREVIEW_EDGE, isqrt(_NAVIGATION_PREVIEW_BYTES // max(1, bytes_per_pixel)))
 
 
-def _strip_fallback(image):
+def _strip_fallback(image, edge=_STRIP_EDGE):
     """Keep a source-identifying strip icon even for unsupported transforms."""
     from core.source_frames import SourceFrame as LazySourceFrame, _small, display_image
     source = _preview_source(image)
@@ -67,7 +67,7 @@ def _strip_fallback(image):
         source = display_image(source)
     if source is None or not source.size:
         return None, is_display
-    return _small(source, _STRIP_EDGE), is_display
+    return _small(source, edge), is_display
 
 
 def _display_capture(pixels, is_display, metadata):
@@ -76,6 +76,25 @@ def _display_capture(pixels, is_display, metadata):
         from utils.linear_dng import develop_linear
         pixels = develop_linear(pixels, metadata)
     return to_display_uint8(pixels)
+
+
+def retouch_filmstrip_preview(image, metadata, edge, *, cancelled=None):
+    """Use the render's captured pixels for a larger visible strip thumbnail."""
+    from core.aligned_previews import registered_preview
+    from core.frame_storage import frame_region
+    from utils.image_utils import thumbnail_bgr
+
+    lease = frame_region(image) if isinstance(image, np.ndarray) else nullcontext(image)
+    with lease as pixels:
+        preview = registered_preview(pixels, captured_only=True, edge=edge, should_cancel=cancelled)
+        captured, is_display = _strip_fallback(pixels, edge) if preview is None else preview
+        if captured is None:
+            return None
+        display = thumbnail_bgr(_display_capture(captured, is_display, metadata), edge)
+        source = _preview_source(pixels)
+        if isinstance(source, np.ndarray) and np.shares_memory(display, source):
+            display = display.copy()
+        return display
 
 
 def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=False):

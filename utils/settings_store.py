@@ -56,6 +56,7 @@ LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
 _WIPE_DIVIDER_KEY = 'ui/wipe_divider_ratio'
+RETOUCH_FILMSTRIP_SIZE_KEY = 'retouch/filmstrip_size'
 _MAGNIFIER_KEYS = {
     'source': ('ui/source_magnifier_size', 'ui/source_magnifier_zoom'),
     'result': ('ui/result_magnifier_size', 'ui/result_magnifier_zoom'),
@@ -561,6 +562,7 @@ def restore_default_settings(window) -> None:
                  DRAG_FORMAT_KEY, CONVERTER_FORMAT_KEY,
                  AI_CPU_WARNING_DISMISSED_KEY,
                  _WIPE_DIVIDER_KEY,
+                 RETOUCH_FILMSTRIP_SIZE_KEY,
                  'fusion/ai_mode', 'fusion/dtcwt_levels',
                  'fusion/ofb_depth_smoothing', 'fusion/of_blend_smoothing',
                  'retouch/auto_bg_mode', 'retouch/auto_bg_clean',

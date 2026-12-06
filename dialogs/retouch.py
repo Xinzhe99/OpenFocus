@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 from collections import OrderedDict
 from functools import partial
+from math import ceil
 from typing import Optional
 import weakref
 
@@ -28,8 +29,8 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
-    QSlider, QSpinBox, QSplitter, QStyle, QStyleOptionButton, QStylePainter, QVBoxLayout,
-    QWidget,
+    QSlider, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionButton,
+    QStyleOptionViewItem, QStylePainter, QToolTip, QVBoxLayout, QWidget,
 )
 
 from locales import trans
@@ -39,8 +40,9 @@ from utils.design_tokens import SPACE, palette
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
-from utils.retouch import RetouchDocument, adjust_tones, prepare_retouch_document
-from core.source_frames import display_image
+from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
+                           prepare_retouch_document, retouch_filmstrip_preview)
+from core.source_frames import PREVIEW_EDGE, display_image
 from utils.frame_pixels import is_qobject_alive, run_pixel_worker, safe_disconnect
 from widgets.wipe_compare import WipeCompareWidget
 from dialogs.render_settings import _OptionLabel
@@ -79,6 +81,10 @@ def _add_wrapped_option(layout, option):
 _SHARPNESS_WORKERS = set()
 _DEPTH_MAP_WORKERS = set()
 _SOURCE_WORKERS = set()
+_FILMSTRIP_WORKERS = set()
+_FILMSTRIP_SIZE_MIN = 48
+_FILMSTRIP_SIZE_MAX = 112
+_FILMSTRIP_SIZE_STEP = 16
 
 
 class _SourceWorker(QThread):
@@ -462,6 +468,156 @@ def _qimage_from_bgr(bgr8: np.ndarray, copy: bool = True) -> QImage:
         h, w = arr.shape[:2]
         image = QImage(arr.data, w, h, 3 * w, QImage.Format.Format_BGR888)
     return image.copy() if copy else image
+
+
+class _FilmstripPreviewWorker(QThread):
+    def __init__(self, requests, metadata, edge, dpr):
+        super().__init__()
+        configure_native_worker_stack(self)
+        self.requests = requests
+        self.metadata = metadata
+        self.edge = edge
+        self.dpr = dpr
+        self.images = {}
+
+    def run(self):
+        for row, image in self.requests:
+            if self.isInterruptionRequested():
+                return
+            try:
+                preview = retouch_filmstrip_preview(
+                    image, self.metadata, self.edge, cancelled=self.isInterruptionRequested,
+                )
+            except InterruptedError:
+                return
+            except (OSError, MemoryError, cv2.error):
+                preview = None
+            self.images[row] = preview
+
+
+class _FilmstripDelegate(QStyledItemDelegate):
+    _CACHE_BYTES = 16 << 20
+    _BATCH_SIZE = 32
+
+    def __init__(self, view, document):
+        super().__init__(view)
+        self._view = view
+        self._frames = document.frames
+        self._base = document.source_previews
+        self._navigation = document.source_navigation_previews
+        self._metadata = document.context.linear_dng_metadata
+        self._icons = OrderedDict()
+        self._icon_bytes = 0
+        self._dpr = 1.0
+        self._wanted = set()
+        self._worker = None
+        self._timer = QTimer(self, singleShot=True, interval=45)
+        self._timer.timeout.connect(self._load_visible)
+
+    def sizeHint(self, option, index):
+        return self._view.gridSize() - QSize(4, 2)
+
+    def helpEvent(self, event, view, option, index):
+        if event.type() == QEvent.Type.ToolTip and index.isValid():
+            name = index.data(Qt.ItemDataRole.ToolTipRole)
+            QToolTip.showText(event.globalPos(), f'{name}\n{view.toolTip()}', view.viewport(), option.rect)
+            return True
+        return super().helpEvent(event, view, option, index)
+
+    def paint(self, painter, option, index):
+        if not self._frames:
+            return super().paint(painter, option, index)
+        view = self._view
+        dpr = view.devicePixelRatioF()
+        if dpr != self._dpr:
+            self._dpr = dpr
+            self._icons.clear()
+            self._icon_bytes = 0
+        row = index.row()
+        edge = min(PREVIEW_EDGE, ceil(_FILMSTRIP_SIZE_MAX * dpr))
+        needs_detail = view.iconSize().width() * dpr > _STRIP_EDGE
+        if row not in self._icons:
+            navigation = self._navigation[row]
+            if needs_detail and navigation is not None and max(navigation.shape[:2]) >= edge:
+                self._store(row, thumbnail_bgr(navigation, edge), dpr, True)
+            else:
+                self._store(row, self._base[row], 1.0, False)
+        icon, _, complete = self._icons[row]
+        self._icons.move_to_end(row)
+        if needs_detail and not complete and len(self._wanted) < self._BATCH_SIZE:
+            self._wanted.add(row)
+            if self._worker is None and not self._timer.isActive():
+                self._timer.start()
+        style_option = QStyleOptionViewItem(option)
+        self.initStyleOption(style_option, index)
+        if not icon.isNull():
+            style_option.icon = icon
+            style_option.features |= QStyleOptionViewItem.ViewItemFeature.HasDecoration
+            style_option.decorationSize = icon.actualSize(view.iconSize())
+        view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, style_option, painter, view)
+
+    def _store(self, row, image, dpr, complete):
+        self.invalidate(row)
+        icon, size = QIcon(), 128
+        if image is not None:
+            if image.ndim == 3 and image.shape[2] == 4:
+                image = thumbnail_bgr(image, max(image.shape[:2]))
+            pixmap = QPixmap.fromImage(_qimage_from_bgr(image))
+            pixmap.setDevicePixelRatio(dpr)
+            icon = QIcon(pixmap)
+            size += pixmap.width() * pixmap.height() * 4
+        while self._icon_bytes + size > self._CACHE_BYTES and self._icons:
+            _, (_, cost, _) = self._icons.popitem(last=False)
+            self._icon_bytes -= cost
+        self._icons[row] = icon, size, complete
+        self._icon_bytes += size
+
+    def invalidate(self, row):
+        entry = self._icons.pop(row, None)
+        if entry is not None:
+            self._icon_bytes -= entry[1]
+
+    def _load_visible(self):
+        view = self._view
+        visible = view.viewport().rect()
+        rows = tuple(row for row in sorted(self._wanted)
+                     if view.visualItemRect(view.item(row)).intersects(visible)
+                     and (row not in self._icons or not self._icons[row][2]))
+        self._wanted.clear()
+        if not rows or not view.isVisible() or view.iconSize().width() * self._dpr <= _STRIP_EDGE:
+            return
+        edge = min(PREVIEW_EDGE, ceil(_FILMSTRIP_SIZE_MAX * self._dpr))
+        worker = _FilmstripPreviewWorker(tuple((row, self._frames[row].image) for row in rows),
+                                         self._metadata, edge, self._dpr)
+        self._worker = worker
+        _FILMSTRIP_WORKERS.add(worker)
+        worker.finished.connect(self._load_finished)
+        worker.finished.connect(lambda w=worker: _FILMSTRIP_WORKERS.discard(w))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _load_finished(self):
+        worker = self.sender()
+        if worker is not self._worker:
+            return
+        self._worker = None
+        if worker.dpr == self._dpr:
+            for row, image in worker.images.items():
+                if image is None:
+                    self._store(row, self._base[row], 1.0, True)
+                else:
+                    self._store(row, image, worker.dpr, True)
+        self._view.viewport().update()
+
+    def stop(self):
+        self._timer.stop()
+        self._wanted.clear()
+        if self._worker is not None:
+            self._worker.requestInterruption()
+            self._worker = None
+        self._icons.clear()
+        self._icon_bytes = 0
+        self._frames = self._base = self._navigation = ()
 
 
 def _display_retouch_image(image, metadata, cancelled=None):
@@ -2535,6 +2691,7 @@ class RetouchDialog(QDialog):
         self.splitter.setSizes([470, 470, 276])
 
         strip = QWidget()
+        self._filmstrip = strip
         strip_layout = QVBoxLayout(strip)
         strip_layout.setContentsMargins(4, 2, 4, 2)
         strip_layout.setSpacing(2)
@@ -2551,15 +2708,11 @@ class RetouchDialog(QDialog):
         self.frame_list.setWrapping(False)
         self.frame_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.frame_list.setMovement(QListWidget.Movement.Static)
-        self._filmstrip_thumb_size = 64
-        self.frame_list.setIconSize(QSize(self._filmstrip_thumb_size, self._filmstrip_thumb_size))
-        label_h = max(18, self.frame_list.fontMetrics().height() + 4)
-        self._filmstrip_item_height = self._filmstrip_thumb_size + label_h + 10
-        grid_h = self._filmstrip_item_height + 2
-        sb_h = max(14, self.frame_list.horizontalScrollBar().sizeHint().height())
-        list_h = grid_h + sb_h + 6
-        self.frame_list.setGridSize(QSize(80, grid_h))
-        self.frame_list.setFixedHeight(list_h)
+        self.frame_list.setUniformItemSizes(True)
+        self.frame_list.setToolTip(trans.t('retouch_filmstrip_size_hint'))
+        self.frame_list.setAccessibleDescription(self.frame_list.toolTip())
+        self._filmstrip_delegate = _FilmstripDelegate(self.frame_list, self.doc)
+        self.frame_list.setItemDelegate(self._filmstrip_delegate)
         self.frame_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.frame_list.setSelectionMode(
             QListWidget.SelectionMode.SingleSelection)
@@ -2587,9 +2740,8 @@ class RetouchDialog(QDialog):
         self.frame_slider.setToolTip(trans.t("retouch_stack_hint"))
         self.frame_slider.valueChanged.connect(self._on_frame_slider)
         strip_layout.addWidget(self.frame_slider)
-        slider_h = max(20, self.frame_slider.sizeHint().height())
+        self._size_filmstrip(_STRIP_EDGE)
         strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        strip.setFixedHeight(list_h + slider_h + 8)
         register_help_target(strip, "retouch_filmstrip")
 
         status = QHBoxLayout()
@@ -2625,10 +2777,45 @@ class RetouchDialog(QDialog):
             self.btn_save_missing, self.btn_apply,
         ]
 
+    def _size_filmstrip(self, size):
+        view = self.frame_list
+        label_height = max(18, view.fontMetrics().height() + 4)
+        grid_height = size + label_height + 12
+        scrollbar_height = max(14, view.horizontalScrollBar().sizeHint().height())
+        list_height = grid_height + scrollbar_height + 6
+        view.setIconSize(QSize(size, size))
+        view.setGridSize(QSize(size + 16, grid_height))
+        view.setFixedHeight(list_height)
+        self._filmstrip.setFixedHeight(list_height + max(20, self.frame_slider.sizeHint().height()) + 8)
+
+    def _zoom_filmstrip(self, event):
+        from utils.settings_store import RETOUCH_FILMSTRIP_SIZE_KEY, get_settings
+
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if not delta:
+            return
+        view = self.frame_list
+        size = view.iconSize().width()
+        steps = max(1, abs(delta) // 120)
+        target = size + (_FILMSTRIP_SIZE_STEP * steps if delta > 0 else -_FILMSTRIP_SIZE_STEP * steps)
+        target = max(_FILMSTRIP_SIZE_MIN, min(_FILMSTRIP_SIZE_MAX, target))
+        if target != size:
+            row = view.indexAt(event.position().toPoint()).row()
+            self._size_filmstrip(target)
+            item = view.item(row) if row >= 0 else view.currentItem()
+            if item is not None:
+                view.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+            get_settings().setValue(RETOUCH_FILMSTRIP_SIZE_KEY, target)
+
     # ---------------------------------------------------------- lifecycle
     def _restore_geometry(self) -> None:
-        from utils.settings_store import get_settings
+        from utils.settings_store import RETOUCH_FILMSTRIP_SIZE_KEY, get_settings
         settings = get_settings()
+        try:
+            size = settings.value(RETOUCH_FILMSTRIP_SIZE_KEY, _STRIP_EDGE, type=int)
+        except (TypeError, ValueError):
+            size = _STRIP_EDGE
+        self._size_filmstrip(max(_FILMSTRIP_SIZE_MIN, min(_FILMSTRIP_SIZE_MAX, size)))
         geometry = settings.value("retouch/geometry")
         restored = False
         if geometry is not None:
@@ -2672,13 +2859,8 @@ class RetouchDialog(QDialog):
         self.frame_list.blockSignals(True)
         self.frame_list.clear()
         for index, frame in enumerate(self.doc.frames):
-            image = self.doc.source_previews[index]
             item = QListWidgetItem(str(index + 1))
-            if image is not None:
-                thumb = thumbnail_bgr(image, self._filmstrip_thumb_size)
-                item.setIcon(QIcon(QPixmap.fromImage(_qimage_from_bgr(thumb))))
             item.setToolTip(frame.name)
-            item.setSizeHint(QSize(76, self._filmstrip_item_height))
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter
                                   | Qt.AlignmentFlag.AlignBottom)
             self.frame_list.addItem(item)
@@ -2989,8 +3171,9 @@ class RetouchDialog(QDialog):
         display_valid = worker.display_valid if worker.display_valid is not None else worker.valid
         self._remember_display_proxy(worker.index, worker.display, display_valid, worker.masked_display)
         if self.doc.source_previews[worker.index] is None:
-            thumb = thumbnail_bgr(worker.display, 64)
-            self.frame_list.item(worker.index).setIcon(QIcon(QPixmap.fromImage(_qimage_from_bgr(thumb))))
+            self.doc.source_previews[worker.index] = thumbnail_bgr(worker.display, _STRIP_EDGE)
+            self._filmstrip_delegate.invalidate(worker.index)
+            self.frame_list.viewport().update()
         self._set_source_display(worker.display, display_valid, masked_display=worker.masked_display)
         self._source_ready = True
         self._source_published = (worker.index, worker.request, self.doc.active_frame.frame_id, display_valid)
@@ -4434,6 +4617,7 @@ class RetouchDialog(QDialog):
             self._owned_help_manager = None
         self._save_geometry()
         self._source_timer.stop()
+        self._filmstrip_delegate.stop()
         if self._notice_timer is not None:
             self._notice_timer.stop()
         if self._f9_flash_timer is not None:
@@ -4754,6 +4938,12 @@ class RetouchDialog(QDialog):
     def eventFilter(self, obj, event) -> bool:
         if self._closing or self._edit_dialog is not None or self._checkpoint_dialog is not None:
             return super().eventFilter(obj, event)
+        if (event.type() == QEvent.Type.Wheel and obj is self.frame_list.viewport()
+                and self.frame_list.isEnabled() and self._confirm_box is None and not self._applying
+                and event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier)):
+            self._zoom_filmstrip(event)
+            event.accept()
+            return True
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
             if self._confirm_box is not None or self._applying:
                 return True
