@@ -874,6 +874,7 @@ class OpenFocus(QMainWindow):
     def init_ui(self):
         setup_menus(self)
         self.rebuild_recent_menu()
+        self.ui_objs['menu_recent'].aboutToShow.connect(self._refresh_last_stack_action)
         self.rebuild_recent_projects_menu()
 
         # 2. 主容器
@@ -6680,6 +6681,12 @@ class OpenFocus(QMainWindow):
             return
 
         menu.clear()
+        restore = QAction(trans.t('action_restore_last_stack_now'), menu)
+        restore.setEnabled(False)
+        restore.triggered.connect(lambda: self.source_manager.restore_last_stack(manual=True))
+        menu.addAction(restore)
+        menu.addSeparator()
+        self.ui_objs['action_restore_last_stack_now'] = restore
         recent = list(getattr(self, 'recent_files', []))
         if not recent:
             empty = QAction(trans.t('menu_recent_empty'), menu)
@@ -6703,6 +6710,11 @@ class OpenFocus(QMainWindow):
         clear_action = QAction(trans.t('menu_recent_clear'), menu)
         clear_action.triggered.connect(self._clear_recent_files)
         menu.addAction(clear_action)
+
+    def _refresh_last_stack_action(self) -> None:
+        from utils.settings_store import has_last_stack
+
+        self.ui_objs['action_restore_last_stack_now'].setEnabled(has_last_stack())
 
     def _open_recent_path(self, entry: str | dict) -> None:
         if isinstance(entry, dict):

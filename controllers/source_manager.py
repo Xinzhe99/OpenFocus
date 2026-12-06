@@ -1,5 +1,8 @@
 from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import groupby
+import logging
+import math
 from typing import Any
 
 import cv2
@@ -689,7 +692,10 @@ class SourceManager(QObject):
                     missing_path = next((path for path in required_frame_paths if path not in loaded), None)
                     if missing_path is not None:
                         result_error = trans.t("msg_recent_frame_set_unavailable")
-                        show_warning_box(window, trans.t("msg_load_failed"), result_error, missing_path)
+                        if on_error is not None:
+                            on_error(result_error)
+                        else:
+                            show_warning_box(window, trans.t("msg_load_failed"), result_error, missing_path)
                         return
                 load_options = (worker.prepared_options if crash_restore else
                                 self._build_load_options(images, filenames, scale))
@@ -809,13 +815,7 @@ class SourceManager(QObject):
                 worker._load_revision = getattr(window, "source_revision", 0)
                 if on_success is not None:
                     on_success()
-                # Remember for the optional "restore last stack on startup"
-                from utils.settings_store import get_settings, LAST_STACK_FOLDER_KEY, LAST_STACK_MODE_KEY
-                settings = get_settings()
-                settings.setValue(LAST_STACK_FOLDER_KEY, window.current_folder_path or "")
-                settings.setValue(LAST_STACK_MODE_KEY,
-                                  "linear" if getattr(window, "linear_dng_metadata", None) is not None
-                                  else "standard")
+                self._remember_last_stack(folder, video, appended=append_target is not None)
                 # Exports inherit the source metadata from now on
                 from utils.image_utils import set_source_exif
                 set_source_exif(getattr(window.image_loader, "source_exif", b""))
@@ -1096,21 +1096,80 @@ class SourceManager(QObject):
             self._load_cancel_button.setEnabled(False)
             self._load_status_label.setText(trans.t("depth_cancelling"))
 
-    def restore_last_stack(self) -> None:
-        """Re-load the most recently opened stack (skip the downsample dialog,
-        reusing the scale from the previous session)."""
-        from utils.settings_store import get_settings, LAST_STACK_FOLDER_KEY, LAST_STACK_MODE_KEY
-        settings = get_settings()
-        folder = str(settings.value(LAST_STACK_FOLDER_KEY, "") or "")
-        linear_raw = settings.value(LAST_STACK_MODE_KEY, "standard") == "linear"
-        if folder and os.path.isdir(folder):
-            window = self.window
-            self._start_load_worker(
-                folder=folder,
-                scale=getattr(window, "current_scale_factor", 1.0),
-                append=False,
-                linear_raw=linear_raw,
-            )
+    def _remember_last_stack(self, folder, video, *, appended) -> None:
+        from core.image_loader import ImageStackLoader
+        from utils.settings_store import get_settings, LAST_STACK_KEY
+
+        window = self.window
+        if not appended and (folder or video):
+            source = {"kind": "folder" if folder else "video", "path": os.path.abspath(folder or video)}
+        else:
+            # Each page of a multipage file records the same source path.
+            paths = [path for path, _ in groupby(window.image_source_paths)]
+            if not paths or not all(paths) or any(
+                    os.path.splitext(path)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS
+                    for path in paths):
+                return  # The usual loaders cannot replay a mixed video and image stack.
+            source = {"kind": "frames", "paths": paths}
+        get_settings().setValue(LAST_STACK_KEY, {
+            **source,
+            "scale": window.current_scale_factor,
+            "linear_raw": getattr(window, "linear_dng_metadata", None) is not None,
+        })
+
+    def restore_last_stack(self, *, manual=False) -> None:
+        """Replay the saved import without opening its mode or scale pickers."""
+        from utils.settings_store import load_last_stack
+
+        window = self.window
+
+        def busy():
+            render = getattr(window, "render_manager", None)
+            queue = getattr(window, "render_queue", None)
+            return (self._reset_busy() or self._render_blocks_load()
+                    or getattr(render, "_render_pending", False)
+                    or (queue is not None and queue.is_running()))
+
+        if (window_unavailable(window) or getattr(window, "_close_confirmation_active", False)
+                or (not manual and (getattr(window, "raw_images", None)
+                                    or getattr(window, "_project_dirty", False)
+                                    or QApplication.activeModalWidget() is not None))):
+            return
+        snapshot = load_last_stack()
+        if not snapshot:
+            return
+        if busy():
+            if manual:
+                window.statusBar().showMessage(trans.t("msg_restore_last_stack_busy"), 5000)
+            return
+        kind = snapshot["kind"]
+        paths = snapshot.get("paths", ())
+        if kind == "frames":
+            missing = next((path for path in paths if not os.path.isfile(path)), None)
+            source = {"filepaths": paths, "required_frame_paths": paths}
+        else:
+            path = snapshot["path"]
+            exists = os.path.isdir if kind == "folder" else os.path.isfile
+            missing = None if exists(path) else path
+            source = {kind: path}
+        if missing is not None:
+            if manual:
+                message = "msg_recent_frame_set_unavailable" if paths else "msg_recent_missing_text"
+                show_warning_box(window, trans.t("msg_recent_missing_title"), trans.t(message), missing)
+            return
+        if manual and (not window._confirm_discard_project_changes("msg_discard_unsaved_project_restore")
+                       or window_unavailable(window) or busy()):
+            return
+        fallback_scale = getattr(window, "load_scale_default", 1.0)
+        scale = snapshot.get("scale", fallback_scale)
+        if not isinstance(scale, (float, int)) or not math.isfinite(scale) or scale <= 0:
+            scale = fallback_scale
+
+        def log_startup_failure(message):
+            logging.getLogger(__name__).debug("Startup stack restore: %s", message)
+
+        self._start_load_worker(**source, scale=scale, linear_raw=snapshot.get("linear_raw") is True,
+                                non_interactive=not manual, on_error=None if manual else log_startup_failure)
 
     def _ask_load_scale(self, *, paths=(), folder=None, video=None, linear_raw=False):
         """Loading scale for a new import, or None if the user cancelled.
