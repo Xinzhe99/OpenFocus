@@ -29,8 +29,9 @@ from core.render_queue import (
     STATUS_RUNNING,
 )
 from locales import trans
+from ui import styles
 from ui.context_help import register_help_target
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
+from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 
 def _status_pill_spec(item: RenderQueueItem) -> tuple[str, str]:
@@ -241,6 +242,7 @@ class _QueueItemCard(QFrame):
 
 def _build_dialog_stylesheet(theme: str) -> str:
     p = palette(theme)
+    f = ui_font_sizes(styles.CURRENT_FONT_SIZE)
     return f"""
     QDialog#renderQueueDialog {{
         background-color: {p['bg']};
@@ -252,13 +254,13 @@ def _build_dialog_stylesheet(theme: str) -> str:
     }}
     QLabel#queueTitle {{
         color: {p['text']};
-        font-size: {FONT['title']}pt;
+        font-size: {f['title']}pt;
         font-weight: {WEIGHT['semibold']};
         background: transparent;
     }}
     QLabel#queueSummary {{
         color: {p['textMuted']};
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         background: transparent;
     }}
     QScrollArea#queueScroll {{
@@ -280,23 +282,23 @@ def _build_dialog_stylesheet(theme: str) -> str:
     }}
     QLabel#queueCardTitle {{
         color: {p['text']};
-        font-size: {FONT['label']}pt;
+        font-size: {f['label']}pt;
         font-weight: {WEIGHT['semibold']};
         background: transparent;
     }}
     QLabel#queueCardSubtitle {{
         color: {p['textMuted']};
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         background: transparent;
     }}
     QLabel#queueCardError {{
         color: {p['danger']};
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         background: transparent;
     }}
     QLabel#queueStageCaption {{
         color: {p['textMuted']};
-        font-size: {FONT['caption']}pt;
+        font-size: {f['caption']}pt;
         background: transparent;
     }}
     QLabel#statusPill_queued {{
@@ -305,7 +307,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['border']};
         border-radius: {RADIUS['md']}px;
         padding: 2px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['medium']};
     }}
     QLabel#statusPill_running {{
@@ -314,7 +316,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['accent']};
         border-radius: {RADIUS['md']}px;
         padding: 2px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['semibold']};
     }}
     QLabel#statusPill_completed {{
@@ -323,7 +325,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['success']};
         border-radius: {RADIUS['md']}px;
         padding: 2px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['semibold']};
     }}
     QLabel#statusPill_failed {{
@@ -332,7 +334,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['danger']};
         border-radius: {RADIUS['md']}px;
         padding: 2px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['semibold']};
     }}
     QLabel#statusPill_cancelled {{
@@ -341,7 +343,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['border']};
         border-radius: {RADIUS['md']}px;
         padding: 2px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['medium']};
     }}
     QProgressBar#queueProgressBar {{
@@ -398,7 +400,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['borderStrong']};
         border-radius: {RADIUS['sm']}px;
         padding: 4px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
     }}
     QPushButton#queueRowIconButton {{
         min-width: 28px;
@@ -418,7 +420,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['accent']};
         border-radius: {RADIUS['sm']}px;
         padding: 4px 12px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['semibold']};
     }}
     QPushButton#queueRowAccentButton:hover {{
@@ -431,7 +433,7 @@ def _build_dialog_stylesheet(theme: str) -> str:
         border: 1px solid {p['danger']};
         border-radius: {RADIUS['sm']}px;
         padding: 4px 10px;
-        font-size: {FONT['caption'] + 1}pt;
+        font-size: {f['caption'] + 1}pt;
         font-weight: {WEIGHT['medium']};
     }}
     QPushButton#queueRowDangerButton:hover {{
@@ -445,13 +447,13 @@ def _build_dialog_stylesheet(theme: str) -> str:
     }}
     QLabel#queueEmptyTitle {{
         color: {p['text']};
-        font-size: {FONT['subtitle']}pt;
+        font-size: {f['subtitle']}pt;
         font-weight: {WEIGHT['semibold']};
         background: transparent;
     }}
     QLabel#queueEmptyHint {{
         color: {p['textMuted']};
-        font-size: {FONT['body'] - 1}pt;
+        font-size: {f['body'] - 1}pt;
         background: transparent;
     }}
     """
@@ -571,6 +573,10 @@ class RenderQueueDialog(QDialog):
     def apply_theme(self, theme: Optional[str] = None) -> None:
         self._theme = self._resolve_theme(theme)
         self.setStyleSheet(_build_dialog_stylesheet(self._theme))
+        title_height = 0
+        if styles.CURRENT_FONT_SIZE > FONT['body']:
+            title_height = self.lbl_title.fontMetrics().height()
+        self.lbl_title.setMinimumHeight(title_height)
 
     def retranslate(self) -> None:
         self.setWindowTitle(trans.t("render_queue_title"))
