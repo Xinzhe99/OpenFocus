@@ -188,13 +188,13 @@ def template_from_state(state):
     return validate_template_settings({key: settings[key] for key in TEMPLATE_SETTINGS if key in settings})
 
 
-def atomic_json_write(path, data, *, should_cancel=None):
+def atomic_json_write(path, data, *, should_cancel=None, indent=2):
     """Write JSON beside its destination and replace it only after success."""
     _check_project_cancel(should_cancel)
     fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            json.dump(data, stream, ensure_ascii=False, indent=indent, allow_nan=False)
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())
@@ -307,6 +307,27 @@ def _validate_source_transforms(transforms, scale, *, require_sources=True, shou
                 load_flat_field_reference(path, expected_hash=digest)
         else:
             raise ValueError("invalid source transformations")
+
+
+def _validated_roi_selection(selection):
+    """Return optional ROI metadata safe to apply after loading the stack."""
+    if not isinstance(selection, dict) or type(selection.get("active")) is not bool:
+        return None
+    if not selection["active"]:
+        return {"active": False}
+    size = selection.get("size")
+    rect = selection.get("rect")
+    if (not isinstance(size, list) or len(size) != 2
+            or any(type(side) is not int or side <= 0 for side in size)):
+        return None
+    if rect is not None:
+        if (not isinstance(rect, list) or len(rect) != 4
+                or any(type(value) is not int for value in rect)):
+            return None
+        x, y, w, h = rect
+        if min(x, y) < 0 or min(w, h) <= 0 or x + w > size[0] or y + h > size[1]:
+            return None
+    return {"active": True, "size": size, "rect": rect}
 
 
 def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
@@ -449,6 +470,8 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
             if snapshot_scale is not None:
                 frame.update(snapshot=True, snapshot_scale=snapshot_scale)
         frame_order.append(frame)
+    capture_roi = getattr(window, "capture_roi_selection", None)
+    roi = _validated_roi_selection(capture_roi()) if capture_roi is not None else None
     return {
         "openfocus_project": FORMAT_VERSION,
         "app_version": app_display_version(),
@@ -462,6 +485,7 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
         "frame_order": frame_order,
         "source_transforms": list(getattr(window, "source_transforms", [])),
         "unrecoverable_source_changes": list(getattr(window, "unrecoverable_source_changes", [])),
+        **({"roi_selection": roi} if roi is not None else {}),
     }
 
 
@@ -803,6 +827,9 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
             raise ValueError("invalid source_px_um")
     except ValueError as exc:
         return False, str(exc), {}
+    roi = _validated_roi_selection(state.pop("roi_selection", None))
+    if roi is not None:
+        state["roi_selection"] = roi
     settings = state.setdefault("settings", {})
     settings.setdefault("exposure_match_rgb", False)
     if type(settings["exposure_match_rgb"]) is not bool:
@@ -1126,6 +1153,14 @@ def apply_project(window, state: Dict[str, Any],
         def prepare(options):
             return _prepare_project_load(window, state, options)
 
+    def installed():
+        _apply_after_load(window, state)
+        roi = _validated_roi_selection(state.get("roi_selection"))
+        if roi and roi["active"]:
+            window.restore_roi_selection(roi)
+        if on_loaded is not None:
+            on_loaded()
+
     window.source_manager._start_load_worker(
         **({"video": sources[0]} if videos else {"filepaths": list(sources)}),
         scale=float(state.get("scale_factor", 1.0) or 1.0),
@@ -1134,8 +1169,7 @@ def apply_project(window, state: Dict[str, Any],
         crash_restore=crash_restore,
         prepare_options=prepare,
         on_error=on_error,
-        on_success=lambda: (_apply_after_load(window, state),
-                            on_loaded() if on_loaded is not None else None),
+        on_success=installed,
     )
 
 

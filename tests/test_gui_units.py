@@ -136,6 +136,7 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
     settings = settings_store.get_settings()
     settings.setValue(settings_store.RECENT_FILES_KEY, [sibling, str(other_dir), video])
     settings.setValue("ui/ask_load_scale", False)
+    settings.setValue("ui/load_scale_default", 0.5)
     settings.setValue("ui/first_run_done", True)
     settings.setValue("usage/enabled", False)
     monkeypatch.setattr(recovery, "_base_dir", lambda: str(tmp_path / "recovery"))
@@ -145,42 +146,48 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
     warnings = []
     monkeypatch.setattr(source_manager, "show_warning_box", lambda *args: warnings.append(args[1:]))
     menu = window.ui_objs["menu_recent"]
+
+    def open_recent(index):
+        indexed = [action for action in menu.actions() if action.text().startswith(f"&{index + 1}  ")]
+        indexed[0].trigger()
+
     window.show()
     try:
         dispatches = []
         with monkeypatch.context() as patch:
             patch.setattr(manager, "load_image_stack", lambda path: dispatches.append(("folder", path)))
             patch.setattr(manager, "load_video_stack", lambda path: dispatches.append(("video", path)))
-            menu.actions()[1].trigger()
-            menu.actions()[2].trigger()
+            open_recent(1)
+            open_recent(2)
         assert dispatches == [("folder", str(other_dir)), ("video", video)]
 
         window.ui_objs["action_open_frames"].trigger()
         assert wait_until(lambda: manager._load_worker is None)
         assert window.image_source_paths == [first, last]
         assert not warnings
+        snapshot = settings_store.load_last_stack()
         settings.sync()
         settings_store.reset_settings_singleton()
         settings_store.load_window_settings(window)
         assert window.recent_files[1:] == [sibling, str(other_dir), video]
         window.rebuild_recent_menu()
 
-        menu.actions()[1].trigger()
+        open_recent(1)
         assert wait_until(lambda: manager._load_worker is None)
         assert window.image_source_paths == [sibling]
         assert window.image_filenames == ["sibling.png"]
         monkeypatch.setattr(manager, "_choose_raw_import_mode", lambda *args, **kwargs: pytest.fail("Mode prompted on replay"))
-        menu.actions()[1].trigger()
+        open_recent(1)
         assert wait_until(lambda: manager._load_worker is None)
         assert window.image_source_paths == [first, last]
         assert not warnings
 
-        menu.actions()[1].trigger()
+        open_recent(1)
         assert wait_until(lambda: manager._load_worker is None)
         assert window.image_source_paths == [sibling]
         old_stack = window.raw_images
         os.remove(last)
-        menu.actions()[1].trigger()
+        open_recent(1)
         assert manager._load_worker is None
         assert window.raw_images is old_stack
         assert warnings[-1] == (trans.t("msg_recent_missing_title"),
@@ -190,7 +197,7 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         # the subset that happened to load or replace the recorded selection.
         with open(last, "wb") as broken:
             broken.write(b"invalid PNG data")
-        menu.actions()[1].trigger()
+        open_recent(1)
         assert wait_until(lambda: manager._load_worker is None)
         assert window.raw_images is old_stack
         assert window.recent_files[1]["paths"] == [first, last]
@@ -201,7 +208,7 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         os.remove(last)
         os.rmdir(other_dir)
         monkeypatch.setattr("main.show_warning_box", lambda *args: warnings.append(args[1:]))
-        menu.actions()[2].trigger()
+        open_recent(2)
         assert manager._load_worker is None
         assert window.raw_images is old_stack
         assert window.recent_files == old_recent
@@ -210,6 +217,21 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         menu.actions()[-1].trigger()
         settings_store.load_window_settings(window)
         assert window.recent_files == []
+        other_dir.mkdir()
+        assert cv2.imwrite(last, np.zeros((24, 32, 3), dtype=np.uint8))
+        settings_store.get_settings().setValue(settings_store.LAST_STACK_KEY, snapshot)
+        window.load_scale_default = 1.0
+        restore = window.ui_objs["action_restore_last_stack_now"]
+        menu.aboutToShow.emit()
+        assert restore.isEnabled() and not window.restore_last_stack
+        restore.trigger()
+        assert wait_until(lambda: manager._load_worker is None)
+        assert window.image_source_paths == [first, last]
+        assert window.current_scale_factor == 0.5
+
+        manager.load_frame_files([first, last, first], linear_raw=False)
+        assert wait_until(lambda: manager._load_worker is None)
+        assert settings_store.load_last_stack()["paths"] == [first, last, first]
     finally:
         window._force_quit = True
         window.close()
@@ -289,7 +311,7 @@ import ui.styles  # noqa: E402  (import order, see above)
 from PyQt6.QtCore import QRectF  # noqa: E402
 from PyQt6.QtGui import QAction  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
-    QComboBox, QListWidget, QPushButton, QRadioButton, QSlider, QWidget,
+    QComboBox, QLabel, QListWidget, QPushButton, QRadioButton, QSlider, QWidget,
 )
 
 from locales import trans  # noqa: E402
@@ -481,6 +503,7 @@ def _render_window(frames):
     w.registration_parameter_panel = QWidget()
     w.result_slider = QSlider()
     w.result_control_bar = QWidget()
+    w.lbl_result_info = QLabel()
     w.add_label_action = QAction()
     w.output_list = QListWidget()
     w.lbl_result_img = _StubResultView()

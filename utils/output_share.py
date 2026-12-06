@@ -11,9 +11,9 @@ import os
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QByteArray, QMimeData, QUrl
+from PyQt6.QtCore import QByteArray, QLocale, QMimeData, Qt, QUrl
 from PyQt6.QtGui import QImage
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from locales import trans
 from utils.image_utils import composite_transparent_for_display, to_display_uint8
@@ -116,11 +116,93 @@ def show_status_path_message(window, message: str, path: str, timeout: int = 800
         bar.showMessage(clean, timeout)
 
 
-def notify_saved_path(window, path):
-    """Copy a successfully saved image path and report the actual outcome."""
-    if set_clipboard_payload(file_urls_mime_data([path])):
-        message = trans.t('msg_saved_path_copied').format(path=path)
+def copy_export_paths(paths):
+    return set_clipboard_payload(file_urls_mime_data(paths))
+
+
+def report_export_saved(window, paths, *, reveal_path=None, elapsed_ms=None,
+                        auto_copy=False, title=None, text='', detail='',
+                        icon=QMessageBox.Icon.Information, timeout=8000):
+    """Show completion from published paths, with the destination as a reveal target."""
+    from utils.frame_pixels import window_unavailable
+
+    if window_unavailable(window):
+        return
+    paths = tuple(os.path.abspath(path) for path in paths)
+    if not paths:
+        return
+    target = os.path.abspath(reveal_path) if reveal_path else paths[0]
+    size = 0
+    try:
+        for path in paths:
+            size += os.stat(path).st_size
+    except OSError:
+        size = None  # A published file may have been moved before the UI was notified.
+
+    locale = QLocale()
+    summary = [trans.t('export_saved_files').format(count=locale.toString(len(paths)))]
+    if size is not None:
+        summary.append(trans.t('export_saved_bytes').format(size=locale.toString(size)))
+    if elapsed_ms is not None:
+        summary.append(trans.t('export_saved_elapsed').format(
+            seconds=locale.toString(elapsed_ms / 1000, 'f', 3)))
+    stats = ' · '.join(summary)
+    preference = getattr(window, 'export_copy_path', 'default')
+    clipboard_feedback = ''
+    if icon == QMessageBox.Icon.Information and (
+            preference == 'always' or (preference != 'never' and auto_copy)):
+        clipboard_feedback = trans.t('export_path_copied' if copy_export_paths(paths)
+                                     else 'msg_share_clipboard_failed')
+
+    if title is None:
+        status_bar = getattr(window, 'statusBar', None)
+        bar = status_bar() if callable(status_bar) else None
+        if bar is None:
+            return
+        message = ' · '.join(part for part in (text, stats, target, clipboard_feedback) if part)
+        show_export = getattr(bar, 'show_export_message', None)
+        if callable(show_export):
+            show_export(message, target, paths, timeout)
+        else:
+            show_status_path_message(window, message, target, timeout)
+        return
+
+    from utils.ui_utils import style_message_box
+
+    box = QMessageBox(window)
+    box.setWindowTitle(title)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    target_line = target if target not in text and target not in detail else ''
+    box.setInformativeText('\n'.join(part for part in (stats, target_line, detail, clipboard_feedback) if part))
+    box.setIcon(icon)
+    box.setStandardButtons(QMessageBox.StandardButton.Ok)
+    box.setDefaultButton(QMessageBox.StandardButton.Ok)
+    copy_button = box.addButton(trans.t('export_copy_path'), QMessageBox.ButtonRole.ActionRole)
+    open_button = box.addButton(trans.t('action_open_folder'), QMessageBox.ButtonRole.ActionRole)
+    style_message_box(box)
+    box.exec()
+    if window_unavailable(window):
+        return
+    if box.clickedButton() is copy_button:
+        copied = copy_export_paths(paths)
+        window.statusBar().showMessage(trans.t('export_path_copied' if copied
+                                              else 'msg_share_clipboard_failed'), timeout)
+    elif box.clickedButton() is open_button:
+        from utils.file_manager import select_in_file_manager
+        select_in_file_manager(target, parent=window, on_finished=lambda _ok: None)
+
+
+def report_export_cancelled(window, paths, reveal_path, elapsed_ms):
+    message = trans.t('compare_cancelled')
+    if paths:
+        report_export_saved(window, paths, reveal_path=reveal_path, elapsed_ms=elapsed_ms,
+                            text=message, icon=QMessageBox.Icon.Warning)
     else:
-        message = (trans.t('msg_image_saved_info').format(path=path).replace('\n', ' ')
-                   + ' — ' + trans.t('msg_share_clipboard_failed'))
-    show_status_path_message(window, message, path, 8000)
+        show_status_path_message(window, message, '')
+
+
+def notify_saved_path(window, path, *, elapsed_ms=None):
+    """Show single-image save feedback with its existing automatic-copy default."""
+    report_export_saved(window, (path,), elapsed_ms=elapsed_ms, auto_copy=True,
+                        text=trans.t('msg_success'))

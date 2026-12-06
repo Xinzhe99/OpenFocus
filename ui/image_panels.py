@@ -1,14 +1,16 @@
 from dataclasses import dataclass
 import math
 
-from PyQt6.QtCore import QEvent, QPointF, QRect, QSignalBlocker, QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QStyle,
@@ -206,7 +208,74 @@ class ResultPanel:
     chk_wipe_follow_right: QCheckBox
     slider_wipe_right: QSlider
     lbl_wipe_right_index: QLabel
+    roi_controls: "_ROICoordinates"
     gallery_showcase_page: object = None
+
+
+class _ROICoordinates(QWidget):
+    """Edit the canvas selection in the aligned frame's native pixels."""
+
+    def __init__(self, canvas):
+        super().__init__()
+        self.setObjectName("panelControlBar")
+        self._canvas = canvas
+        self._size = (0, 0)
+        self._inputs = []
+        layout = QGridLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setHorizontalSpacing(6)
+        layout.setColumnStretch(1, 1)
+        layout.setColumnStretch(3, 1)
+        for index, label in enumerate(('X', 'Y', 'W', 'H')):
+            field = QSpinBox()
+            field.setObjectName(f'roiCoordinate{label}')
+            field.setKeyboardTracking(False)
+            field.valueChanged.connect(self._apply)
+            caption = QLabel(label)
+            caption.setBuddy(field)
+            row, column = divmod(index, 2)
+            layout.addWidget(caption, row, 2 * column)
+            layout.addWidget(field, row, 2 * column + 1)
+            register_help_target(field, 'result_canvas')
+            self._inputs.append(field)
+        canvas.roiChanged.connect(self._sync)
+        canvas.roiDeleted.connect(self._sync)
+        trans.languageChanged.connect(self._retranslate)
+        self._retranslate()
+        self.hide()
+
+    def _retranslate(self):
+        for field, key in zip(self._inputs, ('x', 'y', 'width', 'height')):
+            label = trans.t(f'roi_input_{key}')
+            field.setAccessibleName(label)
+            field.setToolTip(label)
+
+    def show_for_frame(self, width, height):
+        self._size = width, height
+        self._sync()
+
+    def _sync(self, *_args):
+        self.setVisible(self._canvas.roi_mode)
+        if not self._canvas.roi_mode:
+            return
+        width, height = self._size
+        rect = self._canvas.get_roi_rect()
+        values = tuple(map(int, rect.getRect())) if rect is not None else (-1, -1, -1, -1)
+        for index, (field, value, maximum) in enumerate(zip(
+                self._inputs, values, (width - 1, height - 1, width, height))):
+            with QSignalBlocker(field):
+                field.setSpecialValueText('—' if rect is None else '')
+                field.setRange(-1 if rect is None else int(index >= 2), maximum)
+                field.setValue(value)
+
+    def _apply(self, _value):
+        width, height = self._size
+        x, y, w, h = (field.value() for field in self._inputs)
+        x, y = max(0, x), max(0, y)
+        w = min(w, width - x) if w > 0 else width - x
+        h = min(h, height - y) if h > 0 else height - y
+        if not self._canvas.set_roi_rect(QRectF(x, y, w, h), edited=True):
+            self._sync()
 
 
 class _LiveFusionPreviewPage(QWidget):
@@ -789,23 +858,19 @@ def create_result_panel() -> ResultPanel:
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
-    # 42 px squeezed the navigation slider down to a 2 px sliver: the groove
-    # plus the handle's negative margin need ~26 px of its own once the 14 px
-    # handle hangs over a 4 px groove. 52 px leaves that space and still fits
-    # the 26 px ROI chip.
-    control_bar.setFixedHeight(52)
-
+    control_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
     control_layout = QHBoxLayout(control_bar)
     control_layout.setContentsMargins(12, 0, 12, 0)
     control_layout.setSpacing(8)
 
-    info_label = QLabel("-- / --")
+    info_label = ElidingLabel("")
     info_label.setObjectName("mutedLabel")
     info_label.setMinimumWidth(64)
-    info_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+    info_label.setMinimumHeight(24)
     info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setMinimumHeight(52)
     slider.setRange(0, 0)
     slider.setEnabled(False)
 
@@ -872,6 +937,9 @@ def create_result_panel() -> ResultPanel:
     result_page_layout.setSpacing(0)
     result_page_layout.addWidget(image_label, 1)
     result_page_layout.addWidget(zoom_bar)
+    roi_controls = _ROICoordinates(image_label)
+    result_page_layout.addWidget(roi_controls)
+    result_page_layout.addWidget(control_bar)
 
     view_stack = QStackedWidget()
     view_stack.addWidget(result_page)  # index 0: normal result view
@@ -881,7 +949,6 @@ def create_result_panel() -> ResultPanel:
 
     layout.addWidget(title_bar)
     layout.addWidget(view_stack, 1)
-    layout.addWidget(control_bar)
 
     register_help_target(wipe_btn, "wipe_compare")
     register_help_target(wipe_widget, "wipe_compare")
@@ -907,4 +974,5 @@ def create_result_panel() -> ResultPanel:
         chk_wipe_follow_right=chk_follow_right,
         slider_wipe_right=slider_wipe_right,
         lbl_wipe_right_index=lbl_right_idx,
+        roi_controls=roi_controls,
     )

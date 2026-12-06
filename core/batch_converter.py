@@ -57,6 +57,12 @@ def _validate_component(name):
 
 def output_directory(source, mode, value=None):
     """Resolve a destination without creating it (also used by the UI preview)."""
+    destination = _output_path(source, mode, value)
+    _check_output_directory(destination)
+    return os.fspath(destination)
+
+
+def _output_path(source, mode, value):
     if mode == 'custom':
         if not value or not os.fspath(value).strip():
             raise ValueError(trans.t('converter_required'))
@@ -83,12 +89,15 @@ def output_directory(source, mode, value=None):
             destination = parent / component
         else:
             raise ValueError(f"{trans.t('batch_path_invalid')} {mode}")
+    return destination
+
+
+def _check_output_directory(destination):
     ancestor = destination
     while not os.path.lexists(ancestor) and ancestor != ancestor.parent:
         ancestor = ancestor.parent
     if not ancestor.is_dir():
         raise ValueError(f"{trans.t('batch_path_invalid')} {ancestor}")
-    return os.fspath(destination)
 
 
 def _resize_options(ext, max_edge, scale):
@@ -703,7 +712,7 @@ def _native_worker(threads):
 
 
 def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_mode='custom',
-                  max_edge=None, scale=1.0, skip_same_format=False):
+                  max_edge=None, scale=1.0, skip_same_format=False, recovery_paths=None):
     """Publish each input independently, optionally skipping unchanged same-format jobs."""
     from core.registration import RegistrationCancelled
     records = [dict(index=i, source=source, status='pending', outputs=[], errors=[], stop_reason=None)
@@ -715,6 +724,12 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
         return stop.is_set() or cancelled()
     def finish(record):
         nonlocal completed
+        if recovery_paths is not None:
+            paths = records[record['index']].get('recovery_paths')
+            previous = recovery_paths[record['index']]
+            if previous and previous[1]:
+                paths = previous
+            record['recovery_paths'] = paths or previous
         records[record['index']] = record
         completed += 1
         item(dict(index=record['index'], page=0, pages=0, completed=len(record['outputs']),
@@ -729,7 +744,7 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                 options = _resize_options(ext, max_edge, scale)
                 custom_dir = None
                 volumes = {}
-                if output_mode == 'custom':
+                if output_mode == 'custom' and recovery_paths is None:
                     custom_dir = output_directory(None, 'custom', directory)
                     if not skip_same_format:
                         os.makedirs(custom_dir, exist_ok=True)
@@ -767,7 +782,25 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                                         next_index += 1
                                         source = sources[index]
                                         try:
-                                            dest = custom_dir or output_directory(source, output_mode, directory)
+                                            if recovery_paths is None:
+                                                dest = custom_dir or output_directory(source, output_mode, directory)
+                                            else:
+                                                previous = recovery_paths[index]
+                                                current_source = os.path.realpath(source)
+                                                if previous and os.path.normcase(current_source) != os.path.normcase(previous[0]):
+                                                    raise ValueError(trans.t('converter_retry_path_changed'))
+                                                records[index]['recovery_paths'] = [current_source, None]
+                                                destination = _output_path(source, output_mode, directory)
+                                                dest = os.fspath(destination)
+                                                current_dest = os.path.realpath(dest)
+                                                if previous and previous[1]:
+                                                    if os.path.normcase(current_dest) != os.path.normcase(previous[1]):
+                                                        raise ValueError(trans.t('converter_retry_path_changed'))
+                                                    dest = current_dest
+                                                records[index]['recovery_paths'][1] = current_dest
+                                                _check_output_directory(destination)
+                                                if not os.path.isfile(source):
+                                                    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source)
                                             if skip_same_format and _unchanged(source, ext, max_edge, scale, stopped):
                                                 if stopped():
                                                     break

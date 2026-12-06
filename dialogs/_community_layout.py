@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollAre
 from dialogs import _community_download as downloads
 from locales import trans
 from ui import styles
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
+from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 
 def _colors(dialog):
@@ -19,6 +19,7 @@ def _colors(dialog):
 
 def apply_community_theme(dialog):
     colors = _colors(dialog)
+    f = ui_font_sizes(styles.CURRENT_FONT_SIZE)
     dialog.setStyleSheet(f"""
         QDialog#communityDialog, QWidget#communityContent, QScrollArea#communityScroll {{
             background: {colors['bg']};
@@ -29,11 +30,11 @@ def apply_community_theme(dialog):
             border-radius: {RADIUS['lg']}px;
         }}
         QLabel#communityTitle {{
-            font-size: {FONT['display']}pt; font-weight: {WEIGHT['bold']};
+            font-size: {f['display']}pt; font-weight: {WEIGHT['bold']};
             color: {colors['text']};
         }}
         QLabel#communitySection {{
-            font-size: {FONT['subtitle']}pt; font-weight: {WEIGHT['semibold']};
+            font-size: {f['subtitle']}pt; font-weight: {WEIGHT['semibold']};
             color: {colors['text']};
         }}
         QLabel#communityMuted {{ color: {colors['textMuted']}; }}

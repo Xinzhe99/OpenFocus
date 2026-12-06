@@ -175,6 +175,14 @@ class WorkspaceStatusBar(QStatusBar):
         self._message_label.setSizePolicy(QSizePolicy.Policy.Ignored,
                                           QSizePolicy.Policy.Preferred)
         self._row.addWidget(self._message_label, 1)
+        self._copy_paths = ()
+        self._copy_button = QPushButton(trans.t('export_copy_path'), content)
+        self._copy_button.setObjectName('statusCopyPathButton')
+        self._copy_button.setFlat(True)
+        self._copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_button.clicked.connect(self._copy_active_paths)
+        self._copy_button.hide()
+        self._row.addWidget(self._copy_button, 0)
         self._reveal_path = ''
         self._reveal_message = ''
         self._reveal_button = QPushButton(trans.t('share_reveal'), content)
@@ -214,6 +222,25 @@ class WorkspaceStatusBar(QStatusBar):
         if not self.currentMessage():
             self._update_message_label('')
 
+    def show_export_message(self, message, reveal_path, paths, timeout):
+        self.show_path_message(message, reveal_path, timeout)
+        self._copy_paths = paths
+        self._copy_button.setText(trans.t('export_copy_path'))
+        self._copy_button.show()
+
+    def _copy_active_paths(self):
+        from PyQt6.QtWidgets import QToolTip
+        from utils.output_share import copy_export_paths
+
+        if not self._copy_paths:
+            return
+        copied = copy_export_paths(self._copy_paths)
+        feedback = trans.t('export_path_copied' if copied else 'msg_share_clipboard_failed')
+        self._copy_button.setToolTip(feedback)
+        self._copy_button.setAccessibleDescription(feedback)
+        QToolTip.showText(self._copy_button.mapToGlobal(self._copy_button.rect().bottomLeft()),
+                          feedback, self._copy_button)
+
     def show_path_message(self, message: str, path: str, timeout: int = 8000) -> None:
         """Show a transient message paired with an inline Show in Folder button."""
         self._reveal_message = message
@@ -226,6 +253,11 @@ class WorkspaceStatusBar(QStatusBar):
         super().showMessage(message, timeout)
 
     def _bind_reveal_path(self, path: str) -> None:
+        if self._copy_paths:
+            self._copy_paths = ()
+            self._copy_button.hide()
+            self._copy_button.setToolTip('')
+            self._copy_button.setAccessibleDescription('')
         self._reveal_path = path
         if path:
             self._reveal_button.setText(trans.t('share_reveal'))

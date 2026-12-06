@@ -1,16 +1,22 @@
 """Application preferences, grouped by task and applied together on OK."""
 import threading
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QThreadPool, Qt, pyqtSignal
+from PyQt6.QtGui import QKeySequence, QShortcut
 from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-    QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QMessageBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from constants import (
     TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_OVERLAP_MAX,
     TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
+)
+from dialogs.advanced_settings_filter import SettingsFilter
+from dialogs.advanced_settings_profile import (
+    PORTABLE_FIELDS, REG_WIDTH_MAX, REG_WIDTH_MIN, ProfileError, ProfileIO,
+    ProfileSignals, validate_tile_values,
 )
 from core.algorithms import (FUSION_DEFAULT, get_fusion, get_registration, registration_parameter_specs,
                              desktop_registration_parameters)
@@ -23,11 +29,6 @@ from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.parameter_help import add_help_row
 from widgets.stepper import StepperSpinBox
-
-# Registration downscale bounds mirror dialogs/settings.py, the other surface
-# that edits the same persisted value.
-REG_WIDTH_MIN = 64
-REG_WIDTH_MAX = 8192
 
 
 def _section(parent_layout, title=None) -> QFormLayout:
@@ -44,6 +45,8 @@ def _section(parent_layout, title=None) -> QFormLayout:
     form.setHorizontalSpacing(16)
     form.setVerticalSpacing(6)
     parent_layout.addLayout(form)
+    if title:
+        head._settings_filter_section = form
     return form
 
 
@@ -62,6 +65,7 @@ def _disclosure(layout, title, control_id, content):
     button.setCheckable(True)
     button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    button._settings_filter_content = content
 
     def expand(opened):
         button.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
@@ -93,6 +97,15 @@ class AdvancedSettingsDialog(QDialog):
         self._dev_verify_seq = 0
         self._dev_verifying = False
         self._dev_key_verifier = None
+        self._filters = {}
+        self._filter_matches = {}
+        self._filtering = False
+        self._profile_request = None
+        self._profile_tile_fields = set()
+        self._profile_signals = ProfileSignals()
+        self._profile_signals.finished.connect(
+            self._on_profile_finished, Qt.ConnectionType.QueuedConnection)
+        self.finished.connect(self._discard_profile_request)
         self._gallery_cache_usage_ready.connect(
             self._on_gallery_cache_usage_ready, Qt.ConnectionType.QueuedConnection
         )
@@ -106,6 +119,16 @@ class AdvancedSettingsDialog(QDialog):
         self.resize(min(700, self.screen().availableGeometry().width()), 400)
 
         root = QVBoxLayout(self)
+        self.settings_search = QLineEdit()
+        self.settings_search.setProperty('controlId', 'advanced_settings_search')
+        self.settings_search.setAccessibleName(trans.t('settings_search'))
+        self.settings_search.setPlaceholderText(trans.t('settings_search'))
+        self.settings_search.setMaxLength(256)
+        self.settings_search.setClearButtonEnabled(True)
+        self.settings_search.installEventFilter(self)
+        find = QShortcut(QKeySequence.StandardKey.Find, self)
+        find.activated.connect(self.settings_search.setFocus)
+        root.addWidget(self.settings_search)
         self.tabs = QTabWidget()
         self.tabs.setProperty('controlId', 'advanced_settings_tabs')
         root.addWidget(self.tabs, 1)
@@ -142,6 +165,25 @@ class AdvancedSettingsDialog(QDialog):
         self._developer_scroll_page = _make_scroll_page(self._build_developer_options)
         self.tabs.addTab(self._developer_scroll_page, trans.t("developer_options_tab"))
         self._initial_fields = self._field_values()
+        self._no_search_results = _note(root, trans.t('settings_search_empty'))
+        self._no_search_results.hide()
+        self._profile_controls = {
+            'experimental_features': self.chk_experimental_features,
+            'legacy_features': self.chk_legacy_features,
+            'resource_preference': self.combo_resources,
+            'tile_enabled': self.chk_tile,
+            'tile_block_size': self.spin_block,
+            'tile_overlap': self.spin_overlap,
+            'tile_threshold': self.spin_threshold,
+            'reg_downscale_width': self.spin_reg_width,
+            'output_name_prefix': self.output_prefix,
+            'output_filename_template': self.output_template,
+            'render_complete_sound': self.chk_render_complete_sound,
+            'strip_exif_on_export': self.chk_strip_exif_on_export,
+            'enable_ui_icc_preview': self.chk_ui_icc_preview,
+            'restore_last_stack': self.chk_restore,
+            'ask_load_scale': self.chk_ask_scale,
+        }
 
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -150,12 +192,20 @@ class AdvancedSettingsDialog(QDialog):
         self.status.hide()
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_btn = self._settings_ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
         ok_btn.setText(trans.t("btn_ok"))
         ok_btn.setObjectName("primaryButton")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(trans.t("btn_cancel"))
         buttons.accepted.connect(self._apply)
         buttons.rejected.connect(self.reject)
+        self._profile_import = buttons.addButton(
+            trans.t('settings_profile_import'), QDialogButtonBox.ButtonRole.ActionRole)
+        self._profile_import.setProperty('controlId', 'advanced_settings_import_profile')
+        self._profile_import.clicked.connect(self._import_profile)
+        self._profile_export = buttons.addButton(
+            trans.t('settings_profile_export'), QDialogButtonBox.ButtonRole.ActionRole)
+        self._profile_export.setProperty('controlId', 'advanced_settings_export_profile')
+        self._profile_export.clicked.connect(self._export_profile)
         if self._gallery_scroll_page is not None:
             register_help_target(self._gallery_scroll_page, "adv_gallery")
         if hasattr(self, "_developer_scroll_page") and self._developer_scroll_page is not None:
@@ -166,7 +216,127 @@ class AdvancedSettingsDialog(QDialog):
         self.manual_tile_disclosure.toggled.connect(self._fit_page)
         self.sensor_cleanup_disclosure.toggled.connect(self._fit_page)
         self.registration_options_disclosure.toggled.connect(self._fit_page)
+        self.ecc_registration_disclosure.toggled.connect(self._fit_page)
         self.chk_ask_scale.toggled.connect(self._fit_page)
+        self.settings_search.textChanged.connect(self._refresh_filter)
+        self.chk_ask_scale.toggled.connect(self._refresh_active_filter)
+        self.chk_experimental_features.toggled.connect(self._refresh_active_filter)
+
+    def eventFilter(self, watched, event):
+        if (watched is self.settings_search and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            return True
+        return super().eventFilter(watched, event)
+
+    def _refresh_active_filter(self, *_args):
+        if self._filters:
+            self._refresh_filter()
+
+    def _refresh_filter(self):
+        query = self.settings_search.text().strip()
+        self._filtering = True
+        try:
+            if query:
+                for index in range(self.tabs.count()):
+                    page = self.tabs.widget(index)
+                    if page not in self._filters:
+                        self._filters[page] = SettingsFilter(page.widget())
+                    self._filter_matches[page] = self._filters[page].apply(
+                        query, self.tabs.tabText(index))
+            else:
+                for page_filter in self._filters.values():
+                    page_filter.apply('', '')
+                self._filters.clear()
+                self._filter_matches.clear()
+        finally:
+            self._filtering = False
+        self._sync_search_feedback()
+        if not query:
+            self._fit_page()
+
+    def _sync_search_feedback(self):
+        page = self.tabs.currentWidget()
+        self._no_search_results.setVisible(page in self._filter_matches
+                                           and not self._filter_matches[page])
+
+    def _import_profile(self):
+        path, _ = FileDialog.getOpenFileName(
+            self, trans.t('settings_profile_import'), '', 'JSON (*.json)')
+        if path:
+            self._start_profile_io(path, None)
+
+    def _export_profile(self):
+        path, _ = FileDialog.getSaveFileName(
+            self, trans.t('settings_profile_export'), 'OpenFocus-settings.json', 'JSON (*.json)')
+        if path:
+            draft = self._field_values()
+            draft.update((key, int(editor.value())) for key, (editor, _) in self._tile_fields.items())
+            self._start_profile_io(path, {key: draft[key] for key in PORTABLE_FIELDS})
+
+    def _set_profile_status(self, key, **details):
+        self.status.setText(trans.t(key).format(**details))
+        self.status.show()
+
+    def _start_profile_io(self, path, snapshot):
+        self._profile_request = request = object()
+        self._set_profile_controls_enabled(False)
+        self._set_profile_status('settings_profile_working')
+        QThreadPool.globalInstance().start(ProfileIO(self._profile_signals, request, path, snapshot))
+
+    def _set_profile_controls_enabled(self, enabled):
+        self._profile_import.setEnabled(enabled)
+        self._profile_export.setEnabled(enabled)
+        self._settings_ok.setEnabled(enabled)
+
+    def _discard_profile_request(self, *_args):
+        self._profile_request = None
+        self._set_profile_controls_enabled(True)
+
+    def _on_profile_finished(self, request, fields, error):
+        if request is not self._profile_request:
+            return
+        self._discard_profile_request()
+        if error is not None:
+            self._set_profile_status(error.key, **error.details)
+            return
+        if fields is None:
+            self._set_profile_status('settings_profile_exported')
+            return
+        if not fields:
+            self._set_profile_status('settings_profile_empty')
+            return
+        try:
+            validate_tile_values(fields.get('tile_block_size', int(self.spin_block.value())),
+                                 fields.get('tile_overlap', int(self.spin_overlap.value())))
+        except ProfileError as exc:
+            self._set_profile_status(exc.key, **exc.details)
+            return
+        self.status.hide()
+        confirmation = QMessageBox(QMessageBox.Icon.Question, trans.t('settings_profile_import'),
+                                   trans.t('settings_profile_confirm').format(count=len(fields)),
+                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+        confirmation.setTextFormat(Qt.TextFormat.PlainText)
+        confirmation.button(QMessageBox.StandardButton.Yes).setText(trans.t('btn_ok'))
+        confirmation.button(QMessageBox.StandardButton.No).setText(trans.t('btn_cancel'))
+        confirmation.setDefaultButton(QMessageBox.StandardButton.No)
+        choice = confirmation.exec()
+        confirmation.deleteLater()
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        # The codec returns allowlist order, so block size updates the overlap
+        # editor's range before a supplied overlap is set.
+        for key, value in fields.items():
+            control = self._profile_controls[key]
+            if isinstance(control, QCheckBox):
+                control.setChecked(value)
+            elif isinstance(control, QComboBox):
+                control.setCurrentIndex(control.findData(value))
+            elif isinstance(control, QLineEdit):
+                control.setText(value)
+            else:
+                control.setValue(value)
+        self._profile_tile_fields.update(fields.keys() & self._tile_fields.keys())
+        self._set_profile_status('settings_profile_staged')
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -179,6 +349,7 @@ class AdvancedSettingsDialog(QDialog):
             self._refresh_gallery_cache_usage()
 
     def _on_tab_changed(self, index: int) -> None:
+        self._sync_search_feedback()
         self._fit_page()
         if (
             self._gallery_tab_index is not None
@@ -188,7 +359,7 @@ class AdvancedSettingsDialog(QDialog):
             self._refresh_gallery_cache_usage()
 
     def _fit_page(self):
-        if not self.isVisible():
+        if self._filtering or self._filters or not self.isVisible():
             return
         self.layout().activate()
         scroll = self.tabs.currentWidget()
@@ -323,6 +494,15 @@ class AdvancedSettingsDialog(QDialog):
         self.chk_ui_icc_preview.setToolTip(trans.t("ui_icc_preview_setting_hint"))
         register_help_target(self.chk_ui_icc_preview, "adv_export_color")
         export_color.addRow(self.chk_ui_icc_preview)
+        self.combo_export_copy_path = QComboBox()
+        self.combo_export_copy_path.setProperty('controlId', 'combo_export_copy_path')
+        for mode in ('default', 'always', 'never'):
+            self.combo_export_copy_path.addItem(trans.t(f'export_copy_path_{mode}'), mode)
+        mode = getattr(w, 'export_copy_path', 'default')
+        self.combo_export_copy_path.setCurrentIndex(max(0, self.combo_export_copy_path.findData(mode)))
+        self.combo_export_copy_path.setToolTip(trans.t('export_copy_path_hint'))
+        register_help_target(self.combo_export_copy_path, 'adv_export_color')
+        export_color.addRow(trans.t('export_copy_path_preference'), self.combo_export_copy_path)
 
         from core.raw_develop import load_raw_develop_settings
         raw_cfg = load_raw_develop_settings()
@@ -466,6 +646,22 @@ class AdvancedSettingsDialog(QDialog):
                      "registration_width", "parameter_help_registration_width")
         getter = getattr(w, 'registration_parameters_for', None)
         memory = getattr(w, '_registration_parameters_by_method', {})
+        current_method = getattr(w, 'current_alignment_method', None)
+        self._ecc_registration_method = (
+            'both' if callable(current_method) and current_method() == 'both' else 'ecc')
+        method = self._ecc_registration_method
+        values = getter(method) if callable(getter) else desktop_registration_parameters(method, memory.get(method))
+        specs = tuple(spec for spec in registration_parameter_specs(method)
+                      if spec.key in ('iterations', 'epsilon'))
+        self.ecc_registration_panel = AlgorithmParameterPanel()
+        self.ecc_registration_panel.setProperty('controlId', 'ecc_registration_panel')
+        self.ecc_registration_panel.set_parameters(specs, {spec.key: values[spec.key] for spec in specs})
+        self._initial_ecc_fields = self.ecc_registration_panel.values()
+        self.ecc_registration_disclosure = _disclosure(
+            page_lay, trans.t(get_registration(method).label_key),
+            'ecc_registration_disclosure', self.ecc_registration_panel)
+        register_help_target(self.ecc_registration_disclosure, 'registration')
+        register_help_target(self.ecc_registration_panel, 'registration')
         self._initial_openfocus = (getter('openfocus') if callable(getter)
                                    else desktop_registration_parameters('openfocus', memory.get('openfocus')))
         self.openfocus_registration_panel = AlgorithmParameterPanel()
@@ -509,6 +705,7 @@ class AdvancedSettingsDialog(QDialog):
             f"{float(getattr(w, 'load_scale_default', 1.0)) * 100:g}%")
         register_help_target(self.lbl_load_scale, "adv_startup")
         other.addRow(trans.t("ds_title"), self.lbl_load_scale)
+        self.lbl_load_scale._settings_filter_available = lambda: not self.chk_ask_scale.isChecked()
         self.chk_ask_scale.toggled.connect(
             lambda checked: other.setRowVisible(self.lbl_load_scale, not checked))
         other.setRowVisible(self.lbl_load_scale, not self.chk_ask_scale.isChecked())
@@ -697,8 +894,8 @@ class AdvancedSettingsDialog(QDialog):
         key_lay.addWidget(self.btn_dev_key_toggle)
         key_form.addRow(trans.t("dev_key_label"), key_row)
 
-        actions_row = QWidget()
-        actions_lay = QHBoxLayout(actions_row)
+        actions = QWidget()
+        actions_lay = QHBoxLayout(actions)
         actions_lay.setContentsMargins(0, 0, 0, 0)
         actions_lay.setSpacing(8)
         self.btn_dev_verify = QPushButton(trans.t("dev_key_verify_btn"))
@@ -713,13 +910,14 @@ class AdvancedSettingsDialog(QDialog):
         self.btn_dev_lock.clicked.connect(self._lock_and_clear_dev_key)
         actions_lay.addWidget(self.btn_dev_lock)
         actions_lay.addStretch(1)
-        key_form.addRow("", actions_row)
+        key_form.addRow('', actions)
 
         self.lbl_dev_feedback = QLabel()
         self.lbl_dev_feedback.setObjectName("lbl_developer_feedback")
         self.lbl_dev_feedback.setProperty("controlId", "lbl_developer_feedback")
         self.lbl_dev_feedback.setWordWrap(True)
         self.lbl_dev_feedback.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_dev_feedback.setProperty('settingsFilterLiveStatus', True)
         self.lbl_dev_feedback.hide()
         page_lay.addWidget(self.lbl_dev_feedback)
 
@@ -795,6 +993,7 @@ class AdvancedSettingsDialog(QDialog):
                 if current_widget is not None and self.tabs.indexOf(current_widget) >= 0:
                     self.tabs.setCurrentWidget(current_widget)
             self._gallery_tab_index = None
+        self._refresh_active_filter()
 
     def _refresh_developer_ui(self, *, sync_checkbox: bool = False) -> None:
         from core.developer_options import (
@@ -1142,8 +1341,10 @@ class AdvancedSettingsDialog(QDialog):
                 prefix, "OpenFocus_20261015_120000_Method_Align.png"))
 
     def _show_error(self, message, field):
+        self.settings_search.clear()
         for panel, disclosure in ((self.manual_tile_panel, self.manual_tile_disclosure),
                                   (self.sensor_cleanup, self.sensor_cleanup_disclosure),
+                                  (self.ecc_registration_panel, self.ecc_registration_disclosure),
                                   (self.openfocus_registration_panel, self.registration_options_disclosure)):
             if panel is field or panel.isAncestorOf(field):
                 disclosure.setChecked(True)
@@ -1169,6 +1370,7 @@ class AdvancedSettingsDialog(QDialog):
             'reg_downscale_width': int(self.spin_reg_width.value()),
             'output_name_prefix': self.output_prefix.text(),
             'strip_exif_on_export': self.chk_strip_exif_on_export.isChecked(),
+            'export_copy_path': self.combo_export_copy_path.currentData(),
             'enable_ui_icc_preview': self.chk_ui_icc_preview.isChecked(),
             'output_filename_template': self.output_template.text().strip(),
             'render_complete_sound': self.chk_render_complete_sound.isChecked(),
@@ -1194,9 +1396,13 @@ class AdvancedSettingsDialog(QDialog):
         }
 
     def _apply(self):
+        if self._profile_request is not None:
+            return
         w = self.window_main
-        spins = [editor for editor, _ in self._tile_fields.values() if editor.isEnabled()]
+        spins = [editor for key, (editor, _) in self._tile_fields.items()
+                 if editor.isEnabled() or key in self._profile_tile_fields]
         spins.append(self.spin_reg_width)
+        spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([
                 self.spin_danmaku_font_size,
@@ -1229,7 +1435,7 @@ class AdvancedSettingsDialog(QDialog):
         draft = {key: value for key, value in self._field_values().items()
                  if value != self._initial_fields[key]}
         for key, (editor, initial) in self._tile_fields.items():
-            if editor.isEnabled() and editor.value() != initial:
+            if (editor.isEnabled() or key in self._profile_tile_fields) and editor.value() != initial:
                 draft[key] = int(editor.value())
         if self.chk_experimental_features.isChecked():
             try:
@@ -1243,6 +1449,19 @@ class AdvancedSettingsDialog(QDialog):
                 draft['_registration_parameters_by_method'] = {
                     **getattr(w, '_registration_parameters_by_method', {}),
                     'openfocus': {**self._initial_openfocus, **reg_edits}}
+        try:
+            ecc_values = self.ecc_registration_panel.values()
+        except (TypeError, ValueError) as exc:
+            self._show_error(str(exc), self.ecc_registration_panel)
+            return
+        ecc_edits = {key: value for key, value in ecc_values.items()
+                     if value != self._initial_ecc_fields[key]}
+        if ecc_edits:
+            memory = draft.setdefault('_registration_parameters_by_method',
+                                      dict(getattr(w, '_registration_parameters_by_method', {})))
+            method = self._ecc_registration_method
+            memory[method] = desktop_registration_parameters(
+                method, {**memory.get(method, {}), **ecc_edits})
         if not draft and not self._reports_choice_touched:
             self.accept()
             return
