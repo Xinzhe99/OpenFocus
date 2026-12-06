@@ -1218,6 +1218,55 @@ def test_turntable_strict_rejects_incompatible_path_or_size(tmp_path, filename, 
     assert set(tmp_path.iterdir()) == {target}
 
 
+@pytest.mark.parametrize(("damage", "message"), [
+    ("short", "exported 1 of 12 frames"),
+    ("empty", "unreadable video"),
+    ("dimensions", "exported 64×64 video instead of 66×68"),
+    ("extra", "exported more than 12 frames"),
+])
+def test_turntable_rejects_incomplete_staged_video(tmp_path, monkeypatch, damage, message):
+    open_writer = cv2.VideoWriter
+    target = tmp_path / "existing.avi"
+    size = (66, 68)
+    original = open_writer(str(target), cv2.VideoWriter_fourcc(*"MJPG"), 24, size)
+    try:
+        assert original.isOpened()
+        for index in range(7):
+            original.write(np.full((68, 66, 3), 40 + index, np.uint8))
+    finally:
+        original.release()
+    previous = target.read_bytes()
+
+    class StagingWriter:
+        def __init__(self, path, fourcc, fps, size):
+            self.writer = open_writer(path, fourcc, fps, (64, 64) if damage == "dimensions" else size)
+            self.attempts = 0
+
+        def isOpened(self):
+            return self.writer.isOpened()
+
+        def write(self, frame):
+            self.attempts += 1
+            if damage == "empty" or (damage == "short" and self.attempts > 1):
+                return
+            if damage == "dimensions":
+                frame = cv2.resize(frame, (64, 64))
+            self.writer.write(frame)
+            if damage == "extra" and self.attempts == 12:
+                self.writer.write(frame)
+
+        def release(self):
+            self.writer.release()
+
+    monkeypatch.setattr(cv2, "VideoWriter", StagingWriter)
+    height, texture = _synthetic_surface(48, 64)
+    options = TurntableOptions(output_format="avi", width=size[0], height=size[1], frame_count=12)
+    with pytest.raises(OSError, match=message):
+        export_turntable_video(target, height, texture, options=options, strict_container=True)
+    assert target.read_bytes() == previous
+    assert set(tmp_path.iterdir()) == {target}
+
+
 def test_html_original_size_admits_before_encoding_and_preserves_existing_file(tmp_path, monkeypatch):
     from core import html_animation_export as exporter, resource_policy
 

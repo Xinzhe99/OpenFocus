@@ -28,6 +28,7 @@ from typing import Callable, Optional, Tuple
 import cv2
 import numpy as np
 
+from core.opencv_video_validation import validate_opencv_video
 from utils.export_paths import publish_noreplace
 from utils.file_modes import apply_default_mode, apply_destination_mode
 from utils.layered_tiff import protect_sources, source_paths
@@ -1223,9 +1224,8 @@ def export_turntable_video(
 
         writer.release()
         writer = None
+        validate_opencv_video(temp_path, (opts.width, opts.height), frame_count, check_cancel=check_cancelled)
         check_cancelled()
-        if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
-            raise RuntimeError("Video writer produced an empty file.")
         if publish(temp_path, final_path):
             temp_path = None
         return final_path
