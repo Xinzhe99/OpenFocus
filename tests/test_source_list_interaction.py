@@ -19,13 +19,12 @@ QtTest = pytest.importorskip("PyQt6.QtTest")
 QEvent = QtCore.QEvent
 QPoint = QtCore.QPoint
 QPointF = QtCore.QPointF
+QRectF = QtCore.QRectF
 QSize = QtCore.QSize
 Qt = QtCore.Qt
 QKeyEvent = QtGui.QKeyEvent
-QKeySequence = QtGui.QKeySequence
 QMouseEvent = QtGui.QMouseEvent
 QPixmap = QtGui.QPixmap
-QShortcut = QtGui.QShortcut
 QAbstractItemView = QtWidgets.QAbstractItemView
 QApplication = QtWidgets.QApplication
 QLabel = QtWidgets.QLabel
@@ -274,6 +273,10 @@ def test_auto_scroll_timer_activates_outside_viewport_and_stops_on_release(qapp)
 
 def test_standard_single_shift_ctrl_click_and_delete_shortcut(qapp, monkeypatch):
     window, manager, view = _make_source_setup(8)
+    manager.bind_source_actions(view)
+    QApplication.setActiveWindow(view)
+    view.setFocus()
+    qapp.processEvents()
 
     # Single click row 1.
     p1 = _item_body_pos(view, 1)
@@ -318,9 +321,19 @@ def test_standard_single_shift_ctrl_click_and_delete_shortcut(qapp, monkeypatch)
     )
     assert sorted(view.row(i) for i in view.selectedItems()) == [1, 3, 4, 6]
 
-    # Ctrl+A selects all rows.
-    view.selectAll()
+    current_row = view.currentRow()
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(view, Qt.Key.Key_I, ctrl)
+    assert manager._selected_source_rows() == {0, 2, 5, 7}
+    assert view.currentRow() == current_row
+    assert window.excluded_frames == set() and window._undo_calls == []
+
+    QTest.keyClick(view, Qt.Key.Key_A, ctrl)
     assert sorted(view.row(i) for i in view.selectedItems()) == list(range(8))
+    QTest.keyClick(view, Qt.Key.Key_I, ctrl)
+    assert not view.selectedItems()
+    QTest.keyClick(view, Qt.Key.Key_I, ctrl)
+    assert manager._selected_source_rows() == set(range(8))
 
     # Right-click preserves multi-selection and triggers context menu policy.
     view.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, _item_body_pos(view, 2)))
@@ -362,11 +375,11 @@ def test_standard_single_shift_ctrl_click_and_delete_shortcut(qapp, monkeypatch)
     )
     assert sorted(view.row(i) for i in view.selectedItems()) == [2, 3, 4]
 
-    delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), view)
-    delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-    delete_shortcut.activated.connect(manager.delete_selected_source_images)
+    monkeypatch.setattr(QMessageBox, 'exec', lambda _self: QMessageBox.StandardButton.Cancel)
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    assert len(window.raw_images) == 8 and window._undo_calls == []
     monkeypatch.setattr(QMessageBox, "exec", lambda _self: QMessageBox.StandardButton.Yes)
-    delete_shortcut.activated.emit()
+    QTest.keyClick(view, Qt.Key.Key_Delete)
     assert len(window.raw_images) == 5
     assert [os.path.basename(n) for n in window.image_filenames] == [
         "frame_0000.png",
@@ -705,6 +718,8 @@ def test_combined_source_tooltip_survives_stack_load_and_language_switch(control
                 assert expected_include in text
                 assert expected_exclude in text
                 assert expected_review in text
+                assert trans.t('source_invert_selection') in text
+                assert trans.t('source_remove_selected') in text
             # Re-running refresh_review_text (triggered on stack load / check changes)
             # must preserve both the interaction hint and shortcut lines.
             window.source_manager.refresh_review_text()
@@ -713,6 +728,40 @@ def test_combined_source_tooltip_survives_stack_load_and_language_switch(control
     finally:
         trans.set_language(prev_lang)
         window.update_ui_text()
+
+
+def test_delete_respects_source_list_focus_with_canvas_roi(qapp, control_window, monkeypatch):
+    window = control_window
+    view = window.file_list
+    canvas = window.lbl_source_img
+    names = ['a.png', 'b.png', 'c.png']
+    window.raw_images = [np.full((64, 96, 3), i, dtype=np.uint8) for i in range(len(names))]
+    window.base_images = list(window.raw_images)
+    window.image_filenames = names
+    window.image_source_paths = [''] * len(names)
+    assert window.transform_manager.reload_image_stack(initial_index=0)
+    canvas.roi_mode = True
+    roi = QRectF(8, 8, 32, 24)
+    canvas.set_roi_rect(roi)
+    confirmations = []
+
+    def cancel_delete(box):
+        confirmations.append(box.text())
+        return QMessageBox.StandardButton.Cancel
+
+    monkeypatch.setattr(QMessageBox, 'exec', cancel_delete)
+    QApplication.setActiveWindow(window)
+    view.setFocus()
+    qapp.processEvents()
+    QTest.mouseMove(canvas, canvas.rect().center())
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    assert len(confirmations) == 1 and canvas.get_roi_rect() == roi
+
+    canvas.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(canvas, Qt.Key.Key_Delete)
+    assert len(confirmations) == 1 and canvas.get_roi_rect() is None
+    assert window.image_filenames == names
 
 
 def test_real_window_1000_frames_swipe_select_and_batch_check_performance(control_window):

@@ -1246,6 +1246,8 @@ PACK = {
     "label_source_images_included": "Исходные кадры: участвует {included} из {total}",
     "label_source_images": "Исходные изображения: {}",
     "source_include_all": "Включить все кадры в рендер",
+    "source_invert_selection": "Инвертировать выделение",
+    "source_remove_selected": "Удалить выделенные кадры из стека",
     "source_exclude_all": "Исключить все кадры из рендера",
     "label_output": "Результат: {}",
     "btn_roi": "ROI",

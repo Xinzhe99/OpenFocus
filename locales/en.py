@@ -1269,6 +1269,8 @@ EN = {
     "label_source_images_included": "Source images: {included} of {total} participating",
     "label_source_images": "Source Images: {}",
     "source_include_all": "Include every frame in the render",
+    "source_invert_selection": "Invert selection",
+    "source_remove_selected": "Remove selected frames from the stack",
     "source_exclude_all": "Exclude every frame from the render",
     "label_output": "Output: {}",
     "btn_roi": "ROI",

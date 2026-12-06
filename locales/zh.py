@@ -1253,6 +1253,8 @@ ZH = {
     "label_source_images_included": "源图像：{total} 帧中参与 {included} 帧",
     "label_source_images": "源图像：{}",
     "source_include_all": "将全部帧纳入渲染",
+    "source_invert_selection": "反选",
+    "source_remove_selected": "从源图像栈中移除选中的帧",
     "source_exclude_all": "将全部帧排除出渲染",
     "label_output": "输出: {}",
     "btn_roi": "选择感兴趣区域",

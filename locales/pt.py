@@ -1246,6 +1246,8 @@ PACK = {
     "label_source_images_included": "Imagens de origem: {included} de {total} participantes",
     "label_source_images": "Imagens de origem: {}",
     "source_include_all": "Incluir todos os quadros na renderização",
+    "source_invert_selection": "Inverter seleção",
+    "source_remove_selected": "Remover da pilha os quadros selecionados",
     "source_exclude_all": "Excluir todos os quadros da renderização",
     "label_output": "Saída: {}",
     "btn_roi": "ROI",

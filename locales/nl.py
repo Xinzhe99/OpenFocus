@@ -1246,6 +1246,8 @@ PACK = {
     "label_source_images_included": "Bronbeelden: {included} van {total} deelnemend",
     "label_source_images": "Bronafbeeldingen: {}",
     "source_include_all": "Alle beelden meenemen in de render",
+    "source_invert_selection": "Selectie omkeren",
+    "source_remove_selected": "Geselecteerde beelden uit de stapel verwijderen",
     "source_exclude_all": "Alle beelden uitsluiten van de render",
     "label_output": "Uitvoer: {}",
     "btn_roi": "ROI",
