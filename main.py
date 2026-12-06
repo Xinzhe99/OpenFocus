@@ -722,6 +722,10 @@ class OpenFocus(QMainWindow):
         from PyQt6.QtCore import QTimer as _QTimer
         self.usage_analytics = UsageAnalytics(self)
         _QTimer.singleShot(0, self.usage_analytics.start)
+        self._feature_telemetry_timer = _QTimer(self)
+        self._feature_telemetry_timer.setInterval(60_000)
+        self._feature_telemetry_timer.timeout.connect(self._flush_pending_feature_telemetry)
+        self._feature_telemetry_timer.start()
         self._developer_grant_revalidated.connect(
             self._on_developer_grant_revalidated, Qt.ConnectionType.QueuedConnection
         )
@@ -2620,11 +2624,13 @@ class OpenFocus(QMainWindow):
             self._load_project_path(path)
 
     def _load_project_path(self, path: str, *, remember_directory: bool = False) -> None:
+        from utils.feature_telemetry import record_feature_event
         from utils.project_file import validate_project_for_open, apply_project
 
         ok, err, state = validate_project_for_open(self, path)
         if not ok:
             if err:
+                record_feature_event(feature="project_open", outcome="failed", source="gui")
                 show_warning_box(self, trans.t("msg_error"), err)
             return
         if remember_directory:
@@ -2640,13 +2646,29 @@ class OpenFocus(QMainWindow):
             if state.get("sources_relocated"):
                 self._mark_project_dirty()
             self.add_recent_project(path)
-        apply_project(self, state, on_loaded=loaded)
+
+        def finished(error):
+            if error is None:
+                outcome = "success"
+            elif error.startswith("CANCELLED"):
+                outcome = "cancelled"
+            else:
+                outcome = "failed"
+            record_feature_event(feature="project_open", outcome=outcome, source="gui",
+                                 error_code="io_error" if outcome == "failed" else None)
+
+        try:
+            apply_project(self, state, on_loaded=loaded, on_finished=finished)
+        except Exception as exc:
+            record_feature_event(feature="project_open", outcome="failed", source="gui", error_code=exc)
+            raise
 
     def _open_resumable_retouch_project(self, path, state) -> None:
         if getattr(self, '_standalone_retouch_load_dialog', None) is not None:
             return
         from controllers.output_manager import OutputRecord
         from dialogs.retouch import RetouchDialog, RetouchProjectLoadDialog
+        from utils.feature_telemetry import record_feature_event
 
         loader = RetouchProjectLoadDialog(path, state, self)
         self._standalone_retouch_load_dialog = loader
@@ -2661,12 +2683,15 @@ class OpenFocus(QMainWindow):
             loader.worker.deleteLater()
             loader.deleteLater()
         if cancelled or getattr(self, '_shutting_down', False):
+            record_feature_event(feature="project_open", outcome="cancelled", source="gui")
             return
         if error:
+            record_feature_event(feature="project_open", outcome="failed", source="gui", error_code="io_error")
             show_message_box(self, trans.t("msg_error"), trans.t("retouch_project_open_failed"),
                              error, QMessageBox.Icon.Critical)
             return
         if loaded is None:
+            record_feature_event(feature="project_open", outcome="failed", source="gui")
             return
         document, context, label, displays = loaded
         record = OutputRecord.create(document.base, label, context=context)
@@ -2675,11 +2700,13 @@ class OpenFocus(QMainWindow):
             dialog = RetouchDialog(self, record=record, document=document, project_path=path,
                                    initial_displays=displays, apply_callback=self._apply_retouch_output)
         except Exception as exc:
+            record_feature_event(feature="project_open", outcome="failed", source="gui", error_code=exc)
             show_message_box(self, trans.t("msg_error"), trans.t("retouch_project_open_failed"),
                              str(exc), QMessageBox.Icon.Critical)
             return
         del document, context, record, displays, loaded
         self.add_recent_project(path)
+        record_feature_event(feature="project_open", outcome="success", source="gui")
         dialog.exec()
 
     def save_project_dialog(self, save_as: bool = False) -> None:
@@ -2701,7 +2728,11 @@ class OpenFocus(QMainWindow):
                 path += PROJECT_SUFFIX
             set_last_dialog_dir(path)
             target = path
+        from utils.feature_telemetry import record_feature_event
+
         ok, err = save_project(self, target)
+        record_feature_event(feature="project_save", outcome="success" if ok else "failed",
+                             source="gui", error_code=None if ok else "io_error")
         if ok:
             self.project_path = target
             self._clear_project_dirty()
@@ -4310,11 +4341,15 @@ class OpenFocus(QMainWindow):
             return
 
         self.render_manager.dismiss_live_preview()
+        was_active = self.wipe_active
         self.wipe_active = True
         self._setup_wipe_sliders()
         self.wipe_bar.setVisible(True)
         self.view_stack.setCurrentIndex(1)
         self._update_wipe_images()
+        if not was_active:
+            from utils.feature_telemetry import record_feature_event
+            record_feature_event(feature="wipe_compare", outcome="success", source="gui")
 
     def _setup_wipe_sliders(self) -> None:
         """Size the A/B frame sliders to the current stacks (follow checkboxes
@@ -6191,6 +6226,15 @@ class OpenFocus(QMainWindow):
             widget.setEnabled(False)
         self._show_status_message(trans.t('msg_quit_stopping'), 0)
 
+    @staticmethod
+    def _flush_pending_feature_telemetry() -> None:
+        from utils.feature_telemetry import get_feature_telemetry, is_feature_telemetry_enabled
+
+        if is_feature_telemetry_enabled():
+            telemetry = get_feature_telemetry()
+            if telemetry.has_pending():
+                telemetry.flush_async()
+
     def closeEvent(self, event):
         """Drain workers before committing session shutdown."""
         if getattr(self, '_shutdown_complete', False):
@@ -6443,6 +6487,9 @@ class OpenFocus(QMainWindow):
         gallery = getattr(self, "gallery_controller", None)
         if gallery is not None:
             gallery.shutdown()
+        timer = getattr(self, "_feature_telemetry_timer", None)
+        if timer is not None:
+            timer.stop()
         self.usage_analytics.shutdown()
 
         try:

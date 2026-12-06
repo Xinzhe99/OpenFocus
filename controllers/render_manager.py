@@ -1003,13 +1003,15 @@ class RenderManager:
             error_code=error if outcome == "failed" else None,
             **profile,
         )
-        if outcome == "success" and ctx.get("roi") and ctx.get("roi_mode") == "crop":
+        if ctx.get("roi"):
             record_feature_event(
-                feature="crop",
-                outcome="success",
-                source="gui",
-                duration_ms=duration_ms,
-                **profile,
+                feature="roi", outcome=outcome, source="gui", duration_ms=duration_ms,
+                error_code=error if outcome == "failed" else None, **profile,
+            )
+        if outcome == "success" and (ctx.get("parameters") or {}).get("exposure_match"):
+            record_feature_event(
+                feature="exposure_match", outcome="success", source="gui",
+                duration_ms=duration_ms, **profile,
             )
 
     def _record_compare_telemetry(self, *, outcome: str, error: Any = None) -> None:
@@ -1100,10 +1102,16 @@ class RenderManager:
         self._substack_auto_restack = False
         self._substack_results = []
 
-    def _abort_substack_run(self) -> None:
+    @staticmethod
+    def _record_substack_telemetry(outcome: str) -> None:
+        from utils.feature_telemetry import record_feature_event
+        record_feature_event(feature="render_substacks", outcome=outcome, source="gui")
+
+    def _abort_substack_run(self, outcome: str = "failed") -> None:
         was_active = getattr(self, '_substack_mode', False)
         self._clear_substack_run()
         if was_active:
+            self._record_substack_telemetry(outcome)
             self._restore_ui_controls()
             self._notify_queue_idle()
 
@@ -1129,7 +1137,7 @@ class RenderManager:
         else:
             job = self._active_queue_job
             self._active_queue_job = None
-            self._abort_substack_run()
+            self._abort_substack_run("cancelled")
             self.last_state = 'cancelled'
             self._hide_progress_bar()
             self.window.statusBar().showMessage(trans.t('msg_render_cancelled'), 4000)
@@ -1208,18 +1216,24 @@ class RenderManager:
         )
 
     def _launch_substack_stage(self, job, initial, start, **kwargs) -> str:
+        restacking = "_from_substack_count" in kwargs
         try:
             status = start(**kwargs)
         except Exception as exc:
+            if restacking:
+                self._record_substack_telemetry("failed")
             if initial:
                 raise
             self._active_queue_job = job
             self.on_render_error(str(exc))
             return 'error'
         if status != 'started':
+            outcome = "cancelled" if status == 'cancelled' else "failed"
+            if restacking:
+                self._record_substack_telemetry(outcome)
             if initial:
                 self._active_queue_job = None
-                self._abort_substack_run()
+                self._abort_substack_run(outcome)
                 return trans.t('msg_render_stack_changed') if status == 'stack_changed' and job else status
             self._active_queue_job = job
             self.on_render_error('CANCELLED' if status == 'cancelled' else
@@ -1252,6 +1266,7 @@ class RenderManager:
             )
             return
 
+        self._record_substack_telemetry("success")
         window.statusBar().showMessage(
             trans.t("substack_done").format(count=len(results)), 10000
         )
@@ -1751,22 +1766,35 @@ class RenderManager:
                                      trans.t('center_crop_stack_empty'))
                 return
             self.dismiss_live_preview()
-            crop_started = monotonic()
-            stack = (stack_images, stack_filenames, included_idx)
-            record = (window.output_manager.center_crop_stack(stack, restored=restored)
-                      if restored is not None else window.output_manager.center_crop_stack(stack))
             from utils.feature_telemetry import (
                 is_feature_telemetry_enabled,
                 profile_stack_inputs,
                 record_feature_event,
             )
-            if is_feature_telemetry_enabled():
+
+            crop_started = monotonic() if is_feature_telemetry_enabled() else None
+            stack = (stack_images, stack_filenames, included_idx)
+            try:
+                record = (window.output_manager.center_crop_stack(stack, restored=restored)
+                          if restored is not None else window.output_manager.center_crop_stack(stack))
+                if record is None:
+                    record_feature_event(feature="crop_only", outcome="failed", source="gui")
+                    self._start_status = "error"
+                    return
+            except InterruptedError:
+                record_feature_event(feature="crop_only", outcome="cancelled", source="gui")
+                self.last_state = self._start_status = "cancelled"
+                return
+            except Exception as exc:
+                record_feature_event(feature="crop_only", outcome="failed", source="gui", error_code=exc)
+                raise
+            if crop_started is not None and is_feature_telemetry_enabled():
                 crop_paths = restored.paths if restored is not None else tuple(
                     window.image_source_paths[i]
                     for i in included_idx
                     if 0 <= i < len(getattr(window, 'image_source_paths', ()) or ()))
                 record_feature_event(
-                    feature="crop",
+                    feature="crop_only",
                     outcome="success",
                     source="gui",
                     duration_ms=int(round((monotonic() - crop_started) * 1000)),
@@ -2626,6 +2654,9 @@ class RenderManager:
             window.statusBar().showMessage(message, 8000)
             self._abort_compare_run()
             self._abort_substack_run()
+            if (context or {}).get("from_substack_count"):
+                self._record_substack_telemetry("failed")
+            self._record_render_telemetry(context=context, outcome="failed")
             self._render_context = None
             discarded_queue_job = self._active_queue_job
             self._active_queue_job = None
@@ -3115,6 +3146,8 @@ class RenderManager:
                     )
                 else:
                     gallery.on_render_ended()
+            if (context or {}).get("from_substack_count"):
+                self._record_substack_telemetry("success" if self.last_state == "done" else "failed")
             if substack:
                 if self.last_state != 'done' or output_record is None:
                     self._active_queue_job = None
@@ -3522,7 +3555,8 @@ class RenderManager:
             self._compare_current = None
             self._record_compare_telemetry(outcome="cancelled")
 
-        if getattr(self, '_substack_mode', False):
+        if getattr(self, '_substack_mode', False) or context.get("from_substack_count"):
+            self._record_substack_telemetry("cancelled" if is_cancelled_error else "failed")
             self._clear_substack_run()
 
         self._restore_ui_controls()

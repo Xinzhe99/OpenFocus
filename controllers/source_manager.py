@@ -694,8 +694,9 @@ class SourceManager(QObject):
 
         result_error = "CANCELLED"
         import time as _time
-        load_started_at = _time.monotonic()
-        is_video_load = bool(video)
+        from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs, record_feature_event
+
+        load_started_at = _time.monotonic() if not crash_restore and is_feature_telemetry_enabled() else None
 
         def reject_changed_append():
             nonlocal result_error
@@ -948,25 +949,24 @@ class SourceManager(QObject):
                 if on_finished is not None:
                     on_finished(None if worker._load_applied else result_error)
                 if not crash_restore and result_error is not None:
-                    from utils.feature_telemetry import (
-                        is_feature_telemetry_enabled,
-                        profile_stack_inputs,
-                        record_feature_event,
-                    )
                     if is_feature_telemetry_enabled():
-                        dur_ms = int(round((_time.monotonic() - load_started_at) * 1000))
+                        dur_ms = (int(round((_time.monotonic() - load_started_at) * 1000))
+                                  if load_started_at is not None else None)
+                        is_video_load = bool(video)
                         was_cancelled = (
                             getattr(worker, "is_cancelled", False)
                             or str(result_error or "").startswith("CANCELLED")
                         )
-                        if accepted:
+                        feature = "demo_stack" if demo else "import"
+                        loaded = worker._load_applied if demo else accepted
+                        if loaded:
                             profile = profile_stack_inputs(
                                 frames=images,
-                                paths=filepaths,
+                                paths=worker.filepaths if demo else filepaths,
                                 is_video=is_video_load,
                             )
                             record_feature_event(
-                                feature="import",
+                                feature=feature,
                                 outcome="success",
                                 source="gui",
                                 duration_ms=dur_ms,
@@ -974,7 +974,7 @@ class SourceManager(QObject):
                             )
                         elif was_cancelled:
                             record_feature_event(
-                                feature="import",
+                                feature=feature,
                                 outcome="cancelled",
                                 source="gui",
                                 input_format="video" if is_video_load else "unknown",
@@ -982,7 +982,7 @@ class SourceManager(QObject):
                             )
                         else:
                             record_feature_event(
-                                feature="import",
+                                feature=feature,
                                 outcome="failed",
                                 source="gui",
                                 input_format="video" if is_video_load else "unknown",

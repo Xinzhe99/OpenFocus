@@ -82,7 +82,7 @@ def test_dirty_project_confirmation(qapp, tmp_path, monkeypatch, action, choice)
         new_path = str(tmp_path / "new.ofproj")
         monkeypatch.setattr(FileDialog, "getOpenFileName", lambda *a, **k: (opened.append(True) or new_path, ""))
         monkeypatch.setattr(project_file, "validate_project_for_open", lambda *a: (True, None, {}))
-        def apply_project(host, state, on_loaded):
+        def apply_project(host, state, on_loaded, *, on_finished=None):
             host.image_filenames = ["new.png"]
             on_loaded()
         monkeypatch.setattr(project_file, "apply_project", apply_project)
