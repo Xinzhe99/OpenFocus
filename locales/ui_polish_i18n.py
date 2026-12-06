@@ -28,6 +28,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Rename output",
         "output_list_interaction_hint": "F2 to rename · Ctrl+Drag to reorder",
         "msg_drop_skipped_items": "Skipped {count} dropped item(s)",
+        "msg_append_duplicate_sources": "Duplicate sources skipped: {count}",
     },
     "zh": {
         "tray_show_window": "显示主窗口",
@@ -55,6 +56,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "重命名输出",
         "output_list_interaction_hint": "按 F2 重命名 · 按住 Ctrl 拖动可调整顺序",
         "msg_drop_skipped_items": "已跳过 {count} 个拖入的项目",
+        "msg_append_duplicate_sources": "已跳过重复来源：{count} 个",
     },
     "ja": {
         "tray_show_window": "メインウィンドウを表示",
@@ -82,6 +84,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "出力の名前を変更",
         "output_list_interaction_hint": "F2 で名前を変更 · Ctrl+ドラッグで順序を変更",
         "msg_drop_skipped_items": "ドロップした項目を {count} 件スキップしました",
+        "msg_append_duplicate_sources": "スキップした重複ソース：{count} 件",
     },
     "ko": {
         "tray_show_window": "기본 창 표시",
@@ -109,6 +112,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "출력 이름 바꾸기",
         "output_list_interaction_hint": "F2로 이름 바꾸기 · Ctrl+드래그로 순서 변경",
         "msg_drop_skipped_items": "끌어 놓은 항목 {count}개를 건너뛰었습니다",
+        "msg_append_duplicate_sources": "건너뛴 중복 소스: {count}개",
     },
     "de": {
         "tray_show_window": "Hauptfenster anzeigen",
@@ -136,6 +140,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Ausgabe umbenennen",
         "output_list_interaction_hint": "F2 zum Umbenennen · Strg+Ziehen zum Umsortieren",
         "msg_drop_skipped_items": "Übersprungene abgelegte Elemente: {count}",
+        "msg_append_duplicate_sources": "Übersprungene doppelte Quellen: {count}",
     },
     "fr": {
         "tray_show_window": "Afficher la fenêtre principale",
@@ -163,6 +168,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Renommer le résultat",
         "output_list_interaction_hint": "F2 pour renommer · Ctrl+glisser pour réordonner",
         "msg_drop_skipped_items": "Éléments déposés ignorés : {count}",
+        "msg_append_duplicate_sources": "Sources en double ignorées : {count}",
     },
     "es": {
         "tray_show_window": "Mostrar ventana principal",
@@ -190,6 +196,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Cambiar nombre del resultado",
         "output_list_interaction_hint": "F2 para cambiar el nombre · Ctrl+arrastrar para reordenar",
         "msg_drop_skipped_items": "Elementos arrastrados omitidos: {count}",
+        "msg_append_duplicate_sources": "Fuentes duplicadas omitidas: {count}",
     },
     "it": {
         "tray_show_window": "Mostra la finestra principale",
@@ -217,6 +224,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Rinomina risultato",
         "output_list_interaction_hint": "F2 per rinominare · Ctrl+trascina per riordinare",
         "msg_drop_skipped_items": "Elementi trascinati ignorati: {count}",
+        "msg_append_duplicate_sources": "Sorgenti duplicate ignorate: {count}",
     },
     "nl": {
         "tray_show_window": "Hoofdvenster tonen",
@@ -244,6 +252,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Uitvoer hernoemen",
         "output_list_interaction_hint": "F2 om te hernoemen · Ctrl+slepen om te herschikken",
         "msg_drop_skipped_items": "Overgeslagen neergezette items: {count}",
+        "msg_append_duplicate_sources": "Dubbele bronnen overgeslagen: {count}",
     },
     "pl": {
         "tray_show_window": "Pokaż główne okno",
@@ -271,6 +280,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Zmień nazwę wyniku",
         "output_list_interaction_hint": "F2 zmienia nazwę · Ctrl+przeciągnięcie zmienia kolejność",
         "msg_drop_skipped_items": "Pominięte przeciągnięte elementy: {count}",
+        "msg_append_duplicate_sources": "Pominięte powielone źródła: {count}",
     },
     "pt": {
         "tray_show_window": "Mostrar janela principal",
@@ -298,6 +308,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Renomear resultado",
         "output_list_interaction_hint": "F2 para renomear · Ctrl+arrastar para reordenar",
         "msg_drop_skipped_items": "Itens arrastados ignorados: {count}",
+        "msg_append_duplicate_sources": "Fontes duplicadas ignoradas: {count}",
     },
     "ru": {
         "tray_show_window": "Показать главное окно",
@@ -325,6 +336,7 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "action_rename_output": "Переименовать результат",
         "output_list_interaction_hint": "F2 — переименовать · Ctrl+перетаскивание — изменить порядок",
         "msg_drop_skipped_items": "Пропущено перетащенных элементов: {count}",
+        "msg_append_duplicate_sources": "Пропущено повторяющихся источников: {count}",
     },
 }
 
