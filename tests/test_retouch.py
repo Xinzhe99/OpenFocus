@@ -1446,8 +1446,9 @@ def test_retouch_control_hints_include_shortcut_scope(qapp):
         assert 'Ctrl+Y' in dlg.btn_redo.toolTip()
         assert 'Tab' in dlg.btn_before.toolTip()
         assert trans.t('retouch_shortcut_scope') in dlg.btn_before.toolTip()
-        for button in (dlg.btn_save_checkpoint, dlg.btn_load_checkpoint,
-                       dlg.btn_shortcuts, dlg.btn_tones, dlg.btn_restore_all):
+        assert 'Ctrl+Shift+K' in dlg.btn_save_checkpoint.toolTip()
+        assert 'Ctrl+Shift+L' in dlg.btn_load_checkpoint.toolTip()
+        for button in (dlg.btn_shortcuts, dlg.btn_tones, dlg.btn_restore_all):
             assert trans.t('retouch_no_shortcut') in button.toolTip()
         assert 'Esc' in dlg.btn_cancel.toolTip()
         assert dlg.rb_source.toolTip() and dlg.rb_restore.toolTip()
@@ -1476,6 +1477,8 @@ def test_shortcut_help_is_readable_and_scrollable(qapp):
         (trans.t('retouch_shortcut_wheel'), 'retouch_shortcut_zoom'),
         (trans.t('retouch_shortcut_pan_keys'), 'retouch_shortcut_pan'),
         ('Ctrl+Z', 'retouch_undo'), ('Ctrl+Y / Ctrl+Shift+Z', 'retouch_redo'),
+        ('Ctrl+Shift+K', 'retouch_checkpoint_save'),
+        ('Ctrl+Shift+L', 'retouch_checkpoint_load'),
         ('Ctrl+Enter', 'retouch_apply'), ('Esc', 'retouch_shortcut_escape'),
     )
 
