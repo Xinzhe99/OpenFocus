@@ -734,6 +734,9 @@ class OpenFocus(QMainWindow):
         )
         self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
         self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
+        from controllers.render_queue_store import RenderQueueStore
+        from utils.app_paths import user_data_dir
+        self._render_queue_store = RenderQueueStore(self.render_queue, user_data_dir() / 'render-queue.json')
         self._render_queue_dialog = None
         self.output_manager = OutputManager(self)
         self.source_manager = SourceManager(self)
@@ -5848,6 +5851,14 @@ class OpenFocus(QMainWindow):
         """
         from copy import deepcopy
         from core.render_queue import RenderQueueItem, format_queue_job_label
+        from controllers.render_queue_store import capture_source
+
+        if self._render_queue_store.blocked_storage:
+            message = trans.t('render_queue_storage_blocked')
+            if interactive:
+                show_warning_box(self, trans.t('render_queue_title'), message)
+                return None
+            raise ValueError(message)
 
         resolved_align = align_method
         if resolved_align is None:
@@ -5885,11 +5896,12 @@ class OpenFocus(QMainWindow):
             resolved_method_params, resolved_align_params, resolved_options = {}, {}, {}
         else:
             resolved_method_params = (
-                deepcopy(method_params) if method_params is not None
+                resolve_fusion_parameters(resolved_method, method_params)
+                if method_params is not None and resolved_method != 'none'
                 else self.fusion_parameters_for(resolved_method)
             )
             resolved_align_params = (
-                deepcopy(align_params) if align_params is not None
+                desktop_registration_parameters(resolved_align, align_params) if align_params is not None
                 else self.registration_parameters_for(resolved_align)
             )
             resolved_options = {
@@ -5903,11 +5915,25 @@ class OpenFocus(QMainWindow):
                 "sharpen_strength": getattr(self, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
                 "preview": False,
             }
+            for key in ('alignment_roi', 'reg_downscale_width', 'tile_enabled', 'tile_block_size',
+                        'tile_overlap', 'tile_threshold', 'sensor_denoise', 'defect_mask_path',
+                        'collect_alignment_report', 'thread_count', 'resource_preference',
+                        'ai_batch_size', 'use_gpu', 'profile_performance'):
+                resolved_options[key] = getattr(self, key, None)
             if options:
                 resolved_options.update(deepcopy(options))
+            if resolved_options.get('defect_mask_path'):
+                resolved_options['defect_mask_path'] = os.path.abspath(resolved_options['defect_mask_path'])
             if self.fusion_masks:
                 resolved_options['fusion_masks'] = {row: self.fusion_masks[row] for row in resolved_indices
                                                     if row in self.fusion_masks}
+        from dataclasses import asdict
+        from core.raw_develop import load_raw_develop_settings
+        from core.source_frames import SourceFrame
+
+        if any(isinstance(self.raw_images[i], SourceFrame) and self.raw_images[i]._raw_kind
+               for i in resolved_indices):
+            resolved_options['raw_develop'] = asdict(load_raw_develop_settings())
 
         job_label = label or format_queue_job_label(
             resolved_method,
@@ -5916,6 +5942,7 @@ class OpenFocus(QMainWindow):
             frame_count=len(resolved_indices),
             options=resolved_options,
         )
+        source_reference = capture_source(self, resolved_indices, resolved_options)
         item = RenderQueueItem(
             label=job_label,
             method=resolved_method,
@@ -5927,11 +5954,15 @@ class OpenFocus(QMainWindow):
             frame_count=len(resolved_indices),
             source_content_revision=getattr(self, "source_content_revision", 0),
             source_frame_ids=tuple(map(id, self.raw_images)),
+            source_reference=source_reference,
+            session_only=source_reference is None,
         )
         job_id = self.render_queue.enqueue(item)
         if hasattr(self, "statusBar") and self.statusBar() is not None:
             self.statusBar().showMessage(
-                trans.t("render_queue_enqueued").format(label=job_label), 4000
+                trans.t('render_queue_enqueued').format(label=job_label)
+                if source_reference is not None else trans.t('render_queue_session_only'),
+                4000,
             )
         return job_id
 
@@ -5942,7 +5973,8 @@ class OpenFocus(QMainWindow):
         dialog = getattr(self, "_render_queue_dialog", None)
         if dialog is None or sip.isdeleted(dialog):
             dialog = RenderQueueDialog(
-                self.render_queue, self, theme=getattr(self, "ui_theme", None)
+                self.render_queue, self, theme=getattr(self, 'ui_theme', None),
+                store=self._render_queue_store,
             )
             dialog.view_result_requested.connect(self._view_queue_result)
             self._render_queue_dialog = dialog
@@ -6277,10 +6309,13 @@ class OpenFocus(QMainWindow):
 
         opened_dialogs = self._opened_dialogs
         render_queue = getattr(self, 'render_queue', None)
+        queue_store = getattr(self, '_render_queue_store', None)
         if not frozen_windows:
             self._close_resume_queue = render_queue is not None and not render_queue.is_paused()
             if render_queue is not None:
                 render_queue.pause()
+            if queue_store is not None:
+                queue_store.retry_save()
             self._cancel_depth_warmup()
             self.render_manager.cancel_pending_start()
 
@@ -6415,6 +6450,8 @@ class OpenFocus(QMainWindow):
         if export_manager is not None and any(worker.isRunning() for worker in export_manager.active_workers()):
             export_manager.cancel_active_exports()
             shutdown_running = True
+        if queue_store is not None:
+            shutdown_running = queue_store.flush() or shutdown_running
         timer = getattr(self, '_shutdown_timer', None)
         if shutdown_running:
             if not frozen_windows:
@@ -6450,6 +6487,28 @@ class OpenFocus(QMainWindow):
                 event.ignore()
                 return
 
+        if queue_store is not None and queue_store.has_unsaved_changes:
+            self._close_confirmation_active = True
+            try:
+                box = style_message_box(QMessageBox(self))
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setWindowTitle(trans.t('render_queue_title'))
+                box.setText(trans.t('render_queue_save_error'))
+                quit_button = box.addButton(trans.t('btn_quit_anyway'), QMessageBox.ButtonRole.DestructiveRole)
+                keep_button = box.addButton(trans.t('btn_continue'), QMessageBox.ButtonRole.RejectRole)
+                box.setDefaultButton(keep_button)
+                box.exec()
+            finally:
+                self._close_confirmation_active = False
+            if box.clickedButton() is not quit_button:
+                self._shutting_down = False
+                if self._close_resume_queue:
+                    render_queue.resume()
+                event.ignore()
+                return
+        if queue_store is not None:
+            queue_store.closed = True
+
         self.render_manager._closing = True
         for dialog in opened_dialogs('retouch', 'RetouchDialog'):
             dialog._allow_close = True
@@ -6461,8 +6520,6 @@ class OpenFocus(QMainWindow):
         render_process = sys.modules.get('core.render_process')
         if render_process is not None:
             render_process.shutdown_persistent_worker(background=True)
-        if render_queue is not None:
-            render_queue.cancel_pending_jobs()
         queue_dialog = getattr(self, '_render_queue_dialog', None)
         if queue_dialog is not None and not sip.isdeleted(queue_dialog):
             queue_dialog.close()

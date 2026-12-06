@@ -1477,6 +1477,7 @@ def test_video_dialog_updates_filtered_summary_and_restores_playback_options(qap
 @pytest.mark.parametrize("entry", ["render", "queue", "tools"])
 def test_crop_only_keeps_motion_and_exports_images_at_shared_size(control_window, tmp_path, entry):
     from core.source_frames import resolve_frame
+    from tests.test_control_channel import wait_until
     from utils.image_utils import imread_unicode
 
     window = control_window
@@ -1501,7 +1502,8 @@ def test_crop_only_keeps_motion_and_exports_images_at_shared_size(control_window
             window.source_manager.set_rows_checked([1], True)
             window.render_queue.resume()
             item = next(job for job in window.render_queue.items() if job.job_id == job_id)
-            assert item.status == "completed" and item.result_output_id
+            assert wait_until(lambda: item.status == 'completed')
+            assert item.result_output_id
         else:
             window.btn_render.click()
             window.set_alignment_method("ecc")
