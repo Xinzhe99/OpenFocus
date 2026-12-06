@@ -2816,6 +2816,7 @@ class OpenFocus(QMainWindow):
             return
         document, context, label, displays = loaded
         record = OutputRecord.create(document.base, label, context=context)
+        record.display_name = state['retouch_session'].get('display_name', '')
         try:
             dialog = RetouchDialog(self, record=record, document=document, project_path=path,
                                    initial_displays=displays, apply_callback=self._apply_retouch_output)
@@ -6928,6 +6929,7 @@ class OpenFocus(QMainWindow):
         
         out_count = self.output_list.count()
         c.output_label.setText(trans.t('label_output').format(out_count))
+        c.output_list.setToolTip(trans.t('output_list_interaction_hint'))
         
         # Status
         self.update_loaded_status()

@@ -113,3 +113,97 @@ def test_drag_native_raw_exports_the_developed_colors(qapp, tmp_path, monkeypatc
     finally:
         import os
         os.remove(path)
+
+
+def test_output_history_rename_and_move_preserve_record_identity(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QModelIndex, QItemSelectionModel, QSignalBlocker
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QLineEdit
+    from controllers.output_manager import ALIGNED_DIR_ROLE, workspace_fusions
+    from core.render_context import RenderContext, SourceFrame, new_context_id
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    try:
+        window.show()
+        qapp.processEvents()
+        widget = window.output_list
+        manager = window.output_manager
+        frame = np.full((24, 32, 3), 31, np.uint8)
+        context = RenderContext(new_context_id(), 'openfocus_a', ('none',), 32, 24,
+                                frame.dtype, (SourceFrame('frame', 'frame.png', frame),))
+        parent = OutputRecord.create(frame, 'stack.png', context=context)
+        parent.export_path = str(tmp_path / parent.label)
+        parent.exported = True
+        parent.exported_image = frame
+        derived_label = manager.next_retouch_label(parent.label)
+        derived = OutputRecord.create(frame.copy(), derived_label, context=context,
+                                      kind='retouch', parent_id=parent.output_id)
+        aligned = OutputRecord.create(None, 'Aligned', kind='aligned')
+        aligned.aligned_frames = (frame,)
+        historical = OutputRecord.create(frame.copy(), 'Older pass', context=context)
+
+        with QSignalBlocker(widget):
+            parent_item = manager._insert_output(parent.image, parent.label, parent)
+            derived_item = manager._insert_output(derived.image, derived.label, derived)
+            aligned_item = manager._insert_output(aligned.image, aligned.label, aligned)
+            aligned_item.setData(ALIGNED_DIR_ROLE, str(tmp_path / 'aligned'))
+            historical_item = manager._insert_output(historical.image, historical.label, historical)
+
+        widget.setCurrentItem(parent_item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        widget.setFocus()
+
+        def rename(text, key=Qt.Key.Key_Return):
+            QTest.keyClick(widget, Qt.Key.Key_F2)
+            editor = next(child for child in widget.findChildren(QLineEdit) if child.isVisible())
+            editor.setText(text)
+            QTest.keyClick(editor, key)
+            qapp.processEvents()
+
+        rename('  Preferred result  ')
+        assert parent_item.text() == 'Preferred result'
+        assert parent_item.toolTip().splitlines()[0] == 'Preferred result'
+        assert parent_item.toolTip().splitlines()[-1] == parent.export_path
+        assert window.export_manager.selected_output()[1] == 'stack.png'
+        rename('Discard me', Qt.Key.Key_Escape)
+        assert parent_item.text() == 'Preferred result'
+        rename(' ')
+        assert parent_item.text() == 'stack.png'
+        rename('Preferred result')
+
+        widget.setCurrentItem(derived_item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        rename('Close crop')
+        assert manager.next_retouch_label(parent.label) != derived_label
+        parent_item.setSelected(True)
+        selection = {derived.output_id, parent.output_id}
+        window.slider_wipe_right.setRange(0, 3)
+        window.chk_wipe_follow_right.setChecked(False)
+        window.slider_wipe_right.setValue(widget.row(aligned_item))
+
+        # Native multi-row model movement keeps persistent item identities.
+        model = widget.model()
+        root = QModelIndex()
+        assert model.moveRows(root, 2, 2, root, 0)
+        new_records = (derived, parent, historical, aligned)
+        assert tuple(manager.record_for_row(i).output_id for i in range(4)) == tuple(
+            record.output_id for record in new_records)
+        assert all(pixel is record.image for pixel, record in zip(window.fusion_results, new_records))
+        assert {manager.record_for_item(item).output_id for item in widget.selectedItems()} == selection
+        assert widget.currentItem() is derived_item
+        assert window.fusion_result is derived.image
+        assert manager.stacked_source(derived) is parent
+        assert window._wipe_right_image() is frame
+        assert window.slider_wipe_right.value() == widget.row(aligned_item)
+        assert aligned_item.data(ALIGNED_DIR_ROLE) == str(tmp_path / 'aligned')
+        assert [record.output_id for record in workspace_fusions(window)] == [historical.output_id, parent.output_id]
+
+        manager.MAX_HISTORY = 4
+        newest = OutputRecord.create(frame.copy(), 'New result')
+        with QSignalBlocker(widget):
+            manager._insert_output(newest.image, newest.label, newest)
+        assert widget.count() == 4
+        assert manager.record_for_image(parent.image) is None
+        assert widget.row(historical_item) == 2
+        assert widget.row(aligned_item) == 3
+    finally:
+        _destroy_main_window(qapp, window)

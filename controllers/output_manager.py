@@ -41,6 +41,7 @@ from utils.platform_utils import configure_native_worker_stack
 # provenance record of every output (identity, source context, export state).
 ALIGNED_DIR_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 OUTPUT_RECORD_ROLE = int(Qt.ItemDataRole.UserRole) + 2
+_OUTPUT_INSERTION_ROLE = int(Qt.ItemDataRole.UserRole) + 4
 
 _ACTIVE_LINEAR_DNG_WORKERS = set()
 _ACTIVE_STACK_THUMBNAIL_WORKERS = set()
@@ -427,7 +428,9 @@ def workspace_fusions(window):
     output_list = getattr(window, 'output_list', None)
     if not callable(get_record) or output_list is None:
         return
-    for row in range(output_list.count()):
+    rows = sorted(range(output_list.count()), reverse=True,
+                  key=lambda row: output_list.item(row).data(_OUTPUT_INSERTION_ROLE) or 0)
+    for row in rows:
         record = get_record(row)
         if (record is not None and record.kind in ('fusion', 'compare')
                 and record.context is not None and record.image is not None):
@@ -624,6 +627,11 @@ class OutputRecord:
     registration_details: Any = None
     source_output_names: tuple = ()
     source_output_ids: tuple = ()
+    display_name: str = ""
+
+    @property
+    def display_label(self) -> str:
+        return self.display_name or self.label
 
     @property
     def defect_repair_report(self):
@@ -701,6 +709,7 @@ class OutputManager:
 
     def __init__(self, window: Any):
         self.window = window
+        self._output_insertions = 0
         self.linear_dng_worker = None
         self.linear_dng_progress = None
         self._stack_thumbnail_worker = None
@@ -842,6 +851,46 @@ class OutputManager:
             if record is not None and record.image is image:
                 return record
         return None
+
+    def apply_output_name(self, item) -> None:
+        record = self.record_for_item(item)
+        if record is None:
+            return
+        name = item.text().strip()
+        name = name if name != record.label else ""
+        if name == record.display_name and item.text() == record.display_label:
+            return
+        record.display_name = name
+        with QSignalBlocker(self.window.output_list):
+            item.setText(record.display_label)
+            self._refresh_output_tooltip(self.window.output_list.row(item))
+
+    def move_output_rows(self, first: int, last: int, destination: int) -> None:
+        """Apply Qt's row move to the parallel pixel list and the pinned wipe row."""
+        results = self.window.fusion_results
+        count = last - first + 1
+        start = destination if destination < first else destination - count
+        moved = results[first:last + 1]
+        del results[first:last + 1]
+        results[start:start] = moved
+
+        slider = getattr(self.window, "slider_wipe_right", None)
+        if slider is None:
+            return
+        row = slider.value()
+        if first <= row <= last:
+            new_row = start + row - first
+        else:
+            new_row = row - count if row > last else row
+            if new_row >= start:
+                new_row += count
+        if new_row != row:
+            with QSignalBlocker(slider):
+                slider.setValue(new_row)
+
+    def refresh_reordered_output_comparison(self) -> None:
+        if getattr(self.window, "wipe_active", False):
+            self.window.refresh_wipe_controls()
 
 
 
@@ -999,9 +1048,12 @@ class OutputManager:
                        else watermark.export_cfg(window, target=target))
                 record.watermark_config = dict(cfg) if cfg else None
                 record.watermark_initialized = True
-        item = QListWidgetItem(label)
+        item = QListWidgetItem(record.display_label if record is not None else label)
+        self._output_insertions += 1
+        item.setData(_OUTPUT_INSERTION_ROLE, self._output_insertions)
         if record is not None:
             item.setData(OUTPUT_RECORD_ROLE, record)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
         if tooltip:
             item.setToolTip(tooltip)
         if image is not None:
@@ -1063,13 +1115,11 @@ class OutputManager:
         """
         window = self.window
         while window.output_list.count() > self.MAX_HISTORY:
-            row = window.output_list.count() - 1
-            while row >= 0:
-                record = self.record_for_row(row)
-                if record is None or not record.protected:
-                    break
-                row -= 1
-            if row < 0:
+            candidates = (row for row in range(window.output_list.count() - 1, -1, -1)
+                          if (record := self.record_for_row(row)) is None or not record.protected)
+            row = min(candidates, default=-1,
+                      key=lambda i: window.output_list.item(i).data(_OUTPUT_INSERTION_ROLE) or 0)
+            if row == -1:
                 break
             self._remove_row(row)
 
@@ -1235,7 +1285,8 @@ class OutputManager:
         if pattern is not None:
             for row in range(self.window.output_list.count()):
                 item = self.window.output_list.item(row)
-                text = item.text() if item is not None else ""
+                record = self.record_for_item(item)
+                text = record.label if record is not None else item.text()
                 match = pattern.match(text)
                 if match and match.group(1) == root:
                     used.add(int(match.group(2)))
@@ -2149,7 +2200,12 @@ class OutputManager:
 
     def show_output_context_menu(self, position: QPoint) -> None:
         target_item = self._prepare_output_context_selection(position)
+        record = self.record_for_item(target_item)
         menu = self._build_output_context_menu(target_item)
+        if record is not None:
+            rename_action = QAction(trans.t('action_rename_output'), menu)
+            rename_action.triggered.connect(lambda: self.window.output_list.editItem(target_item))
+            menu.insertAction(menu.actions()[0], rename_action)
         try:
             menu.exec(self.window.output_list.mapToGlobal(position))
         finally:

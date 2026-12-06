@@ -25,6 +25,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "No images in this folder · {subfolders} subfolders",
         "import_folder_summary_empty": "No supported images found in this folder",
         "source_list_interaction_hint": "Drag to select multiple frames · Ctrl+Drag to reorder",
+        "action_rename_output": "Rename output",
+        "output_list_interaction_hint": "F2 to rename · Ctrl+Drag to reorder",
         "msg_drop_skipped_items": "Skipped {count} dropped item(s)",
     },
     "zh": {
@@ -50,6 +52,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "当前目录无图片 · 含 {subfolders} 个子文件夹",
         "import_folder_summary_empty": "当前目录未检测到支持的图片",
         "source_list_interaction_hint": "按住左键拖动可连续多选 · 按住 Ctrl 拖动可调整顺序",
+        "action_rename_output": "重命名输出",
+        "output_list_interaction_hint": "按 F2 重命名 · 按住 Ctrl 拖动可调整顺序",
         "msg_drop_skipped_items": "已跳过 {count} 个拖入的项目",
     },
     "ja": {
@@ -75,6 +79,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "このフォルダに画像なし · サブフォルダ {subfolders} 個",
         "import_folder_summary_empty": "対応する画像が見つかりません",
         "source_list_interaction_hint": "ドラッグして複数フレームを選択 · Ctrl+ドラッグで順序を変更",
+        "action_rename_output": "出力の名前を変更",
+        "output_list_interaction_hint": "F2 で名前を変更 · Ctrl+ドラッグで順序を変更",
         "msg_drop_skipped_items": "ドロップした項目を {count} 件スキップしました",
     },
     "ko": {
@@ -100,6 +106,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "이 폴더에 이미지 없음 · 하위 폴더 {subfolders}개",
         "import_folder_summary_empty": "지원되는 이미지를 찾을 수 없습니다",
         "source_list_interaction_hint": "드래그하여 여러 프레임 선택 · Ctrl+드래그로 순서 변경",
+        "action_rename_output": "출력 이름 바꾸기",
+        "output_list_interaction_hint": "F2로 이름 바꾸기 · Ctrl+드래그로 순서 변경",
         "msg_drop_skipped_items": "끌어 놓은 항목 {count}개를 건너뛰었습니다",
     },
     "de": {
@@ -125,6 +133,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Keine Bilder in diesem Ordner · {subfolders} Unterordner",
         "import_folder_summary_empty": "Keine unterstützten Bilder in diesem Ordner gefunden",
         "source_list_interaction_hint": "Ziehen für Mehrfachauswahl · Strg+Ziehen zum Umsortieren",
+        "action_rename_output": "Ausgabe umbenennen",
+        "output_list_interaction_hint": "F2 zum Umbenennen · Strg+Ziehen zum Umsortieren",
         "msg_drop_skipped_items": "Übersprungene abgelegte Elemente: {count}",
     },
     "fr": {
@@ -150,6 +160,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Aucune image dans ce dossier · {subfolders} sous-dossiers",
         "import_folder_summary_empty": "Aucune image prise en charge trouvée dans ce dossier",
         "source_list_interaction_hint": "Glisser pour sélectionner plusieurs images · Ctrl+Glisser pour réordonner",
+        "action_rename_output": "Renommer le résultat",
+        "output_list_interaction_hint": "F2 pour renommer · Ctrl+glisser pour réordonner",
         "msg_drop_skipped_items": "Éléments déposés ignorés : {count}",
     },
     "es": {
@@ -175,6 +187,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Sin imágenes en esta carpeta · {subfolders} subcarpetas",
         "import_folder_summary_empty": "No se encontraron imágenes compatibles en esta carpeta",
         "source_list_interaction_hint": "Arrastra para seleccionar varios fotogramas · Ctrl+Arrastrar para reordenar",
+        "action_rename_output": "Cambiar nombre del resultado",
+        "output_list_interaction_hint": "F2 para cambiar el nombre · Ctrl+arrastrar para reordenar",
         "msg_drop_skipped_items": "Elementos arrastrados omitidos: {count}",
     },
     "it": {
@@ -200,6 +214,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Nessuna immagine in questa cartella · {subfolders} sottocartelle",
         "import_folder_summary_empty": "Nessuna immagine supportata trovata in questa cartella",
         "source_list_interaction_hint": "Trascina per selezionare più fotogrammi · Ctrl+Trascina per riordinare",
+        "action_rename_output": "Rinomina risultato",
+        "output_list_interaction_hint": "F2 per rinominare · Ctrl+trascina per riordinare",
         "msg_drop_skipped_items": "Elementi trascinati ignorati: {count}",
     },
     "nl": {
@@ -225,6 +241,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Geen afbeeldingen in deze map · {subfolders} submappen",
         "import_folder_summary_empty": "Geen ondersteunde afbeeldingen gevonden in deze map",
         "source_list_interaction_hint": "Sleep om meerdere frames te selecteren · Ctrl+Sleep om te herschikken",
+        "action_rename_output": "Uitvoer hernoemen",
+        "output_list_interaction_hint": "F2 om te hernoemen · Ctrl+slepen om te herschikken",
         "msg_drop_skipped_items": "Overgeslagen neergezette items: {count}",
     },
     "pl": {
@@ -250,6 +268,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Brak obrazów w tym folderze · {subfolders} podfolderów",
         "import_folder_summary_empty": "Nie znaleziono obsługiwanych obrazów w tym folderze",
         "source_list_interaction_hint": "Przeciągnij, aby zaznaczyć wiele klatek · Ctrl+Przeciągnij, aby zmienić kolejność",
+        "action_rename_output": "Zmień nazwę wyniku",
+        "output_list_interaction_hint": "F2 zmienia nazwę · Ctrl+przeciągnięcie zmienia kolejność",
         "msg_drop_skipped_items": "Pominięte przeciągnięte elementy: {count}",
     },
     "pt": {
@@ -275,6 +295,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Nenhuma imagem nesta pasta · {subfolders} subpastas",
         "import_folder_summary_empty": "Nenhuma imagem compatível encontrada nesta pasta",
         "source_list_interaction_hint": "Arraste para selecionar vários quadros · Ctrl+Arrastar para reordenar",
+        "action_rename_output": "Renomear resultado",
+        "output_list_interaction_hint": "F2 para renomear · Ctrl+arrastar para reordenar",
         "msg_drop_skipped_items": "Itens arrastados ignorados: {count}",
     },
     "ru": {
@@ -300,6 +322,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "import_folder_summary_subfolders_only": "Нет изображений в этой папке · подпапок: {subfolders}",
         "import_folder_summary_empty": "Поддерживаемые изображения не найдены",
         "source_list_interaction_hint": "Перетащите для выбора нескольких кадров · Ctrl+Перетаскивание для изменения порядка",
+        "action_rename_output": "Переименовать результат",
+        "output_list_interaction_hint": "F2 — переименовать · Ctrl+перетаскивание — изменить порядок",
         "msg_drop_skipped_items": "Пропущено перетащенных элементов: {count}",
     },
 }
