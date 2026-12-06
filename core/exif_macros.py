@@ -1,9 +1,9 @@
 """EXIF dynamic macro extraction and expansion for text labels and watermarks.
 
 Supported tokens:
-  ``{value}``, ``{date}``, ``{time}``, ``{time_ms}``, ``{datetime}``,
-  ``{camera}``, ``{lens}``, ``{aperture}``, ``{shutter}``, ``{iso}``,
-  ``{focal_length}``, ``{method}``, ``{frames}``
+  ``{value}``, ``{filename}``, ``{date}``, ``{date_compact}``, ``{time}``,
+  ``{time_short}``, ``{time_ms}``, ``{datetime}``, ``{camera}``, ``{lens}``,
+  ``{aperture}``, ``{shutter}``, ``{iso}``, ``{focal_length}``, ``{method}``, ``{frames}``
 """
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ from typing import Any, Mapping, Optional
 
 EXIF_MACRO_TOKENS: tuple[str, ...] = (
     "{value}",
+    "{filename}",
     "{date}",
+    "{date_compact}",
     "{time}",
+    "{time_short}",
     "{time_ms}",
     "{datetime}",
     "{camera}",
@@ -187,8 +190,12 @@ def _overlaps_any(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
     return any(start < s_end and end > s_start for s_start, s_end in spans)
 
 
+def _basename(filename_or_path: str) -> str:
+    return filename_or_path.replace("\\", "/").rsplit("/", 1)[-1].strip()
+
+
 def _basename_stem(filename_or_path: str) -> str:
-    name = filename_or_path.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    name = _basename(filename_or_path)
     if not name:
         return ""
     return _EXT_SUFFIX_RE.sub("", name)
@@ -511,6 +518,37 @@ def _format_frames(raw: Any) -> str:
     return _clean_text(raw)
 
 
+def _compact_date(value: str) -> str:
+    try:
+        return datetime.date.fromisoformat(value[:10]).isoformat().replace("-", "")
+    except ValueError:
+        return ""
+
+
+def _short_time(value: str) -> str:
+    try:
+        clock = datetime.time.fromisoformat(value)
+    except ValueError:
+        return ""
+    return f"{clock.hour:02d}:{clock.minute:02d}"
+
+
+_TIMESTAMP_DISPLAYS = {
+    "date_compact": ("date", _compact_date),
+    "time_short": ("time", _short_time),
+}
+
+
+def _apply_filename_metadata(meta: dict[str, str], filename: str, extract_time: bool) -> None:
+    if not filename:
+        return
+    meta["source_basename"] = _basename(_clean_text(filename))
+    if extract_time:
+        for key, value in parse_filename_timestamp(filename).items():
+            if key != "date" or key not in meta:
+                meta[key] = value
+
+
 def extract_exif_metadata(
     exif_bytes: bytes = b"",
     *,
@@ -594,17 +632,7 @@ def extract_exif_metadata(
         except Exception:
             pass
 
-    if extract_time_from_filename and filename:
-        fn_ts = parse_filename_timestamp(filename)
-        if fn_ts:
-            if "time" in fn_ts:
-                meta["time"] = fn_ts["time"]
-            if "time_ms" in fn_ts:
-                meta["time_ms"] = fn_ts["time_ms"]
-            if "datetime" in fn_ts:
-                meta["datetime"] = fn_ts["datetime"]
-            if "date" in fn_ts and "date" not in meta:
-                meta["date"] = fn_ts["date"]
+    _apply_filename_metadata(meta, filename, extract_time_from_filename)
 
     method_s = _clean_text(method)
     if method_s:
@@ -631,10 +659,8 @@ def expand_exif_macros(
 ) -> str:
     """Expand dynamic EXIF, filename-timestamp, and render macros in ``template``.
 
-    Supports ``{value}``, ``{date}``, ``{time}``, ``{time_ms}``, ``{datetime}``,
-    ``{camera}``, ``{lens}``, ``{aperture}``, ``{shutter}``, ``{iso}``,
-    ``{focal_length}``, ``{method}``, and ``{frames}``.
-    Missing tags gracefully expand to an empty string without raising errors.
+    See ``EXIF_MACRO_TOKENS`` for available tokens. Missing tags expand to an
+    empty string. The filename token is independent of timestamp extraction.
     """
     if not template:
         return ""
@@ -699,4 +725,21 @@ def expand_exif_macros(
         "frames": _format_frames(source.get("frames")),
     }
 
-    return _TOKEN_PATTERN.sub(lambda m: resolved.get(m.group(1), ""), template)
+    def replace_token(match: re.Match) -> str:
+        name = match.group(1)
+        text = resolved.get(name)
+        if text is not None:
+            return text
+        if name == "filename":
+            if filename:
+                text = _basename(_clean_text(filename))
+            else:
+                text = (_clean_text(source.get("source_basename"))
+                        or _basename(_clean_text(source.get("filename"))))
+        else:
+            base, formatter = _TIMESTAMP_DISPLAYS[name]
+            text = formatter(resolved[base])
+        resolved[name] = text
+        return text
+
+    return _TOKEN_PATTERN.sub(replace_token, template)
