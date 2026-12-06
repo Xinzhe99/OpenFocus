@@ -23,12 +23,14 @@ def _sources(tmp_path):
     return str(dng), str(tiff), str(raw)
 
 
-def test_open_folder_loads_raf_and_photos_in_natural_order(qapp, monkeypatch, tmp_path):
+@pytest.mark.parametrize('native', [False, True])
+def test_open_folder_loads_raf_and_photos_in_natural_order(qapp, monkeypatch, tmp_path, native):
     import sys
+    from pathlib import Path
     from PIL import Image
     from core import image_loader, source_frames
     from core.workers import StackLoadWorker
-    from utils import settings_store
+    from utils import file_dialogs, settings_store
 
     class RawPy:
         sizes = SimpleNamespace(width=8, height=8, raw_width=8, raw_height=8,
@@ -52,17 +54,23 @@ def test_open_folder_loads_raf_and_photos_in_natural_order(qapp, monkeypatch, tm
         (tmp_path / name).write_bytes(b'camera raw')
     Image.fromarray(np.full((8, 8, 3), 50, np.uint8)).save(tmp_path / 'frame3.png')
 
-    manager = source_manager.SourceManager(SimpleNamespace())
-    selected = SimpleNamespace(exec=lambda: source_manager.QDialog.DialogCode.Accepted,
-                               selectedFiles=lambda: [str(tmp_path)])
-    monkeypatch.setattr(source_manager.FileDialog, 'for_directories', lambda *args: selected)
-    monkeypatch.setattr(settings_store, 'get_last_dialog_dir', lambda: '')
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QLabel, QWidget
+
+    nested = tmp_path / 'nested'
+    nested.mkdir()
+    (nested / 'foreign.png').write_bytes(b'ignored nested image')
+    (tmp_path / 'notes.txt').write_text('ignored unsupported file')
+    window = QWidget()
+    manager = source_manager.SourceManager(window)
+    monkeypatch.setattr(settings_store, 'get_last_dialog_dir', lambda: str(tmp_path))
     monkeypatch.setattr(settings_store, 'set_last_dialog_dir', lambda path: None)
     monkeypatch.setattr(manager, '_ask_load_scale', lambda **kwargs: 0.5)
     results = []
 
     def load(**kwargs):
-        assert kwargs['folder'] == str(tmp_path)
+        assert Path(kwargs['folder']) == tmp_path
         assert kwargs['scale'] == 0.5 and not kwargs['linear_raw']
         worker = StackLoadWorker(image_loader.ImageStackLoader(), folder=kwargs['folder'],
                                  scale=kwargs['scale'])
@@ -70,7 +78,31 @@ def test_open_folder_loads_raf_and_photos_in_natural_order(qapp, monkeypatch, tm
         worker.run()
 
     monkeypatch.setattr(manager, '_start_load_worker', load)
+    shown = []
+
+    def choose():
+        dialog = qapp.activeModalWidget()
+        label = dialog.findChild(QLabel, 'mutedLabel')
+        for _ in range(100):
+            if label.text():
+                break
+            QTest.qWait(20)
+        shown.append(label.text())
+        dialog.accept()
+
+    def select_native(parent, caption, directory, multiple):
+        assert parent is window and caption == source_manager.trans.t('single_stack_folder_title')
+        assert Path(directory) == tmp_path and not multiple
+        return [str(tmp_path)]
+
+    monkeypatch.setattr(file_dialogs, '_use_native_folder_dialog', lambda: native)
+    monkeypatch.setattr(file_dialogs, '_native_folder_paths', select_native)
+
+    if not native:
+        QTimer.singleShot(0, choose)
     manager.prompt_and_load_stack()
+    assert shown == ([] if native else [source_manager.trans.t('single_stack_folder_count').format(count=3)])
+    window.deleteLater()
     ok, _, frames, names = results[0]
     assert ok and names == ['frame2.raf', 'frame3.png', 'frame10.RAF']
     assert [frame.shape for frame in frames] == [(4, 4, 3)] * 3
