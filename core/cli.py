@@ -37,7 +37,7 @@ from core.frame_storage import scratch_directory
 from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion,
                              get_registration, resolve_fusion_parameters,
                              resolve_registration_parameters, alignment_steps)
-from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, Message, print_error, selected_language, text
+from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, Message, format_error, selected_language, text
 from constants import (CLI_SUBCOMMANDS, LANGUAGE_PACK_ORDER, TILE_BLOCK_SIZE, TILE_OVERLAP,
                        app_display_version)
 from utils.logging_setup import (setup_logging, log_session_start, log_operation,
@@ -56,6 +56,10 @@ EXIT_USAGE = 2
 # With --json-progress, stdout belongs to NDJSON: engine and progress prose is
 # redirected to stderr, while events are written to this saved stream.
 _machine_stream = None
+
+
+def print_error(args, error, *, source=None) -> None:
+    print(format_error(args, error, source=source), file=sys.stderr)
 
 
 class _StderrProxy:

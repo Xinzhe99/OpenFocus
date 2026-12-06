@@ -34,7 +34,7 @@ class Message:
         return self.render("en")
 
 
-def print_error(args, error, *, source=None):
+def format_error(args, error, *, source=None) -> str:
     language = getattr(args, "language", "en")
     detail = error.args[0] if isinstance(error, Exception) and len(error.args) == 1 else error
     if isinstance(detail, Message):
@@ -49,7 +49,7 @@ def print_error(args, error, *, source=None):
     prefix = text("error", language)
     if source is not None:
         detail = f"{source}: {detail}"
-    print(f"{prefix} {detail}", file=sys.stderr)
+    return f"{prefix} {detail}"
 
 
 def selected_language(argv):
