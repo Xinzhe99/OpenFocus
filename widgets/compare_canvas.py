@@ -53,9 +53,11 @@ class SourceCanvas(_Canvas):
     regionChanged = pyqtSignal(object)
     viewportChanged = pyqtSignal()
 
-    def __init__(self, title: str, parent=None):
+    def __init__(self, title: str, parent=None, *, fit_upscale=False):
         super().__init__(title, parent)
+        self._fit_upscale = fit_upscale
         self._pixmap = None
+        self._pixmap_rect = None
         self._tiles = []
         self._retained_tiles = []
         self._preview_only = False
@@ -80,6 +82,11 @@ class SourceCanvas(_Canvas):
         self.setMinimumSize(180, 130)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def set_title(self, title):
+        self._title = title
+        self.setAccessibleName(title)
+        self.update()
 
     def has_image(self) -> bool:
         return min(self._source_size) > 0
@@ -107,7 +114,7 @@ class SourceCanvas(_Canvas):
             self._viewport_timer.start()
 
     def set_pixmap(self, pixmap, reset=False, *, source_size=None, preview_only=False,
-                   preserve_tiles=False):
+                   preserve_tiles=False, pixmap_rect=None):
         size = (tuple(source_size) if source_size is not None else
                 (pixmap.width(), pixmap.height()) if pixmap is not None else (0, 0))
         if not preserve_tiles or reset or size != self._source_size:
@@ -120,6 +127,7 @@ class SourceCanvas(_Canvas):
             self._retained_tiles.clear()
             self._native_status = ''
         self._pixmap = pixmap
+        self._pixmap_rect = pixmap_rect
         self._preview_only = preview_only
         self._source_size = size
         if not self.has_image():
@@ -231,9 +239,9 @@ class SourceCanvas(_Canvas):
         return self._magnification
 
     def _fit_zoom(self):
-        return min(max(1, self.width() - 8) / self._source_size[0],
-                   max(1, self.height() - 8) / self._source_size[1],
-                   1.0 / self.devicePixelRatioF())
+        zoom = min(max(1, self.width() - 8) / self._source_size[0],
+                   max(1, self.height() - 8) / self._source_size[1])
+        return zoom if self._fit_upscale else min(zoom, 1.0 / self.devicePixelRatioF())
 
     def fit(self):
         if not self.has_image():
@@ -355,7 +363,8 @@ class SourceCanvas(_Canvas):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self._actual = False
             factor = 1.15 if delta > 0 else 1 / 1.15
-            zoom = max(0.000001, min(12.0, self._zoom * factor))
+            max_zoom = 12.0 * max(1.0, self._fit_zoom()) if self._fit_upscale else 12.0
+            zoom = max(0.000001, min(max_zoom, self._zoom * factor))
             if zoom != self._zoom:
                 anchor = self.widget_to_image(event.position())
                 self._zoom = zoom
@@ -378,7 +387,7 @@ class SourceCanvas(_Canvas):
                                   self._zoom * self.devicePixelRatioF() < 1.0)
             transform = self._image_transform()
             if self._pixmap is not None:
-                source = QRectF(self._pixmap.rect())
+                source = self._pixmap_rect or QRectF(self._pixmap.rect())
                 painter.drawPixmap(transform.mapRect(QRectF(0, 0, *self._source_size)),
                                    self._pixmap, source)
             for bounds, pixmap in chain(self._retained_tiles, self._tiles):
@@ -458,33 +467,36 @@ class DetailCanvas(_Canvas):
         return (width > 0 and height > 0 and x >= bx and y >= by
                 and x + width <= bx + bw and y + height <= by + bh)
 
-    def paintEvent(self, event):  # noqa: N802
-        painter = QPainter(self)
-        theme = self._background(painter)
+    def displayed_pixels(self):
+        """Return the shared pixmap, its source rectangle and aligned bounds."""
         covered = self.has_region()
         fallback = self._pending and self._pixmap is not None and not self._pixmap.isNull()
         if self.can_show_full() and (self._view_mode == "full" or (fallback and not covered)):
-            # Whole computed result, letterboxed to keep its aspect ratio.
-            source = QRectF(0, 0, self._pixmap.width(), self._pixmap.height())
-            area = QRectF(self.rect())
-            scale = min(area.width() / max(1.0, source.width()),
-                        area.height() / max(1.0, source.height()))
-            width = source.width() * scale
-            height = source.height() * scale
-            target = QRectF(area.center().x() - width / 2.0,
-                            area.center().y() - height / 2.0, width, height)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawPixmap(target, self._pixmap, source)
-        elif covered or fallback:
-            x, y, width, height = self._region if covered else self._bounds
-            bx, by, bw, bh = self._bounds
-            source = QRectF((x - bx) * self._pixmap.width() / bw,
-                            (y - by) * self._pixmap.height() / bh,
-                            width * self._pixmap.width() / bw,
-                            height * self._pixmap.height() / bh)
+            return self._pixmap, QRectF(self._pixmap.rect()), self._bounds, True
+        if not (covered or fallback):
+            return None
+        bounds = self._region if covered else self._bounds
+        x, y, width, height = bounds
+        bx, by, bw, bh = self._bounds
+        sx, sy = self._pixmap.width() / bw, self._pixmap.height() / bh
+        source = QRectF((x - bx) * sx, (y - by) * sy, width * sx, height * sy)
+        return self._pixmap, source, bounds, False
+
+    def paintEvent(self, event):  # noqa: N802
+        painter = QPainter(self)
+        theme = self._background(painter)
+        pixels = self.displayed_pixels()
+        if pixels is not None:
+            pixmap, source, _, whole = pixels
+            target = QRectF(self.rect())
+            if whole:
+                scale = min(target.width() / source.width(), target.height() / source.height())
+                width, height = source.width() * scale, source.height() * scale
+                target = QRectF(target.center().x() - width / 2,
+                                target.center().y() - height / 2, width, height)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
-                                  source.width() > self.width() * self.devicePixelRatioF())
-            painter.drawPixmap(QRectF(self.rect()), self._pixmap, source)
+                                  whole or source.width() > self.width() * self.devicePixelRatioF())
+            painter.drawPixmap(target, pixmap, source)
         else:
             self._empty(painter, theme, self._status)
         if self._selected:

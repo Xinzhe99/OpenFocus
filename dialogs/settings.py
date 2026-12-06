@@ -8,6 +8,8 @@ from PyQt6.QtGui import QFont, QIcon
 from PyQt6.QtWidgets import (
     QDialog,
     QCheckBox,
+    QComboBox,
+    QFormLayout,
     QVBoxLayout,
     QHBoxLayout,
     QGridLayout,
@@ -99,65 +101,71 @@ def _inspect_video_dimensions(request, path, should_cancel):
 
 
 class DurationDialog(QDialog):
-    """GIF Duration 设置对话框（从 main.py 抽离）"""
+    """Settings for an animated GIF of the selected stack frames."""
+
+    _DURATION_KEY = "export/gif_duration_ms"
+    _RESOLUTION_KEY = "export/gif_resolution"
+    _DEFAULT_DURATION = 500
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(trans.t("dialog_duration_title"))
-        self.resize(350, 150)
-        self.duration = 500  # 默认500毫秒
+        from core.stack_video_export import RESOLUTION_ORDER
+        from utils.settings_store import get_settings
 
-        # 应用深色主题
+        self.setWindowTitle(trans.t("action_save_gif"))
+        self.resize(350, 150)
+        settings = get_settings()
 
         layout = QVBoxLayout(self)
-
-        # 创建组框
-        duration_group = QGroupBox(trans.t("dialog_duration_group"))
-        duration_layout = QHBoxLayout()
-
-        # 标签
-        label = QLabel(trans.t("dialog_duration_label"))
-        # Width follows the text: a fixed 120 px clipped "Dauer (ms)" and
-        # was far too narrow for the longer translations.
-        label.setMinimumWidth(max(120, label.sizeHint().width()))
-
-        # 旋转框
-        self.duration_spinbox = StepperSpinBox(minimum=50, maximum=10000,
-                                               decimals=0, step=50,
-                                               value=self.duration)
-        self.duration_spinbox.setRange(50, 10000)  # 50ms到10秒
-        self.duration_spinbox.setValue(self.duration)
-        self.duration_spinbox.setSingleStep(50)  # 每次增加50ms
+        options = QFormLayout()
+        self.duration_spinbox = StepperSpinBox(
+            minimum=50, maximum=10000, decimals=0, step=50,
+            value=self._DEFAULT_DURATION)
         self.duration_spinbox.setSuffix(" ms")
         self.duration_spinbox.setMinimumHeight(30)
         self.duration_spinbox.setMinimumWidth(180)
+        try:
+            duration = int(settings.value(self._DURATION_KEY, self._DEFAULT_DURATION, type=str))
+        except (TypeError, ValueError):
+            duration = self._DEFAULT_DURATION
+        if self.duration_spinbox.minimum() <= duration <= self.duration_spinbox.maximum():
+            self.duration_spinbox.setValue(duration)
+        options.addRow(trans.t("dialog_duration_label"), self.duration_spinbox)
 
-        duration_layout.addWidget(label)
-        duration_layout.addWidget(self.duration_spinbox)
-        duration_group.setLayout(duration_layout)
+        self.resolution_combo = QComboBox(self)
+        for resolution in RESOLUTION_ORDER:
+            self.resolution_combo.addItem(trans.t(f"video_res_{resolution}"), resolution)
+        saved_resolution = settings.value(self._RESOLUTION_KEY, "original", type=str)
+        self.resolution_combo.setCurrentIndex(max(0, self.resolution_combo.findData(saved_resolution)))
+        options.addRow(trans.t("video_export_resolution_label"), self.resolution_combo)
+        layout.addLayout(options)
 
-        # 按钮布局
         button_layout = QHBoxLayout()
         button_layout.addStretch()
-
-        self.ok_button = QPushButton(trans.t('btn_ok'))
+        self.ok_button = QPushButton(trans.t("btn_ok"))
         self.ok_button.setObjectName("primaryButton")
         self.ok_button.setDefault(True)
         self.ok_button.clicked.connect(self.accept)
-
-        self.cancel_button = QPushButton(trans.t('btn_cancel'))
+        self.cancel_button = QPushButton(trans.t("btn_cancel"))
         self.cancel_button.clicked.connect(self.reject)
-
         button_layout.addWidget(self.ok_button)
         button_layout.addWidget(self.cancel_button)
-
-        layout.addWidget(duration_group)
         layout.addLayout(button_layout)
-        register_help_target(self, "adv_startup")
+        register_help_target(self, "gif_export")
 
     def get_duration(self):
-        """返回用户设置的duration值（毫秒）"""
-        return self.duration_spinbox.value()
+        return int(self.duration_spinbox.value())
+
+    def get_resolution(self):
+        return self.resolution_combo.currentData()
+
+    def save_preferences(self):
+        from utils.settings_store import get_settings
+
+        settings = get_settings()
+        settings.setValue(self._DURATION_KEY, self.get_duration())
+        settings.setValue(self._RESOLUTION_KEY, self.get_resolution())
+        settings.sync()
 
 
 class _DownsamplePercentSpinBox(QSpinBox):
