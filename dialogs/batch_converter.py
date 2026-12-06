@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabe
 
 from core.batch_converter import (INPUT_EXTENSIONS, OUTPUT_EXTENSIONS, OUTPUT_FORMAT_ORDER,
                                   convert_batch, output_directory, same_output_format, thumbnail_rgb)
+from utils.converter_recovery import load_workspace, save_workspace
 from utils.file_dialogs import FileDialog, expand_dialog_path
 from utils.settings_store import get_converter_output_format, set_converter_output_format
 from utils.sorting import natural_sort_key
@@ -29,17 +30,51 @@ class ConverterWorker(QThread):
     progress = pyqtSignal(int)
     complete = pyqtSignal(object)
 
-    def __init__(self, sources, directory, ext, *, output_mode, max_edge, scale):
+    def __init__(self, sources, directory, ext, *, output_mode, max_edge, scale, retries=None):
         super().__init__()
         self.sources, self.directory, self.ext = sources, directory, ext
         self.output_mode, self.max_edge, self.scale = output_mode, max_edge, scale
+        self.retries = retries
 
     def run(self):
-        result = convert_batch(self.sources, self.directory, self.ext,
-                               self.isInterruptionRequested, self.item.emit, self.progress.emit,
-                               output_mode=self.output_mode, max_edge=self.max_edge,
-                               scale=self.scale, skip_same_format=True)
-        self.complete.emit(result)
+        if self.retries is None:
+            result = convert_batch(self.sources, self.directory, self.ext,
+                                   self.isInterruptionRequested, self.item.emit, self.progress.emit,
+                                   output_mode=self.output_mode, max_edge=self.max_edge,
+                                   scale=self.scale, skip_same_format=True,
+                                   recovery_paths=(None,) * len(self.sources))
+            spec = (self.output_mode, self.directory, self.ext, self.max_edge, self.scale)
+            for record in result['items']:
+                record['spec'] = spec
+            self.complete.emit(result)
+            return
+        records = [None] * len(self.sources)
+        offset = 0
+        counts = Counter(dict.fromkeys(('success', 'skipped', 'failed', 'partial',
+                                       'cancelled', 'not_started'), 0))
+        scheduler_error = None
+        for spec, entries in self.retries.items():
+            mode, directory, ext, max_edge, scale = spec
+            indices, paths = zip(*entries)
+
+            def emit(event):
+                event['index'] = indices[event['index']]
+                self.item.emit(event)
+
+            result = convert_batch(tuple(self.sources[i] for i in indices), directory, ext,
+                                   self.isInterruptionRequested, emit,
+                                   lambda progress: self.progress.emit(offset + progress),
+                                   output_mode=mode, max_edge=max_edge, scale=scale,
+                                   skip_same_format=True, recovery_paths=paths)
+            for index, record in zip(indices, result['items']):
+                record['index'] = index
+                record['spec'] = spec
+                records[index] = record
+            offset += len(entries)
+            counts.update(result['counts'])
+            scheduler_error = scheduler_error or result['scheduler_error']
+        self.complete.emit(dict(items=records, counts=counts, scheduler_error=scheduler_error,
+                                user_cancelled=self.isInterruptionRequested()))
 
 
 class ThumbnailWorker(QThread):
@@ -115,6 +150,10 @@ class BatchConverterDialog(QDialog):
         self._format_counts = Counter()
         self._close_pending = False
         self._conversion_results = None
+        self._history = {}
+        self._pending = {}
+        self._failures = {}
+        self._workspace_dirty = False
         self._terminal_rows = set()
         self.thumbnail_worker = None
         self._thumbnail_items = {}
@@ -227,10 +266,13 @@ class BatchConverterDialog(QDialog):
         row.addStretch(1)
         self.start = QPushButton(trans.t('converter_start'))
         self.start.setObjectName('primaryButton')
+        self.retry = QPushButton(trans.t('converter_retry_failed'))
+        self.retry.setToolTip(trans.t('converter_retry_original_settings'))
         self.cancel = QPushButton(trans.t('btn_cancel'))
         self.cancel.setEnabled(False)
         close = QPushButton(trans.t('btn_close'))
         row.addWidget(self.start)
+        row.addWidget(self.retry)
         row.addWidget(self.cancel)
         row.addWidget(close)
         layout.addLayout(row)
@@ -240,6 +282,7 @@ class BatchConverterDialog(QDialog):
         self.add_folder.clicked.connect(self._add_folder)
         self.browse.clicked.connect(self._browse)
         self.start.clicked.connect(self._start)
+        self.retry.clicked.connect(self._retry_failed)
         self.cancel.clicked.connect(self._cancel)
         close.clicked.connect(self.close)
         self.list.itemSelectionChanged.connect(self._update_controls)
@@ -249,10 +292,84 @@ class BatchConverterDialog(QDialog):
         self.directory.textChanged.connect(self._update_controls)
         self.directory.returnPressed.connect(self._start_if_ready)
         self.format.currentTextChanged.connect(self._format_changed)
-        for button in (self.add_files, self.add_folder, self.browse, self.start, self.cancel, close):
+        for button in (self.add_files, self.add_folder, self.browse, self.start, self.retry,
+                       self.cancel, close):
             button.setAutoDefault(False)
         self._sync_size_for_format()
         self._change_output_mode()
+        self._restore_workspace()
+        self._initial_choices = self._choices()
+
+    def _choices(self):
+        directories = dict(self._directory_values)
+        directories[self._directory_mode] = self.directory.text()
+        size = self._raster_size_index
+        if size is None:
+            size = self.output_size.currentIndex()
+        return dict(mode=self._directory_mode, directories=directories,
+                    size=size, percent=self.percent.value())
+
+    def _restore_workspace(self):
+        state = load_workspace()
+        choices = state.get('choices', {})
+        if isinstance(choices, dict):
+            mode = choices.get('mode')
+            directories = choices.get('directories', {})
+            if isinstance(directories, dict):
+                for key in self._directory_values:
+                    if isinstance(directories.get(key), str):
+                        self._directory_values[key] = directories[key]
+                self.directory.setText(self._directory_values[self._directory_mode])
+            if isinstance(mode, str) and mode in self._directory_values:
+                self.output_mode.setCurrentIndex(self.output_mode.findData(mode))
+            size = choices.get('size')
+            if type(size) is int and 0 <= size < self.output_size.count():
+                if self.format.currentText() == 'DNG':
+                    self._raster_size_index = size
+                else:
+                    self.output_size.setCurrentIndex(size)
+            if type(choices.get('percent')) is int and 1 <= choices['percent'] <= 100:
+                self.percent.setValue(choices['percent'])
+
+        sources, history = state.get('sources'), state.get('history')
+        if not isinstance(sources, list) or not isinstance(history, dict):
+            return
+        seen = set()
+        for source in sources:
+            if (not isinstance(source, str) or not os.path.isabs(source) or '\0' in source
+                    or Path(source).suffix.lower() not in INPUT_EXTENSIONS or source in seen):
+                continue
+            seen.add(source)
+            item = self._add_row(source)
+            records = history.get(source)
+            if isinstance(records, list):
+                for record in records:
+                    if self._valid_record(record):
+                        self._remember_result(source, record)
+                if source in self._history:
+                    self._render_result(item, source, self._history[source][-1])
+        self._update_controls()
+        self._pump_thumbnails()
+
+    @staticmethod
+    def _valid_record(record):
+        if not isinstance(record, dict) or record.get('status') not in (
+                'success', 'skipped', 'failed', 'partial', 'cancelled', 'not_started'):
+            return False
+        spec = record.get('spec')
+        paths = record.get('recovery_paths')
+        return (isinstance(spec, list) and len(spec) == 5
+                and spec[0] in ('sibling', 'subfolder', 'same', 'custom')
+                and isinstance(spec[1], str) and '\0' not in spec[1]
+                and spec[2] in OUTPUT_EXTENSIONS.values()
+                and spec[3] in (None, 2048, 4096, 8192)
+                and type(spec[4]) in (int, float) and 0 < spec[4] <= 1
+                and (paths is None or (isinstance(paths, list) and len(paths) == 2
+                                       and isinstance(paths[0], str)
+                                       and (paths[1] is None or isinstance(paths[1], str))))
+                and all(isinstance(record.get(key), list)
+                        and all(isinstance(text, str) for text in record[key])
+                        for key in ('outputs', 'errors')))
 
     def _format_changed(self, image_format):
         self._sync_size_for_format()
@@ -322,7 +439,8 @@ class BatchConverterDialog(QDialog):
         mode = self.output_mode.currentData()
         self.directory.setEnabled(editable and mode != 'same')
         self.browse.setEnabled(editable and mode == 'custom')
-        source = self.sources[0] if self.sources else None
+        pending_source = next(iter(self._pending), None)
+        source = pending_source or (self.sources[0] if self.sources else None)
         if selected:
             row = self.list.row(selected[0])
             if 0 <= row < len(self.sources):
@@ -344,7 +462,15 @@ class BatchConverterDialog(QDialog):
         if not notice and matching:
             notice = trans.t('converter_no_changes' if all_unchanged else 'converter_skip_unchanged')
         self._update_format_warning(image_format, notice)
-        self.start.setEnabled(editable and bool(preview) and not all_unchanged)
+        can_start = bool(preview)
+        if editable and pending_source and source not in self._pending:
+            try:
+                output_directory(pending_source, mode, self._directory_value())
+                can_start = True
+            except (ValueError, OSError):
+                can_start = False
+        self.start.setEnabled(editable and bool(pending_source) and can_start and not all_unchanged)
+        self.retry.setEnabled(editable and bool(self._failures))
         self.queue_count.setText(trans.t('converter_queue_count').format(count=len(self.sources)))
         self.empty_hint.setVisible(not self.sources)
         self.empty_hint.setGeometry(self.list.viewport().rect())
@@ -447,28 +573,33 @@ class BatchConverterDialog(QDialog):
                 continue
             seen.add(key)
             source = os.path.abspath(path)
-            self.sources.append(source)
-            item = QListWidgetItem(source)
-            item.setSizeHint(QSize(240, 88))
-            item.setIcon(self._thumbnail_placeholder)
-            item.setToolTip(source)
-            token = self._next_token
-            self._next_token += 1
-            item.setData(Qt.ItemDataRole.UserRole, token)
-            # TIFF containers can hold DNG data. Inspect their headers in the
-            # bounded preview worker instead of opening files on the GUI thread.
-            if path.suffix.lower() not in ('.tif', '.tiff'):
-                ext = next((e for e in OUTPUT_EXTENSIONS.values() if same_output_format(source, e)), None)
-                if ext:
-                    item.setData(Qt.ItemDataRole.UserRole + 3, ext)
-                    self._format_counts[ext] += 1
-            self._thumbnail_items[token] = item
-            self.list.addItem(item)
+            self._add_row(source)
             added += 1
+        self._workspace_dirty |= bool(added)
         self.summary.setText(trans.t('converter_import_status').format(
             added=added, skipped=skipped, total=len(self.sources)))
         self._update_controls()
         self._pump_thumbnails()
+
+    def _add_row(self, source):
+        self.sources.append(source)
+        self._pending[source] = None
+        item = QListWidgetItem(source)
+        item.setSizeHint(QSize(240, 88))
+        item.setIcon(self._thumbnail_placeholder)
+        item.setToolTip(source)
+        token = self._next_token
+        self._next_token += 1
+        item.setData(Qt.ItemDataRole.UserRole, token)
+        # TIFF containers can hold DNG data. Inspect headers in the preview worker.
+        if Path(source).suffix.lower() not in ('.tif', '.tiff'):
+            ext = next((e for e in OUTPUT_EXTENSIONS.values() if same_output_format(source, e)), None)
+            if ext:
+                item.setData(Qt.ItemDataRole.UserRole + 3, ext)
+                self._format_counts[ext] += 1
+        self._thumbnail_items[token] = item
+        self.list.addItem(item)
+        return item
 
     def _add_files(self):
         if self._busy or self._close_pending:
@@ -491,7 +622,10 @@ class BatchConverterDialog(QDialog):
         with QSignalBlocker(self.list):
             for row in rows:
                 item = self.list.takeItem(row)
-                self.sources.pop(row)
+                source = self.sources.pop(row)
+                self._history.pop(source, None)
+                self._pending.pop(source, None)
+                self._failures.pop(source, None)
                 token = item.data(Qt.ItemDataRole.UserRole)
                 tokens.add(token)
                 ext = item.data(Qt.ItemDataRole.UserRole + 3)
@@ -503,6 +637,7 @@ class BatchConverterDialog(QDialog):
         if self.thumbnail_worker:
             self.thumbnail_worker.discard(tokens)
         if tokens:
+            self._workspace_dirty = True
             self.summary.clear()
         self._pump_thumbnails()
         self._update_controls()
@@ -519,22 +654,37 @@ class BatchConverterDialog(QDialog):
     def _start(self):
         if not self.start.isEnabled():
             return
-        self._conversion_results = None
+        rows = [index for index, source in enumerate(self.sources) if source in self._pending]
+        self._run(rows)
+
+    def _prepare_retry(self):
+        rows, groups = [], {}
+        for row, source in enumerate(self.sources):
+            if (record := self._failures.get(source)) is not None:
+                entries = groups.setdefault(tuple(record['spec']), [])
+                entries.append((len(rows), record.get('recovery_paths')))
+                rows.append(row)
+        return rows, groups
+
+    def _retry_failed(self):
+        if self.retry.isEnabled():
+            rows, groups = self._prepare_retry()
+            self._run(rows, groups)
+
+    def _run(self, rows, retries=None):
+        self._run_rows = rows
         self._terminal_rows.clear()
-        for index, path in enumerate(self.sources):
-            self.list.item(index).setText(path)
-            self.list.item(index).setToolTip('')
         self._busy = True
         self._update_controls()
         self.cancel.setEnabled(True)
-        self.progress.setRange(0, len(self.sources))
+        self.progress.setRange(0, len(rows))
         self.progress.setValue(0)
         self.progress.show()
-        self.summary.setText('')
+        self.summary.clear()
         max_edge, scale = self._resize_options()
-        self.worker = ConverterWorker(tuple(self.sources), self._directory_value(),
+        self.worker = ConverterWorker(tuple(self.sources[row] for row in rows), self._directory_value(),
                                       OUTPUT_EXTENSIONS[self.format.currentText()],
-                                      output_mode=self.output_mode.currentData(),
+                                      output_mode=self.output_mode.currentData(), retries=retries,
                                       max_edge=max_edge, scale=scale)
         self.worker.item.connect(self._item)
         self.worker.progress.connect(self.progress.setValue)
@@ -546,6 +696,7 @@ class BatchConverterDialog(QDialog):
         index = event['index']
         if index in self._terminal_rows:
             return
+        index = self._run_rows[index]
         row = self.list.item(index)
         if row is None:
             return
@@ -556,7 +707,7 @@ class BatchConverterDialog(QDialog):
             if event['error']:
                 text += ' — ' + event['error']
         else:
-            self._terminal_rows.add(index)
+            self._terminal_rows.add(event['index'])
             text = trans.t('converter_status_' + status)
             if event['error']:
                 text += ' — ' + event['error']
@@ -564,16 +715,40 @@ class BatchConverterDialog(QDialog):
         row.setToolTip(self.sources[index])
 
     def _show_result_details(self, row):
-        if self._conversion_results is None:
+        source = self.sources[self.list.row(row)]
+        if records := self._history.get(source):
+            attempts = []
+            for record in records:
+                spec = record['spec']
+                details = [trans.t('converter_status_' + record['status']), spec[2]]
+                if paths := record.get('recovery_paths'):
+                    if paths[1]:
+                        details.append(paths[1])
+                details.extend(record['outputs'])
+                details.extend(record['errors'])
+                attempts.append('\n'.join(details))
+            QMessageBox.information(self, trans.t('converter_title'),
+                                    source + '\n\n' + '\n\n'.join(attempts))
+
+    def _remember_result(self, source, record):
+        self._history.setdefault(source, []).append(record)
+        status = record['status']
+        if status in ('cancelled', 'not_started'):
             return
-        index = row.data(Qt.ItemDataRole.UserRole + 2)
-        if index is None:
+        if status == 'failed' and record.get('stop_reason') == 'user_cancel':
             return
-        record = self._conversion_results['items'][index]
-        details = [record['source'], trans.t('converter_status_' + record['status'])]
-        details.extend(record['outputs'])
-        details.extend(record['errors'])
-        QMessageBox.information(self, trans.t('converter_title'), '\n'.join(details))
+        self._pending.pop(source, None)
+        if status == 'failed' and not record['outputs']:
+            self._failures[source] = record
+        else:
+            self._failures.pop(source, None)
+
+    @staticmethod
+    def _render_result(row, source, record):
+        text = trans.t('converter_status_' + record['status'])
+        if record['errors']:
+            text += ' — ' + record['errors'][-1]
+        row.setText(Path(source).name + '\n' + text)
 
     def _cancel(self):
         if self.worker:
@@ -583,8 +758,10 @@ class BatchConverterDialog(QDialog):
 
     def _complete(self, result):
         self._conversion_results = result
-        for index in range(len(result['items'])):
-            self.list.item(index).setData(Qt.ItemDataRole.UserRole + 2, index)
+        for index, record in zip(self._run_rows, result['items']):
+            source = self.sources[index]
+            self._remember_result(source, record)
+        self._workspace_dirty = True
         counts = result['counts']
         summary = ' · '.join(f"{trans.t('converter_status_' + status)}: {counts[status]}"
                              for status in ('success', 'skipped', 'failed', 'partial', 'cancelled', 'not_started'))
@@ -639,7 +816,7 @@ class BatchConverterDialog(QDialog):
         self._pump_thumbnails()
 
     def _thumbnail_finished(self):
-        if self._close_pending and not (self.worker and self.worker.isRunning()):
+        if self._close_pending and not self._busy:
             self.close()
 
     def _request_close(self):
@@ -649,15 +826,24 @@ class BatchConverterDialog(QDialog):
             self._cancel()
         if self.thumbnail_worker and self.thumbnail_worker.isRunning():
             self.thumbnail_worker.stop()
-        return ((self.worker and self.worker.isRunning()) or
+        return ((self._busy and self.worker is not None) or
                 (self.thumbnail_worker and self.thumbnail_worker.isRunning()))
+
+    def _save_workspace(self):
+        choices = self._choices()
+        if self._workspace_dirty or choices != self._initial_choices:
+            if save_workspace(choices, self.sources, self._history):
+                self._workspace_dirty = False
+                self._initial_choices = choices
 
     def reject(self):
         if not self._request_close():
+            self._save_workspace()
             super().reject()
 
     def closeEvent(self, event):
         if self._request_close():
             event.ignore()
         else:
+            self._save_workspace()
             super().closeEvent(event)

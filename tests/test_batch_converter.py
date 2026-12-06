@@ -151,6 +151,14 @@ def test_insufficient_memory_and_existing_file(tmp_path, monkeypatch):
     assert existing.read_bytes() == b'keep'
 
 
+@pytest.fixture(autouse=True)
+def isolated_converter_workspace(request, monkeypatch):
+    if 'qapp' in request.fixturenames:
+        from utils import converter_recovery
+        path = request.getfixturevalue('tmp_path') / 'workspace'
+        monkeypatch.setattr(converter_recovery, 'user_data_dir', lambda: path)
+
+
 @pytest.fixture
 def clean_converter_format(qapp):
     """Start each dialog test without a remembered converter format."""
@@ -506,6 +514,90 @@ def test_converter_mixed_queue_skips_unchanged_and_writes_resized_sibling(
         assert details and str(dest / '2.jpg') in details[0]
     finally:
         dialog.close()
+
+
+def test_converter_reopens_and_retries_only_failed_rows(qapp, tmp_path, monkeypatch,
+                                                      clean_converter_format):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from dialogs.batch_converter import BatchConverterDialog, QMessageBox
+
+    good = tmp_path / '1.png'
+    bad = tmp_path / '2.png'
+    pending = tmp_path / '3.png'
+    original = tmp_path / 'original'
+    changed = tmp_path / 'changed'
+    Image.new('RGB', (16, 12)).save(good)
+    Image.new('RGB', (16, 12)).save(pending)
+    bad.write_bytes(b'broken image')
+
+    def click_and_finish(dialog, button):
+        assert button.isEnabled()
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert dialog.worker.wait(10000)
+        qapp.processEvents()
+        return dialog._conversion_results['items']
+
+    def close(dialog):
+        dialog.close()
+        if dialog.thumbnail_worker is not None:
+            assert dialog.thumbnail_worker.wait(5000)
+        qapp.processEvents()
+        assert not dialog.isVisible()
+
+    first = BatchConverterDialog()
+    first.show()
+    try:
+        first._append([good, bad])
+        first.output_mode.setCurrentIndex(first.output_mode.findData('custom'))
+        first.directory.setText(str(original))
+        first.format.setCurrentText('JPEG')
+        first.output_size.setCurrentIndex(first.output_size.findData('percent'))
+        first.percent.setValue(75)
+        assert [row['status'] for row in click_and_finish(first, first.start)] == ['success', 'failed']
+        first._append([pending])
+        first.directory.setText(str(changed))
+    finally:
+        close(first)
+    pending.unlink()
+
+    second = BatchConverterDialog()
+    second.show()
+    details = []
+    monkeypatch.setattr(QMessageBox, 'information', lambda *args: details.append(args[2]))
+    try:
+        assert second.sources == list(map(str, (good, bad, pending)))
+        assert second.directory.text() == str(changed)
+        assert second.format.currentText() == 'JPEG'
+        assert second.output_size.currentData() == 'percent' and second.percent.value() == 75
+        assert second.worker is None and second.start.isEnabled() and second.retry.isEnabled()
+        second._show_result_details(second.list.item(0))
+        assert str(original / '1.jpg') in details[-1]
+
+        backup = original.rename(tmp_path / 'backup')
+        original.write_bytes(b'blocked target')
+        Image.new('RGB', (16, 12)).save(bad)
+        blocked, = click_and_finish(second, second.retry)
+        assert blocked['status'] == 'failed' and blocked['source'] == str(bad)
+        assert original.read_bytes() == b'blocked target'
+
+        original.unlink()
+        backup.rename(original)
+        reserved = original / '2.jpg'
+        reserved.write_bytes(b'keep')
+        retried, = click_and_finish(second, second.retry)
+        assert retried['status'] == 'success' and retried['source'] == str(bad)
+        assert reserved.read_bytes() == b'keep'
+        assert not changed.exists()
+        assert len(list(original.iterdir())) == 3
+        with Image.open(retried['outputs'][0]) as image:
+            assert image.size == (12, 9)
+        second._show_result_details(second.list.item(1))
+        assert details[-1].count(converter.trans.t('converter_status_failed')) == 2
+        assert retried['outputs'][0] in details[-1]
+        assert second.start.isEnabled() and not second.retry.isEnabled()
+    finally:
+        close(second)
 
 
 def test_converter_identifies_tiff_off_gui_thread(qapp, tmp_path, monkeypatch, clean_converter_format):
@@ -1783,3 +1875,13 @@ def test_queued_progress_survives_cancel_and_exposes_complete_details(qapp, tmp_
             worker.requestInterruption()
             worker.wait(5000)
         dialog.close()
+
+    reopened = BatchConverterDialog()
+    try:
+        assert reopened.sources == [str(source)]
+        assert reopened.worker is None
+        assert not reopened.start.isEnabled() and not reopened.retry.isEnabled()
+        reopened._show_result_details(reopened.list.item(0))
+        assert all(details[-1].count(path) == 1 for path in paths)
+    finally:
+        reopened.close()
