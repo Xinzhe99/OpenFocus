@@ -284,7 +284,7 @@ Haz clic en **Revisar fotogramas** bajo el encabezado de la lista de origen para
 - **Acercar/Alejar**: rueda sobre la imagen de origen o resultado, también manteniendo `Ctrl`
 - **Lupa**: mantén pulsado el botón izquierdo; la rueda cambia el aumento y `Ctrl` + rueda cambia el tamaño del cuadrado. Cada panel recuerda su tamaño
 - **Ajustar a la ventana**: clic con el botón central
-- **Desplazar**: arrastra con el botón derecho o mantén Espacio y arrastra con el izquierdo
+- Para **desplazar** cualquiera de las dos imágenes, mantén pulsada la barra espaciadora y arrastra con el botón izquierdo. También puedes arrastrar la imagen de origen con el botón derecho. Haz clic derecho en la imagen del resultado para abrir su menú.
 
 En imágenes de origen grandes, la lupa empieza al 100 % nativo; el porcentaje indica píxeles del dispositivo por píxel original. La vista principal alcanza el 800 %. Las pilas JPEG y RAW se abren con vistas previas limitadas cuando están disponibles. Para inspeccionar detalles, un trabajador carga los píxeles originales y entrega solo la región visible. El original seleccionado se conserva para inspecciones sucesivas y se libera al cambiar o vaciar la fuente. La primera decodificación sigue necesitando RAM suficiente y puede tardar más que abrir la vista previa.
 
