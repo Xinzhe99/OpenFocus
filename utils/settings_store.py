@@ -27,6 +27,7 @@ APPLICATION = "OpenFocus"
 MAX_RECENT_FILES = 8
 MAX_RECENT_PROJECTS = 8
 MAX_RECENT_DIALOG_DIRS = 8
+MAX_WATCH_FOLDER_PAIRS = 8
 
 # First-run theme. Light reads better on a fresh install for most users; a
 # saved preference always wins, so an existing dark-theme user stays dark.
@@ -50,6 +51,7 @@ LAST_STACK_FOLDER_KEY = "ui/last_stack_folder"
 LAST_STACK_MODE_KEY = "ui/last_stack_mode"
 LAST_DIALOG_DIR_KEY = "ui/last_dialog_dir"
 RECENT_DIALOG_DIRS_KEY = "ui/recent_dialog_dirs"
+WATCH_FOLDER_METHODS_KEY = "watch_folder/methods_by_pair"
 LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
@@ -729,6 +731,31 @@ def set_converter_output_format(fmt: str) -> None:
     from core.batch_converter import OUTPUT_EXTENSIONS
     if fmt in OUTPUT_EXTENSIONS:
         get_settings().setValue(CONVERTER_FORMAT_KEY, fmt)
+
+
+def watch_folder_pair(source: str, destination: str) -> str:
+    """Settings key for an ordered pair of watch folder paths."""
+    if not source or not destination:
+        return ""
+    return json.dumps([os.path.normcase(os.path.abspath(path)) for path in (source, destination)])
+
+
+def get_watch_folder_methods(store: QSettings, pair: str) -> dict:
+    methods = _loads_object(store.value(WATCH_FOLDER_METHODS_KEY)).get(pair)
+    return methods if isinstance(methods, dict) else {}
+
+
+def save_watch_folder_methods(store: QSettings, pair: str, fusion: str, registration: str) -> None:
+    if not pair:
+        return
+    history = _loads_object(store.value(WATCH_FOLDER_METHODS_KEY))
+    recent = {pair: {"fusion": fusion, "registration": registration}}
+    for key, methods in history.items():
+        if len(recent) == MAX_WATCH_FOLDER_PAIRS:
+            break
+        if isinstance(methods, dict):
+            recent.setdefault(key, methods)
+    store.setValue(WATCH_FOLDER_METHODS_KEY, json.dumps(recent))
 
 
 def get_recent_dialog_dirs() -> list[str]:
