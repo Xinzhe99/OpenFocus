@@ -48,6 +48,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
+- Auto background reports disk storage, on-demand decoding, and a switch from
+  GPU to CPU when they occur. Memory errors include recovery guidance.
 - Linear RAW decoding demosaics Bayer frames with a native AHD kernel that
   produces exactly the samples LibRaw's AHD develop produces, in about a third
   of the time on one thread (0.28 s instead of 0.91 s for a 20-megapixel
