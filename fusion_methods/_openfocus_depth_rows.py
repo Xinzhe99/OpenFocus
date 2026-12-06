@@ -7,7 +7,9 @@ Q12 state and guided forward history independently of these planes.
 import numpy as np
 
 from fusion_methods._depth_kernel import njit
-from fusion_methods._openfocus_kernels import merge_rows, _nb_merge_rows
+from fusion_methods._openfocus_kernels import get_nb_merge_rows, merge_rows
+
+_nb_merge_rows = get_nb_merge_rows()
 
 
 def reciprocal32(divisor):

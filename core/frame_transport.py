@@ -164,7 +164,9 @@ class FrameEncoder:
         self._shm_bytes = 0
 
     def close(self, *, unlink=False):
-        """Release any SharedMemory handles created by this encoder."""
+        """Release any SharedMemory handles and borrowed array references held by this encoder."""
+        self._keep.clear()
+        self._memo.clear()
         handles = self._shm_handles
         self._shm_handles = []
         self._shm_bytes = 0
@@ -180,6 +182,13 @@ class FrameEncoder:
                     pass
                 except Exception:
                     pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close(unlink=True)
+        return False
 
     def __del__(self):
         self.close(unlink=True)

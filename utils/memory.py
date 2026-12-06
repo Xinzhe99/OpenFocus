@@ -10,8 +10,12 @@ Everything here uses the standard library and platform APIs. Unknown readings
 remain zero so admission can refuse work rather than inventing spare RAM.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import sys
+from typing import Any
+
+_ACTIVE_EXECUTION: ContextVar[Any] = ContextVar("openfocus_execution", default=None)
 
 
 class InsufficientMemoryError(MemoryError):
@@ -390,11 +394,9 @@ def scoped_opencv_threads(threads: int | None = None):
         yield
         return
 
-    exec_mod = sys.modules.get("fusion_methods._openfocus_execution")
-    if exec_mod is not None and getattr(exec_mod, "_current", None) is not None:
-        if exec_mod._current.get() is not None:
-            yield
-            return
+    if _ACTIVE_EXECUTION.get() is not None:
+        yield
+        return
 
     if threads == 1 or not _active_backend_bounds_threads():
         yield

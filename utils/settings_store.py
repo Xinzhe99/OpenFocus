@@ -74,64 +74,94 @@ REPORTS_AUTO_SEND_KEY = "reports/auto_send"
 REPORTS_CHOICE_KEY = "reports/auto_send_choice"
 
 
+def _parse_bool(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in ("true", "1", "yes", "on")
+
+
+def _parse_float(raw: Any) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite float")
+    return value
+
+
+def _parse_sharpen_strength(raw: Any) -> Any:
+    if isinstance(raw, str) and raw.isdecimal():
+        raw = int(raw)
+    return validate_sharpen_strength(raw)
+
+
+_CASTERS: dict[Any, Any] = {
+    "str": str,
+    "float": _parse_float,
+    "int": int,
+    "bool": _parse_bool,
+    "sharpen_strength": _parse_sharpen_strength,
+    float: _parse_float,
+    bool: _parse_bool,
+}
+
+
 _PERSISTED_FIELDS = {
     "thread_count": ("rendering/thread_count", 0, int),
-    "resource_preference": ("rendering/resource_preference", "balanced", "str"),
-    "storage_directory": ("rendering/storage_directory", "", "str"),
-    "tile_enabled": ("rendering/tile_enabled", True, "bool"),
+    "resource_preference": ("rendering/resource_preference", "balanced", str),
+    "storage_directory": ("rendering/storage_directory", "", str),
+    "tile_enabled": ("rendering/tile_enabled", True, bool),
     "tile_block_size": ("rendering/tile_block_size", TILE_BLOCK_SIZE, int),
     "tile_overlap": ("rendering/tile_overlap", TILE_OVERLAP, int),
     "tile_threshold": ("rendering/tile_threshold", TILE_THRESHOLD, int),
     "reg_downscale_width": ("registration/downscale_width", 1024, int),
     "ai_batch_size": ("rendering/ai_batch_size", 2, int),
-    "use_gpu": ("rendering/use_gpu", True, "bool"),
-    "align_cache_enabled": ("rendering/align_cache_enabled", True, "bool"),
-    "output_name_prefix": ("export/name_prefix", "", "str"),
-    "strip_exif_on_export": ("export/strip_exif_on_export", False, "bool"),
-    "export_copy_path": ("export/copy_path", "default", "str"),
-    "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, "bool"),
-    "output_filename_template": ("export/filename_template", "", "str"),
-    "render_complete_sound": ("ui/render_complete_sound", True, "bool"),
-    "restore_last_stack": ("ui/restore_last_stack", False, "bool"),
-    "experimental_features": ("ui/experimental_features", False, "bool"),
-    "legacy_features": ("ui/legacy_features", False, "bool"),
-    "auto_error_reports": (REPORTS_AUTO_SEND_KEY, True, "bool"),
-    "theme_mode": ("ui/theme", DEFAULT_THEME, "str"),
-    "font_size_mode": ("ui/font_size_mode", "medium", "str"),
+    "use_gpu": ("rendering/use_gpu", True, bool),
+    "align_cache_enabled": ("rendering/align_cache_enabled", True, bool),
+    "output_name_prefix": ("export/name_prefix", "", str),
+    "strip_exif_on_export": ("export/strip_exif_on_export", False, bool),
+    "export_copy_path": ("export/copy_path", "default", str),
+    "enable_ui_icc_preview": ("ui/enable_ui_icc_preview", True, bool),
+    "output_filename_template": ("export/filename_template", "", str),
+    "render_complete_sound": ("ui/render_complete_sound", True, bool),
+    "restore_last_stack": ("ui/restore_last_stack", False, bool),
+    "experimental_features": ("ui/experimental_features", False, bool),
+    "legacy_features": ("ui/legacy_features", False, bool),
+    "auto_error_reports": (REPORTS_AUTO_SEND_KEY, True, bool),
+    "theme_mode": ("ui/theme", DEFAULT_THEME, str),
+    "font_size_mode": ("ui/font_size_mode", "medium", str),
     "custom_font_size": ("ui/custom_font_size", UI_FONT_PRESETS['medium'], int),
-    "scale_bar_enabled": ("export/scale_bar_enabled", False, "bool"),
-    "scale_um_per_px_manual": ("export/scale_um_per_px_manual", 0.0, "float"),
-    "scale_bar_position": ("export/scale_bar_position", "bottom-right", "str"),
-    "scale_bar_target": ("export/scale_bar_target", "all", "str"),
-    "scale_bar_color": ("export/scale_bar_color", "auto", "str"),
-    "scale_bar_font_family": ("export/scale_bar_font_family", "", "str"),
-    "scale_bar_font_size": ("export/scale_bar_font_size", 0.0, "float"),
-    "scale_bar_font_bold": ("export/scale_bar_font_bold", False, "bool"),
-    "scale_bar_text_align": ("export/scale_bar_text_align", "auto", "str"),
-    "scale_bar_custom_x": ("export/scale_bar_custom_x", 0.95, "float"),
-    "scale_bar_custom_y": ("export/scale_bar_custom_y", 0.95, "float"),
-    "watermark_font_family": ("export/watermark_font_family", "", "str"),
-    "watermark_size_percent": ("export/watermark_size_percent", 3.5, "float"),
-    "watermark_opacity": ("export/watermark_opacity", 0.28, "float"),
-    "watermark_color": ("export/watermark_color", "white", "str"),
-    "watermark_angle": ("export/watermark_angle", -25.0, "float"),
-    "watermark_density": ("export/watermark_density", "standard", "str"),
-    "watermark_copyright_enabled": ("export/watermark_copyright_enabled", False, "bool"),
-    "watermark_copyright_position": ("export/watermark_copyright_position", "prefix", "str"),
-    "watermark_source_enabled": ("export/watermark_source", True, "bool"),
-    "watermark_registered_enabled": ("export/watermark_registered", False, "bool"),
-    "watermark_output_enabled": ("export/watermark_output", True, "bool"),
-    "base_frame_correct": ("fusion/base_frame_correct", False, "bool"),
-    "exposure_match": ("fusion/exposure_match", True, "bool"),
-    "exposure_match_rgb": ("fusion/exposure_match_rgb", False, "bool"),
-    "auto_defect_repair": ("fusion/auto_defect_repair", False, "bool"),
-    "stack_reverse_order": ("fusion/stack_reverse_order", False, "bool"),
-    "sharpen_output": ("fusion/sharpen_output", False, "bool"),
-    "sharpen_strength": ("fusion/sharpen_strength", DEFAULT_SHARPEN_STRENGTH, "sharpen_strength"),
-    "ask_load_scale": ("ui/ask_load_scale", True, "bool"),
-    "load_scale_default": ("ui/load_scale_default", 1.0, "float"),
-    "retouch_undo_strokes": ("retouch/undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES, "int"),
-    "retouch_undo_mib": ("retouch/undo_mib", RETOUCH_UNDO_DEFAULT_MIB, "int"),
+    "scale_bar_enabled": ("export/scale_bar_enabled", False, bool),
+    "scale_um_per_px_manual": ("export/scale_um_per_px_manual", 0.0, float),
+    "scale_bar_position": ("export/scale_bar_position", "bottom-right", str),
+    "scale_bar_target": ("export/scale_bar_target", "all", str),
+    "scale_bar_color": ("export/scale_bar_color", "auto", str),
+    "scale_bar_font_family": ("export/scale_bar_font_family", "", str),
+    "scale_bar_font_size": ("export/scale_bar_font_size", 0.0, float),
+    "scale_bar_font_bold": ("export/scale_bar_font_bold", False, bool),
+    "scale_bar_text_align": ("export/scale_bar_text_align", "auto", str),
+    "scale_bar_custom_x": ("export/scale_bar_custom_x", 0.95, float),
+    "scale_bar_custom_y": ("export/scale_bar_custom_y", 0.95, float),
+    "watermark_font_family": ("export/watermark_font_family", "", str),
+    "watermark_size_percent": ("export/watermark_size_percent", 3.5, float),
+    "watermark_opacity": ("export/watermark_opacity", 0.28, float),
+    "watermark_color": ("export/watermark_color", "white", str),
+    "watermark_angle": ("export/watermark_angle", -25.0, float),
+    "watermark_density": ("export/watermark_density", "standard", str),
+    "watermark_copyright_enabled": ("export/watermark_copyright_enabled", False, bool),
+    "watermark_copyright_position": ("export/watermark_copyright_position", "prefix", str),
+    "watermark_source_enabled": ("export/watermark_source", True, bool),
+    "watermark_registered_enabled": ("export/watermark_registered", False, bool),
+    "watermark_output_enabled": ("export/watermark_output", True, bool),
+    "base_frame_correct": ("fusion/base_frame_correct", False, bool),
+    "exposure_match": ("fusion/exposure_match", True, bool),
+    "exposure_match_rgb": ("fusion/exposure_match_rgb", False, bool),
+    "auto_defect_repair": ("fusion/auto_defect_repair", False, bool),
+    "stack_reverse_order": ("fusion/stack_reverse_order", False, bool),
+    "sharpen_output": ("fusion/sharpen_output", False, bool),
+    "sharpen_strength": ("fusion/sharpen_strength", DEFAULT_SHARPEN_STRENGTH, _parse_sharpen_strength),
+    "ask_load_scale": ("ui/ask_load_scale", True, bool),
+    "load_scale_default": ("ui/load_scale_default", 1.0, float),
+    "retouch_undo_strokes": ("retouch/undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES, int),
+    "retouch_undo_mib": ("retouch/undo_mib", RETOUCH_UNDO_DEFAULT_MIB, int),
 }
 
 
@@ -186,26 +216,15 @@ def reset_settings_singleton() -> None:
     _settings_singleton = None
 
 
-_STR_KINDS = {"str": str, "float": float, "int": int}
-
-
 def _cast(raw: Any, kind: Any, default: Any) -> Any:
+    if raw is None:
+        return default
+    caster = _CASTERS.get(kind, kind)
+    if not callable(caster):
+        return default
     try:
-        if raw is None:
-            return default
-        if kind == "bool":
-            if isinstance(raw, bool):
-                return raw
-            return str(raw).strip().lower() in ("true", "1", "yes", "on")
-        if kind == "sharpen_strength":
-            if isinstance(raw, str) and raw.isdecimal():
-                raw = int(raw)
-            return validate_sharpen_strength(raw)
-        if isinstance(kind, str):
-            kind = _STR_KINDS[kind]
-        value = kind(raw)
-        return default if kind is float and not math.isfinite(value) else value
-    except (TypeError, ValueError, OverflowError, KeyError):
+        return caster(raw)
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -328,7 +347,7 @@ def _legacy_parameters(settings):
                              ("fusion/of_blend_smoothing", ("openfocus_a", "openfocus_c"))):
             raw = settings.value(old)
             if settings.contains(old) and not isinstance(raw, bool):
-                value = _cast(raw, "float", None)
+                value = _cast(raw, float, None)
                 smoothing.update({method: value for method in methods})
     for method, key in (("openfocus_a", "blend_smoothing"),
                         ("openfocus_b", "depth_smoothing"),

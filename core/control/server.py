@@ -494,10 +494,10 @@ class ControlServer(QObject):
         """Reject Windows pipe clients whose machine cannot be verified."""
         if os.name != "nt":
             return True
-        try:
-            import ctypes
-            from ctypes import wintypes
+        import ctypes
+        from ctypes import wintypes
 
+        try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             get_client = kernel32.GetNamedPipeClientComputerNameW
             get_client.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.ULONG]
@@ -524,7 +524,7 @@ class ControlServer(QObject):
                              ctypes.get_last_error())
                 return False
             return client_name.value.lstrip("\\").casefold() == local_name.value.casefold()
-        except Exception:
+        except (OSError, AttributeError, TypeError, ValueError, OverflowError, RuntimeError, ctypes.ArgumentError):
             _log.exception("control: client locality check failed")
             return False
 
@@ -612,12 +612,13 @@ class ControlServer(QObject):
         """
         try:
             return encode(response)
-        except Exception:
+        except (ControlError, TypeError, ValueError, OverflowError):
             try:
+                request_id = str(response.get("id", "0")) if isinstance(response, dict) else "0"
                 return encode(error_response(
-                    str(response.get("id", "0")),
+                    request_id,
                     ControlError("internal", "Response is too large or cannot be encoded")))
-            except Exception:
+            except (ControlError, TypeError, ValueError, OverflowError):
                 return None
 
     def _reject_request(self, connection, message):
@@ -629,7 +630,7 @@ class ControlServer(QObject):
             connection.write(encode(error_response(
                 "0", ControlError("bad_request", message))))
             connection.flush()
-        except Exception:
+        except (ControlError, TypeError, ValueError, OSError, RuntimeError):
             connection.abort()
             return
         connection.disconnectFromServer()

@@ -5,7 +5,6 @@ when compilation or startup memory cannot be admitted.
 """
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import os
-import sys
 from threading import Event
 
 from llvmlite import ir
@@ -13,6 +12,8 @@ from numba import config, njit as _numba_njit, types
 from numba.core.errors import NumbaError
 from numba.extending import intrinsic
 import numpy as np
+
+from utils.memory import _ACTIVE_EXECUTION
 
 
 _BAND_ROWS = 128
@@ -509,14 +510,11 @@ def worker_count(elements: int, height: int, band: int = _BAND_ROWS,
     bands = (height + band - 1) // band
     if bands <= 1 or elements < min_elements:
         return 1
-    exec_mod = sys.modules.get('fusion_methods._openfocus_execution')
-    current = getattr(exec_mod, '_current', None)
-    if current is not None:
-        job = current.get()
-        if job is not None:
-            if not job.row_mode:
-                return 1
-            return max(1, min(max_workers, int(job.workers), bands))
+    job = _ACTIVE_EXECUTION.get()
+    if job is not None:
+        if not job.row_mode:
+            return 1
+        return max(1, min(max_workers, int(job.workers), bands))
     try:
         from utils.platform_utils import cpu_limits
         physical, logical = cpu_limits()[:2]

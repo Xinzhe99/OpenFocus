@@ -1,14 +1,13 @@
 """One bounded execution layer for an OpenFocus job and its ordered row passes."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import contextmanager
-from contextvars import ContextVar
 from functools import wraps
 from inspect import signature
 from threading import Event
 
 from core.frame_storage import capture_scratch, run_with_scratch, scratch_directory
+from utils.memory import _ACTIVE_EXECUTION as _current
 
-_current = ContextVar('openfocus_execution', default=None)
 _ROW_PARALLEL_PIXELS = 512 * 512
 
 

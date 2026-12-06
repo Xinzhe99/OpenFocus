@@ -1473,13 +1473,7 @@ _DEFAULT_OUTPUT_U16_TO_F32_ROWS = output_u16_to_f32_rows
 _DEFAULT_OUTPUT_U16_TO_U8_ROWS = output_u16_to_u8_rows
 
 
-_EXPORTED_LAZY_FUNCS = {"_nb_merge_rows"}
-for _lazy_name in _EXPORTED_LAZY_FUNCS:
-    globals().pop(_lazy_name, None)
-
-
-def __getattr__(name):
-    if name in _EXPORTED_LAZY_FUNCS:
-        _ensure_numba()
-        return globals()[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def get_nb_merge_rows():
+    """Return the compiled Numba dispatcher for _nb_merge_rows."""
+    _ensure_numba()
+    return _nb_merge_rows
