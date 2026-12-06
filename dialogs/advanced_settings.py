@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
 )
 
 from constants import (
+    RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
+    RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES,
     TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_OVERLAP_MAX,
     TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
 )
@@ -721,6 +723,20 @@ class AdvancedSettingsDialog(QDialog):
         register_help_target(self.chk_include_beta, "adv_startup")
         other.addRow(self.chk_include_beta)
 
+        undo = _section(page_lay, trans.t("retouch_title"))
+        self.spin_retouch_undo_strokes = StepperSpinBox(
+            minimum=1, maximum=RETOUCH_UNDO_MAX_STROKES,
+            value=getattr(w, "retouch_undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES))
+        self.spin_retouch_undo_mib = StepperSpinBox(
+            minimum=1, maximum=RETOUCH_UNDO_MAX_MIB,
+            value=getattr(w, "retouch_undo_mib", RETOUCH_UNDO_DEFAULT_MIB))
+        for key, spin in (("retouch_undo_strokes", self.spin_retouch_undo_strokes),
+                          ("retouch_undo_mib", self.spin_retouch_undo_mib)):
+            spin.setProperty("controlId", key)
+            spin.setToolTip(trans.t("retouch_undo_settings_hint"))
+            register_help_target(spin, "retouch_toolbar")
+            undo.addRow(trans.t(key), spin)
+
     def _build_gallery(self, page_lay):
         from controllers.gallery_controller import load_danmaku_settings, read_cache_max_mb
         from core.gallery_cache import (
@@ -1376,6 +1392,8 @@ class AdvancedSettingsDialog(QDialog):
             'render_complete_sound': self.chk_render_complete_sound.isChecked(),
             'restore_last_stack': self.chk_restore.isChecked(),
             'ask_load_scale': self.chk_ask_scale.isChecked(),
+            'retouch_undo_strokes': int(self.spin_retouch_undo_strokes.value()),
+            'retouch_undo_mib': int(self.spin_retouch_undo_mib.value()),
             'defect_mask_path': self.sensor_cleanup.path.text().strip(),
             'sensor_denoise': self.sensor_cleanup.denoise.isChecked(),
             'storage_directory': self.storage_directory.text().strip(),
@@ -1401,7 +1419,7 @@ class AdvancedSettingsDialog(QDialog):
         w = self.window_main
         spins = [editor for key, (editor, _) in self._tile_fields.items()
                  if editor.isEnabled() or key in self._profile_tile_fields]
-        spins.append(self.spin_reg_width)
+        spins.extend([self.spin_reg_width, self.spin_retouch_undo_strokes, self.spin_retouch_undo_mib])
         spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([
@@ -1642,7 +1660,8 @@ class AdvancedSettingsDialog(QDialog):
             usage_enabled=self.chk_usage.isChecked())
         processing = set(draft) - {'experimental_features', 'legacy_features', 'auto_error_reports', 'restore_last_stack',
                                    'ask_load_scale', 'output_name_prefix', 'output_filename_template',
-                                   'render_complete_sound', 'storage_directory'}
+                                   'render_complete_sound', 'storage_directory',
+                                   'retouch_undo_strokes', 'retouch_undo_mib'}
         if any(previous[key] != draft[key] for key in processing):
             mark_dirty = getattr(w, "_mark_project_dirty", None)
             if mark_dirty is not None:
