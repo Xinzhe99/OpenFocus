@@ -1460,6 +1460,7 @@ PACK = {
     "batch_progress_task": "Elaborazione {i}/{n}: {name}",
     "batch_counts": "Riusciti {success} · parziali {partial} · falliti {failed} · annullati {cancelled} · non avviati {not_started}",
     "batch_partial_title": "Lotto terminato con problemi",
+    "batch_retry_failed": "Riprova le operazioni non riuscite",
     "batch_task_error": "{name}: {error}",
     "batch_title": "Elaborazione batch",
     "batch_import_mode": "Modalità di importazione",

@@ -1460,6 +1460,7 @@ PACK = {
     "batch_progress_task": "Przetwarzanie {i}/{n}: {name}",
     "batch_counts": "Udane {success} · częściowe {partial} · nieudane {failed} · anulowane {cancelled} · nierozpoczęte {not_started}",
     "batch_partial_title": "Wsad zakończony z problemami",
+    "batch_retry_failed": "Ponów nieudane zadania",
     "batch_task_error": "{name}: {error}",
     "batch_title": "Przetwarzanie wsadowe",
     "batch_import_mode": "Tryb importu",
