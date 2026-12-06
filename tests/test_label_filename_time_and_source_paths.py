@@ -569,6 +569,28 @@ def test_add_label_dialog_filename_time_controls_live_preview_and_chips(qapp, mo
         qapp.processEvents()
 
 
+@pytest.mark.parametrize('bad_exif', [False, True])
+def test_compact_date_label_availability_follows_exported_metadata(qapp, monkeypatch, bad_exif):
+    from PyQt6.QtWidgets import QDialog
+
+    window, manager = _make_label_manager(qapp, monkeypatch, ['frame.tif', '20261203T133634.tif'])
+    window.image_source_exifs = [b'', _make_exif('0000:00:00 00:00:00') if bad_exif else b'']
+
+    def check(dialog):
+        manager.format_edit.setText('{date_compact}')
+        assert manager._ok_button.isEnabled() == (not bad_exif)
+        dialog.reject()
+        return dialog.result()
+
+    try:
+        monkeypatch.setattr(QDialog, 'exec', check)
+        manager.show_add_label_dialog()
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
 # ---------------------------------------------------------------------------
 # 4. Source List Context Menu: Copy File Path & Open in Folder
 # ---------------------------------------------------------------------------

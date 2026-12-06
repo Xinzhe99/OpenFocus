@@ -1170,6 +1170,7 @@ def _prepare_video_frame(
     label_lock: threading.Lock,
     scale_cfg: Any,
     watermark_cfg: Any,
+    watermark_context: Optional[Callable[[int], tuple[dict[str, str], int]]],
     linear_dng_metadata: Any,
     should_cancel: Optional[Callable[[], bool]],
     use_raw_proxy: bool = True,
@@ -1270,7 +1271,9 @@ def _prepare_video_frame(
             from utils import watermark
 
             try:
-                arr = watermark.burn(arr, watermark_cfg, should_cancel=should_cancel)
+                exif, value = watermark_context(source_index) if watermark_context else (None, None)
+                arr = watermark.burn(arr, watermark_cfg, exif_meta=exif, value=value,
+                                     should_cancel=should_cancel)
             except watermark.WatermarkCancelled as exc:
                 raise VideoExportCancelled() from exc
 
@@ -1435,6 +1438,7 @@ def export_stack_video(
     label_manager: Any = None,
     scale_cfg: Any = None,
     watermark_cfg: Any = None,
+    watermark_context: Optional[Callable[[int], tuple[dict[str, str], int]]] = None,
     linear_dng_metadata: Any = None,
     progress_callback: Optional[Callable[[int, int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
@@ -1457,6 +1461,7 @@ def export_stack_video(
         label_manager: Optional ``LabelManager`` snapshot.
         scale_cfg: Optional scale bar configuration dict.
         watermark_cfg: Optional watermark configuration dict.
+        watermark_context: Optional per-frame callback giving watermark metadata and numbering.
         linear_dng_metadata: Optional linear DNG calibration metadata.
         progress_callback: Optional ``(done, total)`` callback.
         should_cancel: Optional zero-arg callable returning ``True`` when cancelled.
@@ -1602,6 +1607,7 @@ def export_stack_video(
             label_lock=label_lock,
             scale_cfg=scale_cfg,
             watermark_cfg=watermark_cfg,
+            watermark_context=watermark_context,
             linear_dng_metadata=linear_dng_metadata,
             should_cancel=should_cancel,
             use_raw_proxy=use_raw_proxy,
