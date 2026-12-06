@@ -494,8 +494,12 @@ class ControlServer(QObject):
         """Reject Windows pipe clients whose machine cannot be verified."""
         if os.name != "nt":
             return True
-        import ctypes
-        from ctypes import wintypes
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except (ImportError, OSError):
+            _log.exception('control: Windows pipe locality verifier unavailable')
+            return False
 
         try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -612,13 +616,13 @@ class ControlServer(QObject):
         """
         try:
             return encode(response)
-        except (ControlError, TypeError, ValueError, OverflowError):
+        except (ControlError, TypeError, ValueError, OverflowError, RecursionError):
             try:
                 request_id = str(response.get("id", "0")) if isinstance(response, dict) else "0"
                 return encode(error_response(
                     request_id,
                     ControlError("internal", "Response is too large or cannot be encoded")))
-            except (ControlError, TypeError, ValueError, OverflowError):
+            except (ControlError, TypeError, ValueError, OverflowError, RecursionError):
                 return None
 
     def _reject_request(self, connection, message):

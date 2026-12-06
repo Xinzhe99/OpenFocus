@@ -1856,6 +1856,37 @@ def test_server_encodes_a_too_large_reply_as_an_error(server):
     assert reply["error"]["code"] == "internal"
 
 
+def test_deep_reply_returns_internal_error_with_request_id(server, monkeypatch):
+    import json
+    import sys
+
+    monkeypatch.setattr(json.encoder, 'c_make_encoder', None)
+    nested = None
+    for _ in range(sys.getrecursionlimit() + 10):
+        nested = [nested]
+    reply = decode(server._encode_response({'id': 'deep', 'ok': True, 'result': nested}))
+    assert reply['ok'] is False and reply['id'] == 'deep'
+    assert reply['error']['code'] == 'internal'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows named pipe locality check')
+def test_windows_client_is_rejected_if_locality_verifier_unavailable(monkeypatch):
+    import builtins
+
+    from core.control.server import ControlServer
+
+    original_import = builtins.__import__
+
+    def blocked_import(name, *args, **kwargs):
+        if name == 'ctypes':
+            raise ImportError('locality verifier unavailable')
+        return original_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(builtins, '__import__', blocked_import)
+        assert ControlServer._client_is_local(None) is False
+
+
 def test_stack_load_reports_its_own_completion(server, stack_frames, monkeypatch):
     manager = server.window.source_manager
     finish_worker = manager._finish_load_worker
