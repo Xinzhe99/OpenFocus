@@ -1247,6 +1247,7 @@ def test_restore_preferences_keeps_workspace_and_user_data(qapp, tmp_path, monke
     settings.setValue('depthmap/custom_schemes', 'my palette')
     settings.setValue('ui/source_magnifier_size', 640.0)
     settings.setValue('ui/result_magnifier_zoom', 3.25)
+    settings.setValue('depthmap/surface_view', {'camera': [-25, 115, 1.2], 'detail': 80})
     settings.setValue('ui/last_image_save_dir', str(tmp_path))
     settings.setValue('usage/enabled', False)
     settings.setValue('updates/auto_download', False)
@@ -1266,6 +1267,7 @@ def test_restore_preferences_keeps_workspace_and_user_data(qapp, tmp_path, monke
     assert settings.value('depthmap/custom_schemes') == 'my palette'
     assert not settings.contains('ui/source_magnifier_size')
     assert not settings.contains('ui/result_magnifier_zoom')
+    assert not settings.contains('depthmap/surface_view')
     assert settings.value('ui/last_image_save_dir') == str(tmp_path)
     assert not settings.value('usage/enabled', type=bool)
     assert not settings.value('updates/auto_download', type=bool)

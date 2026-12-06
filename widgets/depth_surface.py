@@ -18,6 +18,7 @@ Performance design:
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 import time
 from typing import Dict, Optional, Tuple
 
@@ -53,11 +54,11 @@ class DepthSurface(QWidget):
         self._yaw = -35.0
         self._pitch = 45.0
         self._zoom = 1.0
+        self._pan_offset = (0.0, 0.0)
         self._relief = 0.15
         self._invert = False
         self._drag = None
-        self._base_zoom = 1.0
-        self._dragging = False
+        self._drag_button = Qt.MouseButton.NoButton
         self._interactive = False    # True during slider drags or wheel bursts
         self._mesh_step = 60         # 60% of the source; matches the dialog default
         self._render_mode = "textured"
@@ -159,10 +160,10 @@ class DepthSurface(QWidget):
             self.update()
 
     def is_interactive(self) -> bool:
-        return bool(self._dragging or self._interactive)
+        return self._drag is not None or self._interactive
 
     def _finish_interactive_refine(self) -> None:
-        if self._interactive and not self._dragging:
+        if self._interactive and self._drag is None:
             self._interactive = False
             self._cache = None
             self.update()
@@ -171,37 +172,63 @@ class DepthSurface(QWidget):
         """Return current ``(yaw, pitch, zoom)``."""
         return (float(self._yaw), float(self._pitch), float(self._zoom))
 
-    def reset_view(self) -> None:
-        self._yaw, self._pitch, self._zoom = -35.0, 45.0, 1.0
-        self._interactive = False
-        self._refine_timer.stop()
+    def pan_offset(self) -> tuple[float, float]:
+        """Return right/down offsets in units of the viewport's short edge."""
+        return self._pan_offset
+
+    def set_camera_state(self, yaw: float, pitch: float, zoom: float,
+                         pan: tuple[float, float] = (0.0, 0.0)) -> None:
+        if not all(map(math.isfinite, (yaw, pitch, zoom, *pan))):
+            return
+        self._yaw = math.remainder(yaw, 360.0)
+        self._pitch = math.remainder(pitch, 360.0)
+        self._zoom = max(0.2, min(6.0, zoom))
+        self._pan_offset = pan
         self._cache = None
         self.update()
 
+    def reset_view(self) -> None:
+        self._interactive = False
+        self._refine_timer.stop()
+        self.set_camera_state(-35.0, 45.0, 1.0)
+
     # -------------------------------------------------------------- input
     def mousePressEvent(self, event):  # noqa: N802 (Qt casing)
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag = event.position()
-            self._dragging = True
-            self._refine_timer.stop()
+        button = event.button()
+        if button not in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+            event.ignore()
+            return
+        self._drag = event.position()
+        self._drag_button = button
+        self._refine_timer.stop()
+        event.accept()
 
     def mouseMoveEvent(self, event):  # noqa: N802 (Qt casing)
         if self._drag is None:
             return
         d = event.position() - self._drag
         self._drag = event.position()
-        self._yaw += d.x() * 0.6
-        self._pitch = max(-89.0, min(89.0, self._pitch + d.y() * 0.6))
+        if (self._drag_button == Qt.MouseButton.MiddleButton
+                or event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            edge = max(1, min(self.width(), self.height()))
+            x, y = self._pan_offset
+            self._pan_offset = (x + d.x() / edge, y + d.y() / edge)
+        else:
+            self._yaw = math.remainder(self._yaw + d.x() * 0.6, 360.0)
+            self._pitch = math.remainder(self._pitch + d.y() * 0.6, 360.0)
         self.update()
 
     def mouseReleaseEvent(self, event):  # noqa: N802 (Qt casing)
+        if self._drag is None or event.button() != self._drag_button:
+            event.ignore()
+            return
         self._drag = None
-        if self._dragging:
-            self._dragging = False
-            self._interactive = False
-            self._refine_timer.stop()
-            self._cache = None      # rebuild once at full detail
-            self.update()
+        self._drag_button = Qt.MouseButton.NoButton
+        self._interactive = False
+        self._refine_timer.stop()
+        self._cache = None
+        self.update()
+        event.accept()
 
     def wheelEvent(self, event):  # noqa: N802 (Qt casing)
         # Ignore phase-only, horizontal, and pixel-only wheel events.
@@ -305,6 +332,7 @@ class DepthSurface(QWidget):
             round(self._yaw, 1),
             round(self._pitch, 1),
             round(self._zoom, 3),
+            self._pan_offset,
             self.width(),
             self.height(),
             round(self._relief, 4),
@@ -392,6 +420,7 @@ class DepthSurface(QWidget):
             yaw=self._yaw,
             pitch=self._pitch,
             zoom=self._zoom,
+            pan=self._pan_offset,
             relief=self._relief,
             invert=self._invert,
             extent=self._extent,
