@@ -1877,6 +1877,37 @@ def test_depth_calibration_follows_ordered_source_files(depth_dialog, qapp, monk
     assert not replaced.z_mapping.isChecked() and replaced.z_step.value() == 0
 
 
+def test_depth_calibration_migrates_matching_legacy_stack(depth_dialog, tmp_path):
+    import hashlib
+    import os
+
+    from core.source_frames import scan_source
+
+    paths = []
+    references = []
+    stamps = {}
+    for index, frame in enumerate(_synthetic_thirds(48, 64)):
+        path = tmp_path / f'capture-{index}.tif'
+        assert cv2.imwrite(str(path), frame)
+        paths.append(str(path))
+        stat = path.stat()
+        identity = os.path.normcase(str(path))
+        references.append((index, identity, path.name))
+        stamps[identity] = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+    digest = hashlib.sha256(json.dumps((1.0, references, stamps), sort_keys=True).encode()).hexdigest()
+    legacy_key = f'depthmap/calibration/{digest}'
+    depth_dialog.settings.setValue(legacy_key, {'physical': True, 'z_step': 2.75, 'x_spacing': 0.125})
+    frames = [scan_source(path, header_only=True)[0] for path in paths]
+
+    first, _ = depth_dialog(frames=frames, image_source_paths=paths)
+    assert first.physical_chk.isChecked()
+    assert (first.z_step.value(), first.measurement_x_spacing.value()) == (2.75, 0.125)
+    first.reject()
+    assert not depth_dialog.settings.contains(legacy_key)
+    reopened, _ = depth_dialog(frames=frames, image_source_paths=paths)
+    assert reopened.physical_chk.isChecked() and reopened.z_step.value() == 2.75
+
+
 def test_unavailable_depth_methods_are_disabled_with_a_reason(
         depth_dialog, monkeypatch):
     """Unavailable backends are disabled and the default stays runnable."""

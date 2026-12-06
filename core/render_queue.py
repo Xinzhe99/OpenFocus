@@ -103,6 +103,13 @@ def format_queue_job_label(
     return title
 
 
+@dataclass(frozen=True, slots=True)
+class QueuedROISnapshot:
+    frames: tuple
+    defect_repair: Any = None
+    registration_dispatch: tuple = ()
+
+
 @dataclass
 class RenderQueueItem:
     """Immutable-input snapshot plus mutable execution state for one queued job."""
@@ -130,6 +137,7 @@ class RenderQueueItem:
     source_frame_ids: tuple[int, ...] = ()
     source_reference: Any = None
     resolved_source: Any = None
+    roi_snapshot: QueuedROISnapshot | None = None
     source_issue: tuple[str, str] | None = None
     restored: bool = False
     checking_source: bool = False
@@ -179,6 +187,7 @@ class RenderQueueItem:
             source_frame_ids=tuple(self.source_frame_ids),
             source_reference=self.source_reference,
             session_only=self.session_only,
+            roi_snapshot=self.roi_snapshot,
         )
 
 
@@ -269,6 +278,7 @@ class RenderQueueManager(QObject):
             item.status = STATUS_CANCELLED
             item.finished_at = now
             item.elapsed_seconds = 0.0
+            item.roi_snapshot = None
             self.job_cancelled.emit(job_id)
             self.pending_changed.emit()
             self.queue_changed.emit()
@@ -379,6 +389,7 @@ class RenderQueueManager(QObject):
                 item.status = STATUS_CANCELLED
                 item.finished_at = now
                 item.elapsed_seconds = 0.0
+                item.roi_snapshot = None
                 cancelled.append(item.job_id)
         for job_id in cancelled:
             self.job_cancelled.emit(job_id)
@@ -424,6 +435,7 @@ class RenderQueueManager(QObject):
         if item.result_output_id and (not item.result_output_ids or item.result_output_ids[-1] != item.result_output_id):
             item.result_output_ids.append(item.result_output_id)
         item.error_message = ""
+        item.roi_snapshot = None
         if self._active_job_id == job_id:
             self._active_job_id = None
         self.job_completed.emit(job_id, item)
@@ -440,6 +452,7 @@ class RenderQueueManager(QObject):
         if item.started_at is not None:
             item.elapsed_seconds = max(0.0, now - item.started_at)
         item.error_message = str(error_message or "")
+        item.roi_snapshot = None
         if self._active_job_id == job_id:
             self._active_job_id = None
         self.job_failed.emit(job_id, item.error_message)
@@ -455,6 +468,7 @@ class RenderQueueManager(QObject):
         item.finished_at = now
         if item.started_at is not None:
             item.elapsed_seconds = max(0.0, now - item.started_at)
+        item.roi_snapshot = None
         if self._active_job_id == job_id:
             self._active_job_id = None
         self.job_cancelled.emit(job_id)

@@ -828,3 +828,35 @@ def test_capture_source_freezes_roi_rect_and_crop_only_guards_substacks(qapp):
     assert len(substack_actions) == 1
     assert not substack_actions[0].isEnabled()
     window.file_list.deleteLater()
+
+
+@pytest.mark.parametrize('exit_preview', [False, True])
+def test_queued_roi_renders_frozen_rectangle(qapp, tmp_path, monkeypatch, exit_preview):
+    from PyQt6.QtCore import QRectF
+
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+    from tests.test_substacks_and_stack_outputs import _load_synthetic_stack, _make_focus_stack, _set_combo_by_data
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        _load_synthetic_stack(window, _make_focus_stack(4, height=64, width=80))
+        _set_combo_by_data(window.combo_align, 'none')
+        _set_combo_by_data(window.combo_fusion, 'dct')
+        window.use_gpu = False
+        window.render_queue.pause()
+        window.btn_preview_roi.click()
+        assert wait_until(lambda: window.roi_mode_active and window.roi_alignment_worker is None)
+        window.lbl_result_img.set_roi_rect(QRectF(8, 10, 32, 28), edited=True)
+        job_id = window.enqueue_render_job(interactive=False)
+        window.lbl_result_img.set_roi_rect(QRectF(20, 20, 36, 34), edited=True)
+        if exit_preview:
+            window.btn_preview_roi.click()
+            assert not window.roi_mode_active and not window.roi_aligned_images
+        window.render_queue.resume()
+        job = window.render_queue.get_job(job_id)
+        assert wait_until(lambda: job.status in (STATUS_COMPLETED, STATUS_FAILED), timeout=35)
+        assert job.status == STATUS_COMPLETED, job.error_message
+        assert window.output_manager.record_for_row(0).image.shape[:2] == (28, 32)
+        assert job.roi_snapshot is None
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=12)

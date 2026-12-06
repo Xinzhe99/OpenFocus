@@ -335,7 +335,7 @@ class RenderManager:
         if report:
             self.performance_report = report
 
-    def _alignment_key(self, included, method=None, *, queue_item=None):
+    def _alignment_key(self, included, method=None, *, queue_item=None, include_raw_develop=True):
         window = self.window
         opts = {}
         if queue_item is not None:
@@ -368,9 +368,24 @@ class RenderManager:
                 reverse_order,
                 bool(opts.get('defect_mask_path', getattr(window, 'defect_mask_path', ''))
                      or opts.get('sensor_denoise', getattr(window, 'sensor_denoise', False))),
-                tuple(opts['raw_develop'].items()) if 'raw_develop' in opts else None,
+                tuple(opts['raw_develop'].items()) if include_raw_develop and 'raw_develop' in opts else None,
                 auto_defect_repair,
                 'reverse-registration-v1' if reverse_registration else None)
+
+    def capture_queued_roi(self, item):
+        from core.render_queue import QueuedROISnapshot
+
+        window = self.window
+        frames = getattr(window, 'roi_aligned_images', ())
+        if (not getattr(window, 'roi_mode_active', False) or not frames
+                or getattr(window, 'roi_source_revision', None) != getattr(window, 'source_revision', 0)
+                or tuple(getattr(window, 'roi_included_indices', None) or ()) != item.frame_indices
+                or getattr(window, 'roi_alignment_key', None) != self._alignment_key(
+                    item.frame_indices, queue_item=item, include_raw_develop=False)):
+            return None
+        details = getattr(window, 'roi_registration_details', None)
+        return QueuedROISnapshot(tuple(frames), getattr(window, 'roi_defect_repair', None),
+                                 getattr(details, 'dispatch', ()))
 
     def _source_exif_snapshot(self, included) -> tuple:
         """Per-included-frame EXIF, aligned with the current source list."""
@@ -835,6 +850,7 @@ class RenderManager:
             force_algorithm=item.method,
             interactive=False,
             confirmed=True,
+            roi_choice={"mode": "crop"} if item.options.get("roi_rect") is not None else None,
             queue_item=item,
         )
         return trans.t('msg_render_stack_changed') if status == 'stack_changed' else status
@@ -1617,6 +1633,10 @@ class RenderManager:
         detached_source = restored is not None or (is_stack_outputs and queue_item is not None)
         independent_stack = is_stack_outputs or restored is not None
         queue_options = (queue_item.options or {}) if queue_item is not None else {}
+        frozen_roi = queue_options.get('roi_rect')
+        roi_requested = (frozen_roi is not None if queue_item is not None else
+                         bool(getattr(window, 'roi_mode_active', False)
+                              and getattr(window, 'roi_aligned_images', None)))
 
         def setting(key, default=None):
             return queue_options.get(key, getattr(window, key, default))
@@ -1749,12 +1769,21 @@ class RenderManager:
         if queue_options.get('raw_develop') and not is_stack_outputs:
             from dataclasses import replace
             from core.raw_develop import RawDevelopSettings
-            from core.source_frames import SourceFrame
+            from core.source_frames import ProcessedFrame, SourceFrame
 
             develop = RawDevelopSettings(**queue_options['raw_develop'])
-            stack_images = [replace(frame, _raw_develop_override=develop)
-                            if isinstance(frame, SourceFrame) and frame._raw_kind else frame
-                            for frame in stack_images]
+
+            def with_queued_develop(frame):
+                if isinstance(frame, SourceFrame) and frame._raw_kind:
+                    return replace(frame, _raw_develop_override=develop)
+                if isinstance(frame, ProcessedFrame):
+                    source = with_queued_develop(frame.source)
+                    if source is not frame.source:
+                        return replace(frame, source=source)
+                return frame
+
+            if frozen_roi is None:
+                stack_images = [with_queued_develop(frame) for frame in stack_images]
         if crop_only:
             if not stack_images:
                 self._start_status = 'no_frames'
@@ -1815,8 +1844,7 @@ class RenderManager:
             if transformed:
                 message = trans.t("sensor_history_unsupported")
                 self._start_status = "sensor_history_unsupported"
-            elif (restored is None and getattr(window, 'roi_mode_active', False)
-                  and getattr(window, "roi_aligned_images", None)):
+            elif restored is None and roi_requested:
                 message = trans.t("sensor_roi_unsupported")
                 self._start_status = "sensor_roi_unsupported"
             else:
@@ -1924,6 +1952,7 @@ class RenderManager:
         publish_cached_alignment = (
             not need_fusion and requested_steps and reusable and not collect_report
             and not is_substack and not is_stack_outputs
+            and frozen_roi is None
             and not getattr(window, 'roi_mode_active', False)
             and not preview_requested)
 
@@ -2038,21 +2067,20 @@ class RenderManager:
             return
         
         # 检查ROI模式是否激活，并从右侧面板获取ROI区域
-        frozen_roi = queue_options.get("roi_rect") if queue_item is not None else None
-        if queue_item is not None:
-            want_roi = not is_substack and not independent_stack and frozen_roi is not None
-        else:
-            want_roi = (not is_substack and not independent_stack
-                        and bool(getattr(window, 'roi_mode_active', False))
-                        and bool(getattr(window, 'roi_aligned_images', None)))
-        if want_roi:
-            if (not getattr(window, 'roi_aligned_images', None)
-                    or getattr(window, "roi_source_revision", None) !=
-                    getattr(window, "source_revision", 0)
-                    or list(getattr(window, "roi_included_indices", None) or []) != list(included_idx)
-                    or getattr(window, 'roi_reg_downscale_width', None) != downscale_width
-                    or getattr(window, "roi_alignment_key", None) != alignment_key
-                    or len(window.roi_aligned_images) != len(stack_images)):
+        roi_snapshot = None
+        if not is_substack and not independent_stack and roi_requested:
+            if queue_item is not None:
+                roi_snapshot = queue_item.roi_snapshot
+                roi_frames = roi_snapshot.frames if roi_snapshot is not None else ()
+                valid_roi = len(roi_frames) == len(stack_images)
+            else:
+                roi_frames = window.roi_aligned_images
+                valid_roi = (len(roi_frames) == len(stack_images)
+                             and getattr(window, 'roi_source_revision', None) == source_revision
+                             and list(getattr(window, 'roi_included_indices', None) or ()) == list(included_idx)
+                             and getattr(window, 'roi_reg_downscale_width', None) == downscale_width
+                             and getattr(window, 'roi_alignment_key', None) == alignment_key)
+            if not valid_roi:
                 if queue_item is None and hasattr(window, "transform_manager"):
                     window.transform_manager.reset_roi_selection()
                 self._restore_ui_controls()
@@ -2072,14 +2100,12 @@ class RenderManager:
             if roi_rect is not None:
                 use_roi_aligned_images = True
                 names = list(stack_filenames)
-                base = (window.roi_aligned_images[0]
-                        if getattr(window, "roi_aligned_images", None) else None)
-                output_size = (base.shape[1], base.shape[0]) if base is not None else None
+                height, width = roi_frames[0].shape[:2]
+                output_size = (width, height)
                 region = (intersect_roi(int(roi_rect.x()), int(roi_rect.y()),
                                         int(roi_rect.width()), int(roi_rect.height()),
-                                        *output_size)
-                          if output_size is not None else None)
-                if output_size is not None and region is None:
+                                        *output_size))
+                if region is None:
                     # Nothing of the selection lies on the image: no ROI render.
                     message = trans.t("roi_outside_image")
                     self._start_status = "roi_outside_image"
@@ -2090,14 +2116,13 @@ class RenderManager:
                     self._abort_compare_run()
                     window.statusBar().showMessage(message, 8000)
                     return
-                roi_size = ((region[2], region[3]) if region is not None
-                            else (int(roi_rect.width()), int(roi_rect.height())))
+                roi_size = region[2:]
                 if roi_choice is not None:
                     roi_mode = str(roi_choice.get("mode", "crop"))
                     if roi_mode not in ("crop", "paste"):
                         raise ValueError(f"ROI mode must be crop or paste: {roi_mode}")
                     roi_base_index = int(roi_choice.get("base_index", 0))
-                    if not 0 <= roi_base_index < len(window.roi_aligned_images):
+                    if not 0 <= roi_base_index < len(roi_frames):
                         raise ValueError("ROI base_index is outside the included stack")
                 elif not interactive:
                     # The client must decide crop/paste up front; exec() here
@@ -2111,9 +2136,9 @@ class RenderManager:
                     if dialog_cls is None:
                         dialog_cls = __getattr__('ROIRenderOptionsDialog')
                     dialog = dialog_cls(
-                        len(window.roi_aligned_images), window,
+                        len(roi_frames), window,
                         frame_names=names, roi_size=roi_size,
-                        output_size=output_size, frames=window.roi_aligned_images,
+                        output_size=output_size, frames=roi_frames,
                         frame_indices=included_idx)
                     if dialog.exec() == QDialog.DialogCode.Accepted:
                         roi_mode = dialog.mode
@@ -2134,13 +2159,8 @@ class RenderManager:
             and not is_substack
             and not is_stack_outputs
         )
-        has_pending_roi_job = any(
-            (job.options or {}).get("roi_rect") is not None
-            for job in (getattr(getattr(window, "render_queue", None), "pending_items", lambda: ())() or ())
-        )
         if (restored is None and not use_roi_aligned_images and not self._preview_mode
                 and not getattr(window, 'roi_mode_active', False)
-                and not has_pending_roi_job
                 and getattr(window, 'roi_aligned_images', None)):
             # The ROI preview's aligned stack is a second full-resolution
             # copy of every frame (1.8 GB for 15 x 20 MP), kept only to make
@@ -2161,9 +2181,10 @@ class RenderManager:
         disk_cache_request = None
         if use_roi_aligned_images:
             # ROI模式下使用已经对齐的图像栈，跳过额外的配准
-            source_images = window.roi_aligned_images
+            source_images = ([with_queued_develop(frame) for frame in roi_frames]
+                             if queue_options.get('raw_develop') else roi_frames)
             effective_alignment = "none"
-            effective_aligned_images = window.roi_aligned_images
+            effective_aligned_images = source_images
             effective_is_aligned = bool(requested_steps)
             effective_last_alignment_options = ((requested_steps, registration_parameters)
                                                 if requested_steps else None)
@@ -2368,7 +2389,8 @@ class RenderManager:
                                    else 'session' if (self._preview_mode or is_substack) and effective_is_aligned
                                    else None),
             "cached_registration_dispatch": (
-                getattr(getattr(window, 'roi_registration_details', None), 'dispatch', ())
+                (roi_snapshot.registration_dispatch if roi_snapshot is not None else
+                 getattr(getattr(window, 'roi_registration_details', None), 'dispatch', ()))
                 if use_roi_aligned_images else
                 getattr(window, 'alignment_registration_dispatch', ()) if reusable else ()),
             "cached_scale_recovery": cached_scale_recovery if reusable else (),
@@ -2538,7 +2560,8 @@ class RenderManager:
             sensor_denoise=sensor_denoise,
             auto_defect_repair=auto_defect_repair,
             roi_preprocessed=use_roi_aligned_images,
-            roi_defect_repair=getattr(window, 'roi_defect_repair', None) if use_roi_aligned_images else None,
+            roi_defect_repair=(roi_snapshot.defect_repair if roi_snapshot is not None else
+                               getattr(window, 'roi_defect_repair', None)) if use_roi_aligned_images else None,
             aligned_defect_repair=self._render_context['cached_defect_repair'],
             source_paths=source_paths,
             load_scale_factor=self._render_context['source_scale_factor'],

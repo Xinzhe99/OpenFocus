@@ -5998,6 +5998,8 @@ class OpenFocus(QMainWindow):
             source_reference=source_reference,
             session_only=source_reference is None,
         )
+        if resolved_options.get('roi_rect') is not None:
+            item.roi_snapshot = self.render_manager.capture_queued_roi(item)
         job_id = self.render_queue.enqueue(item)
         if hasattr(self, "statusBar") and self.statusBar() is not None:
             self.statusBar().showMessage(

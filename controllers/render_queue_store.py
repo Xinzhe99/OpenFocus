@@ -518,7 +518,7 @@ class RenderQueueStore(QObject):
         if not self.blocked_storage:
             self._dirty = False
             self._writing = True
-            pending = [replace(item) for item in self.queue.pending_items()]
+            pending = [replace(item, roi_snapshot=None) for item in self.queue.pending_items()]
             self._start_storage(_write_pending, self.path, pending, self._stamps)
         return self._writing
 

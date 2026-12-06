@@ -1999,7 +1999,7 @@ class DepthMapDialog(QDialog):
     _CALIBRATIONS_SETTINGS_KEY = "depthmap/calibrations"
     _MAX_SAVED_CALIBRATIONS = 32
 
-    def _calibration_source_key(self):
+    def _calibration_source_key(self, *, legacy=False):
         context = self._source_context()
         if self._source_mode == 'current':
             win = self.window_main
@@ -2027,20 +2027,19 @@ class DepthMapDialog(QDialog):
             for index, path, name, image in zip(indices, paths, names, images):
                 path = os.path.normcase(os.path.abspath(path))
                 loaded = getattr(image, 'fingerprint', ())
+                fingerprint = (int(loaded[0]), int(loaded[1])) if loaded and len(loaded) == 2 else ()
                 if path not in stamps:
-                    if loaded and len(loaded) == 2:
-                        # Reuse the already-captured SourceFrame fingerprint to avoid
-                        # synchronous per-frame os.stat() calls on the GUI thread.
-                        stamp = (int(loaded[0]), int(loaded[1]))
-                        if context is not None and stamp[1] > context.created_at * 1e9:
-                            return session_key
-                        stamps[path] = stamp
+                    if fingerprint and not legacy:
+                        stamp = fingerprint
                     else:
-                        st = os.stat(path)
-                        stamps[path] = (st.st_size, st.st_mtime_ns)
-                        if context is not None and st.st_mtime_ns > context.created_at * 1e9:
-                            return session_key
-                elif loaded and len(loaded) == 2 and (int(loaded[0]), int(loaded[1])) != stamps[path]:
+                        stat = os.stat(path)
+                        stamp = (stat.st_size, stat.st_mtime_ns)
+                        if legacy:
+                            stamp += (stat.st_ino,)
+                    if context is not None and stamp[1] > context.created_at * 1e9:
+                        return session_key
+                    stamps[path] = stamp
+                if fingerprint and fingerprint != stamps[path][:2]:
                     return session_key
                 references.append((index, path, name))
         except OSError:
@@ -2075,6 +2074,23 @@ class DepthMapDialog(QDialog):
             json.dumps([[k, v] for k, v in trimmed], ensure_ascii=False, separators=(',', ':')),
         )
 
+    def _migrate_legacy_calibration(self, settings, key, lru):
+        settings.beginGroup('depthmap/calibration')
+        try:
+            if not settings.childKeys():
+                return {}
+            legacy_key = self._calibration_source_key(legacy=True)
+            if not isinstance(legacy_key, str):
+                return {}
+            values = settings.value(legacy_key)
+        finally:
+            settings.endGroup()
+        if isinstance(values, dict):
+            self._write_calibration_lru(settings, [*lru, (key, values)])
+            settings.remove(f'depthmap/calibration/{legacy_key}')
+            return values
+        return {}
+
     def _calibration_controls(self):
         return (
             ('physical', self.physical_chk), ('z_start', self.z_start), ('z_step', self.z_step),
@@ -2091,9 +2107,7 @@ class DepthMapDialog(QDialog):
             lru = self._load_calibration_lru(settings)
             values = next((val for entry_key, val in reversed(lru) if entry_key == key), None)
             if values is None:
-                # Backward-compatible read of legacy per-hash QSettings keys.
-                legacy = settings.value(f'depthmap/calibration/{key}', {})
-                values = legacy if isinstance(legacy, dict) else {}
+                values = self._migrate_legacy_calibration(settings, key, lru)
         else:
             values = getattr(self.window_main, '_depth_calibrations', {}).get(key, {})
         if not isinstance(values, dict):
@@ -2131,9 +2145,6 @@ class DepthMapDialog(QDialog):
             lru = [(k, v) for k, v in self._load_calibration_lru(settings) if k != key]
             lru.append((key, values))
             self._write_calibration_lru(settings, lru)
-            legacy_key = f'depthmap/calibration/{key}'
-            if settings.contains(legacy_key):
-                settings.remove(legacy_key)
         elif self.window_main is not None:
             if not hasattr(self.window_main, '_depth_calibrations'):
                 self.window_main._depth_calibrations = {}
