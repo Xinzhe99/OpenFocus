@@ -40,7 +40,12 @@ from ui.algorithm_combo import apply_method_availability, fill_fusion_combo
 from ui.context_help import register_help_target
 from utils.design_tokens import RADIUS, palette
 from utils.file_dialogs import FileDialog
-from utils.settings_store import get_settings
+from utils.settings_store import (
+    get_settings,
+    get_watch_folder_methods,
+    save_watch_folder_methods,
+    watch_folder_pair,
+)
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from widgets.stepper import StepperSpinBox
 
@@ -76,10 +81,13 @@ class WatchFolderDialog(QDialog):
         self._status_code = "idle"
         self._log_rows_meta: list[str] = []
         self._capture_findings = ()
+        self._methods_pair = ""
 
         self._build_ui()
         self._wire_engine()
         self._load_preferences()
+        self.watch_dir_edit.textChanged.connect(self._restore_pair_methods)
+        self.output_dir_edit.textChanged.connect(self._restore_pair_methods)
         self.apply_theme(self._theme)
         self._sync_controls()
 
@@ -395,6 +403,25 @@ class WatchFolderDialog(QDialog):
         if self.format_combo.findText(fmt) >= 0:
             self.format_combo.setCurrentText(fmt)
         self.step_pattern_edit.setText(str(store.value(WATCH_STEP_PATTERN_KEY, "") or ""))
+        self._restore_pair_methods()
+
+    def _restore_pair_methods(self) -> None:
+        pair = watch_folder_pair(self.watch_dir_edit.text().strip(), self.output_dir_edit.text().strip())
+        if pair == self._methods_pair:
+            return
+        if self._methods_pair:
+            self.fusion_combo.setCurrentIndex(self.fusion_combo.findData(FUSION_DEFAULT))
+            self.align_combo.setCurrentIndex(0)
+            self._seed_methods_from_parent()
+        self._methods_pair = pair
+        if pair:
+            methods = get_watch_folder_methods(get_settings(), pair)
+            for combo, name in ((self.fusion_combo, "fusion"), (self.align_combo, "registration")):
+                method = methods.get(name)
+                if isinstance(method, str):
+                    index = combo.findData(method)
+                    if index >= 0 and combo.model().item(index).isEnabled():
+                        combo.setCurrentIndex(index)
 
     def _save_preferences(self) -> None:
         store = get_settings()
@@ -403,6 +430,9 @@ class WatchFolderDialog(QDialog):
         store.setValue(WATCH_SETTLE_KEY, float(self.settle_spin.value()))
         store.setValue(WATCH_FORMAT_KEY, self.format_combo.currentText().upper())
         store.setValue(WATCH_STEP_PATTERN_KEY, self.step_pattern_edit.text().strip())
+        save_watch_folder_methods(
+            store, self._methods_pair, self.fusion_combo.currentData(), self.align_combo.currentData(),
+        )
 
     def _wire_engine(self) -> None:
         self.engine.started.connect(self._on_engine_started)
@@ -723,6 +753,9 @@ class WatchFolderDialog(QDialog):
         self.btn_pause.setText(
             trans.t("watch_folder_btn_resume" if paused else "watch_folder_btn_pause")
         )
+        pause_hint = trans.t("watch_folder_pause_hint") if not paused else ""
+        self.btn_pause.setToolTip(pause_hint)
+        self.btn_pause.setAccessibleDescription(pause_hint)
         self.btn_stop.setEnabled(running)
 
         editable = not running

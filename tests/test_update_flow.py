@@ -6,8 +6,12 @@ file exists for — a swap script that flashed a console window per poll, let
 robocopy retry a locked exe a million times, and relaunched the app without
 the session it was supposed to restore).
 """
+import hashlib
+import http.server
 import os
 import sys
+import threading
+from contextlib import suppress
 
 import pytest
 
@@ -369,15 +373,12 @@ class TestDownloadCancellation:
     def test_cancel_removes_the_part_file(self, tmp_path):
         (httpd, stop), url = self._serve()
         dest = str(tmp_path / "out.zip")
-        calls = {"n": 0}
-
-        def should_cancel():
-            calls["n"] += 1
-            return calls["n"] > 1
+        progress = []
 
         try:
             with pytest.raises(updater.DownloadCancelled):
-                updater.download_to_file(url, dest, should_cancel=should_cancel)
+                updater.download_to_file(url, dest, on_progress=lambda *args: progress.append(args),
+                                         should_cancel=lambda: bool(progress))
         finally:
             stop.set()
             httpd.shutdown()
@@ -398,7 +399,7 @@ class TestDownloadCancellation:
         assert not os.path.exists(dest + ".part")
 
     def test_part_file_is_removed_when_the_target_cannot_be_written(self, tmp_path):
-        """Any failure — not just a cancel — must leave no .part behind."""
+        """A local write failure discards the partial transfer."""
         (httpd, stop), url = self._serve(size=64 * 1024)
         dest = str(tmp_path / "missing_dir" / "out.zip")
         try:
@@ -409,6 +410,250 @@ class TestDownloadCancellation:
             httpd.shutdown()
             httpd.server_close()
         assert not os.path.exists(dest + ".part")
+
+
+@pytest.fixture
+def release_http(monkeypatch):
+    """Serve only the scripted release responses over loopback."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    servers = []
+
+    def serve(*responses):
+        requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                index = len(requests)
+                requests.append((self.path, self.headers.get("Range"), self.headers.get("If-Range")))
+                if index >= len(responses):
+                    self.send_error(500)
+                    return
+                status, headers, body = responses[index]
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                with suppress(OSError):
+                    self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        servers.append((server, thread))
+        thread.start()
+        return f"http://127.0.0.1:{server.server_port}/release.zip", requests
+
+    yield serve
+    for server, thread in servers:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+_RELEASE = bytes(range(256)) * 4096
+_PREFIX = 300_001
+_RELEASE_ETAG = '"release-1"'
+
+
+def _release_reply(data, *, start=None, cut=None, etag=_RELEASE_ETAG):
+    offset = start or 0
+    headers = {"Content-Length": str(len(data) - offset)}
+    if etag:
+        headers["ETag"] = etag
+    if start is not None:
+        headers["Content-Range"] = f"bytes {start}-{len(data) - 1}/{len(data)}"
+    return (200 if start is None else 206), headers, data[offset:cut]
+
+
+def _release_checks(data):
+    return {"expected_size": len(data), "expected_digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+
+
+def _partial_paths(dest):
+    return dest.with_suffix(".zip.part"), dest.with_suffix(".zip.part.json")
+
+
+class TestResumableUpdateDownload:
+    def test_retry_resumes_after_truncated_full_and_range_responses(self, tmp_path, release_http):
+        second_cut = _PREFIX + 127_999
+        url, requests = release_http(_release_reply(_RELEASE, cut=_PREFIX),
+                                     _release_reply(_RELEASE, start=_PREFIX, cut=second_cut),
+                                     _release_reply(_RELEASE, start=second_cut))
+        dest = tmp_path / "release.zip"
+        part, metadata = _partial_paths(dest)
+        checks = _release_checks(_RELEASE)
+        for offset in (_PREFIX, second_cut):
+            with pytest.raises(RuntimeError, match="download truncated"):
+                updater.download_to_file(url, str(dest), **checks)
+            assert part.read_bytes() == _RELEASE[:offset]
+            assert metadata.exists()
+            assert not dest.exists()
+
+        progress = []
+        updater.download_to_file(url, str(dest), lambda *args: progress.append(args), **checks)
+        assert requests == [("/release.zip", None, None),
+                            ("/release.zip", f"bytes={_PREFIX}-", _RELEASE_ETAG),
+                            ("/release.zip", f"bytes={second_cut}-", _RELEASE_ETAG)]
+        assert progress[0][0] > second_cut
+        assert progress[-1] == (len(_RELEASE), len(_RELEASE))
+        assert dest.read_bytes() == _RELEASE
+        assert not part.exists() and not metadata.exists()
+
+    @pytest.mark.parametrize("etag", [_RELEASE_ETAG, '"new-etag"'])
+    def test_full_reply_to_range_restarts_in_place(self, tmp_path, release_http, etag):
+        old = b"x" * len(_RELEASE) if etag != _RELEASE_ETAG else _RELEASE
+        url, requests = release_http(_release_reply(old, cut=_PREFIX), _release_reply(_RELEASE, etag=etag))
+        dest = tmp_path / "release.zip"
+        checks = _release_checks(_RELEASE)
+        with pytest.raises(RuntimeError, match="download truncated"):
+            updater.download_to_file(url, str(dest), **checks)
+        progress = []
+        updater.download_to_file(url, str(dest), lambda *args: progress.append(args), **checks)
+        assert requests == [("/release.zip", None, None), ("/release.zip", f"bytes={_PREFIX}-", _RELEASE_ETAG)]
+        assert 0 < progress[0][0] < _PREFIX
+        assert dest.read_bytes() == _RELEASE
+        assert not any(path.exists() for path in _partial_paths(dest))
+
+    @pytest.mark.parametrize("defect", ["unsupported", "etag", "start", "end", "total", "length", "encoding"])
+    def test_invalid_range_falls_back_to_single_full_request(self, tmp_path, release_http, defect):
+        size = len(_RELEASE)
+        changed_headers = {
+            "etag": {"ETag": '"wrong-etag"'},
+            "start": {"Content-Range": f"bytes {_PREFIX - 1}-{size - 1}/{size}"},
+            "end": {"Content-Range": f"bytes {_PREFIX}-{size - 2}/{size}"},
+            "total": {"Content-Range": f"bytes {_PREFIX}-{size - 1}/{size + 1}"},
+            "length": {"Content-Length": str(size - _PREFIX - 1)},
+            "encoding": {"Content-Encoding": "gzip"},
+        }
+        if defect == "unsupported":
+            reply = (416, {"Content-Range": f"bytes */{size}"}, b"")
+        else:
+            status, headers, body = _release_reply(_RELEASE, start=_PREFIX)
+            reply = status, {**headers, **changed_headers[defect]}, body
+        url, requests = release_http(_release_reply(_RELEASE, cut=_PREFIX), reply, _release_reply(_RELEASE))
+        dest = tmp_path / "release.zip"
+        checks = _release_checks(_RELEASE)
+        with pytest.raises(RuntimeError, match="download truncated"):
+            updater.download_to_file(url, str(dest), **checks)
+        updater.download_to_file(url, str(dest), **checks)
+        assert requests == [("/release.zip", None, None),
+                            ("/release.zip", f"bytes={_PREFIX}-", _RELEASE_ETAG),
+                            ("/release.zip", None, None)]
+        assert dest.read_bytes() == _RELEASE
+        assert not any(path.exists() for path in _partial_paths(dest))
+
+    @pytest.mark.parametrize("changed", ["url", "digest", "size", "metadata"])
+    def test_stale_partial_is_discarded_before_request(self, tmp_path, release_http, changed):
+        replacement = _RELEASE
+        if changed == "size":
+            replacement += b"x"
+        elif changed == "digest":
+            replacement = b"x" * len(_RELEASE)
+        url, requests = release_http(_release_reply(_RELEASE, cut=_PREFIX), _release_reply(replacement))
+        dest = tmp_path / "release.zip"
+        first = _release_checks(_RELEASE)
+        checks = _release_checks(replacement)
+        if changed == "size":
+            first["expected_digest"] = checks["expected_digest"]  # Isolate size in the identity match.
+        with pytest.raises(RuntimeError, match="download truncated"):
+            updater.download_to_file(url, str(dest), **first)
+        if changed == "url":
+            url += "?different-asset"
+        elif changed == "metadata":
+            _partial_paths(dest)[1].write_text("corrupt", encoding="utf-8")
+        updater.download_to_file(url, str(dest), **checks)
+        assert [request[1:] for request in requests] == [(None, None), (None, None)]
+        assert dest.read_bytes() == replacement
+        assert not any(path.exists() for path in _partial_paths(dest))
+
+    @pytest.mark.parametrize("etag", [None, 'W/"weak"'])
+    def test_unvalidated_prefix_is_removed(self, tmp_path, release_http, etag):
+        url, _ = release_http(_release_reply(_RELEASE, cut=_PREFIX, etag=etag))
+        dest = tmp_path / "release.zip"
+        with pytest.raises(ValueError, match="size"):
+            updater.download_to_file(url, str(dest), **_release_checks(_RELEASE))
+        assert not list(tmp_path.glob("release.zip*"))
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_failed_resume_leaves_verified_destination_and_clears_partial(self, tmp_path, release_http, cancel):
+        corrupt = _RELEASE[:-1] + b"x"
+        url, requests = release_http(_release_reply(_RELEASE, cut=_PREFIX),
+                                     _release_reply(_RELEASE if cancel else corrupt, start=_PREFIX),
+                                     _release_reply(_RELEASE))
+        dest = tmp_path / "release.zip"
+        dest.write_bytes(b"previously published package")
+        checks = _release_checks(_RELEASE)
+        with pytest.raises(RuntimeError, match="download truncated"):
+            updater.download_to_file(url, str(dest), **checks)
+        if cancel:
+            progress = []
+            with pytest.raises(updater.DownloadCancelled):
+                updater.download_to_file(url, str(dest), lambda *args: progress.append(args),
+                                         should_cancel=lambda: bool(progress), **checks)
+        else:
+            with pytest.raises(ValueError, match="SHA-256"):
+                updater.download_to_file(url, str(dest), **checks)
+        assert dest.read_bytes() == b"previously published package"
+        assert not any(path.exists() for path in _partial_paths(dest))
+        updater.download_to_file(url, str(dest), **checks)
+        assert [request[1:] for request in requests] == [(None, None), (f"bytes={_PREFIX}-", _RELEASE_ETAG),
+                                                        (None, None)]
+        assert dest.read_bytes() == _RELEASE
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="The fixture archive contains Windows and Linux entry points")
+def test_update_banner_retries_partial_download_and_stages_release(qapp, tmp_path, monkeypatch, release_http):
+    import io
+    import zipfile
+
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from controllers import update_manager as um
+    from locales import trans
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        linux_entry = zipfile.ZipInfo("OpenFocus/OpenFocus")
+        linux_entry.create_system = 3
+        linux_entry.external_attr = 0o100755 << 16
+        archive.writestr(linux_entry, b"#!/bin/sh\n")
+        archive.writestr("OpenFocus/OpenFocus.exe", b"MZ")
+        archive.writestr("OpenFocus/_internal/payload", _RELEASE)
+    data = buffer.getvalue()
+    url, requests = release_http(_release_reply(data, cut=_PREFIX), _release_reply(data, start=_PREFIX))
+    tag = "v999.0.0"
+    dest = tmp_path / "release.zip"
+    stage = tmp_path / "stage"
+    monkeypatch.setattr(self_update, "full_package_path", lambda _: str(dest))
+    monkeypatch.setattr(self_update, "staging_root_for", lambda _: str(stage))
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        monkeypatch.setattr(self_update, "is_frozen", lambda: True)
+        manager = window._update_manager()
+        monkeypatch.setattr(manager, "can_self_update", lambda: True)
+        monkeypatch.setattr(manager, "install_is_writable", lambda **_: True)
+        manager.error.disconnect()
+        manager.tag, manager.zip_url = tag, url
+        manager._offer = updater.UpdateOffer(tag, url, _release_checks(data)["expected_digest"], len(data))
+        window._show_update_banner(tag)
+
+        button = window.update_banner.btn_update
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert wait_until(lambda: manager.state == um.STATE_FAILED)
+        assert not dest.exists()
+        assert _partial_paths(dest)[0].stat().st_size == _PREFIX
+
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert wait_until(lambda: manager.state == um.STATE_READY)
+        assert requests == [("/release.zip", None, None), ("/release.zip", f"bytes={_PREFIX}-", _RELEASE_ETAG)]
+        assert button.text() == trans.t("btn_restart_now")
+        assert (stage / "OpenFocus" / "_internal" / "payload").read_bytes() == _RELEASE
+        assert not any(path.exists() for path in _partial_paths(dest))
+    finally:
+        _destroy_main_window(qapp, window)
 
 
 class TestPendingRestore:

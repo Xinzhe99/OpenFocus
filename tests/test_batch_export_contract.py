@@ -826,6 +826,88 @@ def test_multipage_tiff_skips_unchecked_frames_and_keeps_page_metadata(
             assert page.tags[271].value == window.image_filenames[index]
 
 
+@pytest.mark.parametrize('target', ['input', 'registered'])
+@pytest.mark.parametrize('ext', ['tif', 'gif', 'avi'])
+def test_stack_exports_burn_macros_for_the_exported_source_frames(qapp, tmp_path, monkeypatch, target, ext):
+    from PIL import Image
+    from controllers import export_manager
+    from controllers.label_manager import LabelManager
+    from core.stack_video_export import VideoExportOptions
+    from utils import watermark
+
+    window = host(qapp)
+    window.raw_images = tuple(np.full((150, 220, 3), level, np.uint8) for level in (40, 80, 120))
+    window.image_filenames = ['20261203T133634.tif', '20261203T140302.tif', '20261203T141202.tif']
+    exif = Image.Exif()
+    exif[306] = '2026:11:27 08:00:00'
+    window.image_source_exifs = [exif.tobytes(), b'', b'']
+    window.excluded_frames = {1}
+    window.label_manager = LabelManager(window)
+    window.watermark_source_enabled = True
+    window.watermark_text = '{filename} | {date_compact} {time_short} | {value}'
+    window.watermark_font_family = 'Arial'
+    window.watermark_size_percent = 12.0
+    manager = window.export_manager
+    if target == 'registered':
+        order = (2, 1, 0)
+        window.registration_results = tuple(window.raw_images[i] for i in order)
+        window.registered_source_indices = order
+        window.registration_filenames = [window.image_filenames[i] for i in order]
+        record = OutputRecord.create(None, 'aligned', kind='aligned')
+        identities = window.label_manager.frame_ids('input')
+        record.aligned_frame_ids = tuple(identities[i] for i in order)
+        record.annotations_baked = True
+        watermark.set_record_config(record, watermark.normalize_config({
+            'text': window.watermark_text, 'font_family': 'Arial', 'size_percent': 12.0,
+        }))
+        monkeypatch.setattr(manager, '_registered_record', lambda: record)
+
+    destination = tmp_path / f'checked.{ext}'
+    monkeypatch.setattr(manager, 'generate_default_filename', lambda: 'stack')
+    monkeypatch.setattr(export_manager.FileDialog, 'getSaveFileName', lambda *a: (str(destination), ''))
+    monkeypatch.setattr(export_manager, '_show_saved_box_with_open_folder', lambda *a: None)
+    monkeypatch.setattr(export_manager, 'show_error_box', lambda _parent, *args: pytest.fail(str(args)))
+    monkeypatch.setattr(export_manager, 'show_message_box', lambda _parent, *args: pytest.fail(str(args)))
+    burned_text = {}
+    burn = watermark.burn
+
+    def observe(pixels, config, *, exif_meta=None, value=None, **kwargs):
+        text = watermark.effective_text(watermark.normalize_config(config), exif_meta, value=value)
+        burned_text[int(pixels[0, 0, 0])] = text
+        return burn(pixels, config, exif_meta=exif_meta, value=value, **kwargs)
+
+    monkeypatch.setattr(watermark, 'burn', observe)
+    worker = None
+    try:
+        if ext == 'tif':
+            manager.save_stack_as_multipage_tiff(target)
+        elif ext == 'gif':
+            duration = SimpleNamespace(exec=lambda: True, get_duration=lambda: 120)
+            monkeypatch.setattr(export_manager, 'DurationDialog', lambda _window: duration)
+            manager.save_as_gif(target)
+            worker = manager.gif_worker
+        else:
+            options = VideoExportOptions(container='avi')
+            dialog = SimpleNamespace(exec=lambda: True, options=lambda: options)
+            monkeypatch.setattr(export_manager, 'StackVideoExportDialog', lambda *a, **kw: dialog)
+            manager.save_as_video(target)
+            worker = manager.video_worker
+        if worker is not None:
+            assert worker.wait(5000), 'Stack export did not finish'
+            qapp.processEvents()
+        assert destination.stat().st_size > 0
+        first, last = ('1', '3') if target == 'input' else ('3', '1')
+        assert burned_text == {
+            40: f'20261203T133634.tif | 20261127 13:36 | {first}',
+            120: f'20261203T141202.tif | 20261203 14:12 | {last}',
+        }
+    finally:
+        if worker is not None and worker.isRunning():
+            worker.cancel()
+            worker.wait()
+        window.close()
+
+
 def test_input_tiff_proposes_a_name_from_the_exported_pages(tmp_path, monkeypatch, checked_export_stack):
     from pathlib import Path
 

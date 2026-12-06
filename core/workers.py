@@ -2965,7 +2965,7 @@ class GifSaverWorker(QThread):
     finished_signal = pyqtSignal(bool, str)  # success, message
 
     def __init__(self, images, file_path, duration_sec, label_manager, target_type, scale_cfg=None,
-                 linear_dng_metadata=None, watermark_cfg=None):
+                 linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None):
         super().__init__()
         configure_native_worker_stack(self)
         self.images = tuple(images)
@@ -2975,6 +2975,7 @@ class GifSaverWorker(QThread):
         self.target_type = target_type
         self.scale_cfg = scale_cfg
         self.watermark_cfg = watermark_cfg
+        self.watermark_context = watermark_context
         self.linear_dng_metadata = linear_dng_metadata
         self.is_cancelled = False
 
@@ -3018,9 +3019,11 @@ class GifSaverWorker(QThread):
                             image = scalebar.burn(image, self.scale_cfg, strict=True)
                         if self.watermark_cfg:
                             from utils import watermark
+                            exif, value = self.watermark_context(index) if self.watermark_context else (None, None)
                             try:
                                 image = watermark.burn(
                                     image, self.watermark_cfg,
+                                    exif_meta=exif, value=value,
                                     should_cancel=lambda: self.is_cancelled)
                             except watermark.WatermarkCancelled as exc:
                                 raise RegistrationCancelled() from exc
@@ -3075,6 +3078,7 @@ class VideoSaverWorker(QThread):
         *,
         scale_cfg=None,
         watermark_cfg=None,
+        watermark_context=None,
         linear_dng_metadata=None,
         prefer_ffmpeg: bool = True,
         checked_indices=None,
@@ -3089,6 +3093,7 @@ class VideoSaverWorker(QThread):
         self.target_type = target_type
         self.scale_cfg = scale_cfg
         self.watermark_cfg = watermark_cfg
+        self.watermark_context = watermark_context
         self.linear_dng_metadata = linear_dng_metadata
         self.prefer_ffmpeg = bool(prefer_ffmpeg)
         self.checked_indices = None if checked_indices is None else tuple(checked_indices)
@@ -3143,6 +3148,7 @@ class VideoSaverWorker(QThread):
                     label_manager=self.label_manager,
                     scale_cfg=self.scale_cfg,
                     watermark_cfg=self.watermark_cfg,
+                    watermark_context=self.watermark_context,
                     linear_dng_metadata=self.linear_dng_metadata,
                     progress_callback=report_progress,
                     should_cancel=lambda: self.is_cancelled,

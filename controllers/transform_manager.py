@@ -365,7 +365,13 @@ class TransformManager:
                 if cacheable:
                     scores[preview] = score
                 values.append(score)
-            curve.set_data(values, rows=rows)
+            names = getattr(window, "image_filenames", ()) or ()
+            labels = getattr(window, "label_manager", None)
+            get_frame_ids = getattr(labels, "frame_ids", None)
+            frame_ids = get_frame_ids("input") if get_frame_ids is not None else ()
+            sources = [(names[row] if row < len(names) else "",
+                        frame_ids[row] if row < len(frame_ids) else "") for row in rows]
+            curve.set_data(values, rows=rows, sources=sources)
             curve.set_current(window.current_display_index)
         except Exception as exc:
             curve.clear()
