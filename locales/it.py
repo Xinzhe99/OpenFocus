@@ -1243,6 +1243,8 @@ PACK = {
     "label_source_images_included": "Immagini sorgente: {included} su {total} partecipanti",
     "label_source_images": "Immagini sorgente: {}",
     "source_include_all": "Includi tutti i fotogrammi nel rendering",
+    "source_invert_selection": "Inverti selezione",
+    "source_remove_selected": "Rimuovi dallo stack i fotogrammi selezionati",
     "source_exclude_all": "Escludi tutti i fotogrammi dal rendering",
     "label_output": "Output: {}",
     "btn_roi": "ROI",

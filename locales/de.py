@@ -1243,6 +1243,8 @@ PACK = {
     "label_source_images_included": "Quellbilder: {included} von {total} beteiligt",
     "label_source_images": "Quellbilder: {}",
     "source_include_all": "Alle Bilder in die Berechnung einbeziehen",
+    "source_invert_selection": "Auswahl umkehren",
+    "source_remove_selected": "Ausgewählte Bilder aus dem Stapel entfernen",
     "source_exclude_all": "Alle Bilder von der Berechnung ausschließen",
     "label_output": "Ausgabe: {}",
     "btn_roi": "ROI",

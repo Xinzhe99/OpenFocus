@@ -1243,6 +1243,8 @@ PACK = {
     "label_source_images_included": "원본 이미지: {total}개 중 {included}개 참여",
     "label_source_images": "원본 이미지: {}",
     "source_include_all": "모든 프레임을 렌더링에 포함",
+    "source_invert_selection": "선택 반전",
+    "source_remove_selected": "스택에서 선택한 프레임 제거",
     "source_exclude_all": "모든 프레임을 렌더링에서 제외",
     "label_output": "출력: {}",
     "btn_roi": "ROI",

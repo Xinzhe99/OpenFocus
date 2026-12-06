@@ -4,7 +4,7 @@ from typing import Any
 
 import cv2
 import os
-from PyQt6.QtCore import QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
+from PyQt6.QtCore import QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent
 from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMenu, QMessageBox, QDialog
@@ -341,9 +341,16 @@ class SourceManager(QObject):
             rows = set(range(len(self.window.raw_images)))
             self._set_frame_participation(rows, included=included)
 
+        def invert_selection():
+            model = view.model()
+            selected_range = QItemSelection(model.index(0, 0), model.index(view.count() - 1, 0))
+            view.selectionModel().select(selected_range, QItemSelectionModel.SelectionFlag.Toggle)
+
         self._review_action = add_action('Ctrl+Shift+F', self.toggle_stack_review)
         self._include_all_action = add_action('Ctrl+Shift+I', lambda: set_all(True))
         self._exclude_all_action = add_action('Ctrl+Shift+X', lambda: set_all(False))
+        self._invert_selection_action = add_action('Ctrl+I', invert_selection)
+        self._delete_selection_action = add_action('Delete', self.delete_selected_source_images)
         self._refresh_source_actions()
 
     def _refresh_source_actions(self):
@@ -357,7 +364,12 @@ class SourceManager(QObject):
         self._include_all_action.setEnabled(excluded > 0)
         self._exclude_all_action.setText(trans.t('source_exclude_all'))
         self._exclude_all_action.setEnabled(excluded < total)
-        actions = (self._include_all_action, self._exclude_all_action, self._review_action)
+        self._invert_selection_action.setText(trans.t('source_invert_selection'))
+        self._invert_selection_action.setEnabled(total > 0)
+        self._delete_selection_action.setText(trans.t('source_remove_selected'))
+        self._delete_selection_action.setEnabled(total > 0)
+        actions = (self._invert_selection_action, self._delete_selection_action,
+                   self._include_all_action, self._exclude_all_action, self._review_action)
         lines = [trans.t('source_list_interaction_hint')]
         lines.extend(
             f'{action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)}  {action.text()}'

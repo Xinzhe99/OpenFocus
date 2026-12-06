@@ -1163,11 +1163,6 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     components.output_list.currentRowChanged.connect(
         window.output_manager.display_current_output_row)
 
-    delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), components.file_list)
-    delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-    delete_shortcut.activated.connect(window.source_manager.delete_selected_source_images)
-    components.file_list._delete_shortcut = delete_shortcut  # keep reference alive
-
     delete_output_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), components.output_list)
     delete_output_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
     delete_output_shortcut.activated.connect(window.output_manager.delete_selected_output_images)

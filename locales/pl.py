@@ -1243,6 +1243,8 @@ PACK = {
     "label_source_images_included": "Obrazy źródłowe: uczestniczy {included} z {total}",
     "label_source_images": "Obrazy źródłowe: {}",
     "source_include_all": "Uwzględnij wszystkie klatki w renderowaniu",
+    "source_invert_selection": "Odwróć zaznaczenie",
+    "source_remove_selected": "Usuń zaznaczone klatki ze stosu",
     "source_exclude_all": "Wyklucz wszystkie klatki z renderowania",
     "label_output": "Wynik: {}",
     "btn_roi": "ROI",
