@@ -858,23 +858,19 @@ def create_result_panel() -> ResultPanel:
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
-    # 42 px squeezed the navigation slider down to a 2 px sliver: the groove
-    # plus the handle's negative margin need ~26 px of its own once the 14 px
-    # handle hangs over a 4 px groove. 52 px leaves that space and still fits
-    # the 26 px ROI chip.
-    control_bar.setFixedHeight(52)
-
+    control_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
     control_layout = QHBoxLayout(control_bar)
     control_layout.setContentsMargins(12, 0, 12, 0)
     control_layout.setSpacing(8)
 
-    info_label = QLabel("-- / --")
+    info_label = ElidingLabel("")
     info_label.setObjectName("mutedLabel")
     info_label.setMinimumWidth(64)
-    info_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+    info_label.setMinimumHeight(24)
     info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setMinimumHeight(52)
     slider.setRange(0, 0)
     slider.setEnabled(False)
 
@@ -943,6 +939,7 @@ def create_result_panel() -> ResultPanel:
     result_page_layout.addWidget(zoom_bar)
     roi_controls = _ROICoordinates(image_label)
     result_page_layout.addWidget(roi_controls)
+    result_page_layout.addWidget(control_bar)
 
     view_stack = QStackedWidget()
     view_stack.addWidget(result_page)  # index 0: normal result view
@@ -952,7 +949,6 @@ def create_result_panel() -> ResultPanel:
 
     layout.addWidget(title_bar)
     layout.addWidget(view_stack, 1)
-    layout.addWidget(control_bar)
 
     register_help_target(wipe_btn, "wipe_compare")
     register_help_target(wipe_widget, "wipe_compare")

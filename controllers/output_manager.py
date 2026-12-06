@@ -8,6 +8,7 @@ from time import monotonic
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from copy import deepcopy
+from math import isfinite
 from typing import Any, Optional
 
 import cv2
@@ -32,7 +33,7 @@ from utils.export_paths import unique_path
 from utils.file_manager import select_in_file_manager
 from utils.output_share import (encode_jpeg_preview, file_urls_mime_data,
                                 jpeg_mime_data, set_clipboard_payload)
-from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
+from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
 from core.source_frames import resolve_frame
 from utils.frame_pixels import (is_qobject_alive, preview_pixels as source_display_image,
                                 run_pixel_worker, safe_disconnect)
@@ -488,8 +489,6 @@ def fusion_device_lines(details):
 
 
 def _fusion_tooltip_lines(record):
-    from core.algorithms import get_fusion
-
     context = record.context
     details = record.fusion_details or getattr(context, 'fusion_details', None)
     lines = []
@@ -629,6 +628,7 @@ class OutputRecord:
     source_output_names: tuple = ()
     source_output_ids: tuple = ()
     display_name: str = ""
+    elapsed_seconds: Optional[float] = None
 
     @property
     def display_label(self) -> str:
@@ -1317,6 +1317,7 @@ class OutputManager:
         view = getattr(window, 'lbl_result_img', None)
         if view is not None and hasattr(view, 'set_display_pixmap'):
             view.set_display_pixmap(pixmap)
+        self.refresh_result_info()
 
     def stacked_source(self, record: OutputRecord) -> Optional[OutputRecord]:
         """The stacked result a retouched output was made from, or None.
@@ -1701,6 +1702,7 @@ class OutputManager:
     def display_current_output_row(self, row: int) -> None:
         """Show the row selected with the keyboard, as a click already does."""
         if row < 0:
+            self.refresh_result_info()
             return
         item = self.window.output_list.item(row)
         if item is not None:
@@ -2255,6 +2257,7 @@ class OutputManager:
         else:
             window.fusion_result = None
             window.lbl_result_img.clear()
+            window.lbl_result_info.setText("")
             window.lbl_result_img.setText(trans.t("result_hint"))
             window.result_control_bar.setVisible(False)
         if getattr(window, "wipe_active", False) and hasattr(window, "refresh_wipe_controls"):
@@ -2444,6 +2447,46 @@ class OutputManager:
     # ------------------------------------------------------------------
     # Display helpers
     # ------------------------------------------------------------------
+    def refresh_result_info(self, image=None) -> None:
+        """Describe the selected history entry currently displayed on the canvas."""
+        window = self.window
+        if image is None:
+            if getattr(window, 'roi_mode_active', False):
+                return
+            image = window.fusion_result
+        if image is None:
+            return
+        item = window.output_list.currentItem()
+        record = self.record_for_item(item)
+        if record is not None:
+            matches = record.image is image
+        else:
+            row = window.output_list.currentRow()
+            matches = 0 <= row < len(window.fusion_results) and window.fusion_results[row] is image
+
+        parts = []
+        if matches:
+            context = getattr(record, 'context', None)
+            details = getattr(record, 'fusion_details', None) or getattr(context, 'fusion_details', None)
+            method = (getattr(details, 'algorithm', None)
+                      or getattr(context, 'algorithm', None))
+            if method and method not in ('none', 'unknown'):
+                try:
+                    spec = get_fusion(method)
+                except ValueError:
+                    pass
+                else:
+                    parts.append(trans.t('info_fusion_method').format(trans.t(spec.label_key)))
+            height, width = image.shape[:2]
+            parts.append(trans.t('status_res_fmt').format(width, height))
+            elapsed = getattr(record, 'elapsed_seconds', None)
+            if elapsed is not None and isfinite(elapsed) and elapsed >= 0:
+                parts.append(trans.t('info_total_time').format(elapsed))
+
+        window.lbl_result_info.setText(' · '.join(parts))
+        window.result_slider.setVisible(False)
+        window.result_control_bar.setVisible(bool(parts))
+
     def display_specific_fusion_result(self, fusion_image, linear_dng_metadata=None) -> bool:
         if fusion_image is None:
             return False
@@ -2453,7 +2496,9 @@ class OutputManager:
         try:
             self._release_registration_regions(getattr(self, '_registration_region_key', None))
             self._result_region_target = None
-            record = self.record_for_image(fusion_image)
+            record = self.record_for_item(window.output_list.currentItem())
+            if record is None or record.image is not fusion_image:
+                record = self.record_for_image(fusion_image)
             source_shape = fusion_image.shape
             raw_display = source_display_image(fusion_image)
             view = window.lbl_result_img
@@ -2549,8 +2594,7 @@ class OutputManager:
                 )
             else:
                 view.set_display_pixmap(pixmap)
-            window.result_control_bar.setVisible(False)
-            window.lbl_result_info.setText("-- / --")
+            self.refresh_result_info(fusion_image)
 
             # Keep the wipe view's right side following the latest result
             if getattr(window, "wipe_active", False):
@@ -2587,6 +2631,8 @@ class OutputManager:
 
             window.fusion_result = None
             window.registration_results = []
+            window.lbl_result_info.setText("")
+            window.result_control_bar.setVisible(False)
             try:
                 if record.aligned_frames:
                     images = record.aligned_frames
@@ -2614,9 +2660,13 @@ class OutputManager:
                     show_error_box(window, trans.t('msg_display_error_title'),
                                    trans.t('msg_display_registration_failed_text'), str(exc))
             return
-        if row < len(window.fusion_results):
-            window.fusion_result = window.fusion_results[row]
-            self.display_specific_fusion_result(window.fusion_result)
+        if record is not None or row < len(window.fusion_results):
+            window.fusion_result = record.image if record is not None else window.fusion_results[row]
+            if window.fusion_result is not None:
+                self.display_specific_fusion_result(window.fusion_result)
+            else:
+                window.lbl_result_info.setText("")
+                window.result_control_bar.setVisible(False)
         elif window.fusion_result is not None:
             self.show_fusion_result()
 
@@ -2752,6 +2802,8 @@ class OutputManager:
 
         window.current_result_index = index
         window.lbl_result_info.setText(f"{index + 1} / {len(window.registration_results)}")
+        window.result_slider.setVisible(True)
+        window.result_control_bar.setVisible(True)
         frame = window.registration_results[index]
         record = self.record_for_item(window.output_list.currentItem())
         key = self._registration_cache_key(index, frame, record)

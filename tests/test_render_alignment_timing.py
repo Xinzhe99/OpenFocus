@@ -342,6 +342,9 @@ def test_cached_transform_tooltip_and_log_show_nonzero_alignment_time(
     assert manager.last_state == "done"
     assert manager.last_result["alignment_seconds"] == pytest.approx(18.42, abs=1e-3)
     assert manager.last_result["fusion_seconds"] == pytest.approx(52.72, abs=1e-3)
+    record = window.output_manager.record_for_row(0)
+    assert record.elapsed_seconds == pytest.approx(manager.last_result['elapsed_seconds'], abs=0.001)
+    assert trans.t('info_total_time').format(record.elapsed_seconds) in window.lbl_result_info.text()
 
     tooltip = window.output_list.item(0).toolTip()
     assert expected_align in tooltip
