@@ -745,6 +745,77 @@ test("versioned downloads use only R2 with range, validators and HEAD", async ()
   assert.equal(calls(), 0);
 });
 
+const DEMO_URL = "https://openfocus.top/download/demo-stack/v1.zip";
+const DEMO_KEY = "openfocus-demo/demo-stack-v1.zip";
+
+test("demo stack downloads have attachment metadata, validators and byte ranges", async () => {
+  const calls = installReleaseFetch({ fail: true });
+  const env = makeEnv({ [DEMO_KEY]: PAYLOAD });
+  const analyticsCalls = [];
+  const analytics = { prepare(sql) { analyticsCalls.push(sql); throw new Error("Unexpected analytics write"); } };
+  env.ANALYTICS = env.SITE_ANALYTICS = analytics;
+
+  const full = await run(`${DEMO_URL}?key=openfocus-meta/latest-release.json`, { env });
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get("content-disposition"), 'attachment; filename="openfocus-demo-stack-v1.zip"');
+  assert.equal(full.headers.get("content-type"), "application/octet-stream");
+  assert.equal(full.headers.get("content-length"), "10");
+  assert.equal(full.headers.get("last-modified"), "Fri, 02 Jan 2026 03:04:05 GMT");
+  assert.equal(full.headers.get("etag"), ETAG);
+  assert.equal(full.headers.get("accept-ranges"), "bytes");
+  assert.equal(await full.text(), "0123456789");
+
+  const head = await run(DEMO_URL, { env, method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.deepEqual([...head.headers], [...full.headers]);
+  assert.equal(head.body, null);
+
+  const ranged = await run(DEMO_URL, { env, headers: { Range: "bytes=0-2", "If-Range": ETAG } });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get("content-range"), "bytes 0-2/10");
+  assert.equal(await ranged.text(), "012");
+
+  const conditional = await run(DEMO_URL, { env, headers: { "If-None-Match": ETAG } });
+  assert.equal(conditional.status, 304);
+  assert.equal(conditional.body, null);
+  assert.equal(calls(), 0);
+  assert.deepEqual(analyticsCalls, []);
+});
+
+test("demo stack routing only accepts GET and HEAD at the fixed path", async () => {
+  const env = { DOWNLOADS: { async head() { assert.fail("Unexpected R2 lookup"); } } };
+  for (const method of ["POST", "OPTIONS"]) {
+    const response = await run(DEMO_URL, { env, method });
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get("allow"), "GET, HEAD");
+  }
+  for (const pathname of ["/download/demo-stack/v1.zip/", "/download/demo-stack/v2.zip", "/download/demo-stack/openfocus-meta/latest-release.json"]) {
+    const response = await run(`https://openfocus.top${pathname}`, { env });
+    assert.equal(response.status, 404);
+  }
+});
+
+test("demo stack downloads return retryable errors for missing R2 and object races", async () => {
+  const calls = installReleaseFetch({ fail: true });
+  const stored = bucket({ [DEMO_KEY]: PAYLOAD });
+  const failingHead = { async head() { throw new Error("R2 unavailable"); } };
+  for (const DOWNLOADS of [undefined, bucket(), failingHead]) {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await run(DEMO_URL, { env: { DOWNLOADS }, method });
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("retry-after"), "60");
+      assert.equal(response.headers.get("location"), null);
+      if (method === "HEAD") assert.equal(response.body, null);
+    }
+  }
+  for (const get of [async () => null, async () => ({ ...await stored.get(DEMO_KEY), httpEtag: '"replacement"' })]) {
+    const response = await run(DEMO_URL, { env: { DOWNLOADS: { ...stored, get } } });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("retry-after"), "60");
+  }
+  assert.equal(calls(), 0);
+});
+
 test("unknown kinds are 404 and non-read methods are 405", async () => {
   installCache();
   installReleaseFetch();

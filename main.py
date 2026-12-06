@@ -2807,25 +2807,21 @@ class OpenFocus(QMainWindow):
         return clicked is discard
 
     def load_demo_stack(self, *, on_loaded=None) -> None:
-        """Load the bundled demo stack without a downsample dialog."""
+        """Load the online demo stack at its published resolution."""
         if (getattr(self, "_shutting_down", False)
                 or getattr(self, "_close_confirmation_active", False)):
-            return
-        demo_dir = resource_path("assets", "demo_stack")
-        if not os.path.isdir(demo_dir):
-            show_warning_box(self, trans.t("msg_warning"), trans.t("msg_demo_missing"))
             return
 
         def _after_demo():
             if getattr(self, "_shutting_down", False):
                 return
             if hasattr(self, "add_recent_file"):
-                self.add_recent_file(demo_dir)
+                self.add_recent_file(self.current_folder_path)
             if callable(on_loaded):
                 on_loaded()
 
         self.source_manager._start_load_worker(
-            folder=demo_dir, scale=1.0, append=False,
+            demo=True, scale=1.0, append=False,
             on_success=_after_demo,
         )
 
@@ -3646,8 +3642,7 @@ class OpenFocus(QMainWindow):
         source = self.source_manager
         if (getattr(source, "_load_worker", None) is None
                 and not self._has_work_in_flight() and not source._render_blocks_load()
-                and QApplication.activeModalWidget() is None
-                and os.path.isdir(resource_path("assets", "demo_stack"))):
+                and QApplication.activeModalWidget() is None):
             self.load_demo_stack()
 
     _BOUNDED_SOURCE_PREVIEW_MAX_ENTRIES = 16

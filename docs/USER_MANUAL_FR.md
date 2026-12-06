@@ -87,7 +87,7 @@ Après l'installation, lancez OpenFocus de l'une des façons suivantes :
 3. **Linux (x86-64)** : extrayez l'archive de bureau et lancez `OpenFocus/OpenFocus` dans le dossier extrait
 4. **Source Python** : exécutez `pip install -r requirements.txt`, puis `python main.py` dans votre environnement activé
 
-Le premier lancement ouvre la boîte de bienvenue, où vous pouvez choisir le thème et charger la pile de démonstration fournie. Un profil neuf utilise le thème clair par défaut ; le choix est mémorisé.
+Le premier lancement ouvre la boîte de bienvenue, où vous pouvez choisir le thème et charger la pile de démonstration. Un profil neuf utilise le thème clair par défaut ; le choix est mémorisé.
 
 ### Flux de travail de démarrage rapide
 
@@ -192,7 +192,7 @@ Un modèle de traitement contient des réglages, jamais de chemins source. **Fic
 
 ### Pile de démonstration
 
-La boîte de dialogue de bienvenue propose **Charger la pile de démonstration** : six photos d'exemple fournies, issues d'une vraie pile de mise au point, pour essayer immédiatement le flux complet sans images personnelles. Utile aussi pour vérifier une installation.
+**Charger la pile de démonstration** télécharge 29 photos d’une série de mises au point en 2048 × 1536 à la première utilisation. Les photos restent ensuite disponibles hors ligne.
 
 ### Courbe de netteté
 

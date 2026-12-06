@@ -147,7 +147,7 @@ def test_update_restart_restores_frames_without_a_warning(qapp, tmp_path):
     from utils import recovery
 
     root = Path(__file__).resolve().parents[1]
-    source = root / "assets" / "demo_stack" / "demo_01.jpg"
+    source = root / "tests" / "golden" / "offline_stack" / "frame_01.jpg"
     env = sandbox_env(tmp_path, {"QT_QPA_PLATFORM": "offscreen"})
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (site.getusersitepackages(), env.get("PYTHONPATH"))))
     profile = Path(env["OPENFOCUS_DATA_DIR"])

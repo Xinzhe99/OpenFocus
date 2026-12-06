@@ -115,6 +115,11 @@ as a Worker invocation.
   exact version and platform. The `deltas` array in `/api/updates` lists
   verified patch sizes and SHA-256 digests. Update the Worker before mirroring
   the first release that advertises these URLs.
+- `/download/demo-stack/v1.zip` serves the desktop demo stack from
+  `openfocus-demo/demo-stack-v1.zip` in R2 as `openfocus-demo-stack-v1.zip`.
+  GET and HEAD support ranges and validators. If R2 is unavailable or the
+  object is missing, the route returns `503` with `Retry-After`. Demo stack
+  requests are excluded from release download analytics.
 - `www.openfocus.top` — every path returns a `301` to `https://openfocus.top/`
   with the path preserved (for example `/zh/?x=1`).
 - Everything else — `site/dist` with `html_handling: auto-trailing-slash`,

@@ -116,7 +116,7 @@ Na de installatie start je OpenFocus als volgt:
 2. **macOS**: open `OpenFocus.app` vanuit Programma's
 3. **Python-broncode**: voer `pip install -r requirements.txt` uit en start daarna `python main.py` in je geactiveerde omgeving
 
-De eerste start opent het welkomstvenster, waar je het thema kiest en de meegeleverde demostapel kunt laden. Een fris profiel gebruikt standaard het lichte thema; de keuze wordt onthouden.
+De eerste start opent het welkomstvenster, waar je het thema kiest en de demostapel kunt laden. Een fris profiel gebruikt standaard het lichte thema; de keuze wordt onthouden.
 
 ### Snelstartprocedure
 
@@ -220,7 +220,7 @@ Een verwerkingssjabloon bevat instellingen, nooit bronpaden. **Bestand → Verwe
 
 ### Demostapel
 
-Het welkomstvenster biedt **Demostapel laden**: zes meegeleverde voorbeeldfoto's uit een echte focusstapel, zodat je de volledige workflow meteen zonder eigen afbeeldingen kunt uitproberen. Ook handig om een installatie te controleren.
+**Demostapel laden** downloadt bij het eerste gebruik 29 foto's uit een focusreeks op 2048 × 1536. Daarna zijn de foto's offline beschikbaar.
 
 ### Scherptecurve
 

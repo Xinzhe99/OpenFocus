@@ -203,7 +203,7 @@ Szablon przetwarzania przenosi wyłącznie ustawienia, nigdy ścieżki do źród
 
 ### Stos demonstracyjny
 
-W oknie powitalnym jest przycisk **Wczytaj stos demonstracyjny**: sześć dołączonych zdjęć z prawdziwego stosu ostrości, dzięki czemu można od razu wypróbować cały przepływ bez własnych obrazów. Przydaje się też do sprawdzenia instalacji.
+Przycisk **Wczytaj stos demonstracyjny** w oknie powitalnym przy pierwszym użyciu pobiera 29 zdjęć z serii ostrości o rozdzielczości 2048 × 1536. Pobrane zdjęcia są dostępne offline.
 
 ### Krzywa ostrości
 

@@ -991,15 +991,6 @@ def build_builtin_fallback_works(assets_dir: Optional[Path] = None) -> list[Gall
             "exif": {"lens": "Macro 90mm f/2.8"},
         },
         {
-            "work_id": "builtin_openfocus_demo_02",
-            "title": "OpenFocus Depth Showcase",
-            "author_id": "openfocus_official",
-            "author_nickname": "OpenFocus",
-            "rel_path": os.path.join("demo_stack", "demo_01.jpg"),
-            "ai_tags": ("product_still_life", "abstract_texture"),
-            "exif": {"lens": "Macro 60mm f/4"},
-        },
-        {
             "work_id": "builtin_openfocus_brand_03",
             "title": "OpenFocus Community Gallery",
             "author_id": "openfocus_official",

@@ -160,11 +160,12 @@ class StackLoadWorker(QThread):
 
     finished_load = pyqtSignal(bool, str, object, object)
     progress = pyqtSignal(int, int)
+    demo_download_progress = pyqtSignal(int, int)
     preparing = pyqtSignal()
 
     def __init__(self, loader, folder=None, video=None, filepaths=None, scale=1.0,
                  thread_count: int = 0, resource_preference: str = "balanced", exclude_paths=(),
-                 linear_raw=False, expected_metadata=None, filter_append_paths=None):
+                 linear_raw=False, expected_metadata=None, filter_append_paths=None, *, demo=False):
         super().__init__()
         configure_native_worker_stack(self)
         self.loader = loader
@@ -178,6 +179,7 @@ class StackLoadWorker(QThread):
         self.linear_raw = linear_raw
         self.expected_metadata = expected_metadata
         self.filter_append_paths = filter_append_paths
+        self.demo = demo
         self.duplicate_sources = 0
         self.duplicates_only = False
         self.linear_dng_metadata = None
@@ -224,6 +226,19 @@ class StackLoadWorker(QThread):
             self.loader.progress_callback = self.progress.emit
             loaded_images = None
             try:
+                if self.demo:
+                    from core.demo_stack import DemoStackUnavailable, prepare_demo_stack
+                    from utils.updater import DownloadCancelled
+                    try:
+                        self.filepaths = prepare_demo_stack(on_progress=self.demo_download_progress.emit,
+                                                           should_cancel=self.loader.should_cancel)
+                    except DownloadCancelled as exc:
+                        raise RegistrationCancelled from exc
+                    except DemoStackUnavailable as exc:
+                        from locales import trans
+                        logger.warning("Could not prepare the demo stack: %s", exc)
+                        raise OSError(trans.t("msg_demo_download_failed")) from exc
+                    self.progress.emit(0, 0)
                 with heavy_job(lambda: self.is_cancelled):
                     log_action('stack_load.admitted')
                     if self.is_cancelled:
