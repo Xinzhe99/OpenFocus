@@ -431,6 +431,29 @@ def test_read_raw_wires_explicit_develop_settings(tmp_path, monkeypatch):
     assert "user_wb" in captured
 
 
+@pytest.mark.parametrize('single_channel_axis', [False, True])
+def test_actual_pixels_expand_only_the_selected_grayscale_area(tmp_path, monkeypatch, single_channel_axis):
+    from core import image_loader
+
+    pixels = np.arange(53 * 45, dtype=np.uint16).reshape(53, 45)
+    raw_pixels = pixels[:, :, None] if single_channel_axis else pixels
+    sizes = SimpleNamespace(width=53, height=45, raw_width=53, raw_height=45, pixel_aspect=1, flip=6)
+    raw = SimpleNamespace(sizes=sizes, unpack=lambda: None, postprocess=lambda **_kw: raw_pixels.copy())
+    monkeypatch.setattr(image_loader, 'RAWPY_AVAILABLE', True)
+    monkeypatch.setattr(image_loader, 'rawpy', SimpleNamespace(), raising=False)
+    monkeypatch.setattr(rd, 'open_raw_with_dng_fallback', lambda path, *_a, **_kw: nullcontext((raw, path)))
+    path = tmp_path / 'mono.orf'
+    path.write_bytes(b'raw')
+    settings = RawDevelopSettings()
+    full = image_loader.decode_image(str(path), raw_develop_settings=settings)
+    crop, origin, full_size = rd.render_raw_develop_region(
+        path, settings, size=(23, 17), position=(1, 0.5),
+    )
+    assert origin == (22, 18)
+    assert full_size == (45, 53)
+    np.testing.assert_array_equal(crop, full[18:35, 22:])
+
+
 def test_develop_linear_backward_compatible_and_exposure_aware(monkeypatch):
     from utils import linear_dng
     from utils.linear_dng import LinearDNGMetadata, develop_linear
@@ -460,7 +483,7 @@ def test_rawpy_preview_uses_sensor_black_level(monkeypatch, num_colors, expected
         unpack=lambda: None,
         postprocess=lambda **_kwargs: rgb,
     )
-    monkeypatch.setattr(rd, "open_raw_with_dng_fallback", lambda path, _cfg: nullcontext((raw, path)))
+    monkeypatch.setattr(rd, "open_raw_with_dng_fallback", lambda path, _cfg, **_kw: nullcontext((raw, path)))
 
     entry = rd._try_extract_rawpy_linear_preview_entry("sensor.orf", RawDevelopSettings(), 64)
 
@@ -593,3 +616,6 @@ def test_raw_develop_menu_action_and_translations(qapp):
         table = trans.translations[code]
         assert table.get("raw_develop_title"), f"{code}: missing raw_develop_title"
         assert table.get("raw_develop_group_dng"), f"{code}: missing raw_develop_group_dng"
+        assert table.get("raw_develop_actual_pixels"), f"{code}: missing Actual Pixels control"
+        assert table.get("raw_develop_jpeg_bypass"), f"{code}: missing JPEG behavior"
+        assert table["raw_develop_actual_bounds"].format(w=320, h=320, x=5, y=9, width=700, height=900)
