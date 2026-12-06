@@ -4,6 +4,8 @@ import logging
 import os
 from importlib.util import find_spec
 
+from constants import LANGUAGE_PACK_ORDER
+
 _logger = logging.getLogger("openfocus.locales")
 
 try:
@@ -35,6 +37,7 @@ from .sharpness_curve_i18n import SHARPNESS_CURVE_TRANSLATIONS
 from ._retouch_macro import RETOUCH_MACRO_TRANSLATIONS
 from .ui_polish_i18n import get_ui_polish_pack
 from .stackmff_v4_i18n import get_stackmff_v4_pack
+from .advanced_settings_i18n import get_advanced_settings_pack
 
 
 def __getattr__(name):
@@ -1234,6 +1237,7 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     table.update(get_ui_polish_pack(code))
     table.update(get_stackmff_v4_pack(code))
     table.update(SHARPNESS_CURVE_TRANSLATIONS.get(code, {}))
+    table.update(get_advanced_settings_pack(code))
     return table
 
 
@@ -1295,8 +1299,7 @@ class TranslationManager(QObject):
     # Ordered so the menu lists languages consistently no matter what the
     # filesystem returns. 'en'/'zh' live in en.py/zh.py; 'ja'/'es' ship in
     # _extra.py; everything else is one <code>.py module in this package.
-    PACK_ORDER = ("en", "zh", "es", "de", "fr", "ru", "ko", "pt", "it", "nl",
-                  "pl", "ja")
+    PACK_ORDER = LANGUAGE_PACK_ORDER
     LANG_NAMES = {
         "en": "English", "zh": "中文", "ja": "日本語", "es": "Español",
         "de": "Deutsch", "fr": "Français", "ru": "Русский",

@@ -12,8 +12,9 @@ dialog open.
 from __future__ import annotations
 
 import os
+import re
 from collections import OrderedDict
-from functools import partial
+from functools import lru_cache, partial
 from math import ceil
 from typing import Optional
 import weakref
@@ -26,7 +27,7 @@ from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPainter, QPainterPath, 
                          QPolygonF)
 from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QDialog,
+    QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
     QSlider, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionButton,
@@ -36,10 +37,14 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui.context_help import ContextHelpBeacon, ContextHelpManager, register_help_target
 from ui.styles import tokens
+from utils.colormap import get_lut
 from utils.design_tokens import SPACE, palette
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
+from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
+                       RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES)
+from utils import memory
 from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
                            prepare_retouch_document, retouch_filmstrip_preview)
 from core.source_frames import PREVIEW_EDGE, display_image
@@ -379,8 +384,8 @@ def _release_dialog_buffers(dialog_ref):
                  "_source_display", "_source_clean_display", "_source_masked_display",
                  "_source_valid", "_source_geometry", "_source_display_index", "_source_published",
                  "_before_qimage", "_result_display", "_result_qimage",
-                 "_sharpness_maps", "_depth_overlay_bgr", "_depth_overlay_valid",
-                 "_depth_overlay_qimage", "_depth_overlay_pixmap", "_depth_overlay_bounds"):
+                 "_sharpness_maps", "_depth_overlay_levels", "_depth_overlay_valid",
+                 "_depth_overlay_pixmap", "_depth_overlay_bounds"):
         setattr(dialog, name, None)
     dialog._display_previews = {}
     dialog._display_preview_bytes = 0
@@ -390,20 +395,16 @@ def _release_dialog_buffers(dialog_ref):
     dialog._project_saved_operations = None
 
 
-_DEPTH_LEGEND_PIXMAPS: dict[tuple[int, int], QPixmap] = {}
+_DEPTH_COLORMAP_KEY = "retouch/depth_colormap"
+_DEPTH_OPACITY_KEY = "retouch/depth_opacity_percent"
+_DEPTH_OPACITY_DEFAULT = 45
 
 
-def _depth_legend_pixmap(bar_w: int, bar_h: int) -> QPixmap:
-    """Build and cache the Turbo color-ramp bar once so paintEvent never re-colormaps."""
-    key = (int(bar_w), int(bar_h))
-    cached = _DEPTH_LEGEND_PIXMAPS.get(key)
-    if cached is not None:
-        return cached
-    ramp = np.linspace(0, 255, key[0], dtype=np.uint8)[None, :]
-    bar_bgr = cv2.applyColorMap(np.repeat(ramp, key[1], axis=0), cv2.COLORMAP_TURBO)
-    pix = QPixmap.fromImage(_qimage_from_bgr(bar_bgr, copy=True))
-    _DEPTH_LEGEND_PIXMAPS[key] = pix
-    return pix
+@lru_cache(maxsize=16)
+def _depth_legend_pixmap(bar_w: int, bar_h: int, palette_id: str) -> QPixmap:
+    ramp = np.linspace(0, 255, bar_w, dtype=np.uint8)
+    strip = get_lut(palette_id)[ramp]
+    return QPixmap.fromImage(_qimage_from_bgr(np.repeat(strip[None, ...], bar_h, axis=0)))
 
 
 class _ColorSwatchWidget(QWidget):
@@ -777,6 +778,16 @@ class _RetouchIconButton(QPushButton):
             p.end()
 
 
+class _RetouchNumberSpinBox(QSpinBox):
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        size.setWidth(size.width() + SPACE['sm'])
+        return size
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class _NumberRow(QWidget):
     """A labelled slider plus a numeric input, kept in sync."""
 
@@ -790,15 +801,11 @@ class _NumberRow(QWidget):
         self._label.setWordWrap(True)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(minimum, maximum)
-        self.spin = QSpinBox()
+        self.spin = _RetouchNumberSpinBox(self)
         self.spin.setProperty("compactSpin", True)
         self.spin.setRange(minimum, maximum)
         self.spin.setKeyboardTracking(False)
-        self.spin.ensurePolished()
-        metrics = self.spin.fontMetrics()
-        text_width = max(metrics.horizontalAdvance(str(minimum)),
-                         metrics.horizontalAdvance(str(maximum)))
-        self.spin.setFixedWidth(max(self.spin.minimumSizeHint().width(), text_width + 38))
+        self.spin.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
@@ -1045,23 +1052,35 @@ class _ToneWorker(QThread):
             self.error = str(exc)
 
 
+_CHECKPOINT_SAVE_KEY = "Ctrl+Shift+K"
+_CHECKPOINT_LOAD_KEY = "Ctrl+Shift+L"
+
+
 class _CheckpointWorker(QThread):
-    def __init__(self, doc, operation, path=None):
+    def __init__(self, doc, operation, path=None, *, approved=None):
         super().__init__()
         self.doc = doc
         self.operation = operation
         self.path = path
+        self.approved = approved
+        self.result = None
         self.error = None
         self.cancelled = False
 
     def run(self):
         try:
+            if self.operation == "summary":
+                from utils.retouch_checkpoint import checkpoint_summary
+                self.result = checkpoint_summary(self.doc, self.path, self.isInterruptionRequested)
+                self.cancelled = self.isInterruptionRequested()
+                return
             if not self.doc.checkpoint_ready:
                 self.doc.initialize_checkpoint(self.isInterruptionRequested)
             if self.operation == "save":
                 self.doc.save_checkpoint(self.path, self.isInterruptionRequested)
             else:
-                self.doc.load_checkpoint(self.path, self.isInterruptionRequested)
+                self.doc.load_checkpoint(self.path, self.isInterruptionRequested, approved=self.approved)
+            self.result = True
         except Exception as exc:
             self.error = exc
             self.cancelled = self.isInterruptionRequested()
@@ -1101,11 +1120,12 @@ class _RetouchProgressDialog(QDialog):
 
 
 class _CheckpointDialog(_RetouchProgressDialog):
-    def __init__(self, doc, path, parent, operation="load"):
-        super().__init__(trans.t("retouch_checkpoint_" + operation),
-                         trans.t("retouch_checkpoint_saving" if operation == "save" else
-                                 "retouch_checkpoint_loading"),
-                         _CheckpointWorker(doc, operation, path), parent)
+    def __init__(self, doc, path, parent, operation="load", *, approved=None):
+        title = "save" if operation == "save" else "load"
+        message = {"save": "saving", "load": "loading", "summary": "reading"}[operation]
+        super().__init__(trans.t("retouch_checkpoint_" + title),
+                         trans.t("retouch_checkpoint_" + message),
+                         _CheckpointWorker(doc, operation, path, approved=approved), parent)
 
 
 class _RetouchProjectWorker(QThread):
@@ -1895,7 +1915,7 @@ class _RetouchCanvas(QWidget):
         painter.drawText(x + 8, text_y, left_text)
         bx = x + 8 + lw + 5
         by = int(y + (box_h - bar_h) / 2)
-        painter.drawPixmap(bx, by, _depth_legend_pixmap(bar_w, bar_h))
+        painter.drawPixmap(bx, by, _depth_legend_pixmap(bar_w, bar_h, self.dlg._depth_overlay_palette))
         painter.setPen(QPen(border, 1.0))
         painter.drawRect(bx, by, bar_w, bar_h)
         painter.setPen(QColor(t["text"]))
@@ -2139,12 +2159,11 @@ class RetouchDialog(QDialog):
         self._sharpness_worker = None
         self._sharpness_started = False
         self._sharpness_request = 0
-        self._depth_overlay_bgr = None
+        self._depth_overlay_levels = None
         self._depth_overlay_valid = None
-        self._depth_overlay_origin = (0, 0)
         self._depth_overlay_bounds = None
-        self._depth_overlay_qimage = None
         self._depth_overlay_pixmap = None
+        self._depth_overlay_palette = "turbo"
         self._depth_map_worker = None
         self._depth_map_started = False
         self._depth_map_request = 0
@@ -2184,7 +2203,17 @@ class RetouchDialog(QDialog):
         stacked = stacked_source(record) if callable(stacked_source) else None
 
         def prepare():
-            document = prepare_retouch_document(record.image, record.context)
+            strokes = getattr(window_main, "retouch_undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES)
+            mib = getattr(window_main, "retouch_undo_mib", RETOUCH_UNDO_DEFAULT_MIB)
+            max_strokes = max(1, min(strokes, RETOUCH_UNDO_MAX_STROKES))
+            max_bytes = max(1, min(mib, RETOUCH_UNDO_MAX_MIB)) * 1024**2
+            if mib != RETOUCH_UNDO_DEFAULT_MIB:
+                available, _, commit, job = memory.admission_memory_bytes()
+                headroom = min(value for value in (available, commit, job) if value is not None)
+                # Leave room for the edit and its rollback tile copies.
+                max_bytes = min(max_bytes, max(1, headroom // 4))
+            document = prepare_retouch_document(record.image, record.context,
+                                                undo_limits=(max_strokes, max_bytes))
             if stacked is not None:
                 from core.source_frames import resolve_frame
                 document.stacked_image = resolve_frame(stacked.image)
@@ -2202,6 +2231,8 @@ class RetouchDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.setMinimumSize(900, 600)
         self.resize(1280, 820)
+        self._depth_style_timer = QTimer(self, singleShot=True, interval=35)
+        self._depth_style_timer.timeout.connect(self._render_depth_overlay)
         self._build_ui()
         self._ui_ready = True
         for _attribute, _control in (
@@ -2331,8 +2362,12 @@ class RetouchDialog(QDialog):
 
         self.btn_undo.setToolTip(trans.t("retouch_tip_undo") + " (Ctrl+Z)")
         self.btn_redo.setToolTip(trans.t("retouch_tip_redo") + " (Ctrl+Y / Ctrl+Shift+Z)")
-        self.btn_save_checkpoint.setToolTip(trans.t("retouch_tip_save") + "\n" + no_key)
-        self.btn_load_checkpoint.setToolTip(trans.t("retouch_tip_load") + "\n" + no_key)
+        self.btn_save_checkpoint.setToolTip(
+            trans.t("retouch_tip_save") + f" ({_CHECKPOINT_SAVE_KEY})\n"
+            + trans.t("retouch_shortcut_scope"))
+        self.btn_load_checkpoint.setToolTip(
+            trans.t("retouch_tip_load") + f" ({_CHECKPOINT_LOAD_KEY})\n"
+            + trans.t("retouch_shortcut_scope"))
         self.btn_before.setToolTip(trans.t("retouch_shortcut_before") + " (Tab)\n"
                                    + trans.t("retouch_shortcut_scope"))
         self.btn_locate_frame.setToolTip(trans.t("retouch_locate_frame_hint") + " (F9)")
@@ -2625,6 +2660,8 @@ class RetouchDialog(QDialog):
         self.lbl_depth_state.setWordWrap(True)
         self.lbl_depth_state.setVisible(False)
         ov_layout.addWidget(self.lbl_depth_state)
+        self.depth_overlay_controls = self._build_depth_overlay_controls()
+        ov_layout.addWidget(self.depth_overlay_controls)
 
         self.btn_auto_bg = ElidingButton(trans.t("retouch_auto_bg") + "…")
         self.btn_auto_bg.setToolTip(trans.t("retouch_auto_bg_hint") + "\n" + no_key)
@@ -2744,16 +2781,24 @@ class RetouchDialog(QDialog):
         strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         register_help_target(strip, "retouch_filmstrip")
 
-        status = QHBoxLayout()
+        status = QVBoxLayout()
         status.setContentsMargins(6, 0, 6, 0)
+        status.setSpacing(2)
+        status_row = QHBoxLayout()
         self.lbl_coords = QLabel("")
         self.lbl_frame_status = QLabel("")
         self.lbl_state = QLabel("")
+        self.lbl_state.setWordWrap(True)
+        self.lbl_undo_status = QLabel("")
+        self.lbl_undo_status.setProperty("controlId", "retouch_undo_status")
+        self.lbl_undo_status.setWordWrap(True)
         self.lbl_state.setSizePolicy(QSizePolicy.Policy.Expanding,
                                      QSizePolicy.Policy.Preferred)
-        status.addWidget(self.lbl_coords)
-        status.addWidget(self.lbl_frame_status, 1)
-        status.addWidget(self.lbl_state)
+        status_row.addWidget(self.lbl_coords)
+        status_row.addWidget(self.lbl_frame_status, 1)
+        status_row.addWidget(self.lbl_state)
+        status.addLayout(status_row)
+        status.addWidget(self.lbl_undo_status)
 
         outer.addLayout(top)
         outer.addWidget(toolbar)
@@ -2772,7 +2817,7 @@ class RetouchDialog(QDialog):
             self.num_color_tolerance, self.num_brightness, self.chk_auto_brightness,
             self.spin_offset_x, self.spin_offset_y, self.btn_auto_align, self.btn_reset_offset,
             self.rb_clone_area, self.rb_clone_pattern, self.btn_pick_clone,
-            self.chk_sharp, self.chk_depth_map,
+            self.chk_sharp, self.chk_depth_map, self.depth_overlay_controls,
             self.btn_restore_all, self.btn_tones, self.btn_auto_bg, self.chk_missing,
             self.btn_save_missing, self.btn_apply,
         ]
@@ -3588,6 +3633,8 @@ class RetouchDialog(QDialog):
                 (trans.t('retouch_shortcut_pan_keys'), 'retouch_shortcut_pan'))),
             ('retouch_shortcut_actions', (
                 ('Ctrl+Z', 'retouch_undo'), ('Ctrl+Y / Ctrl+Shift+Z', 'retouch_redo'),
+                (_CHECKPOINT_SAVE_KEY, 'retouch_checkpoint_save'),
+                (_CHECKPOINT_LOAD_KEY, 'retouch_checkpoint_load'),
                 ('Ctrl+Enter', 'retouch_apply'), ('Esc', 'retouch_shortcut_escape'))),
         )
         for title, entries in groups:
@@ -3925,10 +3972,6 @@ class RetouchDialog(QDialog):
         elif status == "record_limit":
             self._refresh_result_display()
             self._show_record_limit()
-        elif status == "committed" and self.doc.history.evicted:
-            if not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
         self._update_dirty_ui()
         self._update_controls()
 
@@ -4005,9 +4048,6 @@ class RetouchDialog(QDialog):
             dialog.deleteLater()
         if accepted:
             self._refresh_result_display()
-            if self.doc.history.evicted and not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
             self._update_dirty_ui()
             self._update_controls()
 
@@ -4029,9 +4069,6 @@ class RetouchDialog(QDialog):
             elif fill is not None and dialog.preset == "auto":
                 self._set_notice(trans.t("retouch_auto_bg_used_sharp" if fill.preset_used == "sharp"
                                          else "retouch_auto_bg_used_soft"))
-            if self.doc.history.evicted and not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
             self._update_dirty_ui()
             self._update_controls()
 
@@ -4151,20 +4188,25 @@ class RetouchDialog(QDialog):
         paths.extend(frame.name for frame in self.doc.frames if os.path.isabs(frame.name))
         return paths
 
+    def _retouch_file_directory(self):
+        from utils.settings_store import get_last_dialog_dir
+
+        if self.input_paths:
+            return os.path.dirname(self.input_paths[0])
+        return get_last_dialog_dir() or ""
+
     def _save_resumable_project(self) -> None:
         if self._action_blocked() or self._source_loading:
             return
         from controllers.export_manager import ExportManager
         from utils.project_file import PROJECT_SUFFIX
         from utils.retouch_project import save_retouch_project
-        from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
+        from utils.settings_store import set_last_dialog_dir
 
         suggested = self._resumable_project_path
         if suggested is None:
-            directory = (os.path.dirname(self.input_paths[0]) if self.input_paths else
-                         get_last_dialog_dir())
             stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
-            suggested = os.path.join(directory or "", stem + "-retouch" + PROJECT_SUFFIX)
+            suggested = os.path.join(self._retouch_file_directory(), stem + "-retouch" + PROJECT_SUFFIX)
         title = trans.t("retouch_project_save")
         path, _ = FileDialog.getSaveFileName(
             self, title, suggested, f"OpenFocus Project (*{PROJECT_SUFFIX})")
@@ -4199,10 +4241,16 @@ class RetouchDialog(QDialog):
         self._set_notice(trans.t("retouch_project_saved"))
 
     def _save_checkpoint(self) -> None:
-        if self._action_blocked():
+        if self._action_blocked() or self._source_loading:
             return
+        from controllers.export_manager import ExportManager
+
+        stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
+        # Dots can leave a reserved Windows device name before the extension.
+        stem = re.sub(r"[.\x00-\x1f]", "_", stem)[:58]
+        suggested = os.path.join(self._retouch_file_directory(), stem + "-retouch.ofretouch")
         path, _ = FileDialog.getSaveFileName(
-            self, trans.t("retouch_checkpoint_save"), "",
+            self, trans.t("retouch_checkpoint_save"), suggested,
             trans.t("retouch_checkpoint_filter"))
         if not path:
             return
@@ -4214,55 +4262,69 @@ class RetouchDialog(QDialog):
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, trans.t("msg_error"), str(exc))
             return
-        dialog = _CheckpointDialog(self.doc, path, self, operation="save")
-        self._checkpoint_dialog = dialog
-        try:
-            dialog.start()
-            error = dialog.worker.error
-            cancelled = dialog.worker.cancelled
-        finally:
-            self._checkpoint_dialog = None
-            dialog.worker.deleteLater()
-            dialog.deleteLater()
-        if error is not None and not cancelled:
-            QMessageBox.critical(self, trans.t("msg_error"),
-                                 trans.t("retouch_checkpoint_save_failed") + "\n\n"
-                                 + str(error))
+        self._run_checkpoint_dialog(path, "save")
 
     def _load_checkpoint(self) -> None:
-        if self._action_blocked():
+        if self._action_blocked() or self._source_loading:
             return
         path, _ = FileDialog.getOpenFileName(
             self, trans.t("retouch_checkpoint_load"), "",
             trans.t("retouch_checkpoint_filter"))
         if not path:
             return
-        if self.doc.is_dirty and QMessageBox.question(
-                self, trans.t("retouch_checkpoint_load"),
-                trans.t("retouch_checkpoint_replace"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+        summary = self._run_checkpoint_dialog(path, "summary")
+        if summary is None:
             return
-        dialog = _CheckpointDialog(self.doc, path, self)
-        self._checkpoint_dialog = dialog
+        (count, undo, redo, matches), approved = summary
+        status = trans.t("retouch_checkpoint_sources_match" if matches else
+                         "retouch_checkpoint_sources_differ")
+        text = trans.t("retouch_checkpoint_summary").format(operations=count, undo=undo, redo=redo)
+        text += "\n\n" + status
+        if self.doc.is_dirty or self._has_unsaved_changes():
+            text += "\n\n" + trans.t("retouch_checkpoint_replace")
+        confirm = QMessageBox(QMessageBox.Icon.Question, trans.t("retouch_checkpoint_load"),
+                              text, QMessageBox.StandardButton.Cancel, self)
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        restore = confirm.addButton(trans.t("retouch_checkpoint_restore"),
+                                    QMessageBox.ButtonRole.AcceptRole)
+        confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        self._checkpoint_dialog = confirm
         try:
-            dialog.start()
-            error = dialog.worker.error
-            cancelled = dialog.worker.cancelled
+            confirm.exec()
+            accepted = confirm.clickedButton() == restore
         finally:
             self._checkpoint_dialog = None
-            dialog.worker.deleteLater()
-            dialog.deleteLater()
-        if error is not None:
-            if not cancelled:
-                QMessageBox.critical(
-                    self, trans.t("msg_error"),
-                    trans.t("retouch_checkpoint_load_failed") + "\n\n" + str(error))
+            confirm.deleteLater()
+        if not accepted or not self._run_checkpoint_dialog(path, "load", approved=approved):
             return
         self._refresh_result_display()
         self._update_dirty_ui()
         self._update_controls()
         self._update_status()
+
+    def _run_checkpoint_dialog(self, path, operation, *, approved=None):
+        from utils.retouch_checkpoint import CheckpointChangedError
+
+        dialog = _CheckpointDialog(self.doc, path, self, operation=operation, approved=approved)
+        self._checkpoint_dialog = dialog
+        worker = dialog.worker
+        try:
+            dialog.start()
+            result, error, cancelled = worker.result, worker.error, worker.cancelled
+        finally:
+            self._checkpoint_dialog = None
+            worker.deleteLater()
+            dialog.deleteLater()
+        if error is not None and not cancelled:
+            if isinstance(error, CheckpointChangedError):
+                text = trans.t("retouch_checkpoint_changed")
+            else:
+                key = ("retouch_checkpoint_save_failed" if operation == "save" else
+                       "retouch_checkpoint_load_failed")
+                text = trans.t(key) + "\n\n" + str(error)
+            QMessageBox.critical(self, trans.t("msg_error"), text)
+        if not cancelled:
+            return result
 
     def _has_unsaved_changes(self) -> bool:
         if self._project_saved_operations is None:
@@ -4270,6 +4332,14 @@ class RetouchDialog(QDialog):
         return self.doc._operations is not self._project_saved_operations
 
     def _update_dirty_ui(self) -> None:
+        undo, redo, used = self.doc.undo_usage()
+        history = self.doc.history
+        self.lbl_undo_status.setText(trans.t("retouch_undo_status").format(
+            undo=undo, redo=redo, steps=history.max_strokes,
+            used=used / 1024**2, limit=history.max_bytes / 1024**2))
+        if history.evicted and not self._eviction_announced:
+            self._eviction_announced = True
+            self._set_notice(trans.t("retouch_history_evicted"))
         dirty = self._has_unsaved_changes()
         self.lbl_unsaved.setText(trans.t("retouch_state_unsaved") if dirty else "")
         self.setWindowTitle(trans.t("retouch_title") + (" ●" if dirty else ""))
@@ -4470,6 +4540,52 @@ class RetouchDialog(QDialog):
             self._render_source_overlay()
 
     # ----------------------------------------------------- depth/source map
+    def _build_depth_overlay_controls(self) -> QWidget:
+        from utils.settings_store import get_settings
+
+        settings = get_settings()
+        self.depth_colormap = QComboBox()
+        for name in ("turbo", "viridis", "plasma", "inferno", "magma"):
+            self.depth_colormap.addItem(name, name)
+        saved_map = settings.value(_DEPTH_COLORMAP_KEY, "turbo")
+        self.depth_colormap.setCurrentIndex(max(0, self.depth_colormap.findData(saved_map)))
+
+        self.depth_opacity = QSpinBox()
+        self.depth_opacity.setRange(0, 100)
+        self.depth_opacity.setSingleStep(5)
+        self.depth_opacity.setSuffix("%")
+        self.depth_opacity.setKeyboardTracking(False)
+        try:
+            opacity = settings.value(_DEPTH_OPACITY_KEY, _DEPTH_OPACITY_DEFAULT, type=int)
+        except (TypeError, ValueError):
+            opacity = _DEPTH_OPACITY_DEFAULT
+        self.depth_opacity.setValue(opacity)
+
+        controls = QWidget()
+        rows = QGridLayout(controls)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(SPACE["xs"])
+        rows.setColumnStretch(1, 1)
+        for row, (key, widget) in enumerate((("depth_colormap", self.depth_colormap),
+                                             ("watermark_opacity", self.depth_opacity))):
+            label = QLabel(trans.t(key))
+            label.setWordWrap(True)
+            label.setBuddy(widget)
+            rows.addWidget(label, row, 0)
+            rows.addWidget(widget, row, 1)
+        self.depth_colormap.currentIndexChanged.connect(self._depth_style_changed)
+        self.depth_opacity.valueChanged.connect(self._depth_style_changed)
+        controls.hide()
+        return controls
+
+    def _depth_style_changed(self) -> None:
+        from utils.settings_store import get_settings
+
+        settings = get_settings()
+        settings.setValue(_DEPTH_COLORMAP_KEY, self.depth_colormap.currentData())
+        settings.setValue(_DEPTH_OPACITY_KEY, self.depth_opacity.value())
+        self._depth_style_timer.start()
+
     def _toggle_depth_map(self, checked: bool) -> None:
         if checked and self._depth_overlay_pixmap is None:
             overlay = self.doc.overlay_depth_index(max_side=1024)
@@ -4489,6 +4605,7 @@ class RetouchDialog(QDialog):
         label = getattr(self, "lbl_depth_state", None)
         if label is None:
             return
+        self.depth_overlay_controls.setVisible(state == "ready")
         if not state or state == "ready":
             label.setVisible(False)
             label.setText("")
@@ -4520,32 +4637,42 @@ class RetouchDialog(QDialog):
                 idx_small.astype(np.float32) * np.float32(255.0 / float(n - 1)),
                 np.float32(0.0), np.float32(255.0),
             ).astype(np.uint8)
-        color = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
         ox, oy = int(origin[0]), int(origin[1])
         if getattr(self.doc.context, "rendered_depth", None) is not None and self.doc.frames:
             target_w, target_h = self.doc.frames[0].width, self.doc.frames[0].height
         else:
             target_w, target_h = self.doc.width - ox, self.doc.height - oy
-        ch, cw = color.shape[:2]
-        rgba = np.empty((ch, cw, 4), dtype=np.uint8)
-        rgba[..., 0] = color[..., 2]
-        rgba[..., 1] = color[..., 1]
-        rgba[..., 2] = color[..., 0]
-        if valid_small is not None:
-            if valid_small.shape[:2] != (ch, cw):
-                valid_small = cv2.resize(
-                    valid_small.astype(np.uint8), (cw, ch),
-                    interpolation=cv2.INTER_NEAREST) > 0
-            rgba[..., 3] = np.where(valid_small, np.uint8(115), np.uint8(0))
-        else:
-            rgba[..., 3] = np.uint8(115)
-        qimg = QImage(rgba.data, cw, ch, 4 * cw, QImage.Format.Format_RGBA8888).copy()
-        self._depth_overlay_bgr = color
-        self._depth_overlay_origin = (ox, oy)
+        ch, cw = norm.shape
+        if valid_small is not None and valid_small.shape[:2] != (ch, cw):
+            valid_small = cv2.resize(
+                valid_small.astype(np.uint8), (cw, ch), interpolation=cv2.INTER_NEAREST,
+            )
+        self._depth_overlay_levels = norm
+        self._depth_overlay_valid = (None if valid_small is None
+                                     else np.ascontiguousarray(valid_small, dtype=bool))
         self._depth_overlay_bounds = (ox, oy, int(target_w), int(target_h))
-        self._depth_overlay_valid = valid_small
-        self._depth_overlay_qimage = qimg
-        self._depth_overlay_pixmap = QPixmap.fromImage(qimg)
+        self._render_depth_overlay()
+
+    def _render_depth_overlay(self) -> None:
+        levels = self._depth_overlay_levels
+        if levels is None or self._closing:
+            return
+        ch, cw = levels.shape
+        palette_id = self.depth_colormap.currentData()
+        alpha = np.uint8(round(self.depth_opacity.value() * 255 / 100))
+        image = QImage(cw, ch, QImage.Format.Format_RGBA8888)
+        pixels = image.bits()
+        pixels.setsize(image.sizeInBytes())
+        rgba = np.frombuffer(pixels, dtype=np.uint8).reshape(ch, cw, 4)
+        color = cv2.applyColorMap(levels, get_lut(palette_id).reshape(256, 1, 3))
+        cv2.cvtColor(color, cv2.COLOR_BGR2RGBA, dst=rgba)
+        if self._depth_overlay_valid is None:
+            rgba[..., 3] = alpha
+        else:
+            np.multiply(self._depth_overlay_valid, alpha, out=rgba[..., 3])
+        self._depth_overlay_pixmap = QPixmap.fromImage(image)
+        self._depth_overlay_palette = palette_id
+        self.result_canvas.update()
 
     def _start_depth_map_worker(self) -> None:
         self._depth_map_started = True
@@ -4575,7 +4702,6 @@ class RetouchDialog(QDialog):
         self._apply_depth_map_data(idx_map, origin, valid_mask)
         if self.chk_depth_map.isChecked():
             self._set_depth_state("ready")
-            self.result_canvas.update()
             self._update_status()
 
     def _on_depth_map_failed(self, request: int, error: str) -> None:
@@ -4589,7 +4715,7 @@ class RetouchDialog(QDialog):
             return
         if self._depth_map_worker is not None:
             self._depth_map_worker = None
-        if self._depth_overlay_bgr is None:
+        if self._depth_overlay_pixmap is None:
             self._depth_map_started = False
             self._set_depth_state("failed")
         else:
@@ -4642,6 +4768,7 @@ class RetouchDialog(QDialog):
             safe_disconnect(worker.finished, getattr(self, "_sharpness_finished_callback", None))
             worker.requestInterruption()
             self._sharpness_request += 1
+        self._depth_style_timer.stop()
         dworker = self._depth_map_worker
         self._depth_map_worker = None
         if dworker is not None:
@@ -4890,6 +5017,13 @@ class RetouchDialog(QDialog):
         # numeric field must never resize the brush or change frames.
         if not self._canvas_focused():
             return False
+        if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            if key == Qt.Key.Key_K:
+                self._save_checkpoint()
+                return True
+            if key == Qt.Key.Key_L:
+                self._load_checkpoint()
+                return True
         if shift and self.doc.tool == "source" and key in (
                 Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
             step = {

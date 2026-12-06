@@ -420,8 +420,6 @@ def test_gui_tool_specific_sidebar_visibility_and_shortcuts(qapp, monkeypatch):
             if dlg._depth_overlay_pixmap is not None:
                 break
             QTest.qWait(10)
-        assert dlg._depth_overlay_bgr is not None
-        assert dlg._depth_overlay_qimage is not None
         assert dlg._depth_overlay_pixmap is not None
         # Overlay composites directly in paintEvent without mutating _result_display
         np.testing.assert_array_equal(dlg._result_display, before_display)
@@ -582,6 +580,69 @@ def test_depth_overlay_cached_pixmap_no_full_redraw_on_toggle(qapp, monkeypatch)
         dlg._allow_close = True
         dlg.close()
 
+def test_depth_overlay_palette_and_opacity_persist(qapp, tmp_path, monkeypatch):
+    import cv2
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtGui import QImage, QPixmap
+    from utils import settings_store
+    from utils.colormap import get_lut
+
+    ini = str(tmp_path / "retouch.ini")
+    settings = QSettings(ini, QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, "_settings_singleton", settings)
+    result = np.full((64, 80, 3), 120, dtype=np.uint8)
+    frames = [np.full_like(result, value) for value in (60, 180)]
+    rendered = {
+        "index": np.tile(np.linspace(0, 1, 80, dtype=np.float32), (64, 1)),
+        "valid_rect": (0, 0, 80, 64),
+        "reverse_order": False,
+        "parameters": {},
+        "frame_count": 2,
+        "method": "openfocus_b",
+        "roi_rect": None,
+    }
+    dlg = _open_dialog(qapp, frames, result, rendered_depth=rendered)
+    try:
+        assert not dlg.depth_overlay_controls.isVisible()
+        indices, _, valid = dlg.doc.overlay_depth_index()
+        levels = np.clip(indices * 255.0, 0, 255).astype(np.uint8)
+        default = cv2.cvtColor(cv2.applyColorMap(levels, cv2.COLORMAP_TURBO), cv2.COLOR_BGR2RGBA)
+        default[..., 3] = 115 if valid is None else np.where(valid, 115, 0)
+        legacy = QImage(default.data, 80, 64, 320, QImage.Format.Format_RGBA8888)
+
+        dlg.chk_depth_map.setChecked(True)
+        assert dlg.depth_overlay_controls.isVisible()
+        assert dlg._depth_overlay_pixmap.toImage() == QPixmap.fromImage(legacy.copy()).toImage()
+        first = dlg._depth_overlay_pixmap.cacheKey()
+        monkeypatch.setattr(dlg.doc, "overlay_depth_index", lambda: pytest.fail("Recomputed depth indices"))
+        dlg.depth_colormap.setCurrentIndex(dlg.depth_colormap.findData("viridis"))
+        dlg.depth_opacity.setValue(100)
+        for _ in range(100):
+            if dlg._depth_overlay_pixmap.cacheKey() != first:
+                break
+            QTest.qWait(10)
+        color = dlg._depth_overlay_pixmap.toImage().pixelColor(60, 30)
+        assert color.getRgb() == (*map(int, get_lut("viridis")[levels[30, 60]][::-1]), 255)
+        dlg.chk_depth_map.setChecked(False)
+        assert not dlg.depth_overlay_controls.isVisible()
+    finally:
+        dlg._allow_close = True
+        dlg.close()
+
+    settings.sync()
+    monkeypatch.setattr(settings_store, "_settings_singleton", QSettings(ini, QSettings.Format.IniFormat))
+    reopened = _open_dialog(qapp, frames, result, rendered_depth=rendered)
+    try:
+        assert not reopened.depth_overlay_controls.isVisible()
+        reopened.chk_depth_map.setChecked(True)
+        assert reopened.depth_colormap.currentData() == "viridis"
+        assert reopened.depth_opacity.value() == 100
+        assert reopened._depth_overlay_pixmap.toImage().pixelColor(60, 30) == color
+    finally:
+        reopened._allow_close = True
+        reopened.close()
+
+
 
 def test_45mp_16bit_macro_dab_latency_under_4ms():
     """Verify 45MP 16-bit retouching stays well below the 4ms/dab 120Hz+ budget."""
@@ -647,7 +708,7 @@ def test_retouch_macro_tools_render_in_all_themes(qapp, theme):
     try:
         dlg.chk_depth_map.setChecked(True)
         qapp.processEvents()
-        assert dlg._depth_overlay_bgr is not None
+        assert dlg._depth_overlay_pixmap is not None
         pix = dlg.grab()
         assert not pix.isNull() and pix.width() > 0 and pix.height() > 0
     finally:

@@ -782,16 +782,168 @@ def test_watch_exposure_reference_rejects_a_shifted_stack(tmp_path):
 
 
 @pytest.mark.parametrize('loose', [False, True])
+def test_watch_expected_frames_waits_for_stable_overshoot(qapp, tmp_path, loose):
+    from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
+
+    watch = tmp_path / 'watch'
+    stack = watch if loose else watch / 'stack'
+    stack.mkdir(parents=True)
+    clock = [0.0]
+    engine = FolderMonitorEngine(clock=lambda: clock[0], can_start_job=lambda: False)
+    waits = []
+    engine.waiting_frames_changed.connect(waits.append)
+    config = WatchFolderConfig(str(watch), str(tmp_path / 'output'), expected_frames=3,
+                               settle_seconds=2.0, poll_interval_ms=60_000)
+    first = [stack / '01.jpg', stack / '02.jpg']
+    extra = [stack / '03.jpg', stack / '04.jpg']
+    try:
+        engine.start(config)
+        for path in first + [stack / '.hidden.jpg', stack / '~hidden.jpg']:
+            _write_exif_jpeg(path)
+        assert not engine.scan_once()
+        clock[0] = 10.0
+        assert not engine.scan_once() and waits == [2]
+        clock[0] = 30.0
+        assert not engine.scan_once() and waits == [2]
+
+        engine.pause()
+        assert engine.status == 'paused' and engine.waiting_frames == 0
+        extra[0].touch()
+        _write_exif_jpeg(extra[1])
+        assert not engine.scan_once()
+        engine.resume()
+        clock[0] = 40.0
+        assert not engine.scan_once() and engine.waiting_frames == 0
+
+        _write_exif_jpeg(extra[0])
+        temp = stack / 'writing.jpg.part'
+        temp.write_bytes(b'pending')
+        assert not engine.scan_once()
+        clock[0] = 50.0
+        temp.unlink()
+        assert not engine.scan_once()
+        clock[0] = 53.0
+        candidate, = engine.scan_once()
+        assert candidate.is_root_batch == loose
+        assert candidate.file_paths == tuple(str(path) for path in first + extra)
+        assert not engine.scan_once() and waits == [2, 0]
+        engine.stop()
+        assert engine.status == 'idle' and engine.queue_size == 0
+    finally:
+        engine.shutdown()
+
+
+def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+
+    from dialogs import watch_folder
+    from locales.watch_templates_i18n import WATCH_TEMPLATES_TRANSLATIONS
+
+    path = str(tmp_path / 'watch.ini')
+    monkeypatch.setattr(watch_folder, 'get_settings', lambda: QSettings(path, QSettings.Format.IniFormat))
+    source = tmp_path / 'source'
+    source.mkdir()
+    _write_exif_jpeg(source / '01.jpg')
+    dialog = watch_folder.WatchFolderDialog()
+    try:
+        assert dialog.build_config().expected_frames == 0
+        dialog.watch_dir_edit.setText(str(source))
+        dialog.output_dir_edit.setText(str(tmp_path / 'output'))
+        dialog.expected_frames_spin.setValue(4)
+        assert dialog.start_monitoring()
+        dialog.btn_pause.click()
+    finally:
+        dialog.close()
+
+    reopened = watch_folder.WatchFolderDialog()
+    original_language = trans.current_lang
+    try:
+        assert reopened.build_config().expected_frames == 4
+        assert not reopened.engine.is_running
+        assert reopened.start_monitoring()
+        reopened.engine.scan_once(now=reopened.engine._clock() + 10)
+        for language, strings in WATCH_TEMPLATES_TRANSLATIONS.items():
+            trans.set_language(language)
+            reopened.retranslate_ui()
+            assert reopened.expected_frames_spin.specialValueText() == strings['watch_folder_expected_frames_off']
+            assert reopened.lbl_expected_frames.text() == strings['watch_folder_expected_frames_label']
+            assert reopened.expected_frames_spin.toolTip() == strings['watch_folder_expected_frames_hint']
+            assert reopened.lbl_status_badge.text() == strings['watch_folder_wait_expected_frames'].format(
+                count=1, expected=4,
+            )
+    finally:
+        trans.set_language(original_language)
+        reopened.close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='NTFS hidden attributes')
+@pytest.mark.parametrize('initial_expected', [0, 3])
+def test_watch_expected_frames_retry_keeps_hidden_file_policy(qapp, tmp_path, initial_expected):
+    import ctypes
+    import stat
+    from dataclasses import replace
+
+    from PyQt6.QtTest import QSignalSpy
+
+    from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
+
+    watch = tmp_path / 'watch'
+    stack = watch / 'capture'
+    stack.mkdir(parents=True)
+    visible = [stack / f'{index}.jpg' for index in range(3)]
+    hidden = stack / 'hidden.jpg'
+    for path in (*visible, hidden):
+        _write_exif_jpeg(path)
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(hidden), stat.FILE_ATTRIBUTE_HIDDEN)
+    expected = visible if initial_expected else [*visible, hidden]
+    output = tmp_path / 'output'
+    config = WatchFolderConfig(str(watch), str(output), expected_frames=initial_expected,
+                               settle_seconds=1, poll_interval_ms=60_000)
+    calls = []
+    clock = [0.0]
+
+    def render(candidate, _config, _cancelled):
+        calls.append(candidate.file_paths)
+        if len(calls) == 1:
+            raise ValueError('Recoverable decode failure')
+        return str(output / 'capture.png')
+
+    engine = FolderMonitorEngine(clock=lambda: clock[0], render_fn=render)
+    failed = QSignalSpy(engine.stack_failed)
+    complete = QSignalSpy(engine.stack_completed)
+    try:
+        engine.start(config)
+        clock[0] += 2
+        engine.scan_once()
+        assert len(failed) or failed.wait(3000)
+        job = failed[0][2]
+        engine.stop()
+        engine.start(replace(config, expected_frames=0 if initial_expected else 3))
+        assert engine.retry(job)
+        clock[0] += 2
+        engine.scan_once()
+        assert len(complete) or complete.wait(3000)
+        assert calls == [tuple(map(str, expected))] * 2
+    finally:
+        engine.shutdown()
+
+
+@pytest.mark.parametrize('loose', [False, True])
 @pytest.mark.parametrize('fully_unreadable', [False, True])
-def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, loose, fully_unreadable):
+@pytest.mark.parametrize('expected_frames', [0, 3])
+def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, monkeypatch, loose, fully_unreadable, expected_frames):
     import json
 
+    from PyQt6.QtCore import QSettings, Qt
     from PyQt6.QtTest import QSignalSpy, QTest
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QWidget
 
     from core.watch_folder import FolderMonitorEngine
-    from dialogs.watch_folder import WatchFolderDialog
+    from dialogs import watch_folder
     from utils.design_tokens import palette
+
+    preferences = str(tmp_path / 'watch.ini')
+    monkeypatch.setattr(watch_folder, 'get_settings', lambda: QSettings(preferences, QSettings.Format.IniFormat))
 
     watch = tmp_path / 'watch'
     stack = watch if loose else watch / 'stack'
@@ -814,7 +966,10 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, loose, fully_unre
 
     now = [100.0]
     engine = FolderMonitorEngine(clock=lambda: now[0])
-    dialog = WatchFolderDialog(engine=engine)
+    host = QWidget()
+    host.use_gpu = False
+    host.thread_count = 1
+    dialog = watch_folder.WatchFolderDialog(host, engine=engine)
     partial = QSignalSpy(engine.stack_partial)
     failed = QSignalSpy(engine.stack_failed)
     completed = QSignalSpy(engine.stack_completed)
@@ -841,9 +996,11 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, loose, fully_unre
         dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('guided_filter'))
         dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('none'))
         dialog.format_combo.setCurrentText('PNG')
+        dialog.expected_frames_spin.setValue(expected_frames)
         assert dialog.start_monitoring()
         assert len(advance_settle()) == 1
-        assert len(outcomes) or outcomes.wait(5000)
+        # The first CPU render may compile the guided-filter kernels.
+        assert len(outcomes) or outcomes.wait(30_000)
         row = dialog.activity_table.rowCount() - 1
         status = dialog.activity_table.item(row, 2)
         assert status.text() == trans.t(status_key)
@@ -877,6 +1034,8 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, loose, fully_unre
         assert not advance_settle() and len(outcomes) == 1
         dialog.btn_stop.click()
         assert not dialog.btn_retry.isEnabled()
+        if expected_frames:
+            dialog.expected_frames_spin.setValue(4)
         assert dialog.start_monitoring()
         assert not advance_settle() and dialog.btn_retry.isEnabled()
 
@@ -915,6 +1074,7 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, loose, fully_unre
             sorted(path.name for path in paths) if loose else []
         )
         dialog.btn_stop.click()
+        dialog.expected_frames_spin.setValue(expected_frames)
         assert dialog.start_monitoring()
         assert not advance_settle() and not advance_settle()
         assert len(list(output.glob('*.png'))) == len(originals) + 1
@@ -936,6 +1096,7 @@ def test_watch_monitor_retries_repaired_inputs(qapp, tmp_path, loose, fully_unre
     finally:
         engine.shutdown()
         dialog.close()
+        host.close()
 
 
 @pytest.mark.parametrize('stop_before_publish', [True, False])
@@ -978,7 +1139,8 @@ def test_watch_stop_at_repaired_retry_publish(qapp, tmp_path, monkeypatch, stop_
 
     try:
         engine.start(config)
-        assert len(partial) == 1 or partial.wait(5000)
+        # This case can also run alone, with a cold guided-filter cache.
+        assert len(partial) == 1 or partial.wait(30_000)
         job, first_output, _, _ = partial[0]
         first_output = Path(first_output)
         first_bytes = first_output.read_bytes()
