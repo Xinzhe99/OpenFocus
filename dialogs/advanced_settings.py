@@ -324,6 +324,15 @@ class AdvancedSettingsDialog(QDialog):
         self.chk_ui_icc_preview.setToolTip(trans.t("ui_icc_preview_setting_hint"))
         register_help_target(self.chk_ui_icc_preview, "adv_export_color")
         export_color.addRow(self.chk_ui_icc_preview)
+        self.combo_export_copy_path = QComboBox()
+        self.combo_export_copy_path.setProperty('controlId', 'combo_export_copy_path')
+        for mode in ('default', 'always', 'never'):
+            self.combo_export_copy_path.addItem(trans.t(f'export_copy_path_{mode}'), mode)
+        mode = getattr(w, 'export_copy_path', 'default')
+        self.combo_export_copy_path.setCurrentIndex(max(0, self.combo_export_copy_path.findData(mode)))
+        self.combo_export_copy_path.setToolTip(trans.t('export_copy_path_hint'))
+        register_help_target(self.combo_export_copy_path, 'adv_export_color')
+        export_color.addRow(trans.t('export_copy_path_preference'), self.combo_export_copy_path)
 
         from core.raw_develop import load_raw_develop_settings
         raw_cfg = load_raw_develop_settings()
@@ -1187,6 +1196,7 @@ class AdvancedSettingsDialog(QDialog):
             'reg_downscale_width': int(self.spin_reg_width.value()),
             'output_name_prefix': self.output_prefix.text(),
             'strip_exif_on_export': self.chk_strip_exif_on_export.isChecked(),
+            'export_copy_path': self.combo_export_copy_path.currentData(),
             'enable_ui_icc_preview': self.chk_ui_icc_preview.isChecked(),
             'output_filename_template': self.output_template.text().strip(),
             'render_complete_sound': self.chk_render_complete_sound.isChecked(),

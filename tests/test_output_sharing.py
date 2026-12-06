@@ -9,14 +9,15 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
-from PyQt6.QtCore import QMimeData, QPoint
+from PyQt6.QtCore import QLocale, QMimeData, QPoint, QTimer
 from PyQt6.QtGui import QImage
-from PyQt6.QtWidgets import QAbstractItemView, QLabel, QSlider, QWidget
+from PyQt6.QtWidgets import QAbstractItemView, QLabel, QMessageBox, QPushButton, QSlider, QWidget
 
 from controllers.export_manager import ExportManager, _read_image_any
 from controllers.output_manager import OutputManager, OutputRecord
 import controllers.output_manager as output_module
 from locales import trans
+from ui.status_bar import WorkspaceStatusBar
 from utils.file_manager import select_in_file_manager
 from utils.image_utils import imwrite_auto
 from utils.output_share import (clipboard_mime_matches, encode_jpeg_preview,
@@ -511,7 +512,163 @@ def test_save_as_copies_actual_written_unicode_path(qapp, tmp_path, monkeypatch)
     assert _read_image_any(str(written)).dtype == np.uint16
     assert clipboard_text(qapp) == str(written.resolve())
     assert [Path(url.toLocalFile()) for url in clipboard_mime(qapp).urls()] == [written.resolve()]
-    assert window.status.messages[-1] == trans.t('msg_saved_path_copied').format(path=str(written))
+    message = window.status.messages[-1]
+    assert trans.t('export_path_copied') in message
+    assert trans.t('export_saved_bytes').format(size=QLocale().toString(written.stat().st_size)) in message
+
+
+@pytest.mark.parametrize('mode', ['default', 'never'])
+def test_save_as_feedback_copy_action_and_preference(qapp, tmp_path, monkeypatch, mode):
+    window = host(qapp)
+    bar = WorkspaceStatusBar(window)
+    window.status = bar
+    window.export_copy_path = mode
+    item, _ = add_record(window, np.zeros((12, 16, 3), np.uint8), 'result')
+    target = tmp_path / '结果.png'
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(output_module.FileDialog, 'getSaveFileName', lambda *a: (target.name, ''))
+    clock = iter([10.0, 10.125])
+    monkeypatch.setattr(output_module, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr('controllers.export_manager.monotonic', lambda: next(clock))
+    qapp.clipboard().setText('previous')
+
+    window.output_manager.save_output_image_as(item)
+
+    assert target.is_file()
+    assert qapp.clipboard().text() == (str(target) if mode == 'default' else 'previous')
+    locale = QLocale()
+    message = bar.currentMessage()
+    assert str(target) in message
+    assert trans.t('export_saved_files').format(count=locale.toString(1)) in message
+    assert trans.t('export_saved_bytes').format(size=locale.toString(target.stat().st_size)) in message
+    assert trans.t('export_saved_elapsed').format(seconds=locale.toString(0.125, 'f', 3)) in message
+    copy_button = bar.findChild(QPushButton, 'statusCopyPathButton')
+    assert not copy_button.isHidden()
+    copy_button.click()
+    assert qapp.clipboard().text() == str(target)
+    assert [Path(url.toLocalFile()) for url in qapp.clipboard().mimeData().urls()] == [target]
+    bar.showMessage('different operation')
+    assert copy_button.isHidden()
+
+
+def _click_export_copy_action(qapp, window, export):
+    observed = []
+
+    def drive_dialog():
+        box = qapp.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            observed.append((box.icon(), box.informativeText(), qapp.clipboard().text()))
+            button = next((b for b in box.buttons() if b.text() == trans.t('export_copy_path')), None)
+            (button or box.button(QMessageBox.StandardButton.Ok)).click()
+
+    timer = QTimer(window, interval=5)
+    timer.timeout.connect(drive_dialog)
+    timer.start()
+    try:
+        result = export()
+    finally:
+        timer.stop()
+    [feedback] = observed
+    return result, feedback
+
+
+@pytest.mark.parametrize('mode', ['default', 'always'])
+def test_multipage_export_clipboard_modes(qapp, tmp_path, monkeypatch, mode):
+    window = host(qapp)
+    window.status = WorkspaceStatusBar(window)
+    window.export_copy_path = mode
+    window.raw_images = [np.zeros((12, 16, 3), np.uint16)] * 2
+    path = tmp_path / 'stack.tif'
+    monkeypatch.setattr(output_module.FileDialog, 'getSaveFileName', lambda *a: (str(path), ''))
+    clock = iter([5.0, 5.25])
+    monkeypatch.setattr('controllers.export_manager.monotonic', lambda: next(clock))
+    qapp.clipboard().setText('previous')
+
+    _, (icon, info, clipboard_before) = _click_export_copy_action(
+        qapp, window, lambda: window.export_manager.save_stack_as_multipage_tiff('input'))
+
+    assert path.is_file() and icon == QMessageBox.Icon.Information
+    assert clipboard_before == (str(path) if mode == 'always' else 'previous')
+    assert qapp.clipboard().text() == str(path)
+    locale = QLocale()
+    assert trans.t('export_saved_files').format(count=locale.toString(1)) in info
+    assert trans.t('export_saved_bytes').format(size=locale.toString(path.stat().st_size)) in info
+    assert trans.t('export_saved_elapsed').format(seconds=locale.toString(0.25, 'f', 3)) in info
+    assert str(path) in info
+
+
+@pytest.mark.parametrize('fail_all', [False, True])
+def test_selected_export_feedback_uses_only_actual_publications(qapp, tmp_path, monkeypatch, fail_all):
+    from utils.ui_utils import show_error_box
+
+    monkeypatch.setattr(output_module, 'show_error_box', show_error_box)
+    window = host(qapp)
+    window.status = WorkspaceStatusBar(window)
+    window.export_copy_path = 'always'
+    image = np.zeros((12, 16, 3), np.uint8)
+    _, first = add_record(window, image, 'New output')
+    _, second = add_record(window, image, 'Failed output')
+    existing = tmp_path / 'New output.png'
+    existing.write_bytes(b'existing file')
+    monkeypatch.setattr(output_module.FileDialog, 'getExistingDirectory', lambda *a: str(tmp_path))
+    write = window.output_manager._write_record_pixels
+
+    def write_or_fail(record, *args, **kwargs):
+        if fail_all or record.label == second.label:
+            raise OSError('write failed')
+        return write(record, *args, **kwargs)
+
+    monkeypatch.setattr(window.output_manager, '_write_record_pixels', write_or_fail)
+    qapp.clipboard().setText('previous')
+    success, (icon, info, clipboard_before) = _click_export_copy_action(
+        qapp, window, lambda: window.output_manager.export_records([first, second]))
+    assert not success
+    if fail_all:
+        assert not first.exported and not second.exported
+        assert list(tmp_path.iterdir()) == [existing]
+        assert icon == QMessageBox.Icon.Critical and 'write failed' in info
+        assert clipboard_before == qapp.clipboard().text() == 'previous'
+        return
+
+    published = Path(first.export_path)
+    assert published != existing and published.is_file() and not second.exported
+    assert existing.read_bytes() == b'existing file'
+    assert icon == QMessageBox.Icon.Warning and clipboard_before == 'previous'
+    assert trans.t('export_saved_files').format(count=QLocale().toString(1)) in info
+    assert trans.t('export_saved_bytes').format(size=QLocale().toString(published.stat().st_size)) in info
+    assert 'write failed' in info
+    assert qapp.clipboard().text() == str(published)
+
+
+def test_cancelled_stack_reports_only_published_frames(qapp, tmp_path, monkeypatch):
+    from utils import export_paths
+    from utils.frame_pixels import PixelProgress
+
+    window = host(qapp)
+    bar = WorkspaceStatusBar(window)
+    window.status = bar
+    window.export_copy_path = 'always'
+    progress = PixelProgress()
+    publish = export_paths.publish_unique
+
+    def cancel_after_publication(*args, **kwargs):
+        path = publish(*args, **kwargs)
+        progress.cancel()
+        return path
+
+    monkeypatch.setattr(export_paths, 'publish_unique', cancel_after_publication)
+    qapp.clipboard().setText('previous')
+    image = np.zeros((12, 16, 3), np.uint8)
+    assert window.export_manager.save_aligned_frames_as(
+        (image, image), ('first.png', 'second.png'), 'aligned',
+        destination=tmp_path, progress=progress) is None
+
+    [published] = list(tmp_path.rglob('*.png'))
+    assert trans.t('compare_cancelled') in bar.currentMessage()
+    assert trans.t('export_saved_files').format(count=QLocale().toString(1)) in bar.currentMessage()
+    assert qapp.clipboard().text() == 'previous'
+    bar.findChild(QPushButton, 'statusCopyPathButton').click()
+    assert qapp.clipboard().text() == str(published)
 
 
 @pytest.mark.parametrize('cancel', [True, False])
@@ -523,7 +680,7 @@ def test_save_as_cancel_or_failure_does_not_change_clipboard(qapp, tmp_path, mon
     monkeypatch.setattr(output_module, 'show_error_box', lambda *args: None)
     if not cancel:
         monkeypatch.setattr(window.output_manager, '_write_record',
-                            lambda *args: (_ for _ in ()).throw(OSError('write failed')))
+                            lambda *args, **kwargs: (_ for _ in ()).throw(OSError('write failed')))
     qapp.clipboard().setText('sentinel')
     window.output_manager.save_output_image_as(item)
     assert clipboard_text(qapp) == 'sentinel'

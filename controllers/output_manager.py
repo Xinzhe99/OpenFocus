@@ -4,6 +4,7 @@ import uuid
 import tempfile
 import weakref
 import threading
+from time import monotonic
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from copy import deepcopy
@@ -19,7 +20,7 @@ from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import (QListWidgetItem, QMenu, QMessageBox,
                              QProgressDialog)
 
-from controllers.export_manager import _window_unavailable, get_imwrite_params, image_write_error_text
+from controllers.export_manager import _elapsed_ms, _window_unavailable, get_imwrite_params, image_write_error_text
 from utils import (show_error_box, show_message_box, show_success_box,
                    show_warning_box)
 from utils.settings_store import get_drag_export_format, set_drag_export_format
@@ -1458,6 +1459,9 @@ class OutputManager:
             return False
         from utils.frame_pixels import PixelProgress, invoke_pixel_worker
         set_last_dialog_dir(folder)
+        from utils.output_share import report_export_cancelled
+
+        started = monotonic()
         written, failed = [], []
         prepared_images = []
         aligned_entries = []
@@ -1516,28 +1520,29 @@ class OutputManager:
                     self._mark_record_exported(original, record.image, saved_path, state)
                     written.append(saved_path)
             if progress.cancelled:
-                window.statusBar().showMessage(trans.t('compare_cancelled'), 8000)
+                report_export_cancelled(window, written, folder, _elapsed_ms(started))
                 return False
 
         for original, record, path, annotation_state in aligned_entries:
             progress = PixelProgress()
+            previous_failures = len(failed)
             try:
                 exported_path = self._export_aligned_record(
                     record, destination=folder, extension=extension,
-                    labels_snapshot=labels, progress=progress)
+                    labels_snapshot=labels, progress=progress, outcomes=(written, failed))
                 if _window_unavailable(window):
                     return False
                 if exported_path:
                     self._mark_record_exported(
                         original, record.image, exported_path, annotation_state)
-                    written.append(exported_path)
-                elif not progress.cancelled:
+                elif not progress.cancelled and len(failed) == previous_failures:
                     raise OSError(trans.t('msg_save_failed_info_write'))
             except Exception as exc:
                 failed.append((path or record.label, image_write_error_text(exc)))
             if progress.cancelled:
+                report_export_cancelled(window, written, folder, _elapsed_ms(started))
                 return False
-        self._report_export_result(written, failed, folder)
+        self._report_export_result(written, failed, folder, elapsed_ms=_elapsed_ms(started))
         return not failed
 
     def _write_record(self, record, path, labels, *, float32_tiff: bool = False):
@@ -1624,39 +1629,39 @@ class OutputManager:
                 break
 
     def _export_aligned_record(self, record, *, destination=None, extension=None,
-                               labels_snapshot=None, progress=None):
+                               labels_snapshot=None, progress=None, outcomes=None):
         exporter = self.window.export_manager
+        feedback = {} if outcomes is None else {'show_status': False, 'outcomes': outcomes}
         if record.aligned_frames:
             return exporter.save_aligned_frames_as(record.aligned_frames, record.aligned_names,
                                                     record.label, destination=destination,
                                                     extension=extension, record=record,
-                                                    labels_snapshot=labels_snapshot, progress=progress)
+                                                    labels_snapshot=labels_snapshot, progress=progress,
+                                                    **feedback)
         if not record.export_path or not os.path.isdir(record.export_path):
             raise OSError(record.export_path or record.label)
         return exporter.save_aligned_stack_as(record.export_path, record.label,
                                               destination=destination, extension=extension,
-                                              record=record, progress=progress)
+                                              record=record, progress=progress, **feedback)
 
-    def _report_export_result(self, written, failed, folder) -> None:
-        """One summary for a multi-file export, with the failing paths."""
+    def _report_export_result(self, written, failed, folder, *, elapsed_ms) -> None:
+        """Report published files and retain diagnostics for any failed writes."""
+        from utils.output_share import report_export_saved
+
         window = self.window
         if not failed:
-            from utils.output_share import show_status_path_message
-            reveal_target = written[0] if len(written) == 1 else folder
-            show_status_path_message(
-                window,
-                trans.t("msg_export_count_done").format(
-                    n=len(written), path=folder),
-                reveal_target,
-                8000,
-            )
+            report_export_saved(window, written, elapsed_ms=elapsed_ms,
+                                reveal_path=written[0] if len(written) == 1 else folder,
+                                text=trans.t('msg_success'))
             return
+        title = trans.t('msg_save_failed_title')
+        text = trans.t('msg_export_partial_text').format(ok=len(written), failed=len(failed))
         detail = self._format_failure_details(failed)
-        show_error_box(
-            window, trans.t("msg_save_failed_title"),
-            trans.t("msg_export_partial_text").format(
-                ok=len(written), failed=len(failed)),
-            detail)
+        if written:
+            report_export_saved(window, written, reveal_path=folder, elapsed_ms=elapsed_ms,
+                                title=title, text=text, detail=detail, icon=QMessageBox.Icon.Warning)
+        else:
+            show_error_box(window, title, text, detail)
 
     def _confirm_protected_removal(self, records) -> bool:
         """Ask what to do with unexported retouched outputs before discarding."""
@@ -2320,7 +2325,7 @@ class OutputManager:
                     self._mark_record_exported(original, record.image, path, state)
                 if show_progress:
                     from utils.output_share import notify_saved_path
-                    notify_saved_path(self.window, path)
+                    notify_saved_path(self.window, path, elapsed_ms=_elapsed_ms(started))
             elif message and show_progress:
                 show_error_box(self.window, trans.t('msg_save_failed_title'),
                                trans.t('linear_dng_export_failed'), message)
@@ -2341,6 +2346,7 @@ class OutputManager:
         worker.finished.connect(finished)
         if progress is not None:
             progress.show()
+        started = monotonic()
         worker.start()
         return worker
 
@@ -2401,10 +2407,11 @@ class OutputManager:
                     return
                 self.start_linear_dng_export(record, original, file_path, labels)
                 return
+            started = monotonic()
             self._write_record(record, file_path, labels, float32_tiff=(selected_filter == tiff32_filter))
             self._mark_record_exported(original, record.image, file_path, self._annotation_state(record, labels))
             from utils.output_share import notify_saved_path
-            notify_saved_path(window, file_path)
+            notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
         except Exception as exc:
             show_error_box(window, trans.t('msg_save_failed_title'),
                            trans.t('msg_save_failed_text'), image_write_error_text(exc))

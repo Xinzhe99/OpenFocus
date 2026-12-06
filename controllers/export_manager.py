@@ -1,6 +1,7 @@
 import datetime
 import os
 import threading
+from time import monotonic
 from dataclasses import replace
 from typing import Any, Optional
 
@@ -15,7 +16,6 @@ from ui.progress import show_waiting
 from utils import (
     show_error_box,
     show_message_box,
-    show_success_box,
     show_warning_box,
 )
 from locales import trans
@@ -655,6 +655,7 @@ class ExportManager:
         worker.completed.connect(self._layered_tiff_completed)
         worker.finished.connect(self._layered_tiff_finished)
         progress.show()
+        self._layered_started_at = monotonic()
         worker.start()
 
     def _cancel_layered_tiff(self):
@@ -694,7 +695,8 @@ class ExportManager:
             from utils.settings_store import remember_image_save
             remember_image_save(message, trans.t('layered_tiff_filter'))
             from utils.output_share import notify_saved_path
-            notify_saved_path(self.window, message)
+            notify_saved_path(self.window, message,
+                              elapsed_ms=_elapsed_ms(getattr(self, '_layered_started_at', None)))
         elif message:
             record_feature_event(
                 feature="export", outcome="failed", source="gui", error_code=message, **profile
@@ -780,6 +782,7 @@ class ExportManager:
         worker.completed.connect(self._layered_psd_completed)
         worker.finished.connect(self._layered_psd_finished)
         progress.show()
+        self._psd_started_at = monotonic()
         worker.start()
 
     def _layered_psd_progress(self, current: int, total: int, stage: str, detail: str) -> None:
@@ -847,7 +850,8 @@ class ExportManager:
                     self.psd_worker.annotations,
                 )
             from utils.output_share import notify_saved_path
-            notify_saved_path(self.window, message)
+            notify_saved_path(self.window, message,
+                              elapsed_ms=_elapsed_ms(getattr(self, '_psd_started_at', None)))
         elif message:
             record_feature_event(
                 feature="export", outcome="failed", source="gui", error_code=message, **profile
@@ -963,9 +967,10 @@ class ExportManager:
                     colormap=colormap,
                 )
 
+            started = monotonic()
             if run_pixel_worker(window, trans.t("contrast_map_title"), _write):
                 from utils.output_share import notify_saved_path
-                notify_saved_path(window, file_path)
+                notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
             else:
                 show_error_box(
                     window,
@@ -1014,10 +1019,11 @@ class ExportManager:
                 return imwrite_auto(file_path, visualize_defect_map(report),
                                     strip_exif=True, raise_on_error=True)
 
+            started = monotonic()
             if not run_pixel_worker(window, title, write_map):
                 raise OSError(trans.t('msg_save_failed_info_write'))
             from utils.output_share import notify_saved_path
-            notify_saved_path(window, file_path)
+            notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
         except Exception as exc:
             show_error_box(window, trans.t('msg_save_failed_title'),
                            trans.t('msg_save_failed_text'), image_write_error_text(exc))
@@ -1064,6 +1070,7 @@ class ExportManager:
                 except RegistrationCancelled:
                     raise DepthMapCancelled() from None
 
+            started = monotonic()
             if not run_pixel_worker(window, title, write_map, progress=progress, cancellable=True):
                 if progress.cancelled:
                     from utils.feature_telemetry import record_feature_event
@@ -1079,7 +1086,7 @@ class ExportManager:
                 fusion_method=getattr(context, "method", None),
             )
             from utils.output_share import notify_saved_path
-            notify_saved_path(window, path)
+            notify_saved_path(window, path, elapsed_ms=_elapsed_ms(started))
         except DepthMapCancelled:
             from utils.feature_telemetry import record_feature_event
             record_feature_event(feature="depth_map", outcome="cancelled", source="gui")
@@ -1265,6 +1272,7 @@ class ExportManager:
                     return written
             self._safe_export_path(
                 file_path, record.source_paths if record is not None else ())
+            started = monotonic()
             if run_pixel_worker(window, trans.t('action_save'), write_result):
                 from utils.feature_telemetry import (
                     is_feature_telemetry_enabled,
@@ -1279,7 +1287,7 @@ class ExportManager:
                         **profile_stack_inputs(frames=[result_to_save]),
                     )
                 from utils.output_share import notify_saved_path
-                notify_saved_path(window, file_path)
+                notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
             else:
                 from utils.feature_telemetry import record_feature_event
                 record_feature_event(
@@ -1331,21 +1339,23 @@ class ExportManager:
 
     def save_aligned_frames_as(self, frames, filenames, label: str = '', *, destination=None,
                                extension=None, record=None, labels_snapshot=None, progress=None,
-                               show_status=True):
+                               show_status=True, outcomes=None):
         """Export in-memory aligned pixels once, into one chosen stack folder."""
         return self._save_frames_as(tuple(frames), tuple(filenames), 'registered', label,
                                     destination=destination, extension=extension, record=record,
                                     labels_snapshot=labels_snapshot, progress=progress,
-                                    show_status=show_status)
+                                    show_status=show_status, outcomes=outcomes)
 
     def save_aligned_stack_as(self, source_dir: str, label: str = '', *, destination=None,
-                              extension=None, record=None, progress=None, show_status=True):
+                              extension=None, record=None, progress=None, show_status=True,
+                              outcomes=None):
         return self._save_aligned_dir(source_dir, label, destination=destination,
                                       extension=extension, record=record, progress=progress,
-                                      show_status=show_status)
+                                      show_status=show_status, outcomes=outcomes)
 
     def _save_aligned_dir(self, source_dir: str, label: str = '', *, destination=None,
-                          extension=None, record=None, progress=None, show_status=True):
+                          extension=None, record=None, progress=None, show_status=True,
+                          outcomes=None):
         """Already exported stacks retain their pixels without reburning annotations.
 
         A watermark that is not yet in those pixels is independent of baked
@@ -1361,11 +1371,11 @@ class ExportManager:
             (os.path.join(source_dir, name) for name in names), names,
             'registered', os.path.basename(source_dir), baked=True,
             destination=destination, extension=extension, record=record, progress=progress,
-            show_status=show_status)
+            show_status=show_status, outcomes=outcomes)
 
     def _save_frames_as(self, frames, filenames, target, label='', *, baked=False, destination=None,
                         extension=None, record=None, labels_snapshot=None, progress=None,
-                        show_status=True):
+                        show_status=True, outcomes=None):
         window = self.window
         frames, filenames = tuple(frames), tuple(filenames)
         checked_indices = _stack_checked_indices(window, frames, target) if target == 'input' else None
@@ -1423,8 +1433,10 @@ class ExportManager:
             folder_name += '_aligned'
         if target == 'input':
             folder_name += '_processed'
+        started = monotonic() if show_status else None
         directory = create_stack_directory(base, self.filename_from_label(folder_name))
         failures = []
+        published = [] if show_status or outcomes is not None else None
         stored_frame_exif, stored_frame_icc, stored_source_exif = _stack_frame_metadata(
             window, record, target, len(frames))
         metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
@@ -1458,6 +1470,8 @@ class ExportManager:
                             path, lambda staging: shutil.copy2(frame, staging),
                             should_cancel=should_cancel, preserve_writer_permissions=True)
                         saved += 1
+                        if published is not None:
+                            published.append(path)
                         if progress is not None:
                             progress.update(done, total)
                         continue
@@ -1500,9 +1514,11 @@ class ExportManager:
                             exif=frame_exif, icc_profile=frame_profile, strip_exif=strip_exif),
                         should_cancel=should_cancel)
                     saved += 1
+                    if published is not None:
+                        published.append(path)
                 except Exception as exc:
                     if progress is None or not progress.cancelled:
-                        failures.append(f'{path}: {image_write_error_text(exc)}')
+                        failures.append((path, image_write_error_text(exc)))
                 if progress is not None:
                     progress.update(done, total)
             return saved
@@ -1517,6 +1533,13 @@ class ExportManager:
                 pass
         if _window_unavailable(window):
             return None
+        from utils.output_share import report_export_cancelled, report_export_saved
+
+        if outcomes is not None:
+            published_paths, publication_errors = outcomes
+            published_paths.extend(published)
+            publication_errors.extend(failures)
+        elapsed_ms = _elapsed_ms(started)
         if cancelled:
             from utils.feature_telemetry import (
                 is_feature_telemetry_enabled,
@@ -1528,9 +1551,8 @@ class ExportManager:
                     feature="export", outcome="cancelled", source="gui",
                     **profile_stack_inputs(frames=frames),
                 )
-            status_bar = getattr(window, 'statusBar', None)
-            if show_status and callable(status_bar) and status_bar() is not None:
-                status_bar().showMessage(trans.t('compare_cancelled'), 8000)
+            if show_status:
+                report_export_cancelled(window, published, directory, elapsed_ms)
             return None
         if failures:
             from utils.feature_telemetry import (
@@ -1541,11 +1563,17 @@ class ExportManager:
             if is_feature_telemetry_enabled():
                 record_feature_event(
                     feature="export", outcome="failed", source="gui",
-                    error_code=failures[0], **profile_stack_inputs(frames=frames),
+                    error_code=failures[0][1], **profile_stack_inputs(frames=frames),
                 )
-            show_message_box(window, trans.t('msg_save_failed_title'),
-                             trans.t('msg_stack_saved_info').format(saved=saved, total=total, folder=directory),
-                             '\n'.join(failures), QMessageBox.Icon.Warning)
+            if outcomes is None:
+                title = trans.t('msg_save_failed_title')
+                text = trans.t('msg_stack_saved_info').format(saved=saved, total=total, folder=directory)
+                detail = '\n'.join(f'{path}: {error}' for path, error in failures)
+                if published:
+                    report_export_saved(window, published, reveal_path=directory, elapsed_ms=elapsed_ms,
+                                        title=title, text=text, detail=detail, icon=QMessageBox.Icon.Warning)
+                else:
+                    show_message_box(window, title, text, detail, QMessageBox.Icon.Warning)
         else:
             from utils.feature_telemetry import (
                 is_feature_telemetry_enabled,
@@ -1557,12 +1585,9 @@ class ExportManager:
                     feature="export", outcome="success", source="gui",
                     **profile_stack_inputs(frames=frames),
                 )
-            if show_status:
-                from utils.output_share import show_status_path_message
-                show_status_path_message(
-                    window,
-                    trans.t('output_save_aligned_done').format(n=saved, path=directory),
-                    directory, 9000)
+            if show_status and published:
+                report_export_saved(window, published, reveal_path=directory, elapsed_ms=elapsed_ms,
+                                    text=trans.t('msg_success'), timeout=9000)
         return directory if saved == total and saved else None
 
     def _registered_record(self):
@@ -1709,7 +1734,7 @@ class ExportManager:
                 trans.t("msg_success"),
                 trans.t("msg_gif_saved_text"),
                 trans.t("msg_gif_saved_info").format(message=message, duration=duration_ms),
-                message if os.path.exists(str(message or '')) else "",
+                message, elapsed_ms=elapsed_ms,
             )
         else:
             from utils.feature_telemetry import record_feature_event
@@ -1907,6 +1932,7 @@ class ExportManager:
         self.video_worker.progress_signal.connect(self._on_video_progress)
         self.video_worker.finished_signal.connect(self.on_video_saved)
         self.video_worker.finished.connect(self._video_thread_finished)
+        self._video_export_started_at = monotonic()
         self.video_worker.start()
 
     def _on_video_progress(self, done: int, total: int) -> None:
@@ -1966,7 +1992,7 @@ class ExportManager:
                 trans.t("msg_success"),
                 trans.t("msg_video_saved_text"),
                 info_text,
-                message if os.path.exists(str(message or "")) else "",
+                message, elapsed_ms=_elapsed_ms(getattr(self, '_video_export_started_at', None)),
             )
         else:
             from utils.feature_telemetry import record_feature_event
@@ -2039,6 +2065,7 @@ class ExportManager:
                 for index in (range(source_count) if checked_indices is None else checked_indices))
             strip_exif = bool(getattr(window, 'strip_exif_on_export', False))
             progress = PixelProgress() if len(images) > 1 else None
+            started = monotonic()
             saved = invoke_pixel_worker(
                 run_pixel_worker, window, trans.t('action_save_multipage_tiff'),
                 lambda: _write_lazy_multipage_tiff(
@@ -2066,7 +2093,7 @@ class ExportManager:
                     trans.t("msg_multipage_saved_text"),
                     trans.t("msg_multipage_saved_info").format(
                         count=len(images), path=file_path),
-                    file_path,
+                    file_path, elapsed_ms=_elapsed_ms(started),
                 )
             else:
                 from utils.feature_telemetry import (
@@ -2194,6 +2221,7 @@ class ExportManager:
         )
         self.html_anim_worker.completed.connect(self._on_html_animation_saved)
         self.html_anim_worker.finished.connect(self._html_animation_thread_finished)
+        self._html_export_started_at = monotonic()
         self.html_anim_worker.start()
 
     def _cancel_html_animation(self):
@@ -2232,7 +2260,7 @@ class ExportManager:
                 trans.t('msg_success'),
                 trans.t('html_anim_saved_text'),
                 trans.t('html_anim_saved_info').format(count=count, path=message),
-                message if os.path.exists(str(message or '')) else "",
+                message, elapsed_ms=_elapsed_ms(getattr(self, '_html_export_started_at', None)),
             )
         else:
             from utils.feature_telemetry import record_feature_event
@@ -2247,28 +2275,15 @@ class ExportManager:
             )
 
 
+def _elapsed_ms(started):
+    return round((monotonic() - started) * 1000) if started is not None else None
+
+
 def _show_saved_box_with_open_folder(window, title: str, text: str, info: str,
-                                     reveal_path: str) -> None:
-    """Show a completion box with an optional Open Folder button."""
-    from utils.ui_utils import show_success_box as _default_show_success_box
-    if show_success_box is not _default_show_success_box or not reveal_path or not os.path.exists(reveal_path):
-        show_success_box(window, title, text, info)
-        return
-    msg_box = QMessageBox(window)
-    msg_box.setWindowTitle(title)
-    msg_box.setText(text)
-    if info:
-        msg_box.setInformativeText(info)
-    msg_box.setIcon(QMessageBox.Icon.Information)
-    msg_box.setStyleSheet(ui_styles.MESSAGE_BOX_STYLE)
-    msg_box.setStandardButtons(QMessageBox.StandardButton.Ok)
-    open_btn = msg_box.addButton(
-        trans.t("action_open_folder"), QMessageBox.ButtonRole.ActionRole)
-    msg_box.exec()
-    if not _window_unavailable(window) and msg_box.clickedButton() is open_btn:
-        from utils.file_manager import select_in_file_manager
-        select_in_file_manager(
-            reveal_path, parent=window, on_finished=lambda _ok: None)
+                                     path: str, *, elapsed_ms=None) -> None:
+    from utils.output_share import report_export_saved
+
+    report_export_saved(window, (path,), title=title, text=text, detail=info, elapsed_ms=elapsed_ms)
 
 
 class _SelectedFrameLabels:
