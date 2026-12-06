@@ -109,6 +109,20 @@ def _read_csv(path, dialog, qapp, monkeypatch):
         return list(csv.DictReader(stream))
 
 
+def _enter_coordinates(row, points):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDoubleSpinBox, QPushButton
+
+    for field, value in zip(row.findChildren(QDoubleSpinBox), (*points[0], *points[1])):
+        field.setFocus()
+        QTest.keyClick(field, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClicks(field, str(value))
+    button = row.findChild(QPushButton)
+    assert button.isEnabled()
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+
+
 @pytest.mark.parametrize('roi_mode', ['crop', 'paste'])
 def test_native_depth_profile_and_step_csv(depth_dialog, qapp, monkeypatch, tmp_path, roi_mode):
     from dialogs import depthmap
@@ -153,13 +167,24 @@ def test_native_depth_profile_and_step_csv(depth_dialog, qapp, monkeypatch, tmp_
             assert float(row['height_um']) == pytest.approx(-21 + (float(row['x_px']) - rx) * 0.75)
         else:
             assert row['height_um'] == ''
+    profile_row = dialog.measurement_coordinates[0]
+    assert profile_row._points() == ((2, 2), (12, 12))
+    _enter_coordinates(profile_row, ((2, 2), (12, 12)))
+    _wait(qapp, lambda: dialog._measurement_result is not None)
+    assert _read_csv(tmp_path / 'numeric-profile.csv', dialog, qapp, monkeypatch) == samples
 
     dialog.btn_measure_step.click()
     qapp.processEvents()
     assert not dialog.measurement_plot.isVisibleTo(dialog)
     _drag(dialog.preview_lbl, (h, w), (28, 17), (24, 14))
     assert dialog.measurement_status.text() == measurement_text('select_b')
-    _drag(dialog.preview_lbl, (h, w), (0, 14), (4, 17))
+    reference_row, comparison_row = dialog.measurement_coordinates
+    assert reference_row._points() == ((28, 17), (24, 14))
+    if roi_mode == 'crop':
+        _drag(dialog.preview_lbl, (h, w), (0, 14), (4, 17))
+        assert comparison_row._points() == ((0, 14), (4, 17))
+    else:
+        _enter_coordinates(comparison_row, ((0, 14), (4, 17)))
     _wait(qapp, lambda: dialog._measurement_result is not None)
     assert '-12 µm' in dialog.measurement_status.text()
     assert '19/20' in dialog.measurement_status.text() and '18/20' in dialog.measurement_status.text()
@@ -174,6 +199,16 @@ def test_native_depth_profile_and_step_csv(depth_dialog, qapp, monkeypatch, tmp_
         assert float(row['mean_um']) == float(row['min_um']) == float(row['max_um']) == mean
         assert float(row['stddev_um']) == 0
     assert float(step['step_b_minus_a_um']) == -12
+
+    # Editing a completed region uses the same clamped pixel domain as drag.
+    from PyQt6.QtWidgets import QDoubleSpinBox
+    field = comparison_row.findChildren(QDoubleSpinBox)[2]
+    field.setValue(w + 100)
+    assert field.value() == w - 1
+    _enter_coordinates(comparison_row, ((0, 14), (w - 1, 17)))
+    _wait(qapp, lambda: dialog._measurement_result is not None)
+    edited_b = _read_csv(tmp_path / 'edited-step.csv', dialog, qapp, monkeypatch)[1]
+    assert int(edited_b['width_px']) == w
 
     dialog.z_direction.setCurrentIndex(dialog.z_direction.findData(1))
     assert dialog._measurement_result is None and not dialog.btn_measure_csv.isEnabled()

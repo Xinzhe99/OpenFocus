@@ -343,6 +343,7 @@ class RenderManager:
 
     def _alignment_key(self, included, method=None, *, queue_item=None):
         window = self.window
+        opts = {}
         if queue_item is not None:
             method = queue_item.method
             opts = queue_item.options or {}
@@ -368,10 +369,12 @@ class RenderManager:
         return (getattr(window, "source_content_revision", 0), tuple(included),
                 tuple(id(window.raw_images[i]) for i in included),
                 alignment_steps(alignment), tuple(sorted(parameters.items())),
-                getattr(window, "alignment_roi", None),
-                getattr(window, "reg_downscale_width", None), brightness,
+                opts.get('alignment_roi', getattr(window, 'alignment_roi', None)),
+                opts.get('reg_downscale_width', getattr(window, 'reg_downscale_width', None)), brightness,
                 reverse_order,
-                bool(getattr(window, "defect_mask_path", "") or getattr(window, "sensor_denoise", False)),
+                bool(opts.get('defect_mask_path', getattr(window, 'defect_mask_path', ''))
+                     or opts.get('sensor_denoise', getattr(window, 'sensor_denoise', False))),
+                tuple(opts['raw_develop'].items()) if 'raw_develop' in opts else None,
                 auto_defect_repair,
                 'reverse-registration-v1' if reverse_registration else None)
 
@@ -390,8 +393,11 @@ class RenderManager:
         values = {key: getattr(window, key, None) for key in (
             "tile_enabled", "tile_block_size", "tile_overlap", "tile_threshold",
             "reg_downscale_width", "ai_batch_size", "stack_reverse_order", "use_gpu")}
+        opts = {}
         if queue_item is not None:
             opts = queue_item.options or {}
+            for key in values.keys() & opts.keys():
+                values[key] = opts[key]
             values.update(deepcopy(queue_item.method_params or {}))
             values["registration_parameters"] = deepcopy(queue_item.align_params or {})
             values["exposure_match"] = bool(opts.get("exposure_match", False))
@@ -421,8 +427,8 @@ class RenderManager:
             values['tile_enabled'] = bool(values['tile_enabled'] and (
                 fusion_spec.external_tiling_default
                 or values['tile_threshold'] != _DEFAULT_TILE_THRESHOLD))
-        values["defect_mask_path"] = getattr(window, "defect_mask_path", "")
-        values["sensor_denoise"] = bool(getattr(window, "sensor_denoise", False))
+        values['defect_mask_path'] = opts.get('defect_mask_path', getattr(window, 'defect_mask_path', ''))
+        values['sensor_denoise'] = bool(opts.get('sensor_denoise', getattr(window, 'sensor_denoise', False)))
         values["base_frame"] = _base_frame(method, values["base_correct"])
         values["sort_mode"] = "desc" if values["stack_reverse_order"] else "asc"
         values["exposure_reference_index"] = (
@@ -718,7 +724,7 @@ class RenderManager:
         box.exec()
         return box.clickedButton() is proceed
 
-    def _estimate_memory(self, frames, method, parameters, roi_rect, register, alignment=None):
+    def _estimate_memory(self, frames, method, parameters, roi_rect, register, alignment=None, *, options=None):
         from core.render_preflight import estimate_render_memory
         from utils.logging_setup import get_logger
 
@@ -726,15 +732,16 @@ class RenderManager:
                      (roi_rect.x(), roi_rect.y(), roi_rect.width(), roi_rect.height()))
                if roi_rect is not None else None)
         window = self.window
+        options = options or {}
         try:
             return estimate_render_memory(
                 frames, method, parameters, preview=self._preview_mode, roi=roi, register=register,
                 alignment=alignment,
-                downscale_width=getattr(window, 'reg_downscale_width', None),
-                use_gpu=getattr(window, 'use_gpu', True),
-                tile_enabled=getattr(window, 'tile_enabled', None),
-                tile_block=getattr(window, 'tile_block_size', None),
-                tile_threshold=getattr(window, 'tile_threshold', None))
+                downscale_width=options.get('reg_downscale_width', getattr(window, 'reg_downscale_width', None)),
+                use_gpu=options.get('use_gpu', getattr(window, 'use_gpu', True)),
+                tile_enabled=options.get('tile_enabled', getattr(window, 'tile_enabled', None)),
+                tile_block=options.get('tile_block_size', getattr(window, 'tile_block_size', None)),
+                tile_threshold=options.get('tile_threshold', getattr(window, 'tile_threshold', None)))
         except Exception:
             get_logger(__name__).info('render memory estimate unavailable', exc_info=True)
             return None
@@ -1563,6 +1570,15 @@ class RenderManager:
         window = self.window
         is_substack = substack_range is not None
         is_stack_outputs = stack_outputs is not None
+        restored = queue_item.resolved_source if queue_item is not None else None
+        independent_stack = is_stack_outputs or restored is not None
+        queue_options = (queue_item.options or {}) if queue_item is not None else {}
+
+        def setting(key, default=None):
+            return queue_options.get(key, getattr(window, key, default))
+
+        alignment_roi = setting('alignment_roi')
+        downscale_width = setting('reg_downscale_width')
         # "started" means the request was accepted, even for a cache hit.
         self._start_status = "started"
 
@@ -1650,7 +1666,7 @@ class RenderManager:
         source_ref = window.raw_images
         source_revision = getattr(window, "source_revision", 0)
         source_content_revision = getattr(window, "source_content_revision", 0)
-        if queue_item is not None and (
+        if queue_item is not None and restored is None and (
                 (queue_item.source_content_revision is not None
                  and queue_item.source_content_revision != source_content_revision)
                 or (queue_item.source_frame_ids and queue_item.source_frame_ids != tuple(map(id, source_ref)))):
@@ -1661,7 +1677,11 @@ class RenderManager:
         full_included_idx = None
         full_alignment_key = None
         reusable_aligned_slice = []
-        if is_stack_outputs:
+        if restored is not None:
+            stack_images = restored.frames
+            stack_filenames = restored.names
+            included_idx = list(queue_item.frame_indices)
+        elif is_stack_outputs:
             stack_images = list(stack_outputs["images"])
             stack_filenames = list(stack_outputs["filenames"])
             included_idx = list(range(len(stack_images)))
@@ -1684,6 +1704,15 @@ class RenderManager:
             ]
         else:
             stack_images, stack_filenames, included_idx = window.effective_stack()
+        if queue_options.get('raw_develop'):
+            from dataclasses import replace
+            from core.raw_develop import RawDevelopSettings
+            from core.source_frames import SourceFrame
+
+            develop = RawDevelopSettings(**queue_options['raw_develop'])
+            stack_images = [replace(frame, _raw_develop_override=develop)
+                            if isinstance(frame, SourceFrame) and frame._raw_kind else frame
+                            for frame in stack_images]
         if crop_only:
             if not stack_images:
                 self._start_status = 'no_frames'
@@ -1693,18 +1722,19 @@ class RenderManager:
                 return
             self.dismiss_live_preview()
             crop_started = monotonic()
-            record = window.output_manager.center_crop_stack((stack_images, stack_filenames, included_idx))
+            stack = (stack_images, stack_filenames, included_idx)
+            record = (window.output_manager.center_crop_stack(stack, restored=restored)
+                      if restored is not None else window.output_manager.center_crop_stack(stack))
             from utils.feature_telemetry import (
                 is_feature_telemetry_enabled,
                 profile_stack_inputs,
                 record_feature_event,
             )
             if is_feature_telemetry_enabled():
-                crop_paths = tuple(
+                crop_paths = restored.paths if restored is not None else tuple(
                     window.image_source_paths[i]
                     for i in included_idx
-                    if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
-                )
+                    if 0 <= i < len(getattr(window, 'image_source_paths', ()) or ()))
                 record_feature_event(
                     feature="crop",
                     outcome="success",
@@ -1731,22 +1761,19 @@ class RenderManager:
             self._abort_compare_run()
             self._abort_substack_run()
             return
-        manual_cleanup = (
-            False if is_stack_outputs
-            else bool(getattr(window, "defect_mask_path", "")
-                      or getattr(window, "sensor_denoise", False))
-        )
-        queue_options = (queue_item.options or {}) if queue_item is not None else None
-        auto_defect_repair = not is_stack_outputs and bool(
-            queue_options.get("auto_defect_repair", False) if queue_options is not None
-            else getattr(window, "auto_defect_repair", False))
+        mask_path = '' if is_stack_outputs else setting('defect_mask_path', '')
+        sensor_denoise = not is_stack_outputs and bool(setting('sensor_denoise', False))
+        manual_cleanup = bool(mask_path or sensor_denoise)
+        auto_defect_repair = not is_stack_outputs and bool(setting('auto_defect_repair', False))
         cleanup = manual_cleanup or auto_defect_repair
         if manual_cleanup:
-            if (getattr(window, "source_transforms", None)
-                    or getattr(window, "unrecoverable_source_changes", None)):
+            transformed = (any(frame.transforms for frame in restored.frames) if restored is not None
+                           else getattr(window, 'source_transforms', None)
+                           or getattr(window, 'unrecoverable_source_changes', None))
+            if transformed:
                 message = trans.t("sensor_history_unsupported")
                 self._start_status = "sensor_history_unsupported"
-            elif (getattr(window, "roi_mode_active", False)
+            elif (restored is None and getattr(window, 'roi_mode_active', False)
                   and getattr(window, "roi_aligned_images", None)):
                 message = trans.t("sensor_roi_unsupported")
                 self._start_status = "sensor_roi_unsupported"
@@ -1793,12 +1820,12 @@ class RenderManager:
             need_fusion = force_algorithm is not None or method != "none"
         requested_steps = alignment_steps(alignment_method)
         fusion_masks = self._fusion_masks_for(included_idx, queue_item) if need_fusion and not is_stack_outputs else {}
-        collect_report = bool(getattr(window, 'collect_alignment_report', False) and requested_steps and not is_stack_outputs)
+        collect_report = bool(setting('collect_alignment_report', False) and requested_steps and not is_stack_outputs)
         preview_requested = (bool((queue_item.options or {}).get("preview", False))
                              if queue_item is not None else preview)
         cached_scale_recovery = ()
         cached_defect_repair = None
-        if is_stack_outputs:
+        if independent_stack:
             alignment_key = None
             reusable = False
         elif is_substack:
@@ -1953,11 +1980,11 @@ class RenderManager:
             return
         
         # 检查ROI模式是否激活，并从右侧面板获取ROI区域
-        if not is_substack and not is_stack_outputs and getattr(window, 'roi_mode_active', False) and window.roi_aligned_images:
+        if not is_substack and not independent_stack and getattr(window, 'roi_mode_active', False) and window.roi_aligned_images:
             if (getattr(window, "roi_source_revision", None) !=
                     getattr(window, "source_revision", 0)
                     or list(getattr(window, "roi_included_indices", None) or []) != list(included_idx)
-                    or getattr(window, "roi_reg_downscale_width", None) != window.reg_downscale_width
+                    or getattr(window, 'roi_reg_downscale_width', None) != downscale_width
                     or getattr(window, "roi_alignment_key", None) != alignment_key
                     or len(window.roi_aligned_images) != len(stack_images)):
                 window.transform_manager.reset_roi_selection()
@@ -2033,7 +2060,7 @@ class RenderManager:
             and not is_substack
             and not is_stack_outputs
         )
-        if (not use_roi_aligned_images and not self._preview_mode
+        if (restored is None and not use_roi_aligned_images and not self._preview_mode
                 and not getattr(window, 'roi_mode_active', False)
                 and getattr(window, 'roi_aligned_images', None)):
             # The ROI preview's aligned stack is a second full-resolution
@@ -2086,7 +2113,7 @@ class RenderManager:
                 effective_is_aligned = False
                 effective_last_alignment_options = None
         elif requested_steps \
-                and not reusable and not is_stack_outputs and not auto_defect_repair \
+                and not reusable and not independent_stack and not auto_defect_repair \
                 and self._disk_cache_eligible() \
                 and getattr(window, "align_cache_enabled", True):
             # Ask the worker to look in the on-disk registration cache.
@@ -2103,7 +2130,7 @@ class RenderManager:
                 "folder": getattr(window, "current_folder_path", ""),
                 "filenames": list(stack_filenames),
                 "align_options": disk_alignment_options,
-                "downscale_width": getattr(window, "reg_downscale_width", None),
+                'downscale_width': downscale_width,
                 "scale_factor": getattr(window, "current_scale_factor", 1.0),
                 "frame_shape": (tuple(stack_images[0].shape[:2])
                                 if stack_images else None),
@@ -2122,7 +2149,6 @@ class RenderManager:
         if disk_cache_request is not None:
             parameters = self._processing_parameters(method, queue_item=queue_item)
             interp = registration_parameters.get("interpolation", "lanczos")
-            alignment_roi = getattr(window, "alignment_roi", None)
             disk_cache_request["identity"] = {
                 "source_revision": alignment_key[0],
                 "included": list(included_idx),
@@ -2160,7 +2186,7 @@ class RenderManager:
                 estimate_frames, method, fusion_parameters, roi_rect,
                 register=bool(requested_steps and effective_alignment != 'none'
                               and (not effective_is_aligned or collect_report)),
-                alignment=effective_alignment)
+                alignment=effective_alignment, options=queue_options)
         if (memory_estimate and (memory_estimate.ram_short or memory_estimate.gpu_fallback)
                 and interactive and not confirmed and force_algorithm is None
                 and not self._confirm_memory(memory_estimate)):
@@ -2175,7 +2201,7 @@ class RenderManager:
             self._restore_ui_controls()
             return
         expected_included = full_included_idx if is_substack else included_idx
-        if (not is_stack_outputs and (
+        if (not independent_stack and (
                 window.raw_images is not source_ref
                 or (queue_item is None and (
                     getattr(window, "source_revision", 0) != source_revision
@@ -2194,7 +2220,7 @@ class RenderManager:
         # it) and must not publish an alignment that belongs to a different
         # stack than the one the UI shows (quick preview and ROI mode hand the
         # worker downscaled / cropped copies instead of window.raw_images).
-        from core.image_loader import stack_icc_profile
+        from core.image_loader import common_profile_values, stack_icc_profile
         from core.fusion_color import plan_fusion_colors
 
         profiles = getattr(window, 'image_icc_profiles', ()) or ()
@@ -2202,6 +2228,15 @@ class RenderManager:
                           tuple(profiles[i] if i < len(profiles) else b'' for i in included_idx))
         linear_metadata = (stack_outputs['linear_dng_metadata'] if is_stack_outputs
                            else getattr(window, 'linear_dng_metadata', None))
+        if restored is not None:
+            from core.image_loader import _raw_output_icc_profile
+
+            frame_profiles = restored.profiles
+            linear_metadata = restored.linear_metadata
+            if queue_options.get('raw_develop') and linear_metadata is None:
+                raw_profile = _raw_output_icc_profile(queue_options['raw_develop']['output_color'])
+                frame_profiles = tuple(raw_profile if frame._raw_kind else profile
+                                       for frame, profile in zip(restored.frames, frame_profiles))
         fusion_color = (plan_fusion_colors(stack_images, frame_profiles)
                         if need_fusion and linear_metadata is None else None)
         custom_output_label = None
@@ -2226,6 +2261,7 @@ class RenderManager:
             # "source" is a filtered copy, so identity must be checked against
             # this, never against "source".
             "source_ref": window.raw_images,
+            'restored_queue_source': restored is not None,
             "alignment_method": alignment_method,
             "alignment_options": requested_steps,
             "alignment_identity": ((requested_steps, registration_parameters,
@@ -2254,23 +2290,24 @@ class RenderManager:
             "cached_defect_repair": cached_defect_repair if reusable and not collect_report else None,
             "filenames": list(stack_filenames),
             "included": list(included_idx),
-            "source_revision": getattr(window, "source_revision", 0),
-            "source_content_revision": source_content_revision,
-            "alignment_key": alignment_key,
+            'source_revision': -1 if restored is not None else getattr(window, 'source_revision', 0),
+            'source_content_revision': None if restored is not None else source_content_revision,
             "disk_alignment_options": disk_alignment_options,
             "full_filenames": list(window.image_filenames),
             "icc_profile": (fusion_color.output_profile if fusion_color is not None
                             else stack_outputs["icc_profile"] if is_stack_outputs
+                            else common_profile_values(frame_profiles) if restored is not None
                             else stack_icc_profile(window, included_idx)),
             "linear_dng_metadata": deepcopy(linear_metadata),
             # Match the frames actually sent to the worker, not every loaded
             # file: EXIF/source provenance is indexed by processed_images.
-            "source_paths": (() if is_stack_outputs else tuple(
+            'source_paths': (restored.paths if restored is not None else () if is_stack_outputs else tuple(
                 window.image_source_paths[i]
                 for i in included_idx
                 if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
             )),
-            "frame_exif": (() if is_stack_outputs else self._source_exif_snapshot(included_idx)),
+            'frame_exif': (restored.exifs if restored is not None else () if is_stack_outputs
+                           else self._source_exif_snapshot(included_idx)),
             "frame_icc_profiles": frame_profiles,
             "fusion_color": fusion_color,
             "parameters": self._processing_parameters(
@@ -2291,13 +2328,14 @@ class RenderManager:
             self._substack_context = self._render_context
         from utils.scalebar import effective_px_um
         frame_ids = getattr(getattr(window, "label_manager", None), "frame_ids", None)
-        if callable(frame_ids) and not is_stack_outputs:
+        if callable(frame_ids) and not independent_stack:
             identities = frame_ids("input")
             self._render_context["frame_ids"] = [identities[i] for i in included_idx]
+        source_recipe = queue_item.source_reference if restored is not None else None
         self._render_context.update(
-            pixel_size_um=effective_px_um(window),
-            source_px_um=getattr(window, "source_px_um", None),
-            source_scale_factor=getattr(window, "current_scale_factor", 1.0))
+            pixel_size_um=source_recipe.pixel_size_um if source_recipe else effective_px_um(window),
+            source_px_um=source_recipe.source_px_um if source_recipe else getattr(window, 'source_px_um', None),
+            source_scale_factor=source_recipe.scale if source_recipe else getattr(window, 'current_scale_factor', 1.0))
 
         from utils.logging_setup import log_action
         processing = self._render_context["parameters"]
@@ -2322,7 +2360,7 @@ class RenderManager:
 
         all_source_paths = list(getattr(window, "image_source_paths", None) or [])
         source_paths = (
-            [] if is_stack_outputs
+            restored.paths if restored is not None else [] if is_stack_outputs
             else ([all_source_paths[i] for i in included_idx]
                   if len(all_source_paths) == len(window.raw_images) else [])
         )
@@ -2338,21 +2376,21 @@ class RenderManager:
             from core.frame_storage import storage_directory
             preparation_key += (method, storage_override or storage_directory())
         retain_preparation = bool(
-            not is_substack and not is_stack_outputs
+            not is_substack and not independent_stack
             and descriptor and descriptor.streaming_sources
             and (native_preparation or (
-                descriptor.neural and getattr(window, 'tile_enabled', None) is not False
+                descriptor.neural and setting('tile_enabled') is not False
                 and not (descriptor.sort_frames and processing["stack_reverse_order"])))
             and not self._preview_mode and roi_rect is None and not use_roi_aligned_images
             and not collect_report and not cleanup
             and all(isinstance(frame, SourceFrame) and
                     not (frame.ndim == 3 and frame.shape[2] == 4)
                     for frame in stack_images))
-        replaces_alignment = (not is_substack and not is_stack_outputs
+        replaces_alignment = (not is_substack and not independent_stack
                               and requested_steps and not self._preview_mode
                               and roi_rect is None and not use_roi_aligned_images
                               and (not reusable or collect_report))
-        if (not is_substack and not is_stack_outputs and self._prepared_cache is not None and (
+        if (not is_substack and not independent_stack and self._prepared_cache is not None and (
                 self._prepared_cache_source is not source_ref
                 or self._prepared_cache_key[0] != alignment_key
                 or replaces_alignment
@@ -2387,19 +2425,19 @@ class RenderManager:
             need_fusion=need_fusion,
             tile_enabled=(
                 False if (descriptor is not None and not descriptor.manual_tiling_supported)
-                else getattr(window, "tile_enabled", None)
+                else setting('tile_enabled')
             ),
-            tile_block_size=getattr(window, "tile_block_size", None),
-            tile_overlap=getattr(window, "tile_overlap", None),
-            tile_threshold=getattr(window, "tile_threshold", None),
-            reg_downscale_width=getattr(window, "reg_downscale_width", None),
-            thread_count=getattr(window, "thread_count", 4),
-            resource_preference=getattr(window, "resource_preference", "balanced"),
-            ai_batch_size=getattr(window, "ai_batch_size", 2),
+            tile_block_size=setting('tile_block_size'),
+            tile_overlap=setting('tile_overlap'),
+            tile_threshold=setting('tile_threshold'),
+            reg_downscale_width=downscale_width,
+            thread_count=setting('thread_count', 4),
+            resource_preference=setting('resource_preference', 'balanced'),
+            ai_batch_size=setting('ai_batch_size', 2),
             roi_rect=roi_rect,
             roi_mode=roi_mode,
             roi_base_index=roi_base_index,
-            use_gpu=getattr(window, "use_gpu", True),
+            use_gpu=setting('use_gpu', True),
             base_frame=processing["base_frame"],
             sort_mode="asc" if is_stack_outputs else processing["sort_mode"],
             exposure_match=processing["exposure_match"],
@@ -2407,14 +2445,14 @@ class RenderManager:
             exposure_match_rgb=processing["exposure_match_rgb"],
             sharpen_output=processing["sharpen_output"],
             sharpen_strength=processing["sharpen_strength"],
-            defect_mask_path="" if is_stack_outputs else getattr(window, "defect_mask_path", ""),
-            sensor_denoise=False if is_stack_outputs else bool(getattr(window, "sensor_denoise", False)),
+            defect_mask_path=mask_path,
+            sensor_denoise=sensor_denoise,
             auto_defect_repair=auto_defect_repair,
             roi_preprocessed=use_roi_aligned_images,
             roi_defect_repair=getattr(window, 'roi_defect_repair', None) if use_roi_aligned_images else None,
             aligned_defect_repair=self._render_context['cached_defect_repair'],
             source_paths=source_paths,
-            load_scale_factor=getattr(window, "current_scale_factor", 1.0),
+            load_scale_factor=self._render_context['source_scale_factor'],
             disk_cache=disk_cache_request,
             collect_alignment_report=collect_report and not use_roi_aligned_images,
             prepared_cache=prepared_cache,
@@ -2423,8 +2461,8 @@ class RenderManager:
             retain_aligned_pixels=self._prepared_cache is None or retain_preparation,
             retain_preparation=retain_preparation,
             preview=self._preview_mode,
-            profile_performance=bool(getattr(window, "profile_performance", False)),
-            alignment_roi=getattr(window, "alignment_roi", None),
+            profile_performance=bool(setting('profile_performance', False)),
+            alignment_roi=alignment_roi,
             fusion_masks=fusion_masks,
             fusion_color=fusion_color,
         )
@@ -2522,7 +2560,7 @@ class RenderManager:
         longer the one a render context was started for."""
         if context is None:
             return False
-        if context.get("stack_outputs"):
+        if context.get('stack_outputs') or context.get('restored_queue_source'):
             return False
         window = self.window
         if context.get("queue_job_id"):
@@ -2721,7 +2759,7 @@ class RenderManager:
                 # A quick preview is a throwaway draft: show it, but keep it
                 # out of the output history so only full-quality renders land
                 # there.
-                if not preview:
+                if not preview and not ctx.get('restored_queue_source'):
                     window.registration_results = processed_images
                     window.registered_source_indices = list((context or {}).get("included", []))
                     window.registration_frame_ids = list((context or {}).get("frame_ids", []))
@@ -2737,7 +2775,7 @@ class RenderManager:
                     raise
                 display_committed = True
                 # 如果是ROI模式下的融合，退出ROI模式（但保留对齐图像供复用）
-                if getattr(window, 'roi_mode_active', False):
+                if not ctx.get('restored_queue_source') and getattr(window, 'roi_mode_active', False):
                     window.roi_mode_active = False
                     mark_changed = getattr(window, '_mark_project_setting_changed', None)
                     if callable(mark_changed):
@@ -2787,7 +2825,9 @@ class RenderManager:
                             "the output will not be retouchable")
                     method = (context or {}).get("algorithm")
                     custom_label = (context or {}).get("output_label")
-                    label = custom_label or window.export_manager.generate_default_filename(fusion_method=method)
+                    filename_options = {'alignment_method': ctx['alignment_method']} if ctx.get('restored_queue_source') else {}
+                    label = custom_label or window.export_manager.generate_default_filename(
+                        fusion_method=method, **filename_options)
                     output_record = window.output_manager.update_output_list_for_fusion(
                         label,
                         context=new_context,
@@ -2797,6 +2837,7 @@ class RenderManager:
                         source_paths=(context or {}).get("source_paths", ()),
                         source_output_names=(context or {}).get("source_output_names", ()),
                         source_output_ids=(context or {}).get("source_output_ids", ()),
+                        **({'detached_source': True} if ctx.get('restored_queue_source') else {}),
                     )
 
                 # New output: refresh the wipe B-side history, keep selection
@@ -2866,6 +2907,8 @@ class RenderManager:
                         window.lbl_result_info.setText("")
                         window.result_control_bar.setVisible(False)
                         logger.info("Preview registration completed (not added to output history)")
+                    elif ctx.get('restored_queue_source'):
+                        output_record = self._publish_aligned_stack(window, processed_images)
                     else:
                         window.fusion_result = None
                         window.registration_results = processed_images
@@ -2915,6 +2958,7 @@ class RenderManager:
                 and not context["roi"]
                 and not context.get("substack")
                 and not context.get("stack_outputs")
+                and not context.get('restored_queue_source')
                 and window.raw_images is context.get("source_ref")
                 and not stack_changed
                 and not fallback
@@ -3234,7 +3278,10 @@ class RenderManager:
                 registration_details=ctx.get('registration_details'),
                 source_frames=ctx.get("comparison_source"), source_indices=ctx.get("included"),
                 alignment_options=ctx.get("alignment_options"),
-                source_revision=ctx.get("source_revision", 0))
+                source_revision=ctx.get('source_revision', 0),
+                source_paths=ctx.get('source_paths', ()),
+                frame_ids=() if ctx.get('restored_queue_source') else None,
+                detached_source=bool(ctx.get('restored_queue_source')))
             if getattr(window, "wipe_active", False):
                 window.refresh_wipe_controls()
             return record

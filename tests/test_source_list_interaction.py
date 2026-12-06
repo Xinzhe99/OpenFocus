@@ -730,6 +730,100 @@ def test_combined_source_tooltip_survives_stack_load_and_language_switch(control
         window.update_ui_text()
 
 
+def test_source_stepping_follows_checked_visible_rows(qapp, control_window):
+    import numpy as np
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtWidgets import QLineEdit
+    from controllers.source_manager import LoadOptions
+
+    window = control_window
+    frames = [np.full((160, 240, 3), row * 30, np.uint8) for row in range(7)]
+    names = [f"frame{row}.tif" for row in range(len(frames))]
+    window.image_loader.image_paths = names
+    window.source_manager._apply_load_options(LoadOptions(1.0, names, frames, frames))
+    view, slider, canvas = window.file_list, window.stack_slider, window.lbl_source_img
+    for row in (1, 4):
+        view.item(row).setCheckState(Qt.CheckState.Unchecked)
+    view.item(3).setHidden(True)
+    window.activateWindow()
+
+    def focus(widget):
+        widget.setFocus()
+        qapp.processEvents()
+        assert widget.hasFocus()
+
+    def wheel(widget, delta):
+        pos = widget.rect().center()
+        qapp.sendEvent(widget, QWheelEvent(
+            QPointF(pos), QPointF(widget.mapToGlobal(pos)), QPoint(), QPoint(0, delta),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase, False))
+
+    def at(row, position):
+        assert window.current_display_index == view.currentRow() == row
+        assert slider.value() == position
+
+    focus(view)
+    QTest.keyClick(view, Qt.Key.Key_Down)
+    at(2, 1)
+    QTest.keyClick(view, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert window.current_display_index == 2
+    wheel(view.viewport(), -60)
+    at(2, 1)
+    wheel(view.viewport(), -60)
+    at(5, 3)
+    wheel(view.viewport(), -480)
+    at(6, 4)
+    focus(slider)
+    for _ in range(8):
+        QTest.keyClick(slider, Qt.Key.Key_Left)
+    at(0, 0)
+    for _ in range(8):
+        wheel(slider, -120)
+    at(6, 4)
+    for _ in range(8):
+        wheel(slider, 120)
+    at(0, 0)
+
+    zoom_before = canvas.view_zoom_state()[0]
+    wheel(canvas, 120)
+    assert canvas.view_zoom_state()[0] > zoom_before
+    at(0, 0)
+
+    editor = QLineEdit(window)
+    editor.show()
+    focus(editor)
+    editor.setText("abc")
+    QTest.keyClick(editor, Qt.Key.Key_Left)
+    assert editor.cursorPosition() == 2
+    wheel(slider, -120)
+    wheel(view.viewport(), -120)
+    at(0, 0)
+    editor.hide()
+
+    focus(view)
+    QTest.keyClick(view, Qt.Key.Key_Space)
+    assert view.item(0).checkState() == Qt.CheckState.Unchecked
+    for row in (2, 3, 5, 6):
+        view.item(row).setCheckState(Qt.CheckState.Unchecked)
+    assert not slider.isEnabled()
+    QTest.keyClick(view, Qt.Key.Key_Down)
+    wheel(view.viewport(), -120)
+    assert window.current_display_index == -1
+
+    view.item(0).setCheckState(Qt.CheckState.Checked)
+    view.item(5).setCheckState(Qt.CheckState.Checked)
+    view.insertItem(0, view.takeItem(5))
+    window.source_manager.apply_list_order()
+    focus(view)
+    QTest.keyClick(view, Qt.Key.Key_Up)
+    at(0, 0)
+    assert window.image_filenames[window.current_display_index] == names[5]
+    QTest.keyClick(view, Qt.Key.Key_Down)
+    at(1, 1)
+    assert window.image_filenames[window.current_display_index] == names[0]
+
+
 def test_delete_respects_source_list_focus_with_canvas_roi(qapp, control_window, monkeypatch):
     window = control_window
     view = window.file_list

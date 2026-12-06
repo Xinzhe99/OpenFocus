@@ -5,8 +5,8 @@ import datetime
 import os
 from typing import Optional
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtCore import QSignalBlocker, QSize, Qt
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -56,6 +57,16 @@ WATCH_FORMAT_KEY = "watch_folder/output_format"
 WATCH_STEP_PATTERN_KEY = "watch_folder/capture_step_pattern"
 
 
+class _WatchStatusDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        foreground = index.data(Qt.ItemDataRole.ForegroundRole)
+        if foreground is not None:
+            colors = option.palette
+            colors.setBrush(QPalette.ColorRole.HighlightedText, foreground)
+            option.palette = colors
+
+
 class WatchFolderDialog(QDialog):
     """Non-modal dialog to configure and monitor a watched capture folder."""
 
@@ -79,7 +90,7 @@ class WatchFolderDialog(QDialog):
             self, can_start_job=access.workspace_available if access is not None else None)
         self._theme = theme or getattr(parent, "ui_theme", None) or "light"
         self._status_code = "idle"
-        self._log_rows_meta: list[str] = []
+        self._log_rows_meta: list[tuple[str, str, object, int]] = []
         self._capture_findings = ()
         self._methods_pair = ""
 
@@ -326,6 +337,7 @@ class WatchFolderDialog(QDialog):
         self.activity_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.activity_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.activity_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.activity_table.setItemDelegateForColumn(2, _WatchStatusDelegate(self.activity_table))
         self.activity_table.setAlternatingRowColors(True)
         self.activity_table.setWordWrap(False)
         self.activity_table.verticalHeader().setVisible(False)
@@ -334,13 +346,20 @@ class WatchFolderDialog(QDialog):
         hdr = self.activity_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.activity_table.setColumnWidth(0, 82)
         self.activity_table.setColumnWidth(1, 165)
-        self.activity_table.setColumnWidth(2, 104)
 
         log_layout.addWidget(self.activity_table, 1)
+        log_actions = QHBoxLayout()
+        self.btn_retry = QPushButton(trans.t("watch_folder_btn_retry"))
+        self.btn_retry.setProperty("controlId", "watch_btn_retry")
+        self.btn_retry.clicked.connect(self._retry_selected)
+        self.activity_table.itemSelectionChanged.connect(self._sync_retry_action)
+        log_actions.addWidget(self.btn_retry)
+        log_actions.addStretch(1)
+        log_layout.addLayout(log_actions)
         root.addWidget(self.log_group, 1)
         register_help_target(self.dirs_group, "watch_folder")
         register_help_target(self.settings_group, "watch_folder")
@@ -442,6 +461,9 @@ class WatchFolderDialog(QDialog):
         self.engine.stack_detected.connect(self._on_stack_detected)
         self.engine.stack_completed.connect(self._on_stack_completed)
         self.engine.stack_failed.connect(self._on_stack_failed)
+        self.engine.stack_partial.connect(self._on_stack_partial)
+        self.engine.stack_retry_resolved.connect(self._on_stack_retry_resolved)
+        self.engine.retry_changed.connect(self._sync_retry_action)
         self.engine.capture_review.changed.connect(self._show_capture_report)
 
     def _browse_watch_dir(self) -> None:
@@ -590,29 +612,54 @@ class WatchFolderDialog(QDialog):
             pass
 
     def clear_log(self) -> None:
-        self.activity_table.setRowCount(0)
-        self._log_rows_meta.clear()
+        retained = set()
+        with QSignalBlocker(self.activity_table):
+            for row in reversed(range(self.activity_table.rowCount())):
+                job = self._log_rows_meta[row][2]
+                if job is not None and job not in retained and self.engine.has_retry_job(job):
+                    retained.add(job)
+                    continue
+                self._log_rows_meta.pop(row)
+                self.activity_table.removeRow(row)
+        self._sync_retry_action()
+
+    def _selected_retry_job(self):
+        selected = self.activity_table.selectionModel().selectedRows()
+        return self._log_rows_meta[selected[0].row()][2] if selected else None
+
+    def _sync_retry_action(self) -> None:
+        job = self._selected_retry_job()
+        self.btn_retry.setEnabled(job is not None and self.engine.can_retry(job))
+
+    def _retry_selected(self) -> None:
+        job = self._selected_retry_job()
+        if job is not None and self.engine.retry(job):
+            self.add_log_entry(job.candidate.name, "watch_folder_event_retry_queued", "")
 
     def add_log_entry(
         self,
         stack_name: str,
-        status_text: str,
+        status_key: str,
         details: str,
         *,
         level: str = "info",
+        job=None,
+        skipped: int = 0,
         timestamp: Optional[str] = None,
     ) -> None:
         ts = timestamp or datetime.datetime.now().strftime("%H:%M:%S")
         row = self.activity_table.rowCount()
         self.activity_table.insertRow(row)
-        self._log_rows_meta.append(level)
+        self._log_rows_meta.append((level, status_key, job, skipped))
 
         items = (
             QTableWidgetItem(ts),
             QTableWidgetItem(stack_name),
-            QTableWidgetItem(status_text),
-            QTableWidgetItem(details),
+            QTableWidgetItem(trans.t(status_key)),
+            QTableWidgetItem(self._log_details(details, skipped)),
         )
+        items[3].setData(Qt.ItemDataRole.UserRole, details)
+        items[3].setToolTip(items[3].text())
         items[0].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         items[2].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -620,13 +667,24 @@ class WatchFolderDialog(QDialog):
             self.activity_table.setItem(row, col, item)
         self._style_log_row(row, level)
         self.activity_table.scrollToBottom()
+        if job is not None:
+            selected = self._selected_retry_job()
+            if selected is job or selected is None or not self.engine.can_retry(selected):
+                self.activity_table.selectRow(row)
+        self._sync_retry_action()
+
+    @staticmethod
+    def _log_details(details: str, skipped: int) -> str:
+        if skipped:
+            return f'{details} · {trans.t("watch_folder_skipped_inputs").format(count=skipped)}'
+        return details
 
     def _style_log_row(self, row: int, level: str) -> None:
         tokens = palette(self._theme)
         color_key = {
             "success": "success",
             "error": "danger",
-            "warning": "warning",
+            "partial": "warning",
             "detected": "accent",
             "info": "textMuted",
         }.get(level, "text")
@@ -634,13 +692,15 @@ class WatchFolderDialog(QDialog):
         if status_item is not None:
             status_item.setForeground(QColor(tokens[color_key]))
             font = status_item.font()
-            font.setBold(level in ("success", "error", "detected"))
+            font.setBold(level in ("success", "error", "partial", "detected"))
             status_item.setFont(font)
+            status_item.setSizeHint(QSize(QFontMetrics(font).horizontalAdvance(status_item.text()) + 24,
+                                          self.activity_table.verticalHeader().defaultSectionSize()))
 
     def _on_engine_started(self, watch_dir: str) -> None:
         self.add_log_entry(
             "—",
-            trans.t("watch_folder_status_watching"),
+            "watch_folder_status_watching",
             watch_dir,
             level="info",
         )
@@ -649,7 +709,7 @@ class WatchFolderDialog(QDialog):
     def _on_engine_stopped(self) -> None:
         self.add_log_entry(
             "—",
-            trans.t("watch_folder_status_idle"),
+            "watch_folder_status_idle",
             trans.t("watch_folder_btn_stop"),
             level="info",
         )
@@ -658,7 +718,7 @@ class WatchFolderDialog(QDialog):
     def _on_paused_changed(self, paused: bool) -> None:
         self.add_log_entry(
             "—",
-            trans.t("watch_folder_status_paused" if paused else "watch_folder_status_watching"),
+            "watch_folder_status_paused" if paused else "watch_folder_status_watching",
             "",
             level="info",
         )
@@ -671,7 +731,7 @@ class WatchFolderDialog(QDialog):
     def _on_stack_detected(self, stack_name: str, frame_count: int) -> None:
         self.add_log_entry(
             stack_name,
-            trans.t("watch_folder_event_detected"),
+            "watch_folder_event_detected",
             f"{frame_count} frames",
             level="detected",
         )
@@ -688,17 +748,31 @@ class WatchFolderDialog(QDialog):
             details += ' · ' + trans.t('watch_folder_files_written').format(count=file_count)
         self.add_log_entry(
             stack_name,
-            trans.t("watch_folder_event_completed"),
+            "watch_folder_event_completed",
             f"{details} ({elapsed:.1f}s)",
             level="success",
         )
 
-    def _on_stack_failed(self, stack_name: str, error_message: str) -> None:
+    def _on_stack_retry_resolved(self, stack_name: str) -> None:
+        self.add_log_entry(stack_name, "watch_folder_event_completed", "", level="success")
+
+    def _on_stack_partial(self, job, output_path: str, elapsed: float, skipped: int) -> None:
+        self.add_log_entry(
+            job.candidate.name,
+            "watch_folder_event_partial",
+            f"{os.path.basename(output_path)} ({elapsed:.1f}s)",
+            level="partial",
+            job=job,
+            skipped=skipped,
+        )
+
+    def _on_stack_failed(self, stack_name: str, error_message: str, job) -> None:
         self.add_log_entry(
             stack_name,
-            trans.t("watch_folder_event_failed"),
+            "watch_folder_event_failed",
             error_message,
             level="error",
+            job=job,
         )
 
     def _translate_capture_headers(self) -> None:
@@ -757,6 +831,7 @@ class WatchFolderDialog(QDialog):
         self.btn_pause.setToolTip(pause_hint)
         self.btn_pause.setAccessibleDescription(pause_hint)
         self.btn_stop.setEnabled(running)
+        self._sync_retry_action()
 
         editable = not running
         for widget in (
@@ -780,7 +855,7 @@ class WatchFolderDialog(QDialog):
             "idle": ("watch_folder_status_idle", tokens["textMuted"], tokens["surfaceActive"], tokens["border"]),
             "watching": ("watch_folder_status_watching", tokens["accentSoftText"], tokens["accentSoft"], tokens["accent"]),
             "paused": ("watch_folder_status_paused", tokens["textMuted"], tokens["surfaceActive"], tokens["border"]),
-            "processing": ("watch_folder_status_processing", tokens["success"], tokens["successSoft"], tokens["success"]),
+            "processing": ("watch_folder_status_processing", tokens["accentSoftText"], tokens["accentSoft"], tokens["accent"]),
         }
         t_key, fg, bg, border = key_map.get(self._status_code, key_map["idle"])
         self.lbl_status_badge.setText(trans.t(t_key))
@@ -889,6 +964,9 @@ class WatchFolderDialog(QDialog):
                 selection-background-color: {t['accentSoft']};
                 selection-color: {t['text']};
             }}
+            QDialog#watchFolderDialog QTableWidget::item:selected {{
+                background: {t['accentSoft']};
+            }}
             QDialog#watchFolderDialog QHeaderView::section {{
                 background-color: {t['surfaceHover']};
                 color: {t['textMuted']};
@@ -900,9 +978,8 @@ class WatchFolderDialog(QDialog):
         """)
         self.settle_spin.reapply_theme()
         self._refresh_status_badge()
-        for row, level in enumerate(self._log_rows_meta):
-            if row < self.activity_table.rowCount():
-                self._style_log_row(row, level)
+        for row, (level, *_) in enumerate(self._log_rows_meta):
+            self._style_log_row(row, level)
 
     def retranslate_ui(self) -> None:
         self.setWindowTitle(trans.t("watch_folder_title"))
@@ -933,6 +1010,7 @@ class WatchFolderDialog(QDialog):
         self.btn_stop.setText(trans.t("watch_folder_btn_stop"))
         self.btn_open_output.setText(trans.t("watch_folder_btn_open_output"))
         self.btn_clear_log.setText(trans.t("watch_folder_btn_clear_log"))
+        self.btn_retry.setText(trans.t("watch_folder_btn_retry"))
         self.log_group.setTitle(trans.t("watch_folder_log_group"))
         self.activity_table.setHorizontalHeaderLabels([
             trans.t("watch_folder_col_time"),
@@ -940,6 +1018,14 @@ class WatchFolderDialog(QDialog):
             trans.t("watch_folder_col_status"),
             trans.t("watch_folder_col_details"),
         ])
+        for row, (level, status_key, _, skipped) in enumerate(self._log_rows_meta):
+            self.activity_table.item(row, 2).setText(trans.t(status_key))
+            self._style_log_row(row, level)
+            if skipped:
+                item = self.activity_table.item(row, 3)
+                details = self._log_details(item.data(Qt.ItemDataRole.UserRole), skipped)
+                item.setText(details)
+                item.setToolTip(details)
         self.lbl_processed.setText(
             trans.t("watch_folder_processed_count").format(count=self.engine.processed_count)
         )

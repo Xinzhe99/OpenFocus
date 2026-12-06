@@ -1127,7 +1127,8 @@ class OutputManager:
     def update_output_list_for_fusion(self, label: str, *, context=None,
                                       linear_dng_metadata=None, source_paths=(),
                                       fusion_details=None, registration_details=None,
-                                      source_output_names=(), source_output_ids=()) -> Optional[OutputRecord]:
+                                      source_output_names=(), source_output_ids=(),
+                                      detached_source=False) -> Optional[OutputRecord]:
         window = self.window
 
         image = None
@@ -1139,7 +1140,8 @@ class OutputManager:
                                          registration_details=registration_details)
             # Freeze the load lineage with the result so later rotate/flip/
             # resize/exclusion keep it in this stack's watermark scope.
-            record.stack_lineage = watermark.stack_lineage(window)
+            if not detached_source:
+                record.stack_lineage = watermark.stack_lineage(window)
             if linear_dng_metadata is not None:
                 record.linear_dng_metadata = deepcopy(linear_dng_metadata)
             if source_paths:
@@ -2132,6 +2134,8 @@ class OutputManager:
         exports.addSeparator()
 
         contrast_action = QAction(trans.t("action_export_contrast_map"), exports)
+        unwatermarked = trans.t('export_without_watermark')
+        contrast_action.setToolTip(unwatermarked)
         contrast_action.triggered.connect(
             lambda: window.export_manager.export_contrast_map_dialog(action_target))
         contrast_action.setEnabled(record is not None and record.image is not None)
@@ -2140,14 +2144,14 @@ class OutputManager:
         clicked_record = self.record_for_item(target_item) if target_item is not None else None
         if clicked_record is not None and clicked_record.defect_repair_report is not None:
             defect_action = QAction(trans.t('action_export_defect_map'), exports)
-            defect_action.setToolTip(trans.t('action_export_defect_map_hint'))
+            defect_action.setToolTip(trans.t('action_export_defect_map_hint') + '\n' + unwatermarked)
             defect_action.triggered.connect(
                 lambda: window.export_manager.export_defect_map_dialog(clicked_record))
             exports.addAction(defect_action)
         if clicked_record is not None and getattr(clicked_record.context, 'rendered_depth', None) is not None:
             for colorized, key in ((True, 'output_depth_color'), (False, 'output_depth_values')):
                 action = exports.addAction(trans.t(key))
-                action.setToolTip(trans.t(key + '_hint'))
+                action.setToolTip(trans.t(key + '_hint') + '\n' + unwatermarked)
                 action.triggered.connect(
                     lambda _checked=False, colorized=colorized:
                     window.export_manager.export_rendered_depth_dialog(clicked_record, colorized=colorized))
@@ -2988,9 +2992,9 @@ class OutputManager:
         worker.submit(request)
         worker.start()
 
-    def center_crop_stack(self, stack=None) -> Optional[OutputRecord]:
+    def center_crop_stack(self, stack=None, *, restored=None) -> Optional[OutputRecord]:
         """Publish the supplied or checked input frames at their shared centered crop."""
-        from core.image_loader import stack_icc_profile
+        from core.image_loader import common_profile_values, stack_icc_profile
         from core.source_frames import crop_frame
 
         window = self.window
@@ -3011,18 +3015,21 @@ class OutputManager:
         def select(values):
             return tuple(values[i] for i in indices) if len(values) == len(window.raw_images) else ()
 
-        exifs = select(window.image_source_exifs)
+        exifs = restored.exifs if restored is not None else select(window.image_source_exifs)
+        profiles = restored.profiles if restored is not None else select(window.image_icc_profiles)
         record = publish_aligned_stack(
             window, cropped, filenames=names,
             label=trans.t('output_center_crop_stack').format(n=len(cropped), width=width, height=height),
-            frame_ids=select(window.label_manager.frame_ids('input')),
-            icc_profile=stack_icc_profile(window, indices),
-            linear_dng_metadata=window.linear_dng_metadata,
+            frame_ids=() if restored is not None else select(window.label_manager.frame_ids('input')),
+            icc_profile=common_profile_values(profiles) if restored is not None else stack_icc_profile(window, indices),
+            linear_dng_metadata=restored.linear_metadata if restored is not None else window.linear_dng_metadata,
             alignment_options=(CROP_ONLY_ALIGNMENT,),
-            source_frames=frames, source_indices=indices, source_revision=window.source_revision,
-            source_paths=select(window.image_source_paths),
+            source_frames=frames, source_indices=indices,
+            source_revision=-1 if restored is not None else window.source_revision,
+            source_paths=restored.paths if restored is not None else select(window.image_source_paths),
             source_exif=(exifs[0] or b'') if exifs else b'', frame_exif=exifs,
-            frame_icc_profiles=select(window.image_icc_profiles),
+            frame_icc_profiles=profiles,
+            detached_source=restored is not None,
         )
         if window.wipe_active:
             window.refresh_wipe_controls()
@@ -3042,7 +3049,7 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
                           linear_dng_metadata=None, alignment_options=None,
                           source_exif=b"", frame_exif=(), frame_icc_profiles=(),
                           registration_details=None, label=None, frame_ids=None,
-                          source_paths=()) -> Optional[OutputRecord]:
+                          source_paths=(), detached_source=False) -> Optional[OutputRecord]:
     """Publish an output stack with the existing stack preview and export actions."""
     if not frames:
         return
@@ -3057,7 +3064,8 @@ def publish_aligned_stack(window, frames, *, filenames=None, icc_profile=None,
                                  registration_details=registration_details)
     # Registered-frame watermarks use the same stack ownership as results;
     # the aligned folder stays part of the stack it was rendered from.
-    record.stack_lineage = watermark.stack_lineage(window)
+    if not detached_source:
+        record.stack_lineage = watermark.stack_lineage(window)
     record.aligned_frames = tuple(frames)
     record.aligned_names = names
     record.aligned_frame_ids = tuple((getattr(window, 'registration_frame_ids', ()) or ())
