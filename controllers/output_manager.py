@@ -2202,14 +2202,16 @@ class OutputManager:
         target_item = self._prepare_output_context_selection(position)
         record = self.record_for_item(target_item)
         menu = self._build_output_context_menu(target_item)
+        rename_action = None
         if record is not None:
             rename_action = QAction(trans.t('action_rename_output'), menu)
-            rename_action.triggered.connect(lambda: self.window.output_list.editItem(target_item))
             menu.insertAction(menu.actions()[0], rename_action)
         try:
-            menu.exec(self.window.output_list.mapToGlobal(position))
+            action = menu.exec(self.window.output_list.mapToGlobal(position))
         finally:
             menu.deleteLater()
+        if rename_action is not None and action is rename_action:
+            self.window.output_list.editItem(target_item)
 
     def build_result_canvas_context_menu(self) -> QMenu | None:
         """Build the output context menu for the image currently shown on ``lbl_result_img``."""

@@ -116,11 +116,12 @@ def test_drag_native_raw_exports_the_developed_colors(qapp, tmp_path, monkeypatc
 
 
 def test_output_history_rename_and_move_preserve_record_identity(qapp, tmp_path, monkeypatch):
-    from PyQt6.QtCore import QModelIndex, QItemSelectionModel, QSignalBlocker
+    from PyQt6.QtCore import QModelIndex, QItemSelectionModel, QSignalBlocker, QTimer
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QLineEdit
+    from PyQt6.QtWidgets import QLineEdit, QMenu
     from controllers.output_manager import ALIGNED_DIR_ROLE, workspace_fusions
     from core.render_context import RenderContext, SourceFrame, new_context_id
+    from locales import trans
     from tests.test_control_channel import _destroy_main_window, _new_main_window
 
     window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
@@ -153,12 +154,16 @@ def test_output_history_rename_and_move_preserve_record_identity(qapp, tmp_path,
         widget.setCurrentItem(parent_item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         widget.setFocus()
 
-        def rename(text, key=Qt.Key.Key_Return):
-            QTest.keyClick(widget, Qt.Key.Key_F2)
+        def commit_name(text, key=Qt.Key.Key_Return):
+            qapp.processEvents()
             editor = next(child for child in widget.findChildren(QLineEdit) if child.isVisible())
             editor.setText(text)
             QTest.keyClick(editor, key)
             qapp.processEvents()
+
+        def rename(text, key=Qt.Key.Key_Return):
+            QTest.keyClick(widget, Qt.Key.Key_F2)
+            commit_name(text, key)
 
         rename('  Preferred result  ')
         assert parent_item.text() == 'Preferred result'
@@ -171,8 +176,22 @@ def test_output_history_rename_and_move_preserve_record_identity(qapp, tmp_path,
         assert parent_item.text() == 'stack.png'
         rename('Preferred result')
 
-        widget.setCurrentItem(derived_item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
-        rename('Close crop')
+        def click_rename_action():
+            menu = qapp.activePopupWidget()
+            if not isinstance(menu, QMenu):
+                return
+            for action in menu.actions():
+                if action.text() == trans.t('action_rename_output'):
+                    QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                                     pos=menu.actionGeometry(action).center())
+                    return
+            menu.close()
+
+        QTimer.singleShot(0, click_rename_action)
+        manager.show_output_context_menu(widget.visualItemRect(derived_item).center())
+        commit_name('局部 [2] & detail')
+        assert derived_item.text() == '局部 [2] & detail'
+        assert parent_item.text() == 'Preferred result'
         assert manager.next_retouch_label(parent.label) != derived_label
         parent_item.setSelected(True)
         selection = {derived.output_id, parent.output_id}
