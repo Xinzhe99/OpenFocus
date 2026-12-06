@@ -2134,6 +2134,8 @@ class OutputManager:
         exports.addSeparator()
 
         contrast_action = QAction(trans.t("action_export_contrast_map"), exports)
+        unwatermarked = trans.t('export_without_watermark')
+        contrast_action.setToolTip(unwatermarked)
         contrast_action.triggered.connect(
             lambda: window.export_manager.export_contrast_map_dialog(action_target))
         contrast_action.setEnabled(record is not None and record.image is not None)
@@ -2142,14 +2144,14 @@ class OutputManager:
         clicked_record = self.record_for_item(target_item) if target_item is not None else None
         if clicked_record is not None and clicked_record.defect_repair_report is not None:
             defect_action = QAction(trans.t('action_export_defect_map'), exports)
-            defect_action.setToolTip(trans.t('action_export_defect_map_hint'))
+            defect_action.setToolTip(trans.t('action_export_defect_map_hint') + '\n' + unwatermarked)
             defect_action.triggered.connect(
                 lambda: window.export_manager.export_defect_map_dialog(clicked_record))
             exports.addAction(defect_action)
         if clicked_record is not None and getattr(clicked_record.context, 'rendered_depth', None) is not None:
             for colorized, key in ((True, 'output_depth_color'), (False, 'output_depth_values')):
                 action = exports.addAction(trans.t(key))
-                action.setToolTip(trans.t(key + '_hint'))
+                action.setToolTip(trans.t(key + '_hint') + '\n' + unwatermarked)
                 action.triggered.connect(
                     lambda _checked=False, colorized=colorized:
                     window.export_manager.export_rendered_depth_dialog(clicked_record, colorized=colorized))
