@@ -693,6 +693,10 @@ def test_secondary_dialog_text_tracks_global_font_during_theme_changes(qapp, the
 
     styles.set_current_theme('light', font_size=FONT['body'])
     raw = RawDevelopDialog(sample_paths=(), theme='light')
+    raw.lbl_preview_summary.setText(
+        '6000 × 4000 · RAW preview · Camera white balance · Broad gamut RGB · '
+        'Exposure +0.35 EV · Highlight reconstruction · Applied color profile'
+    )
     live = LivePreviewDialog(None, images=(), theme='light')
     queue = RenderQueueDialog(RenderQueueManager(), theme='light')
     substacks = RenderSubstacksDialog(frame_count=6, theme='light')
@@ -723,6 +727,10 @@ def test_secondary_dialog_text_tracks_global_font_during_theme_changes(qapp, the
             assert raw.lbl_preview.font().pointSize() == points
             assert live.combo_size.font().pointSize() == points
             if points > FONT['body']:
+                summary = raw.lbl_preview_summary
+                wrapped_height = summary.heightForWidth(summary.width())
+                assert wrapped_height > summary.fontMetrics().height()
+                assert summary.height() >= wrapped_height
                 assert queue.lbl_title.height() >= queue.lbl_title.fontMetrics().height()
                 assert live.btn_reset_substack.height() >= live.btn_reset_substack.sizeHint().height()
                 assert substacks.chk_auto_restack.width() >= substacks.chk_auto_restack.sizeHint().width()

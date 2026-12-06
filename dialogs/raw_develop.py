@@ -612,10 +612,12 @@ QLabel#rawStatusBadge[state="idle"] {{
             self._preview_header.insertWidget(0, self.lbl_preview_title)
         self._controls_scroll.setMinimumWidth(controls_width)
         self.lbl_preview_summary.setWordWrap(enlarged)
-        self.lbl_preview_summary.setSizePolicy(
+        summary_policy = QSizePolicy(
             QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Preferred if enlarged else QSizePolicy.Policy.Fixed,
         )
+        summary_policy.setHeightForWidth(enlarged)
+        self.lbl_preview_summary.setSizePolicy(summary_policy)
 
     # ------------------------------------------------------------------
     # Settings <-> Controls Synchronization
