@@ -128,6 +128,13 @@ class RenderQueueItem:
     frame_count: int = 0
     source_content_revision: Optional[int] = None
     source_frame_ids: tuple[int, ...] = ()
+    source_reference: Any = None
+    resolved_source: Any = None
+    source_issue: tuple[str, str] | None = None
+    restored: bool = False
+    checking_source: bool = False
+    session_only: bool = False
+    incompatible_record: dict | None = None
 
     def snapshot_copy(self) -> "RenderQueueItem":
         """Normalize mutable fields so later UI edits cannot mutate this job."""
@@ -169,6 +176,8 @@ class RenderQueueItem:
             frame_count=frame_count,
             source_content_revision=self.source_content_revision,
             source_frame_ids=tuple(self.source_frame_ids),
+            source_reference=self.source_reference,
+            session_only=self.session_only,
         )
 
 
@@ -176,6 +185,7 @@ class RenderQueueManager(QObject):
     """Manages FIFO background execution of queued OpenFocus render jobs."""
 
     queue_changed = pyqtSignal()
+    pending_changed = pyqtSignal()
     job_started = pyqtSignal(str)
     job_progress = pyqtSignal(str, int, str)
     job_completed = pyqtSignal(str, object)
@@ -198,6 +208,8 @@ class RenderQueueManager(QObject):
         self._items: list[RenderQueueItem] = []
         self._active_job_id: Optional[str] = None
         self._paused: bool = False
+        self.restoring = False
+        self.prepare_source = None
         self._draining: bool = False
 
     def set_handlers(
@@ -218,12 +230,30 @@ class RenderQueueManager(QObject):
     # Public queue operations
     # ------------------------------------------------------------------
 
+    def restore_pending(self, items: list[RenderQueueItem]) -> None:
+        self.restoring = False
+        if items:
+            self._paused = True
+            self._items[:0] = items
+        self.queue_changed.emit()
+        self._drain_next()
+
+    def pending_items(self) -> list[RenderQueueItem]:
+        return [item for item in self._items if item.status == STATUS_QUEUED]
+
+    def can_resume(self) -> bool:
+        head = self._next_queued()
+        return (not self.restoring and (head is None or not head.source_issue)
+                and not any(item.status == STATUS_QUEUED and item.source_issue and item.checking_source
+                            for item in self._items))
+
     def enqueue(self, item: RenderQueueItem) -> str:
         """Append a frozen job snapshot and start immediately if idle."""
         frozen = item.snapshot_copy()
         while self._find(frozen.job_id) is not None:
             frozen.job_id = uuid.uuid4().hex[:12]
         self._items.append(frozen)
+        self.pending_changed.emit()
         self.queue_changed.emit()
         self._drain_next()
         return frozen.job_id
@@ -239,6 +269,7 @@ class RenderQueueManager(QObject):
             item.finished_at = now
             item.elapsed_seconds = 0.0
             self.job_cancelled.emit(job_id)
+            self.pending_changed.emit()
             self.queue_changed.emit()
             return True
         if item.status == STATUS_RUNNING and self._active_job_id == job_id:
@@ -256,6 +287,8 @@ class RenderQueueManager(QObject):
                 if item.status == STATUS_RUNNING:
                     return False
                 self._items.pop(idx)
+                if item.status == STATUS_QUEUED:
+                    self.pending_changed.emit()
                 self.queue_changed.emit()
                 return True
         return False
@@ -285,6 +318,7 @@ class RenderQueueManager(QObject):
         queued_items.insert(new_pos, moved)
         for slot, item in zip(queued_positions, queued_items):
             self._items[slot] = item
+        self.pending_changed.emit()
         self.queue_changed.emit()
         return True
 
@@ -305,7 +339,7 @@ class RenderQueueManager(QObject):
             self.queue_changed.emit()
 
     def resume(self) -> None:
-        if self._paused:
+        if self._paused and (self.restoring or self.can_resume()):
             self._paused = False
             self.queue_changed.emit()
             self._drain_next()
@@ -336,7 +370,7 @@ class RenderQueueManager(QObject):
         return self._active_job_id is not None
 
     def cancel_pending_jobs(self) -> int:
-        """Cancel every currently queued job (for shutdown or stack clear)."""
+        """Cancel every currently queued job."""
         cancelled = []
         now = time.time()
         for item in self._items:
@@ -348,6 +382,7 @@ class RenderQueueManager(QObject):
         for job_id in cancelled:
             self.job_cancelled.emit(job_id)
         if cancelled:
+            self.pending_changed.emit()
             self.queue_changed.emit()
         return len(cancelled)
 
@@ -461,7 +496,7 @@ class RenderQueueManager(QObject):
             self._drain_next()
 
     def _drain_next(self) -> None:
-        if self._draining:
+        if self._draining or self.restoring:
             return
         self._draining = True
         try:
@@ -475,12 +510,18 @@ class RenderQueueManager(QObject):
                 if self._runner is None:
                     # Without a runner attached (e.g. UI preview), keep items queued.
                     break
+                if item.source_issue:
+                    self.pause()
+                    break
+                if self.prepare_source is not None and not self.prepare_source(item):
+                    break
                 item.status = STATUS_RUNNING
                 item.started_at = time.time()
                 item.progress = 0
                 item.progress_text = ""
                 self._active_job_id = item.job_id
                 ran_any = True
+                self.pending_changed.emit()
                 self.job_started.emit(item.job_id)
                 self.queue_changed.emit()
                 if self._active_job_id != item.job_id:
@@ -498,6 +539,7 @@ class RenderQueueManager(QObject):
                         item.status = STATUS_QUEUED
                         item.started_at = None
                         self._active_job_id = None
+                        self.pending_changed.emit()
                         self.queue_changed.emit()
                     break
                 if outcome in (None, True, "started", "preflight"):
