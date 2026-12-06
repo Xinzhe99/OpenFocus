@@ -1977,6 +1977,7 @@ class ImageStackLoader:
     def load_from_folder(self, folder_path: str, scale_factor: float = 1.0, *,
                          thread_count: int = 0,
                          resource_preference: str = "balanced", exclude_paths=(),
+                         filter_paths=None,
                          ) -> Tuple[bool, str, List[np.ndarray], List[str]]:
         self.failed_count = 0
         self.last_load_outcome = None
@@ -1993,9 +1994,13 @@ class ImageStackLoader:
 
         image_files.sort(key=lambda x: natural_sort_key(x[0]))
 
-        result = self.load_from_filepaths(
-            [path for _, path in image_files], scale_factor,
-            thread_count=thread_count, resource_preference=resource_preference)
+        paths = [path for _, path in image_files]
+        if filter_paths is not None:
+            paths = filter_paths(paths)
+            if not paths:
+                return False, "No file paths provided", [], []
+        result = self.load_from_filepaths(paths, scale_factor, thread_count=thread_count,
+                                          resource_preference=resource_preference)
         if result[0] and self.skipped_derived_count:
             return (True, result[1] + f" (skipped {self.skipped_derived_count} aligned copies)",
                     result[2], result[3])

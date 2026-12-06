@@ -686,11 +686,11 @@ def test_depth_overlay_develops_texture_with_the_pixels_own_metadata(depth_dialo
     dialog._map_valid_mask = None
     dialog.overlay_chk.blockSignals(True)
     dialog.overlay_chk.setChecked(False)
-    colored = dialog._colorized_full()
+    colored = dialog._stereo_source_texture()()
     dialog.overlay_chk.setChecked(True)
     dialog.opacity_spin.blockSignals(True)
     dialog.opacity_spin.setValue(0.5)
-    out = dialog._colorized_full()
+    out = dialog._stereo_source_texture()()
     base = to_display_uint8(develop_linear(image, record_meta)).astype(np.float32)
     expected = np.clip(base * 0.5 + colored.astype(np.float32) * 0.5,
                        0, 255).astype(np.uint8)
@@ -710,14 +710,14 @@ def test_depth_overlay_develops_texture_with_the_pixels_own_metadata(depth_dialo
     dialog2._map_valid_mask = None
     dialog2.overlay_chk.blockSignals(True)
     dialog2.overlay_chk.setChecked(False)
-    colored2 = dialog2._colorized_full()
+    colored2 = dialog2._stereo_source_texture()()
     dialog2.overlay_chk.setChecked(True)
     dialog2.opacity_spin.blockSignals(True)
     dialog2.opacity_spin.setValue(0.5)
     base2 = to_display_uint8(image).astype(np.float32)
     expected2 = np.clip(base2 * 0.5 + colored2.astype(np.float32) * 0.5,
                         0, 255).astype(np.uint8)
-    np.testing.assert_array_equal(dialog2._colorized_full(), expected2)
+    np.testing.assert_array_equal(dialog2._stereo_source_texture()(), expected2)
 
 
 @pytest.mark.parametrize("method,reverse", [("dct", False), ("openfocus_b", True), ("openfocus_c", True)])
@@ -753,6 +753,7 @@ def test_depth_automatic_texture_uses_completed_source_frame(depth_dialog, monke
 
 def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch, qapp):
     """DM-A11: 2D controls cannot recolor an automatic photograph."""
+    from dialogs.depthmap import _depth_color_pixels
     from core import depth_map
     calls = []
 
@@ -765,22 +766,26 @@ def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch
     output = frames[0].copy()
     dialog, _ = depth_dialog("dct", frames, output, _output_context(frames, output))
     _click_and_finish(qapp, dialog)
+
+    def colorized():
+        return _depth_color_pixels(dialog._index01, dialog._map_valid_mask, dialog._color_options())
+
     texture = dialog._mesh_texture.copy()
     _select(dialog.map_combo, "gray")
     dialog.gamma_spin.setValue(1)
-    colored = dialog._colorized_full().copy()
+    colored = colorized()
     _select(dialog.map_combo, "jet")
     dialog.gamma_spin.setValue(2)
-    assert np.mean(np.abs(dialog._colorized_full().astype(float) - colored)) > 10
+    assert np.mean(np.abs(colorized().astype(float) - colored)) > 10
     np.testing.assert_array_equal(dialog._mesh_texture, texture)
     dialog.invert_chk.setChecked(not dialog.invert_chk.isChecked())
     dialog.smooth_spin.setValue(2)
     np.testing.assert_array_equal(dialog._mesh_texture, texture)
-    plain = dialog._colorized_full().copy()
+    plain = colorized()
     dialog.overlay_chk.setChecked(True)
     dialog.opacity_spin.setValue(0.25)
     expected_overlay = (texture.astype(np.float32) * 0.75 + plain.astype(np.float32) * 0.25).astype(np.uint8)
-    np.testing.assert_array_equal(dialog._colorized_full(), expected_overlay)
+    np.testing.assert_array_equal(colorized(), expected_overlay)
     np.testing.assert_array_equal(dialog._mesh_texture, texture)
     dialog.overlay_chk.setChecked(False)
     _select(dialog.texture_combo, "color")
@@ -791,7 +796,7 @@ def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch
     _wait(qapp, lambda: dialog._visual_ready_revision == dialog._visual_revision)
     assert np.mean(np.abs(dialog._mesh_texture.astype(float) - pseudocolor)) > 10
     dialog.overlay_chk.setChecked(False)
-    np.testing.assert_array_equal(dialog._mesh_texture, dialog._colorized_full())
+    np.testing.assert_array_equal(dialog._mesh_texture, colorized())
     assert calls == ["dct"]
 
 
@@ -957,6 +962,62 @@ def test_depth_stl_save_picker_persists_confirmed_filter(depth_dialog, monkeypat
     assert path.stat().st_size == 84 + 50 * faces
     open_picker(False)
     assert observed == [([obj, stl], obj), ([obj, stl], obj), ([obj, stl], stl)]
+
+
+@pytest.mark.parametrize('pair', [False, True])
+def test_depth_stereo_preview_and_export_readback(depth_dialog, monkeypatch, qapp, tmp_path, pair):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QPushButton
+    from core import depth_map
+    from dialogs import stereo_3d_export as stereo
+    from locales import trans
+    from utils.file_dialogs import FileDialog
+
+    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    monkeypatch.setattr(stereo, 'get_settings', lambda: depth_dialog.settings)
+    dialog, _ = depth_dialog()
+    _click_and_finish(qapp, dialog)
+    cls = stereo.StereoPairExportDialog if pair else stereo.AnaglyphExportDialog
+    target = tmp_path / '立体-é.png'
+    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *args: (str(target), ''))
+    previews = []
+    settings = []
+    failures = []
+
+    def edit_stereo():
+        modal = qapp.activeModalWidget()
+        try:
+            assert isinstance(modal, cls)
+            _wait(qapp, lambda: modal.preview.pixmap() is not None and not modal.preview.pixmap().isNull(), 3000)
+            initial = modal.preview.pixmap().cacheKey()
+            QTest.keyClick(modal.mode_combo, Qt.Key.Key_End)
+            QTest.keyClick(modal.sep_slider, Qt.Key.Key_End)
+            QTest.keyClick(modal.conv_spin, Qt.Key.Key_Up)
+            _wait(qapp, lambda: modal.preview.pixmap().cacheKey() != initial, 3000)
+            previews.append(modal.preview.pixmap().toImage().convertToFormat(QImage.Format.Format_BGR888))
+            settings.append(modal.options())
+            ok = next(b for b in modal.findChildren(QPushButton) if b.text() == trans.t('btn_ok'))
+            QTest.mouseClick(ok, Qt.MouseButton.LeftButton)
+        except Exception as error:
+            failures.append(error)
+            if modal is not None:
+                modal.reject()
+
+    QTimer.singleShot(0, edit_stereo)
+    (dialog.btn_export_stereo_pair if pair else dialog.btn_export_anaglyph).click()
+    if failures:
+        raise failures[0]
+    _wait(qapp, lambda: dialog._export_worker is None, 3000)
+    pixels = cv2.imdecode(np.fromfile(target, dtype=np.uint8), cv2.IMREAD_COLOR)
+    expected = cls.render(dialog._mesh_texture, dialog._index01, **settings[0])
+    np.testing.assert_array_equal(pixels, expected)
+    preview = previews[0]
+    view = preview.constBits()
+    view.setsize(preview.sizeInBytes())
+    colors = np.frombuffer(view, np.uint8).reshape(preview.height(), preview.bytesPerLine())
+    np.testing.assert_array_equal(colors[:, :preview.width() * 3].reshape(expected.shape), expected)
 
 
 def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, tmp_path):
@@ -1573,10 +1634,13 @@ def test_capture_order_confirmation_resets_when_source_changes(depth_dialog, qap
     assert dialog._source_mode == "output"
     dialog.physical_chk.setChecked(True)
     dialog.z_mapping.setChecked(True)
+    dialog.z_step.setValue(3.5)
     _select(dialog.source_combo, "current")
     qapp.processEvents()
     assert not dialog.z_mapping.isChecked()
     assert dialog.status_lbl.text() == trans.t("depth_z_mapping_source_changed")
+    _select(dialog.source_combo, 'output')
+    assert dialog.z_mapping.isChecked() and dialog.z_step.value() == 3.5
 
     changed, _ = depth_dialog("dct", frames, output,
                               _output_context(frames, output))
@@ -1587,6 +1651,68 @@ def test_capture_order_confirmation_resets_when_source_changes(depth_dialog, qap
     qapp.processEvents()
     assert not changed.z_mapping.isChecked()
     assert changed.status_lbl.text() == trans.t("depth_z_mapping_source_changed")
+
+
+def test_depth_calibration_follows_ordered_source_files(depth_dialog, qapp, monkeypatch, tmp_path):
+    from PyQt6.QtCore import QSettings
+    from dialogs import depthmap
+
+    frames = _synthetic_thirds(48, 64)
+    stacks = []
+    for name in ('first', 'second'):
+        directory = tmp_path / name
+        directory.mkdir()
+        paths = [str(directory / f'capture-{i}.tif') for i in range(len(frames))]
+        for path, frame in zip(paths, frames):
+            assert cv2.imwrite(path, frame)
+        stacks.append(paths)
+
+    settings = depth_dialog.settings
+    settings.setValue('depthmap/gamma', 1.2)
+    first, _ = depth_dialog(frames=frames, image_source_paths=stacks[0])
+    assert first.gamma_spin.value() == pytest.approx(1.2)
+    assert not first.physical_chk.isChecked() and not first.z_mapping.isChecked()
+    assert first.z_step.value() == first.measurement_y_spacing.value() == 0
+    first.physical_chk.setChecked(True)
+    first.z_start.setValue(-45.125)
+    first.z_step.setValue(2.75)
+    _select(first.z_unit, 0.001)
+    _select(first.z_direction, -1)
+    first.z_mapping.setChecked(True)
+    first.measurement_x_spacing.setValue(0.125)
+    first.measurement_y_spacing.setValue(0.25)
+    first.reject()
+    settings.sync()
+
+    reloaded = QSettings(settings.fileName(), QSettings.Format.IniFormat)
+    monkeypatch.setattr(depthmap, 'get_settings', lambda: reloaded)
+    reopened, _ = depth_dialog(frames=frames, image_source_paths=stacks[0])
+    assert reopened.physical_chk.isChecked() and reopened.z_mapping.isChecked()
+    assert (reopened.z_start.value(), reopened.z_step.value()) == (-45.125, 2.75)
+    assert (reopened.z_unit.currentData(), reopened.z_direction.currentData()) == (0.001, -1)
+    assert (reopened.measurement_x_spacing.value(), reopened.measurement_y_spacing.value()) == (0.125, 0.25)
+    reopened.reject()
+
+    from core.render_context import build_render_context
+    names = [Path(path).name for path in stacks[0]]
+    context = build_render_context(frames, frames[0], filenames=names, source_paths=stacks[0],
+                                   algorithm='dct')
+    selected, _ = depth_dialog(frames=frames, output=frames[0], context=context,
+                               image_source_paths=stacks[0])
+    assert selected.z_mapping.isChecked()
+    _select(selected.source_combo, 'current')
+    assert selected.z_mapping.isChecked() and selected.z_step.value() == 2.75
+    selected.reject()
+
+    for other in (stacks[1], list(reversed(stacks[0]))):
+        changed, _ = depth_dialog(frames=frames, image_source_paths=other)
+        assert not changed.z_mapping.isChecked() and changed.z_step.value() == 0
+        changed.reject()
+
+    with Path(stacks[0][0]).open('ab') as stream:
+        stream.write(b'changed source')
+    replaced, _ = depth_dialog(frames=frames, image_source_paths=stacks[0])
+    assert not replaced.z_mapping.isChecked() and replaced.z_step.value() == 0
 
 
 def test_unavailable_depth_methods_are_disabled_with_a_reason(

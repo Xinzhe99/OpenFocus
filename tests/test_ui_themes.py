@@ -13,11 +13,12 @@ def theme_environment(qapp):
     stylesheet = qapp.styleSheet()
     app_palette = QPalette(qapp.palette())
     theme = styles.CURRENT_THEME
+    points = styles.CURRENT_FONT_SIZE
     language = trans.current_lang
     try:
         yield
     finally:
-        styles.set_current_theme(theme)
+        styles.set_current_theme(theme, font_size=points)
         qapp.setStyleSheet(stylesheet)
         qapp.setPalette(app_palette)
         if trans.current_lang != language:
@@ -675,6 +676,69 @@ def test_status_sponsor_opens_published_link_without_displacing_messages(
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_secondary_dialog_text_tracks_global_font_during_theme_changes(qapp, theme_environment):
+    from PyQt6.QtGui import QColor, QPalette
+    from PyQt6.QtWidgets import QDialog, QLabel
+
+    from core.render_queue import RenderQueueManager
+    from dialogs._community_layout import apply_community_theme, community_body
+    from dialogs.live_preview import LivePreviewDialog
+    from dialogs.raw_develop import RawDevelopDialog
+    from dialogs.render_queue import RenderQueueDialog
+    from dialogs.render_substacks import RenderSubstacksDialog
+    from ui import styles
+    from utils.design_tokens import FONT, palette, ui_font_sizes
+
+    styles.set_current_theme('light', font_size=FONT['body'])
+    raw = RawDevelopDialog(sample_paths=(), theme='light')
+    raw.lbl_preview_summary.setText(
+        '6000 × 4000 · RAW preview · Camera white balance · Broad gamut RGB · '
+        'Exposure +0.35 EV · Highlight reconstruction · Applied color profile'
+    )
+    live = LivePreviewDialog(None, images=(), theme='light')
+    queue = RenderQueueDialog(RenderQueueManager(), theme='light')
+    substacks = RenderSubstacksDialog(frame_count=6, theme='light')
+    community = QDialog()
+    community_body(community, 'Contact', 'Get in touch', width=500, height=400)
+    dialogs = (
+        (raw, raw.lbl_preview_title, 'subtitle', 0, 'text'),
+        (live, live.lbl_perf_badge, 'caption', 1, 'textMuted'),
+        (queue, queue.lbl_title, 'title', 0, 'text'),
+        (substacks, substacks.findChild(QLabel, 'substackDialogTitle'), 'title', 0, 'text'),
+        (community, community.findChild(QLabel, 'communityTitle'), 'display', 0, 'text'),
+    )
+    try:
+        for dialog, *_ in dialogs:
+            dialog.show()
+        for theme, points in (('light', 10), ('dark', 18), ('gray', 18), ('light', 10)):
+            styles.set_current_theme(theme, font_size=points)
+            qapp.setStyleSheet(styles.get_theme_style(theme, font_size=points))
+            apply_community_theme(community)
+            for dialog, *_ in dialogs[:-1]:
+                dialog.apply_theme(theme)
+            qapp.processEvents()
+
+            sizes = ui_font_sizes(points)
+            for _dialog, label, role, offset, color in dialogs:
+                assert label.font().pointSize() == sizes[role] + offset
+                assert label.palette().color(QPalette.ColorRole.WindowText) == QColor(palette(theme)[color])
+            assert raw.lbl_preview.font().pointSize() == points
+            assert live.combo_size.font().pointSize() == points
+            if points > FONT['body']:
+                summary = raw.lbl_preview_summary
+                wrapped_height = summary.heightForWidth(summary.width())
+                assert wrapped_height > summary.fontMetrics().height()
+                assert summary.height() >= wrapped_height
+                assert queue.lbl_title.height() >= queue.lbl_title.fontMetrics().height()
+                assert live.btn_reset_substack.height() >= live.btn_reset_substack.sizeHint().height()
+                assert substacks.chk_auto_restack.width() >= substacks.chk_auto_restack.sizeHint().width()
+    finally:
+        for dialog, *_ in dialogs:
+            dialog.close()
+            dialog.deleteLater()
+        qapp.processEvents()
 
 
 def test_dustmap_preview_follows_the_theme(qapp, theme_environment):

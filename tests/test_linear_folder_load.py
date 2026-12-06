@@ -70,8 +70,9 @@ def test_native_raw_folder_reload_ignores_rendered_companions(qapp, monkeypatch,
     np.testing.assert_allclose([image[64, 64, 0] for image in window.raw_images], [2000, 10000], atol=4)
     assert window.linear_dng_metadata.camera_model == 'Canon EOS R6'
 
-    assert settings.value(settings_store.LAST_STACK_FOLDER_KEY) == str(tmp_path)
-    assert settings.value(settings_store.LAST_STACK_MODE_KEY) == 'linear'
+    assert settings_store.load_last_stack() == {
+        "kind": "folder", "path": str(tmp_path), "linear_raw": True, "scale": 1.0,
+    }
     window.raw_images = []
     window.linear_dng_metadata = None
     manager.restore_last_stack()
@@ -87,20 +88,20 @@ def test_native_raw_folder_reload_ignores_rendered_companions(qapp, monkeypatch,
     assert not errors
     assert window.image_filenames == ['photo.png']
     assert window.linear_dng_metadata is None
-    assert settings.value(settings_store.LAST_STACK_FOLDER_KEY) == str(ordinary)
-    assert settings.value(settings_store.LAST_STACK_MODE_KEY) == 'standard'
+    snapshot = settings_store.load_last_stack()
+    assert snapshot == {"kind": "folder", "path": str(ordinary), "linear_raw": False, "scale": 1.0}
 
     empty = tmp_path / 'empty'
     empty.mkdir()
     manager.load_image_stack(str(empty))
     assert errors
-    assert settings.value(settings_store.LAST_STACK_FOLDER_KEY) == str(ordinary)
-    assert settings.value(settings_store.LAST_STACK_MODE_KEY) == 'standard'
+    assert settings_store.load_last_stack() == snapshot
     assert window.image_filenames == ['photo.png']
     errors.clear()
 
     # An old settings file has no mode key and must continue to restore ordinary images.
-    settings.remove(settings_store.LAST_STACK_MODE_KEY)
+    settings.remove(settings_store.LAST_STACK_KEY)
+    settings.setValue(settings_store.LAST_STACK_FOLDER_KEY, str(ordinary))
     window.raw_images = []
     manager.restore_last_stack()
     assert not errors

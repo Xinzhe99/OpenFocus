@@ -31,6 +31,7 @@ from utils.export_paths import create_stack_directory, derived_aligned_source, f
 from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.platform_utils import configure_native_worker_stack
+from utils.settings_store import watch_folder_pair
 from utils.sorting import natural_sort_key
 
 logger = get_logger(__name__)
@@ -90,6 +91,25 @@ class StackCandidate:
     file_paths: tuple[str, ...]
     signature: str
     is_root_batch: bool = False
+
+
+@dataclass(frozen=True)
+class _PartialRender:
+    path: str
+    skipped: int
+
+
+@dataclass(eq=False)
+class _WatchJob:
+    candidate: StackCandidate
+    config: WatchFolderConfig
+    folder_pair: str
+    root_batch_index: int = 0
+    partial_path: str = ""
+
+
+_RenderProduct = str | tuple[str, int] | _PartialRender
+_RenderStack = Callable[[StackCandidate, WatchFolderConfig, Callable[[], bool]], _RenderProduct]
 
 
 def _is_ignored_filename(name: str) -> bool:
@@ -217,7 +237,9 @@ def _default_render_stack(
     candidate: StackCandidate,
     config: WatchFolderConfig,
     should_cancel: Callable[[], bool],
-) -> str | tuple[str, int]:
+    *,
+    partial_path: str = "",
+) -> _RenderProduct:
     """Run a detected stack through the standard OpenFocus alignment + fusion pipeline."""
     from core.frame_storage import scratch_directory
     from core.multi_focus_fusion import MultiFocusFusion
@@ -254,6 +276,10 @@ def _default_render_stack(
         if should_cancel():
             raise RegistrationCancelled()
         if not ok or not images:
+            if loader.last_load_outcome == "no_images_loaded":
+                from locales import trans
+
+                message = trans.t("msg_load_stack_failed_text")
             raise ValueError(message or f"Failed to load stack: {candidate.name}")
         need_fusion = bool(config.fusion_method and config.fusion_method != "none")
         if loader.failed_count:
@@ -267,6 +293,8 @@ def _default_render_stack(
             raise ValueError(message or f"Linear DNG export requires matching camera RAW frames ({candidate.name})")
         if len(images) < 2 and need_fusion:
             raise ValueError(f"Fusion requires at least 2 frames ({candidate.name})")
+        if loader.failed_count and partial_path and os.path.isfile(partial_path):
+            return _PartialRender(partial_path, loader.failed_count)
 
         if config.defect_mask_path:
             validate_sensor_source_orientation(candidate.file_paths, cancel_callback=should_cancel)
@@ -394,52 +422,46 @@ def _default_render_stack(
             ),
             should_cancel=should_cancel,
         )
-        return written_path
+    return _PartialRender(written_path, loader.failed_count) if loader.failed_count else written_path
 
 
 class _WatchRenderWorker(QThread):
     """Background worker executing one watched stack render."""
 
-    completed = pyqtSignal(object, str, float, int)
-    failed = pyqtSignal(object, str)            # candidate, error_message
-
     def __init__(
         self,
-        candidate: StackCandidate,
-        config: WatchFolderConfig,
-        render_fn: Callable[[StackCandidate, WatchFolderConfig, Callable[[], bool]], str | tuple[str, int]],
+        job: _WatchJob,
+        render_fn: _RenderStack,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
         configure_native_worker_stack(self)
-        self.candidate = candidate
-        self.config = config
+        self.job = job
         self._render_fn = render_fn
         self._cancelled = False
-        self._completion: Optional[tuple[str, float, int]] = None
+        self.product: _RenderProduct | None = None
+        self.elapsed = 0.0
+        self.error = ""
 
     def cancel(self) -> None:
         self._cancelled = True
-
-    def take_completion(self) -> Optional[tuple[str, float, int]]:
-        result = self._completion
-        self._completion = None
-        return result
 
     def run(self) -> None:
         from core.registration import RegistrationCancelled
 
         started = time.monotonic()
         try:
-            output = self._render_fn(self.candidate, self.config, lambda: self._cancelled)
-            output_path, file_count = output if isinstance(output, tuple) else (str(output), 1)
-            self._completion = (output_path, time.monotonic() - started, file_count)
-            self.completed.emit(self.candidate, *self._completion)
+            args = (self.job.candidate, self.job.config, lambda: self._cancelled)
+            if self._render_fn is _default_render_stack and self.job.partial_path:
+                self.product = _default_render_stack(*args, partial_path=self.job.partial_path)
+            else:
+                self.product = self._render_fn(*args)
         except (RegistrationCancelled, InterruptedError):
-            self.failed.emit(self.candidate, "CANCELLED")
+            self.error = "CANCELLED"
         except Exception as exc:  # noqa: BLE001
-            error = "CANCELLED" if self._cancelled else str(exc) or type(exc).__name__
-            self.failed.emit(self.candidate, error)
+            self.error = "CANCELLED" if self._cancelled else str(exc) or type(exc).__name__
+        finally:
+            self.elapsed = time.monotonic() - started
 
 
 class FolderMonitorEngine(QObject):
@@ -450,7 +472,10 @@ class FolderMonitorEngine(QObject):
     paused_changed = pyqtSignal(bool)
     stack_detected = pyqtSignal(str, int)
     stack_completed = pyqtSignal(str, str, float, int)
-    stack_failed = pyqtSignal(str, str)
+    stack_failed = pyqtSignal(str, str, object)
+    stack_partial = pyqtSignal(object, str, float, int)
+    stack_retry_resolved = pyqtSignal(str)
+    retry_changed = pyqtSignal()
     log_message = pyqtSignal(str, str)
     status_changed = pyqtSignal(str)
 
@@ -458,9 +483,7 @@ class FolderMonitorEngine(QObject):
         self,
         parent: Optional[QObject] = None,
         *,
-        render_fn: Optional[
-            Callable[[StackCandidate, WatchFolderConfig, Callable[[], bool]], str | tuple[str, int]]
-        ] = None,
+        render_fn: Optional[_RenderStack] = None,
         clock: Callable[[], float] = time.monotonic,
         can_start_job: Optional[Callable[[], bool]] = None,
     ) -> None:
@@ -469,6 +492,7 @@ class FolderMonitorEngine(QObject):
         self._clock = clock
         self._can_start_job = can_start_job
         self._config: Optional[WatchFolderConfig] = None
+        self._folder_pair = ""
         self._running = False
         self._paused = False
         self._status = "idle"
@@ -486,9 +510,16 @@ class FolderMonitorEngine(QObject):
         # Dedup ledgers
         self._processed_stacks: dict[str, str] = {}
         self._processed_root_files: set[str] = set()
+        self._ledger_key: tuple[Optional[str], str] | None = None
+        self._session_ready = False
+        self._ledger_data: dict = {}
+        self._ledger_scope: dict = {}
         self._claimed_root_files: set[str] = set()
         self._in_flight_ids: set[str] = set()
-        self._queue: deque[StackCandidate] = deque()
+        self._queue: deque[_WatchJob] = deque()
+        self._retry_jobs_by_pair: dict[str, dict[str, _WatchJob]] = {}
+        self._retry_jobs: dict[str, _WatchJob] = {}
+        self._retry_requests: set[_WatchJob] = set()
         self._active_worker: Optional[_WatchRenderWorker] = None
         self._retiring_workers: set[_WatchRenderWorker] = set()
         self._root_batch_index = 0
@@ -533,25 +564,49 @@ class FolderMonitorEngine(QObject):
             self._status = state
             self.status_changed.emit(state)
 
+    def _load_session(self) -> None:
+        config = self._config
+        ledger_path = config.ledger_path
+        key = (ledger_path, self._folder_pair)
+        if ledger_path or self._ledger_key != key:
+            self._load_ledger(ledger_path)
+        self._ledger_key = key
+        self._session_ready = True
+        for job in self._retry_jobs.values():
+            if job.candidate.is_root_batch:
+                self._root_batch_index = max(self._root_batch_index, job.root_batch_index)
+                self._claimed_root_files.update(self._root_paths(job.candidate))
+
     def _load_ledger(self, ledger_path: Optional[str]) -> None:
         self._processed_stacks.clear()
         self._processed_root_files.clear()
         self._root_batch_index = 0
+        self._ledger_data = {"folder_pair": self._folder_pair}
+        self._ledger_scope = self._ledger_data
         if not ledger_path or not os.path.isfile(ledger_path):
             return
         try:
             with open(ledger_path, "r", encoding="utf-8") as fh:
                 payload = json.load(fh)
-            if isinstance(payload, dict):
-                stacks = payload.get("stacks")
-                if isinstance(stacks, dict):
-                    self._processed_stacks.update(
-                        {str(k): str(v) for k, v in stacks.items()}
-                    )
-                root_files = payload.get("root_files")
-                if isinstance(root_files, list):
-                    self._processed_root_files.update(str(p) for p in root_files)
-                self._root_batch_index = int(payload.get("root_batch_index", 0) or 0)
+            if not isinstance(payload, dict):
+                return
+            # The first pair to open an existing unscoped ledger adopts it.
+            legacy = "folder_pair" not in payload
+            if payload.setdefault("folder_pair", self._folder_pair) == self._folder_pair:
+                scope = payload
+            else:
+                scope = payload.setdefault("folder_pairs", {}).setdefault(self._folder_pair, {})
+            stacks = scope.get("stacks")
+            if isinstance(stacks, dict):
+                self._processed_stacks.update({str(k): str(v) for k, v in stacks.items()})
+            root_files = scope.get("root_files")
+            if isinstance(root_files, list):
+                self._processed_root_files.update(str(p) for p in root_files)
+            self._root_batch_index = int(scope.get("root_batch_index", 0) or 0)
+            self._ledger_data = payload
+            self._ledger_scope = scope
+            if legacy:
+                self._save_ledger(ledger_path)
         except Exception:
             logger.warning("Could not load watch-folder ledger %s", ledger_path, exc_info=True)
 
@@ -561,15 +616,15 @@ class FolderMonitorEngine(QObject):
         ledger_dir = os.path.dirname(os.path.abspath(ledger_path))
         try:
             os.makedirs(ledger_dir, exist_ok=True)
-            data = {
-                "stacks": dict(self._processed_stacks),
-                "root_files": sorted(self._processed_root_files),
-                "root_batch_index": self._root_batch_index,
-            }
+            self._ledger_scope.update(
+                stacks=self._processed_stacks,
+                root_files=sorted(self._processed_root_files),
+                root_batch_index=self._root_batch_index,
+            )
             fd, tmp_path = tempfile.mkstemp(prefix=".openfocus-ledger-", suffix=".tmp", dir=ledger_dir)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, indent=2, sort_keys=True)
+                    json.dump(self._ledger_data, fh, indent=2, sort_keys=True)
                 os.replace(tmp_path, ledger_path)
             except Exception:
                 try:
@@ -632,6 +687,9 @@ class FolderMonitorEngine(QObject):
             fusion_parameters=MappingProxyType(dict(config.fusion_parameters)),
             registration_parameters=MappingProxyType(dict(config.registration_parameters)),
         )
+        self._folder_pair = watch_folder_pair(os.path.realpath(watch_dir), os.path.realpath(output_dir))
+        self._retry_jobs = self._retry_jobs_by_pair.setdefault(self._folder_pair, {})
+        self._session_ready = False
         self._pending_stability.clear()
         self._in_flight_ids.clear()
         self._claimed_root_files.clear()
@@ -641,7 +699,7 @@ class FolderMonitorEngine(QObject):
         self._capture_root_paths = frozenset()
         # A retiring worker still owns the loaded ledger until its outcome is handled.
         if not self._retiring_workers:
-            self._load_ledger(self._config.ledger_path)
+            self._load_session()
 
         self._running = True
         self._paused = False
@@ -684,6 +742,7 @@ class FolderMonitorEngine(QObject):
         self._reset_watcher()
         self._pending_stability.clear()
         self._queue.clear()
+        self._retry_requests.clear()
         self._in_flight_ids.clear()
         self._claimed_root_files.clear()
         self._capture.reset()
@@ -705,7 +764,28 @@ class FolderMonitorEngine(QObject):
         self._capture.wait(timeout_ms)
         for worker in tuple(self._retiring_workers):
             if not worker.isRunning() or worker.wait(timeout_ms):
-                self._record_worker_completion(worker)
+                self._finish_worker(worker)
+
+    def has_retry_job(self, job: _WatchJob) -> bool:
+        return self._retry_jobs_by_pair.get(job.folder_pair, {}).get(job.candidate.stack_id) is job
+
+    def can_retry(self, job: _WatchJob) -> bool:
+        return (self._running and not self._retiring_workers and job.folder_pair == self._folder_pair
+                and self.has_retry_job(job) and job not in self._retry_requests
+                and job.candidate.stack_id not in self._in_flight_ids)
+
+    def retry(self, job: _WatchJob) -> bool:
+        """Request one retry of the original job after its inputs settle."""
+        if not self.can_retry(job):
+            return False
+        self._retry_requests.add(job)
+        self.retry_changed.emit()
+        self.scan_once()
+        return True
+
+    @staticmethod
+    def _root_paths(candidate: StackCandidate) -> frozenset[str]:
+        return frozenset(os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths)
 
 
     def _on_fs_event(self, _path: str) -> None:
@@ -760,6 +840,12 @@ class FolderMonitorEngine(QObject):
             if (entries or pending) and (pending or not already_submitted or self._capture.tracks(stack_id)):
                 capture_groups.append(CaptureGroup(stack_id, name, _capture_files(entries, pending),
                                                    already_submitted and not pending))
+            retry_job = self._retry_jobs.get(stack_id)
+            if retry_job is not None:
+                if retry_job in self._retry_requests and len(entries) >= cfg.min_frames:
+                    active_ids.add(stack_id)
+                    self._scan_retry(retry_job, entries, writing, clock, enqueued)
+                continue
             if len(entries) < cfg.min_frames:
                 self._pending_stability.pop(stack_id, None)
                 continue
@@ -783,11 +869,32 @@ class FolderMonitorEngine(QObject):
                 enqueued.append(candidate)
 
         # 2. Inspect loose incoming images directly inside watch_dir.
+        root_retries = [job for job in self._retry_requests if job.candidate.is_root_batch]
+        retained_paths = self._capture_root_paths.union(
+            *(self._root_paths(job.candidate) for job in root_retries)
+        ) if root_retries else self._capture_root_paths
         root_entries, root_writing, previous_root, pending_root = _list_stack_files(
             cfg.watch_dir,
             excluded_paths=self._processed_root_files | self._claimed_root_files,
-            retained_paths=self._capture_root_paths,
+            retained_paths=retained_paths,
         )
+        if root_retries:
+            by_name = {os.path.normcase(entry[0]): entry for entry in previous_root}
+            for job in sorted(root_retries, key=lambda job: job.root_batch_index):
+                candidate = job.candidate
+                active_ids.add(candidate.stack_id)
+                snapshot = []
+                writing = root_writing
+                for path in candidate.file_paths:
+                    name = os.path.basename(path)
+                    entry = by_name.get(os.path.normcase(name))
+                    size, modified = entry[2:] if entry else (0, 0)
+                    writing |= entry is not None and size == 0
+                    snapshot.append((name, path, size, modified))
+                self._scan_retry(job, snapshot, writing, clock, enqueued)
+            if retained_paths != self._capture_root_paths:
+                previous_root = [entry for entry in previous_root
+                                 if os.path.normcase(os.path.realpath(entry[1])) in self._capture_root_paths]
         root_id = "root:incoming"
         current_root = _capture_files(root_entries, pending_root)
         capture_index = self._root_batch_index + bool(current_root)
@@ -814,9 +921,7 @@ class FolderMonitorEngine(QObject):
                     )
                     # Record root files as claimed immediately so the next tick
                     # does not double-queue the exact same loose files.
-                    self._capture_root_paths = frozenset(
-                        os.path.normcase(os.path.realpath(item[1])) for item in root_entries
-                    )
+                    self._capture_root_paths = self._root_paths(candidate)
                     self._claimed_root_files.update(self._capture_root_paths)
                     self._pending_stability.pop(root_id, None)
                     self._enqueue_candidate(candidate)
@@ -833,9 +938,28 @@ class FolderMonitorEngine(QObject):
         # Capture checks settle per file. Whole-stack rendering above retains
         # its normal delay, minimum frame count and temporary-file handling.
         self._capture.update(capture_groups, clock, max(0.25, cfg.settle_seconds))
-        if enqueued:
+        if self._queue:
             self._drain_queue()
         return enqueued
+
+    def _scan_retry(self, job: _WatchJob, entries: list[CaptureFile], writing: bool,
+                    clock: float, enqueued: list[StackCandidate]) -> None:
+        stack_id = job.candidate.stack_id
+        signature = _snapshot_digest(entries)
+        if writing:
+            self._pending_stability[stack_id] = (signature, clock)
+        elif self._is_stabilized(stack_id, signature, clock, self._config.settle_seconds):
+            self._retry_requests.remove(job)
+            self._pending_stability.pop(stack_id, None)
+            if self._processed_stacks.get(stack_id) == signature:
+                self._retry_jobs.pop(stack_id)
+                self.stack_retry_resolved.emit(job.candidate.name)
+                return
+            job.candidate = replace(job.candidate, signature=signature,
+                                    file_paths=tuple(entry[1] for entry in entries))
+            self._in_flight_ids.add(stack_id)
+            self._queue.append(job)
+            enqueued.append(job.candidate)
 
     def _is_stabilized(
         self, stack_id: str, signature: str, now: float, settle_seconds: float
@@ -850,7 +974,8 @@ class FolderMonitorEngine(QObject):
     def _enqueue_candidate(self, candidate: StackCandidate) -> None:
         self._pending_stability.pop(candidate.stack_id, None)
         self._in_flight_ids.add(candidate.stack_id)
-        self._queue.append(candidate)
+        self._queue.append(_WatchJob(candidate, self._config, self._folder_pair,
+                                     self._root_batch_index if candidate.is_root_batch else 0))
         self.stack_detected.emit(candidate.name, len(candidate.file_paths))
         self.log_message.emit(
             "info",
@@ -867,130 +992,103 @@ class FolderMonitorEngine(QObject):
             return
         if self._can_start_job is not None and not self._can_start_job():
             return
-        candidate = self._queue.popleft()
+        job = self._queue.popleft()
         self._set_status("processing")
-        worker = _WatchRenderWorker(candidate, self._config, self._render_fn, parent=self)
-        worker.completed.connect(self._on_worker_completed)
-        worker.failed.connect(self._on_worker_failed)
+        worker = _WatchRenderWorker(job, self._render_fn, parent=self)
         worker.finished.connect(self._on_worker_finished)
         self._active_worker = worker
         worker.start()
 
-    @pyqtSlot()
-    def _on_worker_completed(self) -> None:
-        worker = self.sender()
-        if isinstance(worker, _WatchRenderWorker):
-            self._record_worker_completion(worker)
-
     def _record_worker_completion(self, worker: _WatchRenderWorker) -> None:
         if worker is not self._active_worker and worker not in self._retiring_workers:
             return
-        completion = worker.take_completion()
-        if completion is None:
+        job = worker.job
+        candidate, cfg = job.candidate, job.config
+        product = worker.product
+        current_run = worker is self._active_worker or self._config is cfg
+        if product is None and not current_run and worker.error == "CANCELLED":
             return
-        candidate, cfg = worker.candidate, worker.config
-        self._record_worker_outcome(candidate, cfg.ledger_path)
-        if cfg is not self._config:
-            return
-        output_path, elapsed, file_count = completion
-        self._processed_count += 1
-        from utils.feature_telemetry import (
-            is_feature_telemetry_enabled,
-            profile_stack_inputs,
-            record_feature_event,
-        )
-        if is_feature_telemetry_enabled():
-            record_feature_event(
-                feature="watch_folder",
-                outcome="success",
-                source="watch",
-                fusion_method=getattr(cfg, "fusion_method", None),
-                align_method=getattr(cfg, "alignment_method", None),
-                duration_ms=int(round(float(elapsed) * 1000)),
-                **profile_stack_inputs(paths=candidate.file_paths),
-            )
-        self.stack_completed.emit(candidate.name, output_path, float(elapsed), file_count)
-        self.log_message.emit(
-            "success",
-            f"Completed '{candidate.name}' -> {output_path} ({file_count} file(s), {elapsed:.1f}s)",
-        )
-        if self._running and cfg.play_sound:
-            from utils.sound_notify import play_completion_sound
-            play_completion_sound(True)
 
-    def _on_worker_failed(self, candidate: StackCandidate, error_message: str) -> None:
-        if self.sender() is not self._active_worker:
-            return
-        if error_message == "CANCELLED":
-            from utils.feature_telemetry import (
-                is_feature_telemetry_enabled,
-                profile_stack_inputs,
-                record_feature_event,
-            )
-            if is_feature_telemetry_enabled():
-                cfg = self._config
-                record_feature_event(
-                    feature="watch_folder",
-                    outcome="cancelled",
-                    source="watch",
-                    fusion_method=getattr(cfg, "fusion_method", None),
-                    align_method=getattr(cfg, "alignment_method", None),
-                    **profile_stack_inputs(paths=candidate.file_paths),
-                )
-            self._in_flight_ids.discard(candidate.stack_id)
-            if candidate.is_root_batch:
-                self._claimed_root_files.difference_update(
-                    os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths)
-            return
-        # Mark real failures as seen so a broken folder does not spin infinitely.
-        self._record_worker_outcome(candidate, self._config.ledger_path)
-        from utils.feature_telemetry import (
-            is_feature_telemetry_enabled,
-            profile_stack_inputs,
-            record_feature_event,
-        )
-        if is_feature_telemetry_enabled():
-            cfg = self._config
-            record_feature_event(
-                feature="watch_folder",
-                outcome="failed",
-                source="watch",
-                fusion_method=getattr(cfg, "fusion_method", None),
-                align_method=getattr(cfg, "alignment_method", None),
-                error_code=error_message,
-                **profile_stack_inputs(paths=candidate.file_paths),
-            )
-        self.stack_failed.emit(candidate.name, error_message)
-        self.log_message.emit(
-            "error",
-            f"Failed '{candidate.name}': {error_message}",
-        )
-
-    def _record_worker_outcome(self, candidate: StackCandidate, ledger_path: Optional[str]) -> None:
         self._in_flight_ids.discard(candidate.stack_id)
-        self._processed_stacks[candidate.stack_id] = candidate.signature
-        if candidate.is_root_batch:
-            paths = {os.path.normcase(os.path.realpath(path)) for path in candidate.file_paths}
-            self._claimed_root_files.difference_update(paths)
-            self._processed_root_files.update(paths)
-        self._save_ledger(ledger_path)
+        if isinstance(product, _PartialRender):
+            job.partial_path = product.path
+            self._retry_jobs_by_pair[job.folder_pair][candidate.stack_id] = job
+            outcome = "partial"
+        elif product is not None:
+            self._retry_jobs_by_pair[job.folder_pair].pop(candidate.stack_id, None)
+            self._processed_stacks[candidate.stack_id] = candidate.signature
+            if candidate.is_root_batch:
+                paths = self._root_paths(candidate)
+                self._claimed_root_files.difference_update(paths)
+                self._processed_root_files.update(paths)
+            self._save_ledger(self._ledger_key[0])
+            outcome = "success"
+            if not current_run:
+                return
+        elif worker.error == "CANCELLED":
+            if candidate.is_root_batch and not self.has_retry_job(job):
+                self._claimed_root_files.difference_update(self._root_paths(candidate))
+            outcome = "cancelled"
+        else:
+            self._retry_jobs_by_pair[job.folder_pair][candidate.stack_id] = job
+            outcome = "failed"
+
+        from utils.feature_telemetry import (
+            is_feature_telemetry_enabled,
+            profile_stack_inputs,
+            record_feature_event,
+        )
+        elapsed = worker.elapsed
+        if is_feature_telemetry_enabled():
+            record_feature_event(
+                feature="watch_folder",
+                outcome="failed" if outcome == "partial" else outcome,
+                source="watch",
+                fusion_method=cfg.fusion_method,
+                align_method=cfg.alignment_method,
+                duration_ms=int(round(elapsed * 1000)),
+                error_code="decode_failed" if outcome == "partial" else worker.error or None,
+                **profile_stack_inputs(paths=candidate.file_paths),
+            )
+        if isinstance(product, _PartialRender):
+            self.stack_partial.emit(job, product.path, elapsed, product.skipped)
+            self.log_message.emit("warning", f"Partial '{candidate.name}': {product.skipped} input(s) skipped")
+        elif product is not None:
+            output_path, file_count = product if isinstance(product, tuple) else (product, 1)
+            self._processed_count += 1
+            self.stack_completed.emit(candidate.name, output_path, elapsed, file_count)
+            self.log_message.emit(
+                "success",
+                f"Completed '{candidate.name}' -> {output_path} ({file_count} file(s), {elapsed:.1f}s)",
+            )
+            if self._running and cfg.play_sound:
+                from utils.sound_notify import play_completion_sound
+                play_completion_sound(True)
+        elif outcome == "failed":
+            self.stack_failed.emit(candidate.name, worker.error, job)
+            self.log_message.emit("error", f"Failed '{candidate.name}': {worker.error}")
 
     @pyqtSlot()
     def _on_worker_finished(self) -> None:
         worker = self.sender()
-        if not isinstance(worker, _WatchRenderWorker):
+        if isinstance(worker, _WatchRenderWorker):
+            self._finish_worker(worker)
+
+    def _finish_worker(self, worker: _WatchRenderWorker) -> None:
+        if worker is not self._active_worker and worker not in self._retiring_workers:
             return
         self._record_worker_completion(worker)
-        reload_ledger = worker in self._retiring_workers and self._config is not worker.config
+        reload_ledger = not self._session_ready
         self._retiring_workers.discard(worker)
         if self._active_worker is worker:
             self._active_worker = None
         worker.deleteLater()
         if reload_ledger:
-            self._load_ledger(self._config.ledger_path)
+            self._load_session()
         if self._running and not self._paused:
             if reload_ledger:
                 self.scan_once()
             self._drain_queue()
         elif not self._running:
             self._set_status("idle")
+        self.retry_changed.emit()

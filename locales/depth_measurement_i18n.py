@@ -137,6 +137,24 @@ _TEXT = {
     },
 }
 
+_COORDINATES = {
+    'en': ('Use Coordinates', 'Enter zero-based map pixel coordinates for the two endpoints or opposite corners.'),
+    'zh': ('使用坐标', '输入两个端点或对角的深度图像素坐标，坐标从 0 开始。'),
+    'es': ('Usar coordenadas', 'Introduce las coordenadas en píxeles del mapa, desde cero, de los dos extremos o las esquinas opuestas.'),
+    'de': ('Koordinaten verwenden', 'Geben Sie die Pixelkoordinaten der beiden Endpunkte oder gegenüberliegenden Ecken der Karte ein. Die Zählung beginnt bei null.'),
+    'fr': ('Utiliser les coordonnées', 'Saisissez les coordonnées en pixels sur la carte, à partir de zéro, des deux extrémités ou des coins opposés.'),
+    'ru': ('Использовать координаты', 'Введите координаты двух концов отрезка или противоположных углов в пикселях карты. Отсчёт начинается с нуля.'),
+    'ko': ('좌표 사용', '지도에서 두 끝점 또는 마주 보는 모서리의 픽셀 좌표를 입력하세요. 좌표는 0부터 시작합니다.'),
+    'pt': ('Usar coordenadas', 'Introduza as coordenadas em píxeis do mapa, a partir de zero, dos dois extremos ou dos cantos opostos.'),
+    'it': ('Usa coordinate', 'Inserisci le coordinate in pixel della mappa, a partire da zero, dei due estremi o degli angoli opposti.'),
+    'nl': ('Coördinaten gebruiken', 'Voer de pixelcoördinaten van de twee eindpunten of tegenoverliggende hoeken op de kaart in. De telling begint bij nul.'),
+    'pl': ('Użyj współrzędnych', 'Wprowadź współrzędne dwóch końców lub przeciwległych narożników w pikselach mapy. Numeracja zaczyna się od zera.'),
+    'ja': ('座標を使用', '2 つの端点または対角の頂点について、0 始まりのマップのピクセル座標を入力してください。'),
+}
+
+for _language, (_apply, _tip) in _COORDINATES.items():
+    _TEXT.setdefault(_language, {}).update(use_coordinates=_apply, coordinate_tip=_tip)
+
 
 def measurement_text(key):
-    return _TEXT.get(trans.current_lang, _TEXT['en'])[key]
+    return _TEXT.get(trans.current_lang, {}).get(key, _TEXT['en'][key])

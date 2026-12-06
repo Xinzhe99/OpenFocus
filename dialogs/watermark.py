@@ -134,6 +134,10 @@ class WatermarkDialog(QDialog):
         self.export_hint.setObjectName("mutedLabel")
         self.export_hint.setWordWrap(True)
         targets.addRow(self.export_hint)
+        derived_hint = QLabel(trans.t("watermark_derived_exports_hint"))
+        derived_hint.setObjectName("mutedLabel")
+        derived_hint.setWordWrap(True)
+        targets.addRow(derived_hint)
 
         appearance = self._group(form_col, "watermark_section_appearance")
 

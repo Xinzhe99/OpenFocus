@@ -2304,6 +2304,142 @@ def test_render_start_refuses_an_roi_outside_the_image(server, control_window, m
         control_window.roi_aligned_images = []
 
 
+def test_project_roi_coordinates_follow_canvas_and_stack_history(control_window, tmp_path, monkeypatch):
+    import cv2
+    from PyQt6.QtCore import QPointF, QRectF, QTimer
+    from PyQt6.QtWidgets import QSpinBox
+    from controllers import transform_manager
+    from dialogs.settings import DownsampleDialog
+    from utils.file_dialogs import FileDialog
+    from utils.project_file import save_project
+
+    window = control_window
+    manager = window.source_manager
+    canvas = window.lbl_result_img
+    fields = [window.findChild(QSpinBox, f'roiCoordinate{label}') for label in 'XYWH']
+
+    def load_stack(prefix):
+        paths = [str(tmp_path / f'{prefix}-{index}.png') for index in range(3)]
+        pixels = np.random.default_rng(123).integers(0, 256, (240, 320, 3), dtype=np.uint8)
+        for path in paths:
+            imwrite_auto(path, pixels)
+        manager._start_load_worker(filepaths=paths)
+        assert wait_until(lambda: manager._load_worker is None and window.image_source_paths == paths)
+
+    def assert_roi(expected):
+        assert canvas.get_roi_rect() == QRectF(*expected)
+        assert [field.value() for field in fields] == expected
+        assert all(field.isVisible() for field in fields)
+        assert window.btn_preview_roi.isChecked() and window.roi_mode_active
+
+    def assert_no_roi():
+        assert canvas.get_roi_rect() is None
+        assert not any(field.isVisible() for field in fields)
+        assert not window.btn_preview_roi.isChecked() and not window.roi_mode_active
+
+    load_stack('first')
+    assert_no_roi()
+    QTest.mouseClick(window.btn_preview_roi, Qt.MouseButton.LeftButton)
+    assert wait_until(lambda: canvas._base_pixmap is not None)
+    start, end = (canvas._map_from_base(QPointF(*point)).toPoint()
+                  for point in ((32, 25), (168, 125)))
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(canvas, pos=end)
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+    dragged = list(map(int, canvas.get_roi_rect().getRect()))
+    assert [field.value() for field in fields] == dragged
+    assert abs(dragged[0] - 32) <= 2 and abs(dragged[2] - 136) <= 2
+
+    expected = [37, 29, 109, 83]
+    for field, value in zip(fields, expected):
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, str(value))
+        QTest.keyClick(field, Qt.Key.Key_Return)
+    assert_roi(expected)
+
+    project = tmp_path / 'selection.ofproj'
+    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *_: (str(project), ''))
+    window.save_project_dialog()
+    saved = json.loads(project.read_text(encoding='utf-8'))
+    assert saved['roi_selection'] == {'active': True, 'size': [320, 240], 'rect': expected}
+    QTest.mouseClick(window.btn_preview_roi, Qt.MouseButton.LeftButton)
+    assert_no_roi()
+    assert window._project_dirty
+    inactive = tmp_path / 'inactive.ofproj'
+    ok, error = save_project(window, str(inactive))
+    assert ok, error
+    assert json.loads(inactive.read_text(encoding='utf-8'))['roi_selection'] == {'active': False}
+
+    def reopen(path):
+        window._load_project_path(str(path))
+        assert wait_until(lambda: manager._load_worker is None and window.project_path == str(path))
+        assert not window._project_dirty
+
+    reopen(inactive)
+    assert_no_roi()
+    window.thread_count = 2
+
+    reopen(project)
+    assert_roi(expected)
+    assert window.thread_count == 2
+
+    window.transform_manager.rotate_stack(cv2.ROTATE_90_CLOCKWISE)
+    assert window.raw_images[0].shape[:2] == (320, 240)
+    assert_no_roi()
+    window.undo()
+    assert_roi(expected)
+    window.redo()
+    assert_no_roi()
+    window.undo()
+    assert_roi(expected)
+
+    monkeypatch.setattr(transform_manager, 'show_success_box', lambda *_: None)
+
+    def set_half_size():
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, DownsampleDialog)
+        dialog.slider.setValue(50)
+        dialog.accept()
+
+    QTimer.singleShot(0, set_half_size)
+    window.transform_manager.resize_all_images()
+    assert window.raw_images[0].shape[:2] == (120, 160)
+    assert_no_roi()
+    window.undo()
+    assert_roi(expected)
+
+    window.set_fusion_method('dct')
+    status = window.render_manager.start_render(interactive=False, roi_choice={'mode': 'crop'})
+    assert status == 'started'
+    assert wait_until(lambda: window.render_manager.worker is None, timeout=15.0)
+    assert window.fusion_result is not None, window.render_manager.last_error
+    assert window.fusion_result.shape[:2] == (83, 109)
+    assert_no_roi()
+
+    for filename, invalid in (
+        ('legacy', None),
+        ('bad-roi', {'active': True, 'size': [320, 240], 'rect': [37, 29, -1, 83]}),
+        ('foreign-size', {'active': True, 'size': [640, 480], 'rect': expected}),
+    ):
+        reopen(project)
+        assert_roi(expected)
+        state = dict(saved)
+        if invalid is None:
+            del state['roi_selection']
+        else:
+            state['roi_selection'] = invalid
+        path = tmp_path / f'{filename}.ofproj'
+        path.write_text(json.dumps(state), encoding='utf-8')
+        reopen(path)
+        assert_no_roi()
+
+    reopen(project)
+    assert_roi(expected)
+    load_stack('second')
+    assert_no_roi()
+
+
 def test_render_start_reports_confirmation_without_a_modal(server, control_window,
                                                            monkeypatch):
     monkeypatch.setattr(control_window, "current_fusion_method", lambda: "stackmffv4")
