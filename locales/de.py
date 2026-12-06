@@ -650,7 +650,7 @@ PACK = {
     "result_zoom_in": "Ergebnis vergrößern",
     "result_zoom_out": "Ergebnis verkleinern",
     "result_zoom_slider": "Ergebnisvergrößerung stufenlos anpassen",
-    "result_zoom_level": "Ergebniszoom: {zoom} bezogen auf die Fensteranpassung",
+    "result_zoom_level": "Ergebniszoom: {zoom}",
     "result_zoom_empty": "Kein Ergebnis zum Zoomen vorhanden",
     "btn_roi_hint": "Bereich (ROI) für die Vorschau auswählen",
     "msg_update_needs_elevation": "Der Installationsordner ist ohne Administratorrechte nicht beschreibbar. Bitte über den Installer von der Releases-Seite aktualisieren.",

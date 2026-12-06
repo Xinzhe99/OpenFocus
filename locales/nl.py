@@ -650,7 +650,7 @@ PACK = {
     "result_zoom_in": "Resultaat vergroten",
     "result_zoom_out": "Resultaat verkleinen",
     "result_zoom_slider": "Resultaatvergroting continu aanpassen",
-    "result_zoom_level": "Resultaatzoom: {zoom} ten opzichte van passend in het venster",
+    "result_zoom_level": "Resultaatzoom: {zoom}",
     "result_zoom_empty": "Geen resultaat om te vergroten of verkleinen",
     "btn_roi_hint": "Selecteer een interessegebied (ROI) voor een voorbeeld",
     "msg_update_needs_elevation": "De installatiemap is niet schrijfbaar zonder beheerdersrechten. Werk bij via de installer van de Releases-pagina.",

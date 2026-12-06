@@ -650,7 +650,7 @@ PACK = {
     "result_zoom_in": "Agrandir le résultat",
     "result_zoom_out": "Réduire le résultat",
     "result_zoom_slider": "Ajuster le grossissement du résultat",
-    "result_zoom_level": "Zoom du résultat : {zoom} par rapport à l’ajustement à la fenêtre",
+    "result_zoom_level": "Zoom du résultat : {zoom}",
     "result_zoom_empty": "Aucun résultat à agrandir ou réduire",
     "btn_roi_hint": "Sélectionner une zone d'intérêt à prévisualiser",
     "msg_update_needs_elevation": "Le dossier d'installation n'est pas accessible en écriture sans droits administrateur. Veuillez mettre à jour via l'installateur de la page Releases.",

@@ -683,7 +683,7 @@ EN = {
     "result_zoom_in": "Zoom in on result",
     "result_zoom_out": "Zoom out of result",
     "result_zoom_slider": "Adjust result magnification",
-    "result_zoom_level": "Result zoom: {zoom} relative to fit",
+    "result_zoom_level": "Result zoom: {zoom}",
     "result_zoom_empty": "No result to zoom",
     "btn_roi_hint": "Select Region of Interest to preview",
     "msg_update_needs_elevation": "The installation folder is not writable without administrator rights. Please update via the installer from the Releases page.",

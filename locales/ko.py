@@ -650,7 +650,7 @@ PACK = {
     "result_zoom_in": "결과 확대",
     "result_zoom_out": "결과 축소",
     "result_zoom_slider": "결과 배율 연속 조절",
-    "result_zoom_level": "결과 배율: 창에 맞춘 크기의 {zoom}",
+    "result_zoom_level": "결과 배율: {zoom}",
     "result_zoom_empty": "확대하거나 축소할 결과가 없습니다",
     "btn_roi_hint": "미리 볼 관심 영역(ROI) 선택",
     "msg_update_needs_elevation": "관리자 권한 없이는 설치 폴더에 쓸 수 없습니다. Releases 페이지의 설치 프로그램으로 업데이트하세요.",

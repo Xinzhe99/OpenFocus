@@ -650,7 +650,7 @@ PACK = {
     "result_zoom_in": "Powiększ wynik",
     "result_zoom_out": "Pomniejsz wynik",
     "result_zoom_slider": "Płynnie dostosuj powiększenie wyniku",
-    "result_zoom_level": "Powiększenie wyniku: {zoom} względem dopasowania do okna",
+    "result_zoom_level": "Powiększenie wyniku: {zoom}",
     "result_zoom_empty": "Brak wyniku do powiększenia lub pomniejszenia",
     "btn_roi_hint": "Wybierz obszar zainteresowania do podglądu",
     "msg_update_needs_elevation": "Folder instalacji nie jest zapisywalny bez uprawnień administratora. Zaktualizuj przez instalator ze strony Releases.",
