@@ -284,7 +284,7 @@ Fai clic su **Esamina fotogrammi** sotto l'intestazione dell'elenco sorgente per
 - **Zoom avanti/indietro**: rotella sulla sorgente o sul risultato, anche tenendo premuto `Ctrl`
 - **Lente**: tieni premuto il pulsante sinistro; la rotella cambia l'ingrandimento e `Ctrl` + rotella ridimensiona il quadrato. Ogni pannello ricorda la propria dimensione
 - **Adatta alla finestra**: clic con il pulsante centrale
-- **Spostamento**: trascina con il pulsante destro oppure tieni premuto Spazio e trascina con il sinistro
+- Per **spostare** entrambe le immagini, tieni premuta la barra spaziatrice e trascina con il tasto sinistro. Puoi trascinare l'immagine sorgente anche con il tasto destro. Fai clic con il tasto destro sull'immagine del risultato per aprirne il menu.
 
 Per sorgenti grandi, la lente parte dal 100% nativo; la percentuale indica i pixel del dispositivo per pixel originale. La vista principale raggiunge l'800%. Gli stack JPEG e RAW si aprono con anteprime limitate, quando disponibili. Per esaminare i dettagli, un processo in background carica i pixel originali e invia solo la regione visibile. L'originale selezionato resta disponibile per altre ispezioni e viene liberato cambiando o svuotando la sorgente. La prima decodifica richiede comunque RAM sufficiente e può essere più lenta dell'apertura dell'anteprima.
 
