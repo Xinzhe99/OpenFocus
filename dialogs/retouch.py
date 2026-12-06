@@ -12,6 +12,7 @@ dialog open.
 from __future__ import annotations
 
 import os
+import re
 from collections import OrderedDict
 from functools import partial
 from math import ceil
@@ -40,6 +41,9 @@ from utils.design_tokens import SPACE, palette
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
+from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
+                       RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES)
+from utils import memory
 from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
                            prepare_retouch_document, retouch_filmstrip_preview)
 from core.source_frames import PREVIEW_EDGE, display_image
@@ -1051,23 +1055,35 @@ class _ToneWorker(QThread):
             self.error = str(exc)
 
 
+_CHECKPOINT_SAVE_KEY = "Ctrl+Shift+K"
+_CHECKPOINT_LOAD_KEY = "Ctrl+Shift+L"
+
+
 class _CheckpointWorker(QThread):
-    def __init__(self, doc, operation, path=None):
+    def __init__(self, doc, operation, path=None, *, approved=None):
         super().__init__()
         self.doc = doc
         self.operation = operation
         self.path = path
+        self.approved = approved
+        self.result = None
         self.error = None
         self.cancelled = False
 
     def run(self):
         try:
+            if self.operation == "summary":
+                from utils.retouch_checkpoint import checkpoint_summary
+                self.result = checkpoint_summary(self.doc, self.path, self.isInterruptionRequested)
+                self.cancelled = self.isInterruptionRequested()
+                return
             if not self.doc.checkpoint_ready:
                 self.doc.initialize_checkpoint(self.isInterruptionRequested)
             if self.operation == "save":
                 self.doc.save_checkpoint(self.path, self.isInterruptionRequested)
             else:
-                self.doc.load_checkpoint(self.path, self.isInterruptionRequested)
+                self.doc.load_checkpoint(self.path, self.isInterruptionRequested, approved=self.approved)
+            self.result = True
         except Exception as exc:
             self.error = exc
             self.cancelled = self.isInterruptionRequested()
@@ -1107,11 +1123,12 @@ class _RetouchProgressDialog(QDialog):
 
 
 class _CheckpointDialog(_RetouchProgressDialog):
-    def __init__(self, doc, path, parent, operation="load"):
-        super().__init__(trans.t("retouch_checkpoint_" + operation),
-                         trans.t("retouch_checkpoint_saving" if operation == "save" else
-                                 "retouch_checkpoint_loading"),
-                         _CheckpointWorker(doc, operation, path), parent)
+    def __init__(self, doc, path, parent, operation="load", *, approved=None):
+        title = "save" if operation == "save" else "load"
+        message = {"save": "saving", "load": "loading", "summary": "reading"}[operation]
+        super().__init__(trans.t("retouch_checkpoint_" + title),
+                         trans.t("retouch_checkpoint_" + message),
+                         _CheckpointWorker(doc, operation, path, approved=approved), parent)
 
 
 class _RetouchProjectWorker(QThread):
@@ -2190,7 +2207,17 @@ class RetouchDialog(QDialog):
         stacked = stacked_source(record) if callable(stacked_source) else None
 
         def prepare():
-            document = prepare_retouch_document(record.image, record.context)
+            strokes = getattr(window_main, "retouch_undo_strokes", RETOUCH_UNDO_DEFAULT_STROKES)
+            mib = getattr(window_main, "retouch_undo_mib", RETOUCH_UNDO_DEFAULT_MIB)
+            max_strokes = max(1, min(strokes, RETOUCH_UNDO_MAX_STROKES))
+            max_bytes = max(1, min(mib, RETOUCH_UNDO_MAX_MIB)) * 1024**2
+            if mib != RETOUCH_UNDO_DEFAULT_MIB:
+                available, _, commit, job = memory.admission_memory_bytes()
+                headroom = min(value for value in (available, commit, job) if value is not None)
+                # Leave room for the edit and its rollback tile copies.
+                max_bytes = min(max_bytes, max(1, headroom // 4))
+            document = prepare_retouch_document(record.image, record.context,
+                                                undo_limits=(max_strokes, max_bytes))
             if stacked is not None:
                 from core.source_frames import resolve_frame
                 document.stacked_image = resolve_frame(stacked.image)
@@ -2337,8 +2364,12 @@ class RetouchDialog(QDialog):
 
         self.btn_undo.setToolTip(trans.t("retouch_tip_undo") + " (Ctrl+Z)")
         self.btn_redo.setToolTip(trans.t("retouch_tip_redo") + " (Ctrl+Y / Ctrl+Shift+Z)")
-        self.btn_save_checkpoint.setToolTip(trans.t("retouch_tip_save") + "\n" + no_key)
-        self.btn_load_checkpoint.setToolTip(trans.t("retouch_tip_load") + "\n" + no_key)
+        self.btn_save_checkpoint.setToolTip(
+            trans.t("retouch_tip_save") + f" ({_CHECKPOINT_SAVE_KEY})\n"
+            + trans.t("retouch_shortcut_scope"))
+        self.btn_load_checkpoint.setToolTip(
+            trans.t("retouch_tip_load") + f" ({_CHECKPOINT_LOAD_KEY})\n"
+            + trans.t("retouch_shortcut_scope"))
         self.btn_before.setToolTip(trans.t("retouch_shortcut_before") + " (Tab)\n"
                                    + trans.t("retouch_shortcut_scope"))
         self.btn_locate_frame.setToolTip(trans.t("retouch_locate_frame_hint") + " (F9)")
@@ -2750,16 +2781,24 @@ class RetouchDialog(QDialog):
         strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         register_help_target(strip, "retouch_filmstrip")
 
-        status = QHBoxLayout()
+        status = QVBoxLayout()
         status.setContentsMargins(6, 0, 6, 0)
+        status.setSpacing(2)
+        status_row = QHBoxLayout()
         self.lbl_coords = QLabel("")
         self.lbl_frame_status = QLabel("")
         self.lbl_state = QLabel("")
+        self.lbl_state.setWordWrap(True)
+        self.lbl_undo_status = QLabel("")
+        self.lbl_undo_status.setProperty("controlId", "retouch_undo_status")
+        self.lbl_undo_status.setWordWrap(True)
         self.lbl_state.setSizePolicy(QSizePolicy.Policy.Expanding,
                                      QSizePolicy.Policy.Preferred)
-        status.addWidget(self.lbl_coords)
-        status.addWidget(self.lbl_frame_status, 1)
-        status.addWidget(self.lbl_state)
+        status_row.addWidget(self.lbl_coords)
+        status_row.addWidget(self.lbl_frame_status, 1)
+        status_row.addWidget(self.lbl_state)
+        status.addLayout(status_row)
+        status.addWidget(self.lbl_undo_status)
 
         outer.addLayout(top)
         outer.addWidget(toolbar)
@@ -3594,6 +3633,8 @@ class RetouchDialog(QDialog):
                 (trans.t('retouch_shortcut_pan_keys'), 'retouch_shortcut_pan'))),
             ('retouch_shortcut_actions', (
                 ('Ctrl+Z', 'retouch_undo'), ('Ctrl+Y / Ctrl+Shift+Z', 'retouch_redo'),
+                (_CHECKPOINT_SAVE_KEY, 'retouch_checkpoint_save'),
+                (_CHECKPOINT_LOAD_KEY, 'retouch_checkpoint_load'),
                 ('Ctrl+Enter', 'retouch_apply'), ('Esc', 'retouch_shortcut_escape'))),
         )
         for title, entries in groups:
@@ -3931,10 +3972,6 @@ class RetouchDialog(QDialog):
         elif status == "record_limit":
             self._refresh_result_display()
             self._show_record_limit()
-        elif status == "committed" and self.doc.history.evicted:
-            if not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
         self._update_dirty_ui()
         self._update_controls()
 
@@ -4011,9 +4048,6 @@ class RetouchDialog(QDialog):
             dialog.deleteLater()
         if accepted:
             self._refresh_result_display()
-            if self.doc.history.evicted and not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
             self._update_dirty_ui()
             self._update_controls()
 
@@ -4035,9 +4069,6 @@ class RetouchDialog(QDialog):
             elif fill is not None and dialog.preset == "auto":
                 self._set_notice(trans.t("retouch_auto_bg_used_sharp" if fill.preset_used == "sharp"
                                          else "retouch_auto_bg_used_soft"))
-            if self.doc.history.evicted and not self._eviction_announced:
-                self._eviction_announced = True
-                self._set_notice(trans.t("retouch_history_evicted"))
             self._update_dirty_ui()
             self._update_controls()
 
@@ -4157,20 +4188,25 @@ class RetouchDialog(QDialog):
         paths.extend(frame.name for frame in self.doc.frames if os.path.isabs(frame.name))
         return paths
 
+    def _retouch_file_directory(self):
+        from utils.settings_store import get_last_dialog_dir
+
+        if self.input_paths:
+            return os.path.dirname(self.input_paths[0])
+        return get_last_dialog_dir() or ""
+
     def _save_resumable_project(self) -> None:
         if self._action_blocked() or self._source_loading:
             return
         from controllers.export_manager import ExportManager
         from utils.project_file import PROJECT_SUFFIX
         from utils.retouch_project import save_retouch_project
-        from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
+        from utils.settings_store import set_last_dialog_dir
 
         suggested = self._resumable_project_path
         if suggested is None:
-            directory = (os.path.dirname(self.input_paths[0]) if self.input_paths else
-                         get_last_dialog_dir())
             stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
-            suggested = os.path.join(directory or "", stem + "-retouch" + PROJECT_SUFFIX)
+            suggested = os.path.join(self._retouch_file_directory(), stem + "-retouch" + PROJECT_SUFFIX)
         title = trans.t("retouch_project_save")
         path, _ = FileDialog.getSaveFileName(
             self, title, suggested, f"OpenFocus Project (*{PROJECT_SUFFIX})")
@@ -4205,10 +4241,16 @@ class RetouchDialog(QDialog):
         self._set_notice(trans.t("retouch_project_saved"))
 
     def _save_checkpoint(self) -> None:
-        if self._action_blocked():
+        if self._action_blocked() or self._source_loading:
             return
+        from controllers.export_manager import ExportManager
+
+        stem = ExportManager.filename_from_label(os.path.splitext(self.record.label)[0])
+        # Dots can leave a reserved Windows device name before the extension.
+        stem = re.sub(r"[.\x00-\x1f]", "_", stem)[:58]
+        suggested = os.path.join(self._retouch_file_directory(), stem + "-retouch.ofretouch")
         path, _ = FileDialog.getSaveFileName(
-            self, trans.t("retouch_checkpoint_save"), "",
+            self, trans.t("retouch_checkpoint_save"), suggested,
             trans.t("retouch_checkpoint_filter"))
         if not path:
             return
@@ -4220,55 +4262,69 @@ class RetouchDialog(QDialog):
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, trans.t("msg_error"), str(exc))
             return
-        dialog = _CheckpointDialog(self.doc, path, self, operation="save")
-        self._checkpoint_dialog = dialog
-        try:
-            dialog.start()
-            error = dialog.worker.error
-            cancelled = dialog.worker.cancelled
-        finally:
-            self._checkpoint_dialog = None
-            dialog.worker.deleteLater()
-            dialog.deleteLater()
-        if error is not None and not cancelled:
-            QMessageBox.critical(self, trans.t("msg_error"),
-                                 trans.t("retouch_checkpoint_save_failed") + "\n\n"
-                                 + str(error))
+        self._run_checkpoint_dialog(path, "save")
 
     def _load_checkpoint(self) -> None:
-        if self._action_blocked():
+        if self._action_blocked() or self._source_loading:
             return
         path, _ = FileDialog.getOpenFileName(
             self, trans.t("retouch_checkpoint_load"), "",
             trans.t("retouch_checkpoint_filter"))
         if not path:
             return
-        if self.doc.is_dirty and QMessageBox.question(
-                self, trans.t("retouch_checkpoint_load"),
-                trans.t("retouch_checkpoint_replace"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+        summary = self._run_checkpoint_dialog(path, "summary")
+        if summary is None:
             return
-        dialog = _CheckpointDialog(self.doc, path, self)
-        self._checkpoint_dialog = dialog
+        (count, undo, redo, matches), approved = summary
+        status = trans.t("retouch_checkpoint_sources_match" if matches else
+                         "retouch_checkpoint_sources_differ")
+        text = trans.t("retouch_checkpoint_summary").format(operations=count, undo=undo, redo=redo)
+        text += "\n\n" + status
+        if self.doc.is_dirty or self._has_unsaved_changes():
+            text += "\n\n" + trans.t("retouch_checkpoint_replace")
+        confirm = QMessageBox(QMessageBox.Icon.Question, trans.t("retouch_checkpoint_load"),
+                              text, QMessageBox.StandardButton.Cancel, self)
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        restore = confirm.addButton(trans.t("retouch_checkpoint_restore"),
+                                    QMessageBox.ButtonRole.AcceptRole)
+        confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        self._checkpoint_dialog = confirm
         try:
-            dialog.start()
-            error = dialog.worker.error
-            cancelled = dialog.worker.cancelled
+            confirm.exec()
+            accepted = confirm.clickedButton() == restore
         finally:
             self._checkpoint_dialog = None
-            dialog.worker.deleteLater()
-            dialog.deleteLater()
-        if error is not None:
-            if not cancelled:
-                QMessageBox.critical(
-                    self, trans.t("msg_error"),
-                    trans.t("retouch_checkpoint_load_failed") + "\n\n" + str(error))
+            confirm.deleteLater()
+        if not accepted or not self._run_checkpoint_dialog(path, "load", approved=approved):
             return
         self._refresh_result_display()
         self._update_dirty_ui()
         self._update_controls()
         self._update_status()
+
+    def _run_checkpoint_dialog(self, path, operation, *, approved=None):
+        from utils.retouch_checkpoint import CheckpointChangedError
+
+        dialog = _CheckpointDialog(self.doc, path, self, operation=operation, approved=approved)
+        self._checkpoint_dialog = dialog
+        worker = dialog.worker
+        try:
+            dialog.start()
+            result, error, cancelled = worker.result, worker.error, worker.cancelled
+        finally:
+            self._checkpoint_dialog = None
+            worker.deleteLater()
+            dialog.deleteLater()
+        if error is not None and not cancelled:
+            if isinstance(error, CheckpointChangedError):
+                text = trans.t("retouch_checkpoint_changed")
+            else:
+                key = ("retouch_checkpoint_save_failed" if operation == "save" else
+                       "retouch_checkpoint_load_failed")
+                text = trans.t(key) + "\n\n" + str(error)
+            QMessageBox.critical(self, trans.t("msg_error"), text)
+        if not cancelled:
+            return result
 
     def _has_unsaved_changes(self) -> bool:
         if self._project_saved_operations is None:
@@ -4276,6 +4332,14 @@ class RetouchDialog(QDialog):
         return self.doc._operations is not self._project_saved_operations
 
     def _update_dirty_ui(self) -> None:
+        undo, redo, used = self.doc.undo_usage()
+        history = self.doc.history
+        self.lbl_undo_status.setText(trans.t("retouch_undo_status").format(
+            undo=undo, redo=redo, steps=history.max_strokes,
+            used=used / 1024**2, limit=history.max_bytes / 1024**2))
+        if history.evicted and not self._eviction_announced:
+            self._eviction_announced = True
+            self._set_notice(trans.t("retouch_history_evicted"))
         dirty = self._has_unsaved_changes()
         self.lbl_unsaved.setText(trans.t("retouch_state_unsaved") if dirty else "")
         self.setWindowTitle(trans.t("retouch_title") + (" ●" if dirty else ""))
@@ -4896,6 +4960,13 @@ class RetouchDialog(QDialog):
         # numeric field must never resize the brush or change frames.
         if not self._canvas_focused():
             return False
+        if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            if key == Qt.Key.Key_K:
+                self._save_checkpoint()
+                return True
+            if key == Qt.Key.Key_L:
+                self._load_checkpoint()
+                return True
         if shift and self.doc.tool == "source" and key in (
                 Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
             step = {

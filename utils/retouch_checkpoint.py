@@ -199,8 +199,9 @@ def _save_checkpoint(doc, path, cancelled, *, project_snapshot=False):
             os.fsync(stream.fileno())
         if cancelled is not None and cancelled():
             raise ValueError('Retouch checkpoint saving cancelled')
-        verified = (_load_snapshot(doc, temp, cancelled, verified_pixels=True) if project_snapshot else
-                    _replay_checkpoint(doc, temp, cancelled))
+        with open(temp, 'rb') as stream:
+            verified = (_load_snapshot(doc, stream, cancelled, verified_pixels=True) if project_snapshot else
+                        _replay_checkpoint(doc, stream, cancelled))
         if not _same_pixels(verified.working, doc.working, cancelled):
             raise ValueError('Retouch replay does not match the current image; start a new session')
         for expected, actual in ((doc.history._undo, verified.history._undo),
@@ -248,36 +249,126 @@ def _integer(value, minimum, maximum):
 def read_checkpoint(path):
     """Read checkpoint metadata without exceeding the file or memory budget."""
     with open(path, 'rb') as stream:
-        archive = stream.read(4) == b'PK\x03\x04'
-    if archive:
-        with _open_archive(path) as archive:
-            return _archive_metadata(archive)
-    with open(path, 'rb') as stream:
-        size = os.fstat(stream.fileno()).st_size
-        if size > MAX_FILE_BYTES:
-            raise ValueError('Retouch history is too large')
-        from core.resource_policy import require_memory
-        # JSON objects and point lists occupy more memory than their encoding.
-        require_memory(size * 12)
-        data = stream.read(size + 1)
+        return _read_checkpoint(stream)
+
+
+class CheckpointChangedError(ValueError):
+    def __init__(self):
+        super().__init__('The checkpoint changed. Select it again before restoring.')
+
+
+def _checkpoint_stamp(stream):
+    info = os.fstat(stream.fileno())
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def _open_selected_checkpoint(path, expected_stamp=None):
+    try:
+        stream = open(path, 'rb')
+    except FileNotFoundError as exc:
+        if expected_stamp is not None:
+            raise CheckpointChangedError() from exc
+        raise
+    with stream:
+        stamp = _checkpoint_stamp(stream)
+        if expected_stamp is not None and stamp != expected_stamp:
+            raise CheckpointChangedError()
+        yield stream, stamp
+        if _checkpoint_stamp(stream) != stamp:
+            raise CheckpointChangedError()
+    try:
+        with open(path, 'rb') as selected:
+            if _checkpoint_stamp(selected) != stamp:
+                raise CheckpointChangedError()
+    except FileNotFoundError as exc:
+        raise CheckpointChangedError() from exc
+
+
+def _is_checkpoint_archive(stream):
+    archive = stream.read(4) == b'PK\x03\x04'
+    stream.seek(0)
+    return archive
+
+
+def _read_checkpoint(stream, cancelled=None, metadata_hash=None):
+    if _is_checkpoint_archive(stream):
+        with _open_archive(stream, cancelled) as archive:
+            return _archive_metadata(archive, metadata_hash)
+    return _read_legacy_checkpoint(stream, metadata_hash)
+
+
+def _read_legacy_checkpoint(stream, metadata_hash=None):
+    size = os.fstat(stream.fileno()).st_size
+    if size > MAX_FILE_BYTES:
+        raise ValueError('Retouch history is too large')
+    from core.resource_policy import require_memory
+    # JSON objects and point lists occupy more memory than their encoding.
+    require_memory(size * 12)
+    data = stream.read(size + 1)
     if len(data) > size:
         raise ValueError('Retouch history changed while reading')
+    if metadata_hash is not None:
+        metadata_hash.update(data)
     try:
         return json.loads(data)
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError('Invalid retouch checkpoint') from exc
 
 
-def _replay_checkpoint(doc, path, cancelled=None):
+def checkpoint_summary(doc, path, cancelled=None):
+    """Read counts and compare recorded source metadata without accessing pixels."""
+    _cancel_checkpoint(cancelled)
+    metadata_hash = hashlib.sha256()
+    with _open_selected_checkpoint(path) as (stream, stamp):
+        record = _read_checkpoint(stream, cancelled, metadata_hash)
+    _cancel_checkpoint(cancelled)
+    try:
+        if not isinstance(record, dict) or type(record.get('version')) is not int or record['version'] not in (1, 2):
+            raise ValueError('Unsupported retouch history version')
+        operations = record['operations']
+        if not isinstance(operations, list) or len(operations) > MAX_OPERATIONS:
+            raise ValueError('Invalid retouch operation list')
+        count = len(operations)
+        cursor = _integer(record['cursor'], 0, count)
+        undo = _integer(record['undo_count'], 0, cursor)
+        redo = _integer(record['redo_count'], count - cursor, count - cursor)
+        base, frames = record['base'], record['frames']
+        matches = _matches_image_metadata(base, doc.base)
+        if not isinstance(frames, list):
+            raise ValueError('Invalid checkpoint source list')
+        matches &= len(frames) == len(doc.frames)
+        for index, saved in enumerate(frames):
+            _cancel_checkpoint(cancelled)
+            frame = doc.frames[index] if index < len(doc.frames) else None
+            same_image = _matches_image_metadata(saved['image'], frame.image if frame else None)
+            geometry = saved['id'], saved['offset_x'], saved['offset_y'], saved['aligned']
+            matches &= same_image and frame is not None and geometry == (
+                str(frame.frame_id), frame.offset_x, frame.offset_y, frame.aligned)
+        if matches and doc.checkpoint_ready:
+            matches = doc._provenance == {'base': base, 'frames': frames}
+        return (count, undo, redo, matches), (stamp, metadata_hash.digest())
+    except (KeyError, TypeError) as exc:
+        raise ValueError('Invalid retouch checkpoint metadata') from exc
+
+
+def _matches_image_metadata(saved, image):
+    if saved is None:
+        return False
+    shape, dtype = saved['shape'], saved['dtype']
+    if not isinstance(shape, list) or not isinstance(dtype, str):
+        raise ValueError('Invalid checkpoint image metadata')
+    return image is not None and tuple(shape) == image.shape and dtype == image.dtype.str
+
+
+def _replay_checkpoint(doc, stream, cancelled=None, metadata_hash=None):
     if doc.stroke_active:
         raise ValueError('Finish the current stroke before loading')
     if not doc.checkpoint_ready:
         raise ValueError('Checkpoint initialization is unavailable; start a new session')
-    with open(path, 'rb') as stream:
-        archive = stream.read(4) == b'PK\x03\x04'
-    if archive:
-        return _load_snapshot(doc, path, cancelled)
-    record = read_checkpoint(path)
+    if _is_checkpoint_archive(stream):
+        return _load_snapshot(doc, stream, cancelled, metadata_hash=metadata_hash)
+    record = _read_legacy_checkpoint(stream, metadata_hash)
     try:
         if not isinstance(record, dict) or type(record.get('version')) is not int or record['version'] != 1:
             raise ValueError('Unsupported retouch history version')
@@ -495,11 +586,20 @@ def _replay_background(replay, operation, cancelled, expected_status):
 def _load_project_snapshot(doc, path, pixel_digests, cancelled):
     """Load a snapshot against pixels checked while populating the document."""
     _verified_project_provenance(doc, pixel_digests, cancelled)
-    _install_checkpoint(doc, _load_snapshot(doc, path, cancelled, verified_pixels=True))
+    with open(path, 'rb') as stream:
+        replay = _load_snapshot(doc, stream, cancelled, verified_pixels=True)
+    _install_checkpoint(doc, replay)
 
 
-def load_checkpoint(doc, path, cancelled=None):
-    _install_checkpoint(doc, _replay_checkpoint(doc, path, cancelled))
+def load_checkpoint(doc, path, cancelled=None, *, approved=None):
+    stamp, digest = approved if approved is not None else (None, None)
+    metadata_hash = hashlib.sha256() if digest is not None else None
+    with _open_selected_checkpoint(path, stamp) as (stream, _):
+        replay = _replay_checkpoint(doc, stream, cancelled, metadata_hash)
+        if metadata_hash is not None and metadata_hash.digest() != digest:
+            raise CheckpointChangedError()
+    _cancel_checkpoint(cancelled)
+    _install_checkpoint(doc, replay)
 
 
 def _install_checkpoint(doc, replay):
@@ -588,10 +688,17 @@ def _admit_archive_directory(stream, cancelled=None):
     from core.resource_policy import require_memory
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
-    length = min(size, 65557)
+    # OpenFocus writes archives without comments. Read the end record directly
+    # so a metadata preview does not scan into neighboring pixel members.
+    length = min(size, 22)
     stream.seek(size - length)
     end = stream.read(length)
-    position = end.rfind(b'PK\x05\x06')
+    position = 0
+    if not (len(end) == 22 and end.startswith(b'PK\x05\x06') and end.endswith(b'\x00\x00')):
+        length = min(size, 65557)
+        stream.seek(size - length)
+        end = stream.read(length)
+        position = end.rfind(b'PK\x05\x06')
     if position < 0 or len(end) - position < 22:
         raise ValueError('Invalid retouch checkpoint archive')
     fields = struct.unpack('<4s4H2LH', end[position:position + 22])
@@ -646,24 +753,23 @@ def _admit_archive_directory(stream, cancelled=None):
 
 
 @contextmanager
-def _open_archive(path, cancelled=None):
+def _open_archive(stream, cancelled=None):
     try:
-        with open(path, 'rb') as stream:
-            _admit_archive_directory(stream, cancelled)
-            with zipfile.ZipFile(stream, 'r') as archive:
-                infos = archive.infolist()
-                names = [info.filename for info in infos]
-                if len(set(names)) != len(names) or any(
-                        info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 1
-                        or info.file_size != info.compress_size for info in infos):
-                    raise ValueError('Duplicate or unsupported checkpoint archive members')
-                yield archive
+        _admit_archive_directory(stream, cancelled)
+        with zipfile.ZipFile(stream, 'r') as archive:
+            infos = archive.infolist()
+            names = [info.filename for info in infos]
+            if len(set(names)) != len(names) or any(
+                    info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 1
+                    or info.file_size != info.compress_size for info in infos):
+                raise ValueError('Duplicate or unsupported checkpoint archive members')
+            yield archive
     except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError,
             struct.error, EOFError, OverflowError) as exc:
         raise ValueError('Invalid retouch checkpoint archive') from exc
 
 
-def _archive_metadata(archive):
+def _archive_metadata(archive, metadata_hash=None):
     from core.resource_policy import require_memory
     try:
         info = archive.getinfo('metadata.json')
@@ -677,6 +783,8 @@ def _archive_metadata(archive):
             data = stream.read(info.file_size + 1)
         if len(data) != info.file_size:
             raise ValueError('Retouch checkpoint metadata changed while reading')
+        if metadata_hash is not None:
+            metadata_hash.update(data)
         record = json.loads(data)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError('Invalid retouch checkpoint metadata') from exc
@@ -830,13 +938,13 @@ def _read_payload(archive, name, target, digest, cancelled):
             raise ValueError('Checkpoint payload checksum does not match')
 
 
-def _load_snapshot(doc, path, cancelled, *, verified_pixels=False):
+def _load_snapshot(doc, stream, cancelled, *, verified_pixels=False, metadata_hash=None):
     from core.background_fill import BackgroundFillResult, MissingData
     from core.resource_policy import require_memory
     from utils.retouch import RetouchDocument, TILE
     try:
-        with _open_archive(path, cancelled) as archive:
-            record = _archive_metadata(archive)
+        with _open_archive(stream, cancelled) as archive:
+            record = _archive_metadata(archive, metadata_hash)
             if record.get('budget_scope') != 'history_and_diagnostics':
                 raise ValueError('Unsupported retouch history budget scope')
             expected = {'base': record['base'], 'frames': record['frames']}
