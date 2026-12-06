@@ -1488,6 +1488,7 @@ EN = {
     "batch_progress_task": "Processing {i}/{n}: {name}",
     "batch_counts": "Succeeded {success} · partial {partial} · failed {failed} · cancelled {cancelled} · not started {not_started}",
     "batch_partial_title": "Batch finished with problems",
+    "batch_retry_failed": "Retry failed items",
     "batch_task_error": "{name}: {error}",
     "batch_title": "Batch Processing",
     "batch_import_mode": "Import Mode",

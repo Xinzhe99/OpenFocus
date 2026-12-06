@@ -1450,6 +1450,7 @@ PACK = {
     "batch_progress_task": "Verarbeite {i}/{n}: {name}",
     "batch_counts": "Erfolgreich {success} · teilweise {partial} · fehlgeschlagen {failed} · abgebrochen {cancelled} · nicht gestartet {not_started}",
     "batch_partial_title": "Stapel mit Problemen beendet",
+    "batch_retry_failed": "Fehlgeschlagene Aufgaben wiederholen",
     "batch_task_error": "{name}: {error}",
     "batch_title": "Stapelverarbeitung",
     "batch_import_mode": "Importmodus",

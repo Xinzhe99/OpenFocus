@@ -1450,6 +1450,7 @@ PACK = {
     "batch_progress_task": "Verwerken {i}/{n}: {name}",
     "batch_counts": "Gelukt {success} · gedeeltelijk {partial} · mislukt {failed} · geannuleerd {cancelled} · niet gestart {not_started}",
     "batch_partial_title": "Batch met problemen voltooid",
+    "batch_retry_failed": "Mislukte taken opnieuw proberen",
     "batch_task_error": "{name}: {error}",
     "batch_title": "Batchverwerking",
     "batch_import_mode": "Importmodus",

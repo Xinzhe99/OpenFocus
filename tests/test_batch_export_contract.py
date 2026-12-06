@@ -228,6 +228,191 @@ def test_batch_summary_releases_previous_progress_dialog(qapp, outcome):
     window.close()
 
 
+@pytest.mark.parametrize('mode', ['multiple_folders', 'single_folder', 'ome_tiff'])
+def test_batch_retry_keeps_partial_exports_and_original_stack_identity(qapp, tmp_path, monkeypatch, mode):
+    source = make_stack(tmp_path / 'stack')
+    options = {'folder_paths': [str(source)], 'import_mode': mode, 'output_type': 'same',
+               'output_path': '', 'use_gpu': False, 'thread_count': 1}
+    settings = {'format': 'png', 'fusion_method': 'guided_filter', 'save_aligned': True}
+    initial_settings = settings.copy()
+    if mode == 'single_folder':
+        entries = [(str(path), _read_image_any(str(path)), None) for path in sorted(source.iterdir())]
+        initial_settings['frozen_stacks'] = [entries, entries]
+    elif mode == 'ome_tiff':
+        import tifffile
+
+        path = source / 'study.ome.tiff'
+        volumes = np.full((2, 2, 12, 16), 1000, np.uint16)
+        tifffile.imwrite(path, volumes, ome=True, metadata={'axes': 'TZYX'}, photometric='minisblack')
+        options['folder_paths'] = [str(path)]
+
+    save_image = BatchWorker._save_image
+    fail_once = True
+    task_index = 0 if mode == 'multiple_folders' else 1
+
+    def reject_one_aligned_frame(worker, path, *args, **kwargs):
+        nonlocal fail_once
+        if fail_once and worker._task_progress[0] == task_index and Path(path).parent.name.endswith('_aligned'):
+            fail_once = False
+            return False
+        return save_image(worker, path, *args, **kwargs)
+
+    def run(worker):
+        errors, result = [], {}
+        worker.finished.connect(result.update)
+        worker.error.connect(errors.append)
+        worker.run()
+        assert not errors, errors
+        return result
+
+    monkeypatch.setattr(BatchWorker, '_save_image', reject_one_aligned_frame)
+    initial = run(BatchWorker(processing_settings=initial_settings, **options))
+    assert initial['counts']['success'] == task_index
+    assert initial['counts']['partial'] == 1
+    previous = {path: path.read_bytes() for path in source.rglob('*') if path.is_file()}
+    artifacts = [path for task in initial['tasks'] for path in task['artifacts']]
+    options['folder_paths'] = []
+    retry = run(BatchWorker(processing_settings=settings, retry_tasks=initial['retry_tasks'],
+                            previous_artifacts=artifacts, **options))
+    assert retry['success'] == retry['total'] == 1
+    assert retry['tasks'][0]['name'] == initial['tasks'][task_index]['name']
+    assert retry['outputs'][0] not in initial['outputs']
+    assert all(path.read_bytes() == content for path, content in previous.items())
+
+
+@pytest.mark.parametrize('cancel_retry', [False, True])
+def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, cancel_retry):
+    from threading import Event
+
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    from controllers.batch_manager import BatchManager
+    from locales import trans
+
+    window = QWidget()
+    window.render_complete_sound = False
+    window.use_gpu = False
+    window.show()
+    manager = BatchManager(window)
+    success = make_stack(tmp_path / 'first')
+    failed = make_stack(tmp_path / 'second')
+    removed = tmp_path / 'removed'
+    removed.mkdir()
+    damaged = failed / 'img2.png'
+    repaired = damaged.read_bytes()
+    damaged.write_bytes(b'broken image')
+    output = tmp_path / 'out'
+    output.mkdir()
+    collision = output / 'capture_second.png'
+    collision.write_bytes(b'existing output')
+    settings = {'format': 'png', 'fusion_method': 'guided_filter', 'reg_methods': [],
+                'output_name_prefix': 'capture', 'runtime_settings': {'thread_count': 1}}
+    paths = [str(path) for path in (success, failed, removed)]
+    entered, release = Event(), Event()
+    processed = []
+    real_process = BatchWorker.process_single_folder
+
+    def process_folder(worker, path):
+        processed.append((path, worker.thread_count, worker.use_gpu))
+        if cancel_retry and worker._retry_tasks is not None:
+            entered.set()
+            release.wait(5)
+        return real_process(worker, path)
+
+    monkeypatch.setattr(BatchWorker, 'process_single_folder', process_folder)
+    loop = QEventLoop()
+    poll = QTimer()
+    initial_results, final_buttons, competing_dialogs = [], [], []
+    errors = []
+    first_output = output / 'capture_first.png'
+
+    def interact():
+        dialog = qapp.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            buttons = {button.text(): button for button in dialog.buttons()}
+            if dialog.windowTitle() == trans.t('batch_error_title') or (
+                not initial_results and dialog.windowTitle() != trans.t('batch_running_title')
+                and not first_output.exists()
+            ):
+                errors.append(dialog.informativeText())
+                dialog.accept()
+                loop.quit()
+                return
+            if dialog.windowTitle() == trans.t('batch_running_title'):
+                competing_dialogs.append(dialog.windowTitle())
+                dialog.accept()
+            elif not initial_results:
+                initial_results.append((manager.last_results, first_output.read_bytes(), buttons.keys()))
+                damaged.write_bytes(repaired)
+                removed.rmdir()
+                settings['format'] = 'jpg'
+                settings['runtime_settings']['thread_count'] = 3
+                window.use_gpu = True
+                poll.stop()
+                QTimer.singleShot(0, poll.start)
+                manager.start_batch_processing(paths, 'custom', str(output), settings)
+                retry = buttons.get(trans.t('batch_retry_failed'))
+                (retry or dialog.button(QMessageBox.StandardButton.Ok)).click()
+                if retry:
+                    retry.click()
+            else:
+                final_buttons.append((dialog.windowTitle(), set(buttons)))
+                dialog.button(QMessageBox.StandardButton.Ok).click()
+        elif entered.is_set() and not release.is_set():
+            manager._progress_dialog._cancel_btn.click()
+            release.set()
+        elif final_buttons and manager._thread is None:
+            loop.quit()
+
+    poll.setInterval(10)
+    poll.timeout.connect(interact)
+    deadline = QTimer()
+    deadline.setSingleShot(True)
+
+    def abort():
+        poll.stop()
+        release.set()
+        manager._cancel_running_batch()
+        dialog = qapp.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            dialog.reject()
+        loop.quit()
+
+    deadline.timeout.connect(abort)
+    try:
+        manager.start_batch_processing(paths, 'custom', str(output), settings)
+        poll.start()
+        deadline.start(15000)
+        loop.exec()
+        assert not errors, errors
+        assert deadline.isActive(), (processed, initial_results, final_buttons, manager.last_error)
+        assert competing_dialogs == [trans.t('batch_running_title')]
+        initial, original_content, initial_buttons = initial_results[0]
+        assert (initial['counts']['success'], initial['counts']['failed']) == (1, 2)
+        assert trans.t('batch_retry_failed') in initial_buttons
+        assert processed == [(path, 1, False) for path in (*paths, paths[1])]
+        assert first_output.read_bytes() == original_content
+        assert collision.read_bytes() == b'existing output'
+        final_title, buttons = final_buttons[0]
+        assert trans.t('batch_retry_failed') not in buttons
+        assert manager.last_results['total'] == 1
+        if cancel_retry:
+            assert final_title == trans.t('compare_cancelled')
+            assert manager.last_results['counts']['cancelled'] == 1
+            assert set(output.iterdir()) == {first_output, collision}
+        else:
+            assert final_title == trans.t('batch_done_title')
+            assert manager.last_results['counts']['success'] == 1
+            assert set(output.iterdir()) == {first_output, collision, output / 'capture_second_2.png'}
+    finally:
+        poll.stop()
+        deadline.stop()
+        release.set()
+        manager._teardown_worker()
+        window.close()
+
+
 def test_explicit_encoding_and_duplicate_stems_do_not_overwrite(qapp, tmp_path):
     source = make_stack(tmp_path / 'stack', ('frame.png', 'frame.tif'))
     _, result = run_batch([source], tmp_path / 'out', format='jpg')

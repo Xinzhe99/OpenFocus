@@ -1474,6 +1474,7 @@ ZH = {
     "batch_progress_task": "正在处理 {i}/{n}：{name}",
     "batch_counts": "成功 {success} · 部分成功 {partial} · 失败 {failed} · 已取消 {cancelled} · 未开始 {not_started}",
     "batch_partial_title": "批处理完成，但有部分问题",
+    "batch_retry_failed": "重试失败项",
     "batch_task_error": "{name}：{error}",
     "batch_title": "批处理",
     "batch_import_mode": "导入模式",

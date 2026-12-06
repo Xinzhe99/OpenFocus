@@ -1450,6 +1450,7 @@ PACK = {
     "batch_progress_task": "처리 중 {i}/{n}: {name}",
     "batch_counts": "성공 {success} · 부분 성공 {partial} · 실패 {failed} · 취소 {cancelled} · 시작 안 함 {not_started}",
     "batch_partial_title": "문제가 있는 채로 배치 완료",
+    "batch_retry_failed": "실패한 항목 다시 시도",
     "batch_task_error": "{name}: {error}",
     "batch_title": "배치 처리",
     "batch_import_mode": "가져오기 모드",
