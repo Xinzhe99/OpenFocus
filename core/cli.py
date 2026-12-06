@@ -2285,7 +2285,7 @@ def run_cli(argv: List[str]) -> int:
         try:
             from utils.feature_telemetry import get_feature_telemetry
             telemetry = get_feature_telemetry()
-            if telemetry.is_enabled() and telemetry.pending_count() > 0:
+            if telemetry.is_enabled():
                 telemetry.flush_sync(timeout=2.0)
         except Exception as exc:
             _log.debug("CLI telemetry flush skipped (%s)", type(exc).__name__)
@@ -2383,13 +2383,12 @@ def _run_retouch_command(argv: List[str]) -> int:
                 **profile_stack_inputs(frames=[base]),
             )
             telemetry = get_feature_telemetry()
-            if telemetry.pending_count() > 0:
-                telemetry.flush_sync(timeout=2.0)
+            telemetry.flush_sync(timeout=2.0)
     except (ValueError, OSError, RuntimeError, TypeError, MemoryError) as exc:
         from utils.feature_telemetry import get_feature_telemetry, record_feature_event
         record_feature_event(feature="retouch", outcome="failed", source="cli", error_code=exc)
         telemetry = get_feature_telemetry()
-        if telemetry.is_enabled() and telemetry.pending_count() > 0:
+        if telemetry.is_enabled():
             telemetry.flush_sync(timeout=2.0)
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR

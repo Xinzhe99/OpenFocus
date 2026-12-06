@@ -1498,21 +1498,44 @@ class FeatureTelemetry:
         return thread
 
     def flush_sync(self, timeout: float = TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
-        """Flush buffered events on a bounded daemon thread, waiting at most ``timeout`` seconds."""
-        if not self._refresh_headless_enabled():
-            return True
-        thread = self.flush_async()
-        if thread is None:
+        """Flush buffered events on bounded daemon threads within one shared ``timeout``."""
+        bounded_timeout = max(0.0, float(timeout))
+        deadline = time.monotonic() + bounded_timeout
+        first = True
+        while True:
             with self._lock:
-                thread = self._flush_thread
-        if thread is None:
-            return True
-        try:
-            thread.join(timeout=max(0.0, float(timeout)))
-            return not thread.is_alive()
-        except RuntimeError as exc:
-            _logger.debug("feature telemetry flush join failed (%s)", type(exc).__name__)
-            return False
+                has_work = bool(self._buffer) or self._flush_thread is not None
+            if not has_work:
+                return True
+            if not self._refresh_headless_enabled():
+                return True
+            if not first and time.monotonic() >= deadline:
+                with self._lock:
+                    active = self._flush_thread
+                    has_more = bool(
+                        self._buffer
+                        and self._enabled
+                        and not self._closed
+                        and self._cooldown_remaining_locked() <= 0.0
+                    )
+                if active is not None and active.is_alive():
+                    return False
+                return not has_more
+            first = False
+            thread = self.flush_async()
+            if thread is None:
+                with self._lock:
+                    thread = self._flush_thread
+            if thread is None:
+                return True
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                thread.join(timeout=remaining)
+            except RuntimeError as exc:
+                _logger.debug("feature telemetry flush join failed (%s)", type(exc).__name__)
+                return False
+            if thread.is_alive():
+                return False
 
     def shutdown(self, timeout: float = TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS) -> None:
         """Stop periodic flushes and perform one bounded final flush."""

@@ -907,23 +907,42 @@ def test_instrumentation_retouch_flat_field_depth_stitch_and_import(qapp, tmp_pa
         def statusBar(self):
             return _DummyStatus()
 
+    finish_ev = threading.Event()
     sm = SourceManager(_ImportWin())
     monkeypatch.setattr(sm, "_render_blocks_load", lambda: False)
     monkeypatch.setattr(sm, "_show_load_status", lambda: None)
     monkeypatch.setattr(sm, "_on_load_progress", lambda *a, **k: None)
-    monkeypatch.setattr(sm, "_finish_load_worker", lambda w: None)
+
+    def _finish_load_worker_cleanup(w) -> None:
+        if sm._load_worker is w:
+            sm._load_worker = None
+        w.deleteLater()
+        finish_ev.set()
+
+    monkeypatch.setattr(sm, "_finish_load_worker", _finish_load_worker_cleanup)
     # Trigger cancelled import cleanly
-    sm._start_load_worker(
-        filepaths=[str(src_dir / "missing_file.png")],
-        on_error=lambda _msg: None,
-        on_finished=lambda _err: done_ev.set(),
-        non_interactive=True,
-    )
-    deadline = time.monotonic() + 5.0
-    while not done_ev.is_set() and time.monotonic() < deadline:
+    worker = None
+    try:
+        sm._start_load_worker(
+            filepaths=[str(src_dir / "missing_file.png")],
+            on_error=lambda _msg: None,
+            on_finished=lambda _err: done_ev.set(),
+            non_interactive=True,
+        )
+        worker = sm._load_worker
+        deadline = time.monotonic() + 5.0
+        while not (done_ev.is_set() and finish_ev.is_set()) and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert done_ev.is_set()
+        assert finish_ev.is_set()
+    finally:
+        if worker is not None:
+            worker.wait(5000)
+            if not finish_ev.is_set():
+                worker.deleteLater()
+        sm.deleteLater()
         qapp.processEvents()
-        time.sleep(0.01)
-    assert done_ev.is_set()
 
     _flush_recorded()
     feats = {(e["feature"], e["outcome"]) for e in recorded}
@@ -1832,3 +1851,245 @@ def test_project_open_waits_for_installed_state_and_save_omits_path(qapp, monkey
         ("project_open", "success", 1), ("project_save", "success", 1),
     }
     assert "private.ofproj" not in json.dumps(recorded)
+
+
+def test_flush_sync_waits_for_chained_full_threshold_batch():
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    second_done = threading.Event()
+    attempts: list[int] = []
+
+    def send(batch):
+        attempts.append(len(batch["events"]))
+        if len(attempts) == 1:
+            first_started.set()
+            assert release_first.wait(5.0)
+            return True
+        second_started.set()
+        time.sleep(0.15)
+        second_done.set()
+        return True
+
+    reporter = ft.FeatureTelemetry(
+        enabled=True,
+        sender=send,
+        flush_threshold=8,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    try:
+        for i in range(8):
+            assert reporter.record(
+                feature="fusion", outcome="success", image_width=100 + i, image_height=200
+            )
+        assert first_started.wait(5.0)
+        for i in range(11):
+            assert reporter.record(
+                feature="depth_map", outcome="success", image_width=300 + i, image_height=200
+            )
+        assert reporter.pending_count() == 11
+
+        threading.Timer(0.03, release_first.set).start()
+        assert reporter.flush_sync(timeout=2.0) is True
+        assert second_started.is_set()
+        assert second_done.is_set()
+        assert attempts == [8, 11]
+        assert reporter.pending_count() == 0
+    finally:
+        release_first.set()
+        reporter.shutdown(timeout=2.0)
+
+
+def test_flush_sync_flushes_subthreshold_events_buffered_during_inflight_flush():
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_done = threading.Event()
+    attempts: list[int] = []
+
+    def send(batch):
+        attempts.append(len(batch["events"]))
+        if len(attempts) == 1:
+            first_started.set()
+            assert release_first.wait(5.0)
+            return True
+        time.sleep(0.08)
+        second_done.set()
+        return True
+
+    reporter = ft.FeatureTelemetry(
+        enabled=True,
+        sender=send,
+        flush_threshold=8,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    try:
+        for i in range(8):
+            assert reporter.record(
+                feature="fusion", outcome="success", image_width=100 + i, image_height=100
+            )
+        assert first_started.wait(5.0)
+        for i in range(3):
+            assert reporter.record(
+                feature="export_image", outcome="success", image_width=200 + i, image_height=100
+            )
+        assert reporter.pending_count() == 3
+
+        threading.Timer(0.03, release_first.set).start()
+        assert reporter.flush_sync(timeout=2.0) is True
+        assert second_done.is_set()
+        assert attempts == [8, 3]
+        assert reporter.pending_count() == 0
+    finally:
+        release_first.set()
+        reporter.shutdown(timeout=2.0)
+
+
+def test_flush_sync_waits_for_inflight_exact_threshold_flush_when_buffer_empty():
+    batch_done = threading.Event()
+    attempts: list[int] = []
+
+    def send(batch):
+        attempts.append(len(batch["events"]))
+        time.sleep(0.12)
+        batch_done.set()
+        return True
+
+    reporter = ft.FeatureTelemetry(
+        enabled=True,
+        sender=send,
+        flush_threshold=8,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    try:
+        for i in range(8):
+            assert reporter.record(
+                feature="fusion", outcome="success", image_width=100 + i, image_height=120
+            )
+        assert reporter.pending_count() == 0
+        assert not batch_done.is_set()
+        assert reporter.flush_sync(timeout=2.0) is True
+        assert batch_done.is_set()
+        assert attempts == [8]
+    finally:
+        reporter.shutdown(timeout=2.0)
+
+
+def test_flush_sync_shares_single_deadline_across_chained_batches():
+    release_second = threading.Event()
+    second_started = threading.Event()
+    attempts: list[int] = []
+
+    def send(batch):
+        attempts.append(len(batch["events"]))
+        if len(attempts) == 1:
+            time.sleep(0.08)
+            return True
+        second_started.set()
+        release_second.wait(5.0)
+        return True
+
+    reporter = ft.FeatureTelemetry(
+        enabled=True,
+        sender=send,
+        flush_threshold=8,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    try:
+        for i in range(8):
+            assert reporter.record(
+                feature="fusion", outcome="success", image_width=100 + i, image_height=140
+            )
+        for i in range(8):
+            assert reporter.record(
+                feature="align", outcome="success", image_width=200 + i, image_height=140
+            )
+        t0 = time.monotonic()
+        ok = reporter.flush_sync(timeout=0.2)
+        elapsed = time.monotonic() - t0
+        assert ok is False
+        assert second_started.wait(1.0)
+        assert elapsed < 0.8
+    finally:
+        release_second.set()
+        reporter.shutdown(timeout=2.0)
+
+
+def test_cli_exit_waits_for_chained_followup_batch(tmp_path, monkeypatch):
+    import cv2
+    from core import cli
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_done = threading.Event()
+    attempts: list[int] = []
+
+    def send(batch):
+        attempts.append(len(batch["events"]))
+        if len(attempts) == 1:
+            first_started.set()
+            assert release_first.wait(5.0)
+            return True
+        time.sleep(0.15)
+        second_done.set()
+        return True
+
+    telemetry = ft.FeatureTelemetry(
+        enabled=True,
+        sender=send,
+        flush_threshold=2,
+        flush_interval=900.0,
+        platform_provider=lambda: "windows",
+        version_provider=lambda: "2.1.3",
+    )
+    monkeypatch.delenv(ft.DISABLE_ENV_VAR, raising=False)
+    monkeypatch.setattr(ft, "_SINGLETON", telemetry)
+
+    configs = {}
+    inputs = []
+    for idx, (method, align) in enumerate((("dct", "none"), ("gfgfgf", "ecc"))):
+        folder = tmp_path / f"stack_{idx}"
+        folder.mkdir()
+        for frame in range(2):
+            img = np.full((32, 32, 3), 80 + frame * 30, dtype=np.uint8)
+            cv2.imwrite(str(folder / f"{frame}.png"), img)
+        inputs.append(str(folder))
+        configs[folder.name] = {"method": method, "align": align}
+    config_path = tmp_path / "settings.json"
+    config_path.write_text(json.dumps(configs), encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    release_timer = None
+    try:
+        def _release_when_followup_buffered() -> None:
+            if first_started.wait(10.0):
+                deadline = time.monotonic() + 10.0
+                while telemetry.pending_count() < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.05)
+                release_first.set()
+
+        release_timer = threading.Thread(target=_release_when_followup_buffered, daemon=True)
+        release_timer.start()
+        rc = cli.run_cli([
+            "-i", *inputs, "--output-dir", str(out_dir),
+            "--config", str(config_path), "--experimental", "--depth-map",
+            "--cpu", "-t", "1",
+        ])
+        assert rc == 0
+        assert second_done.is_set()
+        assert len(attempts) >= 2
+        assert sum(attempts) >= 4
+        assert telemetry.pending_count() == 0
+    finally:
+        release_first.set()
+        if release_timer is not None:
+            release_timer.join(timeout=2.0)
+        telemetry.shutdown(timeout=2.0)
