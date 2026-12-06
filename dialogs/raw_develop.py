@@ -52,8 +52,8 @@ from core.raw_develop import (
     validate_dng_converter_path,
 )
 from locales import trans
-from ui.styles import build_stylesheet
-from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette
+from ui import styles
+from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from utils.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 
@@ -265,6 +265,8 @@ class RawDevelopDialog(QDialog):
         preview_header.addWidget(self.btn_choose_sample)
 
         preview_lay.addLayout(preview_header)
+        self._preview_layout = preview_lay
+        self._preview_header = preview_header
 
         self.preview_stage = QFrame(preview_card)
         self.preview_stage.setObjectName("rawPreviewStage")
@@ -305,7 +307,7 @@ class RawDevelopDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(450)
+        self._controls_scroll = scroll
 
         controls_container = QWidget()
         controls_lay = QVBoxLayout(controls_container)
@@ -551,7 +553,8 @@ class RawDevelopDialog(QDialog):
         self._theme = resolved
         t = palette(resolved)
         r = RADIUS
-        f = FONT
+        points = styles.CURRENT_FONT_SIZE
+        f = ui_font_sizes(points)
         w = WEIGHT
         extra = f"""
 QFrame#rawPreviewCard {{
@@ -595,7 +598,26 @@ QLabel#rawStatusBadge[state="idle"] {{
     color: {t['textMuted']};
 }}
 """
-        self.setStyleSheet(build_stylesheet(resolved) + extra)
+        self.setStyleSheet(styles.build_stylesheet(resolved, font_size=points) + extra)
+        enlarged = points > FONT['body']
+        controls_width = 450
+        if enlarged:
+            self._preview_layout.insertWidget(0, self.lbl_preview_title)
+            controls_width = max(
+                controls_width,
+                self._controls_scroll.widget().minimumSizeHint().width()
+                + self._controls_scroll.verticalScrollBar().sizeHint().width(),
+            )
+        else:
+            self._preview_header.insertWidget(0, self.lbl_preview_title)
+        self._controls_scroll.setMinimumWidth(controls_width)
+        self.lbl_preview_summary.setWordWrap(enlarged)
+        summary_policy = QSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred if enlarged else QSizePolicy.Policy.Fixed,
+        )
+        summary_policy.setHeightForWidth(enlarged)
+        self.lbl_preview_summary.setSizePolicy(summary_policy)
 
     # ------------------------------------------------------------------
     # Settings <-> Controls Synchronization

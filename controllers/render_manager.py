@@ -800,6 +800,8 @@ class RenderManager:
             or getattr(self, "_substack_mode", False)
             or self._render_after_load is not None
             or getattr(getattr(self.window, "source_manager", None), "_load_worker", None) is not None
+            or getattr(self.window, '_roi_align_restore', None) is not None
+            or getattr(self.window, '_roi_restore_waiting', None) is not None
             or getattr(self, "context_worker", None) is not None
             or self._render_worker_active()
         )
@@ -1941,6 +1943,14 @@ class RenderManager:
         roi_mode = "crop"
         roi_base_index = 0
         use_roi_aligned_images = False
+        if (not is_substack and not is_stack_outputs
+                and (getattr(window, '_roi_align_restore', None)
+                     or getattr(window, '_roi_restore_waiting', None))):
+            self._restore_ui_controls()
+            self._abort_compare_run()
+            self._start_status = "loading"
+            window.statusBar().showMessage(trans.t("roi_aligning"), 5000)
+            return
         
         # 检查ROI模式是否激活，并从右侧面板获取ROI区域
         if not is_substack and not is_stack_outputs and getattr(window, 'roi_mode_active', False) and window.roi_aligned_images:
@@ -2729,6 +2739,9 @@ class RenderManager:
                 # 如果是ROI模式下的融合，退出ROI模式（但保留对齐图像供复用）
                 if getattr(window, 'roi_mode_active', False):
                     window.roi_mode_active = False
+                    mark_changed = getattr(window, '_mark_project_setting_changed', None)
+                    if callable(mark_changed):
+                        mark_changed()
                     # 不清空 roi_aligned_images，保留供下次复用
                     if hasattr(window, 'lbl_result_img'):
                         window.lbl_result_img.roi_mode = False
@@ -2790,7 +2803,6 @@ class RenderManager:
                 if getattr(window, "wipe_active", False):
                     window.refresh_wipe_controls()
 
-                window.result_control_bar.setVisible(False)
                 window.result_slider.setEnabled(False)
                 window.current_result_index = -1
                 window.add_label_action.setEnabled(True)
@@ -2851,6 +2863,7 @@ class RenderManager:
                         window.aligned_stack_dir = None
                         window.output_list.clearSelection()
                         window.output_list.setCurrentRow(-1)
+                        window.lbl_result_info.setText("")
                         window.result_control_bar.setVisible(False)
                         logger.info("Preview registration completed (not added to output history)")
                     else:
@@ -2943,6 +2956,9 @@ class RenderManager:
                 result_info.update(elapsed_seconds=round(total_time, 3),
                                    dispatch_display_seconds=round(dispatch_time, 3),
                                    alignment_reuse=reuse)
+            if output_record is not None:
+                output_record.elapsed_seconds = total_time
+                window.output_manager.refresh_result_info()
 
             info_lines = [trans.t('info_total_time').format(total_time)]
             completion_notice = ''

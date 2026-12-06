@@ -5,9 +5,9 @@ from copy import copy
 from typing import Any
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QMimeData, QRectF, Qt, QUrl
+from PyQt6.QtCore import QEvent, QMimeData, QRectF, Qt, QSignalBlocker, QUrl
 from PyQt6.QtGui import QDrag, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
-from PyQt6.QtWidgets import QApplication, QListWidget
+from PyQt6.QtWidgets import QApplication, QAbstractItemView, QListWidget
 
 from utils.image_utils import get_imwrite_params
 
@@ -27,11 +27,54 @@ class OutputListWidget(QListWidget):
         self._temp_dirs: list[str] = []
         self._drag_active = False
         self._drag_cleanup_requested = False
+        self._dropping_reorder = False
+        self._order_changed = False
+        self.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.itemChanged.connect(self._apply_output_name)
+        self.model().rowsMoved.connect(self._rows_moved)
 
     def set_window(self, window: Any) -> None:
         if self._drag_active and window is not self._window:
             self._drag_cleanup_requested = True
         self._window = window
+
+    def _apply_output_name(self, item) -> None:
+        if item.flags() & Qt.ItemFlag.ItemIsEditable and self._window is not None:
+            self._window.output_manager.apply_output_name(item)
+
+    def _rows_moved(self, _parent, first, last, _dest_parent, destination) -> None:
+        if self._window is not None:
+            manager = self._window.output_manager
+            manager.move_output_rows(first, last, destination)
+            if self._dropping_reorder:
+                self._order_changed = True
+            else:
+                manager.refresh_reordered_output_comparison()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        # Preserve the current record and any aligned-frame preview while Qt
+        # moves the selected rows. The model retains selection by item identity.
+        self._dropping_reorder = True
+        self._order_changed = False
+        try:
+            with QSignalBlocker(self):
+                super().dropEvent(event)
+        finally:
+            self._dropping_reorder = False
+        if self._order_changed:
+            self._window.output_manager.refresh_reordered_output_comparison()
+
+    def _start_reorder_drag(self) -> None:
+        mode = self.dragDropMode()
+        action = self.defaultDropAction()
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        try:
+            super().startDrag(Qt.DropAction.MoveAction)
+        finally:
+            if not sip.isdeleted(self):
+                self.setDefaultDropAction(action)
+                self.setDragDropMode(mode)
 
     def set_aligned_stack_icon(self, item, thumbnail=None) -> None:
         # Store only the tiny display image; records and export pixels stay intact.
@@ -196,6 +239,10 @@ class OutputListWidget(QListWidget):
         return watermark.burn(image, wm_cfg)
 
     def startDrag(self, supportedActions: Qt.DropAction) -> None:  # noqa: N802
+        if (self._window is not None and not self._drag_active
+                and QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier):
+            self._start_reorder_drag()
+            return
         # The payload can point to the user's existing file or stack folder.
         supportedActions &= Qt.DropAction.CopyAction
         if not supportedActions or self._window is None or self._drag_active:
@@ -258,7 +305,8 @@ class OutputListWidget(QListWidget):
                 if path:
                     paths.append(path)
                     continue
-                task = self._snapshot_drag_task(row, item.text(), record, fmt)
+                label = record.label if record is not None else item.text()
+                task = self._snapshot_drag_task(row, label, record, fmt)
                 if task is not None:
                     encode_tasks.append((len(paths), task))
                     paths.append(None)

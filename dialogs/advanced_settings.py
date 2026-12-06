@@ -166,6 +166,7 @@ class AdvancedSettingsDialog(QDialog):
         self.manual_tile_disclosure.toggled.connect(self._fit_page)
         self.sensor_cleanup_disclosure.toggled.connect(self._fit_page)
         self.registration_options_disclosure.toggled.connect(self._fit_page)
+        self.ecc_registration_disclosure.toggled.connect(self._fit_page)
         self.chk_ask_scale.toggled.connect(self._fit_page)
 
     def showEvent(self, event):
@@ -323,6 +324,15 @@ class AdvancedSettingsDialog(QDialog):
         self.chk_ui_icc_preview.setToolTip(trans.t("ui_icc_preview_setting_hint"))
         register_help_target(self.chk_ui_icc_preview, "adv_export_color")
         export_color.addRow(self.chk_ui_icc_preview)
+        self.combo_export_copy_path = QComboBox()
+        self.combo_export_copy_path.setProperty('controlId', 'combo_export_copy_path')
+        for mode in ('default', 'always', 'never'):
+            self.combo_export_copy_path.addItem(trans.t(f'export_copy_path_{mode}'), mode)
+        mode = getattr(w, 'export_copy_path', 'default')
+        self.combo_export_copy_path.setCurrentIndex(max(0, self.combo_export_copy_path.findData(mode)))
+        self.combo_export_copy_path.setToolTip(trans.t('export_copy_path_hint'))
+        register_help_target(self.combo_export_copy_path, 'adv_export_color')
+        export_color.addRow(trans.t('export_copy_path_preference'), self.combo_export_copy_path)
 
         from core.raw_develop import load_raw_develop_settings
         raw_cfg = load_raw_develop_settings()
@@ -466,6 +476,22 @@ class AdvancedSettingsDialog(QDialog):
                      "registration_width", "parameter_help_registration_width")
         getter = getattr(w, 'registration_parameters_for', None)
         memory = getattr(w, '_registration_parameters_by_method', {})
+        current_method = getattr(w, 'current_alignment_method', None)
+        self._ecc_registration_method = (
+            'both' if callable(current_method) and current_method() == 'both' else 'ecc')
+        method = self._ecc_registration_method
+        values = getter(method) if callable(getter) else desktop_registration_parameters(method, memory.get(method))
+        specs = tuple(spec for spec in registration_parameter_specs(method)
+                      if spec.key in ('iterations', 'epsilon'))
+        self.ecc_registration_panel = AlgorithmParameterPanel()
+        self.ecc_registration_panel.setProperty('controlId', 'ecc_registration_panel')
+        self.ecc_registration_panel.set_parameters(specs, {spec.key: values[spec.key] for spec in specs})
+        self._initial_ecc_fields = self.ecc_registration_panel.values()
+        self.ecc_registration_disclosure = _disclosure(
+            page_lay, trans.t(get_registration(method).label_key),
+            'ecc_registration_disclosure', self.ecc_registration_panel)
+        register_help_target(self.ecc_registration_disclosure, 'registration')
+        register_help_target(self.ecc_registration_panel, 'registration')
         self._initial_openfocus = (getter('openfocus') if callable(getter)
                                    else desktop_registration_parameters('openfocus', memory.get('openfocus')))
         self.openfocus_registration_panel = AlgorithmParameterPanel()
@@ -1144,6 +1170,7 @@ class AdvancedSettingsDialog(QDialog):
     def _show_error(self, message, field):
         for panel, disclosure in ((self.manual_tile_panel, self.manual_tile_disclosure),
                                   (self.sensor_cleanup, self.sensor_cleanup_disclosure),
+                                  (self.ecc_registration_panel, self.ecc_registration_disclosure),
                                   (self.openfocus_registration_panel, self.registration_options_disclosure)):
             if panel is field or panel.isAncestorOf(field):
                 disclosure.setChecked(True)
@@ -1169,6 +1196,7 @@ class AdvancedSettingsDialog(QDialog):
             'reg_downscale_width': int(self.spin_reg_width.value()),
             'output_name_prefix': self.output_prefix.text(),
             'strip_exif_on_export': self.chk_strip_exif_on_export.isChecked(),
+            'export_copy_path': self.combo_export_copy_path.currentData(),
             'enable_ui_icc_preview': self.chk_ui_icc_preview.isChecked(),
             'output_filename_template': self.output_template.text().strip(),
             'render_complete_sound': self.chk_render_complete_sound.isChecked(),
@@ -1197,6 +1225,7 @@ class AdvancedSettingsDialog(QDialog):
         w = self.window_main
         spins = [editor for editor, _ in self._tile_fields.values() if editor.isEnabled()]
         spins.append(self.spin_reg_width)
+        spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([
                 self.spin_danmaku_font_size,
@@ -1243,6 +1272,19 @@ class AdvancedSettingsDialog(QDialog):
                 draft['_registration_parameters_by_method'] = {
                     **getattr(w, '_registration_parameters_by_method', {}),
                     'openfocus': {**self._initial_openfocus, **reg_edits}}
+        try:
+            ecc_values = self.ecc_registration_panel.values()
+        except (TypeError, ValueError) as exc:
+            self._show_error(str(exc), self.ecc_registration_panel)
+            return
+        ecc_edits = {key: value for key, value in ecc_values.items()
+                     if value != self._initial_ecc_fields[key]}
+        if ecc_edits:
+            memory = draft.setdefault('_registration_parameters_by_method',
+                                      dict(getattr(w, '_registration_parameters_by_method', {})))
+            method = self._ecc_registration_method
+            memory[method] = desktop_registration_parameters(
+                method, {**memory.get(method, {}), **ecc_edits})
         if not draft and not self._reports_choice_touched:
             self.accept()
             return

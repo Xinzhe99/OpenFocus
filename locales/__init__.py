@@ -31,6 +31,7 @@ from .batch_ome_i18n import BATCH_OME_TRANSLATIONS
 from .fusion_mask_i18n import FUSION_MASK_TRANSLATIONS
 from .microscope_scan_i18n import MICROSCOPE_SCAN_TRANSLATIONS
 from .retouch_project_i18n import RETOUCH_PROJECT_TRANSLATIONS
+from .sharpness_curve_i18n import SHARPNESS_CURVE_TRANSLATIONS
 from ._retouch_macro import RETOUCH_MACRO_TRANSLATIONS
 from .ui_polish_i18n import get_ui_polish_pack
 from .stackmff_v4_i18n import get_stackmff_v4_pack
@@ -638,6 +639,22 @@ _ALIGNMENT_CONTROLS_TEXT = {
     ),
 }
 
+_ROI_COORDINATE_LABELS = {
+    'en': ('X (pixels)', 'Y (pixels)', 'Width (pixels)', 'Height (pixels)'),
+    'zh': ('X（像素）', 'Y（像素）', '宽度（像素）', '高度（像素）'),
+    'de': ('X (Pixel)', 'Y (Pixel)', 'Breite (Pixel)', 'Höhe (Pixel)'),
+    'es': ('X (píxeles)', 'Y (píxeles)', 'Anchura (píxeles)', 'Altura (píxeles)'),
+    'fr': ('X (pixels)', 'Y (pixels)', 'Largeur (pixels)', 'Hauteur (pixels)'),
+    'it': ('X (pixel)', 'Y (pixel)', 'Larghezza (pixel)', 'Altezza (pixel)'),
+    'ja': ('X（ピクセル）', 'Y（ピクセル）', '幅（ピクセル）', '高さ（ピクセル）'),
+    'ko': ('X(픽셀)', 'Y(픽셀)', '너비(픽셀)', '높이(픽셀)'),
+    'nl': ('X (pixels)', 'Y (pixels)', 'Breedte (pixels)', 'Hoogte (pixels)'),
+    'pl': ('X (piksele)', 'Y (piksele)', 'Szerokość (piksele)', 'Wysokość (piksele)'),
+    'pt': ('X (píxeis)', 'Y (píxeis)', 'Largura (píxeis)', 'Altura (píxeis)'),
+    'ru': ('X (пиксели)', 'Y (пиксели)', 'Ширина (пиксели)', 'Высота (пиксели)'),
+}
+
+
 _RENDER_TIMING_KEYS = (
     'info_registration_stage_time', 'info_deferred_warp_time',
     'info_preparation_time', 'info_finalization_time', 'info_dispatch_display_time',
@@ -1173,6 +1190,8 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     align_controls = _ALIGNMENT_CONTROLS_TEXT.get(code)
     if align_controls is not None:
         table.update(zip(_ALIGNMENT_CONTROLS_KEYS, align_controls))
+    table.update(zip(('roi_input_x', 'roi_input_y', 'roi_input_width', 'roi_input_height'),
+                     _ROI_COORDINATE_LABELS.get(code, _ROI_COORDINATE_LABELS['en'])))
     render_timings = _RENDER_TIMING_LABELS.get(code)
     if render_timings:
         seconds = '초' if code == 'ko' else ' с' if code == 'ru' else ' s'
@@ -1214,6 +1233,7 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     table.update(RETOUCH_PROJECT_TRANSLATIONS.get(code, {}))
     table.update(get_ui_polish_pack(code))
     table.update(get_stackmff_v4_pack(code))
+    table.update(SHARPNESS_CURVE_TRANSLATIONS.get(code, {}))
     return table
 
 

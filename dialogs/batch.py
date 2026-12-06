@@ -2339,27 +2339,6 @@ class FolderImportDialog(QDialog):
         self.summary_label = QLabel()
         self.summary_label.setObjectName("mutedLabel")
         self.summary_label.setWordWrap(True)
-        if self.image_count is None:
-            self.summary_label.hide()
-        elif self.image_count > 0 and (self.subfolder_count or 0) > 0:
-            self.summary_label.setText(
-                trans.t('import_folder_summary_images_and_subfolders').format(
-                    images=self.image_count,
-                    subfolders=self.subfolder_count,
-                )
-            )
-        elif self.image_count > 0:
-            self.summary_label.setText(
-                trans.t('import_folder_summary_images').format(images=self.image_count)
-            )
-        elif (self.subfolder_count or 0) > 0:
-            self.summary_label.setText(
-                trans.t('import_folder_summary_subfolders_only').format(
-                    subfolders=self.subfolder_count,
-                )
-            )
-        else:
-            self.summary_label.setText(trans.t('import_folder_summary_empty'))
         layout.addWidget(self.summary_label)
 
         self.rb_single = QRadioButton(trans.t('import_option_single'))
@@ -2384,6 +2363,44 @@ class FolderImportDialog(QDialog):
         btn_layout.addWidget(self.cancel_button)
 
         layout.addLayout(btn_layout)
+        self.rb_single.toggled.connect(self._update_summary)
+        self._update_summary()
+
+    def _update_summary(self):
+        single = self.is_single_stack()
+        nested_only = single and self.image_count == 0 and bool(self.subfolder_count)
+        self.ok_button.setEnabled(not nested_only)
+        if single and self.image_count is not None:
+            text = trans.t("single_stack_folder_count").format(count=self.image_count)
+            if nested_only:
+                text += "\n" + trans.t("single_stack_folder_nested")
+            self.summary_label.setText(text)
+            return
+        if self.image_count is None:
+            self.summary_label.hide()
+        elif self.image_count > 0 and (self.subfolder_count or 0) > 0:
+            self.summary_label.setText(
+                trans.t('import_folder_summary_images_and_subfolders').format(
+                    images=self.image_count,
+                    subfolders=self.subfolder_count,
+                )
+            )
+        elif self.image_count > 0:
+            self.summary_label.setText(
+                trans.t('import_folder_summary_images').format(images=self.image_count)
+            )
+        elif (self.subfolder_count or 0) > 0:
+            self.summary_label.setText(
+                trans.t('import_folder_summary_subfolders_only').format(
+                    subfolders=self.subfolder_count,
+                )
+            )
+        else:
+            self.summary_label.setText(trans.t('import_folder_summary_empty'))
+
+    def accept(self):
+        if self.ok_button.isEnabled():
+            super().accept()
 
     def is_single_stack(self) -> bool:
         """返回 True 表示单组图像栈，False 表示多组图像栈（批处理）"""
