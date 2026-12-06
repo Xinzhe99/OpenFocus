@@ -1,8 +1,8 @@
 # OpenFocus
 
-> OpenFocus is an open-source focus stacking application for desktop and command-line use. It combines photos taken at different focus distances into one image with extended depth of field for macro photography, microscopy, and other close-up work.
+> OpenFocus is an open-source focus stacking application (Apache License 2.0) for desktop and command-line use. It aligns and combines photos or video frames taken at different focus distances into one all-in-focus image for macro photography, microscopy, and industrial inspection.
 
-OpenFocus supports source-frame alignment, focus stacking, depth maps, retouching, and batch processing. Desktop builds are available for Windows x64, macOS on Apple silicon, and Linux x86-64. The headless CLI is available on PyPI as `openfocus` and supports reusable processing recipes.
+OpenFocus includes 11 fusion methods (classical OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT, and neural StackMFF V1–V4), 5 alignment modes, interactive Live Preview, 16-bit end-to-end processing with OME-TIFF and ICC color management, calibrated 3D depth surfaces with interactive HTML5/OBJ/float32-TIFF export, per-frame exclusion masks, source-locked retouching, stack video export, batch/watch-folder processing, and a headless CLI on PyPI (`openfocus`) with reusable recipes.
 
 ## Get OpenFocus
 

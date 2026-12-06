@@ -5,9 +5,9 @@ sampling and MSE training objective follow StackMFF V2 (Xie et al.,
 *Engineering Applications of Artificial Intelligence* 162 (2025) 112667).
 
 The retrained wrapper and weights derive from the StackMFF V3 research release
-(StackMFF V3 License 1.0, copyright (c) 2026 Xinzhe Xie). The reused backbone
-in ``core.models.stackmff_v3.network`` is the earlier MIT-licensed snapshot.
-See ``docs/THIRD_PARTY_NOTICES.md`` for provenance and distribution terms.
+and are distributed in OpenFocus under the Apache License, Version 2.0
+(copyright (c) 2026 Xinzhe Xie). See ``LICENSE`` and
+``docs/THIRD_PARTY_NOTICES.md`` for provenance and third-party terms.
 
 Training: ``forward(x)`` returns per-layer logits ``[B, N, H, W]``; the MSE is
 computed on ``depth_from_logits(logits)``.

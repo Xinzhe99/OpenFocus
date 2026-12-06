@@ -204,6 +204,7 @@ def context_for(locale: dict) -> dict:
             "features": render_features(locale["why"]["features"]),
             "workflow_bullets": render_bullets(locale["workflow"]["bullets"]),
             "detail_bullets": render_bullets(locale["detail"]["bullets"]),
+            "depth_bullets": render_bullets(locale["depth_section"]["bullets"]),
             "download_cards": render_downloads(locale),
             "cli_lines": render_cli(locale["cli"]["lines"]),
         }
@@ -274,9 +275,10 @@ def build_assets() -> list[Path]:
     save_webp(ROOT / "assets/readme/method-comparison_poster.jpg",
               ASSETS / "method-comparison.webp", 1200)
     save_webp(ROOT / "assets/readme/retouch_poster.jpg", ASSETS / "retouch.webp", 1200)
+    save_webp(ROOT / "assets/readme/depth_poster.jpg", ASSETS / "depth.webp", 1200)
     shutil.copyfile(ROOT / "assets/benchmark.png", ASSETS / "benchmark.png")
     made += [ASSETS / "ui.webp", ASSETS / "method-comparison.webp",
-             ASSETS / "retouch.webp", ASSETS / "benchmark.png"]
+             ASSETS / "retouch.webp", ASSETS / "depth.webp", ASSETS / "benchmark.png"]
 
     og = cover(Image.open(ROOT / "assets/ui.png").convert("RGB"), 1200, 630)
     og.save(ASSETS / "og.jpg", "JPEG", quality=86, optimize=True, progressive=True)

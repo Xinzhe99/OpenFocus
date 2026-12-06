@@ -1,7 +1,7 @@
 {
   "skip": "Zum Inhalt springen",
   "title": "OpenFocus — Focus Stacking, Pixel für Pixel",
-  "desc": "OpenFocus richtet einen Fokusstapel aus und fügt ihn zu einem durchgehend scharfen Bild zusammen. 11 Fusionsalgorithmen einschließlich des experimentellen neuronalen StackMFF V4, durchgehend 16 Bit mit OME-TIFF und ICC-Farbmanagement, Tiefenkarten, fortsetzbare Retusche und eine Headless-CLI.",
+  "desc": "OpenFocus richtet Fokusstapel aus und fügt sie zu einem durchgehend scharfen Bild zusammen: 11 Fusionsverfahren (OpenFocus A/B/C, klassisch & StackMFF V1–V4), Live-Vorschau, durchgehend 16 Bit mit OME-TIFF und ICC-Farbmanagement, 3D-Tiefenflächen, Ausschlussmasken, quellgesicherte Retusche, Videoexport und Headless-CLI.",
   "nav": {
     "features": "Funktionen",
     "workflow": "Ablauf",
@@ -23,7 +23,7 @@
       "5 Ausrichtungsmodi",
       "Durchgehend 16 Bit",
       "12 Oberflächensprachen",
-      "Anwendung unter Apache 2.0 · StackMFF-Modellbedingungen je nach Version"
+      "Apache 2.0 Open Source"
     ],
     "cta_windows": "Für Windows herunterladen",
     "cta_macos": "Für macOS herunterladen",
@@ -31,7 +31,7 @@
     "cta_github": "Auf GitHub ansehen",
     "desktop_label": "Stabile Desktop-Versionen zum Download:",
     "meta": "Windows 10/11 · macOS mit Apple Silicon · Linux x86-64 (Desktop und CLI)",
-    "shot_alt": "Das OpenFocus-Fenster mit einem Stapel aus neun Aufnahmen, einem Schieberegler zum Bildvergleich und einem 50-mm-Maßstabsbalken im fusionierten Bild."
+    "shot_alt": "OpenFocus-Arbeitsbereich: 29-Aufnahmen-2K-Demostapel (© 悦悦GAKU) mit aktivem A/B-Schiebevergleich."
   },
   "why": {
     "eyebrow": "Warum OpenFocus",
@@ -39,74 +39,74 @@
     "sub": "11 Fusionsalgorithmen, eine Ausrichtung passend zu deinem Aufnahmeaufbau und eine Arbeitsfläche, auf der du das Ergebnis in jeder Zoomstufe prüfen kannst.",
     "features": [
       {
-        "title": "KI-Fusion und klassische Verfahren",
-        "body": "Sieben stabile klassische Verfahren (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), experimentelle neuronale Streaming-Fusion und Tiefenschätzung mit StackMFF V4 sowie die älteren Modelle StackMFF V1–V3."
+        "title": "Schnelle Fusion & Live-Vorschau",
+        "body": "Passe OpenFocus A/B/C-Parameter in Echtzeit mit Split-Ansicht an oder nutze Guided Filter, GFG-FGF, DCT, DTCWT und StackMFF V1–V4."
       },
       {
-        "title": "Ausrichtung passend zum Aufnahmeaufbau",
-        "body": "Ohne Ausrichtung, mit SIFT-Homographie, mit ECC, mit ECC-verfeinerter Homographie oder mit einer auf einen Suchbereich begrenzten Ähnlichkeitstransformation für Verschiebung, Drehung und Skalierung."
+        "title": "Ausrichtung & Stapelkuratierung",
+        "body": "Fünf Ausrichtungsmodi (Keine, SIFT-Homographie, ECC, ECC-verfeinert, Ähnlichkeitssuche), Bereichsauswahl, Belichtungsreferenz und bildweise Ausschlussmasken."
       },
       {
-        "title": "Durchgehend 16 Bit",
-        "body": "Laden, fusionieren und exportieren, ohne auf 8 Bit zu reduzieren. Unterstützt OME-TIFF-Mikroskopie-Z-Stapel, kalibriertes Scan-Stitching, µm/px-Metadaten, Monitor-ICC-Vorschau und 16-Bit-Fusion gemischter Profile."
+        "title": "16-Bit, OME-TIFF & ICC-Farbe",
+        "body": "Durchgehend 16 Bit von Laden bis Export: OME-TIFF-Z-Stapel, kalibriertes Scan-Stitching, RAW/HEIC, Monitor-ICC-Vorschau und 16-Bit-Fusion gemischter Profile."
       },
       {
-        "title": "Vergleichen und übernehmen",
-        "body": "Berechne das Ergebnis für jedes Verfahren einmal und prüfe alle Ergebnisse im selben Bildausschnitt. Übernimm das beste Ergebnis oder kopiere dessen Parameter ins Hauptfenster."
+        "title": "Tiefenkarte, 3D & Messung",
+        "body": "Acht Tiefenverfahren, physische Z-Kalibrierung, Linienprofile & Stufenhöhen (CSV), 32-Bit-Float-TIFF, texturiertes OBJ, Stereo, Turntable und 3D-HTML."
       },
       {
-        "title": "Retusche mit Originalaufnahmen",
-        "body": "Übertrage scharfe Details aus der passenden Aufnahme: synchronisiertes Zoomen und Verschieben, weicher Pinsel und Wiederherstellungspinsel, Rückgängig pro Strich, automatischer Hintergrund, bildweise Ausschlussmasken und fortsetzbare Retusche-Projekte."
+        "title": "Quellgesicherte Retusche",
+        "body": "Male Details direkt aus Quellaufnahmen mit synchronem Zoom/Pan, strichweisem Rückgängig, Auto-Hintergrund, Schärfe-/Tiefen-Overlays und fortsetzbaren Projekten."
       },
       {
-        "title": "Bei Bedarf ohne grafische Oberfläche",
-        "body": "Die gleiche Verarbeitungskette als <code>openfocus</code> — mit Stapelordnern und Videodateien, wiederverwendbaren Rezepten, darktable-Integration, <code>--dry-run</code>, <code>--resume</code> und JSON-Ausgabe."
+        "title": "Stapel, Video, CLI & Agent",
+        "body": "Verarbeite Ordner und Videos mit Render-Queue und Watch-Folder, exportiere Stapelvideos (MP4/HEVC/ProRes/GIF) oder automatisiere via <code>openfocus</code> und <code>openfocus ctl</code>."
       }
     ]
   },
   "workflow": {
     "eyebrow": "Ablauf",
-    "title": "Laden. Ausrichten. Fusionieren. Retuschieren.",
-    "sub": "In der Stapelansicht und an der Schärfekurve erkennst du schon vor der Fusion, in welcher Aufnahme welches Detail scharf ist.",
+    "title": "Laden. Live abstimmen. Ausrichten. Fusionieren.",
+    "sub": "Erkenne Schärfebereiche auf der Schärfekurve, optimiere live und vergleiche Verfahren vor dem Export.",
     "bullets": [
       {
-        "b": "Vergleich mit Schieberegler",
-        "t": "Verschiebe die Trennlinie zwischen einer Originalaufnahme und dem Ergebnis in jeder Zoomstufe."
+        "b": "Live-Vorschau & Schieberegler",
+        "t": "Passe Parameter in Echtzeit an oder ziehe die A/B-Trennlinie zwischen Einzelbild und Ergebnis bis 1:1."
       },
       {
         "b": "Verfahrensvergleich",
-        "t": "Fusioniere das gesamte Bild einmal pro Verfahren und vergleiche anschließend denselben Ausschnitt nebeneinander."
+        "t": "Berechne klassische und KI-Verfahren einmal und vergleiche denselben Ausschnitt nebeneinander."
       },
       {
-        "b": "Tiefenkarte und 3D",
-        "t": "Acht Verfahren mit Tiefenberechnung, Farbskalen, manuelle Z-Kalibrierung, kalibrierte Linienprofile (CSV), 32-Bit-Float-TIFF-Tiefenexport und Export als texturiertes OBJ."
+        "b": "Stapel, Queue & Watch-Folder",
+        "t": "Verarbeite Ordner und Videos zusammen, plane Renderings und prüfe neue Watch-Folder-Eingänge."
       },
       {
-        "b": "Maßstabsbalken und Beschriftungen",
-        "t": "Kalibriere Maßstabsbalken anhand der Metadaten oder gib einen Wert ein. Ergebnisse lassen sich beschriften."
+        "b": "Video, Maßstäbe & Overlays",
+        "t": "Exportiere Stapel als MP4/HEVC/ProRes/GIF und ergänze kalibrierte Maßstabsbalken, Labels und Wasserzeichen."
       }
     ],
-    "img_alt": "Die Ergebnisse der Fusionsverfahren nebeneinander im selben Bildausschnitt."
+    "img_alt": "Seitenweiser Vergleich der Fusionsverfahren am selben Bildausschnitt."
   },
   "detail": {
-    "eyebrow": "Retusche",
-    "title": "Korrigiere das eine Prozent, bei dem die Fusion danebenlag.",
-    "sub": "Für die Retusche stehen genau die Aufnahmen zur Verfügung, aus denen das Ergebnis entstanden ist. So lässt sich jeder Pinselstrich zu seiner Quelle zurückverfolgen. Auch die Tiefenkarten stammen aus diesem Stapel.",
+    "eyebrow": "Retusche & Masken",
+    "title": "Korrigiere das eine Prozent, das nicht perfekt saß.",
+    "sub": "Die Retusche nutzt die exakten Quellaufnahmen; Ausschlussmasken halten Störungen bereits vor der Fusion fern.",
     "bullets": [
       {
-        "b": "Pinsel mit fester Quellaufnahme",
-        "t": "Wähle eine Aufnahme und male damit direkt ins Ergebnis. Die Vorschau aktualisiert sich sofort."
+        "b": "Quellgebundener Pinsel",
+        "t": "Aufnahme wählen, synchron zoomen und direkt ins Ergebnis malen."
       },
       {
-        "b": "Wiederherstellen und rückgängig machen",
-        "t": "Weicher Pinsel, Wiederherstellungspinsel, Rückgängig pro Pinselstrich, bildweise Ausschlussmasken, fortsetzbare Retusche-Projekte und Schutz für vom Export ausgeschlossene Pixel."
+        "b": "Wiederherstellen, Auto-Hintergrund & Undo",
+        "t": "Weicher und Wiederherstellungspinsel, strichweises Undo, Auto-Hintergrund und fortsetzbare Projekte."
       },
       {
-        "b": "Tiefe und Oberfläche",
-        "t": "Acht Verfahren mit Tiefenberechnung, Forschungs-Farbskalen, kalibrierte Linienprofile, 32-Bit-Float-TIFF-Export und die Oberfläche als texturiertes OBJ."
+        "b": "Ausschlussmasken",
+        "t": "Male bildweise Ausschlussmasken direkt auf die Quellaufnahme vor der Fusion."
       }
     ],
-    "img_alt": "Die Retuscheansicht mit einer Originalaufnahme neben dem fusionierten Ergebnis."
+    "img_alt": "Retusche-Arbeitsbereich mit Quellaufnahme neben dem fusionierten Ergebnis."
   },
   "bench": {
     "eyebrow": "Benchmark",
@@ -202,8 +202,8 @@
   "footer": {
     "tagline": "Für jedes Pixel die schärfste Aufnahme.",
     "copyright": "© 2026 OpenFocus Contributors",
-    "app_license": "App-Lizenz (Apache 2.0)",
-    "model_licenses": "StackMFF-Lizenzbedingungen",
+    "app_license": "Apache-2.0-Lizenz",
+    "model_licenses": "Drittanbieter-Lizenzen",
     "changelog": "Änderungsprotokoll",
     "terms": "Nutzungsbedingungen",
     "cite": "Zitieren"
@@ -212,5 +212,25 @@
     "title": "Diese Seite liegt außerhalb des Fokus.",
     "body": "Vielleicht hat sich die Adresse geändert. Auf der Startseite findest du wieder Orientierung.",
     "home": "Zurück zu OpenFocus"
+  },
+  "depth_section": {
+    "eyebrow": "Tiefe & 3D",
+    "title": "Vom Fokusstapel zur kalibrierten 3D-Oberfläche.",
+    "sub": "Berechne Tiefe mit acht Verfahren und prüfe oder exportiere dein Objekt in 2D und interaktivem 3D.",
+    "bullets": [
+      {
+        "b": "Kalibriertes Z & Messungen",
+        "t": "Kalibriere physische Z-Schritte und miss Linienprofile sowie Stufenhöhen als CSV."
+      },
+      {
+        "b": "Interaktives 3D & Beleuchtung",
+        "t": "Drehe texturierte, tiefengefärbte, Ton- oder Drahtgitter-Flächen mit Mehrlicht-Steuerung."
+      },
+      {
+        "b": "Forschungs- & Web-Exporte",
+        "t": "Exportiere 32-Bit-Float-TIFF-Tiefe, texturiertes OBJ, Stereo, Turntable und interaktives 3D-HTML."
+      }
+    ],
+    "img_alt": "OpenFocus 3D-Tiefenansicht mit dem kalibrierten Relief des Demostapels."
   }
 }

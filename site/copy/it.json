@@ -1,7 +1,7 @@
 {
   "skip": "Vai al contenuto",
   "title": "OpenFocus — focus stacking, pixel per pixel",
-  "desc": "OpenFocus allinea una serie di scatti con piani di messa a fuoco diversi e li fonde in un’unica immagine nitida. 11 algoritmi di fusione, incluso il modello neurale sperimentale StackMFF V4, elaborazione a 16 bit con OME-TIFF e gestione ICC, mappe di profondità, ritocco riprendibile e CLI senza interfaccia grafica.",
+  "desc": "OpenFocus allinea e fonde una pila di scatti in un'unica immagine tutta a fuoco: 11 algoritmi (OpenFocus A/B/C, classici e StackMFF V1–V4), Live Preview, 16 bit con OME-TIFF e ICC, superfici 3D, maschere di esclusione, ritocco ancorato, export video e CLI headless.",
   "nav": {
     "features": "Funzionalità",
     "workflow": "Flusso di lavoro",
@@ -23,7 +23,7 @@
       "5 modalità di allineamento",
       "Elaborazione interamente a 16 bit",
       "Interfaccia in 12 lingue",
-      "Applicazione con licenza Apache 2.0 · Condizioni dei modelli StackMFF specifiche per ogni versione"
+      "Open source Apache 2.0"
     ],
     "cta_windows": "Scarica per Windows",
     "cta_macos": "Scarica per macOS",
@@ -31,7 +31,7 @@
     "cta_github": "Vedi su GitHub",
     "desktop_label": "Versioni desktop stabili da scaricare",
     "meta": "Windows 10/11 · macOS Apple Silicon · Linux x86-64, desktop e riga di comando",
-    "shot_alt": "Finestra di OpenFocus con una serie di nove scatti, un divisore di confronto e una barra di scala di 50 mm sull’immagine risultante."
+    "shot_alt": "Area di lavoro OpenFocus: stack demo 2K da 29 fotogrammi (© 悦悦GAKU) con confronto A/B a tendina."
   },
   "why": {
     "eyebrow": "Perché OpenFocus",
@@ -39,74 +39,74 @@
     "sub": "11 algoritmi di fusione, un allineamento adatto alla tua attrezzatura e un’area di lavoro in cui esaminare il risultato a qualsiasi ingrandimento.",
     "features": [
       {
-        "title": "Fusione con IA e metodi classici",
-        "body": "Sette metodi classici stabili (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), fusione neurale in streaming sperimentale e stima della profondità con StackMFF V4, oltre ai modelli legacy StackMFF V1–V3."
+        "title": "Fusione rapida e Live Preview",
+        "body": "Regola OpenFocus A/B/C in tempo reale con vista divisa prima del render completo, oppure usa Guided Filter, GFG-FGF, DCT, DTCWT e StackMFF V1–V4."
       },
       {
-        "title": "Allineamento adatto alla tua attrezzatura",
-        "body": "Nessun allineamento, omografia SIFT, ECC, omografia affinata con ECC oppure ricerca limitata di una trasformazione di similitudine (traslazione, rotazione e scala)."
+        "title": "Allineamento e selezione stack",
+        "body": "Cinque modalità di allineamento (Nessuno, omografia SIFT, ECC, raffinata, ricerca di similarità), selezione intervalli, riferimento esposizione e maschere di esclusione."
       },
       {
-        "title": "16 bit in ogni fase",
-        "body": "Carica, fondi ed esporta senza scendere a 8 bit. Include stack Z OME-TIFF per microscopia, stitching calibrato di scansioni microscopiche, metadati µm/px, gestione colore ICC del monitor e fusione a 16 bit per profili misti."
+        "title": "16 bit, OME-TIFF e ICC",
+        "body": "Flusso a 16 bit dall'inizio alla fine: stack Z OME-TIFF, stitching calibrato, RAW/HEIC, profili ICC monitor e fusione a profili misti."
       },
       {
-        "title": "Confronta prima di scegliere",
-        "body": "Elabora una volta l’immagine con ogni metodo ed esamina sempre la stessa area. Scegli il metodo migliore oppure copiane i parametri nella finestra principale."
+        "title": "Profondità, 3D e misure",
+        "body": "Otto metodi di profondità, calibrazione Z fisica, profili e gradini (CSV), TIFF float 32-bit, OBJ testurizzato, stereo, giradischi e HTML 3D."
       },
       {
-        "title": "Ritocco dagli scatti sorgente",
-        "body": "Recupera il dettaglio dallo scatto che lo contiene: zoom e scorrimento sincronizzati, pennello morbido e di ripristino, annulla intera pennellata, Sfondo automatico, maschere di esclusione per fotogramma e progetti di ritocco riprendibili."
+        "title": "Ritocco ancorato alle sorgenti",
+        "body": "Dipingi dettagli dai fotogrammi reali con zoom sincronizzato, annulla per tratto, Auto Background, mappe nitidezza/profondità e progetti riprendibili."
       },
       {
-        "title": "Riga di comando quando serve",
-        "body": "La stessa catena di elaborazione con <code>openfocus</code>: elaborazione batch di cartelle e video, ricette riutilizzabili, integrazione darktable, <code>--dry-run</code>, <code>--resume</code> e output JSON."
+        "title": "Batch, Video, CLI e Agente",
+        "body": "Elabora cartelle e video con Coda e Cartella osservata, esporta video (MP4/HEVC/ProRes/GIF) o automatizza con <code>openfocus</code> e <code>openfocus ctl</code>."
       }
     ]
   },
   "workflow": {
     "eyebrow": "Flusso di lavoro",
-    "title": "Carica. Allinea. Fondi. Ritocca.",
-    "sub": "Prima di elaborare le immagini, il pannello di navigazione e la curva di nitidezza ti indicano in quale scatto ogni dettaglio è più nitido.",
+    "title": "Carica. Regola live. Allinea. Fondi.",
+    "sub": "Individua la nitidezza sulla curva di fuoco, affina nel Live Preview e confronta i metodi prima di confermare.",
     "bullets": [
       {
-        "b": "Confronto con divisore scorrevole",
-        "t": "Trascina il divisore tra uno scatto sorgente e il risultato a qualsiasi ingrandimento."
+        "b": "Live Preview e tendina A/B",
+        "t": "Regola in tempo reale o trascina il divisore A/B tra sorgente e risultato fino a 1:1."
       },
       {
-        "b": "Confronto tra metodi",
-        "t": "Fondi l’intera immagine una volta per ogni metodo, poi confronta lo stesso dettaglio affiancando i risultati."
+        "b": "Confronto metodi",
+        "t": "Calcola metodi classici e AI una volta sola e confronta lo stesso ritaglio fianco a fianco."
       },
       {
-        "b": "Mappa di profondità e 3D",
-        "t": "Otto metodi generano mappe di profondità. Mappe cromatiche, calibrazione Z fisica, profili lineari calibrati (CSV), esportazione TIFF float a 32 bit ed esportazione OBJ con texture."
+        "b": "Batch, Coda e Cartella osservata",
+        "t": "Elabora più cartelle e video insieme, pianifica i render e controlla i nuovi arrivi."
       },
       {
-        "b": "Barre di scala ed etichette",
-        "t": "Calibra le barre di scala a partire dai metadati o inserisci un valore e aggiungi etichette ai risultati."
+        "b": "Video, scale e sovrapposizioni",
+        "t": "Esporta gli stack in MP4/HEVC/ProRes/GIF con barre di scala, etichette e filigrane."
       }
     ],
-    "img_alt": "Confronto affiancato dei metodi di fusione sulla stessa porzione dell’immagine."
+    "img_alt": "Confronto affiancato dei metodi di fusione sullo stesso dettaglio."
   },
   "detail": {
-    "eyebrow": "Ritocco",
-    "title": "Correggi quell’uno per cento che la fusione ha sbagliato.",
-    "sub": "L’area di ritocco resta vincolata agli scatti usati per generare il risultato, così puoi risalire alla sorgente di ogni pennellata. Le mappe di profondità derivano dalla stessa serie di scatti.",
+    "eyebrow": "Ritocco e Maschere",
+    "title": "Correggi l'ultimo uno per cento.",
+    "sub": "Il ritocco utilizza i fotogrammi reali della fusione; le maschere di esclusione escludono le zone indesiderate prima di fondere.",
     "bullets": [
       {
-        "b": "Pennello vincolato alla sorgente",
-        "t": "Scegli lo scatto e passa il pennello. Il risultato si aggiorna direttamente nell’area di lavoro."
+        "b": "Pennello ancorato alla sorgente",
+        "t": "Scegli il fotogramma, dipingi con zoom sincronizzato e aggiorna sul posto."
       },
       {
-        "b": "Ripristino e annullamento",
-        "t": "Pennello morbido, pennello di ripristino, annullamento di un’intera pennellata, maschere di esclusione per fotogramma, progetti di ritocco riprendibili e protezione dei pixel esclusi dall’esportazione."
+        "b": "Ripristina, Auto Background e annulla",
+        "t": "Pennelli morbido e ripristino, annulla per tratto, Auto Background e progetti riprendibili."
       },
       {
-        "b": "Profondità e superficie",
-        "t": "Otto metodi calcolano la profondità. Mappe cromatiche scientifiche, profili lineari calibrati, esportazione TIFF float a 32 bit ed esportazione della superficie in OBJ con texture."
+        "b": "Maschere di esclusione",
+        "t": "Dipingi maschere per fotogramma direttamente sull'immagine sorgente."
       }
     ],
-    "img_alt": "Area di ritocco con uno scatto sorgente accanto al risultato della fusione."
+    "img_alt": "Spazio di ritocco con fotogramma sorgente accanto al risultato fuso."
   },
   "bench": {
     "eyebrow": "Benchmark",
@@ -202,8 +202,8 @@
   "footer": {
     "tagline": "A ogni pixel il suo scatto più nitido.",
     "copyright": "© 2026 OpenFocus Contributors",
-    "app_license": "Licenza dell’app (Apache 2.0)",
-    "model_licenses": "Licenze di StackMFF",
+    "app_license": "Licenza Apache 2.0",
+    "model_licenses": "Licenze di terze parti",
     "changelog": "Cronologia delle modifiche",
     "terms": "Termini di servizio",
     "cite": "Cita"
@@ -212,5 +212,25 @@
     "title": "Questa pagina è fuori fuoco.",
     "body": "Il link potrebbe essere cambiato. Torna alla pagina iniziale per ritrovare la messa a fuoco.",
     "home": "Torna a OpenFocus"
+  },
+  "depth_section": {
+    "eyebrow": "Profondità e 3D",
+    "title": "Dalla pila di scatti alla superficie 3D calibrata.",
+    "sub": "Stima la profondità con otto metodi e ispeziona, misura o esporta in 2D e 3D interattivo.",
+    "bullets": [
+      {
+        "b": "Asse Z calibrato e misure",
+        "t": "Calibra i passi fisici Z e misura profili e altezze dei gradini con export CSV."
+      },
+      {
+        "b": "3D interattivo e illuminazione",
+        "t": "Ruota superfici testurizzate, colorate, argilla o wireframe con luci da studio."
+      },
+      {
+        "b": "Export scientifici e web",
+        "t": "Esporta TIFF float 32-bit, mesh OBJ, coppie stereo, rotazioni e HTML 3D autonomo."
+      }
+    ],
+    "img_alt": "Visualizzatore 3D OpenFocus con il rilievo calibrato dello stack demo."
   }
 }

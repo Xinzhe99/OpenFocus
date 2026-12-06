@@ -273,13 +273,25 @@ Third party copyrights are property of their respective owners.
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 ```
 
+## OpenFocus algorithms & StackMFF series (Apache License 2.0)
+
+The OpenFocus application, the **OpenFocus A, B, and C** fusion algorithms, and
+the **StackMFF** series (V1, V2, V3, and V4) models, weights, wrappers, and
+inference code bundled in this repository are licensed under the
+**Apache License, Version 2.0** (see [`LICENSE`](../LICENSE) and [`NOTICE`](../NOTICE)).
+
+Other bundled fusion and registration algorithms (such as Guided Filter,
+GFG-FGF, DCT, DTCWT, and OpenCV-based registration methods) and third-party
+dependencies remain governed by their respective upstream and research licenses
+listed in this document.
+
 ## StackMFF V3 — neural fusion model
 
 - **Upstream**: https://github.com/Xinzhe99/StackMFF-V3
-- **License of the bundled snapshot**: MIT, Copyright (c) 2026 Xinzhe Xie.
-  Upstream releases through [v2.0](https://github.com/Xinzhe99/StackMFF-V3/blob/v2.0/LICENSE)
-  used MIT; the [current upstream license](https://github.com/Xinzhe99/StackMFF-V3/blob/main/LICENSE)
-  is a separate source-available license.
+- **License in OpenFocus**: Apache License, Version 2.0 (Copyright (c) 2026 Xinzhe Xie).
+  Earlier upstream snapshots through
+  [v2.0](https://github.com/Xinzhe99/StackMFF-V3/blob/v2.0/LICENSE) were also
+  released under MIT (preserved below for historical provenance).
 - **Vendored code**: `core/models/stackmff_v3/network.py` (the network
   architecture: `StackMFFLoop`, `StackMFFV3` and their building blocks) and
   `core/models/stackmff_v3/model_io.py` (checkpoint loading and the released
@@ -299,22 +311,19 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
   depth and output-mode conventions.
 - **Citation**: see the upstream README for the StackMFF V3 paper reference.
 
-## Retrained StackMFF V1 and V2 — neural stack fusion
+## StackMFF V1, V2, and V4 — neural stack fusion
 
 - **Original methods**: [StackMFF](https://github.com/Xinzhe99/StackMFF) and
-  [StackMFF V2](https://github.com/Xinzhe99/StackMFF-V2), originally MIT licensed.
-- **Retrained variants**: `core/models/stackmff_v1/network.py` and
-  `core/models/stackmff_v2/network.py` adapt the V3-backbone retraining releases.
-  They reuse the MIT-licensed V3 snapshot described above, but the retrained
-  wrappers and checkpoints are derivatives distributed under the StackMFF V3
-  License 1.0 below (Copyright (c) 2026 Xinzhe Xie), unless the licensor grants
-  separate written terms. This license restricts distribution, incorporation
-  into other projects and commercial use.
+  [StackMFF V2](https://github.com/Xinzhe99/StackMFF-V2).
+- **License in OpenFocus**: Apache License, Version 2.0 (Copyright (c) 2026 Xinzhe Xie).
+- **Models and wrappers**: `core/models/stackmff_v1/network.py`,
+  `core/models/stackmff_v2/network.py`, `core/models/stackmff_v4/`, and their
+  bundled ONNX/PyTorch weights.
 - **V1 weights**: `weights/stackmff_final.pth` (658,906 bytes, SHA-256
   `8a530228077a4dc0476258f55dd6e00d0b00d04861b1177bdbe4767eb449fb7d`).
 - **V2 weights**: `weights/stackmff_v2_final.pth` (659,194 bytes, SHA-256
   `f7f2ee36453d6073d62b89289133012b95116c07b208e76f5ba6d00a1f3f2cda`).
-- **Integration**: both backbones pad to a multiple of 64 and OpenFocus preserves
+- **Integration**: V1/V2 backbones pad to a multiple of 64 and OpenFocus preserves
   source bit depth. V1 runs its published two-scale, smoothed inference at the
   original input size, blends luma, and reconstructs chroma from the closest
   source. V2 pads by reflection (or edge replication for very small inputs)
@@ -349,8 +358,8 @@ The Unix acceleration packs use [Python Build Standalone](https://github.com/ast
 and official [PyTorch](https://github.com/pytorch/pytorch) wheels. The pinned
 archives and wheels retain the upstream license files and dependency notices.
 
-The MIT text below covers the vendored V3 snapshot and its released V3 weights;
-the retrained V1/V2 derivatives have the separate terms that follow it.
+The MIT text below is retained for historical provenance of earlier StackMFF
+snapshots.
 
 ```
 MIT License
@@ -374,67 +383,4 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
-
-## StackMFF V3 License 1.0 (retrained V1/V2 derivatives)
-
-In the original text below, “this repository” refers to the StackMFF V3
-research/retraining release, not to all files in the OpenFocus repository.
-The terms apply here to the retrained V1/V2 derivatives identified above.
-
-```text
-# StackMFF V3 License 1.0
-
-SPDX-License-Identifier: LicenseRef-StackMFF-V3-1.0
-
-Copyright (c) 2026 Xinzhe Xie. All rights reserved.
-
-This is a source-available license for research and personal use. It is **not** an open-source license: it does not allow the software to be included in other software projects, or redistributed, without written permission. By using, copying or modifying the Software you accept these terms.
-
-## 1. Definitions
-
-**Software** means the source code, scripts, documentation and model checkpoint distributed in this repository, and any part of them.
-
-**Derivative** means a modified version of the Software, or any work that includes the Software or a modified version of it.
-
-**Distribute** means to make the Software or a Derivative available to anyone other than yourself, by any means, including a public repository, package index, container image, installer, plugin, application bundle, or hosted service.
-
-**Project** means any software program, library, application, tool, pipeline, product or service.
-
-**You** means the individual or legal entity agreeing to these terms.
-
-## 2. Permission
-
-Subject to sections 3 to 6, you may use, copy and modify the Software, and run the released checkpoint, for research, teaching, evaluation, and personal use. Modifications are permitted only for your own use and must not be Distributed.
-
-## 3. Conditions
-
-Without the licensor's prior written permission, you must not:
-
-1. use the Software, a Derivative, or the checkpoint as part of, as a dependency of, or in combination with any Project that is Distributed or otherwise made available to anyone outside your organisation — whether that Project is open source, noncommercial, commercial or otherwise, including a public repository, a released application, a plugin or a service;
-2. Distribute the Software, the checkpoint, or a Derivative;
-3. use the Software, the checkpoint, or a Derivative for any commercial purpose, including in a product or service offered for a fee, or in the business operations of a for-profit organisation;
-4. remove or alter any copyright, license or attribution notice in the Software or a Derivative.
-
-Nothing in this license limits rights you have under applicable law, such as fair use.
-
-## 4. Written permission
-
-Send requests in writing to the licensor at guobuyuwork@163.com. Permission is effective only if given in writing by the licensor and only on the terms it states. The licensor may grant permission for use in an open-source project, integration into another application, commercial use, or redistribution, under separate terms.
-
-## 5. Attribution and citation
-
-Any publication that reports results obtained with the Software must cite the accompanying paper. You may not use the names "StackMFF", "StackMFF V3", or the authors' names to endorse or promote a Project without written permission.
-
-## 6. Termination
-
-Your rights under this license end automatically if you breach these terms. Section 7 survives termination.
-
-## 7. Disclaimer
-
-As far as the law allows, the Software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the Software, under any kind of legal claim.
-
-## 8. Third-party material
-
-This license covers the Software only. Datasets, third-party implementations and image-derived outputs retain the terms of their sources; see `THIRD_PARTY_NOTICES.md`.
 ```

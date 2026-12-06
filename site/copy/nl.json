@@ -1,7 +1,7 @@
 {
   "skip": "Naar de inhoud",
   "title": "OpenFocus — focus stacking, pixel voor pixel",
-  "desc": "OpenFocus lijnt een focusstack uit en voegt de opnamen samen tot één overal scherp beeld. Met 11 fusiealgoritmen waaronder het experimentele neurale StackMFF V4, 16-bits verwerking met OME-TIFF en ICC-kleurbeheer, dieptekaarten, hervatbare retouche en een CLI zonder grafische interface.",
+  "desc": "OpenFocus lijnt focusstapels uit en voegt ze samen tot één scherp beeld: 11 methoden (OpenFocus A/B/C, klassiek & StackMFF V1–V4), Live Preview, 16-bit met OME-TIFF en ICC, 3D-oppervlakken, uitsluitingsmaskers, brongebonden retouche, video-export en headless CLI.",
   "nav": {
     "features": "Functies",
     "workflow": "Werkwijze",
@@ -23,7 +23,7 @@
       "5 uitlijnmodi",
       "16-bits van begin tot eind",
       "12 interfacetalen",
-      "App onder Apache 2.0 · StackMFF-modelvoorwaarden verschillen per release"
+      "Apache 2.0 open source"
     ],
     "cta_windows": "Downloaden voor Windows",
     "cta_macos": "Downloaden voor macOS",
@@ -31,7 +31,7 @@
     "cta_github": "Bekijk op GitHub",
     "desktop_label": "Stabiele desktopversies om te downloaden:",
     "meta": "Windows 10/11 · macOS met Apple Silicon · Linux x86-64 (desktop en CLI)",
-    "shot_alt": "Het OpenFocus-venster met een stack van negen opnamen, een vergelijkingsschuif en een schaalbalk van 50 mm op het samengevoegde beeld."
+    "shot_alt": "OpenFocus-werkruimte: 2K-demostapel van 29 frames (© 悦悦GAKU) met live A/B-veegvergelijking."
   },
   "why": {
     "eyebrow": "Waarom OpenFocus",
@@ -39,74 +39,74 @@
     "sub": "11 fusiealgoritmen, uitlijning afgestemd op je opnameopstelling en een werkruimte waarin je het resultaat op elk zoomniveau kunt bekijken.",
     "features": [
       {
-        "title": "Beeldfusie met AI en klassieke methoden",
-        "body": "Zeven stabiele klassieke methoden (OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT), experimentele streaming neurale fusie en diepteschatting met StackMFF V4, en de verouderde modellen StackMFF V1–V3."
+        "title": "Snelle fusie & Live Preview",
+        "body": "Stel OpenFocus A/B/C realtime bij met gesplitste weergave vóór de volledige render, of kies Guided Filter, GFG-FGF, DCT, DTCWT en StackMFF V1–V4."
       },
       {
-        "title": "Uitlijning afgestemd op je opstelling",
-        "body": "Kies uit geen uitlijning, SIFT-homografie, ECC, homografie verfijnd met ECC of een zoekopdracht binnen een begrensd bereik naar de beste gelijkvormigheidstransformatie voor verschuiving, rotatie en schaal."
+        "title": "Uitlijning & stapelselectie",
+        "body": "Vijf uitlijningsmodi (Geen, SIFT-homografie, ECC, verfijnd, gelijkeniszoektocht), bereikselectie, belichtingsreferentie en uitsluitingsmaskers per frame."
       },
       {
-        "title": "16-bits van begin tot eind",
-        "body": "Laad, fuseer en exporteer zonder terug te vallen op 8 bits. Ondersteunt OME-TIFF-microscopie-Z-stacks, gekalibreerd stitchen van microscoopscans, µm/px-metagegevens, monitor-ICC-kleurbeheer en 16-bits fusie voor gemengde profielen."
+        "title": "16-bit, OME-TIFF & ICC-kleur",
+        "body": "Volledig 16-bit van laden tot export: OME-TIFF Z-stapels, gekalibreerde scan-stitching, RAW/HEIC, monitor-ICC en gemengde profielfusie."
       },
       {
-        "title": "Vergelijk en kies",
-        "body": "Bereken het resultaat van elke methode één keer en bekijk steeds dezelfde uitsnede. Neem het beste resultaat over of kopieer de parameters ervan naar het hoofdvenster."
+        "title": "Dieptekaart, 3D & metingen",
+        "body": "Acht dieptemethoden, fysieke Z-kalibratie, lijnprofielen en staphoogten (CSV), 32-bit float TIFF, OBJ, stereo, draaitafel en 3D HTML."
       },
       {
-        "title": "Retoucheren vanuit de bronopname",
-        "body": "Schilder details terug vanuit de scherpe bronopname: synchroon zoomen en verschuiven, zacht en herstelpenseel, hele streken ongedaan maken, Automatische achtergrond, uitsluitingsmaskers per frame en hervatbare retoucheerprojecten."
+        "title": "Brongebonden retouche",
+        "body": "Schilder details uit echte bronframes met gesynchroniseerde zoom, ongedaan maken per streek, Auto Background, scherpte-/diepte-overlays en hervatbare projecten."
       },
       {
-        "title": "Zonder grafische interface als dat nodig is",
-        "body": "Dezelfde verwerkingsketen als <code>openfocus</code>, met batchverwerking voor mappen en video’s, herbruikbare recepten, darktable-integratie, <code>--dry-run</code>, <code>--resume</code> en JSON-uitvoer."
+        "title": "Batch, Video, CLI & Agent",
+        "body": "Verwerk mappen en video's met Renderwachtrij en Watch Folder, exporteer stapelvideo's (MP4/HEVC/ProRes/GIF) of automatiseer via <code>openfocus</code> en <code>openfocus ctl</code>."
       }
     ]
   },
   "workflow": {
     "eyebrow": "Werkwijze",
-    "title": "Laden. Uitlijnen. Samenvoegen. Retoucheren.",
-    "sub": "De stackbrowser en de scherptecurve laten je al vóór het samenvoegen zien in welke opname elk detail scherp is.",
+    "title": "Laden. Live afstellen. Uitlijnen. Fuseren.",
+    "sub": "Zie waar elk detail scherp is op de scherptecurve, stel live bij in Live Preview en vergelijk methoden.",
     "bullets": [
       {
-        "b": "Vergelijken met een schuif",
-        "t": "Versleep op elk zoomniveau de scheidslijn tussen een bronopname en het resultaat."
+        "b": "Live Preview & veegvergelijking",
+        "t": "Stel realtime bij of sleep de A/B-scheidingslijn tussen bronframe en resultaat tot 1:1."
       },
       {
-        "b": "Methoden vergelijken",
-        "t": "Voeg het volledige beeld één keer per methode samen en vergelijk daarna hetzelfde detail naast elkaar."
+        "b": "Methodevergelijking",
+        "t": "Render klassieke en AI-methoden eenmaal en vergelijk dezelfde uitsnede naast elkaar."
       },
       {
-        "b": "Dieptekaart en 3D",
-        "t": "Acht methoden die diepte berekenen, kleurkaarten, fysieke Z-kalibratie, gekalibreerde lijnprofielen (CSV), 32-bits float-TIFF-diepte-export en export naar OBJ met textuur."
+        "b": "Batch, Wachtrij & Watch Folder",
+        "t": "Verwerk meerdere mappen en video's samen, plan renders en controleer aankomsten."
       },
       {
-        "b": "Schaalbalken en labels",
-        "t": "Kalibreer schaalbalken met metagegevens of voer zelf een waarde in. Voeg labels toe aan resultaten."
+        "b": "Video, schaalbalken & overlays",
+        "t": "Exporteer stapels als MP4/HEVC/ProRes/GIF met gekalibreerde schaalbalken, bijschriften en watermerken."
       }
     ],
-    "img_alt": "Resultaten van de fusiemethoden naast elkaar, met telkens dezelfde uitsnede."
+    "img_alt": "Zij-aan-zij vergelijking van fusiemethoden op dezelfde uitsnede."
   },
   "detail": {
-    "eyebrow": "Retouche",
-    "title": "Corrigeer die ene procent waar het samenvoegen misging.",
-    "sub": "De retouchewerkruimte gebruikt precies de opnamen waaruit het resultaat is opgebouwd. Zo kun je elke penseelstreek herleiden tot de bronopname. Dieptekaarten komen uit dezelfde stack.",
+    "eyebrow": "Retouche & Maskers",
+    "title": "Werk de laatste procent bij.",
+    "sub": "De retouche gebruikt de echte bronframes; uitsluitingsmaskers weren ongewenste delen vóór de fusie.",
     "bullets": [
       {
-        "b": "Penseel met vaste bronopname",
-        "t": "Kies de opname en schilder. Je ziet de wijziging direct in het resultaat."
+        "b": "Brongebonden penseel",
+        "t": "Kies een frame, schilder met gesynchroniseerde zoom en werk direct bij."
       },
       {
-        "b": "Herstellen en ongedaan maken",
-        "t": "Een zacht penseel, een herstelpenseel, hele penseelstreken ongedaan maken, uitsluitingsmaskers per frame, hervatbare retoucheerprojecten en bescherming voor pixels buiten de export."
+        "b": "Herstellen, Auto Background & undo",
+        "t": "Zachte en herstelpenselen, undo per streek, Auto Background en hervatbare projecten."
       },
       {
-        "b": "Diepte en oppervlak",
-        "t": "Acht methoden die diepte berekenen, onderzoekskleurkaarten, gekalibreerde lijnprofielen, 32-bits float-TIFF-export en een OBJ met textuur van het oppervlak."
+        "b": "Uitsluitingsmaskers",
+        "t": "Schilder uitsluitingsmaskers per frame rechtstreeks op het broncanvas."
       }
     ],
-    "img_alt": "De retouchewerkruimte met een bronopname naast het samengevoegde beeld."
+    "img_alt": "Retouchewerkruimte met bronframe naast het gefuseerde resultaat."
   },
   "bench": {
     "eyebrow": "Benchmark",
@@ -202,8 +202,8 @@
   "footer": {
     "tagline": "Voor elke pixel de scherpste opname.",
     "copyright": "© 2026 OpenFocus Contributors",
-    "app_license": "App-licentie (Apache 2.0)",
-    "model_licenses": "StackMFF-licentievoorwaarden",
+    "app_license": "Apache 2.0-licentie",
+    "model_licenses": "Licenties van derden",
     "changelog": "Wijzigingslog",
     "terms": "Gebruiksvoorwaarden",
     "cite": "Citeren"
@@ -212,5 +212,25 @@
     "title": "Deze pagina valt buiten beeld.",
     "body": "De link is mogelijk gewijzigd. Vanaf de startpagina vind je de weg weer terug.",
     "home": "Terug naar OpenFocus"
+  },
+  "depth_section": {
+    "eyebrow": "Diepte & 3D",
+    "title": "Van focusstapel naar gekalibreerd 3D-oppervlak.",
+    "sub": "Schat diepte met acht methoden en inspecteer, meet of exporteer in 2D en interactief 3D.",
+    "bullets": [
+      {
+        "b": "Gekalibreerde Z & metingen",
+        "t": "Kalibreer fysieke Z-stappen en meet lijnprofielen en staphoogten met CSV-export."
+      },
+      {
+        "b": "Interactief 3D & belichting",
+        "t": "Draai getextureerde, dieptegekleurde, klei- of draadmodeloppervlakken met studiolicht."
+      },
+      {
+        "b": "Onderzoeks- & webexports",
+        "t": "Exporteer 32-bit float TIFF, OBJ-meshes, stereoparen, draaitafels en interactieve 3D HTML."
+      }
+    ],
+    "img_alt": "OpenFocus 3D-diepteviewer met het gekalibreerde reliëf van de demostapel."
   }
 }
