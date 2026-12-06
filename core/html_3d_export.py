@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 import html
 import io
 import json
+import math
 import os
 import tempfile
 from typing import Callable, Optional, Tuple
@@ -106,6 +107,7 @@ class Html3DOptions:
             v = float(self.pixel_size_um)
             if np.isfinite(v) and v > 0:
                 px_um = v
+        pitch = float(self.initial_pitch)
         return Html3DOptions(
             max_grid_size=grid,
             max_texture_width=tex_w,
@@ -114,7 +116,7 @@ class Html3DOptions:
             render_mode=mode,
             relief=max(0.01, min(2.0, float(self.relief))),
             initial_yaw=float(self.initial_yaw),
-            initial_pitch=max(-89.0, min(89.0, float(self.initial_pitch))),
+            initial_pitch=math.remainder(pitch, 360.0) if math.isfinite(pitch) else 42.0,
             initial_zoom=max(0.25, min(6.0, float(self.initial_zoom))),
             auto_motion=motion,
             lighting=self.lighting.normalized(),
@@ -730,6 +732,9 @@ if(!DATA.hasTexture){
 }
 
 const MODE_INDEX = {textured:0, shaded_clay:1, depth_color:2, wireframe:3, textured_wireframe:4};
+const initialYaw = DATA.yaw ?? -35;
+const initialPitch = DATA.pitch ?? 42;
+const initialZoom = DATA.zoom ?? 1.0;
 const initialPanX = 2 * (DATA.pan?.[0] ?? 0);
 const initialPanY = -2 * (DATA.pan?.[1] ?? 0);
 const state = {
@@ -742,14 +747,14 @@ const state = {
   persp: true,
   contours: true,
   lightDrag: false,
-  yaw: DATA.yaw ?? -35,
-  pitch: DATA.pitch ?? 42,
-  zoom: DATA.zoom ?? 1.0,
+  yaw: initialYaw,
+  pitch: initialPitch,
+  zoom: initialZoom,
   panX: initialPanX,
   panY: initialPanY,
-  tYaw: DATA.yaw ?? -35,
-  tPitch: DATA.pitch ?? 42,
-  tZoom: DATA.zoom ?? 1.0,
+  tYaw: initialYaw,
+  tPitch: initialPitch,
+  tZoom: initialZoom,
   tPanX: initialPanX,
   tPanY: initialPanY,
   motion: DATA.motion || "off",
@@ -1237,21 +1242,22 @@ function drawFrame(){
 
 function tick(ts){
   state.rafId = 0;
-  const dt = state.lastTs ? Math.min(0.05, (ts - state.lastTs) / 1000.0) : 0.016;
+  const continuing = state.lastTs !== 0;
+  const dt = continuing ? Math.min(0.05, (ts - state.lastTs) / 1000.0) : 0.016;
   state.lastTs = ts;
 
-  if(state.motion !== "off" && !state.interacting){
+  if(continuing && state.motion !== "off" && !state.interacting){
     state.motionT += dt * state.speed;
     if(state.motion === "turntable_360"){
       state.tYaw += dt * 28.0 * state.speed;
       state.yaw = state.tYaw;
     } else if(state.motion === "rock_25"){
-      const base = DATA.yaw ?? -35;
-      state.tYaw = base + Math.sin(state.motionT * 1.35) * 25.0;
+      state.tYaw = initialYaw + Math.sin(state.motionT * 1.35) * 25.0;
       state.yaw = state.tYaw;
     } else if(state.motion === "orbit_pitch"){
       state.tYaw += dt * 26.0 * state.speed;
-      state.tPitch = Math.max(-85, Math.min(85, (DATA.pitch ?? 42) + Math.sin(state.motionT * 1.1) * 12.0));
+      const pitch = initialPitch + Math.sin(state.motionT * 1.1) * 12.0;
+      state.tPitch = Math.abs(initialPitch) <= 85 ? Math.max(-85, Math.min(85, pitch)) : pitch;
       state.yaw = state.tYaw;
       state.pitch = state.tPitch;
     }
@@ -1330,7 +1336,9 @@ canvas.addEventListener("pointermove", (e) => {
       scheduleDraw();
     } else {
       state.tYaw += dx * 0.48;
-      state.tPitch = Math.max(-89, Math.min(89, state.tPitch + dy * 0.48));
+      const minPitch = Math.min(-89, state.tPitch);
+      const maxPitch = Math.max(89, state.tPitch);
+      state.tPitch = Math.max(minPitch, Math.min(maxPitch, state.tPitch + dy * 0.48));
       scheduleDraw();
     }
   } else if(pointers.size === 2){
@@ -1371,11 +1379,13 @@ canvas.addEventListener("wheel", (e) => {
 }, {passive:false});
 
 function resetView(){
-  state.tYaw = DATA.yaw ?? -35;
-  state.tPitch = DATA.pitch ?? 42;
-  state.tZoom = DATA.zoom ?? 1.0;
-  state.tPanX = initialPanX;
-  state.tPanY = initialPanY;
+  state.yaw = state.tYaw = initialYaw;
+  state.pitch = state.tPitch = initialPitch;
+  state.zoom = state.tZoom = initialZoom;
+  state.panX = state.tPanX = initialPanX;
+  state.panY = state.tPanY = initialPanY;
+  state.motionT = 0;
+  state.lastTs = 0;
   scheduleDraw();
 }
 canvas.addEventListener("dblclick", resetView);

@@ -323,6 +323,52 @@ def test_turntable_export_cancellation_and_angles(tmp_path):
     assert not target.exists()
 
 
+@pytest.mark.parametrize("output_format", ["gif", "mp4"])
+@pytest.mark.parametrize(("pitch", "motion"), [
+    (135.0, "rock_25"), (179.0, "turntable_360"), (-179.0, "orbit_pitch"),
+])
+def test_turntable_first_frame_matches_the_desktop_past_a_pole(qapp, tmp_path, output_format, pitch, motion):
+    from widgets.depth_surface import DepthSurface
+
+    height = np.full((48, 64), 0.5, np.float32)
+    texture = np.empty((48, 64, 3), np.uint8)
+    texture[:24] = (12, 24, 235)
+    texture[24:] = (12, 235, 24)
+    surface = DepthSurface()
+    surface.resize(200, 150)
+    surface.set_surface(height, texture)
+    surface.set_camera_state(0.0, pitch, 1.0, (0.08, -0.04))
+    _, desktop = surface._rasterise_with_buf("#12161b", "#4c8dff", mesh_step=40)
+    yaw, view_pitch, zoom = surface.camera_state()
+
+    options = TurntableOptions(output_format=output_format, width=200, height=150,
+                               frame_count=4, motion_mode=motion, start_yaw=yaw,
+                               base_pitch=view_pitch, zoom=zoom, pan=surface.pan_offset())
+    written = export_turntable_video(str(tmp_path / f"turntable.{output_format}"),
+                                     height, texture, options=options, max_workers=1)
+    if output_format == "gif":
+        with Image.open(written) as image:
+            first = np.asarray(image.convert("RGB"))
+    else:
+        capture = cv2.VideoCapture(written)
+        try:
+            ok, frame = capture.read()
+            assert ok
+        finally:
+            capture.release()
+        first = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    def red_minus_green_y(rgb):
+        difference = rgb[:, :, 0].astype(np.int16) - rgb[:, :, 1]
+        red_y = np.nonzero(difference > 25)[0]
+        green_y = np.nonzero(difference < -25)[0]
+        assert red_y.size and green_y.size
+        return red_y.mean() - green_y.mean()
+
+    assert red_minus_green_y(desktop) > 0
+    assert red_minus_green_y(first) > 0
+
+
 # ---------------------------------------------------------------------------
 # 4. Upgraded DepthSurface Multi-Light + Render Modes in Light & Dark Themes
 # ---------------------------------------------------------------------------

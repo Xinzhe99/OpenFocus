@@ -259,7 +259,7 @@ def test_html_3d_dialog_and_depthmap_integration(qapp, tmp_path, monkeypatch):
         match = re.search(r"const DATA = (\{.*?\});", out_html.read_text(encoding="utf-8"))
         assert match is not None
         camera = json.loads(match.group(1))
-        assert (camera["yaw"], camera["pitch"], camera["zoom"]) == (-25.0, 89.0, 1.25)
+        assert (camera["yaw"], camera["pitch"], camera["zoom"]) == (-25.0, 118.0, 1.25)
         assert camera["pan"] == [0.12, -0.08]
     finally:
         dialog.reject()

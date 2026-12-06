@@ -108,6 +108,7 @@ class TurntableOptions:
         mode = str(self.render_mode or "textured").strip().lower()
         if mode not in RENDER_MODES:
             mode = "textured"
+        pitch = float(self.base_pitch)
         return TurntableOptions(
             output_format=fmt,
             width=max(64, int(self.width)),
@@ -116,7 +117,7 @@ class TurntableOptions:
             fps=max(1, min(60, int(self.fps))),
             motion_mode=motion,
             start_yaw=float(self.start_yaw),
-            base_pitch=max(-85.0, min(85.0, float(self.base_pitch))),
+            base_pitch=math.remainder(pitch, 360.0) if math.isfinite(pitch) else 45.0,
             pitch_amplitude=max(0.0, min(40.0, float(self.pitch_amplitude))),
             zoom=max(0.2, min(6.0, float(self.zoom))),
             relief=max(0.01, min(2.0, float(self.relief))),
@@ -958,7 +959,9 @@ def turntable_camera_angles(frame_index: int, options: TurntableOptions) -> Tupl
         pitch = options.base_pitch
     elif options.motion_mode == "orbit_pitch":
         yaw = options.start_yaw + 360.0 * t
-        pitch = max(-85.0, min(85.0, options.base_pitch + options.pitch_amplitude * math.sin(2.0 * math.pi * t)))
+        pitch = options.base_pitch + options.pitch_amplitude * math.sin(2.0 * math.pi * t)
+        if abs(options.base_pitch) <= 85.0:
+            pitch = max(-85.0, min(85.0, pitch))
     else:  # turntable_360
         yaw = options.start_yaw + 360.0 * t
         pitch = options.base_pitch
