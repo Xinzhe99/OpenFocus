@@ -150,6 +150,72 @@ def test_wipe_missing_provenance_and_changed_result_size_do_not_guess(qapp):
     assert host.wipe_widget._left_pixmap is None
 
 
+def test_wipe_remembers_the_divider_and_steps_only_while_focused(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QPoint, QSettings
+    from PyQt6.QtGui import QColor, QPixmap
+    from PyQt6.QtTest import QTest
+
+    from utils import settings_store
+
+    filename = str(tmp_path / 'wipe.ini')
+    settings = QSettings(filename, QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
+    left, right = QPixmap(80, 60), QPixmap(80, 60)
+    left.fill(QColor('red'))
+    right.fill(QColor('green'))
+
+    def setup(width):
+        canvas = WipeCompareWidget()
+        settings_store.bind_wipe_divider_settings(canvas)
+        canvas.resize(width, 240)
+        canvas.set_images(left, right)
+        canvas.show()
+        canvas.activateWindow()
+        qapp.processEvents()
+        return canvas
+
+    first = setup(400)
+    try:
+        assert first._divider_x() == 200
+        QTest.mousePress(first, Qt.MouseButton.LeftButton, pos=QPoint(200, 120))
+        QTest.mouseMove(first, QPoint(280, 120))
+        QTest.mouseRelease(first, Qt.MouseButton.LeftButton, pos=QPoint(280, 120))
+        assert first.hasFocus()
+        QTest.keyClick(first, Qt.Key.Key_Left)
+        assert first._divider_x() == pytest.approx(279.0)
+        QTest.mouseClick(first, Qt.MouseButton.LeftButton, pos=QPoint(160, 120))
+        assert not first.hasFocus()
+        QTest.keyClick(first, Qt.Key.Key_Right)
+        assert first._divider_x() == pytest.approx(279.0)
+        first.clear()
+        first.set_images(left, right)
+        assert first._divider_x() == pytest.approx(279.0)
+        settings.sync()
+    finally:
+        first.close()
+
+    settings = QSettings(filename, QSettings.Format.IniFormat)
+    reopened = setup(600)
+    try:
+        assert reopened._divider_x() == pytest.approx(418.5)
+        reopened.set_comparison_enabled(False)
+        assert reopened.focusPolicy() == Qt.FocusPolicy.NoFocus
+        reopened.set_comparison_enabled(True)
+        assert reopened.focusPolicy() == Qt.FocusPolicy.TabFocus
+        reopened.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(reopened, Qt.Key.Key_Right)
+        assert reopened._divider_x() == pytest.approx(419.5)
+        reopened.set_divider_ratio(0.98)
+        QTest.keyClick(reopened, Qt.Key.Key_Right)
+        assert reopened._divider_x() == pytest.approx(588.0)
+        QTest.mouseDClick(reopened, Qt.MouseButton.LeftButton, pos=QPoint(300, 120))
+        assert reopened._divider_x() == 300
+        settings.sync()
+        assert float(settings.value('ui/wipe_divider_ratio')) == 0.5
+    finally:
+        reopened.close()
+
+
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_wipe_does_not_stretch_different_image_dimensions(qapp, monkeypatch, theme):
     from ui import styles

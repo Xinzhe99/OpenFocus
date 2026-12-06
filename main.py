@@ -257,6 +257,7 @@ from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_stre
 from utils.platform_utils import get_ui_font_families
 from utils.settings_store import (
     bind_magnifier_settings,
+    bind_wipe_divider_settings,
     load_window_settings,
     save_window_settings,
     get_saved_language,
@@ -957,6 +958,7 @@ class OpenFocus(QMainWindow):
         self.wipe_active = False
         self.view_stack = result_panel.view_stack
         self.wipe_widget = result_panel.wipe_widget
+        bind_wipe_divider_settings(self.wipe_widget)
         self.wipe_bar = result_panel.wipe_bar
         self.chk_wipe_follow_left = result_panel.chk_wipe_follow_left
         self.slider_wipe_left = result_panel.slider_wipe_left
@@ -3462,6 +3464,7 @@ class OpenFocus(QMainWindow):
                 restore_default_settings(self)
                 self.lbl_source_img.reset_magnifier_settings()
                 self.lbl_result_img.reset_magnifier_settings()
+                self.wipe_widget.set_divider_ratio()
                 configure_storage_directory(self.storage_directory)
                 self.drag_export_format = '.jpg'
                 self.reset_to_default()

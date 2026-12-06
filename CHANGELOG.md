@@ -24,6 +24,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The video exporter can install or select FFmpeg from its options dialog and
   offers HEVC, lossless H.264, ProRes 422, and custom CRF or bitrate when the
   installed encoder supports them.
+- Set a custom long-edge limit when exporting the input or registered stack
+  as a video. The dialog previews the encoded dimensions.
 - The Windows notification area icon opens a menu for showing or hiding the
   workspace, opening image frames or a folder, and exiting OpenFocus.
 - Open fusion and alignment help beside their workspace selectors.
@@ -34,11 +36,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - When only part of an image drop is imported, the status bar reports how many
   dropped items were skipped.
+- Frame review findings appear with image and camera details when hovering
+  over a source row.
 - **Export All** honors the output format explicitly selected in the output menu.
 - Method Comparison restores its window size and the reference/result divider
   when reopened.
 - The source and result magnifiers remember their size and magnification across
   desktop sessions.
+- The workspace remembers the Wipe comparison divider position. Focus the
+  divider and press Left or Right to move it one pixel at a time.
 - Retouch Auto background can reuse aligned frames that are still available
   from a render. Faithful mode decodes upcoming frames in parallel when memory
   allows.
