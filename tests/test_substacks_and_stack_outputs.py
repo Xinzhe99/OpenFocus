@@ -24,6 +24,9 @@ from dialogs.render_substacks import RenderSubstacksDialog
 from locales import trans
 
 
+_RENDER_TIMEOUT = 45.0  # The first CPU render can compile image kernels on a cold cache.
+
+
 # =============================================================================
 # 1. Pure substack partition math & output stacking preparation
 # =============================================================================
@@ -252,7 +255,7 @@ def _make_focus_stack(count: int = 6, height: int = 48, width: int = 64, dtype=n
     return frames
 
 
-def _wait_for_render_idle(qapp, window, timeout: float = 15.0) -> None:
+def _wait_for_render_idle(qapp, window, timeout: float = _RENDER_TIMEOUT) -> None:
     deadline = time.monotonic() + timeout
     rm = window.render_manager
     while time.monotonic() < deadline:
@@ -332,7 +335,7 @@ def test_menu_and_context_menu_enablement(qapp, tmp_path, monkeypatch):
         assert action.isEnabled() is False
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_sequential_substack_execution_keeps_outputs_and_reuses_alignment(qapp, tmp_path, monkeypatch):
@@ -382,7 +385,7 @@ def test_sequential_substack_execution_keeps_outputs_and_reuses_alignment(qapp, 
         assert window.alignment_request_key == full_key
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_substack_auto_restack_and_output_context_menu_stacking(qapp, tmp_path, monkeypatch):
@@ -468,7 +471,7 @@ def test_substack_auto_restack_and_output_context_menu_stacking(qapp, tmp_path, 
         )
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_stack_selected_outputs_handles_differing_shapes_safely(qapp, tmp_path, monkeypatch):
@@ -512,7 +515,7 @@ def test_stack_selected_outputs_handles_differing_shapes_safely(qapp, tmp_path, 
         assert comp.source_output_names == ("Method B Output", "Method C Output")
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_substack_cancellation_mid_run_preserves_completed_outputs(qapp, tmp_path, monkeypatch):
@@ -557,7 +560,7 @@ def test_substack_cancellation_mid_run_preserves_completed_outputs(qapp, tmp_pat
         assert window.btn_render.isEnabled() is True
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_substacks_and_restack_preserve_16bit_precision(qapp, tmp_path, monkeypatch):
@@ -590,7 +593,7 @@ def test_substacks_and_restack_preserve_16bit_precision(qapp, tmp_path, monkeypa
             assert rec.image.dtype == np.uint16
     finally:
         trans.set_language(previous)
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def _load_substack_files(window, folder, count):
@@ -707,7 +710,7 @@ def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(q
         assert queue.pending_items() == [job]
         _set_combo_by_data(window.combo_fusion, 'openfocus_a')
         queue.resume()
-        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=12)
+        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
         _wait_for_render_idle(qapp, window)
         records = {record.output_id: record for row in range(window.output_list.count())
                    if (record := window.output_manager.record_for_row(row)) is not None}
@@ -724,7 +727,7 @@ def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(q
         assert window.image_source_paths == list(map(str, new_paths))
         assert job.result_output_id == composite.output_id and window._view_queue_result(job.job_id)
     finally:
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_queued_substack_restarts_paused_and_rechecks_source_on_resume(qapp, tmp_path, monkeypatch):
@@ -746,11 +749,8 @@ def test_queued_substack_restarts_paused_and_rechecks_source_on_resume(qapp, tmp
         _use_substack_dialog(window, enqueue)
         queued, = window.render_queue.pending_items()
         assert wait_until(lambda: not window._render_queue_store.flush())
-        window._force_quit = True
-        window.close()
-        assert wait_until(lambda: getattr(window, '_shutdown_complete', False))
     finally:
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     try:
@@ -772,13 +772,13 @@ def test_queued_substack_restarts_paused_and_rechecks_source_on_resume(qapp, tmp
         window._render_queue_store.reconfirm(job.job_id)
         assert wait_until(lambda: job.source_issue is None)
         dialog.btn_pause_resume.click()
-        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=12)
+        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
         _wait_for_render_idle(qapp, window)
         assert len(job.result_output_ids) == window.output_list.count() == 3
         assert job.result_output_id == job.result_output_ids[-1]
         assert window.output_manager.record_for_row(0).source_paths == tuple(map(str, paths[-2:]))
     finally:
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 @pytest.mark.parametrize('stop', ['cancel', 'fail'])
@@ -808,14 +808,14 @@ def test_substack_plan_stops_after_first_output_and_releases_queue(qapp, tmp_pat
 
         monkeypatch.setattr(window.render_manager, '_queue_next_substack', stop_after_first)
         queue.resume()
-        assert wait_until(lambda: queue.get_job(next_id).status == STATUS_COMPLETED, timeout=12)
+        assert wait_until(lambda: queue.get_job(next_id).status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
         _wait_for_render_idle(qapp, window)
         assert job.status == (STATUS_CANCELLED if stop == 'cancel' else STATUS_FAILED)
         assert len(job.result_output_ids) == 1
         assert window.output_list.count() == 2
         assert window.output_manager.record_for_row(1).output_id == job.result_output_ids[0]
     finally:
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
 def test_queued_substacks_reuse_exact_workspace_registration(qapp, tmp_path, monkeypatch):
@@ -844,10 +844,10 @@ def test_queued_substacks_reuse_exact_workspace_registration(qapp, tmp_path, mon
         job_id = window.enqueue_render_job(options={'substack_plan': {
             'ranges': ((0, 2), (2, 4)), 'auto_restack': False}})
         job = window.render_queue.get_job(job_id)
-        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=12)
+        assert wait_until(lambda: job.status == STATUS_COMPLETED, timeout=_RENDER_TIMEOUT)
         _wait_for_render_idle(qapp, window)
         assert len(job.result_output_ids) == 2
         assert render.last_result['alignment_reuse'] == 'session'
         assert window.aligned_images is aligned
     finally:
-        _destroy_main_window(qapp, window)
+        _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
