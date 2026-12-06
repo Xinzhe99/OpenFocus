@@ -55,6 +55,7 @@ WATCH_OUTPUT_DIR_KEY = "watch_folder/output_dir"
 WATCH_SETTLE_KEY = "watch_folder/settle_seconds"
 WATCH_FORMAT_KEY = "watch_folder/output_format"
 WATCH_STEP_PATTERN_KEY = "watch_folder/capture_step_pattern"
+WATCH_EXPECTED_FRAMES_KEY = "watch_folder/expected_frames"
 
 
 class _WatchStatusDelegate(QStyledItemDelegate):
@@ -253,6 +254,14 @@ class WatchFolderDialog(QDialog):
         settings_grid.addWidget(self.lbl_step_pattern, 2, 0)
         settings_grid.addWidget(self.step_pattern_edit, 2, 1, 1, 3)
 
+        self.lbl_expected_frames = QLabel()
+        self.expected_frames_spin = StepperSpinBox(maximum=999_999)
+        self.expected_frames_spin.setProperty("controlId", "watch_expected_frames_spin")
+        self.lbl_expected_frames.setBuddy(self.expected_frames_spin)
+        self._translate_expected_frames_control()
+        settings_grid.addWidget(self.lbl_expected_frames, 3, 0)
+        settings_grid.addWidget(self.expected_frames_spin, 3, 1)
+
         self._apply_method_availability()
         self._seed_methods_from_parent()
         root.addWidget(self.settings_group)
@@ -418,6 +427,10 @@ class WatchFolderDialog(QDialog):
             self.settle_spin.setValue(max(0.5, min(60.0, settle)))
         except (TypeError, ValueError):
             self.settle_spin.setValue(2.0)
+        try:
+            self.expected_frames_spin.setValue(int(store.value(WATCH_EXPECTED_FRAMES_KEY, 0)))
+        except (TypeError, ValueError, OverflowError):
+            self.expected_frames_spin.setValue(0)
         fmt = str(store.value(WATCH_FORMAT_KEY, "PNG") or "PNG").upper()
         if self.format_combo.findText(fmt) >= 0:
             self.format_combo.setCurrentText(fmt)
@@ -447,6 +460,7 @@ class WatchFolderDialog(QDialog):
         store.setValue(WATCH_INPUT_DIR_KEY, self.watch_dir_edit.text().strip())
         store.setValue(WATCH_OUTPUT_DIR_KEY, self.output_dir_edit.text().strip())
         store.setValue(WATCH_SETTLE_KEY, float(self.settle_spin.value()))
+        store.setValue(WATCH_EXPECTED_FRAMES_KEY, int(self.expected_frames_spin.value()))
         store.setValue(WATCH_FORMAT_KEY, self.format_combo.currentText().upper())
         store.setValue(WATCH_STEP_PATTERN_KEY, self.step_pattern_edit.text().strip())
         save_watch_folder_methods(
@@ -458,6 +472,7 @@ class WatchFolderDialog(QDialog):
         self.engine.stopped.connect(self._on_engine_stopped)
         self.engine.paused_changed.connect(self._on_paused_changed)
         self.engine.status_changed.connect(self._on_status_changed)
+        self.engine.waiting_frames_changed.connect(self._refresh_status_badge)
         self.engine.stack_detected.connect(self._on_stack_detected)
         self.engine.stack_completed.connect(self._on_stack_completed)
         self.engine.stack_failed.connect(self._on_stack_failed)
@@ -511,6 +526,7 @@ class WatchFolderDialog(QDialog):
             alignment_method=alignment_method,
             output_format=self.format_combo.currentText().lower(),
             settle_seconds=float(self.settle_spin.value()),
+            expected_frames=int(self.expected_frames_spin.value()),
             filename_template=str(getattr(w, "output_filename_template", "") or ""),
             output_name_prefix=str(getattr(w, "output_name_prefix", "") or ""),
             play_sound=bool(getattr(w, "render_complete_sound", False)),
@@ -843,6 +859,7 @@ class WatchFolderDialog(QDialog):
             self.align_combo,
             self.format_combo,
             self.settle_spin,
+            self.expected_frames_spin,
             self.step_pattern_edit,
         ):
             widget.setEnabled(editable)
@@ -858,7 +875,15 @@ class WatchFolderDialog(QDialog):
             "processing": ("watch_folder_status_processing", tokens["accentSoftText"], tokens["accentSoft"], tokens["accent"]),
         }
         t_key, fg, bg, border = key_map.get(self._status_code, key_map["idle"])
-        self.lbl_status_badge.setText(trans.t(t_key))
+        count = self.engine.waiting_frames
+        if self._status_code == "watching" and count:
+            config = self.engine.config
+            target = max(config.min_frames, config.expected_frames)
+            text = trans.t("watch_folder_wait_expected_frames").format(count=count, expected=target)
+            _, fg, bg, border = key_map["idle"]
+        else:
+            text = trans.t(t_key)
+        self.lbl_status_badge.setText(text)
         self.lbl_status_badge.setStyleSheet(
             f"QLabel#watchStatusBadge {{"
             f" color: {fg}; background-color: {bg};"
@@ -977,9 +1002,17 @@ class WatchFolderDialog(QDialog):
             }}
         """)
         self.settle_spin.reapply_theme()
+        self.expected_frames_spin.reapply_theme()
         self._refresh_status_badge()
         for row, (level, *_) in enumerate(self._log_rows_meta):
             self._style_log_row(row, level)
+
+    def _translate_expected_frames_control(self) -> None:
+        self.lbl_expected_frames.setText(trans.t("watch_folder_expected_frames_label"))
+        self.expected_frames_spin.setSpecialValueText(trans.t("watch_folder_expected_frames_off"))
+        hint = trans.t("watch_folder_expected_frames_hint")
+        self.lbl_expected_frames.setToolTip(hint)
+        self.expected_frames_spin.setToolTip(hint)
 
     def retranslate_ui(self) -> None:
         self.setWindowTitle(trans.t("watch_folder_title"))
@@ -998,6 +1031,7 @@ class WatchFolderDialog(QDialog):
         self.lbl_format.setText(trans.t("watch_folder_format_label"))
         self.lbl_settle.setText(trans.t("watch_folder_settle_label"))
         self.lbl_settle_unit.setText(trans.t("watch_folder_settle_unit"))
+        self._translate_expected_frames_control()
         self.lbl_step_pattern.setText(trans.t("watch_capture_pattern"))
         pattern_hint = trans.t("watch_capture_pattern_hint")
         self.lbl_step_pattern.setToolTip(pattern_hint)
