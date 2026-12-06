@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import html
 import io
 import json
@@ -238,10 +238,71 @@ def encode_lut_hex(depth_lut_bgr: Optional[np.ndarray]) -> str:
     return lut_rgb.tobytes().hex()
 
 
-def _render_clay_fallback_uri(grid_w: int, grid_h: int) -> Tuple[str, int, int]:
+def _render_clay_fallback_uri() -> Tuple[str, int, int]:
     """Generate a compact solid neutral fallback data URI when no texture exists."""
     tex = np.full((16, 16, 3), 210, dtype=np.uint8)
     return encode_frame_data_uri(tex, max_width=64, quality=85, image_format="webp")
+
+
+def _encode_texture_uri(texture, opts, should_cancel=None):
+    if texture is None:
+        return _render_clay_fallback_uri()
+    return encode_frame_data_uri(
+        texture,
+        max_width=opts.max_texture_width,
+        quality=opts.quality,
+        image_format=opts.image_format,
+        should_cancel=should_cancel,
+    )
+
+
+def _estimate_texture_uri_bytes(texture, opts):
+    if texture is None:
+        uri, width, height = _encode_texture_uri(texture, opts)
+        return len(uri), width, height
+
+    src_h, src_w = texture.shape[:2]
+    width = min(src_w, opts.max_texture_width or src_w)
+    height = max(1, round(src_h * width / src_w))
+    if width * height <= 2_000_000:
+        uri, width, height = _encode_texture_uri(texture, opts)
+        return len(uri), width, height
+
+    # Sample at the output pixel scale so full-size exports retain fine detail
+    # in the estimate. Spread the samples over the image to cover varying detail.
+    sample_w, sample_h = min(384, width), min(384, height)
+    sample_opts = replace(opts, max_texture_width=sample_w)
+    scale = width / src_w
+    crop_w = min(src_w, round(sample_w / scale))
+    crop_h = min(src_h, round(sample_h / scale))
+    base64_per_pixel = 0.0
+    for position in (0.2, 0.5, 0.8):
+        x = round((src_w - crop_w) * position)
+        y = round((src_h - crop_h) * position)
+        sample = texture[y:y + crop_h, x:x + crop_w]
+        uri, sw, sh = _encode_texture_uri(sample, sample_opts)
+        prefix_bytes = uri.index(',') + 1
+        base64_per_pixel += (len(uri) - prefix_bytes) / (sw * sh)
+    base64_bytes = 4 * round((base64_per_pixel / 3) * width * height / 4)
+    return prefix_bytes + base64_bytes, width, height
+
+
+def estimate_html_3d_size(
+    height: np.ndarray,
+    texture: Optional[np.ndarray] = None,
+    *,
+    extent: Optional[Tuple[int, int]] = None,
+    options: Optional[Html3DOptions] = None,
+) -> Tuple[int, int, int]:
+    """Return grid dimensions and estimated total UTF-8 bytes without writing a file."""
+    opts = (options or Html3DOptions()).normalized()
+    height_uri, grid_w, grid_h, half_w, half_h = encode_heightfield_png_data_uri(
+        height, max_grid_size=opts.max_grid_size, invert_depth=opts.invert_depth, extent=extent,
+    )
+    texture_bytes, tex_w, tex_h = _estimate_texture_uri_bytes(texture, opts)
+    shell = _render_viewer(opts, "", "", texture is not None, "0" * 1536,
+                           grid_w, grid_h, half_w, half_h, tex_w, tex_h)
+    return grid_w, grid_h, len(shell.encode("utf-8")) + len(height_uri) + texture_bytes
 
 
 def build_html_3d_viewer(
@@ -274,16 +335,7 @@ def build_html_3d_viewer(
 
     def _encode_texture():
         _check_cancel(should_cancel)
-        if texture is None:
-            return _render_clay_fallback_uri(64, 64), False
-        uri, tw, th = encode_frame_data_uri(
-            texture,
-            max_width=opts.max_texture_width,
-            quality=opts.quality,
-            image_format=opts.image_format,
-            should_cancel=should_cancel,
-        )
-        return (uri, tw, th), True
+        return _encode_texture_uri(texture, opts, should_cancel)
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="openfocus-html3d") as pool:
         fut_h = pool.submit(_encode_height)
@@ -291,12 +343,31 @@ def build_html_3d_viewer(
         height_uri, grid_w, grid_h, half_w, half_h = fut_h.result()
         if progress_callback is not None:
             progress_callback(2, 4)
-        (tex_uri, tex_w, tex_h), has_photo_texture = fut_t.result()
+        tex_uri, tex_w, tex_h = fut_t.result()
         if progress_callback is not None:
             progress_callback(3, 4)
 
     _check_cancel(should_cancel)
-    lut_hex = encode_lut_hex(depth_lut_bgr)
+    html_text = _render_viewer(opts, height_uri, tex_uri, texture is not None,
+                               encode_lut_hex(depth_lut_bgr), grid_w, grid_h,
+                               half_w, half_h, tex_w, tex_h)
+    if progress_callback is not None:
+        progress_callback(4, 4)
+
+    stats = {
+        "grid_w": grid_w,
+        "grid_h": grid_h,
+        "vertex_count": grid_w * grid_h,
+        "triangle_count": (grid_w - 1) * (grid_h - 1) * 2,
+        "texture_w": tex_w,
+        "texture_h": tex_h,
+        "html_bytes": len(html_text.encode("utf-8")),
+    }
+    return html_text, stats
+
+
+def _render_viewer(opts, height_uri, tex_uri, has_photo_texture, lut_hex,
+                   grid_w, grid_h, half_w, half_h, tex_w, tex_h):
     escaped_title = html.escape(opts.title, quote=True)
     effective_mode = opts.render_mode
     if not has_photo_texture and effective_mode in ("textured", "textured_wireframe"):
@@ -344,24 +415,11 @@ def build_html_3d_viewer(
         "colormapName": opts.colormap_name,
     }
     payload_json = _safe_json_for_script(payload)
-    html_text = (
+    return (
         _HTML_3D_TEMPLATE.replace("__LANG__", html.escape(opts.language, quote=True))
         .replace("__TITLE__", escaped_title)
         .replace("__PAYLOAD_JSON__", payload_json)
     )
-    if progress_callback is not None:
-        progress_callback(4, 4)
-
-    stats = {
-        "grid_w": grid_w,
-        "grid_h": grid_h,
-        "vertex_count": grid_w * grid_h,
-        "triangle_count": (grid_w - 1) * (grid_h - 1) * 2,
-        "texture_w": tex_w,
-        "texture_h": tex_h,
-        "html_bytes": len(html_text.encode("utf-8")),
-    }
-    return html_text, stats
 
 
 def export_html_3d(
