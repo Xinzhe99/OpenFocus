@@ -344,7 +344,9 @@ class HtmlAnimationWorker(QThread):
                 should_cancel=self._cancelled.is_set,
                 linear_dng_metadata=self.linear_dng_metadata,
             )
-            self.completed.emit(True, written, len(self.frames))
+            selected = self.options.frame_range
+            count = selected[1] - selected[0] if selected is not None else len(self.frames)
+            self.completed.emit(True, written, count)
         except HtmlAnimationExportCancelled:
             self.completed.emit(False, 'CANCELLED', 0)
         except ResourceLimitError:
@@ -564,7 +566,9 @@ class ExportManager:
         if row < 0 or row >= len(results):
             return None
         item = lst.item(row)
-        name = item.text() if item is not None else ""
+        manager = getattr(window, 'output_manager', None)
+        record = manager.record_for_item(item) if manager is not None else None
+        name = record.label if record is not None else item.text() if item is not None else ''
         return results[row], self.filename_from_label(name)
 
     @staticmethod
@@ -1601,23 +1605,13 @@ class ExportManager:
             images_to_save = tuple(images_to_save[index] for index in checked_indices)
         metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
                     else getattr(window, 'linear_dng_metadata', None))
-        baked = bool(record and record.annotations_baked)
-        labels = None if baked else window.label_manager.snapshot()
-        if labels is not None and checked_indices is not None:
-            labels = _SelectedFrameLabels(labels, checked_indices)
-        scale_cfg = None if baked else scalebar.export_cfg(
-            window, target='source' if target_type == 'input' else 'registered', record=record)
-        from utils import watermark
-        wm_cfg = (None if (record and record.watermark_baked)
-                  else watermark.export_cfg(
-                      window, target='source' if target_type == 'input' else 'registered',
-                      record=record))
+        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(
+            window, target_type, record, checked_indices)
 
-        duration_dialog = _resolve_lazy('DurationDialog')(window)
-        if not duration_dialog.exec():
+        gif_dialog = _resolve_lazy('DurationDialog')(window)
+        if not gif_dialog.exec():
             return
 
-        duration_ms = duration_dialog.get_duration()
         default_filename = self.generate_default_filename() + ".gif"
         from utils.settings_store import image_save_default, remember_image_save
         file_path, _ = FileDialog.getSaveFileName(
@@ -1626,8 +1620,6 @@ class ExportManager:
             image_save_default(default_filename),
             "GIF Files (*.gif);;All Files (*)",
         )
-        if file_path:
-            remember_image_save(file_path)
 
         if not file_path or self.gif_worker is not None or _window_unavailable(window):
             return
@@ -1641,6 +1633,11 @@ class ExportManager:
             show_error_box(window, trans.t('msg_save_failed_title'), trans.t('msg_save_failed_text'), str(exc))
             return
 
+        duration_ms = gif_dialog.get_duration()
+        resolution = gif_dialog.get_resolution()
+        remember_image_save(file_path)
+        gif_dialog.save_preferences()
+
         from utils.frame_pixels import _PixelProgress
         self.gif_progress_dialog = _PixelProgress(
             window, trans.t('msg_gif_saving_text'), cancellable=True)
@@ -1653,7 +1650,7 @@ class ExportManager:
         self.gif_worker = _resolve_lazy('GifSaverWorker')(
             images_to_save, file_path, duration_sec, labels,
             target_type, scale_cfg=scale_cfg, watermark_cfg=wm_cfg,
-            linear_dng_metadata=metadata)
+            linear_dng_metadata=metadata, watermark_context=wm_context, resolution=resolution)
         self.gif_worker.finished_signal.connect(
             lambda success, msg: self.on_gif_saved(success, msg, duration_ms)
         )
@@ -1767,23 +1764,7 @@ class ExportManager:
             if record is not None
             else getattr(window, "linear_dng_metadata", None)
         )
-        baked = bool(record and record.annotations_baked)
-        labels = None if baked else window.label_manager.snapshot()
-        scale_cfg = None if baked else scalebar.export_cfg(
-            window,
-            target="source" if target_type == "input" else "registered",
-            record=record,
-        )
-        from utils import watermark
-        wm_cfg = (
-            None
-            if (record and record.watermark_baked)
-            else watermark.export_cfg(
-                window,
-                target="source" if target_type == "input" else "registered",
-                record=record,
-            )
-        )
+        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, target_type, record)
 
         from core.stack_video_export import (
             VIDEO_FORMAT_ORDER,
@@ -1918,6 +1899,7 @@ class ExportManager:
             target_type,
             scale_cfg=scale_cfg,
             watermark_cfg=wm_cfg,
+            watermark_context=wm_context,
             linear_dng_metadata=metadata,
             checked_indices=checked_indices,
             frame_names=frame_names if options.filename_timestamp else None,
@@ -2026,17 +2008,7 @@ class ExportManager:
             default_name = self._input_stack_filename(images, checked_indices) + ".tif"
         if checked_indices is not None:
             images = tuple(images[index] for index in checked_indices)
-        baked = bool(record and record.annotations_baked)
-        labels = None if baked else window.label_manager.snapshot()
-        if labels is not None and checked_indices is not None:
-            labels = _SelectedFrameLabels(labels, checked_indices)
-        cfg = None if baked else scalebar.export_cfg(
-            window, target='source' if label_target == 'input' else 'registered', record=record)
-        from utils import watermark
-        wm_cfg = (None if (record and record.watermark_baked)
-                  else watermark.export_cfg(
-                      window, target='source' if label_target == 'input' else 'registered',
-                      record=record))
+        labels, cfg, wm_cfg, wm_context = _stack_export_annotations(window, label_target, record, checked_indices)
 
         from utils.settings_store import image_save_default, remember_image_save
         file_path, _ = FileDialog.getSaveFileName(
@@ -2072,6 +2044,7 @@ class ExportManager:
                 lambda: _write_lazy_multipage_tiff(
                     file_path, images, labels, label_target, cfg, metadata,
                     watermark_cfg=wm_cfg, progress=progress, page_metadata=page_metadata,
+                    watermark_context=wm_context,
                     strip_exif=strip_exif),
                 progress=progress,
             )
@@ -2136,8 +2109,8 @@ class ExportManager:
         window = self.window
         if self.html_anim_worker is not None:
             return
-        reg_frames = list(getattr(window, 'registration_results', ()) or ())
-        raw_frames = list(getattr(window, 'raw_images', ()) or ())
+        reg_frames = tuple(getattr(window, 'registration_results', ()) or ())
+        raw_frames = tuple(getattr(window, 'raw_images', ()) or ())
         if not reg_frames and not raw_frames:
             show_warning_box(
                 window,
@@ -2150,26 +2123,36 @@ class ExportManager:
         fused_img = selected_out[0] if selected_out is not None else getattr(window, 'fusion_result', None)
         folder_name = os.path.basename(getattr(window, 'current_folder_path', '') or '').strip()
         default_title = folder_name or "OpenFocus Interactive Focus Stack"
+        record = self._registered_record() if reg_frames else None
+        metadata = getattr(window, 'linear_dng_metadata', None)
+        names = getattr(window, 'image_filenames', ())
+        sources = {}
+        if reg_frames:
+            sources['registered'] = (
+                reg_frames,
+                tuple(getattr(window, 'registration_filenames', names) or ()),
+                getattr(record, 'linear_dng_metadata', None) if record is not None else metadata,
+            )
+        if raw_frames:
+            sources['input'] = (raw_frames, tuple(names or ()), metadata)
 
         dlg = _resolve_lazy('HtmlAnimationDialog')(
             window,
-            has_registered=bool(reg_frames),
-            has_input=bool(raw_frames),
-            has_fused=fused_img is not None,
+            sources=sources,
+            fused_image=fused_img,
             default_title=default_title,
         )
-        if not dlg.exec():
-            return
+        try:
+            if not dlg.exec() or _window_unavailable(window):
+                return
+            options = dlg.options()
+            source_choice = dlg.selected_source()
+        finally:
+            if is_qobject_alive(dlg):
+                dlg.deleteLater()
 
-        options = dlg.options()
-        source_choice = dlg.selected_source()
-        if source_choice == 'registered' and reg_frames:
-            frames = tuple(reg_frames)
-            names = tuple(getattr(window, 'registration_filenames', getattr(window, 'image_filenames', ())) or ())
-            record = self._registered_record()
-        else:
-            frames = tuple(raw_frames if raw_frames else reg_frames)
-            names = tuple(getattr(window, 'image_filenames', ()) or ())
+        frames, names, metadata = sources[source_choice]
+        if source_choice != 'registered':
             record = None
 
         default_filename = self.generate_default_filename() + "_interactive.html"
@@ -2192,9 +2175,6 @@ class ExportManager:
         except ValueError as exc:
             show_error_box(window, trans.t('msg_save_failed_title'), trans.t('msg_save_failed_text'), str(exc))
             return
-
-        metadata = (getattr(record, 'linear_dng_metadata', None) if record is not None
-                    else getattr(window, 'linear_dng_metadata', None))
 
         from utils.frame_pixels import _PixelProgress
         self.html_anim_progress_dialog = _PixelProgress(
@@ -2302,6 +2282,26 @@ class _SelectedFrameLabels:
         return self.labels.prepare_bgr_image(target, image, self.source_indices[index])
 
 
+def _stack_export_annotations(window, target, record, checked_indices=None):
+    from utils import watermark
+
+    annotation_target = 'source' if target == 'input' else target
+    baked = bool(record and record.annotations_baked)
+    scale = None if baked else scalebar.export_cfg(window, target=annotation_target, record=record)
+    wm_cfg = watermark.export_cfg(window, target=annotation_target, record=record)
+    dynamic_watermark = wm_cfg and watermark.has_exif_macros(wm_cfg['text'])
+    snapshot = window.label_manager.snapshot() if not baked or dynamic_watermark else None
+    labels = None if baked else snapshot
+    if labels is not None and checked_indices is not None:
+        labels = _SelectedFrameLabels(labels, checked_indices)
+
+    def watermark_context(index):
+        source_index = index if checked_indices is None else checked_indices[index]
+        return snapshot._exif_meta_for(target, source_index), source_index + 1
+
+    return labels, scale, wm_cfg, watermark_context if dynamic_watermark else None
+
+
 def _stack_checked_indices(window, frames, target, record=None):
     """Return frame positions in export order, or None for the entire stack."""
     excluded = getattr(window, "excluded_frames", ())
@@ -2351,7 +2351,7 @@ def _stack_frame_metadata(window, record, target, count):
 
 def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None, profile=b'',
                                watermark_cfg=None, progress=None, *, page_metadata=None,
-                               strip_exif=False):
+                               strip_exif=False, watermark_context=None):
     """Resolve one source at a time; the unified TIFF writer converts bands."""
     from core.image_loader import _has_transparency
 
@@ -2383,7 +2383,8 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
                 image = scalebar.burn(labels.prepare_bgr_image(target, image, index), cfg, strict=True)
             if watermark_cfg:
                 from utils import watermark
-                image = watermark.burn(image, watermark_cfg)
+                exif, value = watermark_context(index) if watermark_context else (None, None)
+                image = watermark.burn(image, watermark_cfg, exif_meta=exif, value=value)
             yield image
             if progress is not None and total > 0:
                 progress.update(index + 1, total)

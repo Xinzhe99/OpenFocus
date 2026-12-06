@@ -1492,6 +1492,57 @@ def test_openfocus_abc_workspace_outputs_reuse_immediately_without_workers(qapp,
             canvas = dialog._canvases[method]
             assert canvas.can_show_full()
             assert canvas._pixmap.toImage().pixelColor(0, 0).green() == bgr[1]
+
+        method = 'openfocus_a'
+        card = dialog._canvases[method]
+        QTest.keyClick(card, Qt.Key.Key_Space)
+        assert dialog.inspect_button.isEnabled()
+        QTest.mouseClick(dialog.inspect_button, Qt.MouseButton.LeftButton)
+        detail = dialog.result_detail
+        assert detail.isVisible()
+        assert detail._pixmap is card._pixmap
+
+        region = dialog.ref_canvas.region()
+        offset = QPoint(30, 21)
+        centre = detail.rect().center()
+        anchor = QPointF(centre)
+        image_point = detail.widget_to_image(anchor)
+        distance = detail.image_to_widget(image_point + QPointF(1, 0)).x() - anchor.x()
+        wheel = QWheelEvent(anchor, QPointF(detail.mapToGlobal(centre)), QPoint(),
+                            QPoint(0, 120), Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(detail, wheel)
+        assert detail.image_to_widget(image_point).x() == pytest.approx(anchor.x())
+        assert detail.image_to_widget(image_point + QPointF(1, 0)).x() > anchor.x() + distance
+        QTest.mousePress(detail, Qt.MouseButton.RightButton, pos=centre)
+        QTest.mouseMove(detail, centre + offset)
+        QTest.mouseRelease(detail, Qt.MouseButton.RightButton, pos=centre + offset)
+        panned = detail.image_to_widget(image_point)
+        assert panned.x() == pytest.approx(anchor.x() + offset.x())
+        assert panned.y() == pytest.approx(anchor.y() + offset.y())
+        QTest.mouseClick(detail, Qt.MouseButton.LeftButton, pos=centre)
+        QTest.mouseClick(dialog.fit_button, Qt.MouseButton.LeftButton)
+        assert detail.image_to_widget(image_point) == panned
+        assert dialog.ref_canvas.region() == region
+        assert not dialog._display_workers
+
+        dialog.view_combo.setCurrentIndex(dialog.view_combo.findData('detail'))
+        dialog.ref_canvas.set_region_centre(QPointF(425, 80))
+        _until(qapp, lambda: _finished(dialog) and all(
+            dialog._canvases[m].has_region() for m in colors))
+        assert dialog.ref_canvas.region() != region
+        assert all(dialog._canvases[m].displayed_pixels()[2] == dialog.ref_canvas.region()
+                   for m in colors)
+        assert detail._pixmap is card._pixmap
+        _, _, width, height = dialog.ref_canvas.region()
+        shown = detail.image_to_widget(QPointF(width, height)) - detail.image_to_widget(QPointF())
+        assert shown.x() == pytest.approx(shown.y())
+        assert shown.x() == pytest.approx(min(detail.width(), detail.height()) - 8)
+        assert worker_starts == []
+
+        QTest.mouseClick(dialog.inspect_button, Qt.MouseButton.LeftButton)
+        assert card.isVisible() and card.is_selected()
+        assert detail._pixmap is None
     finally:
         if not sip.isdeleted(dialog):
             dialog.reject()

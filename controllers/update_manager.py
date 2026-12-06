@@ -24,7 +24,7 @@ from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 
 from utils import self_update
-from utils.updater import DownloadCancelled, InstallerOffer, UpdateOffer, is_beta
+from utils.updater import DownloadCancelled, DownloadIntegrityError, InstallerOffer, UpdateOffer, is_beta
 
 # Download/stage threads that did not stop in time; kept alive instead of
 # being terminated (see BatchManager for the rationale).
@@ -54,9 +54,10 @@ class _DownloadThread(QThread):
     progress = pyqtSignal(int, int)
     done = pyqtSignal(bool, str)
 
-    def __init__(self, url: str, dest: str):
+    def __init__(self, url: str, dest: str, *, size: int, digest: str):
         super().__init__()
         self._url, self._dest = url, dest
+        self._size, self._digest = size, digest
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -68,10 +69,14 @@ class _DownloadThread(QThread):
             download_to_file(
                 self._url, self._dest,
                 on_progress=lambda d, t: self.progress.emit(d, t),
-                should_cancel=lambda: self._cancelled)
+                should_cancel=lambda: self._cancelled,
+                expected_size=self._size, expected_digest=self._digest)
             self.done.emit(True, self._dest)
         except DownloadCancelled:
             self.done.emit(False, "cancelled")
+        except DownloadIntegrityError:
+            from locales import trans
+            self.done.emit(False, trans.t("msg_update_digest_mismatch"))
         except Exception as exc:
             self.done.emit(False, str(exc))
 
@@ -692,17 +697,15 @@ class UpdateManager(QObject):
     def _start_package(self, safe_tag: str, *, use_delta: bool, reuse: bool = True) -> None:
         offer = self._task_offer
         task_id = self._task_id
-        delta = offer.delta if use_delta else None
-        if delta:
-            dest = self_update.delta_package_path(delta.name)
-            url, digest = delta.url, delta.digest
-        else:
+        asset = (offer.delta if use_delta else None) or offer
+        if asset is offer:
             dest = self_update.full_package_path(safe_tag)
-            url, digest = offer.url, offer.digest
-        if reuse and (digest or self._staged_zip == dest) and os.path.isfile(dest):
+        else:
+            dest = self_update.delta_package_path(asset.name)
+        if reuse and (asset.digest or self._staged_zip == dest) and os.path.isfile(dest):
             self._stage_zip(dest, self_update.staging_root_for(safe_tag), safe_tag, use_delta)
             return
-        thread = _DownloadThread(url, dest)
+        thread = _DownloadThread(asset.url, dest, size=asset.size, digest=asset.digest)
         thread.progress.connect(
             lambda d, t, tid=task_id: self._on_download_progress(d, t, tid))
         thread.done.connect(

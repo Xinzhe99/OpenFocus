@@ -4,11 +4,15 @@ Runs network calls on daemon threads and reports back through callbacks so
 the caller (UI) can decide how to present progress and results.
 """
 import json
+import os
 import re
 import sys
 import threading
+import urllib.error
 import urllib.request
+from contextlib import suppress
 from dataclasses import dataclass
+from http.client import HTTPException
 from typing import Callable, Optional, Tuple
 from utils.release_notes import LANGUAGES, RELEASE_NOTES, localized_bodies
 from utils.tls import open_url
@@ -367,6 +371,100 @@ class DownloadCancelled(Exception):
     """Raised out of download_to_file when should_cancel() asked to stop."""
 
 
+class DownloadIntegrityError(ValueError):
+    """The response bytes or metadata do not match the release asset."""
+
+
+_STRONG_ETAG = re.compile(r'"[\x21\x23-\x7e\x80-\xff]*"')
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})", re.IGNORECASE)
+_MAX_PART_METADATA = 16 * 1024
+
+
+def _download_length(raw: Optional[str]) -> Optional[int]:
+    value = (raw or "").strip()
+    if value.isascii() and value.isdecimal():
+        digits = value.lstrip("0")
+        if len(digits) <= 19:
+            return int(digits or "0")
+    return None
+
+
+def _load_download_partial(part_path, metadata_path, identity):
+    if identity is not None:
+        try:
+            offset = os.path.getsize(part_path)
+            if 0 < offset < identity["size"]:
+                with open(metadata_path, encoding="utf-8") as metadata_file:
+                    raw = metadata_file.read(_MAX_PART_METADATA + 1)
+                if len(raw) <= _MAX_PART_METADATA:
+                    metadata = json.loads(raw)
+                    if isinstance(metadata, dict) and metadata.get("asset") == identity:
+                        etag, response_url = metadata.get("etag"), metadata.get("response_url")
+                        if (isinstance(etag, str) and _STRONG_ETAG.fullmatch(etag)
+                                and isinstance(response_url, str) and response_url):
+                            return offset, etag, response_url
+        except (OSError, ValueError, RecursionError):
+            pass
+    for path in (metadata_path, part_path):
+        with suppress(FileNotFoundError):
+            os.unlink(path)
+    return 0, "", ""
+
+
+def _matching_download_range(response, offset, size, etag, response_url):
+    headers = response.headers
+    span = _CONTENT_RANGE.fullmatch(headers.get("Content-Range", "").strip())
+    raw_length = headers.get("Content-Length")
+    return (response.status == 206 and span is not None
+            and tuple(map(int, span.groups())) == (offset, size - 1, size)
+            and (raw_length is None or _download_length(raw_length) == size - offset)
+            and headers.get("ETag") == etag and response.geturl() == response_url
+            and headers.get("Content-Encoding", "identity").strip().lower() == "identity")
+
+
+def _write_download_response(response, paths, offset, expected_size, identity,
+                             on_progress, check_cancelled):
+    part_path, metadata_path = paths
+    length = _download_length(response.headers.get("Content-Length"))
+    metadata = ""
+    if not offset:
+        with suppress(FileNotFoundError):
+            os.unlink(metadata_path)
+        encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+        if (response.headers.get("Content-Range") is not None
+                or (expected_size and length is not None and length != expected_size)
+                or (identity and encoding != "identity")):
+            raise DownloadIntegrityError("Installer size does not match release metadata")
+        etag = response.headers.get("ETag", "")
+        if identity and _STRONG_ETAG.fullmatch(etag):
+            metadata = json.dumps({"asset": identity, "etag": etag, "response_url": response.geturl()})
+            if len(metadata) > _MAX_PART_METADATA:
+                metadata = ""
+
+    done = offset
+    total = expected_size or length or 0
+    resumable = bool(offset or metadata)
+    with open(part_path, "ab" if offset else "wb") as output:
+        if metadata:
+            with open(metadata_path, "w", encoding="utf-8") as metadata_file:
+                metadata_file.write(metadata)
+        while True:
+            check_cancelled()
+            try:
+                chunk = response.read(256 * 1024)
+            except (OSError, HTTPException) as exc:
+                return done, total, resumable, exc
+            if not chunk:
+                return done, total, resumable, None
+            done += len(chunk)
+            if expected_size and done > expected_size:
+                raise DownloadIntegrityError("Installer size does not match release metadata")
+            output.write(chunk)
+            if on_progress is not None:
+                with suppress(Exception):
+                    on_progress(done, total)
+
+
 def download_to_file(url: str, dest_path: str,
                      on_progress: Callable[[int, int], None] = None,
                      should_cancel: Callable[[], bool] = None, *,
@@ -377,68 +475,83 @@ def download_to_file(url: str, dest_path: str,
     after every chunk in this thread — wrap it in a signal before touching
     any UI. Raises on network/IO errors.
 
-    should_cancel() is polled between chunks (a background update must not
-    pin a thread for the whole ~350 MB just because the user quit or hit
-    cancel). A cancelled download removes its .part file and raises
-    DownloadCancelled, so a half file can never be promoted.
-    If release metadata is supplied, size and digest are checked before the
-    partial file is promoted to its destination.
+    Cancellation discards the partial. A transfer interrupted by the network
+    can be resumed on the next call if its release size, SHA-256, URL and
+    strong HTTP validator are still applicable. Integrity checks run before
+    publication, including on a resumed download.
     """
-    import os
     part_path = dest_path + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "OpenFocus"})
+    metadata_path = part_path + ".json"
+    identity = None
+    if expected_size > 0 and SHA256_DIGEST_RE.fullmatch(expected_digest or ""):
+        identity = {"url": url, "size": expected_size, "digest": expected_digest.lower()}
+
+    def check_cancelled():
+        if should_cancel is not None and should_cancel():
+            raise DownloadCancelled("download cancelled")
+
+    keep_partial = False
     try:
-        with open_url(urllib.request.urlopen, req, timeout=REQUEST_TIMEOUT_S) as resp:
-            raw_len = (resp.headers.get("Content-Length") or "").strip().lstrip("0")
-            valid_length = len(raw_len) <= 19 and raw_len.isascii() and raw_len.isdecimal()
-            total = int(raw_len) if valid_length else 0
-            if expected_size:
-                if total and total != expected_size:
-                    raise ValueError("Installer size does not match release metadata")
-                total = expected_size
-            done = 0
-            with open(part_path, "wb") as f:
-                while True:
-                    if should_cancel is not None and should_cancel():
-                        raise DownloadCancelled("download cancelled")
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
+        check_cancelled()
+        offset, etag, response_url = _load_download_partial(part_path, metadata_path, identity)
+        while True:
+            check_cancelled()
+            headers = {"User-Agent": "OpenFocus", "Accept-Encoding": "identity"}
+            if offset:
+                headers.update({"Range": f"bytes={offset}-", "If-Range": etag})
+            request = urllib.request.Request(url, headers=headers)
+            try:
+                response = open_url(urllib.request.urlopen, request, timeout=REQUEST_TIMEOUT_S)
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if not offset or exc.code not in (400, 416, 501):
+                    check_cancelled()
+                    keep_partial = bool(offset and (exc.code == 429 or exc.code >= 500))
+                    raise
+            except (urllib.error.URLError, ConnectionError, TimeoutError, HTTPException):
+                check_cancelled()
+                keep_partial = bool(offset)
+                raise
+            else:
+                with response:
+                    status = getattr(response, "status", 200)
+                    if status == 200 or (offset and _matching_download_range(
+                            response, offset, expected_size, etag, response_url)):
+                        done, total, resumable, read_error = _write_download_response(
+                            response, (part_path, metadata_path), offset if status == 206 else 0,
+                            expected_size, identity, on_progress, check_cancelled)
                         break
-                    done += len(chunk)
-                    if expected_size and done > expected_size:
-                        raise ValueError("Installer size does not match release metadata")
-                    f.write(chunk)
-                    if on_progress is not None:
-                        try:
-                            on_progress(done, total)
-                        except Exception:
-                            pass
-        # 无 Content-Length 的响应 total=0，跳过校验；否则字节数必须吻合，
-        # 代理/杀软截断会"干净地"提前 EOF，晋升半截 zip 只会在解压时白费
-        if expected_size and done != expected_size:
-            raise ValueError("Installer size does not match release metadata")
-        if total and done != total:
-            raise RuntimeError(
-                f"download truncated: {done} of {total} bytes")
+                    if not offset:
+                        raise DownloadIntegrityError("Installer size does not match release metadata")
+            # A rejected or invalid range gets one fresh GET without Range.
+            with suppress(FileNotFoundError):
+                os.unlink(metadata_path)
+            os.unlink(part_path)
+            offset, etag = 0, ""
+        check_cancelled()
+        if read_error is not None or (total and done != total):
+            keep_partial = resumable and 0 < done < total
+            if read_error is not None:
+                raise read_error
+            if expected_size and not keep_partial:
+                raise DownloadIntegrityError("Installer size does not match release metadata")
+            raise RuntimeError(f"download truncated: {done} of {total} bytes")
         if expected_digest:
             try:
                 verified = verify_file_digest(part_path, expected_digest, should_cancel)
             except DownloadCancelled as exc:
                 raise DownloadCancelled("download cancelled") from exc
             if verified is not True:
-                raise ValueError("Installer SHA-256 does not match release metadata")
-        if should_cancel is not None and should_cancel():
-            raise DownloadCancelled("download cancelled")
+                raise DownloadIntegrityError("Installer SHA-256 does not match release metadata")
+        check_cancelled()
+        with suppress(FileNotFoundError):
+            os.unlink(metadata_path)
         os.replace(part_path, dest_path)
-    except BaseException:
-        # ANY failure (socket reset, disk full, truncation, cancel) must take
-        # the partial file with it: a leftover .part only wasted disk and made
-        # the next attempt look like it had already downloaded something.
-        try:
-            os.unlink(part_path)
-        except OSError:
-            pass
-        raise
+    finally:
+        if not keep_partial:
+            for path in (metadata_path, part_path):
+                with suppress(OSError):
+                    os.unlink(path)
     return True
 
 

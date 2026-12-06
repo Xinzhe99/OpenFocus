@@ -646,6 +646,8 @@ class OpenFocus(QMainWindow):
         self.roi_mode_active = False  # ROI模式是否激活
         self.roi_aligned_raw_count = 0  # 记录对齐时原始图像的数量，用于判断是否可以复用
         self.roi_alignment_key = None
+        self._roi_restore_waiting = None
+        self._roi_align_restore = None
 
         # Alignment Detection Area & Pre-Render Alignment Preview (#13 / #14)
         self.alignment_roi = None  # Optional (x, y, w, h) in source image coordinates
@@ -934,14 +936,15 @@ class OpenFocus(QMainWindow):
         self.sharpness_curve = source_panel.sharpness_curve
         self.sharpness_curve.set_tooltip_base(trans.t('sharpness_curve_tooltip'))
         self.sharpness_curve.frame_clicked.connect(self.source_manager.show_preview_row)
-        # 注意：现在ROI是在右侧面板选择的，所以lbl_source_img的roiDeleted不再控制按钮状态
-        # self.lbl_source_img.roiDeleted.connect(lambda: self.btn_preview_roi.setChecked(False))
 
         result_panel = create_result_panel()
         self._panel_widgets.append(result_panel.widget)
         self.lbl_result_title = result_panel.title
         self.lbl_result_img = result_panel.image_label
         bind_magnifier_settings(self.lbl_result_img, 'result')
+        self.roi_coordinate_controls = result_panel.roi_controls
+        self.lbl_result_img.roiChanged.connect(self._on_roi_rectangle_changed)
+        self.lbl_result_img.roiDeleted.connect(self._on_roi_rectangle_changed)
         self.result_control_bar = result_panel.control_bar
         self.result_slider = result_panel.slider
         self.live_preview_page = result_panel.live_preview_page
@@ -1409,6 +1412,7 @@ class OpenFocus(QMainWindow):
             "excluded": set(getattr(self, "excluded_frames", set())),
             "fusion_masks": dict(getattr(self, "fusion_masks", {})),
             "exposure_reference_index": getattr(self, "exposure_reference_index", None),
+            "roi_selection": OpenFocus.capture_roi_selection(self),
             "current": getattr(self, "current_display_index", getattr(self, "current_img_index", 0)),
             "scale": float(getattr(self, "current_scale_factor", 1.0) or 1.0),
             "base_scale": float(getattr(self, "base_scale_factor", 1.0) or 1.0),
@@ -1650,6 +1654,9 @@ class OpenFocus(QMainWindow):
         self.transform_manager.reload_image_stack(
             initial_index=max(0, min(state["current"],
                                      len(self.raw_images) - 1)))
+        roi = state.get("roi_selection")
+        if roi and roi["active"]:
+            self.restore_roi_selection(roi)
         if hasattr(self, "file_list"):
             self.source_manager.decorate_source_items()
 
@@ -2816,6 +2823,7 @@ class OpenFocus(QMainWindow):
             return
         document, context, label, displays = loaded
         record = OutputRecord.create(document.base, label, context=context)
+        record.display_name = state['retouch_session'].get('display_name', '')
         try:
             dialog = RetouchDialog(self, record=record, document=document, project_path=path,
                                    initial_displays=displays, apply_callback=self._apply_retouch_output)
@@ -4996,11 +5004,54 @@ class OpenFocus(QMainWindow):
         if wipe is not None and self.wipe_active:
             wipe.update()
 
-    def toggle_roi_mode(self, enabled: bool):
+    def capture_roi_selection(self):
+        """Capture the project ROI without retaining aligned frames or previews."""
+        if not getattr(self, 'roi_mode_active', False):
+            return (getattr(self, '_roi_align_restore', None)
+                    or getattr(self, '_roi_restore_waiting', None) or {"active": False})
+        height, width = self.roi_aligned_images[0].shape[:2]
+        rect = self.lbl_result_img.get_roi_rect()
+        return {"active": True, "size": [width, height],
+                "rect": list(map(int, rect.getRect())) if rect is not None else None}
+
+    def restore_roi_selection(self, selection):
+        """Re-enter the normal aligned ROI workflow for a loaded or undone stack."""
+        if self.is_crop_only_selected() or len(self.included_indices()) < 2:
+            return
+        if self.roi_alignment_worker is not None:
+            # Let the previous stack's cancelled worker release its native operation.
+            self._roi_restore_waiting = selection
+            return
+        with QSignalBlocker(self.btn_preview_roi):
+            self.btn_preview_roi.setChecked(True)
+        self.toggle_roi_mode(True, restored_roi=selection)
+
+    def _on_roi_rectangle_changed(self, *_args):
+        if self.lbl_result_img.roi_mode:
+            self._mark_project_setting_changed()
+
+    def _activate_roi_selection(self, selection=None):
+        from PyQt6.QtCore import QRectF
+
+        height, width = self.roi_aligned_images[0].shape[:2]
+        self.roi_mode_active = True
+        self.lbl_result_img.roi_mode = True
+        with QSignalBlocker(self.result_slider):
+            self.result_slider.setRange(0, len(self.roi_aligned_images) - 1)
+            self.result_slider.setValue(0)
+        self.result_slider.setEnabled(True)
+        self._display_roi_aligned_image(0)
+        if selection and selection['rect'] is not None:
+            self.lbl_result_img.set_roi_rect(QRectF(*selection['rect']))
+        self.roi_coordinate_controls.show_for_frame(width, height)
+        if selection is None:
+            self._mark_project_setting_changed()
+
+    def toggle_roi_mode(self, enabled: bool, *, restored_roi=None):
         """Select an ROI on frames prepared with the current alignment settings."""
         if enabled:
             worker = getattr(self, "roi_alignment_worker", None)
-            if worker is not None and worker.isRunning():
+            if worker is not None:
                 return
             images, names, indices = self.effective_stack()
             if len(images) < 2:
@@ -5027,19 +5078,7 @@ class OpenFocus(QMainWindow):
             )
             
             if can_reuse:
-                # 直接使用已有的对齐图像
-                self.roi_mode_active = True
-                self._display_roi_aligned_image(0)
-                
-                # 启用滑动条
-                self.result_slider.setRange(0, len(self.roi_aligned_images) - 1)
-                self.result_slider.setValue(0)
-                self.result_slider.setEnabled(True)
-                self.result_control_bar.setVisible(True)
-                
-                # 启用右侧面板的ROI选择模式
-                if hasattr(self, 'lbl_result_img'):
-                    self.lbl_result_img.roi_mode = True
+                self._activate_roi_selection(restored_roi)
                 return
             
             # 需要重新对齐，禁用按钮，显示处理中状态
@@ -5052,6 +5091,7 @@ class OpenFocus(QMainWindow):
             # after the user loaded/rotated/deleted — is discarded instead
             # of being published for the wrong stack.
             self._roi_align_snapshot = list(images)
+            self._roi_align_restore = restored_roi
             self._roi_align_context = (getattr(self, "source_revision", 0),
                                        tuple(indices), tuple(names), alignment_key)
             self._roi_frame_ids = tuple(self.label_manager.frame_ids("input")[i]
@@ -5079,6 +5119,10 @@ class OpenFocus(QMainWindow):
             worker.finished.connect(lambda w=worker: self._release_roi_worker(w))
             self.roi_alignment_worker.start()
         else:
+            self._roi_restore_waiting = None
+            self._roi_align_restore = None
+            if self.roi_mode_active:
+                self._mark_project_setting_changed()
             worker = getattr(self, "roi_alignment_worker", None)
             if worker is not None and worker.isRunning():
                 worker.cancel()
@@ -5107,18 +5151,21 @@ class OpenFocus(QMainWindow):
         # replaced stack's raw frames alive.
         snapshot_count = len(getattr(self, "_roi_align_snapshot", None) or ())
         self._roi_align_snapshot = []
+        selection, self._roi_align_restore = getattr(self, '_roi_align_restore', None), None
         # Discard a result when the source or alignment settings changed.
         _images, names, indices = self.effective_stack()
         context_now = (getattr(self, "source_revision", 0), tuple(indices), tuple(names),
                        self.render_manager._alignment_key(indices))
+        invalid_restore = (selection is not None and (not aligned_images
+                           or list(aligned_images[0].shape[:2][::-1]) != selection['size']))
         if (context_now != getattr(self, "_roi_align_context", None)
-                or getattr(self.roi_alignment_worker, "_cancelled", False)):
+                or getattr(self.roi_alignment_worker, "_cancelled", False) or invalid_restore):
             self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
             self.btn_preview_roi.setText(trans.t("btn_roi"))
-            self.btn_preview_roi.blockSignals(True)
-            self.btn_preview_roi.setChecked(False)
-            self.btn_preview_roi.blockSignals(False)
-            self._show_status_message(trans.t("msg_render_cancelled"), 4000)
+            with QSignalBlocker(self.btn_preview_roi):
+                self.btn_preview_roi.setChecked(False)
+            if not invalid_restore and selection is None:
+                self._show_status_message(trans.t("msg_render_cancelled"), 4000)
             return
 
         self.roi_aligned_images = aligned_images
@@ -5131,27 +5178,13 @@ class OpenFocus(QMainWindow):
         self.roi_included_indices = tuple(indices)
         self.roi_frame_ids = self._roi_frame_ids
         self.roi_filenames = list(names)
-        self.roi_mode_active = True
-        
         # 恢复按钮状态
         self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
         self.btn_preview_roi.setText(trans.t("btn_roi"))
         
-        # 在右侧结果面板显示对齐后的第一张图像
-        if aligned_images and len(aligned_images) > 0:
-            self._display_roi_aligned_image(0)
-            
-            # 启用滑动条，让用户可以浏览对齐后的图像栈
-            self.result_slider.setRange(0, len(aligned_images) - 1)
-            self.result_slider.setValue(0)
-            self.result_slider.setEnabled(True)
-            self.result_control_bar.setVisible(True)
-            
-            # 启用右侧面板的ROI选择模式
-            if hasattr(self, 'lbl_result_img'):
-                self.lbl_result_img.roi_mode = True
-                
-            if self.current_alignment_method() != 'none':
+        if aligned_images:
+            self._activate_roi_selection(selection)
+            if selection is None and self.current_alignment_method() != 'none':
                 show_message_box(
                     self,
                     trans.t("roi_ready_title"),
@@ -5164,11 +5197,17 @@ class OpenFocus(QMainWindow):
     def _on_roi_alignment_error(self, error_message):
         """ROI配准错误的回调"""
         self._roi_align_snapshot = []
+        selection, self._roi_align_restore = self._roi_align_restore, None
         self.btn_preview_roi.setEnabled(not self.is_crop_only_selected())
         self.btn_preview_roi.setText(trans.t("btn_roi"))
         self.btn_preview_roi.blockSignals(True)
         self.btn_preview_roi.setChecked(False)
         self.btn_preview_roi.blockSignals(False)
+        if self._roi_align_context is None:
+            return
+        if selection is not None:
+            self._show_status_message(trans.t("roi_align_failed"), 5000)
+            return
         if error_message.startswith("CANCELLED"):
             self._show_status_message(trans.t("msg_render_cancelled"), 4000)
             return
@@ -5184,6 +5223,10 @@ class OpenFocus(QMainWindow):
         if self.roi_alignment_worker is worker:
             self.roi_alignment_worker = None
         worker.deleteLater()
+        selection, self._roi_restore_waiting = self._roi_restore_waiting, None
+        if selection is not None and not getattr(self, '_shutting_down', False):
+            self.restore_roi_selection(selection)
+        self.render_manager._notify_queue_idle()
 
     def _release_roi_regions(self, key):
         for worker in tuple(getattr(self, '_roi_preview_workers', {}).values()):
@@ -6687,10 +6730,16 @@ class OpenFocus(QMainWindow):
             menu.addAction(empty)
             return
 
-        for i, path in enumerate(recent):
-            label = f"&{i + 1}  {path}" if i < 9 else path
+        for i, entry in enumerate(recent):
+            label = entry
+            if isinstance(entry, dict):
+                paths = entry["paths"]
+                label = paths[0] if len(paths) == 1 else trans.t('menu_recent_frame_set').format(
+                    path=paths[0], count=len(paths))
+            label = label.replace('&', '&&')
+            label = f"&{i + 1}  {label}" if i < 9 else label
             action = QAction(label, menu)
-            action.triggered.connect(lambda checked=False, p=path: self._open_recent_path(p))
+            action.triggered.connect(lambda checked=False, row=entry: self._open_recent_path(row))
             menu.addAction(action)
 
         menu.addSeparator()
@@ -6698,23 +6747,20 @@ class OpenFocus(QMainWindow):
         clear_action.triggered.connect(self._clear_recent_files)
         menu.addAction(clear_action)
 
-    def _open_recent_path(self, path: str) -> None:
-        import os as _os
-        if not _os.path.exists(path):
-            show_warning_box(self, trans.t('msg_recent_missing_title'), trans.t('msg_recent_missing_text'))
-            if path in self.recent_files:
-                self.recent_files.remove(path)
-                self.persist_settings()
-                self.rebuild_recent_menu()
+    def _open_recent_path(self, entry: str | dict) -> None:
+        if isinstance(entry, dict):
+            self.source_manager.load_frame_files(entry['paths'], linear_raw=entry['linear_raw'])
             return
-        if _os.path.isdir(path):
+        path = entry
+        if not os.path.exists(path):
+            show_warning_box(self, trans.t('msg_recent_missing_title'), trans.t('msg_recent_missing_text'), path)
+            return
+        if os.path.isdir(path):
             self.source_manager.load_image_stack(path)
+        elif os.path.splitext(path)[1].lower() in _resolve_lazy('ImageStackLoader').SUPPORTED_VIDEO_FORMATS:
+            self.source_manager.load_video_stack(path)
         else:
-            ext = _os.path.splitext(path)[1].lower()
-            if ext in _resolve_lazy('ImageStackLoader').SUPPORTED_VIDEO_FORMATS:
-                self.source_manager.load_video_stack(path)
-            else:
-                self.source_manager.load_image_stack(_os.path.dirname(path))
+            self.source_manager.load_frame_files([path])
 
     def _clear_recent_files(self) -> None:
         self.recent_files = []
@@ -6928,6 +6974,7 @@ class OpenFocus(QMainWindow):
         
         out_count = self.output_list.count()
         c.output_label.setText(trans.t('label_output').format(out_count))
+        c.output_list.setToolTip(trans.t('output_list_interaction_hint'))
         
         # Status
         self.update_loaded_status()

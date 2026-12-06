@@ -521,21 +521,30 @@ class MeshExportWorker(QThread):
     ok = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, path, index, texture, options, parent=None):
+    def __init__(self, path, index, texture, options, parent=None, *, stl=False):
         super().__init__(parent)
         self.path, self.index, self.texture, self.options = path, index, texture, options
+        self.stl = stl
         self.source_paths = ()
 
     def cancel(self):
         self.requestInterruption()
 
     def run(self):
-        from utils.mesh_export import export_obj, MeshExportCancelled, obj_paths
+        from utils.mesh_export import (MeshExportCancelled, export_obj, export_stl,
+                                       inspect_obj_targets, inspect_stl_target)
         try:
-            files = self.options.get('authorization', (obj_paths(self.path),))[0]
-            protect_sources(files, self.source_paths)
-            self.ok.emit(export_obj(self.path, self.index, self.texture,
-                should_cancel=self.isInterruptionRequested, **self.options))
+            authorization = self.options.get('authorization')
+            if authorization is None:
+                inspect_targets = inspect_stl_target if self.stl else inspect_obj_targets
+                authorization = inspect_targets(self.path)
+            protect_sources(authorization[0], self.source_paths)
+            options = {**self.options, 'authorization': authorization,
+                       'should_cancel': self.isInterruptionRequested}
+            if self.stl:
+                self.ok.emit(export_stl(self.path, self.index, **options))
+            else:
+                self.ok.emit(export_obj(self.path, self.index, self.texture, **options))
         except MeshExportCancelled:
             self.failed.emit("cancelled")
         except Exception as exc:
@@ -3144,16 +3153,22 @@ class DepthMapDialog(QDialog):
         if self._visual_ready_revision != self._visual_revision or self._mesh_height is None:
             self.status_lbl.setText(self.lbl_surface_state.text())
             return
-        from utils.mesh_export import inspect_obj_targets
-        start_dir = image_save_dir()
-        default = os.path.join(start_dir, "depth_model.obj")
-        path, _ = FileDialog.getSaveFileName(
-            self, trans.t("depth_export_3d"), default, "Wavefront OBJ (*.obj)")
+        from utils.mesh_export import inspect_obj_targets, inspect_stl_target
+        settings = get_settings()
+        obj_filter = "Wavefront OBJ (*.obj)"
+        stl_filter = "STL (*.stl)"
+        initial_filter = stl_filter if settings.value("depthmap/mesh_export_format") == "stl" else obj_filter
+        default = os.path.join(image_save_dir(), "depth_model")
+        path, selected_filter = FileDialog.getSaveFileName(
+            self, trans.t("depth_export_3d"), default, f"{obj_filter};;{stl_filter}",
+            initialFilter=initial_filter)
         if (not path or not self._require_current_map() or
                 self._visual_ready_revision != self._visual_revision):
             return
+        stl = selected_filter == stl_filter
+        inspect_targets = inspect_stl_target if stl else inspect_obj_targets
         try:
-            authorization = inspect_obj_targets(path)
+            authorization = inspect_targets(path)
             files, entries, _parent = authorization
             self._safe_export_paths(files)
         except (ValueError, OSError) as exc:
@@ -3167,19 +3182,22 @@ class DepthMapDialog(QDialog):
                 QMessageBox.StandardButton.Cancel)
             if answer != QMessageBox.StandardButton.Yes or not self._require_current_map():
                 return
-        metadata = {**self._map_provenance(), 'smooth': self.smooth_spin.value(),
-                    'invert': self.invert_chk.isChecked(), 'texture': self._texture_description,
-                    'texture_source': dict(self._texture_identity or {}), 'request': self._map_request}
-        if self.physical_chk.isChecked():
-            unit = self.z_unit.currentData()
-            metadata['z_positions_um'] = [float((self.z_start.value() + i * self.z_step.value()
-                * self.z_direction.currentData()) * unit) for i in self._map_indices]
         options = {"height_field": self._mesh_height,
                    "pixel_size_um": self._pixel_size() if self.physical_chk.isChecked() else None,
                    "relief": self.relief_spin.value() / 100.0,
-                   "overwrite": bool(conflicts), "metadata": metadata,
-                   "authorization": authorization}
-        worker = MeshExportWorker(path, self._index01, self._mesh_texture, options, self)
+                   "overwrite": bool(conflicts), "authorization": authorization}
+        if not stl:
+            metadata = {**self._map_provenance(), 'smooth': self.smooth_spin.value(),
+                        'invert': self.invert_chk.isChecked(), 'texture': self._texture_description,
+                        'texture_source': dict(self._texture_identity or {}), 'request': self._map_request}
+            if self.physical_chk.isChecked():
+                unit = self.z_unit.currentData()
+                metadata['z_positions_um'] = [float((self.z_start.value() + i * self.z_step.value()
+                    * self.z_direction.currentData()) * unit) for i in self._map_indices]
+            options['metadata'] = metadata
+        settings.setValue("depthmap/mesh_export_format", "stl" if stl else "obj")
+        worker = MeshExportWorker(path, self._index01, self._mesh_texture if not stl else None,
+                                  options, self, stl=stl)
         worker.source_paths = self._export_source_paths()
         self._export_worker = worker
         self._export_outcome = None

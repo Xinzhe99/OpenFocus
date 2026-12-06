@@ -674,18 +674,8 @@ class LabelManager:
         single = getattr(self, "_snapshot_single_meta", None)
         if single is not None:
             meta = dict(single["base_meta"])
-            if extract_time_from_filename and single["filename"]:
-                from core.exif_macros import parse_filename_timestamp
-                fn_ts = parse_filename_timestamp(single["filename"])
-                if fn_ts:
-                    if "time" in fn_ts:
-                        meta["time"] = fn_ts["time"]
-                    if "time_ms" in fn_ts:
-                        meta["time_ms"] = fn_ts["time_ms"]
-                    if "datetime" in fn_ts:
-                        meta["datetime"] = fn_ts["datetime"]
-                    if "date" in fn_ts and "date" not in meta:
-                        meta["date"] = fn_ts["date"]
+            from core.exif_macros import _apply_filename_metadata
+            _apply_filename_metadata(meta, single["filename"], extract_time_from_filename)
             return meta
 
         if hasattr(self, "_snapshot_filenames"):
@@ -1947,33 +1937,30 @@ class LabelManager:
         if cached is not None:
             return cached
 
-        from core.exif_macros import extract_exif_metadata, parse_filename_timestamp
+        from core.exif_macros import (
+            _TIMESTAMP_DISPLAYS, _basename, extract_exif_metadata, parse_filename_timestamp,
+        )
         present: set[str] = set()
         if total <= 0:
             result = frozenset(present)
             cache[key] = result
             return result
 
+        def remember(meta):
+            present.update(k for k, v in meta.items() if v)
+            for name, (base, formatter) in _TIMESTAMP_DISPLAYS.items():
+                if name not in present and (value := meta.get(base)) and formatter(value):
+                    present.add(name)
+
         # Always check frame 0 (captures stack-level method/frames and frame-0 EXIF/filename).
         first_meta = self._exif_meta_for(wanted, 0, output_id, extract_time_from_filename=extract_fn)
-        present.update(k for k, v in first_meta.items() if v)
+        remember(first_meta)
+        if first_meta.get('source_basename'):
+            present.add('filename')
 
         if wanted != "output" and total > 1:
-            # 1. Scan filenames once via O(1) indexing (fast prefilter skips untimestamped stems).
-            if extract_fn:
-                fn_keys = {"date", "time", "time_ms", "datetime"}
-                if not fn_keys.issubset(present):
-                    for i in range(1, total):
-                        fn = self._frame_filename_at(wanted, i, output_id)
-                        if fn:
-                            parsed = parse_filename_timestamp(fn)
-                            if parsed:
-                                present.update(k for k, v in parsed.items() if v)
-                                if fn_keys.issubset(present):
-                                    break
+            from utils.watermark import resolve_frame_exif_bytes
 
-            # 2. Only inspect per-frame EXIF when non-empty EXIF blobs actually exist,
-            # using the exact same per-frame addressing as live metadata.
             window = self.window
             record = self._selected_registered_record() if wanted == "registered" else None
             ctx = getattr(record, "context", None) if record is not None else None
@@ -1984,18 +1971,34 @@ class LabelManager:
                 or (getattr(record, "frame_exif", None) if record is not None else None)
                 or (getattr(record, "source_exif", b"") if record is not None else b"")
             )
-            if has_any_exif_source:
-                from utils.watermark import resolve_frame_exif_bytes
-                wm_target = "source" if wanted == "input" else wanted
-                seen_blobs: set[bytes] = set()
-                for i in range(1, total):
-                    raw = resolve_frame_exif_bytes(
-                        window, target=wm_target, record=record, frame_index=i
-                    )
-                    if raw and raw not in seen_blobs:
-                        seen_blobs.add(raw)
-                        meta = extract_exif_metadata(raw, extract_time_from_filename=False)
-                        present.update(k for k, v in meta.items() if v)
+            filename_keys = {'filename'}
+            if extract_fn:
+                filename_keys.update(('date', 'date_compact', 'time', 'time_short', 'time_ms', 'datetime'))
+            exif_dates: dict[bytes, str] = {}
+            wm_target = 'source' if wanted == 'input' else wanted
+            for i in range(1, total):
+                exif_date = ''
+                if has_any_exif_source:
+                    raw = resolve_frame_exif_bytes(window, target=wm_target, record=record, frame_index=i)
+                    if raw:
+                        if raw not in exif_dates:
+                            meta = extract_exif_metadata(raw, extract_time_from_filename=False)
+                            remember(meta)
+                            exif_dates[raw] = meta.get('date', '')
+                        exif_date = exif_dates[raw]
+                if filename_keys.issubset(present):
+                    if not has_any_exif_source:
+                        break
+                    continue
+                filename = self._frame_filename_at(wanted, i, output_id)
+                if filename:
+                    if 'filename' not in present and _basename(filename):
+                        present.add('filename')
+                    if extract_fn and (parsed := parse_filename_timestamp(filename)):
+                        if exif_date:
+                            # Use the filename date only when EXIF supplies no date.
+                            parsed['date'] = exif_date
+                        remember(parsed)
 
         result = frozenset(present)
         cache[key] = result

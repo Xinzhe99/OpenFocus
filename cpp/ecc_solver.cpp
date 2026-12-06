@@ -1280,9 +1280,7 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
         const int wl = tl.width;
         const bool is_affine = (lvl > 0);
         const int lvl_iter = is_affine ? std::min(max_iter, (lvl == n_levels - 1) ? 16 : 12) : max_iter;
-        const double lvl_eps = is_affine
-            ? std::max(eps * 2.0, 1e-3)
-            : std::min(std::max(eps * 2.0, 2e-4), 3e-4);
+        const double lvl_eps = eps * (is_affine ? 10.0 : 2.0);
 
         double W_next[9];
         double rho_lvl = -2.0;

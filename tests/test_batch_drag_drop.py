@@ -334,6 +334,7 @@ def test_batch_picker_text_uses_current_language(qapp, monkeypatch):
 
 @pytest.mark.parametrize("cancel_at", [None, "picker", "raw", "scale"])
 def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeypatch, cancel_at):
+    from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QWidget
     from controllers.source_manager import SourceManager
     from utils import settings_store
@@ -343,6 +344,8 @@ def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeyp
     manager = SourceManager(window)
     paths = [str(tmp_path / "frame10.dng"), str(tmp_path / "frame2.dng")]
     saved, modes, scales, loads, picker = [], [], [], [], []
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, "get_settings", lambda: settings)
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
     monkeypatch.setattr(settings_store, "set_last_dialog_dir", saved.append)
 
@@ -365,8 +368,17 @@ def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeyp
         if cancel_at != "picker":
             assert modes == [(paths[::-1], False)]
         assert bool(scales) == (cancel_at in (None, "scale"))
-        assert loads == ([dict(filepaths=paths[::-1], scale=0.5, append=False,
-                               linear_raw=True)] if cancel_at is None else [])
+        if cancel_at is None:
+            assert len(loads) == 1
+            on_success = loads[0].pop("on_success")
+            assert loads == [dict(filepaths=paths[::-1], scale=0.5, append=False,
+                                  linear_raw=True, required_frame_paths=())]
+            assert not getattr(window, "recent_files", [])
+            window.image_source_paths = paths[::-1]
+            on_success()
+            assert window.recent_files == [{"paths": paths[::-1], "linear_raw": True}]
+        else:
+            assert not loads
     finally:
         window.close()
         window.deleteLater()

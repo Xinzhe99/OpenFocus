@@ -8,7 +8,7 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QSlider, QSplitter, QToolTip, QVBoxLayout, QWidget,
+    QSlider, QSplitter, QStackedWidget, QToolTip, QVBoxLayout, QWidget,
 )
 
 from controllers.output_manager import workspace_fusions
@@ -414,9 +414,12 @@ class CompareDialog(QDialog):
         view_label.setBuddy(self.view_combo)
         view_row.addWidget(self.view_combo)
         settings.add(view_group)
-        self.fit_button = QPushButton(trans.t("retouch_fit"))
+        source_label = trans.t("compare_reference")
+        self.fit_button = QPushButton(f'{source_label} · {trans.t("retouch_fit")}')
+        self.fit_button.setToolTip(trans.t("compare_hint"))
         settings.add(self.fit_button)
-        self.actual_button = QPushButton(trans.t('retouch_zoom_100'))
+        self.actual_button = QPushButton(f'{source_label} · {trans.t("retouch_zoom_100")}')
+        self.actual_button.setToolTip(trans.t("compare_hint"))
         settings.add(self.actual_button)
         self.fullscreen_button = QPushButton(trans.t("compare_fullscreen"))
         self.fullscreen_button.clicked.connect(self._toggle_fullscreen)
@@ -516,7 +519,29 @@ class CompareDialog(QDialog):
         self.result_scroll.setWidgetResizable(True)
         self.result_scroll.setWidget(self.grid_host)
         self.result_scroll.viewport().installEventFilter(self)
-        right_layout.addWidget(self.result_scroll, 1)
+        self.result_views = QStackedWidget(right)
+        self.result_views.addWidget(self.result_scroll)
+        inspector = QWidget(self.result_views)
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.setContentsMargins(0, 0, 0, 0)
+        self.result_detail = SourceCanvas(trans.t("compare_inspect_result"), inspector, fit_upscale=True)
+        self.result_detail.set_region_enabled(False)
+        hint = trans.t("compare_inspect_hint")
+        self.result_detail.setToolTip(hint)
+        self.result_detail.setAccessibleDescription(hint)
+        inspector_layout.addWidget(self.result_detail, 1)
+        detail_tools = QHBoxLayout()
+        detail_fit = QPushButton(trans.t("retouch_fit"), inspector)
+        detail_fit.clicked.connect(self.result_detail.fit)
+        detail_tools.addWidget(detail_fit)
+        detail_hint = QLabel(hint, inspector)
+        detail_hint.setWordWrap(True)
+        detail_tools.addWidget(detail_hint, 1)
+        inspector_layout.addLayout(detail_tools)
+        self.result_views.addWidget(inspector)
+        self._inspected_method = ""
+        self._inspected_pixels = None
+        right_layout.addWidget(self.result_views, 1)
         self.split.addWidget(right)
         self.split.setStretchFactor(0, 2)
         self.split.setStretchFactor(1, 3)
@@ -553,6 +578,11 @@ class CompareDialog(QDialog):
         root.addLayout(footer)
         actions_row = QHBoxLayout()
         actions = FlowPanel(h_spacing=8, v_spacing=4)
+        self.inspect_button = QPushButton(trans.t("compare_inspect_result"))
+        self.inspect_button.setEnabled(False)
+        self.inspect_button.setToolTip(trans.t("compare_candidate_hint"))
+        self.inspect_button.clicked.connect(self._toggle_inspection)
+        actions.add(self.inspect_button)
         self.btn_verify = QPushButton(trans.t("compare_verify_full"))
         self.btn_verify.clicked.connect(self._verify_full)
         actions.add(self.btn_verify)
@@ -1489,6 +1519,46 @@ class CompareDialog(QDialog):
                 canvas.set_status(display_error or (trans.t('native_detail_loading') if pending else ''))
             else:
                 canvas.set_status(status)
+        self._sync_inspection()
+
+    def _toggle_inspection(self):
+        if self._inspected_method:
+            self._close_inspection()
+            self._canvases[self._selected_method].setFocus()
+        else:
+            self._inspected_method = self._selected_method
+            self.result_detail.set_title(_method_label(self._inspected_method))
+            self.result_views.setCurrentIndex(1)
+            self._sync_inspection()
+
+    def _close_inspection(self):
+        self._inspected_method = ""
+        self._inspected_pixels = None
+        self.result_views.setCurrentIndex(0)
+        self.result_detail.set_pixmap(None)
+        self._sync_inspection()
+
+    def _sync_inspection(self):
+        method = self._selected_method
+        available = method and method in self._selected_methods()
+        if self._inspected_method and (not available or self._inspected_method != method):
+            self._close_inspection()
+            return
+        pixels = self._canvases[method].displayed_pixels() if available else None
+        self.inspect_button.setEnabled(self._inspected_method != "" or pixels is not None)
+        self.inspect_button.setText(trans.t(
+            "compare_back_to_results" if self._inspected_method else "compare_inspect_result"))
+        if not self._inspected_method or pixels == self._inspected_pixels:
+            return
+        previous = self._inspected_pixels
+        self._inspected_pixels = pixels
+        if pixels is None:
+            self.result_detail.set_pixmap(None)
+            return
+        pixmap, source, bounds, whole = pixels
+        reset = previous is None or (bounds, whole) != previous[2:]
+        self.result_detail.set_pixmap(pixmap, reset=reset, source_size=bounds[2:],
+                                      pixmap_rect=source, preserve_tiles=True)
 
     def _request_display(self, method, entry, region):
         canvas = self._canvases[method]
@@ -1731,6 +1801,7 @@ class CompareDialog(QDialog):
         for name, canvas in self._canvases.items():
             canvas.set_selected(name == method and bool(method))
         self._update_adopt_actions()
+        self._sync_inspection()
 
     def _full_result_entry(self, method: str):
         """Return the active full-frame result for method, including reused workspace outputs."""
@@ -2062,6 +2133,7 @@ class CompareDialog(QDialog):
                 and not self._closing):
             self._layout_timer.start(0)
             self.ref_canvas.display_density_changed()
+            self.result_detail.display_density_changed()
         return result
 
     def changeEvent(self, event):  # noqa: N802
@@ -2146,6 +2218,8 @@ class CompareDialog(QDialog):
         self._active_keys.clear()
         for canvas in self._canvases.values():
             canvas.set_result(None, None)
+        self._inspected_pixels = None
+        self.result_detail.set_pixmap(None)
         with QSignalBlocker(self.ref_canvas):
             self.ref_canvas.set_pixmap(None)
         self._aligned_frames = None

@@ -409,6 +409,8 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
                  "retouch_session": {"version": 1, "label": record.label, "base": base,
                                      "stacked": stacked, "checkpoint": history, "context": context,
                                      "frame_index": doc.frame_index}}
+        if record.display_name:
+            state['retouch_session']['display_name'] = record.display_name
         validate_retouch_project_state(destination, state)
         for sidecar in created:
             apply_destination_mode(sidecar, destination)
@@ -461,6 +463,8 @@ def validate_retouch_project_state(path, state):
         if (not isinstance(session, dict) or type(session.get("version")) is not int
                 or session["version"] != 1 or not isinstance(session.get("label"), str)):
             raise ValueError("Unsupported retouch project version")
+        if not isinstance(session.get('display_name', ''), str):
+            raise ValueError('Invalid retouch project output name')
         sources, frames, owned = state["sources"], state["frame_order"], state["owned_sidecars"]
         if (not isinstance(sources, list) or not all(isinstance(item, str) and item for item in sources)
                 or not isinstance(frames, list) or not frames or not isinstance(owned, list)
