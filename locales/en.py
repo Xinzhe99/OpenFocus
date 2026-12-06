@@ -638,6 +638,8 @@ EN = {
     "menu_recent_empty": "(No Recent Files)",
     "menu_recent_clear": "Clear Recent List",
     "msg_recent_missing_title": "File Not Found",
+    "menu_recent_frame_set": "{path} ({count} files)",
+    "msg_recent_frame_set_unavailable": "A file in this recent set could not be opened. The current stack was kept.",
     "msg_recent_missing_text": "This item no longer exists and has been removed from the recent list.",
     "action_save": "Save",
     "action_save_as": "Save as",

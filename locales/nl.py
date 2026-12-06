@@ -599,6 +599,8 @@ PACK = {
     "menu_recent_empty": "(Geen recente bestanden)",
     "menu_recent_clear": "Recente lijst wissen",
     "msg_recent_missing_title": "Bestand niet gevonden",
+    "menu_recent_frame_set": "{path} ({count} bestanden)",
+    "msg_recent_frame_set_unavailable": "Een bestand uit deze recente reeks kon niet worden geopend. De huidige stapel is behouden.",
     "msg_recent_missing_text": "Dit item bestaat niet meer en is uit de recente lijst verwijderd.",
     "action_save": "Opslaan",
     "action_save_as": "Opslaan als",

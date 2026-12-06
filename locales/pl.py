@@ -599,6 +599,8 @@ PACK = {
     "menu_recent_empty": "(Brak ostatnich plików)",
     "menu_recent_clear": "Wyczyść listę ostatnich",
     "msg_recent_missing_title": "Nie znaleziono pliku",
+    "menu_recent_frame_set": "{path} (pliki: {count})",
+    "msg_recent_frame_set_unavailable": "Nie udało się otworzyć pliku z tego ostatniego zestawu. Bieżący stos został zachowany.",
     "msg_recent_missing_text": "Ten element już nie istnieje i został usunięty z listy ostatnich.",
     "action_save": "Zapisz",
     "action_save_as": "Zapisz jako",
