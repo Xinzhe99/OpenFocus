@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "Opérations : {operations}\nÉtapes à annuler : {undo}\nÉtapes à rétablir : {redo}",
     "retouch_checkpoint_sources_match": "Les métadonnées des sources concordent. Le contenu des images sera vérifié lors de la restauration.",
     "retouch_checkpoint_sources_differ": "Les métadonnées des sources diffèrent de celles de l’espace de travail actuel.",
+    "retouch_checkpoint_changed": "Le point de restauration a changé. Sélectionnez-le de nouveau avant de le restaurer.",
     "retouch_checkpoint_restore": "Restaurer le point de reprise",
     "retouch_checkpoint_save_failed": "Impossible d’enregistrer le point de reprise. Les retouches actuelles ont été conservées.",
     "retouch_checkpoint_record_limit": "La limite d’enregistrement des points de reprise est atteinte ; cette modification est impossible. Appliquez les retouches actuelles puis démarrez une nouvelle session.",

@@ -1051,11 +1051,12 @@ _CHECKPOINT_LOAD_KEY = "Ctrl+Shift+L"
 
 
 class _CheckpointWorker(QThread):
-    def __init__(self, doc, operation, path=None):
+    def __init__(self, doc, operation, path=None, *, approved=None):
         super().__init__()
         self.doc = doc
         self.operation = operation
         self.path = path
+        self.approved = approved
         self.result = None
         self.error = None
         self.cancelled = False
@@ -1072,7 +1073,7 @@ class _CheckpointWorker(QThread):
             if self.operation == "save":
                 self.doc.save_checkpoint(self.path, self.isInterruptionRequested)
             else:
-                self.doc.load_checkpoint(self.path, self.isInterruptionRequested)
+                self.doc.load_checkpoint(self.path, self.isInterruptionRequested, approved=self.approved)
             self.result = True
         except Exception as exc:
             self.error = exc
@@ -1113,12 +1114,12 @@ class _RetouchProgressDialog(QDialog):
 
 
 class _CheckpointDialog(_RetouchProgressDialog):
-    def __init__(self, doc, path, parent, operation="load"):
+    def __init__(self, doc, path, parent, operation="load", *, approved=None):
         title = "save" if operation == "save" else "load"
         message = {"save": "saving", "load": "loading", "summary": "reading"}[operation]
         super().__init__(trans.t("retouch_checkpoint_" + title),
                          trans.t("retouch_checkpoint_" + message),
-                         _CheckpointWorker(doc, operation, path), parent)
+                         _CheckpointWorker(doc, operation, path, approved=approved), parent)
 
 
 class _RetouchProjectWorker(QThread):
@@ -4257,7 +4258,7 @@ class RetouchDialog(QDialog):
         summary = self._run_checkpoint_dialog(path, "summary")
         if summary is None:
             return
-        count, undo, redo, matches = summary
+        (count, undo, redo, matches), approved = summary
         status = trans.t("retouch_checkpoint_sources_match" if matches else
                          "retouch_checkpoint_sources_differ")
         text = trans.t("retouch_checkpoint_summary").format(operations=count, undo=undo, redo=redo)
@@ -4277,15 +4278,17 @@ class RetouchDialog(QDialog):
         finally:
             self._checkpoint_dialog = None
             confirm.deleteLater()
-        if not accepted or not self._run_checkpoint_dialog(path, "load"):
+        if not accepted or not self._run_checkpoint_dialog(path, "load", approved=approved):
             return
         self._refresh_result_display()
         self._update_dirty_ui()
         self._update_controls()
         self._update_status()
 
-    def _run_checkpoint_dialog(self, path, operation):
-        dialog = _CheckpointDialog(self.doc, path, self, operation=operation)
+    def _run_checkpoint_dialog(self, path, operation, *, approved=None):
+        from utils.retouch_checkpoint import CheckpointChangedError
+
+        dialog = _CheckpointDialog(self.doc, path, self, operation=operation, approved=approved)
         self._checkpoint_dialog = dialog
         worker = dialog.worker
         try:
@@ -4296,10 +4299,13 @@ class RetouchDialog(QDialog):
             worker.deleteLater()
             dialog.deleteLater()
         if error is not None and not cancelled:
-            key = ("retouch_checkpoint_save_failed" if operation == "save" else
-                   "retouch_checkpoint_load_failed")
-            QMessageBox.critical(self, trans.t("msg_error"),
-                                 trans.t(key) + "\n\n" + str(error))
+            if isinstance(error, CheckpointChangedError):
+                text = trans.t("retouch_checkpoint_changed")
+            else:
+                key = ("retouch_checkpoint_save_failed" if operation == "save" else
+                       "retouch_checkpoint_load_failed")
+                text = trans.t(key) + "\n\n" + str(error)
+            QMessageBox.critical(self, trans.t("msg_error"), text)
         if not cancelled:
             return result
 

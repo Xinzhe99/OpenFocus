@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "작업 수: {operations}\n실행 취소 단계: {undo}\n다시 실행 단계: {redo}",
     "retouch_checkpoint_sources_match": "원본 메타데이터가 일치합니다. 이미지 내용은 복원할 때 확인합니다.",
     "retouch_checkpoint_sources_differ": "원본 메타데이터가 현재 작업 공간과 다릅니다.",
+    "retouch_checkpoint_changed": "체크포인트가 변경되었습니다. 복원하려면 다시 선택하세요.",
     "retouch_checkpoint_restore": "체크포인트 복원",
     "retouch_checkpoint_save_failed": "체크포인트를 저장할 수 없습니다. 현재 편집 내용이 유지되었습니다.",
     "retouch_checkpoint_record_limit": "체크포인트 기록 한도에 도달하여 이 편집을 할 수 없습니다. 현재 편집을 적용한 후 새 보정 세션을 시작하세요.",

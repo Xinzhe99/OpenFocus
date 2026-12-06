@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "Operazioni: {operations}\nPassaggi annullabili: {undo}\nPassaggi ripetibili: {redo}",
     "retouch_checkpoint_sources_match": "I metadati delle sorgenti corrispondono. Il contenuto delle immagini verrà verificato durante il ripristino.",
     "retouch_checkpoint_sources_differ": "I metadati delle sorgenti differiscono da quelli dell’area di lavoro corrente.",
+    "retouch_checkpoint_changed": "Il punto di ripristino è cambiato. Selezionalo di nuovo prima di ripristinarlo.",
     "retouch_checkpoint_restore": "Ripristina punto di controllo",
     "retouch_checkpoint_save_failed": "Impossibile salvare il punto di controllo. Le modifiche correnti sono state conservate.",
     "retouch_checkpoint_record_limit": "È stato raggiunto il limite di registrazione dei punti di controllo; questa modifica non è possibile. Applica le modifiche correnti e avvia una nuova sessione.",

@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "Operacje: {operations}\nKroki do cofnięcia: {undo}\nKroki do ponowienia: {redo}",
     "retouch_checkpoint_sources_match": "Metadane źródeł są zgodne. Zawartość obrazów zostanie zweryfikowana podczas przywracania.",
     "retouch_checkpoint_sources_differ": "Metadane źródeł różnią się od metadanych bieżącego obszaru roboczego.",
+    "retouch_checkpoint_changed": "Punkt kontrolny uległ zmianie. Wybierz go ponownie przed przywróceniem.",
     "retouch_checkpoint_restore": "Przywróć punkt kontrolny",
     "retouch_checkpoint_save_failed": "Nie udało się zapisać punktu kontrolnego. Bieżące poprawki zostały zachowane.",
     "retouch_checkpoint_record_limit": "Osiągnięto limit zapisu punktu kontrolnego; ta edycja jest niemożliwa. Zastosuj bieżące poprawki i rozpocznij nową sesję.",

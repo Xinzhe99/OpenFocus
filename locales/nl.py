@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "Bewerkingen: {operations}\nOngedaan te maken stappen: {undo}\nOpnieuw uit te voeren stappen: {redo}",
     "retouch_checkpoint_sources_match": "De bronmetadata komen overeen. De afbeeldingsinhoud wordt tijdens het herstellen gecontroleerd.",
     "retouch_checkpoint_sources_differ": "De bronmetadata wijken af van de huidige werkruimte.",
+    "retouch_checkpoint_changed": "Het herstelpunt is gewijzigd. Selecteer het opnieuw voordat u het herstelt.",
     "retouch_checkpoint_restore": "Controlepunt herstellen",
     "retouch_checkpoint_save_failed": "Het controlepunt kon niet worden opgeslagen. De huidige bewerkingen zijn behouden.",
     "retouch_checkpoint_record_limit": "De opnamelimiet voor controlepunten is bereikt; deze bewerking is niet mogelijk. Pas de huidige bewerkingen toe en start een nieuwe sessie.",

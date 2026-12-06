@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "Operações: {operations}\nEtapas para desfazer: {undo}\nEtapas para refazer: {redo}",
     "retouch_checkpoint_sources_match": "Os metadados das fontes correspondem. O conteúdo das imagens será verificado durante a restauração.",
     "retouch_checkpoint_sources_differ": "Os metadados das fontes diferem dos da área de trabalho atual.",
+    "retouch_checkpoint_changed": "O ponto de restauro foi alterado. Selecione-o novamente antes de o restaurar.",
     "retouch_checkpoint_restore": "Restaurar ponto de controle",
     "retouch_checkpoint_save_failed": "Não foi possível salvar o ponto de controle. As edições atuais foram mantidas.",
     "retouch_checkpoint_record_limit": "O limite de registro do ponto de controle foi atingido; esta edição não pode ser feita. Aplique as edições atuais e inicie outra sessão para continuar.",

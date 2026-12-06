@@ -1033,6 +1033,7 @@ EN = {
     "retouch_checkpoint_summary": "Operations: {operations}\nUndo steps: {undo}\nRedo steps: {redo}",
     "retouch_checkpoint_sources_match": "Source metadata matches. Image content will be verified during restore.",
     "retouch_checkpoint_sources_differ": "Source metadata differs from the current workspace.",
+    "retouch_checkpoint_changed": "The checkpoint changed. Select it again before restoring.",
     "retouch_checkpoint_restore": "Restore checkpoint",
     "retouch_checkpoint_save_failed": "The checkpoint could not be saved. Current edits were kept.",
     "retouch_checkpoint_record_limit": "The checkpoint recording limit has been reached, so this edit cannot be made. Apply your current edits, then start a new retouch session to continue.",

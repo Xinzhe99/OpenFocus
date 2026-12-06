@@ -2347,9 +2347,9 @@ class RetouchDocument:
         from utils.retouch_checkpoint import save_checkpoint
         return save_checkpoint(self, path, cancelled)
 
-    def load_checkpoint(self, path, cancelled=None):
+    def load_checkpoint(self, path, cancelled=None, *, approved=None):
         from utils.retouch_checkpoint import load_checkpoint
-        return load_checkpoint(self, path, cancelled)
+        return load_checkpoint(self, path, cancelled, approved=approved)
 
 
 def _union_rect(first, second):

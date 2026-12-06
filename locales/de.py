@@ -989,6 +989,7 @@ PACK = {
     "retouch_checkpoint_summary": "Bearbeitungen: {operations}\nSchritte zum Rückgängigmachen: {undo}\nSchritte zum Wiederholen: {redo}",
     "retouch_checkpoint_sources_match": "Die Quellmetadaten stimmen überein. Der Bildinhalt wird beim Wiederherstellen geprüft.",
     "retouch_checkpoint_sources_differ": "Die Quellmetadaten weichen vom aktuellen Arbeitsbereich ab.",
+    "retouch_checkpoint_changed": "Der Prüfpunkt wurde geändert. Wählen Sie ihn vor der Wiederherstellung erneut aus.",
     "retouch_checkpoint_restore": "Kontrollpunkt wiederherstellen",
     "retouch_checkpoint_save_failed": "Der Kontrollpunkt konnte nicht gespeichert werden. Die aktuellen Bearbeitungen bleiben erhalten.",
     "retouch_checkpoint_record_limit": "Das Aufzeichnungslimit für Kontrollpunkte ist erreicht; diese Bearbeitung ist nicht möglich. Wende die aktuellen Bearbeitungen an und beginne eine neue Retuschesitzung.",

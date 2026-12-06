@@ -1017,6 +1017,7 @@ ZH = {
     "retouch_checkpoint_summary": "操作数：{operations}\n可撤销步数：{undo}\n可重做步数：{redo}",
     "retouch_checkpoint_sources_match": "源数据的元数据一致。恢复时会验证图像内容。",
     "retouch_checkpoint_sources_differ": "源数据的元数据与当前工作区不一致。",
+    "retouch_checkpoint_changed": "检查点文件已更改。请重新选择后再恢复。",
     "retouch_checkpoint_restore": "恢复检查点",
     "retouch_checkpoint_save_failed": "无法保存检查点。当前编辑已保留。",
     "retouch_checkpoint_record_limit": "已达到检查点记录上限，无法进行此编辑。请应用当前编辑，然后开始新的修饰会话以继续。",
