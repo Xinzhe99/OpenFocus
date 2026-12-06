@@ -917,20 +917,18 @@ class MagnifierLabel(QLabel):
                     self.update()
                     event.accept()
                     return
-            # 在ROI模式下，右键点击非ROI区域退出ROI模式
             if self._roi_mode:
-                pos = event.position()
-                is_inside_roi = False
-                if self._roi_rect is not None:
-                    is_inside_roi = self._roi_in_widget(self._roi_rect).contains(pos)
-                
-                if not is_inside_roi:
-                    # 右键点击非ROI区域，请求退出ROI模式
+                has_menu = self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+                if not self._roi_context_target(event.position()) or (self._roi_rect is None and not has_menu):
                     self._suppress_mouse_context_menu = True
                     self._reset_interaction()
                     self._roi_rect = None
                     self.roiModeExitRequested.emit()
                     self.update()
+                    event.accept()
+                    return
+                if has_menu and self._roi_rect is None:
+                    self._suppress_mouse_context_menu = False
                     event.accept()
                     return
             
@@ -1176,16 +1174,23 @@ class MagnifierLabel(QLabel):
 
         super().mouseReleaseEvent(event)
 
+    def _roi_context_target(self, position: QPointF) -> bool:
+        if self._roi_rect is not None:
+            return self._roi_in_widget(self._roi_rect).contains(position)
+        return self.visible_image_rect().contains(position.toPoint())
+
     def event(self, event):
         if event.type() == QEvent.Type.ContextMenu:
-            if (
-                self._suppress_mouse_context_menu
-                and event.reason() == QContextMenuEvent.Reason.Mouse
-            ):
-                self._suppress_mouse_context_menu = False
-                event.accept()
-                return True
+            suppress = self._suppress_mouse_context_menu
             self._suppress_mouse_context_menu = False
+            if suppress and event.reason() == QContextMenuEvent.Reason.Mouse:
+                roi_menu = (self._roi_mode
+                            and self._roi_rect is not None
+                            and self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+                            and self._roi_context_target(QPointF(event.pos())))
+                if not roi_menu:
+                    event.accept()
+                    return True
         return super().event(event)
 
     def enterEvent(self, event):

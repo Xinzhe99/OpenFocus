@@ -51,6 +51,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "Undo history limit reached. Older steps were dropped.",
         "msg_drop_skipped_items": "Skipped {count} dropped item(s)",
         "msg_append_duplicate_sources": "Duplicate sources skipped: {count}",
+        "action_edit_roi_coordinates": "Edit ROI Coordinates…",
+        "roi_coordinates_dialog_title": "ROI Coordinates",
     },
     "zh": {
         "label_ecc_iterations": "ECC 最大迭代次数",
@@ -101,6 +103,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "撤销历史已达到上限，较早的撤销步骤已移除。",
         "msg_drop_skipped_items": "已跳过 {count} 个拖入的项目",
         "msg_append_duplicate_sources": "已跳过重复来源：{count} 个",
+        "action_edit_roi_coordinates": "编辑 ROI 坐标…",
+        "roi_coordinates_dialog_title": "ROI 坐标",
     },
     "ja": {
         "label_ecc_iterations": "ECC の最大反復回数",
@@ -151,6 +155,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "取り消し履歴が上限に達したため、古い手順を削除しました。",
         "msg_drop_skipped_items": "ドロップした項目を {count} 件スキップしました",
         "msg_append_duplicate_sources": "スキップした重複ソース：{count} 件",
+        "action_edit_roi_coordinates": "ROI 座標を編集…",
+        "roi_coordinates_dialog_title": "ROI 座標",
     },
     "ko": {
         "label_ecc_iterations": "ECC 최대 반복 횟수",
@@ -201,6 +207,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "실행 취소 기록이 한도에 도달하여 오래된 단계가 삭제되었습니다.",
         "msg_drop_skipped_items": "끌어 놓은 항목 {count}개를 건너뛰었습니다",
         "msg_append_duplicate_sources": "건너뛴 중복 소스: {count}개",
+        "action_edit_roi_coordinates": "ROI 좌표 편집…",
+        "roi_coordinates_dialog_title": "ROI 좌표",
     },
     "de": {
         "label_ecc_iterations": "Maximale ECC-Iterationen",
@@ -251,6 +259,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "Der Rückgängig-Verlauf hat sein Limit erreicht. Ältere Schritte wurden entfernt.",
         "msg_drop_skipped_items": "Übersprungene abgelegte Elemente: {count}",
         "msg_append_duplicate_sources": "Übersprungene doppelte Quellen: {count}",
+        "action_edit_roi_coordinates": "ROI-Koordinaten bearbeiten…",
+        "roi_coordinates_dialog_title": "ROI-Koordinaten",
     },
     "fr": {
         "label_ecc_iterations": "Nombre maximal d’itérations ECC",
@@ -301,6 +311,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "L’historique d’annulation a atteint sa limite. Les étapes les plus anciennes ont été supprimées.",
         "msg_drop_skipped_items": "Éléments déposés ignorés : {count}",
         "msg_append_duplicate_sources": "Sources en double ignorées : {count}",
+        "action_edit_roi_coordinates": "Modifier les coordonnées ROI…",
+        "roi_coordinates_dialog_title": "Coordonnées ROI",
     },
     "es": {
         "label_ecc_iterations": "Máximo de iteraciones de ECC",
@@ -351,6 +363,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "El historial de deshacer alcanzó su límite. Se descartaron los pasos más antiguos.",
         "msg_drop_skipped_items": "Elementos arrastrados omitidos: {count}",
         "msg_append_duplicate_sources": "Fuentes duplicadas omitidas: {count}",
+        "action_edit_roi_coordinates": "Editar coordenadas de ROI…",
+        "roi_coordinates_dialog_title": "Coordenadas de ROI",
     },
     "it": {
         "label_ecc_iterations": "Numero massimo di iterazioni ECC",
@@ -401,6 +415,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "La cronologia di annullamento ha raggiunto il limite. I passaggi meno recenti sono stati rimossi.",
         "msg_drop_skipped_items": "Elementi trascinati ignorati: {count}",
         "msg_append_duplicate_sources": "Sorgenti duplicate ignorate: {count}",
+        "action_edit_roi_coordinates": "Modifica coordinate ROI…",
+        "roi_coordinates_dialog_title": "Coordinate ROI",
     },
     "nl": {
         "label_ecc_iterations": "Maximaal aantal ECC-iteraties",
@@ -451,6 +467,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "De geschiedenis voor ongedaan maken heeft de limiet bereikt. Oudere stappen zijn verwijderd.",
         "msg_drop_skipped_items": "Overgeslagen neergezette items: {count}",
         "msg_append_duplicate_sources": "Dubbele bronnen overgeslagen: {count}",
+        "action_edit_roi_coordinates": "ROI-coördinaten bewerken…",
+        "roi_coordinates_dialog_title": "ROI-coördinaten",
     },
     "pl": {
         "label_ecc_iterations": "Maksymalna liczba iteracji ECC",
@@ -501,6 +519,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "Historia cofania osiągnęła limit. Najstarsze kroki zostały usunięte.",
         "msg_drop_skipped_items": "Pominięte przeciągnięte elementy: {count}",
         "msg_append_duplicate_sources": "Pominięte powielone źródła: {count}",
+        "action_edit_roi_coordinates": "Edytuj współrzędne ROI…",
+        "roi_coordinates_dialog_title": "Współrzędne ROI",
     },
     "pt": {
         "label_ecc_iterations": "Máximo de iterações do ECC",
@@ -551,6 +571,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "O histórico de desfazer atingiu o limite. As etapas mais antigas foram descartadas.",
         "msg_drop_skipped_items": "Itens arrastados ignorados: {count}",
         "msg_append_duplicate_sources": "Fontes duplicadas ignoradas: {count}",
+        "action_edit_roi_coordinates": "Editar coordenadas da ROI…",
+        "roi_coordinates_dialog_title": "Coordenadas da ROI",
     },
     "ru": {
         "label_ecc_iterations": "Максимум итераций ECC",
@@ -601,6 +623,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "retouch_history_evicted": "История отмены достигла предела. Более ранние шаги удалены.",
         "msg_drop_skipped_items": "Пропущено перетащенных элементов: {count}",
         "msg_append_duplicate_sources": "Пропущено повторяющихся источников: {count}",
+        "action_edit_roi_coordinates": "Изменить координаты ROI…",
+        "roi_coordinates_dialog_title": "Координаты ROI",
     },
 }
 

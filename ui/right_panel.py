@@ -31,7 +31,6 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.styles import (
-    help_button_style,
     HOVER_HIGHLIGHT_BUTTON_STYLE,
     OUTPUT_LIST_STYLE,
     SOURCE_LIST_STYLE,
@@ -551,7 +550,6 @@ class _MethodHelpButton(QPushButton):
         self.setObjectName('helpButton')
         self.setFixedSize(26, 26)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setStyleSheet(help_button_style())
         trans.languageChanged.connect(self._retranslate)
         self._retranslate()
 

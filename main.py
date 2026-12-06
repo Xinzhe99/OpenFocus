@@ -750,17 +750,7 @@ class OpenFocus(QMainWindow):
         self.gallery_controller = GalleryController(self)
         from utils.usage_analytics import UsageAnalytics
         from PyQt6.QtCore import QTimer as _QTimer
-        self.usage_analytics = UsageAnalytics(self, defer_until_disclosed=True)
-        self._usage_disclosure_button = None
-        if self.usage_analytics.disclosure_pending:
-            button = QPushButton(trans.t('usage_enabled'), self.statusBar())
-            button.setProperty('controlId', 'usage_disclosure')
-            button.setFlat(True)
-            button.setToolTip(trans.t('usage_disclosure'))
-            button.clicked.connect(self.show_quick_start)
-            self.statusBar().add_activity(button)
-            self.usage_analytics.disclosed.connect(button.hide)
-            self._usage_disclosure_button = button
+        self.usage_analytics = UsageAnalytics(self)
         _QTimer.singleShot(0, self.usage_analytics.start)
         self._developer_grant_revalidated.connect(
             self._on_developer_grant_revalidated, Qt.ConnectionType.QueuedConnection
@@ -946,7 +936,6 @@ class OpenFocus(QMainWindow):
         self.lbl_result_title = result_panel.title
         self.lbl_result_img = result_panel.image_label
         bind_magnifier_settings(self.lbl_result_img, 'result')
-        self.roi_coordinate_controls = result_panel.roi_controls
         self.lbl_result_img.roiChanged.connect(self._on_roi_rectangle_changed)
         self.lbl_result_img.roiDeleted.connect(self._on_roi_rectangle_changed)
         self.result_control_bar = result_panel.control_bar
@@ -956,7 +945,7 @@ class OpenFocus(QMainWindow):
         # 连接右侧面板的ROI模式退出请求信号
         self.lbl_result_img.roiModeExitRequested.connect(self._on_roi_mode_exit_requested)
         self.lbl_result_img.customContextMenuRequested.connect(
-            self.output_manager.show_result_canvas_context_menu
+            self._show_result_canvas_context_menu
         )
         self.lbl_result_info = result_panel.info_label
         self.result_slider.valueChanged.connect(self.update_result_view)
@@ -3189,10 +3178,13 @@ class OpenFocus(QMainWindow):
         self._sync_substack_actions()
 
     def _sync_substack_actions(self) -> None:
-        """Enable Render Substacks when at least 4 active source frames are loaded."""
+        """Enable Render Substacks when at least 4 active source frames are loaded and not Crop-Only."""
         ui = getattr(self, "ui_objs", {})
         action = ui.get("action_render_substacks")
         if action is None:
+            return
+        if self.is_crop_only_selected():
+            action.setEnabled(False)
             return
         try:
             active_count = len(self.included_indices())
@@ -3200,8 +3192,21 @@ class OpenFocus(QMainWindow):
             active_count = len(getattr(self, "raw_images", ()) or ())
         action.setEnabled(active_count >= 4)
 
+    def _sync_crop_only_actions(self) -> None:
+        """Disable fusion-dependent menu actions when Crop-Only alignment is selected."""
+        crop_only = self.is_crop_only_selected()
+        ui = getattr(self, "ui_objs", {})
+        for key in ("action_method_compare", "menu_depth_map"):
+            action = ui.get(key)
+            if action is not None:
+                action.setEnabled(not crop_only)
+        self._sync_substack_actions()
+
     def show_render_substacks_dialog(self) -> None:
         """Configure substack rendering for the current ordered source stack."""
+        if self.is_crop_only_selected():
+            show_warning_box(self, trans.t("substack_dialog_title"), trans.t("substack_need_fusion_method"))
+            return
         included = self.included_indices()
         if len(included) < 4:
             show_warning_box(self, trans.t("substack_dialog_title"), trans.t("substack_need_frames"))
@@ -3302,6 +3307,8 @@ class OpenFocus(QMainWindow):
 
     def show_depth_map_dialog(self) -> None:
         """Focus-position (pseudo-depth) map viewer and exporter."""
+        if self.is_crop_only_selected():
+            return
         if any(image.ndim == 3 and image.shape[2] == 4 for image in self.raw_images):
             show_warning_box(self, trans.t('msg_warning'),
                              trans.t('transparent_desktop_unsupported').format(path=''))
@@ -3520,6 +3527,8 @@ class OpenFocus(QMainWindow):
 
     def show_compare_dialog(self) -> None:
         """Side-by-side comparison of several fusion methods on this stack."""
+        if self.is_crop_only_selected():
+            return
         if not self.raw_images or len(self.raw_images) < 2:
             show_warning_box(self, trans.t("msg_no_images_title"),
                              trans.t("msg_render_need_images_text"))
@@ -4339,6 +4348,7 @@ class OpenFocus(QMainWindow):
             self._sync_fusion_mask_frame(self.current_display_index)
             self._refresh_live_preview_availability()
             self._sync_alignment_preview_controls()
+            self._sync_crop_only_actions()
         manager = getattr(self, 'render_manager', None)
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
@@ -5063,7 +5073,6 @@ class OpenFocus(QMainWindow):
     def _activate_roi_selection(self, selection=None):
         from PyQt6.QtCore import QRectF
 
-        height, width = self.roi_aligned_images[0].shape[:2]
         self.roi_mode_active = True
         self.lbl_result_img.roi_mode = True
         with QSignalBlocker(self.result_slider):
@@ -5073,9 +5082,79 @@ class OpenFocus(QMainWindow):
         self._display_roi_aligned_image(0)
         if selection and selection['rect'] is not None:
             self.lbl_result_img.set_roi_rect(QRectF(*selection['rect']))
-        self.roi_coordinate_controls.show_for_frame(width, height)
         if selection is None:
             self._mark_project_setting_changed()
+
+    def build_roi_context_menu(self):
+        """Build the on-demand context menu for editing ROI coordinates."""
+        lbl_result = getattr(self, "lbl_result_img", None)
+        if (
+            lbl_result is None
+            or not getattr(self, "roi_mode_active", False)
+            or not getattr(lbl_result, "roi_mode", False)
+            or not getattr(self, "roi_aligned_images", None)
+        ):
+            return None
+        from PyQt6.QtWidgets import QMenu
+
+        menu = QMenu(lbl_result)
+        menu.setObjectName("roi_canvas_context_menu")
+        menu.setProperty("controlId", "roi_canvas_context_menu")
+        edit_action = menu.addAction(trans.t("action_edit_roi_coordinates"))
+        edit_action.setObjectName("action_edit_roi_coordinates")
+        edit_action.setEnabled(not self.render_manager.is_pipeline_busy())
+        edit_action.triggered.connect(self.show_roi_coordinates_dialog)
+        return menu
+
+    def _show_result_canvas_context_menu(self, position):
+        """Dispatch right-click on the result canvas to ROI or output actions."""
+        lbl_result = getattr(self, "lbl_result_img", None)
+        if lbl_result is None:
+            return None
+        if getattr(lbl_result, "roi_mode", False):
+            menu = self.build_roi_context_menu()
+            if menu is None:
+                return None
+            try:
+                menu.exec(lbl_result.mapToGlobal(position))
+            finally:
+                menu.deleteLater()
+            return menu
+        return self.output_manager.show_result_canvas_context_menu(position)
+
+    def show_roi_coordinates_dialog(self) -> bool:
+        """Edit the active ROI rectangle numerically on demand."""
+        lbl_result = getattr(self, "lbl_result_img", None)
+        roi_frames = getattr(self, "roi_aligned_images", None)
+        if (
+            lbl_result is None
+            or not getattr(self, "roi_mode_active", False)
+            or not getattr(lbl_result, "roi_mode", False)
+            or not roi_frames
+            or self.render_manager.is_pipeline_busy()
+        ):
+            return False
+        from ui.image_panels import ROICoordinatesDialog
+
+        height, width = roi_frames[0].shape[:2]
+        dialog = ROICoordinatesDialog(
+            width, height, lbl_result.get_roi_rect(), parent=self
+        )
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            if (
+                not getattr(self, "roi_mode_active", False)
+                or not getattr(lbl_result, "roi_mode", False)
+                or self.roi_aligned_images is not roi_frames
+                or self.render_manager.is_pipeline_busy()
+            ):
+                return False
+            rect = dialog.roi_rect()
+        finally:
+            dialog.deleteLater()
+        lbl_result.set_roi_rect(rect, edited=True)
+        return True
 
     def toggle_roi_mode(self, enabled: bool, *, restored_roi=None):
         """Select an ROI on frames prepared with the current alignment settings."""
@@ -5772,7 +5851,7 @@ class OpenFocus(QMainWindow):
         from ui.styles import help_button_style
         for widget in self.findChildren(QPushButton):
             try:
-                if widget.objectName() == "helpButton":
+                if widget.objectName() == "helpButton" and widget.styleSheet():
                     widget.setStyleSheet(help_button_style(theme))
             except RuntimeError:
                 pass
@@ -7114,10 +7193,6 @@ class OpenFocus(QMainWindow):
             self.btn_wipe.setToolTip(trans.t('wipe_hint'))
             self.chk_wipe_follow_left.setText(trans.t('wipe_follow_source'))
             self.chk_wipe_follow_right.setText(trans.t('wipe_follow_latest'))
-        usage_button = getattr(self, '_usage_disclosure_button', None)
-        if usage_button is not None:
-            usage_button.setText(trans.t('usage_enabled'))
-            usage_button.setToolTip(trans.t('usage_disclosure'))
         # The tuning knobs live in the Advanced settings page now, so there are
         # no menu actions to retranslate here.
         if getattr(self, 'lbl_depth_smooth', None) is not None:

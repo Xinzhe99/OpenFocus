@@ -1,16 +1,27 @@
 from dataclasses import dataclass
 import math
+from typing import Optional
 
 from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt
-from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
+from PyQt6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QShortcut,
+)
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QGridLayout,
+    QDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QSlider,
-    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QStyle,
@@ -25,21 +36,23 @@ from widgets.magnifier_label import MagnifierLabel
 from widgets.sharpness_curve import SharpnessCurveWidget
 from widgets.wipe_compare import WipeCompareWidget
 from locales import trans
+import ui.styles as styles
 from ui.context_help import register_help_target
 from ui.right_panel import ElidingLabel
-from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette
+from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 
 def _panel_qss(theme: str) -> str:
     """Title bar, canvas and control bar for one image panel."""
     t = palette(theme)
+    caption_pt = ui_font_sizes(styles.CURRENT_FONT_SIZE)['caption']
     return f"""
 QWidget#panelRoot {{ background-color: {t['bg']}; }}
 QLabel#panelTitle {{
     background-color: {t['surface']};
     color: {t['textMuted']};
     border-bottom: 1px solid {t['border']};
-    font-size: 9pt;
+    font-size: {caption_pt}pt;
     font-weight: {WEIGHT['semibold']};
     padding-left: {SPACE['md']}px;
 }}
@@ -47,7 +60,7 @@ QLabel#panelTitleText {{
     background: transparent;
     color: {t['textMuted']};
     border: none;
-    font-size: 9pt;
+    font-size: {caption_pt}pt;
     font-weight: {WEIGHT['semibold']};
 }}
 QLabel#panelCanvas, QLabel#panelCanvasHint, QWidget#livePreviewPage {{
@@ -55,7 +68,7 @@ QLabel#panelCanvas, QLabel#panelCanvasHint, QWidget#livePreviewPage {{
     color: {t['canvasText']};
 }}
 QLabel#exposureReferenceBadge {{
-    font-size: 9pt;
+    font-size: {caption_pt}pt;
     font-weight: {WEIGHT['regular']};
 }}
 QWidget#panelTitleBar {{
@@ -80,7 +93,7 @@ QPushButton#zoomBarButton {{
     min-width: 26px;
     height: 24px;
     padding: 0 7px;
-    font-size: 9pt;
+    font-size: {caption_pt}pt;
     font-weight: {WEIGHT['semibold']};
 }}
 QPushButton#zoomBarButton:hover {{
@@ -105,7 +118,7 @@ QPushButton#zoomReadoutButton {{
     border-radius: {RADIUS['sm']}px;
     padding: 2px 6px;
     min-width: 48px;
-    font-size: 9pt;
+    font-size: {caption_pt}pt;
     font-weight: {WEIGHT['medium']};
 }}
 QPushButton#zoomReadoutButton:hover:enabled {{
@@ -208,74 +221,127 @@ class ResultPanel:
     chk_wipe_follow_right: QCheckBox
     slider_wipe_right: QSlider
     lbl_wipe_right_index: QLabel
-    roi_controls: "_ROICoordinates"
     gallery_showcase_page: object = None
 
 
-class _ROICoordinates(QWidget):
-    """Edit the canvas selection in the aligned frame's native pixels."""
+class ROICoordinatesDialog(QDialog):
+    """Compact on-demand dialog for exact ROI pixel coordinates."""
 
-    def __init__(self, canvas):
-        super().__init__()
-        self.setObjectName("panelControlBar")
-        self._canvas = canvas
-        self._size = (0, 0)
-        self._inputs = []
-        layout = QGridLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setHorizontalSpacing(6)
-        layout.setColumnStretch(1, 1)
-        layout.setColumnStretch(3, 1)
-        for index, label in enumerate(('X', 'Y', 'W', 'H')):
-            field = QSpinBox()
-            field.setObjectName(f'roiCoordinate{label}')
-            field.setKeyboardTracking(False)
-            field.valueChanged.connect(self._apply)
-            caption = QLabel(label)
-            caption.setBuddy(field)
-            row, column = divmod(index, 2)
-            layout.addWidget(caption, row, 2 * column)
-            layout.addWidget(field, row, 2 * column + 1)
+    MIN_ROI_SIZE = 5
+
+    def __init__(self, frame_width: int, frame_height: int, rect: Optional[QRectF] = None,
+                 parent=None):
+        super().__init__(parent)
+        self._frame_width = max(1, int(frame_width))
+        self._frame_height = max(1, int(frame_height))
+        self._min_w = min(self.MIN_ROI_SIZE, self._frame_width)
+        self._min_h = min(self.MIN_ROI_SIZE, self._frame_height)
+        self.setObjectName("roiCoordinatesDialog")
+        self.setWindowTitle(trans.t("roi_coordinates_dialog_title"))
+        self.setModal(True)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(SPACE['lg'], SPACE['lg'], SPACE['lg'], SPACE['lg'])
+        root.setSpacing(SPACE['md'])
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(SPACE['md'])
+        form.setVerticalSpacing(SPACE['sm'])
+
+        if rect is not None:
+            init_x, init_y, init_w, init_h = map(int, rect.getRect())
+        else:
+            init_x, init_y, init_w, init_h = 0, 0, self._frame_width, self._frame_height
+        init_x = max(0, min(init_x, self._frame_width - self._min_w))
+        init_y = max(0, min(init_y, self._frame_height - self._min_h))
+        init_w = max(self._min_w, min(init_w, self._frame_width - init_x))
+        init_h = max(self._min_h, min(init_h, self._frame_height - init_y))
+
+        from widgets.stepper import StepperSpinBox
+
+        self.spin_x = StepperSpinBox(
+            self, minimum=0, maximum=max(0, self._frame_width - self._min_w),
+            step=1, decimals=0, value=init_x,
+        )
+        self.spin_y = StepperSpinBox(
+            self, minimum=0, maximum=max(0, self._frame_height - self._min_h),
+            step=1, decimals=0, value=init_y,
+        )
+        self.spin_w = StepperSpinBox(
+            self, minimum=self._min_w, maximum=max(self._min_w, self._frame_width - init_x),
+            step=1, decimals=0, value=init_w,
+        )
+        self.spin_h = StepperSpinBox(
+            self, minimum=self._min_h, maximum=max(self._min_h, self._frame_height - init_y),
+            step=1, decimals=0, value=init_h,
+        )
+        for field, suffix, key in (
+            (self.spin_x, 'X', 'roi_input_x'),
+            (self.spin_y, 'Y', 'roi_input_y'),
+            (self.spin_w, 'W', 'roi_input_width'),
+            (self.spin_h, 'H', 'roi_input_height'),
+        ):
+            label_text = trans.t(key)
+            field.setObjectName(f'roiCoordinate{suffix}')
+            field.setFixedWidth(132)
+            if (line_edit := field.lineEdit()) is not None:
+                line_edit.setTextMargins(6, 0, 2, 0)
+            field.setAccessibleName(label_text)
+            field.setToolTip(label_text)
             register_help_target(field, 'result_canvas')
-            self._inputs.append(field)
-        canvas.roiChanged.connect(self._sync)
-        canvas.roiDeleted.connect(self._sync)
-        trans.languageChanged.connect(self._retranslate)
-        self._retranslate()
-        self.hide()
+            caption = QLabel(f"{label_text}:")
+            caption.setBuddy(field)
+            form.addRow(caption, field)
 
-    def _retranslate(self):
-        for field, key in zip(self._inputs, ('x', 'y', 'width', 'height')):
-            label = trans.t(f'roi_input_{key}')
-            field.setAccessibleName(label)
-            field.setToolTip(label)
+        self.spin_x.valueChanged.connect(self._sync_bounds)
+        self.spin_y.valueChanged.connect(self._sync_bounds)
+        root.addLayout(form)
 
-    def show_for_frame(self, width, height):
-        self._size = width, height
-        self._sync()
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(SPACE['sm'])
+        buttons.addStretch(1)
+        self.btn_cancel = QPushButton(trans.t('btn_cancel'))
+        self.btn_cancel.setObjectName('secondaryButton')
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_ok = QPushButton(trans.t('btn_ok'))
+        self.btn_ok.setObjectName('primaryButton')
+        self.btn_ok.setDefault(True)
+        self.btn_ok.clicked.connect(self.accept)
+        buttons.addWidget(self.btn_cancel)
+        buttons.addWidget(self.btn_ok)
+        root.addLayout(buttons)
 
-    def _sync(self, *_args):
-        self.setVisible(self._canvas.roi_mode)
-        if not self._canvas.roi_mode:
-            return
-        width, height = self._size
-        rect = self._canvas.get_roi_rect()
-        values = tuple(map(int, rect.getRect())) if rect is not None else (-1, -1, -1, -1)
-        for index, (field, value, maximum) in enumerate(zip(
-                self._inputs, values, (width - 1, height - 1, width, height))):
-            with QSignalBlocker(field):
-                field.setSpecialValueText('—' if rect is None else '')
-                field.setRange(-1 if rect is None else int(index >= 2), maximum)
-                field.setValue(value)
+        register_help_target(self, 'result_canvas')
+        self.adjustSize()
+        self.setMinimumWidth(max(300, self.sizeHint().width()))
 
-    def _apply(self, _value):
-        width, height = self._size
-        x, y, w, h = (field.value() for field in self._inputs)
-        x, y = max(0, x), max(0, y)
-        w = min(w, width - x) if w > 0 else width - x
-        h = min(h, height - y) if h > 0 else height - y
-        if not self._canvas.set_roi_rect(QRectF(x, y, w, h), edited=True):
-            self._sync()
+    def _sync_bounds(self, *_args) -> None:
+        x = int(round(self.spin_x.value()))
+        y = int(round(self.spin_y.value()))
+        max_w = max(self._min_w, self._frame_width - x)
+        max_h = max(self._min_h, self._frame_height - y)
+        with QSignalBlocker(self.spin_w):
+            self.spin_w.setMaximum(max_w)
+            if int(round(self.spin_w.value())) > max_w:
+                self.spin_w.setValue(max_w)
+        with QSignalBlocker(self.spin_h):
+            self.spin_h.setMaximum(max_h)
+            if int(round(self.spin_h.value())) > max_h:
+                self.spin_h.setValue(max_h)
+
+    def roi_rect(self) -> QRectF:
+        self.spin_x.interpretText()
+        self.spin_y.interpretText()
+        self.spin_w.interpretText()
+        self.spin_h.interpretText()
+        self._sync_bounds()
+        x = max(0, min(int(round(self.spin_x.value())), self._frame_width - self._min_w))
+        y = max(0, min(int(round(self.spin_y.value())), self._frame_height - self._min_h))
+        w = max(self._min_w, min(int(round(self.spin_w.value())), self._frame_width - x))
+        h = max(self._min_h, min(int(round(self.spin_h.value())), self._frame_height - y))
+        return QRectF(x, y, w, h)
 
 
 class _LiveFusionPreviewPage(QWidget):
@@ -511,6 +577,7 @@ class _ResultZoomBar(QWidget):
 
     def _update_controls(self):
         zoom, minimum, maximum, available = self._image_label.view_zoom_state()
+        self.setVisible(available)
         actual_pct = (
             self._image_label.actual_zoom_percent()
             if hasattr(self._image_label, "actual_zoom_percent")
@@ -858,7 +925,7 @@ def create_result_panel() -> ResultPanel:
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
-    control_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+    control_bar.setFixedHeight(52)
     control_layout = QHBoxLayout(control_bar)
     control_layout.setContentsMargins(12, 0, 12, 0)
     control_layout.setSpacing(8)
@@ -866,11 +933,9 @@ def create_result_panel() -> ResultPanel:
     info_label = ElidingLabel("")
     info_label.setObjectName("mutedLabel")
     info_label.setMinimumWidth(64)
-    info_label.setMinimumHeight(24)
     info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     slider = QSlider(Qt.Orientation.Horizontal)
-    slider.setMinimumHeight(52)
     slider.setRange(0, 0)
     slider.setEnabled(False)
 
@@ -937,8 +1002,6 @@ def create_result_panel() -> ResultPanel:
     result_page_layout.setSpacing(0)
     result_page_layout.addWidget(image_label, 1)
     result_page_layout.addWidget(zoom_bar)
-    roi_controls = _ROICoordinates(image_label)
-    result_page_layout.addWidget(roi_controls)
     result_page_layout.addWidget(control_bar)
 
     view_stack = QStackedWidget()
@@ -974,5 +1037,4 @@ def create_result_panel() -> ResultPanel:
         chk_wipe_follow_right=chk_follow_right,
         slider_wipe_right=slider_wipe_right,
         lbl_wipe_right_index=lbl_right_idx,
-        roi_controls=roi_controls,
     )
