@@ -601,7 +601,7 @@ PACK = {
     "msg_recent_missing_title": "Файл не найден",
     "menu_recent_frame_set": "{path} (файлов: {count})",
     "msg_recent_frame_set_unavailable": "Не удалось открыть файл из этого недавнего набора. Текущий стек сохранён.",
-    "msg_recent_missing_text": "Этот элемент больше не существует и удалён из списка недавних.",
+    "msg_recent_missing_text": "Этот элемент не найден.",
     "action_save": "Сохранить",
     "action_save_as": "Сохранить как",
     "menu_share": "Поделиться",

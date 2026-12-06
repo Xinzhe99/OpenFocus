@@ -196,6 +196,17 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         assert window.recent_files[1]["paths"] == [first, last]
         assert warnings[-1] == (trans.t("msg_load_failed"),
                                 trans.t("msg_recent_frame_set_unavailable"), last)
+        # Legacy entries should also survive a failed reopening.
+        old_recent = list(window.recent_files)
+        os.remove(last)
+        os.rmdir(other_dir)
+        monkeypatch.setattr("main.show_warning_box", lambda *args: warnings.append(args[1:]))
+        menu.actions()[2].trigger()
+        assert manager._load_worker is None
+        assert window.raw_images is old_stack
+        assert window.recent_files == old_recent
+        settings_store.load_window_settings(window)
+        assert window.recent_files == old_recent
         menu.actions()[-1].trigger()
         settings_store.load_window_settings(window)
         assert window.recent_files == []

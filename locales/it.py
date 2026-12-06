@@ -601,7 +601,7 @@ PACK = {
     "msg_recent_missing_title": "File non trovato",
     "menu_recent_frame_set": "{path} ({count} file)",
     "msg_recent_frame_set_unavailable": "Non è stato possibile aprire un file di questo insieme recente. Lo stack corrente è stato mantenuto.",
-    "msg_recent_missing_text": "Questo elemento non esiste più ed è stato rimosso dall'elenco dei recenti.",
+    "msg_recent_missing_text": "Questo elemento non è stato trovato.",
     "action_save": "Salva",
     "action_save_as": "Salva come",
     "menu_share": "Condividi",

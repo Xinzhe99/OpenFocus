@@ -601,7 +601,7 @@ PACK = {
     "msg_recent_missing_title": "Fichier introuvable",
     "menu_recent_frame_set": "{path} ({count} fichiers)",
     "msg_recent_frame_set_unavailable": "Impossible d’ouvrir un fichier de cet ensemble récent. La pile actuelle a été conservée.",
-    "msg_recent_missing_text": "Cet élément n'existe plus et a été retiré de la liste des récents.",
+    "msg_recent_missing_text": "Cet élément est introuvable.",
     "action_save": "Enregistrer",
     "action_save_as": "Enregistrer sous",
     "menu_share": "Partager",

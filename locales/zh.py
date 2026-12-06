@@ -636,7 +636,7 @@ ZH = {
     "msg_recent_missing_title": "文件不存在",
     "menu_recent_frame_set": "{path}（{count} 个文件）",
     "msg_recent_frame_set_unavailable": "无法打开此最近文件集中的一个文件。当前堆栈已保留。",
-    "msg_recent_missing_text": "该项已不存在，已从最近列表中移除。",
+    "msg_recent_missing_text": "找不到该项。",
     "action_save": "保存",
     "action_save_as": "另存为",
     "menu_share": "分享",

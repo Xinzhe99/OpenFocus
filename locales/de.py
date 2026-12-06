@@ -601,7 +601,7 @@ PACK = {
     "msg_recent_missing_title": "Datei nicht gefunden",
     "menu_recent_frame_set": "{path} ({count} Dateien)",
     "msg_recent_frame_set_unavailable": "Eine Datei aus diesem zuletzt geöffneten Dateisatz konnte nicht geöffnet werden. Der aktuelle Stapel wurde beibehalten.",
-    "msg_recent_missing_text": "Dieser Eintrag existiert nicht mehr und wurde aus der Liste entfernt.",
+    "msg_recent_missing_text": "Dieser Eintrag wurde nicht gefunden.",
     "action_save": "Speichern",
     "action_save_as": "Speichern unter",
     "menu_share": "Teilen",

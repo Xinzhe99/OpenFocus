@@ -6711,10 +6711,6 @@ class OpenFocus(QMainWindow):
         path = entry
         if not os.path.exists(path):
             show_warning_box(self, trans.t('msg_recent_missing_title'), trans.t('msg_recent_missing_text'), path)
-            if path in self.recent_files:
-                self.recent_files.remove(path)
-                self.persist_settings()
-                self.rebuild_recent_menu()
             return
         if os.path.isdir(path):
             self.source_manager.load_image_stack(path)
