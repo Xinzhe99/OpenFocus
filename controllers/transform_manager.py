@@ -385,6 +385,12 @@ class TransformManager:
         cropped the new stack with the previous stack's ROI. Idempotent: it is
         called on every stack mutation and on clear."""
         window = self.window
+        window._roi_restore_waiting = None
+        window._roi_align_restore = None
+        window._roi_align_context = None
+        worker = getattr(window, 'roi_alignment_worker', None)
+        if worker is not None and worker.isRunning():
+            worker.cancel()
 
         key = getattr(window, "_roi_display_key", None)
         if key is not None:
