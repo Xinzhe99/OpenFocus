@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QSlider,
     QPushButton,
 )
-from ui.styles import PRIMARY_BLUE, help_button_style
 from locales import trans
 from ui.context_help import register_help_target
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
@@ -113,7 +112,7 @@ class DurationDialog(QDialog):
         from utils.settings_store import get_settings
 
         self.setWindowTitle(trans.t("action_save_gif"))
-        self.resize(350, 150)
+        self.setMinimumWidth(340)
         settings = get_settings()
 
         layout = QVBoxLayout(self)
@@ -142,16 +141,18 @@ class DurationDialog(QDialog):
 
         button_layout = QHBoxLayout()
         button_layout.addStretch()
+        self.cancel_button = QPushButton(trans.t("btn_cancel"))
+        self.cancel_button.setObjectName("secondaryButton")
+        self.cancel_button.clicked.connect(self.reject)
         self.ok_button = QPushButton(trans.t("btn_ok"))
         self.ok_button.setObjectName("primaryButton")
         self.ok_button.setDefault(True)
         self.ok_button.clicked.connect(self.accept)
-        self.cancel_button = QPushButton(trans.t("btn_cancel"))
-        self.cancel_button.clicked.connect(self.reject)
-        button_layout.addWidget(self.ok_button)
         button_layout.addWidget(self.cancel_button)
+        button_layout.addWidget(self.ok_button)
         layout.addLayout(button_layout)
         register_help_target(self, "gif_export")
+        self.adjustSize()
 
     def get_duration(self):
         return int(self.duration_spinbox.value())
@@ -192,7 +193,7 @@ class DownsampleDialog(QDialog):
         self.setWindowTitle(trans.t('action_resize' if base_dimensions is not None else 'ds_title'))
         self.dont_ask_chk = None
         self._show_dont_ask = bool(show_dont_ask)
-        self.resize(400, 150)
+        self.setMinimumWidth(380)
         # Frames already decoded at a reduced scale cannot be restored to full
         # detail, so the slider stops where the images on hand end.
         self._max_scale = min(1.0, max(0.01, float(max_scale)))
@@ -323,18 +324,20 @@ class DownsampleDialog(QDialog):
         button_layout = QHBoxLayout()
         button_layout.addStretch()
 
+        self.cancel_button = QPushButton(trans.t('btn_cancel'))
+        self.cancel_button.setObjectName("secondaryButton")
+        self.cancel_button.clicked.connect(self.reject)
+
         self.ok_button = QPushButton(trans.t('btn_ok'))
         self.ok_button.setObjectName("primaryButton")
         self.ok_button.setDefault(True)
         self.ok_button.clicked.connect(self.accept)
 
-        self.cancel_button = QPushButton(trans.t('btn_cancel'))
-        self.cancel_button.clicked.connect(self.reject)
-
-        button_layout.addWidget(self.ok_button)
         button_layout.addWidget(self.cancel_button)
+        button_layout.addWidget(self.ok_button)
 
         layout.addLayout(button_layout)
+        self.adjustSize()
 
     def _set_manual(self, *_args):
         self._preset_scale = None
@@ -460,7 +463,7 @@ class ThreadSettingsDialog(QDialog):
         super().__init__(parent)
         self.parent_window = parent
         self.setWindowTitle(trans.t("dialog_thread_title"))
-        self.resize(420, 160)
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
 
@@ -480,29 +483,30 @@ class ThreadSettingsDialog(QDialog):
         layout.addWidget(group)
         register_help_target(self, "adv_resources")
 
-        # Buttons: help and OK/Cancel
+        # Buttons: help and Cancel/OK
         btn_layout = QHBoxLayout()
         help_btn = QPushButton("?")
         help_btn.setToolTip(trans.t("help_btn_app"))
         help_btn.setFixedSize(26, 26)
-        # Text "?" styled by objectName: the old white SVG icon
-        # vanished on the light dialog background.
         help_btn.setObjectName("helpButton")
-        help_btn.setStyleSheet(help_button_style())
         help_btn.clicked.connect(self.show_help)
         btn_layout.addWidget(help_btn)
         btn_layout.addStretch()
 
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.clicked.connect(self.on_accept)
         cancel_btn = QPushButton(trans.t("btn_cancel"))
+        cancel_btn.setObjectName("secondaryButton")
         cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(ok_btn)
+        ok_btn = QPushButton(trans.t("btn_ok"))
+        ok_btn.setObjectName("primaryButton")
+        ok_btn.setDefault(True)
+        ok_btn.clicked.connect(self.on_accept)
         btn_layout.addWidget(cancel_btn)
+        btn_layout.addWidget(ok_btn)
 
         layout.addLayout(btn_layout)
 
         self.load_defaults()
+        self.adjustSize()
 
     def show_help(self):
         from dialogs.help import HelpDialog
@@ -529,13 +533,9 @@ class AIBatchSettingsDialog(QDialog):
         super().__init__(parent)
         self.parent_window = parent
         self.setWindowTitle(trans.t("dialog_ai_batch_title"))
-        self.resize(420, 160)
-
-        # Apply the same dark dialog styling as other settings dialogs
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
-
-        from PyQt6.QtWidgets import QGroupBox
 
         group = QGroupBox(trans.t("dialog_ai_batch_group"))
         g_layout = QHBoxLayout(group)
@@ -553,29 +553,30 @@ class AIBatchSettingsDialog(QDialog):
         layout.addWidget(group)
         register_help_target(self, "adv_resources")
 
-        # Buttons: help and OK/Cancel
+        # Buttons: help and Cancel/OK
         btn_layout = QHBoxLayout()
         help_btn = QPushButton("?")
         help_btn.setToolTip(trans.t("help_btn_ai_batch"))
         help_btn.setFixedSize(26, 26)
-        # Text "?" styled by objectName: the old white SVG icon
-        # vanished on the light dialog background.
         help_btn.setObjectName("helpButton")
-        help_btn.setStyleSheet(help_button_style())
         help_btn.clicked.connect(self.show_help)
         btn_layout.addWidget(help_btn)
         btn_layout.addStretch()
 
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.clicked.connect(self.on_accept)
         cancel_btn = QPushButton(trans.t("btn_cancel"))
+        cancel_btn.setObjectName("secondaryButton")
         cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(ok_btn)
+        ok_btn = QPushButton(trans.t("btn_ok"))
+        ok_btn.setObjectName("primaryButton")
+        ok_btn.setDefault(True)
+        ok_btn.clicked.connect(self.on_accept)
         btn_layout.addWidget(cancel_btn)
+        btn_layout.addWidget(ok_btn)
 
         layout.addLayout(btn_layout)
 
         self.load_defaults()
+        self.adjustSize()
 
     def show_help(self):
         from dialogs.help import HelpDialog

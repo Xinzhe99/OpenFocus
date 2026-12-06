@@ -10,10 +10,11 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from locales import trans
+from ui import styles as ui_styles
 from ui.desktop_trial import DesktopTrial, TrialStatus
 from utils.account_client import (BASE_URL, AccountClient, AccountError, _sign_in_stage,
                                   log_sign_in_failure)
-from utils.design_tokens import palette
+from utils.design_tokens import palette, ui_font_sizes
 from utils.settings_store import enable_account_default_reports
 from utils.ui_utils import resource_path
 
@@ -102,15 +103,16 @@ class AccountDialog(QDialog):
         self._accept_timer.setSingleShot(True)
         self._accept_timer.timeout.connect(self.accept)
         colors = palette(getattr(window_main, 'ui_theme', 'dark'))
+        fonts = ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
         check_icon = resource_path('assets', 'check_white.svg').replace('\\', '/')
         self.setStyleSheet(f'''
             QDialog#accountDialog {{ background: {colors['bg']}; }}
             QFrame#accountCard {{ background: {colors['surface']};
                 border: 1px solid {colors['border']}; border-radius: 18px; }}
-            QLabel#accountHeading {{ color: {colors['text']}; font-size: 19pt;
+            QLabel#accountHeading {{ color: {colors['text']}; font-size: {fonts['display']}pt;
                 font-weight: 700; }}
             QLabel#accountSubtitle, QLabel#accountSeparator {{
-                color: {colors['textMuted']}; font-size: 10pt; }}
+                color: {colors['textMuted']}; font-size: {fonts['body']}pt; }}
             QLabel#accountAgreement {{ color: {colors['textMuted']}; }}
             QLabel#accountStatus {{ color: {colors['textMuted']}; }}
             QCheckBox#accountConsent::indicator {{ width: 16px; height: 16px;
@@ -122,14 +124,16 @@ class AccountDialog(QDialog):
                 color: {colors['text']}; border: 0; border-radius: 10px;
                 min-height: 36px; font-weight: 600; }}
             QPushButton#accountSocial:hover {{ background: {colors['surfaceActive']}; }}
-            QPushButton#accountEmail {{ background: {colors['accent']};
+            QPushButton#accountEmail, QPushButton#primaryButton {{ background: {colors['accent']};
                 color: {colors['textOnAccent']}; border: 0; border-radius: 10px;
                 min-height: 36px; font-weight: 600; }}
-            QPushButton#accountEmail:hover {{ background: {colors['accentHover']}; }}
+            QPushButton#accountEmail:hover, QPushButton#primaryButton:hover {{
+                background: {colors['accentHover']}; }}
             QPushButton#accountClose {{ background: transparent; color: {colors['textMuted']};
                 border: 0; padding: 4px; }}
             QPushButton#accountClose:hover {{ color: {colors['accent']}; }}
-            QPushButton#accountSocial:disabled, QPushButton#accountEmail:disabled {{
+            QPushButton#accountSocial:disabled, QPushButton#accountEmail:disabled,
+            QPushButton#primaryButton:disabled {{
                 background: {colors['controlDisabled']}; color: {colors['textFaint']}; }}
             QLineEdit#accountEmailInput {{ background: {colors['controlBg']};
                 color: {colors['text']}; border: 1px solid {colors['controlBorder']};

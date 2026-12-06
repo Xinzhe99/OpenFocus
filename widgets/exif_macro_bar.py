@@ -8,7 +8,8 @@ from PyQt6.QtWidgets import QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLa
 
 from core.exif_macros import EXIF_MACRO_TOKENS, expand_exif_macros
 from locales import trans
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette
+from ui.context_help import register_help_target
+from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from widgets.flow_layout import FlowPanel
 
 _TOKEN_TIP_KEYS = {
@@ -33,17 +34,18 @@ _TOKEN_TIP_KEYS = {
 
 def macro_chip_bar_stylesheet(theme: str = "dark") -> str:
     """Return theme-aware QSS for EXIF macro chips and live preview badge."""
+    from ui import styles as ui_styles
     t = palette(theme)
+    f = ui_font_sizes(getattr(ui_styles, "CURRENT_FONT_SIZE", FONT["body"]))
     return f"""
 QPushButton#macroChipButton {{
     background-color: {t['surfaceSunken']};
     color: {t['textMuted']};
     border: 1px solid {t['border']};
     border-radius: 11px;
-    padding: 1px 8px;
+    padding: 2px 8px;
     min-height: 20px;
-    max-height: 22px;
-    font-size: {FONT['caption']}pt;
+    font-size: {f['caption']}pt;
     font-weight: {WEIGHT['medium']};
 }}
 QPushButton#macroChipButton[hasSample="true"] {{
@@ -72,7 +74,7 @@ QLabel#macroPreviewLabel {{
     border-left: 3px solid {t['accent']};
     border-radius: {RADIUS['xs']}px;
     padding: {SPACE['xs']}px {SPACE['sm']}px;
-    font-size: {FONT['caption']}pt;
+    font-size: {f['caption']}pt;
 }}
 """
 
@@ -110,10 +112,10 @@ class ExifMacroChipBar(QWidget):
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(4)
 
-        self.hint_label = QLabel(trans.t("exif_macros_hint"))
-        self.hint_label.setObjectName("mutedLabel")
-        self.hint_label.setWordWrap(True)
-        layout.addWidget(self.hint_label)
+        hint_text = trans.t("exif_macros_hint")
+        self.setToolTip(hint_text)
+        self.setAccessibleName(hint_text)
+        register_help_target(self, "watermark")
 
         self._flow = FlowPanel(h_spacing=4, v_spacing=4)
         self.setProperty("controlId", "exif_macro_chip_bar")
@@ -124,7 +126,6 @@ class ExifMacroChipBar(QWidget):
             btn.setProperty("hasSample", False)
             btn.setAutoDefault(False)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFixedHeight(22)
             btn.clicked.connect(lambda _checked=False, tok=token: self._insert_token(tok))
             self._flow.add(btn)
             self._buttons[token] = btn

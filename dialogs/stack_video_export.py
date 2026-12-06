@@ -1,10 +1,11 @@
 """Options dialog for exporting an image stack as a video file."""
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Optional
 
-from PyQt6.QtCore import QLocale, QSignalBlocker, Qt, QTimer
+from PyQt6 import sip
+from PyQt6.QtCore import QLocale, QObject, QRunnable, QSignalBlocker, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractScrollArea,
     QCheckBox,
@@ -47,6 +48,8 @@ from core.stack_video_export import (
 )
 from locales import trans
 from ui.context_help import register_help_target
+from utils.design_tokens import SPACE
+from utils.ui_utils import size_dialog_to_content
 
 SETTINGS_VIDEO_FPS_KEY = "export/video_fps"
 SETTINGS_VIDEO_CONTAINER_KEY = "export/video_container"
@@ -59,7 +62,44 @@ SETTINGS_VIDEO_PLAYBACK_KEY = "export/video_playback_mode"
 
 _CUSTOM_MAX_EDGE = 8192
 
-_ENCODER_PROBE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video-encoder-probe")
+
+class _EncoderProbeSignals(QObject):
+    finished = pyqtSignal(int, object, object)
+
+
+class _EncoderProbeRunnable(QRunnable):
+    def __init__(self, generation: int, prefer_ffmpeg: bool):
+        super().__init__()
+        self.generation = generation
+        self.prefer_ffmpeg = prefer_ffmpeg
+        self.signals = _EncoderProbeSignals()
+        self.future: Future[VideoEncoderCapabilities] = Future()
+
+    def run(self) -> None:
+        if not self.future.set_running_or_notify_cancel():
+            return
+        try:
+            caps = stack_video_export.probe_video_encoder_capabilities(
+                prefer_ffmpeg=self.prefer_ffmpeg,
+            )
+        except Exception as exc:
+            self.future.set_exception(exc)
+            if not sip.isdeleted(self.signals):
+                self.signals.finished.emit(self.generation, None, exc)
+            return
+        self.future.set_result(caps)
+        if not sip.isdeleted(self.signals):
+            self.signals.finished.emit(self.generation, caps, None)
+
+
+def _form_label(text: str) -> str:
+    """Normalize form row labels so every row shares the active locale's colon."""
+    stripped = text.rstrip()
+    if not stripped or stripped.endswith((":", "：")):
+        return stripped
+    fmt = trans.t("video_export_format_label").rstrip()
+    colon = "：" if fmt.endswith("：") else ":"
+    return f"{stripped}{colon}"
 
 _QUALITY_KEYS = {
     "high": "video_quality_high",
@@ -146,11 +186,11 @@ class StackVideoExportDialog(QDialog):
         self._prefer_ffmpeg = has_ffmpeg is not False
         self._capabilities: VideoEncoderCapabilities | None = None
         self._backend_probe: Future[VideoEncoderCapabilities] | None = None
-        self._backend_timer = QTimer(self, interval=30)
-        self._backend_timer.timeout.connect(self._finish_backend_probe)
+        self._probe_generation = 0
+        self._probe_signals: set[_EncoderProbeSignals] = set()
 
         self.setWindowTitle(trans.t("video_export_dialog_title"))
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(540)
         self.setToolTip(trans.t("video_export_dialog_hint"))
 
         layout = QVBoxLayout(self)
@@ -197,9 +237,10 @@ class StackVideoExportDialog(QDialog):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustToContents)
+        self._scroll = scroll
         controls = QWidget(scroll)
         scroll.setWidget(controls)
-        layout.addWidget(scroll)
+        layout.addWidget(scroll, 1)
 
         form = QFormLayout(controls)
         form.setContentsMargins(0, 0, 0, 0)
@@ -213,6 +254,7 @@ class StackVideoExportDialog(QDialog):
         form.addRow(self.skip_unchecked_check)
 
         self.timing_mode_combo = QComboBox(self)
+        self.timing_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.timing_mode_combo.setAccessibleName(trans.t("video_export_timing_label"))
         self.timing_mode_combo.addItem(trans.t("video_export_timing_fps"), "fps")
         self.timing_mode_combo.addItem(trans.t("video_export_timing_duration"), "duration")
@@ -246,6 +288,7 @@ class StackVideoExportDialog(QDialog):
         preset_row.addStretch(1)
         fps_container.addLayout(preset_row)
         timing_fields = QHBoxLayout()
+        timing_fields.setSpacing(SPACE["sm"])
         timing_fields.addWidget(self.timing_mode_combo)
         self.fps_controls = QWidget(self)
         self.fps_controls.setLayout(fps_container)
@@ -256,7 +299,7 @@ class StackVideoExportDialog(QDialog):
         self.duration_spin.setAccessibleName(trans.t("video_export_timing_duration"))
         timing_fields.addWidget(self.duration_spin, 1)
         self.fps_spin.setAccessibleName(trans.t("video_export_fps_label"))
-        form.addRow(trans.t("video_export_timing_label"), timing_fields)
+        form.addRow(_form_label(trans.t("video_export_timing_label")), timing_fields)
 
         # Container / Format
         self.format_combo = QComboBox(self)
@@ -264,13 +307,13 @@ class StackVideoExportDialog(QDialog):
             self.format_combo.addItem(self._format_label(container), container)
         self.format_combo.setToolTip(trans.t("video_export_format_hint"))
         self.format_combo.setAccessibleName(trans.t("video_export_format_label"))
-        form.addRow(trans.t("video_export_format_label"), self.format_combo)
+        form.addRow(_form_label(trans.t("video_export_format_label")), self.format_combo)
         self.codec_combo = QComboBox(self)
         self.codec_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.codec_combo.setToolTip(trans.t("video_export_codec_hint"))
         codec_label = trans.t("video_export_codec_label")
         self.codec_combo.setAccessibleName(codec_label)
-        form.addRow(codec_label, self.codec_combo)
+        form.addRow(_form_label(codec_label), self.codec_combo)
 
         # Quality
         self.quality_combo = QComboBox(self)
@@ -290,6 +333,7 @@ class StackVideoExportDialog(QDialog):
         form.addRow(trans.t("video_export_quality_label"), quality_row)
 
         self.quality_mode_combo = QComboBox(self)
+        self.quality_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.quality_mode_combo.addItem(trans.t("video_export_quality_preset"), "preset")
         self.quality_mode_combo.addItem(trans.t("video_export_quality_crf"), "crf")
         self.quality_mode_combo.addItem(trans.t("video_export_quality_bitrate"), "bitrate")
@@ -318,10 +362,12 @@ class StackVideoExportDialog(QDialog):
         self.max_edge_spin.setSingleStep(2)
         long_edge_label = trans.t("video_export_long_edge")
         self.max_edge_spin.setAccessibleName(long_edge_label)
-        form.addRow(long_edge_label, self.max_edge_spin)
+        form.addRow(_form_label(long_edge_label), self.max_edge_spin)
 
         def update_custom_size_row():
             form.setRowVisible(self.max_edge_spin, self.resolution_combo.currentData() == "custom")
+            if self.isVisible():
+                size_dialog_to_content(self, self._scroll, preferred_width=max(540, self.width()))
 
         # Playback Mode
         self.playback_combo = QComboBox(self)
@@ -403,19 +449,25 @@ class StackVideoExportDialog(QDialog):
         self._sync_fps_preset_buttons()
         self._update_timing_controls()
         register_help_target(self, "stack_video_export")
+        size_dialog_to_content(self, self._scroll, preferred_width=540)
 
     @staticmethod
     def _add_paired_row(form: QFormLayout, first_key: str, first: QWidget, second_key: str, second: QWidget) -> None:
         first_text = trans.t(first_key)
         first.setAccessibleName(first_text)
-        second_label = QLabel(trans.t(second_key))
+        second_text = trans.t(second_key)
+        second.setAccessibleName(second_text)
+        second_label = QLabel(_form_label(second_text))
         second_label.setBuddy(second)
         second_label.setToolTip(second.toolTip())
         row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(SPACE["sm"])
         row.addWidget(first, 1)
+        row.addSpacing(SPACE["sm"])
         row.addWidget(second_label)
         row.addWidget(second, 1)
-        form.addRow(first_text, row)
+        form.addRow(_form_label(first_text), row)
 
     def _get_settings(self):
         if self._settings is not None:
@@ -512,7 +564,7 @@ class StackVideoExportDialog(QDialog):
             self._start_backend_probe()
 
     def _stop_backend_probe(self) -> None:
-        self._backend_timer.stop()
+        self._probe_generation += 1
         if self._backend_probe is not None:
             self._backend_probe.cancel()
             self._backend_probe = None
@@ -523,18 +575,32 @@ class StackVideoExportDialog(QDialog):
             self._preferred_codec = str(self.codec_combo.currentData())
         self._capabilities = None
         self._refresh_codecs()
-        self._backend_probe = _ENCODER_PROBE_POOL.submit(
-            stack_video_export.probe_video_encoder_capabilities, prefer_ffmpeg=self._prefer_ffmpeg,
+        job = _EncoderProbeRunnable(self._probe_generation, self._prefer_ffmpeg)
+        self._probe_signals.add(job.signals)
+        job.signals.finished.connect(
+            self._on_backend_probe_finished,
+            Qt.ConnectionType.QueuedConnection,
         )
-        self._backend_timer.start()
+        self._backend_probe = job.future
+        QThreadPool.globalInstance().start(job)
 
-    def _finish_backend_probe(self) -> None:
-        # Only the current future is polled. Dropped futures never call the dialog.
-        probe = self._backend_probe
-        if probe is not None and probe.done():
-            self._stop_backend_probe()
-            self._capabilities = probe.result()
-            self._refresh_codecs()
+    def _on_backend_probe_finished(
+        self,
+        generation: int,
+        capabilities: object,
+        error: object,
+    ) -> None:
+        sender = self.sender()
+        if isinstance(sender, _EncoderProbeSignals):
+            self._probe_signals.discard(sender)
+        if sip.isdeleted(self) or generation != self._probe_generation:
+            return
+        self._backend_probe = None
+        if error is not None or not isinstance(capabilities, VideoEncoderCapabilities):
+            self._capabilities = VideoEncoderCapabilities(False, frozenset(), frozenset())
+        else:
+            self._capabilities = capabilities
+        self._refresh_codecs()
 
     def _auto_ffmpeg_codec(self, container: str) -> str | None:
         if self._capabilities is None:

@@ -3,7 +3,7 @@ import json
 from time import monotonic
 
 import pytest
-from PyQt6.QtCore import QSettings, QTimer, Qt
+from PyQt6.QtCore import QPoint, QSettings, QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QWidget
 
@@ -108,6 +108,11 @@ def test_filter_uses_translated_rows_and_restores_disclosures(settings_host, qap
     assert dialog.isVisible()
     search.setText('!!!!!!!!')
     assert dialog._no_search_results.isVisible()
+    assert dialog.height() < 360
+    xs = [btn.mapTo(dialog, QPoint(0, 0)).x()
+          for btn in (dialog._profile_import, dialog._profile_export,
+                      dialog._settings_cancel, dialog._settings_ok)]
+    assert xs == sorted(xs) and len(set(xs)) == 4
     search.clear()
     assert dialog.chk_auto_error_reports.isVisible()
     assert not dialog._no_search_results.isVisible()
@@ -174,8 +179,10 @@ def test_profile_round_trip_preserves_privacy_and_cancel(settings_host, qapp, tm
             'tile_block_size': 2048, 'tile_overlap': 320, 'tile_threshold': 4096,
             'reg_downscale_width': 1536, 'output_name_prefix': 'QA_61',
             'output_filename_template': '[DATE]_[METHOD]_édition', 'render_complete_sound': False,
-            'strip_exif_on_export': True, 'enable_ui_icc_preview': True,
-            'restore_last_stack': False, 'ask_load_scale': True,
+            'strip_exif_on_export': True, 'export_copy_path': 'default',
+            'enable_ui_icc_preview': True, 'restore_last_stack': False,
+            'ask_load_scale': True, 'retouch_undo_strokes': 100,
+            'retouch_undo_mib': 512, 'ecc_iterations': 50, 'ecc_epsilon': 1e-4,
         },
     }
     assert store.value('export/name_prefix') == 'Baseline'
@@ -200,8 +207,7 @@ def test_profile_round_trip_preserves_privacy_and_cancel(settings_host, qapp, tm
     assert dialog.output_prefix.text() == 'QA_61'
     assert dialog.spin_reg_width.value() == 1536
     assert store.value('export/name_prefix') == 'Baseline'
-    buttons = dialog.findChild(QDialogButtonBox)
-    _click(buttons.button(QDialogButtonBox.StandardButton.Cancel))
+    _click(dialog._settings_cancel)
     assert host.output_name_prefix == 'Baseline'
     assert store.value('export/name_prefix') == 'Baseline'
 

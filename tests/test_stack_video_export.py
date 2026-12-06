@@ -1863,3 +1863,29 @@ def test_target_duration_clamps_to_available_rate(tmp_path, seconds, fps):
     assert result.fps == pytest.approx(fps)
     assert actual_rate == pytest.approx(fps)
     assert result.duration_sec == pytest.approx(2 / fps)
+
+
+def test_video_dialog_handles_probe_exception_and_layout_fit(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QComboBox
+    from dialogs import stack_video_export as dlg_mod
+
+    assert not hasattr(dlg_mod, "_ENCODER_PROBE_POOL")
+
+    def boom(**_kwargs):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(sve, "probe_video_encoder_capabilities", boom)
+    settings = QSettings(str(tmp_path / "boom.ini"), QSettings.Format.IniFormat)
+    dialog = dlg_mod.StackVideoExportDialog(frame_count=5, source_size=(1920, 1080), settings=settings)
+    try:
+        assert dialog.minimumWidth() >= 540
+        assert dialog.timing_mode_combo.sizeAdjustPolicy() == QComboBox.SizeAdjustPolicy.AdjustToContents
+        dialog.show()
+        _wait_for_video_encoders(dialog)
+        assert dialog._capabilities == sve.VideoEncoderCapabilities(False, frozenset(), frozenset())
+        assert not dialog.export_btn.isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()

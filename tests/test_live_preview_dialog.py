@@ -1442,3 +1442,52 @@ def test_live_preview_worker_5_cancellations_keep_bounded_pool_cache_and_zero_th
         allow_finish.set()
         worker.stop_and_close()
     assert _count_fuse_threads() == 0
+
+
+def test_live_preview_enqueue_checks_return_passes_align_params_and_footer_order(qapp):
+    from dialogs.live_preview import LivePreviewDialog
+    from locales import trans
+
+    frames = _make_synthetic_stack(4)
+    host = _make_mock_host(frames, with_enqueue=True)
+    returned_id = [None]
+    orig_enqueue = host.enqueue_render_job
+
+    def _wrapped_enqueue(**kwargs):
+        orig_enqueue(**kwargs)
+        return returned_id[0]
+
+    host.enqueue_render_job = _wrapped_enqueue
+    dlg = LivePreviewDialog(
+        host,
+        images=frames,
+        filenames=[f"f{i}.png" for i in range(4)],
+        alignment_method="ecc",
+        registration_params={"ecc_max_iter": 120},
+        session_factory=lambda _sz: _MockLiveSession(frames),
+        theme="dark",
+    )
+    try:
+        dlg.show()
+        qapp.processEvents()
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None)
+
+        # Footer button order: [Close] left, [Apply] [Enqueue] [Apply & Render] right
+        assert dlg.btn_close.x() < dlg.btn_apply.x() < dlg.btn_apply_render.x()
+
+        # Blocked enqueue (returns None) must NOT claim "Added to render queue"
+        dlg.lbl_status.setText("")
+        dlg.btn_enqueue.click()
+        qapp.processEvents()
+        assert host._enqueued_jobs[-1]["align_params"] == {"ecc_max_iter": 120}
+        assert dlg.lbl_status.text() == ""
+
+        # Accepted enqueue (returns job id) shows enqueued status
+        returned_id[0] = "job-42"
+        dlg.btn_enqueue.click()
+        qapp.processEvents()
+        assert dlg.lbl_status.text() == trans.t("live_preview_enqueued_status")
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()

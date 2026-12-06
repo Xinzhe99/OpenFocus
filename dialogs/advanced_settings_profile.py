@@ -5,6 +5,7 @@ from pathlib import Path
 from PyQt6.QtCore import QIODevice, QObject, QRunnable, QSaveFile, pyqtSignal
 
 from constants import (
+    RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES,
     TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_OVERLAP_MAX, TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
 )
 from utils.export_paths import valid_output_prefix
@@ -18,6 +19,14 @@ REG_WIDTH_MAX = 8192
 
 def _int_in(minimum, maximum):
     return lambda value: type(value) is int and minimum <= value <= maximum
+
+
+def _float_in(minimum, maximum):
+    return lambda value: (
+        isinstance(value, (int, float))
+        and type(value) is not bool
+        and minimum <= float(value) <= maximum
+    )
 
 
 def _bool(value):
@@ -45,9 +54,14 @@ PORTABLE_FIELDS = {
     'output_filename_template': lambda value: _portable_text(value, 160) and value == value.strip(),
     'render_complete_sound': _bool,
     'strip_exif_on_export': _bool,
+    'export_copy_path': lambda value: value in ('default', 'always', 'never'),
     'enable_ui_icc_preview': _bool,
     'restore_last_stack': _bool,
     'ask_load_scale': _bool,
+    'retouch_undo_strokes': _int_in(1, RETOUCH_UNDO_MAX_STROKES),
+    'retouch_undo_mib': _int_in(1, RETOUCH_UNDO_MAX_MIB),
+    'ecc_iterations': _int_in(1, 1000),
+    'ecc_epsilon': _float_in(1e-8, 1e-2),
 }
 
 
