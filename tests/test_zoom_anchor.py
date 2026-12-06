@@ -274,7 +274,59 @@ sip.delete(second.widget)
     assert result.returncode == 0, result.stderr
 
 
-class TestResultZoomBar:
+class TestCanvasZoomBar:
+    @pytest.mark.parametrize("panel_name", ["source", "result"])
+    @pytest.mark.parametrize("dpr", [1.0, 2.0])
+    def test_readout_uses_actual_source_pixels(self, qapp, monkeypatch, dpr, panel_name):
+        from locales import trans
+        from ui.image_panels import _ResultZoomBar, create_result_panel, create_source_panel
+
+        panel = (create_source_panel if panel_name == "source" else create_result_panel)()
+        label = panel.image_label
+        bar = panel.widget.findChild(_ResultZoomBar)
+        readout = bar._zoom_level
+        for direction, button in (("in", bar._zoom_in), ("out", bar._zoom_out)):
+            key = f"{panel_name}_zoom_{direction}"
+            expected = trans.t(key)
+            assert expected != key
+            assert button.toolTip() == button.accessibleName() == expected
+        monkeypatch.setattr(label, "devicePixelRatioF", lambda: dpr)
+
+        def assert_readout(expected):
+            assert readout.text() == expected
+            assert readout.toolTip() == trans.t(f"{panel_name}_zoom_level").format(zoom=expected)
+            assert readout.accessibleName() == readout.toolTip()
+
+        try:
+            panel.widget.resize(640, 480)
+            panel.widget.show()
+            qapp.processEvents()
+
+            preview = QPixmap(800, 600)
+            preview.fill(Qt.GlobalColor.black)
+            label.set_display_pixmap(preview, source_size=(3200, 2400))
+            qapp.processEvents()
+            fit_scale = min(label.width() / 3200, label.height() / 2400)
+            fit_percent = f"{fit_scale * dpr * 100:.0f}%"
+            assert bar._zoom_fit.isChecked()
+            assert_readout(fit_percent)
+
+            readout.click()
+            assert bar._zoom_100.isChecked()
+            assert_readout("100%")
+
+            readout.click()
+            assert bar._zoom_fit.isChecked()
+            assert_readout(fit_percent)
+
+            label.clear()
+            assert not readout.isEnabled()
+            assert readout.text() == "—"
+            assert readout.toolTip() == trans.t(f"{panel_name}_zoom_empty")
+            assert readout.accessibleName() == readout.toolTip()
+        finally:
+            panel.widget.close()
+
     def test_100_percent_fit_slider_and_theme(self, qapp):
         from ui.image_panels import _ResultZoomBar, apply_panel_theme, create_result_panel
 
@@ -336,3 +388,87 @@ class TestResultZoomBar:
                 assert not bar._zoom_fit.icon().isNull()
         finally:
             panel.widget.close()
+
+
+def test_actual_pixels_shortcut_follows_workspace_focus(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+    from PyQt6.QtTest import QSignalSpy, QTest
+    from PyQt6.QtWidgets import QLineEdit
+    from main import OpenFocus
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(OpenFocus, "_probe_stackmff_availability_async", lambda self: None)
+    monkeypatch.setattr(OpenFocus, "_probe_device_kind_async", lambda self: None)
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    source, result = window.lbl_source_img, window.lbl_result_img
+    key = Qt.Key.Key_1
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    sequence = QKeySequence("Ctrl+1")
+    try:
+        assert all(sequence not in action.shortcuts()
+                   for action in window.findChildren(QAction)
+                   if action.shortcutContext() != Qt.ShortcutContext.WidgetShortcut)
+        assert all(sequence not in shortcut.keys()
+                   for shortcut in window.findChildren(QShortcut)
+                   if shortcut.context() != Qt.ShortcutContext.WidgetShortcut)
+
+        def press_key(target, pressed_key=key, modifiers=ctrl):
+            target.setFocus()
+            assert qapp.focusWidget() is target
+            QTest.keyClick(window.windowHandle(), pressed_key, modifiers)
+            qapp.processEvents()
+
+        window.activateWindow()
+        qapp.processEvents()
+        preview = QPixmap(800, 600)
+        preview.fill(Qt.GlobalColor.darkGray)
+        for canvas in (source, result):
+            canvas.set_display_pixmap(preview, source_size=(3200, 2400))
+        qapp.processEvents()
+
+        QTest.mouseClick(source, Qt.MouseButton.LeftButton, pos=source.rect().center())
+        assert qapp.focusWidget() is source
+        QTest.keyClick(window.windowHandle(), key, ctrl)
+        assert source.actual_zoom_percent() == pytest.approx(100.0)
+        assert result.view_zoom_state()[0] == pytest.approx(1.0)
+
+        source.zoom_to_fit()
+        press_key(result)
+        assert result.actual_zoom_percent() == pytest.approx(100.0)
+        assert source.view_zoom_state()[0] == pytest.approx(1.0)
+        result.zoom_to_fit()
+
+        editor = QLineEdit(window)
+        window.statusBar().addPermanentWidget(editor)
+        press_key(editor, modifiers=Qt.KeyboardModifier.NoModifier)
+        press_key(editor)
+        assert editor.text() == "1"
+        assert source.view_zoom_state()[0] == result.view_zoom_state()[0] == 1.0
+
+        source.roi_mode = True
+        roi = QRectF(1400, 1000, 400, 400)
+        source.set_roi_rect(roi)
+        press_key(source)
+        assert source.actual_zoom_percent() == pytest.approx(100.0)
+        assert source.get_roi_rect() == roi
+        press_key(source, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
+        assert source.get_roi_rect() is None
+        source.roi_mode = False
+        source.zoom_to_fit()
+
+        window.view_stack.setCurrentIndex(1)
+        wipe = window.wipe_widget
+        wipe.set_images(preview, preview)
+        divider_moved = QSignalSpy(wipe.dividerRatioChanged)
+        press_key(wipe)
+        assert not divider_moved
+        assert source.view_zoom_state()[0] == result.view_zoom_state()[0] == 1.0
+        press_key(source)
+        assert source.actual_zoom_percent() == pytest.approx(100.0)
+        assert result.view_zoom_state()[0] == 1.0
+        assert not divider_moved
+        press_key(wipe, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+        assert len(divider_moved) == 1
+    finally:
+        _destroy_main_window(qapp, window)

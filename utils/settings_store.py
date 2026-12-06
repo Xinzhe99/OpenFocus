@@ -27,6 +27,7 @@ APPLICATION = "OpenFocus"
 MAX_RECENT_FILES = 8
 MAX_RECENT_PROJECTS = 8
 MAX_RECENT_DIALOG_DIRS = 8
+MAX_WATCH_FOLDER_PAIRS = 8
 
 # First-run theme. Light reads better on a fresh install for most users; a
 # saved preference always wins, so an existing dark-theme user stays dark.
@@ -50,6 +51,7 @@ LAST_STACK_FOLDER_KEY = "ui/last_stack_folder"
 LAST_STACK_MODE_KEY = "ui/last_stack_mode"
 LAST_DIALOG_DIR_KEY = "ui/last_dialog_dir"
 RECENT_DIALOG_DIRS_KEY = "ui/recent_dialog_dirs"
+WATCH_FOLDER_METHODS_KEY = "watch_folder/methods_by_pair"
 LAST_IMAGE_SAVE_DIR_KEY = "ui/last_image_save_dir"
 LAST_IMAGE_SAVE_TYPE_KEY = "ui/last_image_save_type"
 LAST_IMAGE_SAVE_FILTER_KEY = "ui/last_image_save_filter"
@@ -474,7 +476,7 @@ def load_window_settings(window) -> None:
     raw_recent = settings.value(RECENT_FILES_KEY, []) or []
     if not isinstance(raw_recent, list):
         raw_recent = [raw_recent]
-    window.recent_files = [str(p) for p in raw_recent][:MAX_RECENT_FILES]
+    window.recent_files = [entry for entry in raw_recent if _valid_recent_file(entry)][:MAX_RECENT_FILES]
 
     raw_projects = settings.value(RECENT_PROJECTS_KEY, []) or []
     if not isinstance(raw_projects, list):
@@ -733,6 +735,31 @@ def set_converter_output_format(fmt: str) -> None:
         get_settings().setValue(CONVERTER_FORMAT_KEY, fmt)
 
 
+def watch_folder_pair(source: str, destination: str) -> str:
+    """Settings key for an ordered pair of watch folder paths."""
+    if not source or not destination:
+        return ""
+    return json.dumps([os.path.normcase(os.path.abspath(path)) for path in (source, destination)])
+
+
+def get_watch_folder_methods(store: QSettings, pair: str) -> dict:
+    methods = _loads_object(store.value(WATCH_FOLDER_METHODS_KEY)).get(pair)
+    return methods if isinstance(methods, dict) else {}
+
+
+def save_watch_folder_methods(store: QSettings, pair: str, fusion: str, registration: str) -> None:
+    if not pair:
+        return
+    history = _loads_object(store.value(WATCH_FOLDER_METHODS_KEY))
+    recent = {pair: {"fusion": fusion, "registration": registration}}
+    for key, methods in history.items():
+        if len(recent) == MAX_WATCH_FOLDER_PAIRS:
+            break
+        if isinstance(methods, dict):
+            recent.setdefault(key, methods)
+    store.setValue(WATCH_FOLDER_METHODS_KEY, json.dumps(recent))
+
+
 def get_recent_dialog_dirs() -> list[str]:
     """Return existing folders visited in the shared file picker, newest first."""
     raw = get_settings().value(RECENT_DIALOG_DIRS_KEY, []) or []
@@ -870,13 +897,34 @@ def load_drag_export_format(window) -> None:
     window.drag_export_format = fmt if fmt in (".jpg", ".png", ".webp", ".tif") else ".jpg"
 
 
+def _valid_recent_file(entry) -> bool:
+    if isinstance(entry, str):
+        return bool(entry)
+    if not isinstance(entry, dict) or not isinstance(entry.get("linear_raw"), bool):
+        return False
+    paths = entry.get("paths")
+    return isinstance(paths, list) and bool(paths) and all(isinstance(p, str) and p for p in paths)
+
+
 def add_recent_file(window, path: str) -> None:
-    """Track a successfully opened stack; dedupe, cap and persist immediately."""
-    path = os.path.abspath(path)
-    recent = list(getattr(window, "recent_files", []))
-    if path in recent:
-        recent.remove(path)
-    recent.insert(0, path)
+    """Track a successfully opened folder or video."""
+    _prepend_recent_file(window, os.path.abspath(path))
+
+
+def add_recent_frame_set(window, paths, *, linear_raw: bool) -> None:
+    """Track an ordered file selection and the import mode used to open it."""
+    paths = [os.path.abspath(path) for path in paths]
+    if paths:
+        _prepend_recent_file(window, {"paths": paths, "linear_raw": linear_raw})
+
+
+def _prepend_recent_file(window, entry) -> None:
+    def paths_for(row):
+        return [row] if isinstance(row, str) else row["paths"]
+
+    paths = paths_for(entry)
+    recent = [entry]
+    recent.extend(row for row in getattr(window, "recent_files", []) if paths_for(row) != paths)
     window.recent_files = recent[:MAX_RECENT_FILES]
     get_settings().setValue(RECENT_FILES_KEY, list(window.recent_files))
     if hasattr(window, "rebuild_recent_menu"):

@@ -257,8 +257,8 @@ def _drive_workspace(qapp, window, enter, actions):
     assert visited, 'The retouch workspace did not open'
 
 
-@pytest.mark.parametrize('entry', ['file_menu', 'external_file'])
-def test_desktop_save_close_open_and_continue_brushing(qapp, tmp_path, monkeypatch, entry):
+@pytest.mark.parametrize('entry, display_name', [('file_menu', 'Repaired stack'), ('external_file', '')])
+def test_desktop_save_close_open_and_continue_brushing(qapp, tmp_path, monkeypatch, entry, display_name):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QMessageBox
@@ -271,6 +271,7 @@ def test_desktop_save_close_open_and_continue_brushing(qapp, tmp_path, monkeypat
     try:
         doc, record, _, _ = _session(tmp_path)
         del doc
+        record.display_name = display_name
         window.output_manager._publish_output_transaction(record)
         path = tmp_path / 'repair.ofproj'
         saved = {}
@@ -319,10 +320,18 @@ def test_desktop_save_close_open_and_continue_brushing(qapp, tmp_path, monkeypat
         _drive_workspace(qapp, window,
                          lambda: window.show_retouch_dialog(window.output_list.item(0)), save_workspace)
         assert str(path) in window.recent_projects
+        session = _state(path)['retouch_session']
+        assert session['label'] == record.label
+        if display_name:
+            assert session['display_name'] == display_name
+        else:
+            assert 'display_name' not in session
 
         def restore_workspace(dialog):
             assert dialog.lbl_unsaved.text() == ''
             assert dialog.btn_apply.isEnabled()
+            assert dialog.lbl_result_header.toolTip() == (display_name or record.label)
+            assert dialog.record.label == record.label
             np.testing.assert_array_equal(dialog.doc.base, record.image)
             np.testing.assert_array_equal(dialog.doc.result(), saved['current'])
             click(dialog.btn_redo)

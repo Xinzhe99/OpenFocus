@@ -2881,13 +2881,13 @@ class RetouchDialog(QDialog):
     def _update_titles(self) -> None:
         depth = "16-bit" if self.doc.base.dtype == np.uint16 else (
             "8-bit" if self.doc.base.dtype == np.uint8 else str(self.doc.base.dtype))
-        text = (f"{self.record.label} · {self.doc.width}×{self.doc.height}"
+        text = (f"{self.record.display_label} · {self.doc.width}×{self.doc.height}"
                 f" · {depth}")
         self._full_title = text
         self._elide_title()
         self.lbl_title.setToolTip(text)
         self.lbl_result_header.setText(trans.t("retouch_result_title"))
-        self.lbl_result_header.setToolTip(self.record.label)
+        self.lbl_result_header.setToolTip(self.record.display_label)
         self._update_source_summary()
         self._update_dirty_ui()
 
@@ -2917,7 +2917,7 @@ class RetouchDialog(QDialog):
         parts.append(trans.t("retouch_source_roi") if roi
                      else trans.t("retouch_source_full"))
         label.setText(" · ".join(parts))
-        details = [self.record.label]
+        details = [self.record.display_label]
         if context is not None:
             details.extend(frame.name for frame in context.frames)
             if context.roi_rect:

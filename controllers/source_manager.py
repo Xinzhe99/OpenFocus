@@ -4,7 +4,7 @@ from typing import Any
 
 import cv2
 import os
-from PyQt6.QtCore import QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
+from PyQt6.QtCore import QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent
 from utils.file_dialogs import FileDialog
 from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMenu, QMessageBox, QDialog
@@ -341,9 +341,16 @@ class SourceManager(QObject):
             rows = set(range(len(self.window.raw_images)))
             self._set_frame_participation(rows, included=included)
 
+        def invert_selection():
+            model = view.model()
+            selected_range = QItemSelection(model.index(0, 0), model.index(view.count() - 1, 0))
+            view.selectionModel().select(selected_range, QItemSelectionModel.SelectionFlag.Toggle)
+
         self._review_action = add_action('Ctrl+Shift+F', self.toggle_stack_review)
         self._include_all_action = add_action('Ctrl+Shift+I', lambda: set_all(True))
         self._exclude_all_action = add_action('Ctrl+Shift+X', lambda: set_all(False))
+        self._invert_selection_action = add_action('Ctrl+I', invert_selection)
+        self._delete_selection_action = add_action('Delete', self.delete_selected_source_images)
         self._refresh_source_actions()
 
     def _refresh_source_actions(self):
@@ -357,7 +364,12 @@ class SourceManager(QObject):
         self._include_all_action.setEnabled(excluded > 0)
         self._exclude_all_action.setText(trans.t('source_exclude_all'))
         self._exclude_all_action.setEnabled(excluded < total)
-        actions = (self._include_all_action, self._exclude_all_action, self._review_action)
+        self._invert_selection_action.setText(trans.t('source_invert_selection'))
+        self._invert_selection_action.setEnabled(total > 0)
+        self._delete_selection_action.setText(trans.t('source_remove_selected'))
+        self._delete_selection_action.setEnabled(total > 0)
+        actions = (self._invert_selection_action, self._delete_selection_action,
+                   self._include_all_action, self._exclude_all_action, self._review_action)
         lines = [trans.t('source_list_interaction_hint')]
         lines.extend(
             f'{action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)}  {action.text()}'
@@ -510,7 +522,8 @@ class SourceManager(QObject):
                            scale=1.0, append=False, on_success=None,
                            accept_event=None, prepare_options=None, on_error=None,
                            linear_raw=False, on_finished=None, crash_restore=False,
-                           non_interactive: bool = False, skipped_drop_items: int = 0) -> None:
+                           non_interactive: bool = False, skipped_drop_items: int = 0,
+                           required_frame_paths=()) -> None:
         """Run the loader on a background thread and apply results on the
         UI thread when it finishes."""
         window = self.window
@@ -671,6 +684,13 @@ class SourceManager(QObject):
                     return
                 if reject_changed_append():
                     return
+                if required_frame_paths:
+                    loaded = set(window.image_loader.image_paths)
+                    missing_path = next((path for path in required_frame_paths if path not in loaded), None)
+                    if missing_path is not None:
+                        result_error = trans.t("msg_recent_frame_set_unavailable")
+                        show_warning_box(window, trans.t("msg_load_failed"), result_error, missing_path)
+                        return
                 load_options = (worker.prepared_options if crash_restore else
                                 self._build_load_options(images, filenames, scale))
                 if append and window.raw_images and working_scale != scale:
@@ -1279,16 +1299,40 @@ class SourceManager(QObject):
         set_last_dialog_dir(paths[0])
         if chosen in filters:
             get_settings().setValue(OPEN_FRAMES_FILTER_KEY, chosen)
-        paths = sorted(paths, key=lambda path: natural_sort_key(os.path.basename(path)))
-        if self._offer_ome_import(paths):
-            return
-        linear_raw = self._choose_raw_import_mode(paths, append=False)
-        if linear_raw is None:
-            return
+        self.load_frame_files(sorted(paths, key=lambda path: natural_sort_key(os.path.basename(path))))
+
+    def load_frame_files(self, paths: list[str], *, linear_raw: bool | None = None) -> None:
+        """Open explicit files as a new stack, reusing the saved mode when supplied."""
+        from utils.settings_store import add_recent_frame_set
+
+        replay = linear_raw is not None
+        if replay:
+            missing = next((path for path in paths if not os.path.isfile(path)), None)
+            if missing is not None:
+                show_warning_box(self.window, trans.t("msg_recent_missing_title"),
+                                 trans.t("msg_recent_frame_set_unavailable"), missing)
+                return
+        else:
+            if self._offer_ome_import(paths):
+                return
+            linear_raw = self._choose_raw_import_mode(paths, append=False)
+            if linear_raw is None:
+                return
         scale = self._ask_load_scale(paths=paths, linear_raw=linear_raw)
         if scale is None:
             return
-        self._start_load_worker(filepaths=paths, scale=scale, append=False, linear_raw=linear_raw)
+
+        def remember_frames():
+            if replay:
+                add_recent_frame_set(self.window, paths, linear_raw=linear_raw)
+                return
+            # The loader can skip invalid sources or RAW companion JPEGs.
+            # Keep the original file order, with each multipage file as one input.
+            loaded = set(self.window.image_source_paths)
+            add_recent_frame_set(self.window, (path for path in paths if path in loaded), linear_raw=linear_raw)
+
+        self._start_load_worker(filepaths=paths, scale=scale, append=False, linear_raw=linear_raw,
+                                on_success=remember_frames, required_frame_paths=paths if replay else ())
 
     def prompt_and_load_video(self) -> None:
         """Open a file dialog to select a video file and load it as image stack."""

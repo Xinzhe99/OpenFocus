@@ -952,6 +952,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     output_list.setMinimumHeight(output_list.iconSize().height() + 8)
     output_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     output_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    output_list.setToolTip(trans.t('output_list_interaction_hint'))
     output_list.setDragEnabled(True)
     output_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
     output_list.setObjectName("outputList")
@@ -1162,11 +1163,6 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     # clicking the current row does not reload it.
     components.output_list.currentRowChanged.connect(
         window.output_manager.display_current_output_row)
-
-    delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), components.file_list)
-    delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-    delete_shortcut.activated.connect(window.source_manager.delete_selected_source_images)
-    components.file_list._delete_shortcut = delete_shortcut  # keep reference alive
 
     delete_output_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), components.output_list)
     delete_output_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)

@@ -474,10 +474,12 @@ without your own images. Also handy for verifying an installation.
 
 ### Sharpness Curve
 
-A small curve above the source navigation slider shows the per-frame
-sharpness (normalized). Out-of-focus frames appear as dips marked with a
-red dot. Click anywhere on the curve to jump to that frame; hovering
-shows the frame number.
+A small curve above the source navigation slider shows relative sharpness for
+included frames. Hover for the source row, filename and sharpness score, or
+click to jump to the frame. In stacks with at least four included frames, red
+dots mark scores below the threshold, which defaults to 35% of the peak.
+Right-click the curve to adjust the threshold for the current session or export
+the plotted scores and source-frame identities to CSV.
 
 ### Multi-page TIFF Stacks
 
@@ -807,7 +809,13 @@ Clearing the stack removes review status. Load at least two frames to start anot
 ### Zooming and Panning
 
 - **Zoom In/Out**: Mouse wheel over the source or result image, including with `Ctrl` held
-- **Result zoom controls**: In the single-result view, use **−** and **+** below the image (or focus a button with Tab and press Space). The value is relative to the fit-to-window size; the buttons are disabled when no result is displayed or the corresponding limit is reached. Zooming keeps the view centre in place where pan bounds allow.
+- **Result zoom controls**: In the single-result view, use **−** and **+** below
+  the image (or focus a button with Tab and press Space). At 100%, one image
+  pixel corresponds to one physical screen pixel, even when the view uses a
+  reduced preview. Click the percentage to switch between 1:1 and Fit to
+  Window. The zoom buttons are disabled when no result is displayed or the
+  corresponding limit is reached. Zooming keeps the view centre in place
+  where pan bounds allow.
 - **Magnifier**: Hold the left mouse button over either image. While holding it,
   use the wheel to change magnification or `Ctrl` + wheel to resize the square.
   The size is retained between presses, independently for each panel.
