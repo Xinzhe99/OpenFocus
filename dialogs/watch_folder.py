@@ -192,12 +192,7 @@ class WatchFolderDialog(QDialog):
         self.lbl_fusion = QLabel(trans.t("group_fusion"))
         self.fusion_combo = QComboBox()
         self.fusion_combo.setProperty("controlId", "watch_fusion_combo")
-        fill_fusion_combo(
-            self.fusion_combo,
-            none_label="radio_no_fusion",
-            none_hint="radio_no_fusion_hint",
-            window=self.parent_window,
-        )
+        self._fill_fusion_combo()
         idx = self.fusion_combo.findData(FUSION_DEFAULT)
         if idx >= 0:
             self.fusion_combo.setCurrentIndex(idx)
@@ -379,6 +374,14 @@ class WatchFolderDialog(QDialog):
         register_help_target(self.step_pattern_edit, "watch_folder")
         register_help_target(self.capture_table, "watch_folder")
         register_help_target(self.activity_table, "watch_folder")
+
+    def _fill_fusion_combo(self) -> None:
+        fill_fusion_combo(
+            self.fusion_combo,
+            none_label="radio_no_fusion",
+            none_hint="radio_no_fusion_hint",
+            window=self.parent_window,
+        )
 
     def _apply_method_availability(self) -> None:
         try:
@@ -661,20 +664,24 @@ class WatchFolderDialog(QDialog):
         level: str = "info",
         job=None,
         skipped: int = 0,
+        detail_key: str = "",
+        count: int = 0,
+        elapsed: float | None = None,
         timestamp: Optional[str] = None,
     ) -> None:
         ts = timestamp or datetime.datetime.now().strftime("%H:%M:%S")
         row = self.activity_table.rowCount()
         self.activity_table.insertRow(row)
         self._log_rows_meta.append((level, status_key, job, skipped))
+        detail_data = (details, detail_key, count, elapsed)
 
         items = (
             QTableWidgetItem(ts),
             QTableWidgetItem(stack_name),
             QTableWidgetItem(trans.t(status_key)),
-            QTableWidgetItem(self._log_details(details, skipped)),
+            QTableWidgetItem(self._log_details(detail_data, skipped)),
         )
-        items[3].setData(Qt.ItemDataRole.UserRole, details)
+        items[3].setData(Qt.ItemDataRole.UserRole, detail_data)
         items[3].setToolTip(items[3].text())
         items[0].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         items[2].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -690,7 +697,13 @@ class WatchFolderDialog(QDialog):
         self._sync_retry_action()
 
     @staticmethod
-    def _log_details(details: str, skipped: int) -> str:
+    def _log_details(detail_data: tuple[str, str, int, float | None], skipped: int) -> str:
+        details, key, count, elapsed = detail_data
+        if key:
+            translated = trans.t(key).format(count=count)
+            details = f"{details} · {translated}" if details else translated
+        if elapsed is not None:
+            details = f"{details} ({elapsed:.1f}s)"
         if skipped:
             return f'{details} · {trans.t("watch_folder_skipped_inputs").format(count=skipped)}'
         return details
@@ -726,7 +739,8 @@ class WatchFolderDialog(QDialog):
         self.add_log_entry(
             "—",
             "watch_folder_status_idle",
-            trans.t("watch_folder_btn_stop"),
+            "",
+            detail_key="watch_folder_btn_stop",
             level="info",
         )
         self._sync_controls()
@@ -748,7 +762,9 @@ class WatchFolderDialog(QDialog):
         self.add_log_entry(
             stack_name,
             "watch_folder_event_detected",
-            f"{frame_count} frames",
+            "",
+            detail_key="render_queue_frames_count",
+            count=frame_count,
             level="detected",
         )
 
@@ -758,14 +774,15 @@ class WatchFolderDialog(QDialog):
                 count=self.engine.processed_count
             )
         )
-        details = os.path.basename(output_path)
         config = self.engine.config
-        if config is not None and config.fusion_method in (None, '', 'none'):
-            details += ' · ' + trans.t('watch_folder_files_written').format(count=file_count)
+        writes_files = config is not None and config.fusion_method in (None, '', 'none')
         self.add_log_entry(
             stack_name,
             "watch_folder_event_completed",
-            f"{details} ({elapsed:.1f}s)",
+            os.path.basename(output_path),
+            detail_key="watch_folder_files_written" if writes_files else "",
+            count=file_count,
+            elapsed=elapsed,
             level="success",
         )
 
@@ -1028,10 +1045,16 @@ class WatchFolderDialog(QDialog):
         self.settings_group.setTitle(trans.t("watch_folder_settings_group"))
         self.lbl_fusion.setText(trans.t("group_fusion"))
         self.lbl_align.setText(trans.t("group_registration"))
+        with QSignalBlocker(self.fusion_combo), QSignalBlocker(self.align_combo):
+            self._fill_fusion_combo()
+            self._apply_method_availability()
         self.lbl_format.setText(trans.t("watch_folder_format_label"))
         self.lbl_settle.setText(trans.t("watch_folder_settle_label"))
         self.lbl_settle_unit.setText(trans.t("watch_folder_settle_unit"))
         self._translate_expected_frames_control()
+        settle_hint = trans.t("watch_folder_settle_hint")
+        self.lbl_settle.setToolTip(settle_hint)
+        self.settle_spin.setToolTip(settle_hint)
         self.lbl_step_pattern.setText(trans.t("watch_capture_pattern"))
         pattern_hint = trans.t("watch_capture_pattern_hint")
         self.lbl_step_pattern.setToolTip(pattern_hint)
@@ -1055,9 +1078,10 @@ class WatchFolderDialog(QDialog):
         for row, (level, status_key, _, skipped) in enumerate(self._log_rows_meta):
             self.activity_table.item(row, 2).setText(trans.t(status_key))
             self._style_log_row(row, level)
-            if skipped:
-                item = self.activity_table.item(row, 3)
-                details = self._log_details(item.data(Qt.ItemDataRole.UserRole), skipped)
+            item = self.activity_table.item(row, 3)
+            detail_data = item.data(Qt.ItemDataRole.UserRole)
+            if skipped or detail_data[1]:
+                details = self._log_details(detail_data, skipped)
                 item.setText(details)
                 item.setToolTip(details)
         self.lbl_processed.setText(

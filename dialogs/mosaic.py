@@ -86,7 +86,7 @@ def _decode_pages(path, cancel, headers=None):
         if item.error is not None:
             raise item.error
         if not item.pages:
-            raise ValueError(f'Could not decode source: {path}')
+            raise ValueError(trans.t('mosaic_source_decode_failed').format(path=path))
         pages = []
         for image in item.pages:
             _check_cancel(cancel)
@@ -1012,7 +1012,7 @@ class MosaicDialog(QDialog):
             cached = existing.get(id(frame.preview))
             pixmap = cached[1] if cached is not None and cached[0] is frame.preview else cv2_to_pixmap(frame.preview)
             if pixmap.isNull():
-                raise InsufficientMemoryError('Could not create mosaic preview pixmap')
+                raise InsufficientMemoryError(trans.t('mosaic_preview_creation_failed'))
             result.append(pixmap)
         return result
 
@@ -1302,7 +1302,7 @@ class MosaicDialog(QDialog):
                 return
             pixmap = cv2_to_pixmap(image)
             if pixmap.isNull():
-                raise InsufficientMemoryError('Could not create mosaic preview pixmap')
+                raise InsufficientMemoryError(trans.t('mosaic_preview_creation_failed'))
             self._plan, self._plan_revision = captured, revision
             self._show_placement()
             self._updating = True
@@ -1408,10 +1408,10 @@ class MosaicDialog(QDialog):
         def load(cancel, progress):
             pages = _decode_pages(path, cancel)
             if len(pages) != 1:
-                raise ValueError('A source mask must contain exactly one image')
+                raise ValueError(trans.t('mosaic_mask_single_image'))
             image = pages[0]
             if image.shape[:2] != shape:
-                raise ValueError('Mask dimensions must match the native source dimensions')
+                raise ValueError(trans.t('mosaic_mask_native_dimensions'))
             from core.frame_storage import create_frame
             mask = create_frame(shape, image.dtype)
             for y in range(0, shape[0], 128):
