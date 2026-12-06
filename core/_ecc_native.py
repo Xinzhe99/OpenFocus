@@ -1180,11 +1180,11 @@ def find_transform_ecc_homography_pyramids(
         hl, wl = tl.shape
         if lvl > 0:
             lvl_iter = min(max_iter, 16 if lvl == n_levels - 1 else 12)
-            lvl_eps = max(eps * 2.0, 1e-3)
+            lvl_eps = eps * 10.0
             is_affine = True
         else:
             lvl_iter = max_iter
-            lvl_eps = min(max(eps * 2.0, 2e-4), 3e-4)
+            lvl_eps = eps * 2.0
             is_affine = False
 
         W_next, _ = _solve_level(

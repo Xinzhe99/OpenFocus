@@ -3,6 +3,8 @@ from __future__ import annotations
 
 UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
+        "label_ecc_iterations": "Maximum ECC iterations",
+        "label_ecc_epsilon": "ECC convergence tolerance (ε)",
         "tray_show_window": "Show Main Window",
         "tray_hide_window": "Hide Main Window",
         "output_export_menu": "Export",
@@ -28,6 +30,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Skipped {count} dropped item(s)",
     },
     "zh": {
+        "label_ecc_iterations": "ECC 最大迭代次数",
+        "label_ecc_epsilon": "ECC 收敛容差（ε）",
         "tray_show_window": "显示主窗口",
         "tray_hide_window": "隐藏主窗口",
         "output_export_menu": "导出",
@@ -53,6 +57,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "已跳过 {count} 个拖入的项目",
     },
     "ja": {
+        "label_ecc_iterations": "ECC の最大反復回数",
+        "label_ecc_epsilon": "ECC の収束許容値（ε）",
         "tray_show_window": "メインウィンドウを表示",
         "tray_hide_window": "メインウィンドウを隠す",
         "output_export_menu": "書き出し",
@@ -78,6 +84,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "ドロップした項目を {count} 件スキップしました",
     },
     "ko": {
+        "label_ecc_iterations": "ECC 최대 반복 횟수",
+        "label_ecc_epsilon": "ECC 수렴 허용 오차(ε)",
         "tray_show_window": "기본 창 표시",
         "tray_hide_window": "기본 창 숨기기",
         "output_export_menu": "내보내기",
@@ -103,6 +111,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "끌어 놓은 항목 {count}개를 건너뛰었습니다",
     },
     "de": {
+        "label_ecc_iterations": "Maximale ECC-Iterationen",
+        "label_ecc_epsilon": "ECC-Konvergenztoleranz (ε)",
         "tray_show_window": "Hauptfenster anzeigen",
         "tray_hide_window": "Hauptfenster ausblenden",
         "output_export_menu": "Exportieren",
@@ -128,6 +138,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Übersprungene abgelegte Elemente: {count}",
     },
     "fr": {
+        "label_ecc_iterations": "Nombre maximal d’itérations ECC",
+        "label_ecc_epsilon": "Tolérance de convergence ECC (ε)",
         "tray_show_window": "Afficher la fenêtre principale",
         "tray_hide_window": "Masquer la fenêtre principale",
         "output_export_menu": "Exporter",
@@ -153,6 +165,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Éléments déposés ignorés : {count}",
     },
     "es": {
+        "label_ecc_iterations": "Máximo de iteraciones de ECC",
+        "label_ecc_epsilon": "Tolerancia de convergencia de ECC (ε)",
         "tray_show_window": "Mostrar ventana principal",
         "tray_hide_window": "Ocultar ventana principal",
         "output_export_menu": "Exportar",
@@ -178,6 +192,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Elementos arrastrados omitidos: {count}",
     },
     "it": {
+        "label_ecc_iterations": "Numero massimo di iterazioni ECC",
+        "label_ecc_epsilon": "Tolleranza di convergenza ECC (ε)",
         "tray_show_window": "Mostra la finestra principale",
         "tray_hide_window": "Nascondi la finestra principale",
         "output_export_menu": "Esporta",
@@ -203,6 +219,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Elementi trascinati ignorati: {count}",
     },
     "nl": {
+        "label_ecc_iterations": "Maximaal aantal ECC-iteraties",
+        "label_ecc_epsilon": "ECC-convergentietolerantie (ε)",
         "tray_show_window": "Hoofdvenster tonen",
         "tray_hide_window": "Hoofdvenster verbergen",
         "output_export_menu": "Exporteren",
@@ -228,6 +246,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Overgeslagen neergezette items: {count}",
     },
     "pl": {
+        "label_ecc_iterations": "Maksymalna liczba iteracji ECC",
+        "label_ecc_epsilon": "Tolerancja zbieżności ECC (ε)",
         "tray_show_window": "Pokaż główne okno",
         "tray_hide_window": "Ukryj główne okno",
         "output_export_menu": "Eksportuj",
@@ -253,6 +273,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Pominięte przeciągnięte elementy: {count}",
     },
     "pt": {
+        "label_ecc_iterations": "Máximo de iterações do ECC",
+        "label_ecc_epsilon": "Tolerância de convergência do ECC (ε)",
         "tray_show_window": "Mostrar janela principal",
         "tray_hide_window": "Ocultar janela principal",
         "output_export_menu": "Exportar",
@@ -278,6 +300,8 @@ UI_POLISH_TRANSLATIONS: dict[str, dict[str, str]] = {
         "msg_drop_skipped_items": "Itens arrastados ignorados: {count}",
     },
     "ru": {
+        "label_ecc_iterations": "Максимум итераций ECC",
+        "label_ecc_epsilon": "Допуск сходимости ECC (ε)",
         "tray_show_window": "Показать главное окно",
         "tray_hide_window": "Скрыть главное окно",
         "output_export_menu": "Экспорт",
