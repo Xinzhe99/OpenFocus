@@ -475,7 +475,7 @@ def load_window_settings(window) -> None:
     raw_recent = settings.value(RECENT_FILES_KEY, []) or []
     if not isinstance(raw_recent, list):
         raw_recent = [raw_recent]
-    window.recent_files = [str(p) for p in raw_recent][:MAX_RECENT_FILES]
+    window.recent_files = [entry for entry in raw_recent if _valid_recent_file(entry)][:MAX_RECENT_FILES]
 
     raw_projects = settings.value(RECENT_PROJECTS_KEY, []) or []
     if not isinstance(raw_projects, list):
@@ -895,13 +895,34 @@ def load_drag_export_format(window) -> None:
     window.drag_export_format = fmt if fmt in (".jpg", ".png", ".webp", ".tif") else ".jpg"
 
 
+def _valid_recent_file(entry) -> bool:
+    if isinstance(entry, str):
+        return bool(entry)
+    if not isinstance(entry, dict) or not isinstance(entry.get("linear_raw"), bool):
+        return False
+    paths = entry.get("paths")
+    return isinstance(paths, list) and bool(paths) and all(isinstance(p, str) and p for p in paths)
+
+
 def add_recent_file(window, path: str) -> None:
-    """Track a successfully opened stack; dedupe, cap and persist immediately."""
-    path = os.path.abspath(path)
-    recent = list(getattr(window, "recent_files", []))
-    if path in recent:
-        recent.remove(path)
-    recent.insert(0, path)
+    """Track a successfully opened folder or video."""
+    _prepend_recent_file(window, os.path.abspath(path))
+
+
+def add_recent_frame_set(window, paths, *, linear_raw: bool) -> None:
+    """Track an ordered file selection and the import mode used to open it."""
+    paths = [os.path.abspath(path) for path in paths]
+    if paths:
+        _prepend_recent_file(window, {"paths": paths, "linear_raw": linear_raw})
+
+
+def _prepend_recent_file(window, entry) -> None:
+    def paths_for(row):
+        return [row] if isinstance(row, str) else row["paths"]
+
+    paths = paths_for(entry)
+    recent = [entry]
+    recent.extend(row for row in getattr(window, "recent_files", []) if paths_for(row) != paths)
     window.recent_files = recent[:MAX_RECENT_FILES]
     get_settings().setValue(RECENT_FILES_KEY, list(window.recent_files))
     if hasattr(window, "rebuild_recent_menu"):
