@@ -793,7 +793,7 @@ def create_source_panel() -> SourcePanel:
     title_layout.addWidget(fusion_mask_btn)
     register_help_target(fusion_mask_btn, 'fusion_mask')
 
-    image_label = MagnifierLabel("Drag images here to add source files\nor use the image menu")
+    image_label = MagnifierLabel(trans.t('drag_hint'))
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     image_label.setWordWrap(True)
     image_label.setObjectName("panelCanvasHint")
@@ -901,7 +901,7 @@ def create_result_panel() -> ResultPanel:
     title_layout.addStretch()
     title_layout.addWidget(wipe_btn)
 
-    image_label = MagnifierLabel()
+    image_label = MagnifierLabel(trans.t('result_hint'))
     image_label.setObjectName("panelCanvas")
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     image_label.right_drag_pan_enabled = False

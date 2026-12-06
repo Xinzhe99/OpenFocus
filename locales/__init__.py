@@ -3,30 +3,43 @@ import importlib
 import logging
 import os
 from importlib.util import find_spec
+from typing import Any
 
 from constants import LANGUAGE_PACK_ORDER
 
 _logger = logging.getLogger("openfocus.locales")
 
+
+class _FallbackQObject:
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+
+class _NoopSignal:
+    def connect(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    def disconnect(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    def emit(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+
+def _fallback_pyqt_signal(*_args: object, **_kwargs: object) -> _NoopSignal:
+    return _NoopSignal()
+
+
+QObject: Any
+pyqtSignal: Any
 try:
-    from PyQt6.QtCore import QObject, pyqtSignal
+    from PyQt6.QtCore import QObject as _QtQObject, pyqtSignal as _qt_pyqtSignal
+
+    QObject = _QtQObject
+    pyqtSignal = _qt_pyqtSignal
 except ImportError:
-    class QObject:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-    class _NoopSignal:
-        def connect(self, *_args, **_kwargs):
-            pass
-
-        def disconnect(self, *_args, **_kwargs):
-            pass
-
-        def emit(self, *_args, **_kwargs):
-            pass
-
-    def pyqtSignal(*_args, **_kwargs):
-        return _NoopSignal()
+    QObject = _FallbackQObject
+    pyqtSignal = _fallback_pyqt_signal
 
 from .en import EN
 from .batch_ome_i18n import BATCH_OME_TRANSLATIONS
@@ -1325,7 +1338,7 @@ class TranslationManager(QObject):
                 merged = self._translations.setdefault(lang_code, {})
                 merged.update(lang_dict)
                 _apply_pack_overlays(lang_code, merged)
-        except Exception as exc:
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
             _logger.warning("extra language pack failed to load: %s", exc)
 
     def _scan_extra_pack_codes(self, warn_on_error: bool = False):
@@ -1365,7 +1378,7 @@ class TranslationManager(QObject):
             if not isinstance(pack, dict) or not pack:
                 raise ValueError('module has no non-empty language dictionary')
             self._translations[code] = _apply_pack_overlays(code, dict(pack))
-        except Exception as exc:
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
             self._unavailable_packs.add(code)
             _logger.warning("language pack '%s' failed to load: %s", code, exc)
 

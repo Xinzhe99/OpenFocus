@@ -6,9 +6,10 @@ Converter CLI path with non-blocking latest-wins preview rendering.
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 import time
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 import numpy as np
 from PyQt6.QtCore import QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
@@ -1055,29 +1056,37 @@ QLabel#rawStatusBadge[state="idle"] {{
         )
         RawDevelopDialog._clear_compare_roi_cache()
 
+        PREVIEW_EDGE: int = 1600
+        ProcessedFrame: Any = None
+        SourceFrame: Any = None
+        _fingerprint: Any = None
+        _operation: Any = None
+        _small: Any = None
+        store_preview: Any = None
         try:
             from core.source_frames import (
                 PREVIEW_CACHE,
-                PREVIEW_EDGE,
+                PREVIEW_EDGE as _preview_edge,
                 SOURCE_CACHE,
-                ProcessedFrame,
-                SourceFrame,
-                _fingerprint,
-                _operation,
-                _small,
-                store_preview,
+                ProcessedFrame as _processed_frame,
+                SourceFrame as _source_frame,
+                _fingerprint as _source_fingerprint,
+                _operation as _source_operation,
+                _small as _source_small,
+                store_preview as _store_preview,
             )
 
+            PREVIEW_EDGE = _preview_edge
+            ProcessedFrame = _processed_frame
+            SourceFrame = _source_frame
+            _fingerprint = _source_fingerprint
+            _operation = _source_operation
+            _small = _source_small
+            store_preview = _store_preview
             SOURCE_CACHE.clear()
             PREVIEW_CACHE.clear()
         except Exception:
-            PREVIEW_EDGE = 1600
-            ProcessedFrame = None
-            SourceFrame = None
-            _fingerprint = None
-            _operation = None
-            _small = None
-            store_preview = None
+            pass
 
         def _unwrap_raw_frame(item):
             cursor = item
@@ -1090,6 +1099,15 @@ QLabel#rawStatusBadge[state="idle"] {{
             ):
                 return cursor
             return None
+
+        def _rebind_frame(item, replacements: dict[int, Any]):
+            if id(item) in replacements:
+                return replacements[id(item)]
+            if ProcessedFrame is not None and isinstance(item, ProcessedFrame):
+                rebound = _rebind_frame(item.source, replacements)
+                if rebound is not item.source:
+                    return dataclasses.replace(item, source=rebound)
+            return item
 
         raw_images = getattr(window, "raw_images", None)
         active_cursors: set[int] = set()
@@ -1104,6 +1122,7 @@ QLabel#rawStatusBadge[state="idle"] {{
                 active_cursors.add(id(active))
 
         seen_frames: set[int] = set()
+        replacements: dict[int, Any] = {}
         with override_raw_develop_settings(saved):
             for attr in ("raw_images", "base_images"):
                 frames = getattr(window, attr, None)
@@ -1117,10 +1136,13 @@ QLabel#rawStatusBadge[state="idle"] {{
                     if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
                         active_cursors.add(id(cursor))
                     if id(cursor) not in active_cursors:
-                        object.__setattr__(cursor, "preview", None)
-                        object.__setattr__(cursor, "preview_is_display", False)
-                        object.__setattr__(cursor, "preview_is_available", False)
-                        object.__setattr__(cursor, "_raw_develop_dirty", True)
+                        replacements[id(cursor)] = dataclasses.replace(
+                            cursor,
+                            preview=None,
+                            preview_is_display=False,
+                            preview_is_available=False,
+                            _raw_develop_dirty=True,
+                        )
                         continue
                     developed = None
                     try:
@@ -1156,15 +1178,29 @@ QLabel#rawStatusBadge[state="idle"] {{
                         logger.debug("RAW apply preview refresh fell back to clear", exc_info=True)
                         developed = None
                     if developed is not None and store_preview is not None:
-                        object.__setattr__(cursor, "preview", store_preview(developed))
-                        object.__setattr__(cursor, "preview_is_display", True)
-                        object.__setattr__(cursor, "preview_is_available", True)
-                        object.__setattr__(cursor, "_raw_develop_dirty", False)
+                        replacements[id(cursor)] = dataclasses.replace(
+                            cursor,
+                            preview=store_preview(developed),
+                            preview_is_display=True,
+                            preview_is_available=True,
+                            _raw_develop_dirty=False,
+                        )
                     else:
-                        object.__setattr__(cursor, "preview", None)
-                        object.__setattr__(cursor, "preview_is_display", False)
-                        object.__setattr__(cursor, "preview_is_available", False)
-                        object.__setattr__(cursor, "_raw_develop_dirty", True)
+                        replacements[id(cursor)] = dataclasses.replace(
+                            cursor,
+                            preview=None,
+                            preview_is_display=False,
+                            preview_is_available=False,
+                            _raw_develop_dirty=True,
+                        )
+
+        if replacements:
+            for attr in ("raw_images", "base_images"):
+                frames = getattr(window, attr, None)
+                if isinstance(frames, list):
+                    frames[:] = [_rebind_frame(item, replacements) for item in frames]
+                elif isinstance(frames, tuple):
+                    setattr(window, attr, tuple(_rebind_frame(item, replacements) for item in frames))
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             cache_obj = getattr(window, cache_attr, None)

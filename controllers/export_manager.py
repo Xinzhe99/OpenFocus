@@ -2340,9 +2340,13 @@ def _stack_frame_metadata(window, record, target, count):
     return exifs, profiles, exifs[0] if exifs else b''
 
 
+_TIFF_COMPRESSION_NONE = 1
+
+
 def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None, profile=b'',
                                watermark_cfg=None, progress=None, *, page_metadata=None,
-                               strip_exif=False, watermark_context=None):
+                               strip_exif=False, watermark_context=None,
+                               compression: int = _TIFF_COMPRESSION_NONE):
     """Resolve one source at a time; the unified TIFF writer converts bands."""
     from core.image_loader import _has_transparency
 
@@ -2379,7 +2383,7 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
                 progress.update(index + 1, total)
             del image
 
-    return imwrite_auto(path, pages=pages(), params=get_imwrite_params('.tif'),
+    return imwrite_auto(path, pages=pages(), params=[cv2.IMWRITE_TIFF_COMPRESSION, compression],
                         exif=b'', icc_profile=profile, page_specs=page_specs,
                         page_metadata=page_metadata, strip_exif=strip_exif)
 

@@ -151,6 +151,9 @@ class _FailureReports(logging.Handler):
         self.facts = None
         self.reports = ReportClient(self.path)
 
+    def createLock(self):
+        self.lock = None
+
     def handle(self, record):
         filtered = self.filter(record)
         if filtered:
@@ -193,9 +196,11 @@ class _FailureReports(logging.Handler):
             if not owner and (settings.value(REPORTS_CHOICE_KEY) == 'account_default'
                               or account is not None and account.is_signed_in()):
                 return
-            if self.facts is None:
-                self.facts = diagnostics.system_facts()
-            bundle = snapshot_failure(record, self.facts)
+            facts = self.facts
+            if facts is None:
+                facts = diagnostics.system_facts()
+                self.facts = facts
+            bundle = snapshot_failure(record, facts)
         metadata = report_metadata(bundle, source='auto', locale=trans.current_lang)
         result = self.reports.enqueue(metadata, bundle.data, owner_id=owner, sign_in=sign_in,
                                       permission=permission, deadline=time.monotonic() + .25)

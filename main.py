@@ -780,11 +780,6 @@ class OpenFocus(QMainWindow):
                     self.source_manager.restore_last_stack()
             _QTimer.singleShot(1500, restore_last_stack)
 
-        if hasattr(self, 'lbl_source_img'):
-             self.lbl_source_img.setText(trans.t('drag_hint'))
-        if hasattr(self, 'lbl_result_img'):
-            self.lbl_result_img.setText(trans.t('result_hint'))
-
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self._enable_dark_title_bar(dark=self.ui_theme != "light")
@@ -2935,11 +2930,30 @@ class OpenFocus(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes or getattr(self, '_shutting_down', False):
                 shutil.rmtree(staging_dir, ignore_errors=True)
             else:
+                from pathlib import Path
+                expected_suffix = ".exe" if sys.platform == "win32" else ".dmg"
+                try:
+                    staging_root = Path(staging_dir).resolve(strict=True)
+                    installer = Path(message).resolve(strict=True)
+                except OSError as exc:
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                    show_warning_box(self, trans.t('update_check_failed_title'), str(exc))
+                    return
+                if (not installer.is_file()
+                        or not installer.is_relative_to(staging_root)
+                        or installer.suffix.lower() != expected_suffix):
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                    show_warning_box(
+                        self,
+                        trans.t('update_check_failed_title'),
+                        f"Invalid installer path: {installer.name}",
+                    )
+                    return
                 if sys.platform == "win32":
-                    os.startfile(message)
+                    os.startfile(str(installer))
                 else:
                     import subprocess
-                    subprocess.Popen(["open", message])
+                    subprocess.Popen(["open", str(installer)])
 
         worker = _DownloadWorker()
         worker.progress.connect(_on_download_progress)
