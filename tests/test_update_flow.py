@@ -873,7 +873,7 @@ class TestUpdateManagerState:
             window.close()
             window.deleteLater()
 
-    @pytest.mark.parametrize('case', ['verified', 'wrong-size', 'wrong-digest', 'missing'])
+    @pytest.mark.parametrize('case', ['verified', 'wrong-size', 'wrong-digest', 'missing', 'launch-failed'])
     def test_only_verified_installer_reaches_launcher(self, qapp, monkeypatch, tmp_path, case):
         import hashlib
         import io
@@ -896,8 +896,14 @@ class TestUpdateManagerState:
         monkeypatch.setattr(QMessageBox, 'question', lambda *a: confirmations.append(1) or QMessageBox.StandardButton.Yes)
         monkeypatch.setattr(main.QDesktopServices, 'openUrl', lambda url: links.append(url.toString()))
         monkeypatch.setattr(main, 'show_warning_box', lambda _parent, _title, text: warnings.append(text))
-        monkeypatch.setattr('os.startfile', lambda path: launched.append(Path(path)), raising=False)
-        monkeypatch.setattr('subprocess.Popen', lambda args: launched.append(Path(args[-1])))
+
+        def launch(path):
+            if case == 'launch-failed':
+                raise PermissionError('Installer launch denied')
+            launched.append(Path(path))
+
+        monkeypatch.setattr('os.startfile', launch, raising=False)
+        monkeypatch.setattr('subprocess.Popen', lambda args: launch(args[-1]))
         window = QMainWindow()
         manager = main.update_manager_for(window)
         manager.tag = tag
@@ -914,6 +920,10 @@ class TestUpdateManagerState:
             if case == 'verified':
                 assert len(launched) == 1 and confirmations == [1] and not warnings
                 assert launched[0].suffix in ('.exe', '.dmg') and launched[0].read_bytes() == data
+            elif case == 'launch-failed':
+                assert confirmations == [1] and not launched
+                assert warnings == ['Installer launch denied']
+                assert not list(tmp_path.iterdir())
             else:
                 assert not launched and not confirmations and not list(tmp_path.iterdir())
                 if case == 'wrong-size':

@@ -2865,6 +2865,9 @@ class OpenFocus(QMainWindow):
 
         import shutil
         import tempfile
+        from pathlib import Path
+
+        from core.frame_storage import storage_directory
         from utils import updater
         from utils.self_update import sanitize_tag
 
@@ -2877,7 +2880,11 @@ class OpenFocus(QMainWindow):
             QDesktopServices.openUrl(QUrl(updater.RELEASES_PAGE_URL))
             return
 
-        staging_dir = tempfile.mkdtemp(prefix='OpenFocus-update-')
+        try:
+            staging_dir = tempfile.mkdtemp(prefix='OpenFocus-update-', dir=storage_directory())
+        except OSError as exc:
+            show_warning_box(self, trans.t('update_check_failed_title'), str(exc))
+            return
         suffix = 'setup.exe' if sys.platform == 'win32' else 'macos.dmg'
         dest = os.path.join(staging_dir, f'OpenFocus-{sanitize_tag(tag)}-{suffix}')
 
@@ -2929,31 +2936,20 @@ class OpenFocus(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes or getattr(self, '_shutting_down', False):
                 shutil.rmtree(staging_dir, ignore_errors=True)
-            else:
-                from pathlib import Path
-                expected_suffix = ".exe" if sys.platform == "win32" else ".dmg"
-                try:
-                    staging_root = Path(staging_dir).resolve(strict=True)
-                    installer = Path(message).resolve(strict=True)
-                except OSError as exc:
-                    shutil.rmtree(staging_dir, ignore_errors=True)
-                    show_warning_box(self, trans.t('update_check_failed_title'), str(exc))
-                    return
-                if (not installer.is_file()
-                        or not installer.is_relative_to(staging_root)
-                        or installer.suffix.lower() != expected_suffix):
-                    shutil.rmtree(staging_dir, ignore_errors=True)
-                    show_warning_box(
-                        self,
-                        trans.t('update_check_failed_title'),
-                        f"Invalid installer path: {installer.name}",
-                    )
-                    return
-                if sys.platform == "win32":
+                return
+            try:
+                staging_root = Path(staging_dir).resolve(strict=True)
+                installer = Path(message).resolve(strict=True)
+                if installer != staging_root / Path(dest).name or not installer.is_file():
+                    raise ValueError(trans.t('msg_update_stage_failed'))
+                if sys.platform == 'win32':
                     os.startfile(str(installer))
                 else:
                     import subprocess
-                    subprocess.Popen(["open", str(installer)])
+                    subprocess.Popen(['open', str(installer)])
+            except (OSError, RuntimeError, ValueError) as exc:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                show_warning_box(self, trans.t('update_check_failed_title'), str(exc))
 
         worker = _DownloadWorker()
         worker.progress.connect(_on_download_progress)

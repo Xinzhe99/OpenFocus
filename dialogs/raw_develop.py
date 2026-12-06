@@ -6,10 +6,9 @@ Converter CLI path with non-blocking latest-wins preview rendering.
 """
 from __future__ import annotations
 
-import dataclasses
 import os
 import time
-from typing import Any, Optional, Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 from PyQt6.QtCore import QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
@@ -1050,64 +1049,26 @@ QLabel#rawStatusBadge[state="idle"] {{
     def _refresh_parent_source_frames(self, window, settings: Optional[RawDevelopSettings] = None) -> None:
         """Invalidate stale RAW SourceFrame caches and refresh only the active preview."""
         from core.raw_develop import load_raw_develop_settings, override_raw_develop_settings
+        from core.source_frames import (
+            PREVIEW_CACHE, PREVIEW_EDGE, SOURCE_CACHE, ProcessedFrame, SourceFrame,
+            _fingerprint, _operation, _small, store_preview,
+        )
 
         saved = settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings(
             getattr(self, "_qsettings", None)
         )
         RawDevelopDialog._clear_compare_roi_cache()
 
-        PREVIEW_EDGE: int = 1600
-        ProcessedFrame: Any = None
-        SourceFrame: Any = None
-        _fingerprint: Any = None
-        _operation: Any = None
-        _small: Any = None
-        store_preview: Any = None
-        try:
-            from core.source_frames import (
-                PREVIEW_CACHE,
-                PREVIEW_EDGE as _preview_edge,
-                SOURCE_CACHE,
-                ProcessedFrame as _processed_frame,
-                SourceFrame as _source_frame,
-                _fingerprint as _source_fingerprint,
-                _operation as _source_operation,
-                _small as _source_small,
-                store_preview as _store_preview,
-            )
-
-            PREVIEW_EDGE = _preview_edge
-            ProcessedFrame = _processed_frame
-            SourceFrame = _source_frame
-            _fingerprint = _source_fingerprint
-            _operation = _source_operation
-            _small = _source_small
-            store_preview = _store_preview
-            SOURCE_CACHE.clear()
-            PREVIEW_CACHE.clear()
-        except Exception:
-            pass
+        SOURCE_CACHE.clear()
+        PREVIEW_CACHE.clear()
 
         def _unwrap_raw_frame(item):
             cursor = item
-            while ProcessedFrame is not None and isinstance(cursor, ProcessedFrame):
+            while isinstance(cursor, ProcessedFrame):
                 cursor = cursor.source
-            if (
-                SourceFrame is not None
-                and isinstance(cursor, SourceFrame)
-                and is_raw_source(getattr(cursor, "path", ""))
-            ):
+            if isinstance(cursor, SourceFrame) and is_raw_source(cursor.path):
                 return cursor
             return None
-
-        def _rebind_frame(item, replacements: dict[int, Any]):
-            if id(item) in replacements:
-                return replacements[id(item)]
-            if ProcessedFrame is not None and isinstance(item, ProcessedFrame):
-                rebound = _rebind_frame(item.source, replacements)
-                if rebound is not item.source:
-                    return dataclasses.replace(item, source=rebound)
-            return item
 
         raw_images = getattr(window, "raw_images", None)
         active_cursors: set[int] = set()
@@ -1122,7 +1083,6 @@ QLabel#rawStatusBadge[state="idle"] {{
                 active_cursors.add(id(active))
 
         seen_frames: set[int] = set()
-        replacements: dict[int, Any] = {}
         with override_raw_develop_settings(saved):
             for attr in ("raw_images", "base_images"):
                 frames = getattr(window, attr, None)
@@ -1136,19 +1096,13 @@ QLabel#rawStatusBadge[state="idle"] {{
                     if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
                         active_cursors.add(id(cursor))
                     if id(cursor) not in active_cursors:
-                        replacements[id(cursor)] = dataclasses.replace(
-                            cursor,
-                            preview=None,
-                            preview_is_display=False,
-                            preview_is_available=False,
-                            _raw_develop_dirty=True,
-                        )
+                        cursor._set_raw_develop_preview(None)
                         continue
                     developed = None
                     try:
-                        if _fingerprint is not None and _fingerprint(cursor.path) != cursor.fingerprint:
+                        if _fingerprint(cursor.path) != cursor.fingerprint:
                             raise OSError(f"Source changed since it was opened: {cursor.path}")
-                        if getattr(cursor, "linear_metadata", None) is not None and _small is not None:
+                        if cursor.linear_metadata is not None:
                             from core.image_loader import linear_raw_metadata_matches
                             from utils.linear_dng import develop_linear, load_linear_raw
 
@@ -1160,7 +1114,7 @@ QLabel#rawStatusBadge[state="idle"] {{
                             developed = _small(develop_linear(_small(lin_img), lin_meta, develop_settings=saved))
                         else:
                             developed = render_raw_develop_preview(cursor.path, saved, max_side=PREVIEW_EDGE)
-                        if developed is not None and _small is not None and _operation is not None:
+                        if developed is not None:
                             developed = _small(developed)
                             for operation in getattr(cursor, "transforms", ()):
                                 if operation["operation"] == "resize":
@@ -1177,30 +1131,7 @@ QLabel#rawStatusBadge[state="idle"] {{
                     except Exception:
                         logger.debug("RAW apply preview refresh fell back to clear", exc_info=True)
                         developed = None
-                    if developed is not None and store_preview is not None:
-                        replacements[id(cursor)] = dataclasses.replace(
-                            cursor,
-                            preview=store_preview(developed),
-                            preview_is_display=True,
-                            preview_is_available=True,
-                            _raw_develop_dirty=False,
-                        )
-                    else:
-                        replacements[id(cursor)] = dataclasses.replace(
-                            cursor,
-                            preview=None,
-                            preview_is_display=False,
-                            preview_is_available=False,
-                            _raw_develop_dirty=True,
-                        )
-
-        if replacements:
-            for attr in ("raw_images", "base_images"):
-                frames = getattr(window, attr, None)
-                if isinstance(frames, list):
-                    frames[:] = [_rebind_frame(item, replacements) for item in frames]
-                elif isinstance(frames, tuple):
-                    setattr(window, attr, tuple(_rebind_frame(item, replacements) for item in frames))
+                    cursor._set_raw_develop_preview(None if developed is None else store_preview(developed))
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             cache_obj = getattr(window, cache_attr, None)

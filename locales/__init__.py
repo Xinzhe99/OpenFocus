@@ -1334,11 +1334,16 @@ class TranslationManager(QObject):
         self._extra_attempted = True
         try:
             from ._extra import EXTRA_TRANSLATIONS
+            if not isinstance(EXTRA_TRANSLATIONS, dict):
+                raise TypeError('extra language packs must be a dictionary')
+            loaded = {}
             for lang_code, lang_dict in EXTRA_TRANSLATIONS.items():
-                merged = self._translations.setdefault(lang_code, {})
-                merged.update(lang_dict)
-                _apply_pack_overlays(lang_code, merged)
-        except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
+                if not isinstance(lang_code, str) or not isinstance(lang_dict, dict) or not lang_dict:
+                    raise ValueError('extra language pack has no non-empty language dictionary')
+                merged = {**self._translations.get(lang_code, {}), **lang_dict}
+                loaded[lang_code] = _apply_pack_overlays(lang_code, merged)
+            self._translations.update(loaded)
+        except (ImportError, OSError, SyntaxError, ValueError, TypeError, KeyError) as exc:
             _logger.warning("extra language pack failed to load: %s", exc)
 
     def _scan_extra_pack_codes(self, warn_on_error: bool = False):
@@ -1378,7 +1383,7 @@ class TranslationManager(QObject):
             if not isinstance(pack, dict) or not pack:
                 raise ValueError('module has no non-empty language dictionary')
             self._translations[code] = _apply_pack_overlays(code, dict(pack))
-        except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
+        except (ImportError, OSError, SyntaxError, ValueError, TypeError, KeyError) as exc:
             self._unavailable_packs.add(code)
             _logger.warning("language pack '%s' failed to load: %s", code, exc)
 

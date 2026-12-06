@@ -397,10 +397,7 @@ def ensure_display_preview(frame, should_cancel=None):
         return preview
     stored = store_preview(image)
     _check_preview_cancel(should_cancel)
-    object.__setattr__(frame, 'preview_is_display', True)
-    object.__setattr__(frame, 'preview_is_available', True)
-    object.__setattr__(frame, '_raw_develop_dirty', False)
-    object.__setattr__(frame, 'preview', stored)
+    frame._set_raw_develop_preview(stored)
     return image
 
 
@@ -1627,6 +1624,14 @@ class SourceFrame:
     @property
     def size(self):
         return math.prod(self.shape)
+
+    def _set_raw_develop_preview(self, stored):
+        """Update the display cache while preserving the source identity shared by queue and undo."""
+        available = stored is not None
+        object.__setattr__(self, 'preview_is_display', available)
+        object.__setattr__(self, 'preview_is_available', available)
+        object.__setattr__(self, '_raw_develop_dirty', not available)
+        object.__setattr__(self, 'preview', stored)
 
     def validate_source(self):
         """Check the opened source identity without decoding its pixels."""

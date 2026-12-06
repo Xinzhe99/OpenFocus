@@ -15,21 +15,23 @@ import pytest
 pytest.importorskip("PyQt6")
 
 
-def test_update_installer_rejects_path_outside_staging(qapp, monkeypatch, tmp_path):
+@pytest.mark.parametrize('location', ['outside', 'other-installer'])
+def test_update_installer_rejects_unverified_destination(qapp, monkeypatch, tmp_path, location):
     from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
     import main
+    from locales import trans
     from utils import updater
-
-    outside = tmp_path / ("outside.exe" if sys.platform == "win32" else "outside.dmg")
-    outside.write_bytes(b"payload")
 
     launched: list[str] = []
     warnings: list[str] = []
     staging_root = tmp_path / "staging"
     staging_root.mkdir()
+    wrong_dir = tmp_path if location == 'outside' else staging_root
+    wrong_path = wrong_dir / ('other.exe' if sys.platform == 'win32' else 'other.dmg')
+    wrong_path.write_bytes(b'other installer')
 
-    monkeypatch.setattr("tempfile.mkdtemp", lambda prefix="": str(staging_root))
+    monkeypatch.setattr('tempfile.mkdtemp', lambda **_kwargs: str(staging_root))
     monkeypatch.setattr(
         updater,
         "download_verified_installer",
@@ -59,10 +61,10 @@ def test_update_installer_rejects_path_outside_staging(qapp, monkeypatch, tmp_pa
         launched.clear()
         warnings.clear()
         staging_root.mkdir(exist_ok=True)
-        worker.done.emit(True, str(outside))
+        worker.done.emit(True, str(wrong_path))
         qapp.processEvents()
         assert not launched
-        assert warnings and "Invalid installer path" in warnings[0]
+        assert warnings == [trans.t('msg_update_stage_failed')]
         assert not staging_root.exists()
     finally:
         window.close()
@@ -108,7 +110,7 @@ def test_failure_reports_handler_is_lock_free(qapp, tmp_path, monkeypatch):
         handler.close()
 
 
-def test_raw_develop_refresh_replaces_frozen_source_frames(tmp_path, monkeypatch):
+def test_raw_develop_refresh_preserves_source_identity(tmp_path, monkeypatch):
     from core.raw_develop import RawDevelopSettings
     from core.source_frames import ProcessedFrame, SourceFrame
     from dialogs.raw_develop import RawDevelopDialog
@@ -154,20 +156,10 @@ def test_raw_develop_refresh_replaces_frozen_source_frames(tmp_path, monkeypatch
         SimpleNamespace(_qsettings=None), window, RawDevelopSettings()
     )
 
-    # Original frozen SourceFrame objects remain unmodified.
-    assert sf_a.preview == "stale-a"
-    assert sf_b.preview == "stale-b"
-    # Active frame was rebound inside ProcessedFrame and base_images with fresh preview.
-    assert isinstance(window.raw_images[0], ProcessedFrame)
-    assert window.raw_images[0].source is not sf_a
-    assert window.raw_images[0].source is window.base_images[0]
-    assert window.base_images[0].preview == ("fresh", (8, 8, 3))
-    assert window.base_images[0]._raw_develop_dirty is False
-    # Inactive frame was replaced and marked dirty.
-    assert window.raw_images[1] is not sf_b
-    assert window.raw_images[1] is window.base_images[1]
-    assert window.raw_images[1].preview is None
-    assert window.raw_images[1]._raw_develop_dirty is True
+    assert window.raw_images[0] is wrapped_a and wrapped_a.source is window.base_images[0] is sf_a
+    assert sf_a.preview == ('fresh', (8, 8, 3)) and sf_a._raw_develop_dirty is False
+    assert window.raw_images[1] is window.base_images[1] is sf_b
+    assert sf_b.preview is None and sf_b._raw_develop_dirty is True
 
 
 def test_locales_headless_stubs_and_narrowed_pack_errors(monkeypatch):
@@ -181,35 +173,31 @@ def test_locales_headless_stubs_and_narrowed_pack_errors(monkeypatch):
     assert isinstance(obj, locales._FallbackQObject)
 
     mgr = locales.TranslationManager()
+    original_import = importlib.import_module
 
     def raise_runtime(name, package=None):
         if name == ".zz" and package == "locales":
             raise RuntimeError("unexpected programming bug")
-        return importlib.import_module(name, package)
+        return original_import(name, package)
 
     monkeypatch.setattr(locales.importlib, "import_module", raise_runtime)
     with pytest.raises(RuntimeError, match="unexpected programming bug"):
         mgr._load_pack("zz")
 
 
-def test_write_lazy_multipage_tiff_passes_explicit_compression(tmp_path, monkeypatch):
-    from controllers import export_manager
+@pytest.mark.parametrize('compression', [None, 5])
+def test_lazy_multipage_tiff_compression_preserves_pixels(tmp_path, compression):
+    import tifffile
 
-    captured: dict[str, object] = {}
+    from controllers.export_manager import _write_lazy_multipage_tiff
 
-    def fake_imwrite_auto(path, **kwargs):
-        captured["path"] = path
-        captured["params"] = kwargs["params"]
-        captured["pages"] = list(kwargs["pages"])
-        return True
-
-    monkeypatch.setattr(export_manager, "imwrite_auto", fake_imwrite_auto)
-    frame = np.zeros((4, 4, 3), dtype=np.uint8)
-
-    assert export_manager._write_lazy_multipage_tiff(str(tmp_path / "a.tif"), [frame], None, None, None)
-    assert captured["params"] == [cv2.IMWRITE_TIFF_COMPRESSION, export_manager._TIFF_COMPRESSION_NONE]
-
-    assert export_manager._write_lazy_multipage_tiff(
-        str(tmp_path / "b.tif"), [frame], None, None, None, compression=5
-    )
-    assert captured["params"] == [cv2.IMWRITE_TIFF_COMPRESSION, 5]
+    first = np.arange(240, dtype=np.uint16).reshape(8, 10, 3) * 101
+    frames = [first, first[::-1].copy()]
+    path = tmp_path / 'stack.tif'
+    options = {} if compression is None else {'compression': compression}
+    assert _write_lazy_multipage_tiff(path, frames, None, None, None, **options)
+    with tifffile.TiffFile(path) as result:
+        assert [int(page.compression) for page in result.pages] == [compression or 1] * 2
+    ok, decoded = cv2.imreadmulti(str(path), flags=cv2.IMREAD_UNCHANGED)
+    assert ok
+    np.testing.assert_array_equal(decoded, frames)
