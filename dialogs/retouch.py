@@ -777,6 +777,16 @@ class _RetouchIconButton(QPushButton):
             p.end()
 
 
+class _RetouchNumberSpinBox(QSpinBox):
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        size.setWidth(size.width() + SPACE['sm'])
+        return size
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class _NumberRow(QWidget):
     """A labelled slider plus a numeric input, kept in sync."""
 
@@ -790,15 +800,11 @@ class _NumberRow(QWidget):
         self._label.setWordWrap(True)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(minimum, maximum)
-        self.spin = QSpinBox()
+        self.spin = _RetouchNumberSpinBox(self)
         self.spin.setProperty("compactSpin", True)
         self.spin.setRange(minimum, maximum)
         self.spin.setKeyboardTracking(False)
-        self.spin.ensurePolished()
-        metrics = self.spin.fontMetrics()
-        text_width = max(metrics.horizontalAdvance(str(minimum)),
-                         metrics.horizontalAdvance(str(maximum)))
-        self.spin.setFixedWidth(max(self.spin.minimumSizeHint().width(), text_width + 38))
+        self.spin.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
