@@ -7,7 +7,7 @@ import os
 from PyQt6.QtCore import QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent
 from utils.file_dialogs import FileDialog
-from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMenu, QMessageBox, QDialog
+from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QDialog
 
 from utils import show_message_box, show_warning_box
 from utils.frame_pixels import block_signals, window_unavailable
@@ -76,6 +76,54 @@ def __getattr__(name: str):
     if name in _LAZY_IMPORTS:
         return _resolve_lazy(name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+class _StackFolderPicker(FileDialog):
+    """Show the image count for the directory the user is about to accept."""
+
+    def show_folder_summary(self, scan):
+        self._scan = scan
+        self.import_paths = None
+        self._summary = QLabel(self)
+        self._summary.setObjectName("mutedLabel")
+        self._summary.setWordWrap(True)
+        layout = self.layout()
+        layout.addWidget(self._summary, layout.rowCount(), 0, 1, layout.columnCount())
+        self._preview = QTimer(self)
+        self._preview.setSingleShot(True)
+        self._preview.setInterval(75)
+        self._preview.timeout.connect(self._update_summary)
+        self.currentChanged.connect(self._schedule_summary)
+        self.directoryEntered.connect(self._schedule_summary)
+        filename = self.findChild(QLineEdit, "fileNameEdit")
+        if filename is not None:
+            filename.textEdited.connect(self._schedule_summary)
+        self._preview.start(0)
+
+    def setDirectory(self, directory):
+        super().setDirectory(directory)
+        if hasattr(self, "_preview"):
+            self._schedule_summary()
+
+    def _schedule_summary(self, _path=None):
+        self._summary.clear()
+        self._preview.start()
+
+    def _update_summary(self):
+        selected = self.selectedFiles()
+        paths, has_subfolder = self._scan(selected[0]) if selected else (None, False)
+        nested_only = paths == [] and has_subfolder
+        text = "" if paths is None else trans.t("single_stack_folder_count").format(count=len(paths))
+        if nested_only:
+            text += "\n" + trans.t("single_stack_folder_nested")
+        self._summary.setText(text)
+        return paths, nested_only
+
+    def accept(self):
+        self._preview.stop()
+        self.import_paths, nested_only = self._update_summary()
+        if not nested_only:
+            super().accept()
 
 
 class StackReviewWorker(QThread):
@@ -1158,23 +1206,32 @@ class SourceManager(QObject):
 
     def _folder_import_paths(self, folder, *, strict=False):
         """Match the ordinary folder loader's supported and excluded sources."""
-        from core.image_loader import ImageStackLoader, drop_companion_jpegs
-        from utils.path_identity import same_path
-        loader = ImageStackLoader()
-        excluded = getattr(self.window, "defect_mask_path", "")
         try:
-            with os.scandir(folder) as entries:
-                files = [(entry.name, entry.path) for entry in entries
-                         if entry.is_file()
-                         and os.path.splitext(entry.name)[1].lower() in loader.SUPPORTED_FORMATS
-                         and not (excluded and same_path(entry.path, excluded))]
-            return [path for _, path in drop_companion_jpegs(loader._drop_derived_aligned_copies(files))]
+            paths, _ = self._scan_stack_folder(folder)
+            return paths
         except OSError:
             if strict:
                 raise
             return []  # Let the worker report inaccessible folders.
 
-    def load_image_stack(self, folder_path: str, append: bool = False) -> None:
+    def _scan_stack_folder(self, folder, *, inspect_subfolders=False):
+        from core.image_loader import ImageStackLoader, drop_companion_jpegs
+        from utils.path_identity import same_path
+        loader = ImageStackLoader()
+        excluded = getattr(self.window, "defect_mask_path", "")
+        files = []
+        has_subfolder = False
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if os.path.splitext(entry.name)[1].lower() in loader.SUPPORTED_FORMATS and entry.is_file():
+                    if not (excluded and same_path(entry.path, excluded)):
+                        files.append((entry.name, entry.path))
+                elif inspect_subfolders and not has_subfolder:
+                    has_subfolder = entry.is_dir()
+        paths = [path for _, path in drop_companion_jpegs(loader._drop_derived_aligned_copies(files))]
+        return paths, has_subfolder
+
+    def load_image_stack(self, folder_path: str, append: bool = False, *, folder_paths=None) -> None:
         window = self.window
         from utils.logging_setup import log_action
         log_action("load_stack", folder=folder_path, append=append)
@@ -1190,7 +1247,10 @@ class SourceManager(QObject):
             linear_raw = True
         else:
             # Appending to a stack inherits its import mode regardless of the folder contents.
-            paths = () if append and getattr(window, 'raw_images', None) else self._folder_import_paths(folder_path)
+            if append and getattr(window, 'raw_images', None):
+                paths = ()
+            else:
+                paths = self._folder_import_paths(folder_path) if folder_paths is None else folder_paths
             if self._offer_ome_import(paths):
                 return
             linear_raw = self._choose_raw_import_mode(paths, append=append)
@@ -1223,17 +1283,41 @@ class SourceManager(QObject):
             on_success=lambda: window.add_recent_file(video_path) if hasattr(window, "add_recent_file") else None,
         )
 
+    def _scan_stack_selection(self, folder):
+        try:
+            return self._scan_stack_folder(folder, inspect_subfolders=True)
+        except OSError:
+            return None, False  # Let the existing folder loader report inaccessible folders.
+
     def prompt_and_load_stack(self) -> None:
         from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
         window = self.window
-
-        dialog = FileDialog.for_directories(
-            window, trans.t("action_open_folder"), get_last_dialog_dir())
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        title = trans.t("single_stack_folder_title")
+        dialog = _StackFolderPicker.for_directories(window, title, get_last_dialog_dir())
+        qt_picker = isinstance(dialog, _StackFolderPicker)
+        if qt_picker:
+            dialog.show_folder_summary(self._scan_stack_selection)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
             selected = dialog.selectedFiles()
-            if selected:
-                set_last_dialog_dir(selected[0])
-                self.load_image_stack(selected[0])
+            if not selected:
+                return
+            folder = selected[0]
+            set_last_dialog_dir(folder)
+            if qt_picker:
+                paths = dialog.import_paths
+            else:
+                paths, has_subfolder = self._scan_stack_selection(folder)
+                if paths == [] and has_subfolder:
+                    show_message_box(window, title,
+                                     trans.t("single_stack_folder_count").format(count=0),
+                                     trans.t("single_stack_folder_nested"), QMessageBox.Icon.Information)
+                    return
+            self.load_image_stack(folder, folder_paths=paths)
+        finally:
+            if qt_picker:
+                dialog.deleteLater()
 
     def _offer_ome_import(self, paths, *, skipped_drop_items: int = 0) -> bool:
         """Route OME file opens to the same confirmation screen as OME batch jobs."""
