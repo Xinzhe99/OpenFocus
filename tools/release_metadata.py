@@ -108,20 +108,24 @@ def main(argv=None) -> int:
                         help="Full SHA of the actual checked-out commit")
     parser.add_argument("--write-build-identity", default="",
                         help="Write a Python marker for the packaged build")
+    parser.add_argument("--pypi-recovery-tag", help="Resolve an already published stable tag from a main dispatch")
     args = parser.parse_args(argv)
 
     try:
-        version = args.version or read_app_version()
-        identity = resolve_identity(args.ref, args.ref_name, args.run_number,
-                                    version, args.sha)
-        if args.checkout_sha:
-            if not re.fullmatch(r"[0-9a-f]{40}", args.checkout_sha):
-                raise ReleaseIdentityError("checkout SHA must be a full lowercase commit SHA")
-            identity["sha"] = args.checkout_sha
+        if args.pypi_recovery_tag is not None:
+            identity = _pypi_recovery_identity(args.pypi_recovery_tag)
+        else:
+            version = args.version or read_app_version()
+            identity = resolve_identity(args.ref, args.ref_name, args.run_number, version, args.sha)
+            if args.checkout_sha:
+                if not re.fullmatch(r"[0-9a-f]{40}", args.checkout_sha):
+                    raise ReleaseIdentityError("checkout SHA must be a full lowercase commit SHA")
+                identity["sha"] = args.checkout_sha
     except ReleaseIdentityError as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
     if args.write_build_identity:
+        version = identity["version"]
         suffix = identity["tag"][len("v" + version):] if identity["channel"] == "beta" else ""
         Path(args.write_build_identity).write_text(
             '"""Generated build-time beta identity."""\nBETA_SUFFIX = ' + repr(suffix) + '\n',
@@ -188,6 +192,24 @@ def check_tag(identity):
         raise ReleaseIdentityError("remote tag no longer points to the build commit")
 
 
+def _pypi_recovery_identity(tag: str) -> dict:
+    if (os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("GITHUB_REF")) != ("workflow_dispatch", "refs/heads/main"):
+        raise ReleaseIdentityError("PyPI recovery requires a workflow_dispatch run on main")
+    if not tag.startswith("v") or not VERSION_RE.fullmatch(tag[1:]):
+        raise ReleaseIdentityError("PyPI recovery requires a stable version tag")
+    identity = resolve_identity(TAG_REF_PREFIX + tag, tag, "", tag[1:])
+    base = os.environ.get("GITHUB_API_URL", "https://api.github.com") + "/repos/" + os.environ["GITHUB_REPOSITORY"]
+    release = json_request(f"{base}/releases/tags/{tag}", token=os.environ.get("GH_TOKEN"), missing_ok=True)
+    if (not release or release.get("tag_name") != tag or release.get("draft") is not False
+            or release.get("prerelease") is not False or not release.get("published_at")):
+        raise ReleaseIdentityError("PyPI recovery requires an already published stable GitHub release")
+    sha = remote_tag_sha(tag)
+    if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        raise ReleaseIdentityError("could not resolve the stable tag to a commit SHA")
+    identity["sha"] = sha
+    return identity
+
+
 def validate_release_identity(identity, desktop):
     if (type(desktop.get("schema_version")) is not int or desktop["schema_version"] != 1
             or any(desktop.get(key) != identity[key] for key in ("tag", "version", "sha"))
@@ -236,6 +258,7 @@ def verify_remote_assets(release, desktop, identity_name, token):
 
 
 def required_jobs_success(attempt_jobs, sha):
+    """Check the most recent attempt of every required desktop job."""
     required = {f"release-tests / pytest ({os_name})" for os_name in
                 ("ubuntu-latest", "windows-latest", "macos-latest")}
     required.update({"release-tests / Installed wheel without GUI",
@@ -243,8 +266,11 @@ def required_jobs_success(attempt_jobs, sha):
     found = {}
     for jobs in attempt_jobs:
         for job in jobs:
-            if job.get("name") in required and job["name"] not in found:
-                found[job["name"]] = job
+            name = job.get("name")
+            if name == "Verify GitHub release draft":
+                name = "Publish GitHub Release"
+            if name in required:
+                found.setdefault(name, job)
     return (set(found) == required and all(
         job.get("head_sha") == sha and job.get("status") == "completed"
         and job.get("conclusion") == "success" for job in found.values()))
