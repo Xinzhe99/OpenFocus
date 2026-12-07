@@ -222,7 +222,7 @@ def _exercise_planar_lzw(executable: Path, environment: dict, root: Path) -> Non
     result = root / 'planar-stack_converted' / 'planar-lzw.png'
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        if result.is_file() and button("converter_start").get("enabled"):
+        if result.is_file() and not button("btn_cancel")["enabled"]:
             break
         time.sleep(0.1)
     else:

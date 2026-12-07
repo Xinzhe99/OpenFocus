@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from threading import Event
 
 import cv2
@@ -23,6 +22,7 @@ from PyQt6.QtWidgets import (
 from core.stereo_3d_export import LightingSettings, TurntableOptions, render_anaglyph, render_stereo_pair
 from locales import trans
 from ui.context_help import register_help_target
+from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 from widgets.stepper import StepperSpinBox
 
@@ -30,7 +30,7 @@ from widgets.stepper import StepperSpinBox
 _PREVIEW_WIDTH = 480
 _PREVIEW_HEIGHT = 240
 _PREVIEW_DEBOUNCE_MS = 75
-_logger = logging.getLogger(__name__)
+_logger = get_logger(__name__)
 
 
 class _PreviewSignals(QObject):

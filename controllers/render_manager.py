@@ -5,7 +5,7 @@ from math import ceil
 from time import monotonic
 
 
-from PyQt6.QtCore import QObject, QRectF, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QRectF, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from utils import show_message_box, show_warning_box
@@ -90,6 +90,17 @@ def _alignment_detail(entries, names, indices, *, status='failed'):
 
 class _StorageProbe(QObject):
     completed = pyqtSignal(object)
+
+    def __init__(self, parent, on_complete):
+        super().__init__(parent)
+        self._on_complete = on_complete
+        self.completed.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+
+    @pyqtSlot(object)
+    def _deliver(self, result):
+        # Qt drops queued delivery to this slot if the window destroys the probe.
+        self.deleteLater()
+        self._on_complete(result)
 
     def start(self, estimate):
         import threading
@@ -222,12 +233,9 @@ class RenderManager:
                    'roi_choice': deepcopy(roi_choice), 'previous_state': self.last_state,
                    'previous_error': self.last_error}
         estimate = self._storage_estimate(frames)
-        probe = _StorageProbe(self.window)
-        request['probe'] = probe
+        probe = _StorageProbe(self.window, lambda result: self._finish_storage_preflight(request, result))
         self._pending_storage = request
         self.last_storage_assessment = None
-        probe.completed.connect(lambda result: self._finish_storage_preflight(request, result),
-                                Qt.ConnectionType.QueuedConnection)
         self.last_state = 'running'
         self.last_error = None
         self.refresh_action_labels()
@@ -281,7 +289,6 @@ class RenderManager:
         self._notify_queue_idle()
 
     def _finish_storage_preflight(self, request, assessment):
-        request['probe'].deleteLater()
         if self._pending_storage is not request:
             return
         self._pending_storage = None

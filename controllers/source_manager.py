@@ -1,7 +1,6 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from itertools import groupby
-import logging
 import math
 from typing import Any
 
@@ -17,9 +16,13 @@ from PyQt6.QtWidgets import (
 
 from utils import show_message_box, show_warning_box
 from utils.frame_pixels import block_signals, window_unavailable
+from utils.logging_setup import get_logger
 from ui import styles as ui_styles
 from locales import trans
 from core.algorithms import get_fusion
+
+
+_logger = get_logger(__name__)
 
 
 OPEN_FRAMES_FILTER_KEY = "ui/open_frames_filter"
@@ -1254,7 +1257,7 @@ class SourceManager(QObject):
             scale = fallback_scale
 
         def log_startup_failure(message):
-            logging.getLogger(__name__).debug("Startup stack restore: %s", message)
+            _logger.debug("Startup stack restore: %s", message)
 
         self._start_load_worker(**source, scale=scale, linear_raw=snapshot.get("linear_raw") is True,
                                 non_interactive=not manual, on_error=None if manual else log_startup_failure)

@@ -262,6 +262,7 @@ def _wait_for_render_idle(qapp, window, timeout: float = _RENDER_TIMEOUT) -> Non
         qapp.processEvents()
         busy = (
             rm._render_worker_active()
+            or rm._pending_storage is not None
             or getattr(rm, "context_worker", None) is not None
             or getattr(rm, "_substack_mode", False)
             or getattr(rm, "_substack_chain_timer", None) is not None
@@ -272,6 +273,7 @@ def _wait_for_render_idle(qapp, window, timeout: float = _RENDER_TIMEOUT) -> Non
             # Flush one extra cycle for queued signals.
             qapp.processEvents()
             if not (rm._render_worker_active() or getattr(rm, "_substack_mode", False)
+                    or rm._pending_storage is not None
                     or bool(getattr(rm, "_retiring_workers", None))):
                 return
         time.sleep(0.02)
@@ -640,10 +642,23 @@ def _select_count_plan(dialog, *, final=False):
 
 
 def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(qapp, tmp_path, monkeypatch):
+    from threading import Event
+
+    from core import frame_storage
+    from core.render_process import RenderProcessWorker
     from core.render_queue import STATUS_COMPLETED, STATUS_QUEUED
     from core.source_frames import resolve_frame
     from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
 
+    release = Event()
+    run = RenderProcessWorker.run
+
+    def run_after_dialog(worker):
+        release.wait(_RENDER_TIMEOUT)
+        run(worker)
+
+    monkeypatch.setattr(RenderProcessWorker, 'run', run_after_dialog)
+    monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     try:
         paths = _load_substack_files(window, tmp_path / 'original', 8)
@@ -653,7 +668,8 @@ def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(q
         queue = window.render_queue
         queue.pause()
         render = window.render_manager
-        assert render.start_render(interactive=False, confirmed=True) == 'started'
+        assert render.start_render(interactive=False, confirmed=True) == 'preflight'
+        assert wait_until(render._render_worker_active, timeout=_RENDER_TIMEOUT)
 
         def enqueue_while_rendering(dialog):
             assert render.worker.isRunning()
@@ -664,6 +680,7 @@ def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(q
             dialog.btn_enqueue.click()
 
         _use_substack_dialog(window, enqueue_while_rendering)
+        release.set()
         job, = queue.pending_items()
         assert job.status == STATUS_QUEUED and job.source_reference is not None
         assert job.frame_indices == (0, 2, 3, 4, 5, 7)
@@ -727,6 +744,7 @@ def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(q
         assert window.image_source_paths == list(map(str, new_paths))
         assert job.result_output_id == composite.output_id and window._view_queue_result(job.job_id)
     finally:
+        release.set()
         _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
 
 
