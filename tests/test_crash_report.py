@@ -1,5 +1,6 @@
 """Regression coverage for previous-session crash discovery and review."""
 import io
+from datetime import datetime
 import json
 import os
 import zipfile
@@ -40,7 +41,8 @@ def test_previous_crash_skips_embedded_header_and_current_session(crash_logs, mo
     assert crash_report.previous_crash([pending.key]) is None
 
 
-def test_previous_crash_acknowledged_only_after_send_or_queue(crash_logs, monkeypatch):
+@pytest.mark.parametrize('sent_or_queued', [False, True])
+def test_previous_crash_acknowledged_only_after_send_or_queue(crash_logs, monkeypatch, sent_or_queued):
     from dialogs import report_review
 
     marker = crash_logs / 'openfocus-20261110T010101_000001-101.crash.txt'
@@ -55,7 +57,6 @@ def test_previous_crash_acknowledged_only_after_send_or_queue(crash_logs, monkey
                       '  File "/synthetic/private/main.py", line 73, in __del__\n'
                       'ValueError: synthetic cleanup failure\n', encoding='utf-8')
     monkeypatch.setattr(crash_report.trans, 't', lambda key: key)
-    result = [False]
 
     class Settings:
         def __init__(self):
@@ -90,7 +91,7 @@ def test_previous_crash_acknowledged_only_after_send_or_queue(crash_logs, monkey
             assert error['kind'] == 'RuntimeError'
             assert error['stack'] == [{'file': 'workers.py', 'line': 42, 'function': 'run'}]
             assert 'synthetic' not in json.dumps(error)
-            self.sent_or_queued = result[0]
+            self.sent_or_queued = sent_or_queued
         def exec(self): pass
 
     settings = Settings()
@@ -100,11 +101,8 @@ def test_previous_crash_acknowledged_only_after_send_or_queue(crash_logs, monkey
     key = crash_report.previous_crash().key
 
     crash_report.offer_previous_crash(None)
-    assert crash_report.previous_crash(settings.value('reports/acknowledged_crashes', [])).key == key
-    result[0] = True
-    crash_report.offer_previous_crash(None)
-    assert settings.value('reports/acknowledged_crashes') == [key]
-    assert crash_report.previous_crash(settings.value('reports/acknowledged_crashes')) is None
+    assert settings.value('reports/acknowledged_crashes', []) == ([key] if sent_or_queued else [])
+    assert settings.value('reports/last_prompted_crash') == key
 
 
 def test_previous_crash_defers_occupied_pid_and_skips_normal_exit(crash_logs, monkeypatch):
@@ -121,6 +119,64 @@ def test_previous_crash_defers_occupied_pid_and_skips_normal_exit(crash_logs, mo
     assert crash_report.previous_crash() is None
     monkeypatch.setattr(logging_setup, '_process_alive', lambda pid: False)
     assert crash_report.previous_crash().crash_text.splitlines() == active.read_text(encoding='utf-8').splitlines()
+
+
+@pytest.mark.parametrize('event, second, log_session, live, should_prompt', [
+    ('shutdown.completed', 3, '20261110T010102_000001-102', False, False),
+    ('shutdown.started', 3, '20261110T010102_000001-102', False, True),
+    ('shutdown.completed', 1, '20261110T010102_000001-102', False, True),
+    ('shutdown.completed', 3, '20261110T010102_000001-102', True, True),
+    ('shutdown.completed', 3, '20261110T010102_000001-103', False, True),
+])
+def test_crash_prompt_requires_no_later_completed_exit(
+        crash_logs, monkeypatch, event, second, log_session, live, should_prompt):
+    marker = crash_logs / 'openfocus-20261110T010100_000001-101.crash.txt'
+    marker.write_text('Windows fatal exception: code 0x80010108\n', encoding='utf-8')
+    crashed_at = datetime(2026, 11, 10, 1, 1, 2).timestamp()
+    os.utime(marker, (crashed_at, crashed_at))
+    clean_log = crash_logs / 'openfocus-20261110T010102_000001-102.log'
+    clean_log.write_text(
+        f'2026-11-10 01:01:{second:02d},000 INFO    pid=102 thread=MainThread session={log_session} '
+        f'operation=- openfocus: event={event} {{"elapsed_ms": 4}}\n', encoding='utf-8')
+    logged_at = crashed_at + 2
+    os.utime(clean_log, (logged_at, logged_at))
+    monkeypatch.setattr(logging_setup, '_process_alive', lambda pid: live and pid == 102)
+    assert (crash_report.previous_crash() is not None) is should_prompt
+
+
+def test_dismissed_crash_does_not_prompt_again_or_show_older_report(qapp, crash_logs, monkeypatch):
+    from PyQt6.QtCore import QSettings, QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    for number in (1, 2):
+        marker = crash_logs / f'openfocus-20261110T01010{number}_000001-10{number}.crash.txt'
+        marker.write_text('Fatal Python error: Aborted\n', encoding='utf-8')
+        os.utime(marker, (number, number))
+    settings_path = str(crash_logs / 'settings.ini')
+    monkeypatch.setattr(crash_report, 'get_settings',
+                        lambda: QSettings(settings_path, QSettings.Format.IniFormat))
+    shown = []
+    original_exec = QMessageBox.exec
+
+    def dismiss(box):
+        shown.append(box.windowTitle())
+        reject = next(button for button in box.buttons()
+                      if box.buttonRole(button) == QMessageBox.ButtonRole.RejectRole)
+        QTimer.singleShot(0, reject.click)
+        return original_exec(box)
+
+    monkeypatch.setattr(QMessageBox, 'exec', dismiss)
+    crash_report.offer_previous_crash(None)
+    crash_report.offer_previous_crash(None)
+    assert len(shown) == 1
+    assert not crash_report.get_settings().contains('reports/acknowledged_crashes')
+    assert len(list(crash_logs.glob('*.crash.txt'))) == 2
+
+    new = crash_logs / 'openfocus-20261110T010103_000001-103.crash.txt'
+    new.write_text('Windows fatal exception: access violation\n', encoding='utf-8')
+    os.utime(new, (3, 3))
+    crash_report.offer_previous_crash(None)
+    assert len(shown) == 2
 
 
 @pytest.mark.parametrize('prefix, banner, version, channel', [
