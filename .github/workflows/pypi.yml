@@ -1,7 +1,7 @@
 name: Publish to PyPI
 
-# Runs on stable version tags. Publishing uses PyPI Trusted Publishing (OIDC),
-# so no API token lives in this repository: configure the publisher once at
+# Runs on stable tags and supports recovery of a published tag from main.
+# Publishing uses PyPI Trusted Publishing (OIDC). Configure the publisher at
 # https://pypi.org/manage/account/publishing/ with
 #   owner   Xinzhe99
 #   repo    OpenFocus
@@ -11,6 +11,11 @@ on:
   push:
     tags: ["v*", "!v*-beta.*"]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Already published stable tag to recover from main (for example v2.1.5)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -30,9 +35,35 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Resolve published recovery tag
+        id: recovery
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/release_metadata.py --pypi-recovery-tag "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: ${{ steps.recovery.outputs.sha != '' }}
+        with:
+          ref: ${{ steps.recovery.outputs.sha }}
+
       - name: Resolve checked-out build identity
         id: resolve
-        run: python tools/release_metadata.py --checkout-sha "$(git rev-parse HEAD)" --github-output "$GITHUB_OUTPUT"
+        env:
+          RECOVERY_TAG: ${{ steps.recovery.outputs.tag }}
+          RECOVERY_SHA: ${{ steps.recovery.outputs.sha }}
+        run: |
+          checkout_sha="$(git rev-parse HEAD)"
+          ref="$GITHUB_REF"
+          ref_name="$GITHUB_REF_NAME"
+          if [ -n "$RECOVERY_TAG" ]; then
+            test "$checkout_sha" = "$RECOVERY_SHA"
+            ref="refs/tags/$RECOVERY_TAG"
+            ref_name="$RECOVERY_TAG"
+          fi
+          python tools/release_metadata.py --ref "$ref" --ref-name "$ref_name" \
+            --checkout-sha "$checkout_sha" --github-output "$GITHUB_OUTPUT"
 
       - name: Verify neural model checkpoints
         run: |
@@ -165,7 +196,11 @@ jobs:
 
   publish:
     needs: build
-    if: ${{ needs.build.outputs.channel == 'release' }}
+    if: >-
+      ${{ needs.build.outputs.channel == 'release' &&
+          (github.ref_type == 'tag' ||
+           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+            inputs.release_tag != '' && inputs.release_tag == needs.build.outputs.tag)) }}
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -181,7 +216,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.sha }}
+          ref: ${{ github.ref_type == 'tag' && needs.build.outputs.sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: dist

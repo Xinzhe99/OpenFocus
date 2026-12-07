@@ -235,6 +235,50 @@ def test_release_identity_resolution_and_cli(tmp_path, monkeypatch):
     assert "sha=" + "a" * 40 in out_sha.read_text()
 
 
+@pytest.mark.parametrize("event,ref,tag,overrides,tag_sha,error", [
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", {}, "a" * 40, ""),
+    ("workflow_dispatch", "refs/heads/feature", "v2.1.5", {}, "a" * 40, "on main"),
+    ("workflow_dispatch", "refs/tags/v2.1.5", "v2.1.5", {}, "a" * 40, "on main"),
+    ("push", "refs/heads/main", "v2.1.5", {}, "a" * 40, "workflow_dispatch"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5-beta.1", {}, "a" * 40, "stable version tag"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", None, "a" * 40, "published stable"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", {"draft": True}, "a" * 40, "published stable"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", {"prerelease": True}, "a" * 40, "published stable"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", {"published_at": None}, "a" * 40, "published stable"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", {"tag_name": "v2.1.4"}, "a" * 40, "published stable"),
+    ("workflow_dispatch", "refs/heads/main", "v2.1.5", {}, None, "commit SHA"),
+])
+def test_pypi_recovery_resolves_only_public_stable_tags(
+    tmp_path, monkeypatch, capsys, event, ref, tag, overrides, tag_sha, error
+):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_REF", ref)
+    monkeypatch.setenv("GITHUB_API_URL", "https://example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GH_TOKEN", "read-token")
+    release = {"tag_name": "v2.1.5", "draft": False, "prerelease": False,
+               "published_at": "2026-12-07T19:34:53Z"}
+
+    def get_release(url, *, token, missing_ok):
+        assert url == "https://example.test/repos/owner/repo/releases/tags/v2.1.5"
+        assert token == "read-token" and missing_ok
+        return None if overrides is None else {**release, **overrides}
+
+    monkeypatch.setattr(rm, "json_request", get_release)
+    monkeypatch.setattr(rm, "remote_tag_sha", {"v2.1.5": tag_sha}.__getitem__)
+    output = tmp_path / "github-output"
+    args = ["--pypi-recovery-tag", tag, "--github-output", str(output),
+            "--ref", "refs/heads/main", "--version", "2.2.0", "--sha", "b" * 40]
+    if error:
+        assert rm.main(args) == 1 and not output.exists()
+        assert error in capsys.readouterr().err
+    else:
+        assert rm.main(args) == 0
+        assert dict(line.split("=", 1) for line in output.read_text().splitlines()) == {
+            "tag": "v2.1.5", "label": "v2.1.5", "version": "2.1.5", "sha": tag_sha, "channel": "release",
+        }
+
+
 def test_beta_runtime_identity_and_pypi_verification(tmp_path, monkeypatch):
     import build_identity
     import constants
@@ -280,7 +324,8 @@ def test_beta_runtime_identity_and_pypi_verification(tmp_path, monkeypatch):
     assert {p.name for p in upload.iterdir()} == {dist_id["assets"][1]["name"]}
 
 
-def test_desktop_identity_jobs_assets_and_tags(monkeypatch):
+@pytest.mark.parametrize("final_job", ["Publish GitHub Release", "Verify GitHub release draft"])
+def test_desktop_identity_jobs_assets_and_tags(monkeypatch, final_job):
     sha = "a" * 40
     identity = {"tag": "v1.2", "version": "1.2", "sha": sha}
     asset = {"name": "package.zip", "size": 1, "sha256": "b" * 64}
@@ -292,12 +337,16 @@ def test_desktop_identity_jobs_assets_and_tags(monkeypatch):
 
     names = ([f"release-tests / pytest ({s})" for s in ("ubuntu-latest", "windows-latest", "macos-latest")]
              + ["release-tests / Installed wheel without GUI", "release-tests / Release test summary",
-                "Publish GitHub Release"])
+                final_job])
     jobs = [{"name": n, "head_sha": sha, "status": "completed", "conclusion": "success"} for n in names]
     assert rm.required_jobs_success([jobs[:1], jobs[1:]], sha)
-    assert not rm.required_jobs_success([jobs[:-1]], sha)
+    for index in range(len(jobs)):
+        assert not rm.required_jobs_success([jobs[:index] + jobs[index + 1:]], sha)
     assert not rm.required_jobs_success([[{**jobs[0], "conclusion": "failure"}], jobs], sha)
     assert not rm.required_jobs_success([jobs], "b" * 40)
+    other_final_job = "Verify GitHub release draft" if final_job == "Publish GitHub Release" else "Publish GitHub Release"
+    for error in ({"conclusion": "failure"}, {"status": "in_progress"}, {"head_sha": "b" * 40}):
+        assert not rm.required_jobs_success([[{**jobs[-1], "name": other_final_job, **error}], jobs], sha)
 
     payload = b"verified asset"
     record = {"name": "asset.zip", "size": len(payload), "sha256": _digest(payload)}
@@ -324,8 +373,9 @@ def test_desktop_identity_jobs_assets_and_tags(monkeypatch):
     assert rm.api_release_assets("https://example.test", 7, "token") == first + last and len(calls) == 2
 
 
+@pytest.mark.parametrize("final_job", ["Publish GitHub Release", "Verify GitHub release draft"])
 @pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
-def test_desktop_bound_attempt_verification(monkeypatch, conclusion):
+def test_desktop_bound_attempt_verification(monkeypatch, conclusion, final_job):
     sha = "a" * 40
     identity = {"tag": "v1.2", "version": "1.2", "sha": sha}
     desktop = {**identity, "schema_version": 1, "run_id": 42, "run_attempt": 1,
@@ -335,7 +385,7 @@ def test_desktop_bound_attempt_verification(monkeypatch, conclusion):
                           {"name": "asset.zip", "size": 3, "digest": "sha256:" + "b" * 64}]}
     names = ([f"release-tests / pytest ({s})" for s in ("ubuntu-latest", "windows-latest", "macos-latest")]
              + ["release-tests / Installed wheel without GUI", "release-tests / Release test summary",
-                "Publish GitHub Release"])
+                final_job])
     jobs = [{"name": n, "head_sha": sha, "status": "completed", "conclusion": "success"} for n in names]
     calls = []
 
@@ -792,6 +842,34 @@ def test_mirror_workflow_preflight_precedes_r2_writes(tmp_path, corrupt):
                                    "from": "v1.2.2", "platform": "windows-x64"}]
 
 
+@pytest.mark.parametrize("mode", ["release", "preview", "recover", "wrong-commit", "wrong-version"])
+def test_pypi_resolves_identity_from_selected_checkout(tmp_path, bash, mode):
+    identity = workflow("pypi.yml")["jobs"]["identity"]
+    resolve = next(step for step in identity["steps"] if step.get("id") == "resolve")
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    version = rm.read_app_version()
+    tag = f"v{version}"
+    output = tmp_path / "github-output"
+    recovery = mode in {"recover", "wrong-commit", "wrong-version"}
+    event_ref = f"refs/tags/{tag}" if mode == "release" else "refs/heads/main"
+    recovery_tag = ("v0.0.0" if mode == "wrong-version" else tag) if recovery else ""
+    recovery_sha = ("c" * 40 if mode == "wrong-commit" else sha) if recovery else ""
+    env = {**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+           "GITHUB_REF": event_ref, "GITHUB_REF_NAME": event_ref.rsplit("/", 1)[1],
+           "GITHUB_SHA": "b" * 40 if mode != "preview" else sha, "GITHUB_RUN_NUMBER": "42",
+           "GITHUB_OUTPUT": str(output), "RECOVERY_TAG": recovery_tag, "RECOVERY_SHA": recovery_sha}
+    result = subprocess.run([bash, "-e", "-c", resolve["run"]], cwd=ROOT, env=env, capture_output=True)
+    if mode in {"wrong-commit", "wrong-version"}:
+        assert result.returncode != 0 and not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        normal_release = mode != "preview"
+        assert dict(line.split("=", 1) for line in output.read_text().splitlines()) == {
+            "tag": tag if normal_release else "", "channel": "release" if normal_release else "preview",
+            "label": tag if normal_release else f"{tag}-preview.42", "version": version, "sha": sha,
+        }
+
+
 def test_release_workflow_gates_and_python_matrix(bash):
     release, called, pypi = workflow("release.yml"), workflow("tests.yml"), workflow("pypi.yml")
     inputs = called["on"]["workflow_call"]["inputs"]
@@ -835,8 +913,25 @@ def test_release_workflow_gates_and_python_matrix(bash):
             assert f"OpenFocus-*-{platform}-from-*.ofdelta.zip" in patterns
             assert f"OpenFocus-*-{platform}-patch-from-v2.0.0.zip" in patterns
 
-    for ch in ("release", "beta", "preview"):
-        assert bool(expression(pypi["jobs"]["publish"]["if"], {"needs": {"build": {"outputs": {"channel": ch}}}})) == (ch == "release")
+    pypi_jobs = pypi["jobs"]
+    pypi_tag = "v1.2.3"
+    for event, ref_type, ref, requested, channel, expected in (
+        ("push", "tag", f"refs/tags/{pypi_tag}", "", "release", True),
+        ("workflow_dispatch", "tag", f"refs/tags/{pypi_tag}", "", "release", True),
+        ("push", "tag", "refs/tags/v1.2.3-beta.1", "", "beta", False),
+        ("workflow_dispatch", "branch", "refs/heads/main", pypi_tag, "release", True),
+        ("workflow_dispatch", "branch", "refs/heads/main", "v1.2.4", "release", False),
+        ("workflow_dispatch", "branch", "refs/heads/main", "", "preview", False),
+        ("workflow_dispatch", "branch", "refs/heads/feature", pypi_tag, "release", False),
+    ):
+        ctx = {"github": {"event_name": event, "ref_type": ref_type, "ref": ref, "sha": "b" * 40},
+               "inputs": {"release_tag": requested},
+               "needs": {"build": {"outputs": {"channel": channel, "tag": pypi_tag, "sha": sha}},
+                         "identity": {"outputs": {"sha": sha}}}}
+        assert bool(expression(pypi_jobs["publish"]["if"], ctx)) == expected
+        for name in ("build-wheels", "build"):
+            assert expression(checkout(pypi_jobs[name])["with"]["ref"], ctx) == sha
+        assert expression(checkout(pypi_jobs["publish"])["with"]["ref"], ctx) == (sha if ref_type == "tag" else "b" * 40)
     assert "!v*-beta.*" in pypi["on"]["push"]["tags"]
 
     tjobs = called["jobs"]
